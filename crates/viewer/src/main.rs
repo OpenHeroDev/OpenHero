@@ -63,6 +63,7 @@ fn main() {
     .insert_resource(Time::<Fixed>::from_hz(1000.0 / sim::TICK as f64))
     .insert_resource(ClearColor(Color::srgb(0.52, 0.62, 0.72)))
     .insert_resource(new_game(shot.is_some()))
+    .add_systems(Startup, load_area_play.before(setup))
     .add_systems(Startup, setup)
     .add_systems(
         Startup,
@@ -73,6 +74,7 @@ fn main() {
         (
             fit_ui,
             read_input,
+            interact,
             aim,
             sync,
             talk_pointer,
@@ -122,6 +124,10 @@ struct Game {
     /// Practice targets to bring back: (who, when).
     respawn: Vec<(EntityId, u64)>,
     orbit: bool,
+    /// NPC anchors read from the area's spawners.
+    npcs: Vec<Npc>,
+    /// The Interact action was pressed this frame.
+    interact: bool,
     /// The options screen (`viewer::options`).
     menu: Menu,
 }
@@ -275,6 +281,8 @@ fn new_game(scripted: bool) -> Game {
         talk: None,
         respawn: vec![],
         orbit: false,
+        npcs: vec![],
+        interact: false,
         menu: Menu {
             action_style: action,
             subtitle: load_subtitles(),
@@ -290,6 +298,27 @@ fn name_of(a: AbilityId) -> String {
         .find(|n| ability(n) == a)
         .map_or_else(|| format!("{:x}", a.0), |n| n.to_string())
 }
+
+/// The area chosen at start-up, after its `area.dat` and arrival path have
+/// both been read. Without it the viewer keeps the practice arena.
+#[derive(Resource)]
+struct AreaPlay {
+    id: String,
+    area: fmt_swtor::area::Area,
+}
+
+/// An NPC anchor from the area data. Its place is in sim centimetres.
+#[derive(Clone)]
+struct Npc {
+    name: String,
+    position: [i32; 3],
+}
+
+#[derive(Component)]
+struct AreaNpc;
+
+/// How close the player must be to an NPC to interact, in centimetres.
+const INTERACT_REACH: i64 = 300;
 
 #[derive(Component)]
 struct Body(EntityId);
@@ -487,16 +516,75 @@ fn show_model(
 }
 
 /// `OPENHERO_AREA`: an area's id, its rooms' models read from the install
+/// Read the area and its arrival path before `setup`. Only a valid area
+/// becomes area play; otherwise `setup` builds the practice arena.
+fn load_area_play(mut commands: Commands, mut game: ResMut<Game>) {
+    let Ok(id) = std::env::var("OPENHERO_AREA") else {
+        return;
+    };
+    if id.trim().is_empty() {
+        return;
+    }
+    let Some(root) = tor_vfs::Install::find() else {
+        game.log.push(format!(
+            "area {id}: no game install found; using the practice arena"
+        ));
+        return;
+    };
+    let install = match tor_vfs::Install::open(&root) {
+        Ok(i) => i,
+        Err(e) => {
+            game.log
+                .push(format!("area {id}: {e}; using the practice arena"));
+            return;
+        }
+    };
+    let path = format!("/resources/world/areas/{id}/area.dat");
+    let bytes = match install.read(&path) {
+        Some(Ok(b)) => b,
+        Some(Err(e)) => {
+            game.log
+                .push(format!("area {id}: {e}; using the practice arena"));
+            return;
+        }
+        None => {
+            game.log.push(format!(
+                "area {id}: area.dat is not in the install; using the practice arena"
+            ));
+            return;
+        }
+    };
+    let area = match fmt_swtor::area::read_area(&bytes) {
+        Ok(a) => a,
+        Err(e) => {
+            game.log
+                .push(format!("area {id}: {e}; using the practice arena"));
+            return;
+        }
+    };
+    if !viewer::area_in_play(Some(&area)) {
+        game.log.push(format!(
+            "area {} ({id}): no arrival path; using the practice arena",
+            area.name
+        ));
+        return;
+    }
+    game.log.push(viewer::area_play_report(&area));
+    commands.insert_resource(AreaPlay { id, area });
+}
+
 /// and placed as the game places them (rotation not yet applied).
 fn show_area(
     mut commands: Commands,
     mut game: ResMut<Game>,
+    area_play: Option<Res<AreaPlay>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Ok(id) = std::env::var("OPENHERO_AREA") else {
+    let Some(area_play) = area_play else {
         return;
     };
+    let id = area_play.id.clone();
     let Some(root) = tor_vfs::Install::find() else {
         game.log
             .push("area: no game install found; set OPENHERO_GAME_DIR".into());
@@ -512,6 +600,13 @@ fn show_area(
     match viewer::model::area_models(&install, &id) {
         Err(e) => game.log.push(format!("area {id}: {e}")),
         Ok((area, placed, problems)) => {
+            if let Some(point) = area_play.area.arrival().and_then(|p| p.points.first()) {
+                let at = Vec3::from(point.position) * viewer::model::GR2_TO_METRES;
+                let sim = viewer::from_bevy(at).map(|x| x.round() as i32);
+                if let Some(player) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
+                    player.position = sim;
+                }
+            }
             let grey = materials.add(StandardMaterial {
                 base_color: Color::srgb(0.7, 0.7, 0.72),
                 perceptual_roughness: 0.8,
@@ -541,6 +636,27 @@ fn show_area(
                     ));
                 }
             }
+            match viewer::model::area_spawners(&install, &id) {
+                Ok(spawners) => {
+                    game.npcs = spawners
+                        .iter()
+                        .map(|s| Npc {
+                            name: s.name.clone(),
+                            position: viewer::from_bevy(Vec3::from(s.position))
+                                .map(|x| x.round() as i32),
+                        })
+                        .collect();
+                    for spawner in &spawners {
+                        spawn_area_npc(&mut commands, &mut meshes, &mut materials, spawner);
+                    }
+                    game.log.push(format!(
+                        "area {}: {} spawners placed",
+                        area.name,
+                        spawners.len()
+                    ));
+                }
+                Err(e) => game.log.push(format!("area {id}: spawners: {e}")),
+            }
             game.log.push(format!(
                 "area {}: {} rooms, {} models placed ({parts} meshes); {} not drawn",
                 area.name,
@@ -550,6 +666,68 @@ fn show_area(
             ));
         }
     }
+}
+
+/// A placeholder body for a spawner the area data places. The client-side
+/// area files carry no NPC model reference, so the anchor and its name are
+/// what matter here.
+fn spawn_area_npc(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    spawner: &viewer::model::Spawner,
+) {
+    let gold = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.72, 0.58, 0.3),
+        metallic: 0.35,
+        perceptual_roughness: 0.55,
+        ..default()
+    });
+    let dark = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.12, 0.1, 0.08),
+        perceptual_roughness: 0.8,
+        ..default()
+    });
+    let torso = meshes.add(Cuboid::new(0.42, 0.6, 0.28));
+    let head = meshes.add(Cuboid::new(0.24, 0.22, 0.22));
+    let leg = meshes.add(Cuboid::new(0.12, 0.68, 0.16));
+    let arm = meshes.add(Cuboid::new(0.1, 0.55, 0.1));
+    commands
+        .spawn((
+            Transform::from_translation(Vec3::from(spawner.position))
+                .with_rotation(Quat::from_rotation_y(spawner.heading)),
+            Visibility::Inherited,
+            AreaNpc,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(torso),
+                MeshMaterial3d(gold.clone()),
+                Transform::from_xyz(0.0, 1.0, 0.0),
+            ));
+            p.spawn((
+                Mesh3d(head),
+                MeshMaterial3d(gold.clone()),
+                Transform::from_xyz(0.0, 1.45, 0.0),
+            ));
+            p.spawn((
+                Mesh3d(meshes.add(Cuboid::new(0.18, 0.05, 0.02))),
+                MeshMaterial3d(dark.clone()),
+                Transform::from_xyz(0.0, 1.46, -0.12),
+            ));
+            for x in [-0.13, 0.13] {
+                p.spawn((
+                    Mesh3d(leg.clone()),
+                    MeshMaterial3d(gold.clone()),
+                    Transform::from_xyz(x, 0.4, 0.0),
+                ));
+                p.spawn((
+                    Mesh3d(arm.clone()),
+                    MeshMaterial3d(gold.clone()),
+                    Transform::from_xyz(x * 2.1, 1.0, 0.0),
+                ));
+            }
+        });
 }
 
 /// `OPENHERO_CNV=<name or 16-hex id>`: finds a conversation in the
@@ -569,6 +747,29 @@ fn report_conversation(game: &mut Game) {
     let Ok(spec) = std::env::var("OPENHERO_CNV") else {
         return;
     };
+    open_conversation(game, &spec);
+}
+
+/// Open the conversation named by a spawner into the same Talk panel the
+/// environment path uses.
+fn open_npc_conversation(game: &mut Game, npc: &str) {
+    let Some(root) = tor_vfs::Install::find() else {
+        game.log
+            .push("interact: no game install found; set OPENHERO_GAME_DIR".into());
+        return;
+    };
+    let install = match tor_vfs::Install::open(&root) {
+        Ok(i) => i,
+        Err(e) => return game.log.push(format!("interact: {e}")),
+    };
+    let spec = match viewer::talk::find_conversation_for_npc(&install, npc) {
+        Ok((spec, _)) => spec,
+        Err(e) => return game.log.push(format!("interact {npc}: {e}")),
+    };
+    open_conversation(game, &spec);
+}
+
+fn open_conversation(game: &mut Game, spec: &str) {
     let root = match tor_vfs::Install::find() {
         Some(r) => r,
         None => return game.log.push("conversation: no game install found".into()),
@@ -577,7 +778,7 @@ fn report_conversation(game: &mut Game) {
         Ok(i) => i,
         Err(e) => return game.log.push(format!("conversation: {e}")),
     };
-    let (name, c) = match viewer::talk::find_conversation(&install, &spec) {
+    let (name, c) = match viewer::talk::find_conversation(&install, spec) {
         Ok(x) => x,
         Err(e) => return game.log.push(format!("conversation {spec}: {e}")),
     };
@@ -808,10 +1009,12 @@ fn spin(time: Res<Time>, mut shown: Query<&mut Transform, With<Spin>>) {
 fn setup(
     mut commands: Commands,
     game: Res<Game>,
+    area_play: Option<Res<AreaPlay>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let area_mode = area_play.is_some();
     commands.spawn((
         Camera3d::default(),
         Tonemapping::Reinhard,
@@ -826,29 +1029,35 @@ fn setup(
         },
         Transform::from_xyz(4.0, 10.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(80.0, 80.0))),
-        MeshMaterial3d(materials.add(Color::srgb(0.36, 0.42, 0.33))),
-    ));
-    // A few pillars, so movement and the camera have something to read against.
-    let pillar = meshes.add(Cuboid::new(0.8, 4.0, 0.8));
-    let stone = materials.add(Color::srgb(0.6, 0.58, 0.55));
-    for (x, z) in [
-        (-12.0, -12.0),
-        (12.0, -12.0),
-        (-12.0, 12.0),
-        (12.0, 12.0),
-        (0.0, -20.0),
-    ] {
+    if !area_mode {
         commands.spawn((
-            Mesh3d(pillar.clone()),
-            MeshMaterial3d(stone.clone()),
-            Transform::from_xyz(x, 2.0, z),
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(80.0, 80.0))),
+            MeshMaterial3d(materials.add(Color::srgb(0.36, 0.42, 0.33))),
         ));
+        // A few pillars, so movement and the camera have something to read
+        // against. An area brings its own room shapes instead.
+        let pillar = meshes.add(Cuboid::new(0.8, 4.0, 0.8));
+        let stone = materials.add(Color::srgb(0.6, 0.58, 0.55));
+        for (x, z) in [
+            (-12.0, -12.0),
+            (12.0, -12.0),
+            (-12.0, 12.0),
+            (12.0, 12.0),
+            (0.0, -20.0),
+        ] {
+            commands.spawn((
+                Mesh3d(pillar.clone()),
+                MeshMaterial3d(stone.clone()),
+                Transform::from_xyz(x, 2.0, z),
+            ));
+        }
     }
     let capsule = meshes.add(Capsule3d::new(0.35, 1.1));
     let nose = meshes.add(Cuboid::new(0.2, 0.2, 0.4));
     for u in &game.world.units {
+        if area_mode && u.id != PLAYER {
+            continue;
+        }
         let colour = if !u.hostile {
             Color::srgb(0.25, 0.45, 0.85)
         } else if u.brain.as_ref().is_some_and(|b| b.reach > 1_000) {
@@ -874,17 +1083,19 @@ fn setup(
                 ));
             });
     }
-    commands.spawn((
-        Mesh3d(meshes.add(Torus::new(0.5, 0.62))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.85, 0.2),
-            unlit: true,
-            ..default()
-        })),
-        Transform::default(),
-        Visibility::Hidden,
-        TargetMarker,
-    ));
+    if !area_mode {
+        commands.spawn((
+            Mesh3d(meshes.add(Torus::new(0.5, 0.62))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(1.0, 0.85, 0.2),
+                unlit: true,
+                ..default()
+            })),
+            Transform::default(),
+            Visibility::Hidden,
+            TargetMarker,
+        ));
+    }
     hud::spawn(&mut commands, &mut images);
     commands.spawn((
         Text::new("+"),
@@ -1280,12 +1491,45 @@ fn close_menu(g: &mut Game) {
     }
 }
 
+/// The nearest spawner anchor within interaction reach.
+fn near_npc(g: &Game) -> Option<&Npc> {
+    let me = g.world.unit(PLAYER)?;
+    g.npcs
+        .iter()
+        .filter_map(|n| {
+            let dx = i64::from(n.position[0]) - i64::from(me.position[0]);
+            let dy = i64::from(n.position[1]) - i64::from(me.position[1]);
+            let dz = i64::from(n.position[2]) - i64::from(me.position[2]);
+            let d2 = dx * dx + dy * dy + dz * dz;
+            (d2 <= INTERACT_REACH * INTERACT_REACH).then_some((d2, n))
+        })
+        .min_by_key(|(d2, _)| *d2)
+        .map(|(_, n)| n)
+}
+
+/// The Interact action opens the nearest spawner's conversation when the
+/// player is close enough. No name is assumed: the spawner names the NPC and
+/// the conversation lookup follows that name.
+fn interact(mut game: ResMut<Game>) {
+    if !std::mem::take(&mut game.interact) {
+        return;
+    }
+    if game.menu.open || game.talk.is_some() {
+        return;
+    }
+    let Some(npc) = near_npc(&game).cloned() else {
+        return;
+    };
+    open_npc_conversation(&mut game, &npc.name);
+}
+
 /// A frame's actions, as intents and camera changes.
 fn act(g: &mut Game, f: &Frame) {
     for a in &f.pressed {
         match *a {
             // The action camera belongs to the action style.
             Action::ToggleActionCamera if g.world.rules.action => g.rig.toggle(),
+            Action::Interact => g.interact = true,
             Action::Menu => g.menu.toggle(),
             Action::Rotation => press(g, Press::Rotation),
             Action::Attack => g.repeat.press(),
@@ -1777,7 +2021,7 @@ fn slot_model(g: &Game, id: AbilityId, action: Action, suggestion: Option<Abilit
     let state = match w.check(PLAYER, id, me.and_then(|m| m.target)) {
         Err(Refusal::Cooling | Refusal::Locked) => hud::SlotState::Cooling,
         Err(Refusal::Cost) => hud::SlotState::Unaffordable,
-        Err(Refusal::OutOfRange) => hud::SlotState::OutOfRange,
+        Err(Refusal::OutOfRange | Refusal::WrongTarget) => hud::SlotState::OutOfRange,
         Err(Refusal::Gcd | Refusal::Busy) => hud::SlotState::Gcd,
         _ => hud::SlotState::Ready,
     };
@@ -1900,6 +2144,16 @@ fn build_hud(g: &Game) -> hud::Model {
     m.threats = threats(w);
     m.log = g.log.iter().rev().take(6).rev().cloned().collect();
     m.help = controls_text(w.rules.action, pad).into();
+    let interact_key = bound(
+        &g.mapper.profiles[if pad { PAD } else { KEYBOARD }],
+        Action::Interact,
+    )
+    .split(',')
+    .next()
+    .unwrap_or("-")
+    .trim()
+    .to_string();
+    m.interact = near_npc(g).map(|npc| format!("{interact_key}   Talk to {}", npc.name));
 
     let mode = match g.rig.mode {
         Mode::Classic => "Classic (tab targeting)",

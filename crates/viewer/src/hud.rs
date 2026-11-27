@@ -146,6 +146,8 @@ pub struct Model {
     pub log: Vec<String>,
     pub status: Vec<String>,
     pub help: String,
+    /// A close-range interaction prompt, when one is available.
+    pub interact: Option<String>,
     pub talk: Option<Talk>,
     pub subtitle: SubtitleStyle,
     pub menu: Option<Menu>,
@@ -185,6 +187,7 @@ pub enum Kind {
     StatusText,
     HelpPanel,
     HelpText,
+    InteractPrompt,
     TalkSpeaker,
     TalkLine,
     TalkWheel,
@@ -529,6 +532,7 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                 threat_frame(c);
                 log_frame(c);
                 cast_frame(c);
+                interact_frame(c);
                 ability_bar(c);
             });
             talk_frame(root, wheel, wheel_six);
@@ -775,6 +779,24 @@ fn cast_frame(p: &mut ChildSpawnerCommands) {
     .with_children(|f| {
         text(f, Kind::CastText, "", 13.0, white(), Node::default());
         bar(f, Kind::CastFill, 430.0, 12.0);
+    });
+}
+
+fn interact_frame(p: &mut ChildSpawnerCommands) {
+    p.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: Val::Percent(50.0),
+        bottom: Val::Px(136.0),
+        width: Val::Px(360.0),
+        margin: UiRect {
+            left: Val::Px(-180.0),
+            ..default()
+        },
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|f| {
+        text(f, Kind::InteractPrompt, "", 16.0, gold(), Node::default());
     });
 }
 
@@ -1127,6 +1149,7 @@ pub fn apply(
             Kind::ThreatPanel => !model.threats.is_empty(),
             Kind::LogPanel => !model.log.is_empty(),
             Kind::HelpPanel => combat,
+            Kind::InteractPrompt => combat && model.interact.is_some(),
             _ => continue,
         };
         *v = if show {
@@ -1182,6 +1205,7 @@ pub fn apply(
                 .map_or_else(String::new, |s| s.cost.to_string()),
             Kind::StatusText => model.status.join("\n"),
             Kind::HelpText => model.help.clone(),
+            Kind::InteractPrompt => model.interact.clone().unwrap_or_default(),
             Kind::ThreatText => model.threats.join("\n"),
             Kind::LogText => model.log.join("\n"),
             Kind::TalkSpeaker => model

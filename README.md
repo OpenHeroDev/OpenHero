@@ -123,7 +123,8 @@ dictionary, if you have one). `extract` copies one file out, for looking at
 by hand only.
 
 An area from your install can be assembled in the viewer by its id:
-`OPENHERO_AREA=<area id>` (models placed and turned, untextured).
+`OPENHERO_AREA=<area id>`: models placed and turned, the player starting at
+the area's first arrival path, with the practice arena left out (untextured).
 `OPENHERO_CNV=<conversation name or id>` reports where a conversation
 starts for your saved quest progress (`quests.txt` in the settings folder;
 `OPENHERO_QUEST_STEP=<n>` puts its quests at step n), then plays it:

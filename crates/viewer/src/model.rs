@@ -161,6 +161,92 @@ pub fn area_models(
     Ok((area, placed, problems))
 }
 
+/// A creature spawner the area data places. `position` is in metres and
+/// `heading` is the spawner's forward direction about the vertical.
+pub struct Spawner {
+    pub name: String,
+    pub path: String,
+    pub position: [f32; 3],
+    pub heading: f32,
+}
+
+/// Every creature spawner in an area's rooms, with its authored transform.
+/// The spawner's name is the last part of its asset path, without `.spn_c`;
+/// this is the only name the client-side area data carries.
+pub fn area_spawners(install: &tor_vfs::Install, area_id: &str) -> Result<Vec<Spawner>, String> {
+    use fmt_swtor::area::{read_area, read_room};
+    let base = format!("/resources/world/areas/{area_id}");
+    let bytes = install
+        .read(&format!("{base}/area.dat"))
+        .ok_or("area.dat is not in the install")?
+        .map_err(|e| e.to_string())?;
+    let area = read_area(&bytes).map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    for room in &area.rooms {
+        let Some(Ok(bytes)) = install.read(&format!("{base}/{room}.dat")) else {
+            continue;
+        };
+        let instances = match read_room(&bytes) {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+        let objects: std::collections::HashMap<u64, &fmt_swtor::area::Instance> =
+            instances.iter().map(|i| (i.id, i)).collect();
+        for inst in &instances {
+            let Some(path) = area.asset(inst.asset) else {
+                continue;
+            };
+            if !path.to_ascii_lowercase().ends_with(".spn_c") {
+                continue;
+            }
+            let Some((at, turn)) = world_transform(&objects, inst.id) else {
+                continue;
+            };
+            let forward = turn * Vec3::Z;
+            out.push(Spawner {
+                name: spawner_name(path),
+                path: path.to_string(),
+                position: (at * GR2_TO_METRES).to_array(),
+                heading: forward.x.atan2(forward.z),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
+    Ok(out)
+}
+
+fn spawner_name(path: &str) -> String {
+    let leaf = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let stem = leaf
+        .strip_suffix(".spn_c")
+        .or_else(|| leaf.strip_suffix(".SPN_C"))
+        .unwrap_or(leaf);
+    stem.rsplit(':').next().unwrap_or(stem).to_string()
+}
+
+fn world_transform(
+    objects: &std::collections::HashMap<u64, &fmt_swtor::area::Instance>,
+    id: u64,
+) -> Option<(Vec3, Quat)> {
+    let start = *objects.get(&id)?;
+    let mut at = Vec3::from(start.position().unwrap_or([0.0; 3]));
+    let mut turn = placement_rotation(start.rotation().unwrap_or([0.0; 3]));
+    let mut seen = std::collections::HashSet::from([id]);
+    let mut next = start.parent();
+    while let Some(parent_id) = next {
+        if parent_id == 0 || !seen.insert(parent_id) {
+            break;
+        }
+        let parent = *objects.get(&parent_id)?;
+        let parent_turn = placement_rotation(parent.rotation().unwrap_or([0.0; 3]));
+        let scale = Vec3::from(parent.scale().unwrap_or([1.0; 3]));
+        at = Vec3::from(parent.position().unwrap_or([0.0; 3])) + parent_turn * (at * scale);
+        turn = parent_turn * turn;
+        next = parent.parent();
+    }
+    Some((at, turn))
+}
+
 /// For each skeleton bone, the clip bone of the same name, if any.
 pub fn match_bones(skeleton: &gr2::Model, clip: &fmt_swtor::jba::Jba) -> Vec<Option<usize>> {
     skeleton

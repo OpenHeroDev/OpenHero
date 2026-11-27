@@ -46,6 +46,56 @@ pub fn find_conversation(
     Err("no such conversation in the install".into())
 }
 
+/// The conversation for a spawner name. A spawner carries only its short
+/// name, so match it against the last part of a conversation's name, then
+/// against any whole part of it. The closest match wins.
+pub fn find_conversation_for_npc(
+    install: &tor_vfs::Install,
+    npc: &str,
+) -> Result<(String, Conversation), String> {
+    use fmt_swtor::gom::prototype;
+    let needle = npc.rsplit('.').next().unwrap_or(npc).to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err("the spawner has no name".into());
+    }
+    let mut best: Option<(u8, String, Conversation)> = None;
+    for (h, _) in install.iter() {
+        let Some(Ok(head)) = install.read_hash_prefix(*h, 4) else {
+            continue;
+        };
+        if &head[..] != prototype::MAGIC {
+            continue;
+        }
+        let Some(Ok(bytes)) = install.read_hash(*h) else {
+            continue;
+        };
+        let Ok(node) = prototype::read(&bytes) else {
+            continue;
+        };
+        let name = node.name.to_ascii_lowercase();
+        let score = if name == needle {
+            3
+        } else if name.ends_with(&format!(".{needle}")) {
+            2
+        } else if name.split('.').any(|part| part == needle) {
+            1
+        } else {
+            continue;
+        };
+        let Some(conversation) = node.decode().ok().and_then(|f| fmt_swtor::cnv::read(&f)) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(s, _, _)| score > *s) {
+            best = Some((score, node.name.to_string(), conversation));
+            if score == 3 {
+                break;
+            }
+        }
+    }
+    best.map(|(_, name, c)| (name, c))
+        .ok_or_else(|| format!("no conversation for {npc}"))
+}
+
 /// What [`read_objects`] finds for the objects asked about.
 #[derive(Debug, Default)]
 pub struct Objects {

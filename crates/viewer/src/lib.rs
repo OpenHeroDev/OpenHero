@@ -8,6 +8,7 @@ pub mod talk;
 use bevy::input::gamepad::GamepadButton;
 use bevy::input::keyboard::KeyCode;
 use bevy::math::Vec3;
+use fmt_swtor::area::Area;
 use play::EntityId;
 use play::camera::Rig;
 use play::rotation::{self, Priority, ability};
@@ -82,6 +83,41 @@ pub fn camera_pose(rig: &Rig, feet: Vec3) -> (Vec3, Vec3) {
 }
 
 pub const PLAYER: EntityId = EntityId(1);
+
+/// Whether an area can replace the practice arena: it needs a readable
+/// area and an arrival path with at least one point. Missing area data
+/// leaves the practice arena in place.
+pub fn area_in_play(area: Option<&Area>) -> bool {
+    area.is_some_and(|area| area.arrival().is_some())
+}
+
+/// What area play mode reports: the rooms read and the arrival path it
+/// chose. Kept separate from the viewer so the choice is testable.
+pub fn area_play_report(area: &Area) -> String {
+    let rooms = area.rooms.join(", ");
+    match area
+        .arrival()
+        .and_then(|p| p.points.first().map(|point| (p, point)))
+    {
+        Some((path, point)) => {
+            let [x, y, z] = point.position;
+            format!(
+                "area {}: {} rooms [{}]; spawn {} at ({x:.1}, {y:.1}, {z:.1}) heading {:.1} deg",
+                area.name,
+                area.rooms.len(),
+                rooms,
+                path.name,
+                point.rotation[1].to_degrees()
+            )
+        }
+        None => format!(
+            "area {}: {} rooms [{}]; no arrival path",
+            area.name,
+            area.rooms.len(),
+            rooms
+        ),
+    }
+}
 
 /// Placeholder abilities: the slot each sits in on bar 0, and its name.
 pub const DEMO_SLOTS: [&str; 6] = [
@@ -221,6 +257,62 @@ mod tests {
             Some(input::PadButton::LeftBumper)
         );
         assert_eq!(pad_button(GamepadButton::LeftTrigger2), None);
+    }
+
+    #[test]
+    fn a_missing_area_or_arrival_keeps_the_practice_arena() {
+        let mut area = Area {
+            rooms: vec!["cockpit".into()],
+            assets: vec![],
+            paths: vec![],
+            name: "ship".into(),
+            id: 5,
+        };
+        assert!(!area_in_play(None));
+        assert!(!area_in_play(Some(&area)), "no arrival path");
+        area.paths.push(fmt_swtor::area::Path {
+            id: 1,
+            name: "Arrival_Jedi_Knight".into(),
+            fqn: String::new(),
+            color: [1.0; 4],
+            circular: false,
+            smooth: false,
+            points: vec![fmt_swtor::area::PathPoint {
+                id: 2,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+            }],
+        });
+        assert!(area_in_play(Some(&area)));
+    }
+
+    #[test]
+    fn area_report_names_the_spawn_and_every_room() {
+        use fmt_swtor::area::{Path, PathPoint};
+        let area = Area {
+            rooms: vec!["cockpit".into(), "commons".into()],
+            assets: vec![],
+            paths: vec![Path {
+                id: 1,
+                name: "Arrival_Jedi_Knight".into(),
+                fqn: String::new(),
+                color: [1.0; 4],
+                circular: false,
+                smooth: false,
+                points: vec![PathPoint {
+                    id: 2,
+                    position: [12.0, 1.5, -3.0],
+                    rotation: [0.0, std::f32::consts::FRAC_PI_2, 0.0],
+                }],
+            }],
+            name: "ship".into(),
+            id: 5,
+        };
+        let report = area_play_report(&area);
+        assert!(report.contains("Arrival_Jedi_Knight"), "{report}");
+        assert!(report.contains("cockpit, commons"), "{report}");
+        assert!(report.contains("12.0, 1.5, -3.0"), "{report}");
+        assert!(report.contains("90.0 deg"), "{report}");
     }
 
     #[test]

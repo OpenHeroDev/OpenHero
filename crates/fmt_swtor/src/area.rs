@@ -12,8 +12,15 @@
 //! **area.dat**: `AREA_DAT_BINARY_FORMAT_`, then nine u32 section offsets:
 //! 0, the rooms (a count, then names); 1, the assets (a count, then per
 //! asset a u64 id and a path such as `\art\static\area\...\x.gr2`); 2,
-//! named spots (arrival points); 3, per-room settings as text; 4 to 7,
-//! empty in this area; 8, the area's id and name.
+//! named paths, including the arrival points (a count, then per path a u64
+//! id, name and FQN strings, a colour, two flags and its points); 3,
+//! per-room settings as text; 4 to 7, empty in this area; 8, the area's id
+//! and name.
+//!
+//! A path point is 16 bytes (a u64 id at +8 and eight unused bytes), then
+//! position and rotation as six f32s, then a length-prefixed data string.
+//! Rotations are radians; an arrival path's first point is where the game
+//! puts a player entering the area.
 //!
 //! **room .dat**: `ROOM_DAT_BINARY_FORMAT_`, then u32 offsets (the
 //! instance list first, then the next section). The instance list is a
@@ -109,12 +116,14 @@ pub const INSTANCE_MARKER: u32 = 0xABCD_1234;
 pub const POSITION: u32 = 0x4f77_e269;
 pub const SCALE: u32 = 0xb181_622a;
 pub const ROTATION: u32 = 0x8c64_af1e;
+pub const PARENT: u32 = 0x4086_5e7f;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Area {
     pub rooms: Vec<String>,
     /// (asset id, path)
     pub assets: Vec<(u64, String)>,
+    pub paths: Vec<Path>,
     pub name: String,
     pub id: u64,
 }
@@ -126,6 +135,44 @@ impl Area {
             .find(|(i, _)| *i == id)
             .map(|(_, p)| p.as_str())
     }
+
+    /// The path the game uses to put a player into the area. An exact
+    /// `arrival` wins; otherwise the first named arrival path (the class
+    /// ships name one per class, for example `Arrival_Jedi_Knight`).
+    pub fn arrival(&self) -> Option<&Path> {
+        let arrivals = self
+            .paths
+            .iter()
+            .filter(|p| !p.points.is_empty() && is_arrival_name(&p.name));
+        arrivals
+            .clone()
+            .find(|p| p.name.eq_ignore_ascii_case("arrival"))
+            .or_else(|| arrivals.into_iter().next())
+    }
+}
+
+fn is_arrival_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "arrival" || name.starts_with("arrival_")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    pub id: u64,
+    pub name: String,
+    pub fqn: String,
+    pub color: [f32; 4],
+    pub circular: bool,
+    pub smooth: bool,
+    pub points: Vec<PathPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathPoint {
+    pub id: u64,
+    pub position: [f32; 3],
+    /// (pitch, yaw, roll) in radians.
+    pub rotation: [f32; 3],
 }
 
 pub fn read_area(file: &[u8]) -> Result<Area, Error> {
@@ -156,14 +203,74 @@ pub fn read_area(file: &[u8]) -> Result<Area, Error> {
         assets.push((id, path));
         i = next;
     }
+    let paths = read_paths(&r, offs[2], offs[3])?;
     let id = r.u64(offs[8])?;
     let (name, _) = r.string(offs[8] + 8)?;
     Ok(Area {
         rooms,
         assets,
+        paths,
         name,
         id,
     })
+}
+
+/// Section 2: a count, then paths. The next section's offset ends the table.
+fn read_paths(r: &R, start: usize, end: usize) -> Result<Vec<Path>, Error> {
+    if start >= end {
+        return Ok(vec![]);
+    }
+    let n = r.u32(start)? as usize;
+    let mut i = start + 4;
+    let mut paths = Vec::with_capacity(n.min(r.b.len() / 40));
+    for _ in 0..n {
+        if i + 8 > end {
+            return Err(Error::Short { at: i });
+        }
+        let id = r.u64(i)?;
+        i += 8;
+        let (name, next) = r.string(i)?;
+        i = next;
+        let (fqn, next) = r.string(i)?;
+        i = next;
+        let color = [r.f32(i)?, r.f32(i + 4)?, r.f32(i + 8)?, r.f32(i + 12)?];
+        i += 16;
+        let circular = r.get(i, 1)?[0] != 0;
+        let smooth = r.get(i + 1, 1)?[0] != 0;
+        i += 2;
+        let count = r.u32(i)? as usize;
+        i += 4;
+        let mut points = Vec::with_capacity(count.min((end.saturating_sub(i)) / 44));
+        for _ in 0..count {
+            let point_id = r.u64(i + 8)?;
+            i += 16;
+            let position = [r.f32(i)?, r.f32(i + 4)?, r.f32(i + 8)?];
+            let rotation = [r.f32(i + 12)?, r.f32(i + 16)?, r.f32(i + 20)?];
+            i += 24;
+            let len = r.u32(i)? as usize;
+            i += 4;
+            r.get(i, len)?;
+            i += len;
+            if i > end {
+                return Err(Error::Short { at: i });
+            }
+            points.push(PathPoint {
+                id: point_id,
+                position,
+                rotation,
+            });
+        }
+        paths.push(Path {
+            id,
+            name,
+            fqn,
+            color,
+            circular,
+            smooth,
+            points,
+        });
+    }
+    Ok(paths)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +310,13 @@ impl Instance {
     /// Three angles [verify: units and order].
     pub fn rotation(&self) -> Option<[f32; 3]> {
         self.vec3(ROTATION)
+    }
+    /// The instance this one is placed relative to, if any.
+    pub fn parent(&self) -> Option<u64> {
+        self.props.iter().find_map(|(p, v)| match v {
+            Prop::Long(id) if *p == PARENT => Some(*id),
+            _ => None,
+        })
     }
 }
 
@@ -290,6 +404,23 @@ mod tests {
         out.push(0);
     }
 
+    fn path(out: &mut Vec<u8>, id: u64, name: &str, position: [f32; 3]) {
+        out.extend(id.to_le_bytes());
+        string(out, name);
+        string(out, "pth.test");
+        for c in [1.0f32, 0.5, 0.25, 1.0] {
+            out.extend(c.to_le_bytes());
+        }
+        out.extend([1, 0]);
+        out.extend(1u32.to_le_bytes());
+        out.extend(0u64.to_le_bytes());
+        out.extend(99u64.to_le_bytes());
+        for v in position.into_iter().chain([0.0, 0.75, 0.0]) {
+            out.extend(v.to_le_bytes());
+        }
+        string(out, "");
+    }
+
     fn area_file() -> Vec<u8> {
         let mut f = vec![];
         string(&mut f, AREA_SIGNATURE);
@@ -304,10 +435,15 @@ mod tests {
         f.extend(1u32.to_le_bytes());
         f.extend(77u64.to_le_bytes());
         string(&mut f, "\\art\\static\\area\\test\\crate.gr2");
-        for o in offs.iter_mut().take(8).skip(2) {
+        offs[2] = f.len() as u32;
+        f.extend(2u32.to_le_bytes());
+        path(&mut f, 1, "Arrival_Test", [12.0, 1.5, -3.0]);
+        path(&mut f, 2, "patrol", [0.0, 0.0, 0.0]);
+        offs[3] = f.len() as u32;
+        f.extend(0u32.to_le_bytes());
+        for o in offs.iter_mut().take(8).skip(4) {
             *o = f.len() as u32;
         }
-        f.extend([0u8; 4]);
         offs[8] = f.len() as u32;
         f.extend(5u64.to_le_bytes());
         string(&mut f, "test_area");
@@ -365,6 +501,36 @@ mod tests {
         assert_eq!(a.rooms, ["room_a", "room_b"]);
         assert_eq!(a.asset(77), Some("\\art\\static\\area\\test\\crate.gr2"));
         assert_eq!((a.id, a.name.as_str()), (5, "test_area"));
+        assert_eq!(a.paths.len(), 2);
+        let arrival = a.arrival().expect("arrival path");
+        assert_eq!(arrival.name, "Arrival_Test");
+        assert_eq!(arrival.points[0].position, [12.0, 1.5, -3.0]);
+        assert_eq!(arrival.points[0].rotation, [0.0, 0.75, 0.0]);
+    }
+
+    #[test]
+    fn exact_arrival_wins_over_a_class_arrival() {
+        let path = |name: &str| Path {
+            id: 1,
+            name: name.into(),
+            fqn: String::new(),
+            color: [1.0; 4],
+            circular: false,
+            smooth: false,
+            points: vec![PathPoint {
+                id: 1,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+            }],
+        };
+        let a = Area {
+            rooms: vec![],
+            assets: vec![],
+            paths: vec![path("Arrival_Jedi_Knight"), path("arrival")],
+            name: "test".into(),
+            id: 1,
+        };
+        assert_eq!(a.arrival().unwrap().name, "arrival");
     }
 
     #[test]
