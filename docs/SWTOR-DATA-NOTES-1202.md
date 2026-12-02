@@ -2,10 +2,10 @@
 
 Session by Freebuff on 2026-12-02. Everything below was measured against the
 local install at
-`/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic`
+`/path/to/Star Wars - The Old Republic`
 (62 GB, 101 `.tor` files, 812,754 entries, 111.99 GB unpacked, `OPENHERO_GAME_DIR`).
 
-Worktree `/run/media/system/HD2/working files/OpenHero-indexes`, branch
+Worktree `/path/to/OpenHero-indexes`, branch
 `client-indexes`, **not merged, not pushed**. Commits:
 
 - `de6305b` reads the game object index instead of sweeping every entry.
@@ -130,12 +130,12 @@ prints an area's blends in index order with their textures and numbers, and
 ## Build and run
 
 ```
-cd "/run/media/system/HD2/working files/OpenHero-indexes"
-CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="/run/media/system/HD2/working files/OpenHero/target" \
+cd "/path/to/OpenHero-indexes"
+CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="/path/to/OpenHero/target" \
   cargo build --release -p cli
-export OPENHERO_GAME_DIR="/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic"
-"/run/media/system/HD2/working files/OpenHero/target/release/tor" gom
-"/run/media/system/HD2/working files/OpenHero/target/release/tor" envmats 4611686350479757000
+export OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic"
+"/path/to/OpenHero/target/release/tor" gom
+"/path/to/OpenHero/target/release/tor" envmats 4611686350479757000
 ```
 
 Run `tor envmats --areas` from the worktree, because it reads `data/areas.txt`

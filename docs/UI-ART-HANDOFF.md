@@ -5,13 +5,13 @@ with nothing committed.
 
 ## Where the work is
 
-- Project: `/run/media/system/HD2/working files/OpenHero-ui`, branch `interface`.
+- Project: `/path/to/OpenHero-ui`, branch `interface`.
 - Uncommitted: `crates/cli/src/main.rs`, `crates/fmt_swtor/src/lib.rs`,
   `crates/viewer/src/hud.rs`, `crates/viewer/src/main.rs`, `data/ui/pictures.txt`
   modified; `crates/fmt_swtor/src/gfx.rs`, `crates/viewer/src/uiart.rs`,
   `data/ui/sprites.txt` new.
 - The game install used for every number here:
-  `OPENHERO_GAME_DIR="/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic"`.
+  `OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic"`.
 - The host cannot build the viewer. Use the `kjk-dev` distrobox and
   `CARGO_INCREMENTAL=0`.
 
@@ -144,9 +144,9 @@ fallback: `ui art: 3 whole picture(s) and 1 sprite cut(s) read`.
 ## How to run it again
 
 ```
-distrobox enter kjk-dev -- bash -lc 'cd "/run/media/system/HD2/working files/OpenHero-ui" && CARGO_INCREMENTAL=0 cargo test -p fmt_swtor -p cli -p viewer'
+distrobox enter kjk-dev -- bash -lc 'cd "/path/to/OpenHero-ui" && CARGO_INCREMENTAL=0 cargo test -p fmt_swtor -p cli -p viewer'
 
-export OPENHERO_GAME_DIR="/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic"
+export OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic"
 ./target/debug/tor gfx --link
 ./target/debug/tor gfx bwaui_pull_down --layout
 ```
@@ -154,8 +154,8 @@ export OPENHERO_GAME_DIR="/run/media/system/SSD2/Games/Steamlibrary/steamapps/co
 The viewer screenshot needs a frame number and an area:
 
 ```
-distrobox enter kjk-dev -- bash -lc 'cd "/run/media/system/HD2/working files/OpenHero-ui" &&
-  export OPENHERO_GAME_DIR="/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic" &&
+distrobox enter kjk-dev -- bash -lc 'cd "/path/to/OpenHero-ui" &&
+  export OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic" &&
   timeout 240 env OPENHERO_AREA=4611686041922470000 OPENHERO_SHOT="$PWD/target/ui.png" OPENHERO_SHOT_FRAME=120 ./target/debug/openhero'
 ```
 
