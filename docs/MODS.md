@@ -576,6 +576,10 @@ a peer on the stock game that `sith-tuning` can change the sim.
 
 ## 9. Open questions
 
+- The grammar of `areas/*.txt`, a package's edits to placed objects in an
+  area. `docs/EDITOR.md` §5 lists what it has to cover; it is written here
+  before any editor code that writes it.
+
 - Whether `remove` on a list entry should match by value only, or also
   accept `ref`/`enum` forms for typed lists (proposed: it compares resolved
   values, so `ref fx.zap` and `fx.zap` mean the same entry).

@@ -367,7 +367,9 @@ area, and whether they can be grouped with (likely not). Not started.
 ## 14. Keep in mind now: ready for a future map and quest editor
 
 The owner's wish, long term: a map and quest editor. Nothing is built
-yet, but work done now should not close the door:
+yet, but work done now should not close the door. The staged plan for it,
+from characters to quests, and what each stage needs, is in
+[`docs/EDITOR.md`](EDITOR.md).
 
 - **Readers that can write back.** Where we decode a format (areas and
   rooms, conversations, quests, string tables), keep enough of what we
