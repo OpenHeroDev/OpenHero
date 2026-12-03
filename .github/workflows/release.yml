@@ -23,7 +23,6 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: windows-x64, exe: .exe }
-          - { os: macos-latest, target: macos-arm64, exe: "" }
           - { os: ubuntu-latest, target: linux-x64, exe: "" }
     steps:
       - uses: actions/checkout@v4
