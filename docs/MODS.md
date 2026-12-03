@@ -6,7 +6,8 @@ in load order and reports what is wrong with them (`tor check` lists them,
 with each mod's fingerprint); `overrides::scan` reads a package's `files/`,
 leaves the rest of the folder alone, and folds each package's own changes —
 its files and its `records/*.txt` — into a number of its own. **Nothing
-applies `records/`, `looks/` or `data/` yet**, so sections
+applies `records/`, `looks/` or `data/` yet**, and new records (4.6) are not
+parsed yet either, so sections
 4, 5 and 7 are still a draft — written down so the next piece has a shape to
 fit, and so a mod author can read where this is going.
 
@@ -330,6 +331,117 @@ run wears a look.
 applied first and the explicit `set` wins. That notice waits with the reader,
 because only the record reader knows which of its paths are slots.
 
+### 4.6 New records
+
+**Status: design only.** The parser does not read `new` or `from` yet, so
+such a file reports `OverlayBroken` today, and nothing looks up a
+mod's record.
+
+A package can add a record of its own. A new record is a file in
+`records/` written in the same grammar as an overlay. Only its first lines
+differ:
+
+```text
+# override/storm-pack/records/chain_lightning.txt
+new   abl.storm-pack.chain_lightning          # instead of `record`: a name nothing has yet
+from  abl.sith_warrior.force_lightning        # optional: start as a copy of this record
+check cooldown 15.0                           # a guard on the copied record (below)
+set   cooldown 20.0
+set   max_range 20.0
+```
+
+A new `npp.` record can also take a `look` line, the same way an overlay does
+(4.5).
+
+| line | meaning |
+|---|---|
+| `new <fqn>` | The record this file creates. It replaces `record`: a file has exactly one of the two, first, once. |
+| `from <fqn>` | Optional; it must come straight after `new` if it is present. The new record starts as a copy of this one. Without it the record starts empty. |
+
+Every other line means what it means in an overlay (4.2): `set`, `add`,
+`remove`, `look` and `check` work on the new record's fields. `unset`
+and `disable` make no sense in the file that creates the record, and a
+file that uses either is reported as `OverlayBroken`.
+
+**Text, never the game's binary format.** A new record is never written as
+bucket or prototype bytes. The text is parsed straight into the field tree
+(`fmt_swtor::gom::fields::Fields`) that the game's own records decode into,
+and the record lookup hands it out beside them (4.4). Engine code never sees
+a game record's bytes, only its `Fields`, so nothing downstream can tell the
+two apart, and no bucket writer is needed. This works for the reasons the
+overlay grammar works: an author can write the file by hand, a diff of it
+can be read, and every error has a line number. Names and references are resolved when
+the record loads, so a patch that renumbers ids breaks nothing.
+
+**The name says whose it is.** A new record's fqn is
+`<kind>.<package id>.<rest>`. The kind is one the game already uses (`npc`, `npp`,
+`abl`, …), because the reader for that kind decides what the record does,
+and the second part is the `id` from the package's `mod.txt` (§2).
+Package ids can contain dots, so the test is a prefix match: the
+name starts with the kind, a dot, the package's own id and another dot.
+Two packages can never create the same name, and anyone who reads the name
+can tell which mod made it. A name that does not follow this pattern
+is `RecordOutsidePackage` and the file is skipped. A name the game already
+has is `RecordExists` and the file is skipped. Editing a game record is what
+`record` is for, and `new` never shadows one.
+
+**`from` is how a record stays small.** A game record carries many fields, and
+most of them have no name yet (4.3). A copy keeps every field the
+copied record has, including the ones nobody can name, so the file only
+needs the lines that differ. Rules:
+
+- The copy is the source record as the packages loaded **before** this one
+  leave it: the base game, with their overlays applied. Overlays from this
+  package or from later ones are not included in the copy. They can still edit the new
+  record itself by its own name.
+- `from` may name another package's new record if that package loads
+  earlier (`after` or `requires`, §3). If the source is missing, or loads
+  later, the result is `RecordFromMissing` and the file is skipped.
+- `check` lines are tested against the copy, before any `set` in the file.
+  They work as patch guards (4.4): a game update that changes the copied record
+  makes the new record stale (`OverlayStale`), so it is not built from a
+  source that has changed under it. The whole file is skipped.
+- A copy is taken once. A record copied from one that is itself a copy is
+  fine, but a cycle (`a` from `b`, `b` from `a`) is `RecordFromCycle` and
+  every file in the cycle is skipped.
+
+Without `from`, the record has only the fields the file sets. The reader for
+that kind decides whether this is enough. A missing field the reader needs is
+reported as `RecordIncomplete` when the record is read, not when the file is parsed,
+because only the reader knows which fields it requires.
+
+**Ids.** The engine refers to records by 64-bit id as well as by name, so a new record
+needs an id too. Its id is worked out from its fqn by a fixed hash and placed in
+a range that `tor check` confirms the install does not use. The same name
+always gives the same id, on every machine and across game patches, so a save
+or another mod can store it. Mod files never contain a numeric id: other
+records refer to a new record by name (`ref abl.storm-pack.chain_lightning`), the
+same way they refer to the game's records.
+
+**After it is created** a new record is like any other record:
+
+- A later package can edit it with an ordinary `record` overlay, guards
+  and `disable` included.
+- Nothing in the game points to a new record by itself. A new NPC appears only when an overlay
+  on a spawner (or a quest step, or a conversation) references it, and a
+  new ability is used only when a package or a class bar lists it. So new
+  records and overlays ship together, and new records need overlays to work.
+- A record can only do what its kind's reader already does with the fields
+  it is given. A new ability whose effects the combat code does not
+  handle is a valid record that does nothing. New behaviour is still engine
+  code (§8).
+- Two files in one package that create the same fqn are reported as `RecordDuplicate`,
+  and neither file loads. Because the fqn contains the package id, this can only
+  happen inside a single package.
+
+**Where the engine has to change** for this to run (this does not change the format):
+`swtor_world::catalog::PrototypeCatalog` is where records are found by name
+and by id, so mod records join its indexes. The few places that read
+buckets directly instead of asking the catalog (`tor`'s record listings,
+the Flash HUD's colour table) have to move onto the catalog so they see mod
+records too. Display text, such as an NPC's on-screen name, waits for a
+package string table (§9).
+
 ## 5. Data patches
 
 OpenHero's own text data — the motion vocabulary, rotations, control profiles
@@ -385,6 +497,12 @@ rather than a package, so neither is repeated here.
 | `OverlayStale { file, path, expected, found }` (**planned**) | a `check` failed; the file is skipped |
 | `OverlayUnguarded { file }` | an overlay with no `check` line, listed so it is known. Informational: `tor check` exits 0 |
 | `OverlayBadValue { file, path, message }` (**planned**) | wrong type, unknown enum member, unresolvable `ref`; that line is skipped |
+| `RecordOutsidePackage { file, record }` (**planned**) | a `new` name that does not start with `<kind>.<package id>.`; the file is skipped (4.6) |
+| `RecordExists { file, record }` (**planned**) | a `new` name the game already has; the file is skipped |
+| `RecordDuplicate { record, files }` (**planned**) | two files in one package create the same name; neither loads |
+| `RecordFromMissing { file, from }` (**planned**) | the `from` record is not there, or its package loads later; the file is skipped |
+| `RecordFromCycle { records }` (**planned**) | `from` lines form a cycle; every file in it is skipped |
+| `RecordIncomplete { record, field }` (**planned**) | the reader needs a field the new record does not have; reported when the record is read |
 
 ## 7. A worked package
 
@@ -437,11 +555,13 @@ a peer on the stock game that `sith-tuning` can change the sim.
 
 ## 8. What this still cannot do
 
-- **Add or remove a record** in a bucket. A bucket's layout is fixed; only
-  fields of a record that already exists can change (`disable` makes one
-  absent, which is an engine view, not a file edit). Adding records needs a
-  bucket writer, which is the same work as §14's "readers that can write
-  back".
+- **Add or remove a record in a bucket.** A bucket's layout is fixed, and no
+  package ever writes the game's files. `disable` makes a record absent,
+  which changes what the engine sees, not the file. A package's own
+  records (4.6) live beside the game's in the record lookup, never inside a
+  bucket, so this needs no bucket writer. A writer that produces the game's
+  own format is still §14's "readers that can write back", and only a future
+  editor needs it.
 - **Change behaviour by itself.** A package supplies values and, later,
   data patches. A new rule is Rust in `play`/`sim`/`viewer`, switched on by
   an option (§0). A scripting host (Rhai, WASM) is deferred until an extra
@@ -464,6 +584,13 @@ a peer on the stock game that `sith-tuning` can change the sim.
   than a handful of packages exist.
 - Whether `look` should also cover the player's own appearance record from
   a package, which would make a saved face shareable as a mod.
+- Where a new record's display text comes from (4.6). Proposed: a package
+  string table, `strings/*.txt`, keyed by the package's own names, checked
+  before the game's tables, and a value form such as `text "Chain Lightning"`
+  that adds an entry to it.
+- Which id range new records use (4.6). It has to be one that a sweep of the
+  whole install shows to be empty, and `tor check` keeps confirming that
+  after each patch.
 - How eagerly overlays apply: on every record lookup (simple, and content
   keying keeps the cost in the read) or cached per mod set (faster, one more
   thing to invalidate).
