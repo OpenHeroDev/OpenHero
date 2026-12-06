@@ -240,7 +240,7 @@ is a change inside that function, not a new subsystem:
   `ImageNode` in the same place. That alone makes the window frame the game's.
 - Each row becomes a `Node` with a plate image and a `Text` child, so the text
   and the plate share a rectangle and the plate can be tinted.
-- A row's state is already in `hud::Menu { rows }`: the cursor is the marked
+- A row's state is already in `viewer_hud::Menu { rows }`: the cursor is the marked
   line. Highlighting becomes "tint the plate of row `cursor`", which is one
   query over `Part(Kind::MenuRow(i))`.
 - Mouse: a row is a `Button` with `Interaction`, and Bevy's picking answers

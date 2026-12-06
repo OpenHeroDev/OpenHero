@@ -689,7 +689,7 @@ Agreed next work, in order (what the first vertical slices need first):
    (item 4), then this encounter's own plan — an NPC's hit points, stats
    and ability list from its records.
 
-4. **The interface** (`viewer::hud`, `input::options`): one model built
+4. **The interface** (`viewer_hud::Model`, `input::options`): one model built
    from the game each frame and one screen that draws it, so every later
    slice has somewhere to be read and clicked. The bars, the options
    screen, the dialogue wheel, the subtitles and the area picker are
@@ -921,7 +921,7 @@ brought SWTOR data into KJK; here each slice also builds what draws it.
    the same work.
 5. **The interface**: every frame, bar and screen the player reads, drawn
    from the game's own state and tested without a window
-   (`viewer::hud::Model`). It covers the player's and the target's health,
+   (`viewer_hud::Model`). It covers the player's and the target's health,
    the ability bars, a cast bar with its interrupt window, buffs and
    debuffs with their time left, the character sheet, the inventory, the
    journal and the map. Positions are data, so an imported SWTOR layout
@@ -1098,14 +1098,14 @@ draggable, closeable secondary windows. When the HUD runs, the viewer's own
 combat panels hide; conversations, menus and the area picker stay the viewer's
 own.
 
-Open: in `flash-hud-complete`, buff and debuff trays (`as.GetsEffect`),
-cast interrupt and cancel outcomes (`CBT_OUTCOME_INTERUPPTED` and
-`CBT_OUTCOME_CANCELLED`), Target of Target, combat chat lines, ability
-description token formatting (`ablDescriptionTokens`), 72 unlocked quickbar
-slots with drag-and-drop swapping, Mission Log journal entries and
-track/abandon/reset actions, Character Sheet stats and starter equipment,
-real SWTOR area map textures, stretched tab-header text counter-scaling,
-an on-disk SWF conversion cache, and idle frame skipping are wired and need
+Open: buff and debuff trays (`as.GetsEffect`), cast interrupt and cancel
+outcomes (`CBT_OUTCOME_INTERUPPTED` and `CBT_OUTCOME_CANCELLED`), Target of
+Target, combat chat lines, ability description token formatting
+(`ablDescriptionTokens`), 72 unlocked quickbar slots with drag-and-drop
+swapping, Mission Log journal entries and track/abandon/reset actions,
+Character Sheet stats and starter equipment, real SWTOR area map textures,
+stretched tab-header text counter-scaling, an on-disk SWF conversion cache,
+and idle frame skipping are wired on `main` (merged as `a6df93d`) and need
 live visual verification in a window. SWTOR's own vector fonts load from
 `/resources/gfx/fonts/swtor_fonts.gfx` into Ruffle's device-font table for the
 Flash HUD, and `SWTOREuro` is encoded to TrueType in memory for Bevy's own UI

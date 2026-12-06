@@ -1,19 +1,23 @@
 # Handoff: joining the interface's art to its movies
 
-Written on 2026-12-01 to hand this work to another agent. The work is paused
-with nothing committed.
+Written on 2026-12-01 to hand this work to another agent. **The work has
+since landed on `main`**: the movie reader and sprite table are in `f8213fa`,
+the options window in `292e2de` and the player frame in `2a994eb`. The paths
+below are the ones the work used on its own checkout; the code now lives in
+`crates/viewer_hud`.
 
 ## Where the work is
 
-- Project: `/path/to/OpenHero-ui`, branch `interface`.
-- Uncommitted: `crates/cli/src/main.rs`, `crates/fmt_swtor/src/lib.rs`,
-  `crates/viewer/src/hud.rs`, `crates/viewer/src/main.rs`, `data/ui/pictures.txt`
-  modified; `crates/fmt_swtor/src/gfx.rs`, `crates/viewer/src/uiart.rs`,
-  `data/ui/sprites.txt` new.
+- Landed on `main`. The separate `/path/to/OpenHero-ui` checkout and its
+  `interface` branch are gone.
+- The files are `crates/fmt_swtor/src/gfx.rs`, `crates/cli/src/main.rs`
+  (`tor gfx`), `crates/viewer_hud/src/uiart.rs` and
+  `crates/viewer_hud/src/lib.rs`, plus `data/ui/pictures.txt` and
+  `data/ui/sprites.txt`.
 - The game install used for every number here:
   `OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic"`.
-- The host cannot build the viewer. Use the `kjk-dev` distrobox and
-  `CARGO_INCREMENTAL=0`.
+- The 2026-12-01 host could not build the viewer; it used the `kjk-dev`
+  distrobox with `CARGO_INCREMENTAL=0`.
 
 ## What the interface files are
 
@@ -183,10 +187,10 @@ ever.
   the two symbol tests.
 - `crates/cli/src/main.rs`: `tor gfx --link` (`gfx_link`), the symbol column in
   `--layout`, and the usage line.
-- `crates/viewer/src/uiart.rs`: `SPRITES`, `read_sprites`, `crop`, the sprite
-  load loop and the start-up count.
-- `crates/viewer/src/hud.rs`: the ability slot asks for `slot.frame` and falls
-  back to `frame.rounded`.
+- `crates/viewer_hud/src/uiart.rs`: `SPRITES`, `read_sprites`, `crop`, the
+  sprite load loop and the start-up count.
+- `crates/viewer_hud/src/lib.rs`: the ability slot asks for `slot.frame` and
+  falls back to `frame.rounded`.
 - `data/ui/sprites.txt`: the cut table, with the source of its one line written
   in the comment.
 - `/tmp/ui`: throwaway probes (`link.py`, `probe_shapes.py`, `hashprobe.py`),

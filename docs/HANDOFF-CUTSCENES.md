@@ -1,8 +1,8 @@
 # Cutscene audit handoff
 
-This note records where the cutscene audit work stood on 2 December 2026 after the `cutscene-audit-fixes` branch was prepared. It lists the fixes completed in code and the remaining items that require reading a live Star Wars The Old Republic install or adding renderer and audio systems.
+This note records where the cutscene audit work stood on 2 December 2026; the `cutscene-audit-fixes` work has since landed on `main`. It lists the fixes and the remaining items that require reading a live Star Wars The Old Republic install or adding renderer and audio systems.
 
-## Completed on `cutscene-audit-fixes`
+## Completed on `cutscene-audit-fixes` (now on `main`)
 
 ### Track conditions and keyframe parsing
 

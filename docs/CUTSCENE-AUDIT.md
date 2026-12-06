@@ -7,10 +7,10 @@ the viewer's conversation code assume. Run it with
 
 What it read: 10,537 conversations, 622,650 nodes, 97,931 link nodes, 685,064
 links, 384,589 lines, and 1,372,225 timeline actions (223,492 of them named
-something the director does not handle; 281,868 did before this branch). The notes in `docs/REFERENCES.md` say 17,081
+something the director does not handle; 281,868 did before the fixes landed). The notes in `docs/REFERENCES.md` say 17,081
 conversation prototypes; this install holds 10,537, so that figure is stale.
 
-## What the `cutscene-audit` branch fixes
+## What the `cutscene-audit` work changed (now on `main`)
 
 - `Move Camera To Mark` is a camera action now, and its pan length comes from
   `cameramoveduration` (or `camerarotateduration`). A `Set Camera` with

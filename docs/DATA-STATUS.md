@@ -5,36 +5,34 @@ audit counted, whether a reader takes it and whether the engine then uses
 what the reader returns. It also gives a percentage for each item and an
 overall figure.
 
-It is an interpretation of two surveys made on 2026-12-03 and checked
-against the code at `f3e3a98`, on the `data-implementation` branch. That
-branch reads each texture's sampler state, which the first survey found
-missing. The `qst` row is checked again at `c55b0f2`, where the mission
-reader takes thirty of that kind's fields instead of ten. The surveys are `docs/census/fields-report.txt`
-and `docs/census/xml-report.txt`, with the per-kind field lists in
-`docs/census/fields-by-kind.txt`. The whole-file census is
-`docs/DATA-UNKNOWNS.md`.
+It is an interpretation of two surveys made on 2026-12-03. The per-kind read
+counts were rechecked on 2026-12-06 against `main` at `7981b30`, which
+supersedes the branch checks earlier drafts named. The surveys are
+`docs/census/fields-report.txt` and `docs/census/xml-report.txt`, with the
+per-kind field lists in `docs/census/fields-by-kind.txt`. The whole-file
+census is `docs/DATA-UNKNOWNS.md`.
 
 ## The headline
 
 | what was counted | share implemented | how it was counted |
 |---|---|---|
 | File formats | 95% | weighted by file count, 812,754 files |
-| Game object kinds | 16% | mean of each kind's read fields, the 41 kinds below |
-| Game object fields | 4% | 155 field ids read of 3,904 |
+| Game object kinds | 36% | mean of each kind's read fields, the 41 kinds below |
+| Game object fields | 10% | 409 field ids read of 3,904 |
 | XML items | 33% | 1,028 elements and attributes read of 3,087 |
-| Overall | 37% | the mean of the four rows above |
+| Overall | 44% | the mean of the four rows above |
 
 The format figure is high because four families hold most of the files.
 Textures, models, clips and string tables are read and drawn, and they come
-to 727,647 of the 812,754 entries. The object and field figures are low
-because most records describe systems the engine has not built yet. Items,
-conditions, crafting, achievements, phases and the effect system are the
-large ones.
+to 727,647 of the 812,754 entries. The object and field figures are still
+low because most records describe systems the engine has not built yet.
+Items, conditions, crafting, achievements and phases each read their
+identifying fields but not the behaviour behind them.
 
-The same four rows weighted by how much data each item carries give 42%. The
-two figures say different things and both are true. The engine handles most
-of the install by volume, and it handles few of the distinct things the
-install describes.
+The four rows count different units and are not averaged into one figure
+here. Weighted by how often a field is actually read, 38% of all field reads
+are fields OpenHero names. The engine handles most of the install by volume
+and still fewer of the distinct things the install describes.
 
 ## How the percentages are defined
 
@@ -109,8 +107,8 @@ Each family the engine reads has its own path, and none of them needed a
 shared loader: `Library::sampler` reads a texture's `.tex`,
 `appearance::dye_palette` reads a garment dye's `<Palette>`, and
 `library_clip` reads a body's clip library. The shared loader file
-`crates/swtor_world/src/extras.rs` therefore had no callers, and this
-branch deletes it rather than leave it to imply one.
+`crates/swtor_world/src/extras.rs` therefore had no callers, and it was
+deleted in `7f5bfbc` rather than left to imply one.
 
 A format can also be used without its `fmt_swtor` reader. The Flash HUD
 parses the real GUI profile with its own function, and `sfx.rs` scans
@@ -124,46 +122,46 @@ the census's count of that kind's fields mentioned in OpenHero.
 
 | kind | objects | fields | read | % | engine use |
 |---|---|---|---|---|---|
-| `abl` | 144,065 | 147 | 40 | 27 | used for abilities and their scripts |
-| `itm` | 131,396 | 97 | 5 | 5 | not used; only item model names are read from equipment lists |
-| `spn` | 81,329 | 50 | 3 | 6 | used for placement; idle, entry and encounter fields unread |
-| `ipp` | 63,190 | 14 | 6 | 43 | not used |
-| `npc` | 54,464 | 75 | 16 | 21 | partly; appearance and equipment only |
+| `abl` | 144,065 | 147 | 45 | 31 | used for abilities and their scripts, including description tokens |
+| `itm` | 131,396 | 97 | 25 | 26 | partly; appearance links, slot types, icons, quality and worn stats feed equipment and the character sheet; no loot, vendor or inventory model |
+| `spn` | 81,329 | 50 | 6 | 12 | used for placement; idle and entry animation fields are read |
+| `ipp` | 63,190 | 14 | 10 | 71 | partly; links items to appearances, colour schemes and sound overrides |
+| `npc` | 54,464 | 75 | 30 | 40 | partly; appearance, equipment, level and loot package references |
 | `hyd` | 34,823 | 45 | 17 | 38 | not used; client settings tree |
-| `plc` | 23,309 | 54 | 5 | 9 | used for placeables |
-| `npp` | 21,581 | 19 | 8 | 42 | used for NPC looks |
-| `epp` | 20,655 | 24 | 7 | 29 | used for ability effect scripts |
-| `cnd` | 20,153 | 113 | 3 | 3 | not used; conversation conditions are read from `cnv` instead |
-| `schem` | 17,764 | 35 | 0 | 0 | not used; crafting |
-| `mpn` | 15,953 | 23 | 3 | 13 | not used; world map notes |
-| `dyn` | 13,698 | 30 | 0 | 0 | not used |
-| `enc` | 12,201 | 25 | 1 | 4 | partly; aggro and music unread |
-| `cnv` | 10,752 | 162 | 42 | 26 | used for the conversation system |
-| `qst` | 9,463 | 221 | 30 | 14 | used for missions: title, level, steps, tasks and objectives |
+| `plc` | 23,309 | 54 | 9 | 17 | used for placeables, including the paths they loop on |
+| `npp` | 21,581 | 19 | 11 | 58 | used for NPC looks, sound packages and soundset overrides |
+| `epp` | 20,655 | 24 | 21 | 88 | used for ability effect scripts |
+| `cnd` | 20,153 | 113 | 20 | 18 | used; condition trees decode and evaluate in `swtor_world::conditions` |
+| `schem` | 17,764 | 35 | 7 | 20 | decoded; profession, item and material fields are read, nothing crafts yet |
+| `mpn` | 15,953 | 23 | 10 | 43 | decoded; notes carry icons, links and visibility conditions; no map screen |
+| `dyn` | 13,698 | 30 | 8 | 27 | decoded; dynamic object visual states are read, nothing consumes them |
+| `enc` | 12,201 | 25 | 7 | 28 | partly; encounter aggro and music fields are read; encounter spawning is not |
+| `cnv` | 10,752 | 162 | 51 | 31 | used for the conversation system |
+| `qst` | 9,463 | 221 | 33 | 15 | used for missions: title, level, steps, tasks and objectives |
 | `stg` | 7,991 | 40 | 16 | 40 | used for cutscene stages |
-| `ach` | 7,539 | 45 | 3 | 7 | not used |
-| `cos` | 7,146 | 12 | 3 | 25 | not used; costume variants |
+| `ach` | 7,539 | 45 | 9 | 20 | decoded; ids and discovery conditions are read; no achievements screen |
+| `cos` | 7,146 | 12 | 10 | 83 | decoded; cosmetic variant records are read; no costume system |
 | `apn` | 4,840 | 14 | 9 | 64 | one reference; package nodes |
-| `dec` | 4,615 | 26 | 0 | 0 | one reference; stronghold decorations |
-| `cdx` | 3,963 | 14 | 3 | 21 | not used; codex |
-| `pth` | 2,460 | 8 | 0 | 0 | not used; patrol paths |
-| `phs` | 2,172 | 33 | 0 | 0 | not used; area phases |
-| `class` | 2,120 | 27 | 3 | 11 | used for class kits |
+| `dec` | 4,615 | 26 | 8 | 31 | decoded; name, item and model fields are read; no strongholds |
+| `cdx` | 3,963 | 14 | 8 | 57 | decoded; codex entries are read; no codex screen |
+| `pth` | 2,460 | 8 | 7 | 88 | used; placeables follow the closed paths their spawn rows name |
+| `phs` | 2,172 | 33 | 8 | 24 | decoded; phase names, exit notes and class requirements are read; no phase switching |
+| `class` | 2,120 | 27 | 14 | 52 | used for class kits |
 | `apc` | 1,749 | 28 | 11 | 39 | used for ability packages and levels |
-| `tal` | 1,210 | 25 | 3 | 12 | not used; talent tree |
+| `tal` | 1,210 | 25 | 9 | 36 | decoded; ranks and icons are read; no talents |
 | `dynamic` | 1,152 | 13 | 0 | 0 | not used |
-| `table` | 846 | 2,285 | 3 | 0 | not used; large numeric tables |
-| `tax` | 625 | 11 | 0 | 0 | not used; taxi routes |
-| `world` | 445 | 38 | 3 | 8 | partly |
-| `emt` | 361 | 23 | 0 | 0 | not used; emotes |
+| `table` | 846 | 2,285 | 31 | 1 | partly; the combat and rating tables are read, the rest are not |
+| `tax` | 625 | 11 | 8 | 73 | decoded; taxi routes are read; no taxi travel |
+| `world` | 445 | 38 | 15 | 39 | partly; area ids, map names and page coordinates are read |
+| `emt` | 361 | 23 | 7 | 30 | decoded; emote commands and appearances are read; emotes are not played |
 | `lky` | 219 | 11 | 3 | 27 | not used; deep links |
 | `pcs` | 214 | 21 | 7 | 33 | not used |
-| `nco` | 187 | 24 | 3 | 13 | not used; companion influence |
+| `nco` | 187 | 24 | 9 | 38 | decoded; influence and contact fields are read; no companion system |
 | `mrp` | 174 | 26 | 0 | 0 | not used; item morphs |
 | `spvp` | 143 | 60 | 0 | 0 | not used; space PvP |
 | `svy` | 78 | 18 | 3 | 17 | not used; survey nodes |
 | `dth` | 68 | 4 | 0 | 0 | not used; space death effects |
-| `dis` | 48 | 17 | 0 | 0 | not used; discipline role data |
+| `dis` | 48 | 17 | 7 | 41 | partly; discipline icons, roles and package names are read |
 | `cam` | 44 | 12 | 8 | 67 | used for the camera table |
 
 Beyond these, the report lists 484 single-object space-combat tables and
@@ -171,8 +169,8 @@ nine kinds of five objects or fewer. Each space-combat table reads one
 field of twelve to fifteen. None of them is worth work until space combat
 is built.
 
-The mean across the 41 kinds above is 16%, and weighting each kind by its
-field count gives 6%.
+The mean across the 41 kinds above is 36%, and weighting each kind by its
+field count gives 13%.
 
 ## Fields inside game objects
 
@@ -180,16 +178,16 @@ The survey found 3,904 distinct field ids and read all 726,494 objects.
 
 | fields | what they are | % |
 |---|---|---|
-| 155 | mentioned by OpenHero, 29,117,322 uses | 4 |
-| 3,641 | named by the emu's field list, read by nothing, 54,245,305 uses | 0 |
+| 409 | mentioned by OpenHero, 31,916,477 uses | 10 |
+| 3,387 | named by the emu's field list, read by nothing, 51,446,150 uses | 0 |
 | 108 | no name at all, 97,825 uses | 0 |
 
-The rows are the survey's own counts, and they add up to the 3,904 distinct
-fields it found. OpenHero names 175 field ids today, twenty more than the
-survey saw, because the mission reader takes twenty more `qst` fields. The
-field figure stays at 4%.
+The rows add up to the 3,904 distinct fields the survey found. The recheck
+counts a field as read when its id appears in the tree, which is narrower
+than the survey's id-or-name test: 409 ids are read now, 254 more than the
+survey saw, and the field figure is 10%.
 
-Weighted by how often a field is read, 35% of all field reads are fields we
+Weighted by how often a field is read, 38% of all field reads are fields we
 mention. The rest is the gap.
 
 The 108 unnamed fields are small. Eighty-seven of them sit in single
@@ -201,19 +199,10 @@ tables. Three matter:
 - The 35 `chase` objects carry ten unnamed numbers that look like chase
   camera tuning.
 
-The named fields that block work already planned:
-
-- **Body and animation.** `npcIdleAnimationClass` on 31,422 NPCs,
-  `npcTemplateVisualDataScaleAdjustment` on 54,463, `spnIdleAnimationIndices`,
-  `spnEntryAnimation`.
-- **Sound.** `nppMovementSoundsetOverride`, `nppSoundPackage`,
-  `nppArmorSoundsetOverride`.
-- **Levels and fight endings.** `npcMaxLevel`, `npcLevelOffset`,
-  `npcLevelScalingMinLevel`, `npcLevelScalingMaxLevel`, `npcAggressive`,
-  `spnEncounterAggroDelayMin`, `spnEncounterAggroDelayMax`,
-  `spnEncounterMusicCombatMain`.
-- **Abilities.** The effect parameter maps on 86,552 effects and
-  `effConditionName`.
+The named fields the 2026-12-03 report called blockers are now read: the NPC
+and spawner animation fields, the soundset overrides, the NPC level and loot
+fields, and the encounter aggro and music fields. One blocker is left: the
+effect parameter maps on 86,552 effects and `effConditionName`.
 
 ## Fields inside XML
 
@@ -261,31 +250,25 @@ items. The XML form is read by `appearance_xml` and used by nothing.
 
 ## What to wire next
 
-Character specifications, sampler state and dye palettes are wired. What
-is left:
+Character specifications, sampler state, dye palettes and conditions are
+wired. What is left:
 
-1. **Items and item appearances.** `itm` and `ipp` are the largest unread
-   kinds and they block equipment, loot, stats and gear looks. The GOM
-   decoder already takes both, so this is a field map and a stat model.
-2. **Conditions.** Twenty thousand `cnd` objects gate conversation choices
-   and quests. Without them a conversation looks right and branches wrong.
-3. **Environment materials as a drawn layer.** Fifty-one files describe the
+1. **Items.** `itm` and `ipp` read appearance links, slot types, icons,
+   quality and worn stats, but there is no loot, vendor or inventory model
+   behind them.
+2. **Environment materials as a drawn layer.** Fifty-one files describe the
    second layer over floors and walls. The `tor` command reads them and the
-   viewer draws neither layer.
-4. **Particles.** `fxnode` is read and 1.79 GB of effect graph waits for a
-   renderer. This is the largest visual gain left, and it needs the `.prt`
-   path data as well as the XML.
-5. **Terrain in the viewer.** The reader and the tile layout work, so this
-   is drawing work and not format work. The viewer needs a mesh per tile
-   and the tile's texture layers.
-6. **Phases, achievements and the codex.** Missions are read and advance:
+   viewer draws neither layer on a wall or a floor.
+3. **Effect graphs.** `.fxspec` and `.prt` effects render in combat, but the
+   22,595 `nodeWClasses` effect-graph files are still read by nothing.
+4. **Phases, achievements and the codex.** Missions are read and advance:
    a conversation's start node follows the step, a kill or an interaction
    ticks a task, and `tor quest` prints and walks one. What a mission's own
    events run (its Hydra hooks), its rewards and its contacts are not read
    for use. Area phases (`phs`), achievements (`ach`) and the codex
-   (`cdx`) wait on a journal and its screen, which another session builds.
+   (`cdx`) decode, but nothing switches a phase or draws a journal screen.
 
-Housekeeping: `crates/swtor_world/src/extras.rs` is deleted on this branch.
+Housekeeping: `crates/swtor_world/src/extras.rs` was deleted in `7f5bfbc`.
 A second, unused path to the same XML makes a format look wired when it is
 not.
 

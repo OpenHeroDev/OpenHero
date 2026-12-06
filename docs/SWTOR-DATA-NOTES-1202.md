@@ -5,16 +5,15 @@ local install at
 `/path/to/Star Wars - The Old Republic`
 (62 GB, 101 `.tor` files, 812,754 entries, 111.99 GB unpacked, `OPENHERO_GAME_DIR`).
 
-Worktree `/path/to/OpenHero-indexes`, branch
-`client-indexes`, **not merged, not pushed**. Commits:
+Worktree `/path/to/OpenHero-indexes`, branch `client-indexes`, since merged
+into `main`. Commits:
 
 - `de6305b` reads the game object index instead of sweeping every entry.
 - `d3f16a3` reads the environment blends and corrects how many there are.
 - `99c6021` names the blends and counts them from zero.
 
-The audit document `docs/DATA-UNKNOWNS.md` is on this branch and was also
-committed to main as `ee5666c`, together with the two example programs that
-produced it (`tor_vfs/examples/census.rs`, `cli/examples/readers.rs`).
+The audit document `docs/DATA-UNKNOWNS.md` was committed to `main` as
+`ee5666c`, together with the two example programs that produced it (`tor_vfs/examples/census.rs`, `cli/examples/readers.rs`).
 
 ## The audit, in short
 

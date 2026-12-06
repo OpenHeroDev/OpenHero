@@ -56,19 +56,20 @@ each reader takes and what the engine then does with it.
 | what was counted | share implemented |
 |---|---|
 | File formats, weighted by file count | 95% |
-| Game object kinds, by the fields each kind reads | 16% |
-| Game object fields, by field id | 4% |
+| Game object kinds, by the fields each kind reads | 36% |
+| Game object fields, by field id | 10% |
 | XML items, by element and attribute | 33% |
-| Overall | 37% |
+| Overall | 44% |
 
 The format figure is high because textures, models, clips and string tables
 hold most of the files, and the engine reads and draws all of them. The
-object and field figures are low because most records describe systems the
-engine has not built yet: items, conditions, crafting, achievements, phases,
-and the whole effect system. A format that is read but not used scores half,
-so the distance between the two rows is real work rather than a counting
-trick. Weighted by how much data each item carries, the same four rows give
-42%.
+object and field figures are still low because most records describe
+systems the engine has not built yet: items, crafting, achievements, phases
+and the effect system each read their identifying fields but none of the
+behaviour behind them. A format that is read but not used scores half, so
+the distance between the two rows is real work rather than a counting
+trick. Weighted by how often a field is actually read, 38% of all field
+reads are fields OpenHero names.
 
 The last pass of the audit read three more things from the install. Each
 texture's sampler state comes from the `.tex` file beside it, each garment

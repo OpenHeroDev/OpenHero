@@ -3,7 +3,7 @@
 ## Worktree and Build State
 
 - **Worktree**: `/run/media/system/HD2/working files/OpenHero-combat-vfx`
-- **Branch**: `combat-visuals-complete` (branched from `main` at `883799b`; committed, not merged)
+- **Branch**: `combat-visuals-complete`, branched from `main` at `883799b` and merged into `main` at `615e22c`
 - **Incremental build**: Run `./scripts/viewer-quick.sh` from `/run/media/system/HD2/working files/OpenHero-combat-vfx`. That script builds inside the `kjk-dev` distrobox container in 15 to 43 seconds without recompiling Bevy.
 - **Launching the viewer**: Run `./target-box/release/openhero` directly on the host so it uses the NVIDIA RTX 3060 Vulkan driver. Launching inside `distrobox enter kjk-dev` falls back to `llvmpipe` and exits.
 - **Unit tests**: Run `cargo test --release -p fmt_swtor -p swtor_world -- fx gom::epp actions sfx`. All 53 tests pass.
@@ -25,7 +25,7 @@
 
 ## Completed Follow-Up Items (2026-12-05)
 
-All 17 Priority 1 and Priority 2 items from the archive diff have now been implemented on `combat-visuals-complete`:
+All 17 Priority 1 and Priority 2 items from the archive diff have now been implemented on `combat-visuals-complete` (merged into `main` at `615e22c`):
 
 1. **Per-particle random range sampling** — Added `Range::sample` (supporting HeroEngine `bias`) and `Range::map` in `fmt_swtor::fxspec`, stored full ranges on `ResolvedEmitter` (`.InitialRotation2D`, `.DeltaRotation2D`, `.LifeSpan`, `.InitialParticleVelocity`, `.Trajectory`, `.NumberToEmit`), and sampled them per particle with a deterministic hash seed in both burst and continuous emitters.
 2. **Animated `.XScale2D` and `.YScale2D` curves** — Stored full `Curve<f32>` curves on `ResolvedEmitter` and `FxBillboard` and evaluated both axes every frame in `step_fx`.
