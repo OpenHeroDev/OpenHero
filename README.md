@@ -26,7 +26,7 @@ When the month ends, my contribution to this project ends and it's in everybody 
   tab-target camera or an action camera with a reticle, and an optional
   one-button rotation helper.
 
-The design rules are in [`docs/DESIGN.md`](docs/DESIGN.md). Sources and checks against real game files are in [`docs/REFERENCES.md`](docs/REFERENCES.md). Ability data sources are in [`docs/ABILITIES.md`](docs/ABILITIES.md). The lighting and shader findings are in [`docs/LIGHTING-AUDIT.md`](docs/LIGHTING-AUDIT.md). The combat visual effects reference is in [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md). The Scaleform and ActionScript host interface specification is in [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md). The full 22-crate performance and rewrite audit is in [`docs/OPTIMIZATION-AUDIT.md`](docs/OPTIMIZATION-AUDIT.md).
+The design rules are in [`docs/DESIGN.md`](docs/DESIGN.md). Sources and checks against real game files are in [`docs/REFERENCES.md`](docs/REFERENCES.md). Ability data sources are in [`docs/ABILITIES.md`](docs/ABILITIES.md). The lighting and shader findings are in [`docs/LIGHTING-AUDIT.md`](docs/LIGHTING-AUDIT.md). The combat visual effects reference is in [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md). The Scaleform and ActionScript host interface specification is in [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md). The full 22-crate performance and rewrite audit is in [`docs/OPTIMIZATION-AUDIT.md`](docs/OPTIMIZATION-AUDIT.md). The area doors and shuttles are in [`docs/AREA-TRANSITIONS-TRAVEL-DESIGN.md`](docs/AREA-TRANSITIONS-TRAVEL-DESIGN.md), the elevator panels in [`docs/ELEVATOR-PANELS-SPEC.md`](docs/ELEVATOR-PANELS-SPEC.md), the retail shader effects in [`docs/SHADERS-COMPLETE-SPEC.md`](docs/SHADERS-COMPLETE-SPEC.md), and the companion records in [`docs/COMPANIONS.md`](docs/COMPANIONS.md) with its [`implementation plan`](docs/COMPANION-IMPLEMENTATION-PLAN.md). The newer effect and interface audits are in [`docs/FX-PARITY-AUDIT.md`](docs/FX-PARITY-AUDIT.md), [`docs/FX-LIGHTNING-SPEC.md`](docs/FX-LIGHTNING-SPEC.md), [`docs/FX-PARTICLE-SPEC.md`](docs/FX-PARTICLE-SPEC.md), [`docs/FX-SCRIPT-RUNNER-PLAN.md`](docs/FX-SCRIPT-RUNNER-PLAN.md), [`docs/FX-G1-PLAN.md`](docs/FX-G1-PLAN.md), [`docs/FX-PARITY-HANDOFF.md`](docs/FX-PARITY-HANDOFF.md), [`docs/CHARACTER-RENDERING-PIPELINE-AUDIT.md`](docs/CHARACTER-RENDERING-PIPELINE-AUDIT.md), [`docs/UI-LATENCY-AUDIT.md`](docs/UI-LATENCY-AUDIT.md) and [`docs/EMULATOR-CROSS-REFERENCE.md`](docs/EMULATOR-CROSS-REFERENCE.md).
 
 ## Status
 
@@ -46,7 +46,9 @@ the install's own sound banks. The game's own Flash HUD runs over the view by
 default in Ruffle (set `OPENHERO_FLASH_HUD=0` to disable it), with 3D portraits,
 ability bars, tooltips, the Character Sheet, Inventory, Mission Log, World Map,
 Interface Layout Editor with profile version migration, and SWTOR's floating
-nameplate movie (`bwaui_nameplates.gfx`). A model, an area or a clip from your install can
+nameplate movie (`bwaui_nameplates.gfx`). A fresh run opens on the game's own
+character select, and each character keeps its own look, level, kit, spot and
+quest log. A model, an area or a clip from your install can
 still be shown on its own.
 
 ### Data coverage
@@ -108,9 +110,9 @@ eye, such as a palette's colours or the direction a placement is turned,
 carries a `[verify]` note and stays out of the count until someone has
 looked at it.
 
-Together the fifteen slices come to 41%.
+Together the fifteen slices come to 48%.
 
-`████████░░░░░░░░░░░░`
+`██████████░░░░░░░░░░`
 
 | # | Milestone | Progress | Where it stands |
 |---|---|---|---|
@@ -120,10 +122,10 @@ Together the fifteen slices come to 41%.
 | 4 | **One fight on the Esseles** | `███████████████░░░░░` 75% | A fight resolves with real abilities, animations, sounds, class offhand weapons, `.fxspec` and `.prt` combat visual effects (soft particles, GPU mask atlases, skinned character decals, saber trails, chained lightning, ground projectors, 3D FX sounds and projectiles) and the lightsaber blade shader. See [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md) for the combat VFX field coverage. The damage and healing tables, bonus damage, alacrity tiers, damage over time and threat are read, and live area enemies everywhere are wired to `Brain::swtor` using `chrFactionPackagesPrototype` faction attitudes, `npcAggroPackage` radii, and room encounter `aggro_group` packs. Still to do: verify a live encounter inside the Esseles flashpoint and verify ability animations and effects in a window. The fight's outcome is slice 6, so the two slices never count the same work. |
 | 5 | **The interface** | `███████████████████░` 95% | The game's own Flash HUD runs by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it) with live 3D portraits, ability icons, 72 unlocked quickbar slots with drag-and-drop swapping, cooldowns, token-formatted tooltips (`ablDescriptionTokens`), buff and debuff trays (`as.GetsEffect`), cast bars with interrupt and cancel outcomes, Target of Target, combat chat, XP progression, Character Sheet stats and starter gear, Inventory, Mission Log with journal text and quest actions, 1024px real SWTOR area maps, Interface Layout Editor with `defaultProfiles.xml` enumeration and `gui_profile_versions.xml` migration, menubar dropdowns, draggable closeable windows, an on-disk SWF cache, and idle frame skipping. The Ruffle host now binds all 14 `_root` native functions at movie startup (including circular minimap `updateIconsRound`, `verifyEmailFormat`, `decodeHyperlink*`, and `setNameplatesScreenScale`) and invokes `_root.onCustomFunctionsReady()`, parses `img://<path>[:w,h]` with 52x52 and built-in `rtt_worldmap`/`rtt_smallmap`/`rtt_minimap` defaults, handles `setLanguage` and `setVarAndCache` `fscommand` calls, defaults bare `loc:<id>` keys to the `"scaleform"` string table, decodes `.tga` textures alongside `.dds`, and hosts SWTOR's floating nameplate movie (`bwaui_nameplates.gfx`) behind the main HUD. See [`docs/FLASH-HUD-CENSUS.md`](docs/FLASH-HUD-CENSUS.md) and [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md) for the ActionScript and Scaleform specifications. The native Bevy HUD (`viewer_hud`) also draws bars, the options screen, player and party frames, 3D portraits, the dialogue wheel, subtitles and the area picker with SWTOR's own fonts. Still to do: visual verification of target cast bars, World Map closing, tab headers, minimap `updateIconsRound`, and floating nameplates, plus companion, Codex, and Achievement panel data as those gameplay systems come online. |
 | 6 | **One fight that ends** | `███░░░░░░░░░░░░░░░░░` 15% | Each enemy fights with the abilities its own record gives it, at the level and rank the record names. Its health is the install's own standard health for that level times its rank's measured share, and the avoidance and resistance it rolls are the client's own 5% against melee, ranged, tech and Force attacks. The client's rating curves are read too: a step is one item rating, and the number beside it is the value of one stat, one point of bonus damage or one point of bonus healing that rating buys. A lost fight ends in a defeat panel with a countdown, and the way back puts the player at the area's entrance with full health while the enemies let go. Still to do: accuracy and critical chance, which the install holds for no NPC, and the standard-damage key settled against one tooltip. |
-| 7 | **A mission that advances** | `██████░░░░░░░░░░░░░░` 30% | A mission is read with its title, level, flags and every step's tasks, each task's line comes from the install's string table, and the log moves to the next step when its tasks are done. A kill or an interaction ticks the tasks the record it names carries, and a conversation's start node follows the step. `tor quest` prints a mission and walks one its kills without a window. Still to do: interactive journal actions, rewards and contacts, and spawners that appear and disappear with a step. |
+| 7 | **A mission that advances** | `████████████░░░░░░░░` 60% | A mission is read with its title, level, flags and every step's tasks, each task's line comes from the install's string table, and the log moves to the next step when its tasks are done. A kill, an interaction or a conversation's own hook ticks the tasks the record it names carries, a mission's objects count only at their own step, and a conversation's start node follows the step. The mission tracker in the HUD rebuilds its list from the log, a finished task leaves the tracker in place, and trigger volumes play the scene their conditions call for. A step shows and hides its spawners, and a phased-out NPC cannot be talked to. `tor quest` prints a mission and walks one its kills without a window. Still to do: the Hydra hooks a mission runs on its own events, rewards and contacts, and the journal's own screen. |
 | 8 | **Gear and the character sheet** | `██░░░░░░░░░░░░░░░░░░` 10% | The stat sheet turns ratings into bonus damage, healing and the level 50 and 75 curves, and the client's own rating-to-stat rules are read: 17 rules over 80 levels, telling each of 73 classes which stats a rating feeds, with the install's own names for every stat. `data/combat/loadout.txt` reads real item records and feeds their `itmEquipModStats` into the sheet. No number has been checked in the game itself. Still to do: equip slots read from records instead of the file, armour, credits, a vendor, and worn gear driving the player's look. |
 | 9 | **The class's own abilities** | `██████████░░░░░░░░░░` 50% | All 8 classes and 16 advanced classes can be chosen, and each ability's package and effects are read. The Trooper's energy costs the install's own numbers, an enemy uses its package's priorities and chances, stuns and slows last the duration their effects name, guards/absorbs/pulls/heals work, each ability plays the clip its own script asks for (with channel middles repeating), and `.fxspec`/`.prt` visual effects render in combat. Still to do: experience and level, training, and remaining buffs and heals. |
-| 10 | **Two areas and the way between them** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. Place-to-place play waits on a load between areas, a mission step showing and hiding spawners, and a save that survives the trip. |
+| 10 | **Two areas and the way between them** | `██████████████░░░░░░` 70% | An area changes without leaving the program: the doors, shuttles, hangar doors and elevator panels the install's own records and scripts name lead to the area and arrival path they name, and the next area loads behind the game's loading screen. A character keeps their area, spot and quest log in their own file, so Play brings them back there, and Log Out returns to character select. A mission step shows and hides its spawners, and a phased-out NPC cannot be talked to. Still to do: taxi routes and quick travel, the ship's galaxy map, a menu of shuttle stops outside the current area, class-specific arrival paths, and a played trip from one area into the next through a door in the game's own content. |
 | 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. It sits on the ten slices above. |
 | 12 | **The starting planet** | `█████████░░░░░░░░░░░` 45% | Large outdoor areas such as Tython now load in 8 to 13 seconds and run at 52 to 60 fps on an RTX 3060, with `.hms` terrain tiles, 3-layer `.emt` splat shaders, heightfield collision, outdoor sun/skybox/fog, and two-tier prop and NPC streaming. Still to do: starting-planet class mission chains, outdoor encounter placement, and full-zone budget verification. |
 | 13 | **The content pipeline** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. `tor check` and `tor probe` are the shape its reports would take. |
@@ -491,9 +493,11 @@ without `XDG_DATA_HOME`).
 
 ### Choosing a map
 
-Run the viewer with no area named and it opens on a list of the areas in your
-install, over a plain dark background. Nothing is built behind the list. The
-practice arena is the list's first entry:
+A run with no area named opens on the game's character select. Options (Esc)
+has a Testing row with **Map Picker**, which opens a list of the areas in your
+install over a plain dark background, and `OPENHERO_CHARSELECT=0` starts on
+that list instead. Nothing is built behind the list. The practice arena is the
+list's first entry:
 
 ```bash
 ./openhero
@@ -503,11 +507,13 @@ The cursor starts on the first row. The arrow keys, PageUp, PageDown, Home and
 End move it, and Enter loads the map under the cursor. Esc quits. The map
 loads in the same window. A loading screen with the area's name comes up
 first, and it stays until the area has been built and drawn, so the window
-never shows a half-built scene. Nothing from the install is read until a map
-is picked, and the fight simulation does not run while the list is open.
+never shows a half-built scene. The fight simulation does not run while the
+list is open.
 
-Loading a second area after the first one is not in yet. To change areas,
-start the program again.
+An area load takes the last area away and builds the next one behind the
+loading screen, so the list, the doors and the character select all change
+areas without starting the program again (see
+[Doors, shuttles and elevators](#doors-shuttles-and-elevators)).
 
 Typing part of an area's name narrows the list to the areas whose name holds
 it, ignoring case. Backspace erases a letter, and Esc clears the whole filter
@@ -525,6 +531,55 @@ Each id is checked by reading its `area.dat`, so an area the install does not
 hold is left out rather than offered and then failed on. `OPENHERO_AREAS`
 points a run at another list, and a hash dictionary (`OPENHERO_NAMES` or
 `--names`) adds any area folder a patch brought in.
+
+### Character select
+
+A run with no area named opens on the game's own character select: the
+`bwaui_character_select` movie over the front end's "Character Selection"
+area, with each class's character standing in their own room.
+
+- **Play** starts the character where they were last, with their own look,
+  level, kit and quest log. A character who has not played yet starts at the
+  beginning of their class story.
+- **Create** runs the New Game flow: the class, then SWTOR's character
+  creator. Saving adds the character to the list.
+- **Delete** removes a character and their quest log once the word `DELETE`
+  is typed.
+- **Log Out** in the menubar returns to character select without starting the
+  program again.
+
+Each character is a small text file in the settings folder's `characters/`
+folder. Their area, spot, level and experience are written to it every few
+seconds while they play. The account holds 50 characters, and the list pages
+six at a time as SWTOR does. `OPENHERO_CHARSELECT=0` turns the front end off,
+and `OPENHERO_CHARSELECT_TOON=<id>` opens it on a named character.
+
+### Doors, shuttles and elevators
+
+An area's own placeables lead out of it. Using one with the interact key or a
+right-click loads the destination behind the game's loading screen, the same
+way as picking a map.
+
+- **A scripted door or shuttle.** A placeable whose hydra script has a "Travel
+  To" or "Travel to via Path" action goes to the area and arrival path it
+  names. The fleet's shuttles to the planets, and the planets' shuttles back
+  to the fleet, are of this kind.
+- **A spaceport's hangar door.** `abl.placeables.ship.shipenter` boards the
+  player's own class ship, and OpenHero remembers the area and spot the
+  player boarded from.
+- **The ship's door.** `abl.placeables.ship.exitingship` returns the player to
+  that spot, or to their faction's fleet if they did not board from a planet
+  in this session.
+
+An **elevator panel** is a placeable with a package of two or more floors
+whose floor events move the player. Using it opens the game's own elevator
+window with one button per floor. A floor cannot be picked when its event has
+no group whose conditions hold, its marker is missing, its area is not in the
+install, or the panel's `On Use` disabled it. Picking a floor fades the
+screen, runs the floor event and moves the player to its marker. Shuttle
+panels show their stops in the same window. The data and the window are in
+[`docs/ELEVATOR-PANELS-SPEC.md`](docs/ELEVATOR-PANELS-SPEC.md), and the doors
+in [`docs/AREA-TRANSITIONS-TRAVEL-DESIGN.md`](docs/AREA-TRANSITIONS-TRAVEL-DESIGN.md).
 
 #### Carrick Station
 
