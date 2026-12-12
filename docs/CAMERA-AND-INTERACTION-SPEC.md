@@ -58,12 +58,12 @@ Hovering over any targetable world entity resolves both a cursor action and a ra
 
 ## Restored Camera Settings and How to Re-Enable the Binary-Pass Settings
 
-Interactive testing showed that vertical focus height smoothing (`HeightSmoother`) lagged behind the player during upward movement such as jumping and climbing stairs. To keep the camera locked to the character while moving upward, all gameplay camera settings were restored to OpenHero's previous defaults while keeping `HeightSmoother`, `BoomState`, and `viewer::camera_view_smoothed` compiled and tested in place.
+Interactive testing showed that vertical focus height smoothing (`HeightSmoother`) lagged behind the player during upward movement such as jumping and climbing stairs. To keep the camera locked to the character while moving upward, the gameplay camera settings below were restored to OpenHero's previous defaults while keeping `HeightSmoother`, `BoomState`, and `viewer::camera_view_smoothed` compiled and tested in place.
+
+The field of view (`50.0` degrees) and pitch limit (`±85.5°`) do not affect the smoothing, so they use the binary-pass values again.
 
 | Setting | Restored Default | Binary-Pass Value | File |
 | --- | --- | --- | --- |
-| Vertical FOV (`FOV_Y`) | `45.0` degrees | `50.0` degrees | `crates/play/src/camera.rs` |
-| Pitch limit (`PITCH_LIMIT`) | `1.3` radians (`±74.5°`) | `1.4922565` radians (`±85.5°`) | `crates/play/src/camera.rs` |
 | Orbit focus height (`EYE_HEIGHT`) | `1.6` meters | `1.7` meters | `crates/play/src/camera.rs` |
 | Minimum wheel zoom (`camera_zoom_min`) | `1.5` meters | `0.0` meters | `crates/tuning/src/sets.rs`, `data/tuning/movement.txt` |
 | Maximum wheel zoom (`camera_zoom_max`) | `12.0` meters | `25.0` meters | `crates/tuning/src/sets.rs`, `data/tuning/movement.txt` |
@@ -71,7 +71,7 @@ Interactive testing showed that vertical focus height smoothing (`HeightSmoother
 
 ### How to Revert Back to the Binary-Pass Camera Settings
 
-1. In `crates/play/src/camera.rs`, set `PITCH_LIMIT = 1.4922565`, `EYE_HEIGHT = 1.7`, and `FOV_Y = 50.0`.
+1. In `crates/play/src/camera.rs`, set `EYE_HEIGHT = 1.7`.
 2. In `crates/tuning/src/sets.rs` and `data/tuning/movement.txt`, set `camera_zoom_min` to `0.0` and `camera_zoom_max` to `25.0`.
 3. In `crates/openhero/src/combat_input.rs` (`sync`), replace `camera_view(&g.rig, feet, &walk.collision)` with `viewer::camera_view_smoothed(&g.rig, feet, &walk.collision, &mut g.camera_height, &mut g.camera_boom, time.delta_secs())`.
 4. Rebuild the viewer with `scripts/viewer-quick.sh`.

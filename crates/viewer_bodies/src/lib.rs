@@ -497,6 +497,14 @@ pub fn outfit_assets(
     )
 }
 
+/// Whether a model group is the part's bare skin (its index's
+/// `SkinMaterialIndex`, given the head's skin material in its overrides). A
+/// piece with no group of its own is the model's first.
+pub fn is_skin_group(part: &viewer::appearance::Part, group: Option<u32>) -> bool {
+    part.skin_group
+        .is_some_and(|skin| group.unwrap_or(0) == skin)
+}
+
 /// Same as [`outfit_assets`], reusing skinned non-cloth part meshes across
 /// NPCs via `mesh_cache`.
 #[allow(clippy::too_many_arguments)]
@@ -648,14 +656,31 @@ pub fn outfit_assets_cached(
                 &part.overrides,
                 part.material.as_deref(),
             );
+            // A garment's bare-skin group (a revealing top's arms, a bare
+            // foot) wears the head's skin material in the character's skin.
+            let bare = is_skin_group(part, shape.group);
             // The skin paints the character's own skin map, not a material
             // the index swaps in: a head's eyes keep their eye texture.
             let is_part_skin = path == part.material.as_deref();
-            let skin_here = is_part_skin.then_some(part_skin).flatten();
-            let skin_palette_here = is_part_skin.then_some(part_skin_palette).flatten();
+            let skin_here = if bare {
+                skin
+            } else {
+                is_part_skin.then_some(part_skin).flatten()
+            };
+            let skin_palette_here = if bare {
+                skin_palette
+            } else {
+                is_part_skin.then_some(part_skin_palette).flatten()
+            };
             // A head's eyeball group takes the record's eye colour.
             let is_eye = part.slot == "head" && path != part.material.as_deref();
-            let dye = if is_eye { eye_dye } else { part_dye };
+            let dye = if is_eye {
+                eye_dye
+            } else if bare {
+                None
+            } else {
+                part_dye
+            };
             let material_at = std::time::Instant::now();
             let material = path
                 .and_then(|path| {
@@ -1382,6 +1407,8 @@ impl AreaLook {
                 };
                 let dye = if part.slot == "head" && Some(path) != part.material.as_deref() {
                     eye_dye
+                } else if is_skin_group(part, group) {
+                    None
                 } else {
                     part_dye
                 };
@@ -1420,25 +1447,33 @@ pub fn prepare_look_skins(
     let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = vec![];
     for part in &look.outfit.parts {
-        if !SKIN_SLOTS.contains(&part.slot.as_str()) {
-            continue;
-        }
-        let Some(path) = part.material.as_deref() else {
-            continue;
-        };
-        if !done.insert(path.to_ascii_lowercase()) {
-            continue;
-        }
-        let dress = viewer::materials::Dress {
-            dye: look.dyes.get(&part.slot).copied(),
-            skin: look.skin,
-            skin_palette: look.skin_palette,
-            hair: None,
-            face: (part.slot == "head").then_some(&look.face),
-            skin_by_shader: false,
-        };
-        if let Some(prepared) = viewer::materials::prepare_skin(&mut inner, install, path, dress) {
-            out.push(prepared);
+        // A head's and a hand's own material, and a garment's bare-skin
+        // group (which wears no dye).
+        let own = SKIN_SLOTS
+            .contains(&part.slot.as_str())
+            .then(|| part.material.as_deref().map(|p| (p, look.dyes.get(&part.slot).copied())))
+            .flatten();
+        let bare = part.skin_group.and_then(|group| {
+            viewer::appearance::chosen_material(Some(group), &part.overrides, None)
+                .map(|p| (p, None))
+        });
+        for (path, dye) in [own, bare].into_iter().flatten() {
+            if !done.insert(format!("{}:{dye:?}", path.to_ascii_lowercase())) {
+                continue;
+            }
+            let dress = viewer::materials::Dress {
+                dye,
+                skin: look.skin,
+                skin_palette: look.skin_palette,
+                hair: None,
+                face: (part.slot == "head").then_some(&look.face),
+                skin_by_shader: false,
+            };
+            if let Some(prepared) =
+                viewer::materials::prepare_skin(&mut inner, install, path, dress)
+            {
+                out.push(prepared);
+            }
         }
     }
     out
@@ -1489,6 +1524,7 @@ pub fn placeable_look(
                     .map(|(i, m)| (i as i32, m))
                     .collect(),
                 attachments: vec![],
+                skin_group: None,
             }],
             no_index: vec![],
             unresolved: vec![],
@@ -1931,6 +1967,13 @@ pub fn cached_clip_names(install: &tor_vfs::Install) -> &'static str {
     NAMES.get_or_init(|| swtor_world::clips::game_clip_names(install))
 }
 
+/// [`cached_clip_names`] in lower case (ASCII only, so every byte stays
+/// where it was), for [`swtor_world::clips::choose_in`].
+pub fn cached_clip_names_lower(install: &tor_vfs::Install) -> &'static str {
+    static LOWER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LOWER.get_or_init(|| cached_clip_names(install).to_ascii_lowercase())
+}
+
 /// One body type's animation set ([`body_type_set`]), built once for the
 /// run and shared by every area after it: the set only depends on the
 /// install. A loading screen's worker can build it ahead
@@ -1989,10 +2032,11 @@ pub fn saved_player_look(
 ) -> Option<AreaLook> {
     let path = character_file().filter(|path| path.is_file())?;
     let text = std::fs::read_to_string(path).ok()?;
-    let appearance = fmt_swtor::appearance::parse(&text)
+    let mut appearance = fmt_swtor::appearance::parse(&text)
         .ok()?
         .appearance()
         .ok()?;
+    filter_player_look(install, catalog, &mut appearance);
     Some(AreaLook {
         skin: viewer::appearance::skin_colour(install, &appearance),
         skin_palette: viewer::appearance::skin_palette_with_catalog(install, catalog, &appearance),
@@ -2248,6 +2292,60 @@ mod look_gender_tests {
 /// rather than a record in the install.
 pub const LOOK_PREFIX: &str = "look:";
 
+/// Changes the player's appearance before it is dressed: the host puts the
+/// gear the character wears (or the outfit shown over it) in its gear slots.
+pub type PlayerLookFilter = fn(
+    &tor_vfs::Install,
+    &viewer::talk::PrototypeCatalog,
+    &mut fmt_swtor::appearance::Appearance,
+);
+
+static PLAYER_LOOK_FILTER: std::sync::Mutex<Option<PlayerLookFilter>> =
+    std::sync::Mutex::new(None);
+
+/// What the player holds instead of their loadout's weapon: the host's
+/// answer for the weapons they have equipped (`item:<main>[+<off>]`, or
+/// `none` for empty hands), `None` to keep the loadout's.
+pub type PlayerWeaponFilter =
+    fn(&tor_vfs::Install, &viewer::talk::PrototypeCatalog) -> Option<String>;
+
+static PLAYER_WEAPON_FILTER: std::sync::Mutex<Option<PlayerWeaponFilter>> =
+    std::sync::Mutex::new(None);
+
+/// Sets the filter that picks the weapons the player's body is built with.
+pub fn set_player_weapon_filter(filter: PlayerWeaponFilter) {
+    if let Ok(mut slot) = PLAYER_WEAPON_FILTER.lock() {
+        *slot = Some(filter);
+    }
+}
+
+fn filter_player_weapons(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+) -> Option<String> {
+    let filter = PLAYER_WEAPON_FILTER.lock().ok().and_then(|f| *f)?;
+    filter(install, catalog)
+}
+
+/// Sets the filter [`player_appearance`] and the saved look's prefetch pass
+/// the player's appearance through.
+pub fn set_player_look_filter(filter: PlayerLookFilter) {
+    if let Ok(mut slot) = PLAYER_LOOK_FILTER.lock() {
+        *slot = Some(filter);
+    }
+}
+
+fn filter_player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    appearance: &mut fmt_swtor::appearance::Appearance,
+) {
+    let filter = PLAYER_LOOK_FILTER.lock().ok().and_then(|f| *f);
+    if let Some(filter) = filter {
+        filter(install, catalog, appearance);
+    }
+}
+
 /// The appearance a player record name gives: a record in the install
 /// (`npc.…`, `npp.…`), or with `look:<file>` a saved look such as the one
 /// the character creator writes.
@@ -2256,12 +2354,15 @@ pub fn player_appearance(
     catalog: &viewer::talk::PrototypeCatalog,
     name: &str,
 ) -> Result<fmt_swtor::appearance::Appearance, String> {
-    if let Some(path) = name.strip_prefix(LOOK_PREFIX) {
+    let mut appearance = if let Some(path) = name.strip_prefix(LOOK_PREFIX) {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let record = fmt_swtor::appearance::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-        return record.appearance();
-    }
-    viewer::appearance::appearance_for_record(install, catalog, name)
+        record.appearance()?
+    } else {
+        viewer::appearance::appearance_for_record(install, catalog, name)?
+    };
+    filter_player_look(install, catalog, &mut appearance);
+    Ok(appearance)
 }
 
 /// As [`dress_player`], from an appearance already read: the creator's
@@ -2416,9 +2517,14 @@ pub fn dress_unit(
         images,
     );
     step.mark("outfit assets");
-    // The player carries the loadout's weapon, not the worn record's.
-    let weapon_record = match (&game.player_weapons, id == PLAYER) {
-        (Some(record), true) => record.clone(),
+    // The player carries what they have equipped (the host's weapon
+    // filter), else the loadout's weapon, not the worn record's.
+    let worn_weapons = (id == PLAYER)
+        .then(|| filter_player_weapons(install, catalog))
+        .flatten();
+    let weapon_record = match (worn_weapons, &game.player_weapons, id == PLAYER) {
+        (Some(worn), _, true) => worn,
+        (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
     let weapons = if weapon_record == "staff:red" {
@@ -5965,6 +6071,7 @@ pub fn load_gesture_clip(
     // index for one, ~0.7 s on the frame a scene opened.
     let _ = clip_names;
     let names_list = cached_clip_names(install);
+    let names_lower = cached_clip_names_lower(install);
 
     let candidates = swtor_world::cutscene::gesture_clip_candidates(action);
     let mut loaded = None;
@@ -5978,7 +6085,8 @@ pub fn load_gesture_clip(
         .unwrap_or_default();
     for stem in candidates {
         let query = format!("{folder}/{stem}");
-        let listed = swtor_world::clips::choose(names_list.lines(), &query).map(str::to_string);
+        let listed = swtor_world::clips::choose_in(names_list, names_lower, &query)
+            .map(str::to_string);
         let from_library = || {
             let lib = library.as_deref()?;
             library_names

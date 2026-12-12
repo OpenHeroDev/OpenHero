@@ -187,6 +187,12 @@ pub struct GameData {
     currencies: Mutex<Vec<crate::panels::CurrencyEntry>>,
     /// Ability window tabs for `getsAbilityTabNames` and `getsAbilityListByTab`.
     ability_tabs: Mutex<Vec<crate::panels::AbilityTabEntry>>,
+    /// The Collections window's categories and items, once the host has read
+    /// them from the install.
+    collections: Mutex<Option<Arc<crate::collections::Collections>>>,
+    /// What the Collections window asked for last, for the count it asks for
+    /// next.
+    collection_query: Mutex<crate::collections::Query>,
 }
 
 /// Disk cache path for a converted `.swf`, keyed by converter version (`v1`),
@@ -335,6 +341,8 @@ impl GameData {
             disciplines: Mutex::default(),
             currencies: Mutex::default(),
             ability_tabs: Mutex::default(),
+            collections: Mutex::default(),
+            collection_query: Mutex::default(),
         })
     }
 
@@ -582,8 +590,15 @@ impl GameData {
                 base
             });
         }
-        let bytes = self.read(&format!("/resources/{}", parsed.path))?;
-        let image = decode_texture_rgba(&bytes, &parsed.path)?;
+        // A collection item's plate picture: the store's pictures are not in
+        // the install, so the item's own icon stands in.
+        let path = self
+            .collections()
+            .and_then(|c| c.plate_icon_for(&parsed.path))
+            .map(|icon| format!("gfx/icons/{}.dds", icon.to_ascii_lowercase()))
+            .unwrap_or_else(|| parsed.path.clone());
+        let bytes = self.read(&format!("/resources/{path}"))?;
+        let image = decode_texture_rgba(&bytes, &path)?;
         let (w, h) = parsed.target_size;
         Some(Arc::new(if w > 0 && h > 0 && (w, h) != (image.width, image.height) {
             resize(&image, w, h)
@@ -697,7 +712,57 @@ impl GameData {
     }
 
     pub fn item(&self, id: u32) -> Option<crate::panels::ItemEntry> {
+        if id >= crate::collections::PIECE_ID_BASE {
+            return self.collection_piece(id);
+        }
         self.items.lock().ok()?.get(&id).cloned()
+    }
+
+    /// Put the collection on the Collections window.
+    pub fn set_collections(&self, collections: crate::collections::Collections) {
+        if let Ok(mut guard) = self.collections.lock() {
+            *guard = Some(Arc::new(collections));
+        }
+    }
+
+    /// The collection, once the host has set it.
+    pub fn collections(&self) -> Option<Arc<crate::collections::Collections>> {
+        self.collections.lock().ok()?.clone()
+    }
+
+    /// Remember what the window asked for, and give the last question.
+    pub fn set_collection_query(&self, query: crate::collections::Query) {
+        if let Ok(mut guard) = self.collection_query.lock() {
+            *guard = query;
+        }
+    }
+
+    pub fn collection_query(&self) -> crate::collections::Query {
+        self.collection_query
+            .lock()
+            .map(|q| q.clone())
+            .unwrap_or_default()
+    }
+
+    /// A piece of a collection item as `getsItem*` knows it (the preview's
+    /// icons ask for their tooltip by the id the plate gave them).
+    fn collection_piece(&self, id: u32) -> Option<crate::panels::ItemEntry> {
+        let collections = self.collections()?;
+        let offset = id - crate::collections::PIECE_ID_BASE;
+        let per = crate::collections::MAX_PIECES as u32 + 1;
+        let item = collections.item(offset / per)?;
+        let (_, look) = collections
+            .piece_entries(item)
+            .into_iter()
+            .find(|(piece, _)| *piece == id)?;
+        Some(crate::panels::ItemEntry {
+            id,
+            name: look.name,
+            icon: look.icon,
+            quality: look.quality.max(1),
+            stack_count: 1,
+            ..Default::default()
+        })
     }
 
     pub fn set_equipped_slots(&self, slots: Vec<(u8, crate::panels::ItemEntry)>) {

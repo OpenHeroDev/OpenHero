@@ -1156,7 +1156,13 @@ impl Library {
         let mut diffuse = if diffuse_gpu.is_none() {
             material
                 .diffuse()
-                .and_then(|d| self.diffuse(files, d, opacity_path.as_deref(), max_side))
+                .and_then(|d| {
+                    let garment = matches!(
+                        shader,
+                        ShaderKind::Garment | ShaderKind::GarmentScrolling
+                    );
+                    self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
+                })
         } else {
             None
         };
@@ -1476,17 +1482,20 @@ impl Library {
     }
 
     /// The diffuse's pixels, with the rotation map's red channel as its
-    /// opacity when the material is tested or blended.
+    /// opacity when the material is tested or blended. A `garment` always
+    /// takes it from there: a garment's diffuse alpha is its shine, not a
+    /// cut-out, so a tested garment whose rotation map has no red is solid.
     fn diffuse(
         &mut self,
         files: &dyn Files,
         diffuse: &str,
         opacity: Option<&str>,
+        garment: bool,
         max_side: u32,
     ) -> Option<Arc<Decoded>> {
         let path = mat::full_path(diffuse);
         let key = format!(
-            "diffuse:{max_side}:{path}:{}",
+            "diffuse:{max_side}:{path}:{}:{garment}",
             opacity.map(mat::full_path).unwrap_or_default()
         );
         if let Some(cached) = self.textures.get(&key) {
@@ -1500,7 +1509,7 @@ impl Library {
                 // and the diffuse's own alpha holds the cut-out instead.
                 Some(opacity) => {
                     let opacity = self.raw(files, &mat::full_path(opacity), max_side)?;
-                    if carries_opacity(&opacity) {
+                    if garment || carries_opacity(&opacity) {
                         dds::with_opacity(&diffuse, &opacity).map(Arc::new)
                     } else {
                         Some(Arc::clone(&diffuse))
@@ -2524,6 +2533,31 @@ mod tests {
         // Opaque: the rotation map is not used as opacity, so the diffuse
         // keeps its own alpha.
         assert_eq!(material.diffuse.as_ref().unwrap().rgba[3], 255);
+    }
+
+    #[test]
+    fn a_tested_garment_with_no_red_in_its_rotation_map_is_solid() {
+        // A tested garment (an Imperial guard's chest) whose rotation map
+        // has no red: its diffuse alpha is shine, mostly near 0, and taken
+        // as the cut-out it hid the whole chest.
+        let garment = |derived: &str| {
+            format!(
+                "<Material><Derived>{derived}</Derived><AlphaMode>Test</AlphaMode>\
+                 <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\x_d</value></input>\
+                 <input><semantic>RotationMap1</semantic><type>texture</type><value>\\art\\x_n</value></input></Material>"
+            )
+        };
+        let files = Map::new()
+            .file("resources/art/g.mat", garment("Garment"))
+            .file("resources/art/v.mat", garment("Uber"))
+            .file("resources/art/x_d.dds", dds(2, 2, [200, 100, 50, 4]))
+            .file("resources/art/x_n.dds", dds(2, 2, [0, 128, 0, 128]));
+        let mut library = Library::default();
+        let worn = library.named(&files, r"\art\g").unwrap();
+        assert_eq!(worn.diffuse.as_ref().unwrap().rgba[3], 255);
+        // Anything else (a tree's leaf card) keeps its diffuse's cut-out.
+        let leaf = library.named(&files, r"\art\v").unwrap();
+        assert_eq!(leaf.diffuse.as_ref().unwrap().rgba[3], 4);
     }
 
     #[test]

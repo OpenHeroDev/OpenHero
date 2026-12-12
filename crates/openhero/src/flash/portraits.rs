@@ -2,8 +2,7 @@
 //! transparent motionless busts) into SWTOR's `img://rtt_1` (player) and
 //! `img://rtt_uitarget` (target) Flash HUD portraits.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
@@ -17,8 +16,11 @@ const PORTRAIT_SIZE: u32 = 192;
 pub struct PortraitState {
     player_gen: u64,
     target_gen: u64,
-    virtual_room_gen: u64,
-    virtual_room_inflight: Arc<AtomicBool>,
+    /// The preview's reader: one readback kept on its texture while the
+    /// preview shows, which hands back a picture every frame (a one-shot
+    /// copy took about three frames to arrive), with the texture's size it
+    /// was made for.
+    virtual_room_reader: Option<(Entity, u32, u32)>,
 }
 
 /// Extract tightly packed RGBA rows from a GPU texture readback buffer,
@@ -100,12 +102,13 @@ pub fn setup_portraits() {}
 
 /// Spawn one-shot GPU readbacks for `Portraits.player`, `Portraits.target`,
 /// and `VirtualRoomState.image` when their cameras finish rendering.
-pub fn update_portraits(
+pub(super) fn update_portraits(
     mut commands: Commands,
     mut state: ResMut<PortraitState>,
     portraits: Option<Res<Portraits>>,
     virtual_room: Option<Res<VirtualRoomState>>,
     overlay: Option<Res<Overlay>>,
+    gpu_bridge: Option<Res<super::render::SharedHudGpuBridge>>,
 ) {
     if let Some(portraits) = portraits {
         if portraits.player_capture_gen != state.player_gen
@@ -181,55 +184,79 @@ pub fn update_portraits(
     let bevy_cs_active = overlay
         .as_deref()
         .is_some_and(|o| o.bevy_char_sheet_enabled);
-    if !bevy_cs_active
-        && let Some(vr) = virtual_room
-        && vr.active
-        && vr.capture_gen != state.virtual_room_gen
-        && let Some(vr_tex) = vr.image.clone()
-        && state
-            .virtual_room_inflight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-    {
-        state.virtual_room_gen = vr.capture_gen;
-        let inflight = Arc::clone(&state.virtual_room_inflight);
-        let rtt_addr = format!("img://{}", vr.rtt_name);
-        let vr_w = vr.width;
-        let vr_h = vr.height;
-        commands.spawn(Readback::texture(vr_tex)).observe(
-            move |trigger: On<ReadbackComplete>,
-                  mut commands: Commands,
-                  overlay: Option<Res<Overlay>>| {
-                commands.entity(trigger.entity).try_despawn();
-                inflight.store(false, Ordering::Release);
-                let Some(overlay) = overlay else { return };
-                let Some(mut rgba) = unpack_readback_rgba(&trigger.event().data, vr_w, vr_h) else {
-                    return;
-                };
-                cover_drawn(&mut rgba);
-                if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0) {
-                    return;
+    let preview = virtual_room
+        .as_deref()
+        .filter(|vr| !bevy_cs_active && vr.active)
+        .and_then(|vr| Some((vr.image.clone()?, vr.width, vr.height, vr.rtt_name.clone())));
+    // With the HUD on Bevy's GPU, the render world hands the preview's
+    // texture to the HUD thread, which writes it into the movie's bitmaps on
+    // the GPU every frame it draws: no copy back, at the game's frame rate.
+    let preview = match gpu_bridge.as_deref() {
+        Some(bridge) if bridge.active.load(Ordering::Relaxed) => {
+            let live = preview.as_ref().map(|(image, _, _, rtt_name)| {
+                let mut addresses = vec![format!("img://{rtt_name}")];
+                if rtt_name != "rtt_csheet_pc" {
+                    addresses.push("img://rtt_csheet_pc".to_string());
                 }
-                overlay.thread.set_dynamic_image(
-                    &rtt_addr,
-                    flash_hud::game::Image {
-                        width: vr_w,
-                        height: vr_h,
-                        rgba: rgba.clone(),
-                    },
-                );
-                if rtt_addr != "img://rtt_csheet_pc" {
-                    overlay.thread.set_dynamic_image(
-                        "img://rtt_csheet_pc",
-                        flash_hud::game::Image {
-                            width: vr_w,
-                            height: vr_h,
-                            rgba,
+                (image.id(), addresses)
+            });
+            if let Ok(mut guard) = bridge.state.lock()
+                && guard.live_preview != live
+            {
+                guard.live_preview = live;
+            }
+            None
+        }
+        _ => preview,
+    };
+    match (preview, state.virtual_room_reader) {
+        (Some((_, w, h, _)), Some((_, rw, rh))) if (w, h) == (rw, rh) => {}
+        (preview, reader) => {
+            if let Some((entity, _, _)) = reader {
+                commands.entity(entity).try_despawn();
+                state.virtual_room_reader = None;
+            }
+            if let Some((vr_tex, vr_w, vr_h, rtt_name)) = preview {
+                let rtt_addr = format!("img://{rtt_name}");
+                let entity = commands
+                    .spawn(Readback::texture(vr_tex))
+                    .observe(
+                        move |trigger: On<ReadbackComplete>, overlay: Option<Res<Overlay>>| {
+                            crate::portrait::PREVIEW_READBACKS.fetch_add(1, Ordering::Relaxed);
+                            let Some(overlay) = overlay else { return };
+                            let Some(mut rgba) =
+                                unpack_readback_rgba(&trigger.event().data, vr_w, vr_h)
+                            else {
+                                return;
+                            };
+                            cover_drawn(&mut rgba);
+                            if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0) {
+                                return;
+                            }
+                            if rtt_addr != "img://rtt_csheet_pc" {
+                                overlay.thread.set_dynamic_image(
+                                    "img://rtt_csheet_pc",
+                                    flash_hud::game::Image {
+                                        width: vr_w,
+                                        height: vr_h,
+                                        rgba: rgba.clone(),
+                                    },
+                                );
+                            }
+                            overlay.thread.set_dynamic_image(
+                                &rtt_addr,
+                                flash_hud::game::Image {
+                                    width: vr_w,
+                                    height: vr_h,
+                                    rgba,
+                                },
+                            );
                         },
-                    );
-                }
-            },
-        );
+                    )
+                    .id();
+                state.virtual_room_reader = Some((entity, vr_w, vr_h));
+            }
+        }
     }
 }
 

@@ -1,0 +1,527 @@
+//! The player's body wears what the character has on: the gear in its
+//! slots, or the outfit shown over it (`outfitter`).
+//!
+//! Each armour piece's look is its item record's appearance (`ipp.*`,
+//! the class's own when the item names one per class), read into the
+//! appearance's gear slot the way the character creator reads its preview
+//! gear. An empty slot shows the undersuit (`appdefaultparts`), an empty
+//! head nothing. The player is dressed through
+//! [`viewer_bodies::player_appearance`], which passes the look through
+//! [`filter`]: the arrival dresses them in their gear from the start, and a
+//! change rebuilds the body ([`redress`]).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use bevy::prelude::*;
+use fmt_swtor::appearance::{Appearance, Slot};
+
+use super::outfitter::{OUTFIT_SLOTS, SavedGear};
+
+/// What a body part shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Part {
+    /// The look the character was dressed in (a made-up item has none).
+    Keep,
+    /// Nothing: the undersuit, a bare head, an empty hand.
+    Empty,
+    /// The item record's look.
+    Item(String),
+}
+
+/// The appearance slot of each armour outfit slot (head, hands, waist,
+/// legs, feet, wrists, chest); the last two outfit slots are the weapons.
+pub(crate) const APP_SLOTS: [&str; 7] = ["face", "hand", "waist", "leg", "boot", "bracer", "chest"];
+
+/// What the character wears, for whom ([`super::inventory_ui::seed_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Worn {
+    pub key: String,
+    pub parts: [Part; OUTFIT_SLOTS],
+    pub hide_helmet: bool,
+}
+
+/// The worn state the HUD side last set.
+static WORN: Mutex<Option<Worn>> = Mutex::new(None);
+/// The worn state the body was last dressed in.
+static APPLIED: Mutex<Option<Worn>> = Mutex::new(None);
+
+pub(crate) fn set_worn(worn: Worn) {
+    if let Ok(mut w) = WORN.lock()
+        && w.as_ref() != Some(&worn)
+    {
+        *w = Some(worn);
+    }
+}
+
+/// What the character wears now: the HUD side's state, else (before the
+/// bag is filled, as the arrival dresses them) their saved gear or a new
+/// character's starter gear.
+fn current() -> Worn {
+    let key = super::inventory_ui::seed_key();
+    if let Some(w) = WORN.lock().ok().and_then(|w| w.clone())
+        && w.key == key
+    {
+        return w;
+    }
+    // Read from the file once per character.
+    let Ok(mut initial) = INITIAL.lock() else {
+        return super::outfitter::worn_from_saved(key, None);
+    };
+    match initial.as_ref() {
+        Some(w) if w.key == key => w.clone(),
+        _ => {
+            let w = super::outfitter::worn_from_saved(key, SavedGear::load());
+            *initial = Some(w.clone());
+            w
+        }
+    }
+}
+
+static INITIAL: Mutex<Option<Worn>> = Mutex::new(None);
+
+/// Installs [`filter`] as the player's look filter and [`weapon_filter`]
+/// as the one for what they hold.
+pub(crate) fn install_filter() {
+    viewer_bodies::set_player_look_filter(filter);
+    viewer_bodies::set_player_weapon_filter(weapon_filter);
+}
+
+/// The weapons the player's body holds: their equipped main and off hand
+/// (at character select, the shown character's own), in the world, the
+/// sheet's preview and at select alike.
+fn weapon_filter(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+) -> Option<String> {
+    if crate::ccs::active() {
+        return None;
+    }
+    let (worn, origin) = if crate::charselect::active() {
+        select_worn()?
+    } else {
+        (current(), super::inventory_ui::origin())
+    };
+    worn_weapons(&worn, origin, install, catalog)
+}
+
+/// The player's appearance with the worn gear in its gear slots.
+fn filter(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    appearance: &mut Appearance,
+) {
+    if crate::ccs::active() {
+        return;
+    }
+    // Character select dresses each character in what they last wore in
+    // the world (their own saved gear), else keeps their look as made.
+    let select = crate::charselect::active();
+    let (worn, origin) = if select {
+        match select_worn() {
+            Some(shown) => shown,
+            None => return,
+        }
+    } else {
+        (current(), super::inventory_ui::origin())
+    };
+    let class = class_id(install, catalog, origin);
+    let looks: Vec<(&str, Look)> = APP_SLOTS
+        .iter()
+        .zip(&worn.parts)
+        .map(|(slot, part)| {
+            let look = match part {
+                Part::Keep => Look::Keep,
+                Part::Empty => Look::Bare,
+                Part::Item(record) => match item_look(install, catalog, record, class) {
+                    Some(Some(s)) => Look::Slot(s),
+                    Some(None) => Look::Bare,
+                    None => Look::Keep,
+                },
+            };
+            (*slot, look)
+        })
+        .collect();
+    let female = appearance.body_type.starts_with("bf");
+    let undersuit = undersuit(install, catalog, female);
+    dress_in(appearance, &looks, &undersuit, worn.hide_helmet);
+    if !select && let Ok(mut a) = APPLIED.lock() {
+        *a = Some(worn);
+    }
+}
+
+/// What the shown character wears at character select, and their origin:
+/// their own saved gear. None for a character without a gear file (they
+/// keep the look as made, the origin kit).
+fn select_worn() -> Option<(Worn, &'static str)> {
+    let id = crate::charselect::shown()?;
+    let class = crate::charselect::roster()
+        .into_iter()
+        .find(|t| t.id == id)?
+        .class;
+    let origin = crate::charselect::origin_key_of(&class)?;
+    let worn = worn_of_saved(id, SavedGear::load_of(id))?;
+    Some((worn, origin))
+}
+
+/// The worn state of character `id` from their saved gear, if they have
+/// any.
+fn worn_of_saved(id: u32, saved: Option<SavedGear>) -> Option<Worn> {
+    Some(super::outfitter::worn_from_saved(
+        format!("select#{id}"),
+        Some(saved?),
+    ))
+}
+
+/// What one gear slot shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Look {
+    Keep,
+    Bare,
+    Slot(Slot),
+}
+
+/// Puts `looks` in `appearance`'s gear slots. A piece whose model the look
+/// already wears keeps the look's own slot (its dyes); a bare slot takes
+/// the undersuit's piece, or nothing; a hidden helmet comes off.
+pub(crate) fn dress_in(
+    appearance: &mut Appearance,
+    looks: &[(&str, Look)],
+    undersuit: &[Slot],
+    hide_helmet: bool,
+) {
+    for (name, look) in looks {
+        let at = appearance.slots.iter().position(|s| s.slot == *name);
+        match look {
+            Look::Keep => {}
+            Look::Slot(piece) => {
+                if at.is_some_and(|i| {
+                    let s = &appearance.slots[i];
+                    s.model == piece.model && s.material == piece.material
+                }) {
+                    continue;
+                }
+                if let Some(i) = at {
+                    appearance.slots.remove(i);
+                }
+                let mut piece = piece.clone();
+                piece.slot = name.to_string();
+                appearance.slots.push(piece);
+            }
+            Look::Bare => {
+                if let Some(i) = at {
+                    appearance.slots.remove(i);
+                }
+                if let Some(under) = undersuit.iter().find(|s| s.slot == *name) {
+                    appearance.slots.push(under.clone());
+                }
+            }
+        }
+    }
+    if hide_helmet {
+        appearance.slots.retain(|s| s.slot != "face");
+    }
+}
+
+/// The class record (`class.pc.<origin>`) items pick their per-class look
+/// by.
+fn class_id(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    origin: &str,
+) -> Option<u64> {
+    catalog.id_by_name(install, &format!("class.pc.{origin}"))
+}
+
+type LookCache = HashMap<(String, Option<u64>), Option<Option<Slot>>>;
+static LOOKS: Mutex<Option<LookCache>> = Mutex::new(None);
+
+/// An item record's look: `Some(Some(slot))` its appearance's piece,
+/// `Some(None)` an appearance with nothing to draw, `None` when the record
+/// or its appearance cannot be read.
+fn item_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    record: &str,
+    class: Option<u64>,
+) -> Option<Option<Slot>> {
+    let key = (record.to_string(), class);
+    if let Some(hit) = LOOKS.lock().ok().and_then(|c| c.as_ref()?.get(&key).cloned()) {
+        return hit;
+    }
+    let read = (|| {
+        let fields = super::inventory_ui::item_fields(install, catalog, record)?;
+        let item = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+        let ipp = item.appearance_for_class(class)?;
+        let (_, ipp) = catalog.fields_and_name_by_id(install, ipp).ok()?;
+        Some(fmt_swtor::appearance::slot_record(&ipp))
+    })();
+    if let Ok(mut c) = LOOKS.lock() {
+        c.get_or_insert_with(HashMap::new).insert(key, read.clone());
+    }
+    read
+}
+
+static UNDERSUIT: Mutex<Option<Vec<swtor_world::creator::Undersuit>>> = Mutex::new(None);
+
+fn undersuit(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    female: bool,
+) -> Vec<Slot> {
+    let Ok(mut cached) = UNDERSUIT.lock() else {
+        return Vec::new();
+    };
+    let rows = cached.get_or_insert_with(|| {
+        catalog
+            .fields_by_name(install, "appdefaultparts")
+            .map(|f| swtor_world::creator::read_undersuit(&f))
+            .unwrap_or_default()
+    });
+    rows.iter()
+        .map(|r| {
+            let (model, material) = if female { r.female } else { r.male };
+            Slot {
+                slot: r.slot.clone(),
+                model,
+                material,
+                attachments: vec![],
+                hues: vec![],
+            }
+        })
+        .collect()
+}
+
+/// The weapons the player carries: the main-hand (and off-hand) item's own
+/// when it is not the class's starter weapon (the kit's weapon stands for
+/// that one), `"none"` with an empty main hand, `None` to keep the kit's.
+fn worn_weapons(
+    worn: &Worn,
+    origin: &str,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+) -> Option<String> {
+    weapons_of(
+        worn,
+        swtor_world::arsenal::starter_weapon_record(origin),
+        |record| super::inventory_ui::item_id(install, catalog, record),
+    )
+}
+
+/// [`worn_weapons`] with the starter weapon's record and the item ids given.
+fn weapons_of(worn: &Worn, starter: &str, id: impl Fn(&str) -> Option<u64>) -> Option<String> {
+    let id = |part: &Part| match part {
+        Part::Item(record) => id(record),
+        _ => None,
+    };
+    match (&worn.parts[7], &worn.parts[8]) {
+        (Part::Empty, _) => Some("none".into()),
+        (Part::Item(main), off) if main != starter || matches!(off, Part::Item(_)) => {
+            let main = id(&worn.parts[7])?;
+            Some(match id(off) {
+                Some(off) => format!("item:{main}+{off}"),
+                None => format!("item:{main}"),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Rebuilds the player's body when what they wear changed since it was
+/// dressed, as the options screen's model switch does: the new body takes
+/// the old one's place and the old one goes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn redress(
+    mut commands: Commands,
+    mut players: Option<ResMut<viewer_bodies::TestPlayers>>,
+    mut builder: Option<ResMut<viewer_bodies::TestBodyBuilder>>,
+    area: Option<Res<viewer::AreaMaterials>>,
+    bodies: Query<(Entity, &viewer_bodies::Body)>,
+    mut game: ResMut<crate::Game>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    preview: Option<Res<crate::portrait::VirtualRoomState>>,
+) {
+    if crate::ccs::active() || crate::charselect::active() {
+        return;
+    }
+    let (Some(players), Some(builder), Some(area)) =
+        (players.as_deref_mut(), builder.as_deref_mut(), area.as_deref())
+    else {
+        return;
+    };
+    let Some(index) = players.active else { return };
+    let worn = current();
+    // The body is dressed through the filters, weapons included: it is
+    // built again only when what is worn changed since.
+    let applied = APPLIED.lock().ok().and_then(|a| a.clone());
+    if applied.as_ref() == Some(&worn) {
+        return;
+    }
+    if applied.is_none() {
+        // The body was not dressed through the filter (a test model built
+        // before it was set): take it as it is.
+        if let Ok(mut a) = APPLIED.lock() {
+            *a = Some(worn);
+        }
+        return;
+    }
+    let record = players.slots[index].record.clone();
+    let started = std::time::Instant::now();
+    let viewer_bodies::TestBodyBuilder {
+        catalog,
+        sets,
+        clip_names,
+        library,
+    } = builder;
+    let Some(entity) = viewer_bodies::dress_player(
+        &mut commands,
+        &mut game,
+        &area.install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+        &record,
+    ) else {
+        // Not dressed: keep the body, and do not try again until it changes.
+        if let Ok(mut a) = APPLIED.lock() {
+            *a = Some(worn);
+        }
+        return;
+    };
+    let old = players.slots[index].body.replace(entity);
+    for (other, body) in &bodies {
+        if body.0 == viewer::PLAYER && other != entity {
+            if Some(other) == old {
+                commands.entity(other).despawn();
+            } else {
+                commands.entity(other).remove::<viewer_bodies::Body>();
+                commands.entity(other).insert(Visibility::Hidden);
+            }
+        }
+    }
+    let feet = game
+        .world
+        .unit(viewer::PLAYER)
+        .map(|unit| crate::to_bevy(unit.position))
+        .unwrap_or(Vec3::ZERO);
+    commands.entity(entity).insert((
+        viewer_bodies::Body(viewer::PLAYER),
+        Visibility::Inherited,
+        Transform::from_translation(feet),
+    ));
+    // A new body starts with its weapon away: drawn again when the sheet's
+    // preview holds it drawn.
+    if preview.is_some_and(|p| p.active && p.weapon_drawn) {
+        game.holster = true;
+    }
+    let line = format!(
+        "worn look: player dressed in {} ms",
+        started.elapsed().as_millis()
+    );
+    info!("{line}");
+    game.log.push(line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(name: &str, model: u32, hues: Vec<u32>) -> Slot {
+        Slot {
+            slot: name.into(),
+            model,
+            material: None,
+            attachments: vec![],
+            hues,
+        }
+    }
+
+    #[test]
+    fn character_select_wears_the_saved_gear_else_the_origin_kit() {
+        // No gear file: the look as made, the origin kit, stays.
+        assert_eq!(worn_of_saved(4, None), None);
+        let text = "equip 13 itm.chest_a\nequip 14 itm.head_a\nhide_helmet 1\n\
+                    outfits 2 1\noutfit 1 0 Look\nstamp 1 7 1 itm.chest_b - Chest\n";
+        let saved = SavedGear::parse(text).unwrap();
+        let worn = worn_of_saved(4, Some(saved.clone())).unwrap();
+        // The active outfit's chest over the worn one; the worn head, hidden.
+        assert_eq!(worn.parts[6], Part::Item("itm.chest_b".into()));
+        assert_eq!(worn.parts[0], Part::Item("itm.head_a".into()));
+        assert_eq!(worn.parts[3], Part::Empty);
+        assert!(worn.hide_helmet);
+        // The Outfitter off: the gear itself.
+        let off = SavedGear { active: 0, ..saved };
+        let worn = worn_of_saved(4, Some(off)).unwrap();
+        assert_eq!(worn.parts[6], Part::Item("itm.chest_a".into()));
+    }
+
+    #[test]
+    fn the_body_holds_the_equipped_weapons() {
+        let mut worn = Worn {
+            key: "k".into(),
+            parts: std::array::from_fn(|_| Part::Empty),
+            hide_helmet: false,
+        };
+        let id = |record: &str| match record {
+            "itm.saber.crossguard" => Some(7),
+            "itm.offhand" => Some(9),
+            "itm.starter" => Some(1),
+            _ => None,
+        };
+        // Empty hands hold nothing.
+        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("none"));
+        // The starter weapon: the kit's weapon stands for it.
+        worn.parts[7] = Part::Item("itm.starter".into());
+        assert_eq!(weapons_of(&worn, "itm.starter", id), None);
+        // Another weapon: its own model, with the off hand's.
+        worn.parts[7] = Part::Item("itm.saber.crossguard".into());
+        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("item:7"));
+        worn.parts[8] = Part::Item("itm.offhand".into());
+        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("item:7+9"));
+    }
+
+    #[test]
+    fn gear_goes_in_its_slots_and_empty_slots_show_the_undersuit() {
+        let mut a = Appearance {
+            body_type: "bfa".into(),
+            slots: vec![
+                slot("head", 1, vec![]),
+                slot("chest", 10, vec![5, 6]),
+                slot("leg", 20, vec![5, 6]),
+                slot("boot", 30, vec![]),
+            ],
+        };
+        let undersuit = vec![slot("leg", 99, vec![]), slot("chest", 98, vec![])];
+        dress_in(
+            &mut a,
+            &[
+                // Same model: the creator's dyes stay.
+                ("chest", Look::Slot(slot("chest", 10, vec![1, 1]))),
+                // A new piece replaces the old one.
+                ("boot", Look::Slot(slot("boot", 31, vec![]))),
+                // Nothing on the legs: the undersuit's.
+                ("leg", Look::Bare),
+                // A helmet is put on; then hidden.
+                ("face", Look::Slot(slot("face", 40, vec![]))),
+                ("hand", Look::Keep),
+            ],
+            &undersuit,
+            false,
+        );
+        let get = |n: &str| a.slot(n).cloned();
+        assert_eq!(get("chest").unwrap().hues, vec![5, 6]);
+        assert_eq!(get("boot").unwrap().model, 31);
+        assert_eq!(get("leg").unwrap().model, 99);
+        assert_eq!(get("face").unwrap().model, 40);
+        assert_eq!(get("head").unwrap().model, 1);
+        dress_in(&mut a, &[], &undersuit, true);
+        assert!(a.slot("face").is_none());
+        assert!(a.slot("head").is_some());
+    }
+}

@@ -914,6 +914,44 @@ pub fn choose<'a>(names: impl Iterator<Item = &'a str>, query: &str) -> Option<&
         .min_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)))
 }
 
+/// [`choose`] over a list held as one text (one path a line) with its
+/// ASCII-lowercase copy beside it: the query is found by one substring
+/// search of the copy instead of a case-folding scan of every line, which
+/// over the run's whole clip list cost a frame several milliseconds a
+/// search. The answer is the same as [`choose`]'s over `text.lines()`.
+pub fn choose_in<'a>(text: &'a str, lower: &str, query: &str) -> Option<&'a str> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    if text.len() != lower.len() {
+        return choose(text.lines(), query);
+    }
+    let wanted = query.to_ascii_lowercase();
+    let mut best: Option<&'a str> = None;
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(&wanted) {
+        let at = from + found;
+        let start = lower[..at].rfind('\n').map_or(0, |p| p + 1);
+        let end = lower[at..].find('\n').map_or(lower.len(), |p| at + p);
+        let line = &text[start..end];
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if holds(line, ".jba") && holds(line, query) {
+            let better = best.is_none_or(|b| {
+                rank(line).cmp(&rank(b)).then_with(|| line.cmp(b)) == std::cmp::Ordering::Less
+            });
+            if better {
+                best = Some(line);
+            }
+        }
+        if end >= lower.len() {
+            break;
+        }
+        from = end + 1;
+    }
+    best
+}
+
 /// What a match costs: not humanoid, then the path's length.
 fn rank(name: &str) -> (u8, usize) {
     (u8::from(!holds(name, "humanoid")), name.len())
@@ -1014,6 +1052,21 @@ mod tests {
         let backward = choose(names.iter().rev().copied(), "mv_walk");
         assert_eq!(forward, Some("/a/mv_walk.jba"));
         assert_eq!(backward, forward);
+    }
+
+    #[test]
+    fn a_search_of_the_lowered_text_answers_as_the_line_scan_does() {
+        let text = "/anim/humanoid/bfa/cb_unarmed_idle.jba\r\n/anim/creature/Mv_Walk.jba\n\
+                    /anim/humanoid/bmn/mv_walk.mat\n/anim/humanoid/bmn/MV_WALK.jba\n\
+                    /anim/humanoid/bfn/mv_walk.jba\n/x/mv_walk_long.jba";
+        let lower = text.to_ascii_lowercase();
+        for query in ["mv_walk", "MV_WALK", "cb_unarmed_idle", "idle.jba", ".mat", "nothing", " "] {
+            assert_eq!(
+                choose_in(text, &lower, query),
+                choose(text.lines(), query),
+                "{query}"
+            );
+        }
     }
 
     #[test]

@@ -155,6 +155,24 @@ impl RewardTables {
         (base * factor).round().max(0.0) as u32
     }
 
+    /// A normal mission's credits at `level`: the middle of the credit
+    /// table's rows that give any there, times the normal difficulty's
+    /// factor; 0 without the table. A scale for estimated drops.
+    pub fn typical_credits(&self, level: i64) -> f64 {
+        let mut at: Vec<f64> = self
+            .credits
+            .values()
+            .filter_map(|levels| levels.get(&level).copied())
+            .filter(|c| *c > 0.0)
+            .collect();
+        if at.is_empty() {
+            return 0.0;
+        }
+        at.sort_by(f64::total_cmp);
+        let factor = self.credits_factor.get(&NORMAL).copied().unwrap_or(1.0);
+        at[at.len() / 2] * factor
+    }
+
     /// The credits a mission gives: `row` is its `qstRewardsCredits`.
     pub fn credits(&self, row: Option<i64>, level: i64, difficulty: Option<i64>) -> u32 {
         let Some(base) = row
@@ -364,6 +382,22 @@ mod tests {
         assert_eq!(tables.credits(Some(77), 1, Some(4)), 15);
         assert_eq!(tables.credits(Some(77), 1, Some(3)), 11);
         assert_eq!(tables.credits(None, 1, Some(4)), 0);
+    }
+
+    #[test]
+    fn typical_credits_are_the_middle_row_at_a_level() {
+        let tables = RewardTables {
+            credits: HashMap::from([
+                (1, HashMap::from([(5, 100.0)])),
+                (2, HashMap::from([(5, 300.0)])),
+                (3, HashMap::from([(5, 200.0), (6, 0.0)])),
+            ]),
+            credits_factor: HashMap::from([(4, 1.0)]),
+            ..Default::default()
+        };
+        assert_eq!(tables.typical_credits(5), 200.0);
+        assert_eq!(tables.typical_credits(6), 0.0);
+        assert_eq!(RewardTables::default().typical_credits(5), 0.0);
     }
 
     #[test]

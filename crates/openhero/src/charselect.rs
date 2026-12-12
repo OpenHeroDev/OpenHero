@@ -477,11 +477,48 @@ fn save(toon: &Toon) {
     }
 }
 
+/// Every file a character keeps beside their `.toon` in the roster folder
+/// (`story::quests_path`, `outfitter::gear_path`, `taxi::discovered_path`
+/// and `taxi::credits_path` name them): a deleted character takes all of
+/// them, or the next character to get their id would inherit them.
+const TOON_FILES: [&str; 5] = ["toon", "quests", "gear", "taxis", "credits"];
+
+/// Removes a character's own files from `dir`.
+fn remove_toon_files(dir: &Path, id: u32) {
+    for ext in TOON_FILES {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
+    }
+}
+
+/// The file keeping the last id a character was given.
+const LAST_ID: &str = "last_id.txt";
+
+/// The id a new character gets: one past every id given before, whether
+/// its character is kept, was deleted, or left files behind. An id is
+/// never given twice (as SWTOR's character ids are not), so nothing kept
+/// for a deleted character, on disk or in this run, reaches a new one.
+fn next_id(dir: &Path, toons: &[Toon]) -> u32 {
+    let given = std::fs::read_to_string(dir.join(LAST_ID))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    let files = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u32>().ok());
+    let id = toons.iter().map(|t| t.id).chain(files).fold(given, u32::max) + 1;
+    let kept = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(LAST_ID), id.to_string()));
+    if let Err(error) = kept {
+        eprintln!("character select: {LAST_ID}: {error}");
+    }
+    id
+}
+
 fn delete(toon: &Toon) {
-    if let Some(path) = toon_path(toon.id) {
-        // Their quest log goes with them.
-        let _ = std::fs::remove_file(path.with_extension("quests"));
-        let _ = std::fs::remove_file(path);
+    if let Some(dir) = roster_dir() {
+        remove_toon_files(&dir, toon.id);
     }
     // A look kept in the roster folder goes with its character; the
     // creator's own `character.look` stays.
@@ -503,7 +540,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         "jedi_knight"
     };
     let toons = roster();
-    let id = toons.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+    let id = next_id(&dir, &toons);
     let look = dir.join(format!("{id}.look"));
     if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(saved, &look).is_err() {
         eprintln!("character select: could not keep {}", saved.display());
@@ -805,6 +842,13 @@ pub(crate) fn origin_of_class(class: &str) -> Option<&'static str> {
     CLASSES.iter().find(|c| c.key == class).map(|c| c.label)
 }
 
+/// The data class name (`jedi_knight`) of a class's origin, as
+/// [`origin_key`] gives the played one's.
+pub(crate) fn origin_key_of(class: &str) -> Option<&'static str> {
+    let label = origin_of_class(class)?;
+    CLASSES.iter().find(|c| c.label == label).map(|c| c.key)
+}
+
 /// Character select is no longer up: its systems stop, and its room is
 /// forgotten.
 fn leave_select() {
@@ -830,6 +874,11 @@ static SHOWN: Mutex<Option<u32>> = Mutex::new(None);
 
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The character shown now, as the front end last set it.
+pub(crate) fn shown() -> Option<u32> {
+    SHOWN.lock().ok().and_then(|s| *s)
 }
 
 /// Commands the movie sent (`cssSelect`, `login`, `ccsCreate`, ...), which
@@ -1143,7 +1192,7 @@ pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> R
     if toons.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
         return Err(format!("{name} is taken"));
     }
-    let id = toons.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+    let id = next_id(&dir, &toons);
     let path = dir.join(format!("{id}.look"));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(
@@ -1401,6 +1450,16 @@ pub(crate) fn script(
     let Some(cmd) = steps.get(*step) else { return };
     *step += 1;
     let (verb, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
+    // `uiat:<path text>[&<more>]` finds a clickable HUD element; `uiat` in a later
+    // step's position (`rclick:uiat`, `drag:uiat,0.1,0.5`) is its centre.
+    static UI_AT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let resolved;
+    let arg = if arg.contains("uiat") && verb != "uiat" {
+        resolved = arg.replace("uiat", &UI_AT.lock().map(|s| s.clone()).unwrap_or_default());
+        resolved.as_str()
+    } else {
+        arg
+    };
     // `node:N`: lets a conversation play (each wheel takes its first reply)
     // until it reaches node N, for a shot of that line in tests; gives up
     // after 300 s.
@@ -1446,6 +1505,27 @@ pub(crate) fn script(
                 overlay
                     .thread
                     .mouse(flash_hud::Mouse::Up { x, y, right: false });
+            }
+            *until = now + 0.5;
+        }
+        // `rclick:x,y`: the right button pressed there; `rup:x,y` lets it
+        // go (a later step, so the movie sees a press and a release).
+        "rclick" | "rup" => {
+            let v: Vec<f64> = arg
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            if v.len() == 2 {
+                let (x, y) = (
+                    v[0] * f64::from(overlay.size.0),
+                    v[1] * f64::from(overlay.size.1),
+                );
+                overlay.thread.mouse(flash_hud::Mouse::Move { x, y });
+                overlay.thread.mouse(if verb == "rup" {
+                    flash_hud::Mouse::Up { x, y, right: true }
+                } else {
+                    flash_hud::Mouse::Down { x, y, right: true }
+                });
             }
             *until = now + 0.5;
         }
@@ -1515,9 +1595,31 @@ pub(crate) fn script(
                 let class =
                     class_info(&crate::charselect::text(args.first()).unwrap_or_default()).key;
                 commands.insert_resource(crate::story::StoryTestRequest(class));
-            } else if !take_command(&name, &args) && !crate::ccs::take_command(&name, &args) {
+            } else if !take_command(&name, &args)
+                && !crate::ccs::take_command(&name, &args)
+                && !crate::flash::outfitter::take_command(&name, &args)
+                && !crate::flash::collections::take_command(&name, &args)
+            {
                 eprintln!("character select script: nothing takes {name}");
             }
+            *until = now + 0.5;
+        }
+        // `invoke:<event>[,<text, number or true/false>...]`: a game event
+        // sent to the HUD, such as `invoke:onChangedGuiCollectionsWindowEnabled,true`.
+        "invoke" => {
+            let mut parts = arg.split(',').map(str::trim);
+            let name = parts.next().unwrap_or_default().to_string();
+            let args: Vec<Value> = parts
+                .map(|p| match p {
+                    "true" => Value::Bool(true),
+                    "false" => Value::Bool(false),
+                    _ => match p.parse::<f64>() {
+                        Ok(n) => Value::Number(n),
+                        Err(_) => Value::String(p.to_string()),
+                    },
+                })
+                .collect();
+            overlay.thread.invoke(&name, args);
             *until = now + 0.5;
         }
         // `key:escape` (or `enter`, `tab`): pressed and let go, to the movie.
@@ -1549,6 +1651,45 @@ pub(crate) fn script(
         }
         // `ui:<filter>`: the HUD's visible elements whose path holds the
         // filter, with their place and size, to the log.
+        // `destroy:<CON_DRAGGER target>,<slot or id>`: as if that item were
+        // dropped outside every window (2 the bag, 14 the gear slots).
+        "destroy" => {
+            let v: Vec<u32> = arg
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            if let [target, src] = v[..] {
+                crate::flash::destroy::script_drop(target, src);
+            }
+            *until = now + 0.5;
+        }
+        "uiat" => {
+            let (w, h) = (f64::from(overlay.size.0), f64::from(overlay.size.1));
+            // `a&b`: an element whose path holds every part.
+            let parts: Vec<String> = arg.split('&').map(|s| s.to_ascii_lowercase()).collect();
+            let found = overlay
+                .thread
+                .inspect_ui(parts.first().cloned())
+                .into_iter()
+                .find(|e| {
+                    let path = e.path.to_ascii_lowercase();
+                    e.clickable
+                        && e.width > 0.0
+                        && e.height > 0.0
+                        && parts.iter().all(|p| path.contains(p.as_str()))
+                });
+            eprintln!("uiat {arg}: {found:?}");
+            if let Some(e) = found
+                && let Ok(mut at) = UI_AT.lock()
+            {
+                *at = format!(
+                    "{:.4},{:.4}",
+                    (e.x + e.width / 2.0) / w,
+                    (e.y + e.height / 2.0) / h
+                );
+            }
+            *until = now + 0.3;
+        }
         "ui" => {
             for e in overlay.thread.inspect_ui(Some(arg.to_string())) {
                 eprintln!("ui {e:?}");
@@ -1709,6 +1850,53 @@ pub(crate) fn script(
                 && let Ok(mut tp) = crate::combat_input::SCRIPT_TP.lock()
             {
                 *tp = Some(viewer::from_bevy(Vec3::new(x, y + 0.5, z)).map(|c| c.round() as i32));
+            }
+            *until = now + 1.0;
+        }
+        // `loot`: a right-click on the corpse the hover pointer is over, as
+        // the world's pointer takes it; with none there, on the nearest
+        // corpse holding loot.
+        "loot" => {
+            if let Some(g) = game.as_mut() {
+                let corpse = match crate::combat_input::hovered() {
+                    Some(crate::combat_input::Pick::Corpse(id)) => Some(id),
+                    _ => {
+                        let me = g.world.unit(crate::PLAYER).map(|u| u.position);
+                        g.corpse_loot
+                            .iter()
+                            .filter(|(_, emptied)| emptied.is_none())
+                            .filter_map(|(id, _)| Some((*id, g.world.unit(*id)?.position)))
+                            .min_by_key(|(_, at)| {
+                                me.map_or(0, |me| {
+                                    (0..3).map(|i| i64::from(at[i] - me[i]).pow(2)).sum::<i64>()
+                                })
+                            })
+                            .map(|(id, _)| id)
+                    }
+                };
+                eprintln!("loot: corpse {:?}", corpse.map(|c| c.0));
+                g.loot_request = corpse;
+            }
+            *until = now + 0.5;
+        }
+        // `tocorpse`: puts the player beside the nearest corpse holding loot.
+        "tocorpse" => {
+            if let Some(g) = game.as_ref() {
+                let me = g.world.unit(crate::PLAYER).map(|u| u.position);
+                let at = g
+                    .corpse_loot
+                    .iter()
+                    .filter(|(_, emptied)| emptied.is_none())
+                    .filter_map(|(id, _)| g.world.unit(*id).map(|u| u.position))
+                    .min_by_key(|at| {
+                        me.map_or(0, |me| (0..3).map(|i| i64::from(at[i] - me[i]).pow(2)).sum::<i64>())
+                    });
+                eprintln!("tocorpse: {at:?}");
+                if let Some(at) = at
+                    && let Ok(mut tp) = crate::combat_input::SCRIPT_TP.lock()
+                {
+                    *tp = Some([at[0] + 150, at[1], at[2] + 50]);
+                }
             }
             *until = now + 1.0;
         }
@@ -2170,6 +2358,39 @@ mod origin_tests {
         assert_eq!(selection(&toons, Some(42)), Some((0, 1, true)));
         assert_eq!(selection(&toons, None), None);
         assert_eq!(selection(&[], Some(3)), None);
+    }
+
+    #[test]
+    fn deleting_a_character_removes_every_file_of_theirs() {
+        let dir = std::env::temp_dir().join(format!("oh-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in [3, 4] {
+            for ext in TOON_FILES {
+                std::fs::write(dir.join(format!("{id}.{ext}")), "x").unwrap();
+            }
+        }
+        remove_toon_files(&dir, 4);
+        for ext in TOON_FILES {
+            assert!(!dir.join(format!("4.{ext}")).exists(), "4.{ext} stays");
+            assert!(dir.join(format!("3.{ext}")).exists(), "3.{ext} gone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_character_s_id_is_never_given_again() {
+        let dir = std::env::temp_dir().join(format!("oh-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(next_id(&dir, &[]), 1);
+        // Files left by a character deleted before count as theirs.
+        std::fs::write(dir.join("2.toon"), "x").unwrap();
+        std::fs::write(dir.join("5.gear"), "x").unwrap();
+        assert_eq!(next_id(&dir, &[toon(3)]), 6);
+        // Character 6 deleted with all their files: 7 comes next, not 6.
+        remove_toon_files(&dir, 6);
+        assert_eq!(next_id(&dir, &[toon(3)]), 7);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

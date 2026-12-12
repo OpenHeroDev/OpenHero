@@ -19,6 +19,32 @@
 
 const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
 
+/// A character preview (the character sheet's 3D view, the portraits) lights
+/// its character with its own fixed rig instead of the area's: its key
+/// light carries this mark in its shadow depth bias (`PREVIEW_LIGHT_MARK`
+/// on the host side).
+const SWTOR_PREVIEW_LIGHT_MARK: f32 = 7000.0;
+
+/// Whether this view is a character preview (see [`SWTOR_PREVIEW_LIGHT_MARK`]).
+fn swtor_preview_view() -> bool {
+    let n = view_bindings::lights.n_directional_lights;
+    for (var i: u32 = 0u; i < n; i = i + 1u) {
+        if view_bindings::lights.directional_lights[i].shadow_depth_bias > SWTOR_PREVIEW_LIGHT_MARK {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The preview rig's light ramp: a neutral studio falloff in place of the
+/// area's ramp, from the shadowed side (`ndotl` -1) to the key (1), a
+/// little darker where the shadow row says so.
+fn swtor_preview_ramp(ndotl: f32, shadow: f32) -> vec3<f32> {
+    let lit = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+    let value = mix(0.12, 1.0, lit * lit * (3.0 - 2.0 * lit));
+    return vec3<f32>(1.0, 0.975, 0.95) * value * mix(0.72, 1.0, clamp(shadow, 0.0, 1.0));
+}
+
 const SWTOR_LIGHT_TYPE_DIRECTIONAL: u32 = 1u;
 const SWTOR_LIGHT_TYPE_OMNI: u32 = 2u;
 const SWTOR_LIGHT_TYPE_SPOT: u32 = 3u;
@@ -102,7 +128,7 @@ fn swtor_sample_cloud_shadow(
     cloud_samp: sampler,
     cloud_mask_tex: texture_2d<f32>,
 ) -> f32 {
-    if lighting.cloud_flags.x < 0.5 {
+    if lighting.cloud_flags.x < 0.5 || swtor_preview_view() {
         return 1.0;
     }
     let uv_cloud = fract((world_pos.xz * lighting.cloud_params.x + lighting.cloud_offset.xy) * 0.0625) * 16.0;
@@ -247,6 +273,9 @@ fn swtor_sample_ramp(
     ndotl: f32,
     shadow: f32,
 ) -> vec3<f32> {
+    if swtor_preview_view() {
+        return swtor_preview_ramp(ndotl, shadow);
+    }
     let u = clamp(ndotl * 0.484375 + 0.5, 0.015625, 0.984375);
     let v = (clamp(shadow, 0.0, 1.0) * 2.0 + 0.5) / 4.0;
     return textureSampleLevel(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
@@ -254,6 +283,10 @@ fn swtor_sample_ramp(
 
 /// Reads room lighting parameters from `SwtorLightingUniform`.
 fn swtor_read_room_params(lighting: SwtorLightingUniform) -> vec4<f32> {
+    if swtor_preview_view() {
+        // The preview's own rig: the key light's colour, full diffuse.
+        return vec4<f32>(lighting.room_params.x, lighting.room_params.y, 1.0, 0.0);
+    }
     return lighting.room_params;
 }
 
@@ -293,6 +326,10 @@ fn swtor_resolve_character_light(
     fallback_dir: vec3<f32>,
     global_casts_shadows: bool,
 ) -> vec4<f32> {
+    if swtor_preview_view() {
+        // Lit by the preview's key light, unshadowed.
+        return vec4<f32>(fallback_dir, 0.0);
+    }
     let base = swtor_resolve_room_light(lighting, fallback_dir, global_casts_shadows);
     var dir = base.xyz;
     var sample_shadows = base.w;
@@ -327,7 +364,7 @@ fn swtor_eval_css_lighting(
     N: vec3<f32>,
     wrapped: bool,
 ) -> SwtorCssLight {
-    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 {
+    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 || swtor_preview_view() {
         return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let k_raw = lighting.css_key_dir.xyz;
@@ -369,7 +406,7 @@ fn swtor_eval_garment_css_lighting(
     V: vec3<f32>,
     metal_eff: f32,
 ) -> SwtorCssLight {
-    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 {
+    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 || swtor_preview_view() {
         return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let k_raw = lighting.css_key_dir.xyz;

@@ -109,7 +109,7 @@ pub(crate) fn default_color_grading() -> bevy::render::view::ColorGrading {
     bevy::render::view::ColorGrading::default()
 }
 
-/// Builds a 4-cascade shadow configuration with a tight near cascade around the
+/// Builds a cascaded shadow configuration (8 cascades, as SWTOR's settings use) with a tight near cascade around the
 /// player for crisp, acne-free shadows while scaling out to `maximum_distance`.
 pub(crate) fn directional_shadow_cascades(
     maximum_distance: f32,
@@ -119,8 +119,15 @@ pub(crate) fn directional_shadow_cascades(
         input::options::SHADOW_DISTANCE_MAX as f32,
     );
     let first_far = (max_dist * 0.085).clamp(8.0, 16.0).min(max_dist * 0.4);
+    // SWTOR's settings use `ShadowMapNumCascades = 8`; `OPENHERO_SHADOW_CASCADES`
+    // picks the count (1 to 8).
+    let cascades = std::env::var("OPENHERO_SHADOW_CASCADES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(8)
+        .clamp(1, 8);
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: cascades,
         minimum_distance: 0.1,
         first_cascade_far_bound: first_far,
         maximum_distance: max_dist,

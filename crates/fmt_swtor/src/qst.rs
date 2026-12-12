@@ -50,6 +50,24 @@ pub const STEP_PHASES: u64 = 0x4000_000a_731c_d8be;
 pub const STEP_NEXT_BRANCHES: u64 = 0x4000_0001_5a78_fe7d;
 pub const PHASE_SHOWN: u64 = 0x4000_0000_5b20_eaaa;
 pub const PHASE_HIDDEN: u64 = 0x4000_0000_3aef_5105;
+/// The quest's item variables: each counts one item record the player
+/// holds for the quest ([`ITEM_VARIABLE_ITEM`]), up to its most
+/// ([`TASK_MAX_COUNT`]). A task whose own variable ([`TASK_ID`]) is one of
+/// them is done by holding its count of the item: High-Tech Savages'
+/// "Recover a Key from a Flesh Raider Warmaster" tracks
+/// `item_raider_lieutenants_key` (`itm.….flesh_raider_lieutenants_key`,
+/// most 1), Pilgrim Medicine's "Collect Manka Cat Teeth" `manka_cat_teeth`
+/// (most 6).
+pub const ITEM_VARIABLES: u64 = 0x4000_0007_ad64_0054;
+/// The item record an item variable counts.
+pub const ITEM_VARIABLE_ITEM: u64 = 0x4000_000a_2d7b_8798;
+/// The item variables whose items a step hands the player when it is
+/// reached (High-Tech Savages' "take the weapons" branch gives
+/// `itm_flesh_raider_weapons`).
+pub const STEP_ITEMS_GIVEN: u64 = 0x4000_0034_d36c_a502;
+/// The item variables whose items a step takes back when it is reached
+/// (High-Tech Savages' last step takes the key and the weapons).
+pub const STEP_ITEMS_TAKEN: u64 = 0x4000_0034_d36c_a504;
 
 /// The quest's internal name (`qstQuestDefinitionName`), the same text as
 /// the record's own name.
@@ -219,6 +237,21 @@ pub struct Step {
     pub next_branches: Vec<i64>,
     /// The quest variables it sets when done ([`DONE_SETS`]).
     pub done_sets: Vec<u64>,
+    /// The item variables whose items it gives ([`STEP_ITEMS_GIVEN`]) and
+    /// takes back ([`STEP_ITEMS_TAKEN`]) when reached.
+    pub items_given: Vec<u64>,
+    pub items_taken: Vec<u64>,
+}
+
+/// One of a quest's item variables ([`ITEM_VARIABLES`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuestItem {
+    /// The variable's id, in the quest's variable space.
+    pub variable: u64,
+    /// The item record it counts (`itm.…`).
+    pub item: u64,
+    /// The most of the item the quest lets the player hold; 1 when left out.
+    pub max: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -256,6 +289,8 @@ pub struct Quest {
     pub areas: Vec<u64>,
     /// Its prerequisite ([`PREREQUISITE`]), as compiled tokens.
     pub prerequisite: Vec<u64>,
+    /// Its item variables ([`ITEM_VARIABLES`]).
+    pub items: Vec<QuestItem>,
 }
 
 impl Quest {
@@ -492,6 +527,8 @@ pub fn read(fields: &Fields) -> Option<Quest> {
                             _ => Vec::new(),
                         },
                         done_sets: ref_list(get(s, DONE_SETS)),
+                        items_given: ref_list(get(s, STEP_ITEMS_GIVEN)),
+                        items_taken: ref_list(get(s, STEP_ITEMS_TAKEN)),
                     }
                 })
                 .collect(),
@@ -542,6 +579,15 @@ pub fn read(fields: &Fields) -> Option<Quest> {
                 .collect(),
             _ => vec![],
         },
+        items: objects(get(&fields.fields, ITEM_VARIABLES))
+            .filter_map(|v| {
+                Some(QuestItem {
+                    variable: ref_id(get(v, VARIABLE_ID))?,
+                    item: ref_id(get(v, ITEM_VARIABLE_ITEM))?,
+                    max: int(get(v, TASK_MAX_COUNT)).filter(|n| *n > 0).unwrap_or(1),
+                })
+            })
+            .collect(),
         areas: {
             let mut areas = vec![];
             for b in objects(get(&fields.fields, BRANCHES)) {
@@ -689,6 +735,65 @@ mod tests {
         assert_eq!(t.objects, [0xaa]);
         assert_eq!(t.interacts, [0xbb]);
         assert_eq!(task_key(1, 2, 3), 1 << 20 | 2 << 10 | 3);
+    }
+
+    #[test]
+    fn reads_item_variables_and_the_items_a_step_gives_and_takes() {
+        // High-Tech Savages: `item_raider_lieutenants_key` counts the
+        // warmaster's key, most 1; its last step takes the key back.
+        let mut q = quest();
+        q.fields.push(f(
+            ITEM_VARIABLES,
+            Value::List(vec![
+                Value::Object(vec![
+                    f(
+                        TASK_VARIABLE,
+                        Value::Str("item_raider_lieutenants_key".into()),
+                    ),
+                    f(TASK_MAX_COUNT, Value::Int(1)),
+                    f(ITEM_VARIABLE_ITEM, Value::Ref(0xe000_6576_ff76_6533)),
+                    f(VARIABLE_ID, Value::Ref(0x941a_e7d5_c4d8_00b9)),
+                ]),
+                // A variable without an item is no item variable.
+                Value::Object(vec![f(VARIABLE_ID, Value::Ref(0x941a_e7d5_c4d8_00ba))]),
+            ]),
+        ));
+        let Some(Field {
+            value: Value::List(branches),
+            ..
+        }) = q.fields.iter_mut().find(|f| f.id == BRANCHES)
+        else {
+            unreachable!()
+        };
+        let Value::Object(branch) = &mut branches[0] else {
+            unreachable!()
+        };
+        let Some(Field {
+            value: Value::List(steps),
+            ..
+        }) = branch.iter_mut().find(|f| f.id == STEPS)
+        else {
+            unreachable!()
+        };
+        let Value::Object(last) = &mut steps[1] else {
+            unreachable!()
+        };
+        last.push(f(
+            STEP_ITEMS_TAKEN,
+            Value::List(vec![Value::Ref(0x941a_e7d5_c4d8_00b9)]),
+        ));
+        let q = read(&q).unwrap();
+        assert_eq!(
+            q.items,
+            [QuestItem {
+                variable: 0x941a_e7d5_c4d8_00b9,
+                item: 0xe000_6576_ff76_6533,
+                max: 1
+            }]
+        );
+        let steps = &q.branches[0].steps;
+        assert!(steps[0].items_taken.is_empty() && steps[0].items_given.is_empty());
+        assert_eq!(steps[1].items_taken, [0x941a_e7d5_c4d8_00b9]);
     }
 
     #[test]

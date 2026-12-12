@@ -6,6 +6,7 @@
 
 pub mod gets_ability;
 pub mod gets_character;
+pub mod gets_collections;
 pub mod gets_general;
 pub mod gets_item;
 pub mod gets_world;
@@ -31,6 +32,9 @@ pub fn should_forward_command(name: &str) -> bool {
 /// Dispatch any `as.GetsItem`, `as.GetsAbility`, `as.GetsEffect`, Character Sheet,
 /// World/Codex/Currency, or fallback `ui_hud.swf` query.
 pub fn dispatch_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
+    if let Some(v) = gets_collections::handle(game, name, args) {
+        return Some(v);
+    }
     if let Some(v) = gets_item::handle(game, name, args) {
         return Some(v);
     }
@@ -104,7 +108,10 @@ mod tests {
         );
         assert_eq!(
             dispatch_query(&game, "getsItemSlotDisplayName", &id_arg),
-            Some(Value::String("Main Hand".into()))
+            Some(Value::List(vec![
+                Value::String("Main Hand".into()),
+                Value::Bool(true)
+            ]))
         );
         assert_eq!(
             dispatch_query(&game, "getsEquipSlots", &id_arg),

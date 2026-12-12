@@ -14,24 +14,29 @@
 mod alignment;
 mod bevy_char_sheet;
 mod char_stats;
+pub(crate) mod collections;
 mod commands;
 mod death_window;
+pub(crate) mod destroy;
 mod discipline;
 mod docks;
 mod flytext_ui;
 mod holocom;
 pub(crate) mod input;
-mod inventory_ui;
+pub(crate) mod inventory_ui;
+mod loot_ui;
 #[cfg(test)]
 mod live_trace_tests;
 mod map_markers;
 mod maps;
 mod menubar_ui;
+pub(crate) mod outfitter;
 mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
 mod sync;
+mod worn_look;
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
@@ -336,6 +341,16 @@ pub(crate) struct Overlay {
     pub(super) last_discipline: Option<(&'static str, &'static str)>,
     /// Active icon drag state `(source_id, source_target_enum)` for quickslot swaps.
     pub(super) drag_source: Option<(u32, u32)>,
+    /// Where the left button went down on the HUD, and a drag let go over
+    /// the world that the HUD has not answered yet (when to give up waiting).
+    pub(super) press_at: Option<(f64, f64, std::time::Instant)>,
+    /// When the HUD last began an icon drag (`cmdDragIconBegin`).
+    pub(super) drag_begun_at: Option<std::time::Instant>,
+    pub(super) world_drop_due: Option<std::time::Instant>,
+    /// The HUD asked for clicks in the world (`cmdRegisterGameMouseInterest`,
+    /// from `MouseManager.registerForGameClicks`): each is sent back as
+    /// `onGameClick`. The dragger asks while it carries an icon.
+    pub(super) game_mouse_interest: bool,
     /// Quests the user explicitly untracked via `cmdTrackQuest`.
     pub(super) untracked_quests: std::collections::HashSet<u32>,
     /// The character's experience, level and bar size as last sent (the
@@ -355,6 +370,10 @@ pub(crate) struct Overlay {
     pub(super) last_char_sheet: flash_hud::panels::CharacterSheetInfo,
     /// Window open flags for keyboard and menubar toggles.
     pub(super) char_sheet_open: bool,
+    /// Whether the player has opened the character sheet since this movie
+    /// started. The HUD's settle-time warm-up opens it for one frame by
+    /// itself; its preview is not drawn until the player has opened it.
+    pub(super) sheet_opened: bool,
     pub(super) inventory_open: bool,
     pub(super) mission_log_open: bool,
     /// SWTOR's revive window, shown while the player is defeated.
@@ -362,6 +381,12 @@ pub(crate) struct Overlay {
     /// The mission whose holocom call the player clicked (`cmdAnswerCall`),
     /// opened on the next frame.
     pub(super) answer_call: Option<usize>,
+    /// The loot window's commands (`cmdLootTakeAll`, `cmdCloseLootWindow`,
+    /// and `take` with the id of an item clicked in it), for `loot_ui`.
+    pub(super) loot_commands: Vec<(String, Option<u32>)>,
+    /// The ids of the items the loot window shows: a `cmdUseItem` on one
+    /// takes it rather than using a bag item.
+    pub(super) loot_window_items: Vec<u32>,
     /// SWTOR's game options (the Escape menu: Quit Game, Logout, ...).
     pub(super) game_options_open: bool,
     pub(super) abilities_open: bool,
@@ -462,8 +487,10 @@ impl Plugin for FlashHudPlugin {
         if render::flash_hud_disabled() {
             return;
         }
+        worn_look::install_filter();
         app.init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
+            .init_resource::<outfitter::Outfits>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
             .init_resource::<portraits::PortraitState>()
@@ -496,6 +523,7 @@ impl Plugin for FlashHudPlugin {
                     panels_sync::sync_panels,
                     death_window::sync,
                     holocom::sync,
+                    loot_ui::sync,
                     portraits::update_portraits,
                     render::show,
                     docks::menubar_dock,
@@ -505,6 +533,14 @@ impl Plugin for FlashHudPlugin {
                     docks::step_aside,
                 )
                     .chain()
+                    .in_set(FlashSet),
+            )
+            // The Outfitter, and the body wearing the gear or the outfit.
+            .add_systems(
+                Update,
+                (outfitter::sync, worn_look::redress)
+                    .chain()
+                    .after(panels_sync::sync_panels)
                     .in_set(FlashSet),
             )
             // Nameplates are placed with this frame's camera, once its

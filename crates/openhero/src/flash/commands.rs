@@ -69,7 +69,15 @@ pub(super) fn drain_hud_commands(
     for (name, args) in o.thread.take_commands() {
         // Character select's own (`cssSelect`, `login`, ...) and the
         // creator's go to them.
-        if crate::charselect::take_command(&name, &args) || crate::ccs::take_command(&name, &args) {
+        if crate::charselect::take_command(&name, &args)
+            || crate::ccs::take_command(&name, &args)
+            || super::outfitter::take_command(&name, &args)
+            || super::destroy::take_command(&name)
+        {
+            continue;
+        }
+        // The Collections window's inspect and claim buttons.
+        if super::collections::take_command(&name, &args) {
             continue;
         }
         let first = args.first().and_then(|v| match v {
@@ -96,26 +104,56 @@ pub(super) fn drain_hud_commands(
                 game.hud_cancel_effects.push(n as u32);
             }
             ("cmdActivateVirtualRoom", _) => {
-                if let Some(vr) = virtual_room {
-                    let rtt = match args.first() {
-                        Some(Value::String(s)) => s.as_str(),
-                        _ => "rtt_csheet_pc",
-                    };
+                let rtt = match args.first() {
+                    Some(Value::String(s)) => s.as_str(),
+                    _ => "rtt_csheet_pc",
+                };
+                // The HUD opens the character sheet for one frame while it
+                // settles, to build it before its first real opening; the
+                // sheet asks for its preview then and never puts it away,
+                // which kept the preview drawn and copied every frame from
+                // the start. That activation is refused: the sheet's preview
+                // shows once the player has opened the sheet. Later ones are
+                // taken as they come (a gear change puts the preview away
+                // and asks for it again while the sheet stays open).
+                let unopened_sheet = rtt.eq_ignore_ascii_case("rtt_csheet_pc") && !o.sheet_opened;
+                if unopened_sheet {
+                    info!("virtual room: the closed character sheet's preview is not drawn");
+                } else if let Some(vr) = virtual_room {
                     let size = match (args.get(1), args.get(2)) {
                         (Some(Value::Number(w)), Some(Value::Number(h)))
                             if w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0 =>
                         {
-                            Some((w.round() as u32, h.round() as u32))
+                            Some((*w as f32, *h as f32))
                         }
                         _ => None,
                     };
-                    vr.activate(rtt, size);
+                    // Drawn at its size on screen: the movie's units times
+                    // the preview's scale on the stage (SWTOR scales its
+                    // windows with the window's height and the HUD scale).
+                    let scales: Vec<f64> = o
+                        .thread
+                        .inspect_ui(Some("virtualRoomContainer".into()))
+                        .iter()
+                        .map(|e| e.scale)
+                        .filter(|s| s.is_finite() && *s > 0.05)
+                        .collect();
+                    let scale = scales
+                        .iter()
+                        .copied()
+                        .reduce(f64::max)
+                        .map_or(o.size.1 as f32 / 720.0, |s| s as f32);
+                    vr.activate(rtt, size, scale);
                 }
             }
             ("cmdDeactivateVirtualRoom", _) => {
                 o.char_sheet_open = false;
                 if let Some(vr) = virtual_room {
                     vr.deactivate();
+                    // A weapon drawn for the preview is put away with it.
+                    if std::mem::take(&mut vr.weapon_drawn) {
+                        game.holster = true;
+                    }
                 }
             }
             ("cmdRotateVirtualCamera", _) => {
@@ -151,8 +189,11 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdPreviewerToggleWeapon", _) => {
+                // The character draws or puts away their weapon, and keeps
+                // it so while the preview turns, zooms or changes outfit.
                 if let Some(vr) = virtual_room {
-                    vr.request_refresh();
+                    vr.weapon_drawn = !vr.weapon_drawn;
+                    game.holster = true;
                 }
             }
             ("cmdDragIconBegin", Some(src)) => {
@@ -165,6 +206,7 @@ pub(super) fn drain_hud_commands(
                     .unwrap_or(0);
                 let src_id = src as u32;
                 o.drag_source = Some((src_id, target_enum));
+                o.drag_begun_at = Some(std::time::Instant::now());
                 // `Dragger.startDrag` (sprite 20646) waits for the host to invoke
                 // `setDragger(iconType, ...updateArgs)` before setting `m_isDragging = true`.
                 if target_enum == inventory_ui::CON_DRAGGER_INVENTORY {
@@ -179,6 +221,14 @@ pub(super) fn drain_hud_commands(
                         o.thread.invoke(
                             "setDragger",
                             inventory_ui::PlayerInventory::dragger_args_for_item(item),
+                        );
+                    }
+                } else if target_enum == flash_hud::hsl_enums::CON_DRAGGER_INVENTORY_QUEST {
+                    // A MISSION ITEMS tab item (it can only be destroyed).
+                    if let Some((item, _, _)) = super::destroy::mission_item(src_id) {
+                        o.thread.invoke(
+                            "setDragger",
+                            inventory_ui::PlayerInventory::dragger_args_for_item(&item),
                         );
                     }
                 } else if target_enum == inventory_ui::CON_DRAGGER_QUICKBAR
@@ -224,22 +274,61 @@ pub(super) fn drain_hud_commands(
                 let dst_id = dst as u32;
                 let dst_slot = (dst as usize).saturating_sub(1);
                 if let Some((src, src_target)) = o.drag_source.take() {
+                    // The bag's drags start with the item's id.
+                    let bag_src = (src_target == inventory_ui::CON_DRAGGER_INVENTORY)
+                        .then(|| inventory.bag_slot_of(src))
+                        .flatten()
+                        .unwrap_or(src);
                     if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
                     {
-                        inventory.move_bag_to_bag(src, dst_id);
+                        inventory.move_bag_to_bag(bag_src, dst_id);
                     } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                     {
-                        inventory.equip_from_bag(src, dst_id);
+                        inventory.equip_from_bag(bag_src, dst_id);
                     } else if src_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
                     {
-                        inventory.unequip_to_bag(src, dst_id);
-                    } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
-                        && dst_target == inventory_ui::CON_DRAGGER_DESTROY
+                        if !inventory.unequip_to_bag(src, dst_id)
+                            && inventory.find_equipped(src).is_some()
+                        {
+                            // A full bag: SWTOR's line, and the gear stays on.
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0xFF6666u32)),
+                                    Value::String(inventory_ui::inventory_full_text(None)),
+                                ],
+                            );
+                        }
+                    } else if dst_target == flash_hud::hsl_enums::CON_DRAGGER_PLAYER_OUTFIT {
+                        // An item dropped on an outfit slot: its look is
+                        // stamped there (`outfitter`).
+                        let item = match src_target {
+                            inventory_ui::CON_DRAGGER_INVENTORY => inventory.find_bag(src),
+                            inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT => {
+                                inventory.find_equipped(src)
+                            }
+                            _ => None,
+                        };
+                        if let Some(item) = item {
+                            super::outfitter::queue_stamp(
+                                dst_id,
+                                item,
+                                inventory.item_records.get(&item.id),
+                            );
+                        }
+                    } else if dst_target == inventory_ui::CON_DRAGGER_DESTROY
+                        || (dst_target == flash_hud::hsl_enums::CON_DRAGGER_NONE && dst < 0.0)
                     {
-                        inventory.destroy_bag_slot(src);
+                        // Dropped outside every window (the dragger's
+                        // `onMouseUpGameWorld` ends on index -1 and
+                        // `CON_DRAGGER_NONE`): SWTOR asks first (`destroy`).
+                        super::destroy::request(src_target, src, inventory);
+                    } else if dst < 0.0 {
+                        // Abilities and the rest dropped outside: nothing.
                     } else if src_target == inventory_ui::CON_DRAGGER_ABILITY_PANEL {
                         if let Some(idx) =
                             game.bar.iter().position(|a| ((a.0 as u32).max(1)) == src)
@@ -264,9 +353,22 @@ pub(super) fn drain_hud_commands(
                 }
                 o.thread.invoke("setDragger", vec![Value::Null]);
             }
+            ("cmdRegisterGameMouseInterest", _) => {
+                o.game_mouse_interest = match args.first() {
+                    Some(Value::Bool(b)) => *b,
+                    Some(Value::Number(n)) => *n != 0.0,
+                    _ => false,
+                };
+            }
             ("cmdDragIconClear", _) => {
                 o.drag_source = None;
                 o.thread.invoke("setDragger", vec![Value::Null]);
+            }
+            ("cmdUseItem", Some(id)) if o.loot_window_items.contains(&(id as u32)) => {
+                o.loot_commands.push(("take".into(), Some(id as u32)));
+            }
+            ("cmdLootTakeAll", _) | ("cmdCloseLootWindow", _) => {
+                o.loot_commands.push((name.clone(), None));
             }
             ("cmdUseItem", Some(id)) => match inventory.use_item_by_id(id as u32) {
                 inventory_ui::UseItemOutcome::ConsumedHeal {
@@ -314,6 +416,20 @@ pub(super) fn drain_hud_commands(
                             Value::String(format!("Unequipped {item_name}.")),
                         ],
                     );
+                }
+                inventory_ui::UseItemOutcome::BagFull => {
+                    // SWTOR's line; the gear stays on.
+                    o.thread.invoke(
+                        "addChatMessage",
+                        vec![
+                            Value::Number(0.0),
+                            Value::Number(f64::from(0xFF6666u32)),
+                            Value::String(inventory_ui::inventory_full_text(None)),
+                        ],
+                    );
+                }
+                inventory_ui::UseItemOutcome::NoUse { item_name } => {
+                    info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
                 }
                 inventory_ui::UseItemOutcome::None => {}
             },
@@ -752,6 +868,7 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdToggleCharacterSheetWindow" | "cmdToggleDisciplinesWindow", _) => {
                 o.char_sheet_open = !o.char_sheet_open;
+                o.sheet_opened |= o.char_sheet_open;
                 o.open_panel(
                     "onChangedCharacterSheetEnabled",
                     vec![Value::Bool(o.char_sheet_open)],
@@ -880,6 +997,7 @@ pub(super) fn drain_hud_commands(
                     }
                     "character_sheet" | "disciplines" => {
                         o.char_sheet_open = !o.char_sheet_open;
+                        o.sheet_opened |= o.char_sheet_open;
                         o.open_panel(
                             "onChangedCharacterSheetEnabled",
                             vec![Value::Bool(o.char_sheet_open)],

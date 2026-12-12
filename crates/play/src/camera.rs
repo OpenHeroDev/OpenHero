@@ -37,8 +37,8 @@ impl Default for Rig {
     }
 }
 
-/// Orbit pitch limit in radians (restored to `1.3`; SWTOR's camera node uses `1.4922565` = `±85.5°`).
-pub const PITCH_LIMIT: f32 = 1.3;
+/// Orbit pitch limit in radians: SWTOR's camera clamps to `±1.4922565` (`±85.5°`).
+pub const PITCH_LIMIT: f32 = 1.4922565;
 
 /// Default maximum vertical camera height samples for focus smoothing.
 pub const DEFAULT_MAX_CAMERA_HEIGHT_SAMPLES: usize = 20;
@@ -207,8 +207,8 @@ pub fn camera_relative(x: f32, y: f32, yaw: f32) -> (f32, f32) {
 /// Height of the point the camera orbits, above the character's feet (restored to `1.6`; SWTOR uses `1.7`).
 pub const EYE_HEIGHT: f32 = 1.6;
 
-/// The camera's default vertical field of view, in degrees (restored to `45.0`; SWTOR uses `50.0`).
-pub const FOV_Y: f32 = 45.0;
+/// The camera's default vertical field of view, in degrees: SWTOR's camera starts at `50.0`.
+pub const FOV_Y: f32 = 50.0;
 /// Maximum permitted vertical field of view, in degrees (`pi / 2` rad).
 pub const FOV_Y_MAX: f32 = 90.0;
 

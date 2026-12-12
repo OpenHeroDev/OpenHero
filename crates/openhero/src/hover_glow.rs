@@ -172,7 +172,8 @@ fn mark(
     mut shown: Query<&mut Visibility>,
 ) {
     let root = match hovered() {
-        Some(Pick::Unit(id)) if id != viewer::PLAYER => bodies
+        // A corpse answers the pointer only while it holds loot.
+        Some(Pick::Unit(id) | Pick::Corpse(id)) if id != viewer::PLAYER => bodies
             .iter()
             .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
             .map(|(e, _, _)| e),

@@ -752,6 +752,7 @@ mod tests {
                     phases: Vec::new(),
                     next_branches: Vec::new(),
                     done_sets: Vec::new(),
+                    ..Default::default()
                 })
                 .collect(),
             variables: vec![((id << 16) | 0x99, "go_somewhere".into())],

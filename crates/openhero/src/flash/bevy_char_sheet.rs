@@ -199,7 +199,7 @@ pub fn update_dock(
         let model_w = ((inner[2] - inner[0]) * 0.36).round().max(240.0) as u32;
         let model_h = ((inner[3] - inner[1]) * 0.78).round().max(320.0) as u32;
         if !vr.active {
-            vr.activate("rtt_csheet_pc", Some((model_w, model_h)));
+            vr.activate("rtt_csheet_pc", Some((model_w as f32, model_h as f32)), 1.0);
         }
     }
 
@@ -269,7 +269,7 @@ pub fn update_dock(
                 dirty_from_click = true;
             }
             CharSheetAction::UnequipSlot(slot) => {
-                if let Some(free_idx) = inventory.bag.iter().position(Option::is_none)
+                if let Some(free_idx) = inventory.first_free()
                     && inventory.unequip_to_bag(u32::from(slot), (free_idx + 1) as u32)
                 {
                     dirty_from_click = true;
@@ -697,7 +697,8 @@ pub fn update_dock(
 
                 right.spawn((
                     Text::new(format!(
-                        "BACKPACK ({bag_count}/80)  (CLICK TO EQUIP)"
+                        "BACKPACK ({bag_count}/{})  (CLICK TO EQUIP)",
+                        inventory.bag_capacity
                     )),
                     text_font(&font_handle, 12.0 * cur_scale),
                     TextColor(Color::srgb(0.95, 0.82, 0.35)),

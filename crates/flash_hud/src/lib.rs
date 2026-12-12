@@ -17,6 +17,7 @@
 //! Ruffle draws on its own wgpu device into a texture. [`FlashHud::render`]
 //! reads that texture back as RGBA for the host to show over its own frame.
 
+pub mod collections;
 pub mod convert;
 pub mod dialog;
 pub mod ext;
@@ -26,6 +27,7 @@ pub mod game;
 pub mod gpu_blit;
 pub mod hsl_enums;
 pub mod invoke_table;
+pub mod live_image;
 pub mod menubar;
 pub mod nameplates;
 pub mod panels;
@@ -79,6 +81,11 @@ use backends::{Log, SwtorFsCommands, SwtorUiBackend};
 use bridge::{Bridge, Game};
 use options::{find_user_profile_path, initial_profile_xml};
 
+/// Pictures of the character sheet's 3D preview the HUD has taken in, and
+/// frames the HUD has drawn, since start (for the preview's frame rate).
+pub static PREVIEW_IMAGES_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static HUD_FRAMES_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One visible element in the Flash HUD's Ruffle display tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiElement {
@@ -91,6 +98,9 @@ pub struct UiElement {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// How many window pixels one of its own units covers (its horizontal
+    /// scale on the stage).
+    pub scale: f64,
 }
 
 /// Read SWTOR's shared font library from `install` and encode the named face
@@ -248,6 +258,8 @@ pub struct FlashHud {
     queued: VecDeque<(bool, String, Vec<Value>)>,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
+    /// Writes the host's live pictures into the movie's bitmaps on the GPU.
+    live_blitter: Option<live_image::LiveBlitter>,
     width: u32,
     height: u32,
     /// Until when panel-window reveal and stretched-text fixups keep running
@@ -269,7 +281,20 @@ pub struct FlashHud {
     /// The mission tracker was sent missions while it slept and must
     /// rebuild its list once it is awake again.
     tracker_stale: bool,
+    /// Since when the dragger waits for the icon it asked the host for
+    /// (`cmdDragIconBegin` -> `setDragger`), and the mouse input held back
+    /// meanwhile. SWTOR's client answers within the call; here the answer
+    /// comes frames later, and a release before it left the icon stuck to
+    /// the cursor, so the mouse waits for it (at most [`DRAGGER_WAIT`]).
+    awaiting_dragger: Option<Instant>,
+    held_mouse: VecDeque<Mouse>,
+    /// Where the left button went down, and whether the dragger already
+    /// carried an icon then (one picked up by a click).
+    left_press: Option<(f64, f64, bool)>,
 }
+
+/// How long held mouse input waits for the host's `setDragger`.
+const DRAGGER_WAIT: Duration = Duration::from_millis(400);
 
 impl FlashHud {
     /// Start the HUD on its own GPU device, `width` by `height` pixels.
@@ -375,8 +400,9 @@ impl FlashHud {
         front_end::scaleform_switches(root_name);
 
         let (width, height) = (width.max(1), height.max(1));
-        let (descriptors, target, gpu_blitter) = if let Some(gpu) = shared_gpu {
+        let (descriptors, target, gpu_blitter, live_blitter) = if let Some(gpu) = shared_gpu {
             let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
+            let live = live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone());
             let descriptors = Arc::new(Descriptors::new(
                 gpu.instance,
                 gpu.adapter,
@@ -385,7 +411,7 @@ impl FlashHud {
             ));
             let target = TextureTarget::new_gpu_only(&descriptors.device, (width, height))
                 .map_err(|e| e.to_string())?;
-            (descriptors, target, Some(blitter))
+            (descriptors, target, Some(blitter), Some(live))
         } else {
             let instance = create_wgpu_instance(
                 wgpu::Backends::PRIMARY,
@@ -402,7 +428,7 @@ impl FlashHud {
             let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
             let target = TextureTarget::new(&descriptors.device, (width, height))
                 .map_err(|e| e.to_string())?;
-            (descriptors, target, None)
+            (descriptors, target, None, None)
         };
         let renderer = WgpuRenderBackend::new(descriptors, target).map_err(|e| e.to_string())?;
 
@@ -435,6 +461,9 @@ impl FlashHud {
             loaded: 0,
             calls: HashMap::new(),
             commands: Vec::new(),
+            drag_begun: false,
+            game_mouse_interest: false,
+            drag_ended: false,
         }));
         let trace_enabled = std::env::var_os("OPENHERO_FLASH_TRACE").is_some();
         let player = PlayerBuilder::new()
@@ -482,8 +511,12 @@ impl FlashHud {
             queued: VecDeque::new(),
             pending_dialog: None,
             gpu_blitter,
+            live_blitter,
             width,
             height,
+            awaiting_dragger: None,
+            held_mouse: VecDeque::new(),
+            left_press: None,
             panel_fixup_until: None,
             panel_fixup_cadence: 0,
             holocom_cadence: 0,
@@ -524,6 +557,13 @@ impl FlashHud {
         }
         self.executor.run();
         self.advance();
+        // The host never answered the dragger: the held input goes on.
+        if self
+            .awaiting_dragger
+            .is_some_and(|since| since.elapsed() >= DRAGGER_WAIT)
+        {
+            self.release_held_mouse();
+        }
         if self.tracker_stale && self.stage == Stage::Ready && self.tracker_awake() {
             self.tracker_stale = false;
             self.call(MISSION_TRACKER, "updateList", Vec::new());
@@ -959,6 +999,8 @@ impl FlashHud {
                         }
                     };
                     if matches {
+                        let m = d.local_to_global_matrix();
+                        let scale = f64::from(m.a).hypot(f64::from(m.b));
                         out.push(UiElement {
                             path: path.clone(),
                             name,
@@ -969,6 +1011,7 @@ impl FlashHud {
                             y,
                             width,
                             height,
+                            scale,
                         });
                     }
                 }
@@ -1212,10 +1255,17 @@ impl FlashHud {
         self.game.set_ability_tabs(tabs);
     }
 
+    pub fn set_collections(&self, collections: collections::Collections) {
+        self.game.set_collections(collections);
+    }
+
     /// Update a live `img://rtt_*` render target (portraits, minimap, world map)
     /// both for future `loadBitmap` calls and in-place on already-loaded bitmaps.
     pub fn set_dynamic_image(&mut self, address: &str, image: game::Image) {
         let key = game::normalize_image_key(address);
+        if key.contains("rtt_csheet") {
+            PREVIEW_IMAGES_IN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Ok(mut player) = self.player.lock() {
             player.mutate_with_update_context(|ctx| {
                 ctx.external_interface.update_rtt_bitmap(
@@ -1230,8 +1280,94 @@ impl FlashHud {
         self.game.set_dynamic_image(&key, image);
     }
 
+    /// Writes the host's live pictures into the movie's bitmaps for their
+    /// addresses, on the GPU, and asks for the stage to be drawn with them.
+    /// Answers how many bitmaps were written.
+    pub fn draw_live_images(&mut self, live: &[live_image::LiveImage]) -> usize {
+        let Some(blitter) = self.live_blitter.as_ref() else {
+            return 0;
+        };
+        let Ok(mut player) = self.player.lock() else {
+            return 0;
+        };
+        let mut written = 0;
+        for image in live {
+            let targets: Vec<wgpu::Texture> = player.mutate_with_update_context(|ctx| {
+                let list = ctx.external_interface.rtt_bitmap_list(&image.address);
+                list.iter()
+                    .map(|bitmap| {
+                        let handle = bitmap.bitmap_handle(ctx.gc_context, &mut *ctx.renderer);
+                        ruffle_render_wgpu::as_texture(&handle)
+                            .wgpu_texture()
+                            .clone()
+                    })
+                    .collect()
+            });
+            blitter.draw(&image.texture, &targets);
+            written += targets.len();
+            if !targets.is_empty() && image.address.contains("rtt_csheet") {
+                PREVIEW_IMAGES_IN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        if written > 0 {
+            player.request_render();
+        }
+        written
+    }
+
     /// Pass mouse input to the HUD, so its buttons hover, press and click.
     pub fn mouse(&mut self, input: Mouse) {
+        if self.awaiting_dragger.is_some() {
+            self.held_mouse.push_back(input);
+            return;
+        }
+        self.bridge.borrow_mut().drag_begun = false;
+        self.mouse_now(input);
+        if std::mem::take(&mut self.bridge.borrow_mut().drag_begun) {
+            self.awaiting_dragger = Some(Instant::now());
+        }
+    }
+
+    /// Lets the mouse input held for the dragger go, in order.
+    fn release_held_mouse(&mut self) {
+        self.awaiting_dragger = None;
+        while self.awaiting_dragger.is_none()
+            && let Some(input) = self.held_mouse.pop_front()
+        {
+            self.mouse(input);
+        }
+    }
+
+    /// Whether SWTOR's dragger carries an icon.
+    fn dragger_carries(&mut self) -> bool {
+        self.get("as.Dragger", "m_isDragging").as_deref() == Some("Bool(true)")
+    }
+
+    fn mouse_now(&mut self, input: Mouse) {
+        match input {
+            Mouse::Down { x, y, right: false } => {
+                let carried = self.dragger_carries();
+                self.left_press = Some((x, y, carried));
+            }
+            Mouse::Up { right: false, .. } => self.bridge.borrow_mut().drag_ended = false,
+            _ => {}
+        }
+        self.mouse_event(input);
+        // A carried icon let go over the HUD where nothing takes it (a
+        // window's background): the drag is cancelled, as dropping it back
+        // on its own slot does. Only an icon picked up by this very click
+        // (pressed and let go in place) stays on the cursor.
+        if let Mouse::Up { x, y, right: false } = input
+            && let Some((px, py, carried)) = self.left_press.take()
+            && !self.bridge.borrow().drag_ended
+            && (carried || (x - px).hypot(y - py) > 4.0)
+            && self.dragger_carries()
+        {
+            self.call("as.Dragger", "handleDroppedOntoSelf", Vec::new());
+        }
+    }
+
+    fn mouse_event(&mut self, input: Mouse) {
         use ruffle_core::events::{MouseButton, MouseWheelDelta, PlayerEvent};
         let button = |right: bool| {
             if right {
@@ -1269,8 +1405,41 @@ impl FlashHud {
             },
             Mouse::Leave => PlayerEvent::MouseLeave,
         };
+        // Scaleform's aux events for the right button (`onPressAux`,
+        // `onReleaseAux`), which SWTOR's icon buttons use for right clicks.
+        let aux = match input {
+            Mouse::Down { right: true, .. } => Some(false),
+            Mouse::Up { right: true, .. } => Some(true),
+            _ => None,
+        };
+        let left_release = matches!(input, Mouse::Up { right: false, .. });
+        let mut world_click = false;
         if let Ok(mut player) = self.player.lock() {
             player.handle_event(event);
+            // A button let go over nothing the HUD draws lands in the game
+            // world: SWTOR's `onGameClick` for the HUD's listeners (the
+            // dragger lets a carried icon go on nothing).
+            world_click = matches!(input, Mouse::Up { .. })
+                && self.bridge.borrow().game_mouse_interest
+                && !player.mouse_hits_stage();
+        }
+        if world_click {
+            self.dispatch("onGameClick", Vec::new());
+            return;
+        }
+        if let Ok(mut player) = self.player.lock() {
+            if let Some(release) = aux {
+                player.mutate_with_update_context(|ctx| {
+                    ruffle_core::external::call_avm1_aux_button(ctx, release);
+                });
+            }
+            // A drop on an Outfitter slot the movie's own lookup left
+            // unplaced.
+            if left_release {
+                player.mutate_with_update_context(|ctx| {
+                    ruffle_core::external::finish_swtor_outfit_drop(ctx);
+                });
+            }
         }
     }
 
@@ -1367,6 +1536,31 @@ impl FlashHud {
         std::mem::take(&mut self.bridge.borrow_mut().fs_commands)
     }
 
+    /// Whether an editable text field (a search box, the chat line, a rename
+    /// box...) holds the keyboard focus.
+    pub fn text_focused(&mut self) -> bool {
+        self.player
+            .lock()
+            .map(|mut p| {
+                p.mutate_with_update_context(|ctx| {
+                    ctx.focus_tracker
+                        .get_as_edit_text()
+                        .is_some_and(|t| t.is_editable())
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// Take the keyboard focus off the focused text field, so typing ends.
+    pub fn blur_text(&mut self) {
+        if let Ok(mut p) = self.player.lock() {
+            p.mutate_with_update_context(|ctx| {
+                let tracker = ctx.focus_tracker;
+                tracker.reset_focus(ctx);
+            });
+        }
+    }
+
     /// Whether the movie currently reports `_isDragging == true`.
     pub fn is_dragging(&mut self) -> bool {
         self.player
@@ -1442,11 +1636,15 @@ impl FlashHud {
         {
             self.start_panel_fixup();
         }
+        let dragger = name == "setDragger";
         self.call(
             INVOKES,
             "dispatchInvokeEvent",
             vec![Value::String(name.into()), Value::List(args)],
         );
+        if dragger && self.awaiting_dragger.is_some() {
+            self.release_held_mouse();
+        }
     }
 
     /// Call `method` on the ActionScript object at `path`.

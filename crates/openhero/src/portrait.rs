@@ -37,6 +37,28 @@ use crate::Game;
 /// drawing them.
 pub const PORTRAIT_LAYER: usize = 1;
 
+/// Whether the world's camera is in the player's head (zoomed all the way
+/// in, or pushed there by a wall): their body leaves the world's layers
+/// then, and stays on [`PORTRAIT_LAYER`] for the sheet's preview and the
+/// portrait. Hiding the whole body instead emptied the preview.
+static PLAYER_FIRST_PERSON: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_player_first_person(on: bool) {
+    PLAYER_FIRST_PERSON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The layers the player's pieces are drawn on: the world's (0, and 2 for
+/// its lights and decals) and the portraits', or the portraits' alone in
+/// first person.
+fn player_layers(first_person: bool) -> RenderLayers {
+    if first_person {
+        RenderLayers::layer(PORTRAIT_LAYER)
+    } else {
+        RenderLayers::from_layers(&[0, PORTRAIT_LAYER, 2])
+    }
+}
+
 /// The layer the target's portrait draws: every other character's pieces.
 /// Kept apart from [`PORTRAIT_LAYER`] so the player standing next to the
 /// target never shows in its disc, and no one else shows in the player's
@@ -50,6 +72,90 @@ const SIZE: u32 = 192;
 /// aspect ratio (`rtt_csheet_pc` / `rtt_legacydressingroom`).
 pub const VIRTUAL_ROOM_WIDTH: u32 = 338;
 pub const VIRTUAL_ROOM_HEIGHT: u32 = 480;
+/// The character sheet's preview (`cntVRPlayer`) in the movie's units, as
+/// it asks for it with `cmdActivateVirtualRoom`.
+pub const SHEET_PREVIEW_UNITS: (f32, f32) = (1029.55, 790.4);
+/// The preview's frames drawn and copied back, since start
+/// (`OPENHERO_PREVIEW_STATS=1` logs them with the HUD's every 5 s).
+pub static PREVIEW_RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PREVIEW_READBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Logs the preview's rates while it shows: frames drawn, copied back,
+/// taken in by the HUD, and the HUD's own frames, per second over 5 s.
+fn log_preview_rates(active: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, [u64; 4])>> =
+        std::sync::Mutex::new(None);
+    if !active || std::env::var_os("OPENHERO_PREVIEW_STATS").is_none() {
+        return;
+    }
+    let now = [
+        PREVIEW_RENDERS.load(Relaxed),
+        PREVIEW_READBACKS.load(Relaxed),
+        flash_hud::PREVIEW_IMAGES_IN.load(Relaxed),
+        flash_hud::HUD_FRAMES_DRAWN.load(Relaxed),
+    ];
+    let Ok(mut last) = LAST.lock() else { return };
+    match *last {
+        Some((at, before)) if at.elapsed().as_secs_f64() >= 5.0 => {
+            let s = at.elapsed().as_secs_f64();
+            let rate = |i: usize| (now[i] - before[i]) as f64 / s;
+            info!(
+                "preview: {:.1} drawn/s, {:.1} copied back/s, {:.1} taken by the HUD/s, HUD {:.1} frames/s",
+                rate(0),
+                rate(1),
+                rate(2),
+                rate(3)
+            );
+            *last = Some((std::time::Instant::now(), now));
+        }
+        None => *last = Some((std::time::Instant::now(), now)),
+        _ => {}
+    }
+}
+
+/// The shadow depth bias that marks a preview's key light for the character
+/// shaders (`SWTOR_PREVIEW_LIGHT_MARK` is the threshold there).
+pub const PREVIEW_LIGHT_MARK: f32 = 7777.0;
+/// The preview key light's strength: the character shaders take
+/// `lux * 0.00025` as its colour, so a little above white.
+pub const PREVIEW_KEY_LUX: f32 = 3_200.0;
+
+/// The previews' own ambient light: the game's default cinematic fill
+/// (`cssAmbientColor` 0.19, 0.19, 0.22 in display colour; the shaders take
+/// `brightness * 0.0012` of the linear colour).
+fn preview_ambient() -> bevy::light::AmbientLight {
+    bevy::light::AmbientLight {
+        color: Color::srgb(0.864, 0.864, 1.0),
+        brightness: 35.0,
+        ..default()
+    }
+}
+
+/// Where the preview key light shines from, as `(right, up, back towards
+/// the camera)`: the game's default character light for the cinematic rig,
+/// 30 degrees across and 40 up from the camera (`lightDirModifier` -30/40,
+/// the angles `viewer_lighting::cinematic_light_direction` reads), on the
+/// camera's left as the game's own sheet preview is lit.
+fn preview_key_from() -> Vec3 {
+    let (h, v) = (30.0f32.to_radians(), 40.0f32.to_radians());
+    Vec3::new(-h.sin() * v.cos(), v.sin(), h.cos() * v.cos())
+}
+
+/// The longest side the preview is drawn at, in pixels.
+pub const VIRTUAL_ROOM_MAX_SIDE: f32 = 2048.0;
+
+/// The preview's picture size: its on-screen size in pixels (`w` × `h` movie
+/// units at `screen_scale`), shrunk to [`VIRTUAL_ROOM_MAX_SIDE`] on its long
+/// side, at least 64.
+pub fn virtual_room_size(w: f32, h: f32, screen_scale: f32) -> (u32, u32) {
+    let (w, h) = (w * screen_scale.max(0.1), h * screen_scale.max(0.1));
+    let fit = (VIRTUAL_ROOM_MAX_SIDE / w.max(h).max(1.0)).min(1.0);
+    (
+        (w * fit).round().max(64.0) as u32,
+        (h * fit).round().max(64.0) as u32,
+    )
+}
 const VIRTUAL_ROOM_DEFAULT_ZOOM: f32 = 3.5;
 /// How far above the body's middle the Virtual Room camera looks, metres:
 /// the sheet's header sits over the top of the picture, so the character
@@ -100,9 +206,10 @@ pub struct VirtualRoomState {
     pub pan_y: f32,
     /// Incremented whenever a new frame is rendered for GPU readback.
     pub capture_gen: u64,
+    /// The preview's weapon toggle (`cmdPreviewerToggleWeapon`): the
+    /// character holds their weapon drawn while the preview shows.
+    pub weapon_drawn: bool,
     desired_size: (u32, u32),
-    dirty: bool,
-    frame_counter: u32,
 }
 
 impl Default for VirtualRoomState {
@@ -117,27 +224,25 @@ impl Default for VirtualRoomState {
             zoom: VIRTUAL_ROOM_DEFAULT_ZOOM,
             pan_y: 0.0,
             capture_gen: 0,
+            weapon_drawn: false,
             desired_size: (VIRTUAL_ROOM_WIDTH, VIRTUAL_ROOM_HEIGHT),
-            dirty: false,
-            frame_counter: 0,
         }
     }
 }
 
 impl VirtualRoomState {
-    pub fn activate(&mut self, rtt: &str, size: Option<(u32, u32)>) {
+    /// Shows the preview in `rtt`. `size` is the preview's size in the
+    /// movie's units and `screen_scale` the HUD's scale from those units to
+    /// window pixels: the picture is drawn at its size on screen, at most
+    /// [`VIRTUAL_ROOM_MAX_SIDE`] on its long side.
+    pub fn activate(&mut self, rtt: &str, size: Option<(f32, f32)>, screen_scale: f32) {
         self.active = true;
         if !rtt.is_empty() {
             self.rtt_name = rtt.to_ascii_lowercase();
         }
         if let Some((w, h)) = size {
-            let max_dim = w.max(h).max(1) as f32;
-            let scale = (768.0 / max_dim).min(1.0);
-            let cw = ((w as f32) * scale).round().max(64.0) as u32;
-            let ch = ((h as f32) * scale).round().max(64.0) as u32;
-            self.desired_size = (cw, ch);
+            self.desired_size = virtual_room_size(w, h, screen_scale);
         }
-        self.dirty = true;
     }
 
     pub fn deactivate(&mut self) {
@@ -146,30 +251,26 @@ impl VirtualRoomState {
 
     pub fn rotate(&mut self, delta_rad: f32) {
         self.yaw = (self.yaw + delta_rad).rem_euclid(std::f32::consts::TAU);
-        self.dirty = true;
     }
 
     pub fn drag(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw + dx * 0.015).rem_euclid(std::f32::consts::TAU);
         self.pan_y = (self.pan_y + dy * 0.004).clamp(-0.6, 0.6);
-        self.dirty = true;
     }
 
     pub fn scroll_zoom(&mut self, delta: f32) {
         self.zoom = (self.zoom - delta * 0.25).clamp(0.95, 4.2);
-        self.dirty = true;
     }
 
     pub fn reset(&mut self) {
         self.yaw = 0.0;
         self.zoom = VIRTUAL_ROOM_DEFAULT_ZOOM;
         self.pan_y = 0.0;
-        self.dirty = true;
     }
 
-    pub fn request_refresh(&mut self) {
-        self.dirty = true;
-    }
+    /// Asks for a new picture: every frame is drawn while it shows, so
+    /// there is nothing to do.
+    pub fn request_refresh(&mut self) {}
 }
 
 #[derive(Component)]
@@ -247,7 +348,8 @@ impl Plugin for PortraitPlugin {
             .add_systems(Startup, start)
             .add_systems(
                 Update,
-                mark_pieces
+                (mark_pieces, follow_first_person)
+                    .chain()
                     .in_set(Stage::Animation)
                     .after(animate_skinned_bodies),
             )
@@ -260,6 +362,10 @@ impl Plugin for PortraitPlugin {
             );
     }
 }
+
+/// The pictures' other view: the HUD thread reads the sRGB target's bytes
+/// as they are (`flash_hud::live_image`).
+const PREVIEW_VIEW_FORMATS: &[TextureFormat] = &[TextureFormat::Rgba8Unorm];
 
 fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
     let mut image = Image::new_fill(
@@ -279,6 +385,8 @@ fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Im
         | TextureUsages::COPY_DST
         | TextureUsages::COPY_SRC
         | TextureUsages::TEXTURE_BINDING;
+    // The HUD reads the preview's encoded bytes through a plain view.
+    image.texture_descriptor.view_formats = PREVIEW_VIEW_FORMATS;
     images.add(image)
 }
 
@@ -317,6 +425,7 @@ fn camera(commands: &mut Commands, image: Handle<Image>, order: isize, kind: Por
         Msaa::Off,
         Tonemapping::KhronosPbrNeutral,
         bevy::render::view::ColorGrading::default(),
+        preview_ambient(),
         kind,
     ));
 }
@@ -358,20 +467,29 @@ fn start(
         Msaa::Off,
         Tonemapping::KhronosPbrNeutral,
         bevy::render::view::ColorGrading::default(),
+        preview_ambient(),
         VirtualRoomCamera,
     ));
     // The scene's own lights are on layer 0 and do not reach these cameras, so
     // without their own lights the faces would come out black.
     // The key from the camera's side, up and to the right; a weaker one
-    // from behind on the left for the edge.
-    for (illuminance, from) in [
-        (12_000.0, Vec3::new(0.8, 1.4, 2.0)),
-        (3_000.0, Vec3::new(-1.6, 0.6, -1.0)),
+    // from behind on the left for the edge. The key carries the preview
+    // mark: the character shaders light by it alone, with a studio ramp, and
+    // leave the area's ramps, light direction, clouds and shadows out
+    // (`swtor_char_lighting.wgsl` `swtor_preview_view`).
+    for (illuminance, from, mark) in [
+        (PREVIEW_KEY_LUX, preview_key_from(), PREVIEW_LIGHT_MARK),
+        (3_000.0, Vec3::new(-1.6, 0.6, -1.0), 0.0),
     ] {
         commands.spawn((
             DirectionalLight {
                 illuminance,
                 shadow_maps_enabled: false,
+                shadow_depth_bias: if mark > 0.0 {
+                    mark
+                } else {
+                    DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS
+                },
                 ..default()
             },
             Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y),
@@ -404,7 +522,8 @@ fn mark_pieces(
     if meshes.is_empty() {
         return;
     }
-    let player_layers = RenderLayers::from_layers(&[0, PORTRAIT_LAYER, 2]);
+    let player_layers =
+        player_layers(PLAYER_FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed));
     let other_layers = RenderLayers::from_layers(&[0, 2, TARGET_LAYER]);
     let mut stack = Vec::new();
     for (root, body) in &bodies {
@@ -433,6 +552,37 @@ fn mark_pieces(
                 vr.request_refresh();
             } else if snap.target_entity == Some(root) {
                 snap.target_frames_left = snap.target_frames_left.max(12);
+            }
+        }
+    }
+}
+
+/// Moves the player's pieces off the world's layers when the camera goes
+/// into first person, and back when it leaves.
+fn follow_first_person(
+    mut commands: Commands,
+    mut was: Local<bool>,
+    bodies: Query<(Entity, &Body)>,
+    children: Query<&Children>,
+    meshes: Query<(), (With<Mesh3d>, With<RenderLayers>)>,
+) {
+    let now = PLAYER_FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed);
+    if now == *was {
+        return;
+    }
+    *was = now;
+    let layers = player_layers(now);
+    for (root, body) in &bodies {
+        if body.0 != viewer::PLAYER {
+            continue;
+        }
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            if meshes.get(e).is_ok() {
+                commands.entity(e).insert(layers.clone());
+            }
+            if let Ok(ch) = children.get(e) {
+                stack.extend(ch.iter());
             }
         }
     }
@@ -640,22 +790,19 @@ fn aim_virtual_room(
             | TextureUsages::COPY_DST
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING;
+        resized.texture_descriptor.view_formats = PREVIEW_VIEW_FORMATS;
         let _ = images.insert(handle, resized);
         vr.width = dw;
         vr.height = dh;
-        vr.dirty = true;
     }
     let Some((_, body, root)) = bodies.iter().find(|(b, _, _)| b.0 == viewer::PLAYER) else {
         camera.is_active = false;
         return;
     };
-    vr.frame_counter = vr.frame_counter.wrapping_add(1);
-    let should_render = vr.dirty || vr.frame_counter.is_multiple_of(20);
-    if !should_render {
-        camera.is_active = false;
-        return;
-    }
-    vr.dirty = false;
+    // Drawn every frame while it shows, so the body moves smoothly; the HUD
+    // side copies a frame back only when the last copy has arrived.
+    PREVIEW_RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    log_preview_rates(true);
 
     let turn = root.rotation() * Vec3::Z;
     let flat = Vec3::new(turn.x, 0.0, turn.z).normalize_or_zero();
@@ -725,6 +872,27 @@ pub fn faces(portraits: &Portraits, model: &mut hud::Model) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_first_person_the_player_leaves_the_worlds_layers_only() {
+        let world = RenderLayers::from_layers(&[0, 2]);
+        let preview = RenderLayers::layer(PORTRAIT_LAYER);
+        assert!(player_layers(false).intersects(&world));
+        assert!(player_layers(false).intersects(&preview));
+        // The sheet's preview and the portrait still draw the body.
+        assert!(!player_layers(true).intersects(&world));
+        assert!(player_layers(true).intersects(&preview));
+    }
+
+    #[test]
+    fn the_preview_is_drawn_at_its_size_on_screen() {
+        // The sheet's preview, 1029.55 x 790.4 units, at 100% and 150%.
+        assert_eq!(virtual_room_size(1029.55, 790.4, 1.0), (1030, 790));
+        assert_eq!(virtual_room_size(1029.55, 790.4, 1.5), (1544, 1186));
+        assert_eq!(virtual_room_size(1029.55, 790.4, 2.5), (2048, 1572));
+        // Never below 64 pixels.
+        assert_eq!(virtual_room_size(10.0, 10.0, 1.0), (64, 64));
+    }
 
     #[test]
     fn a_learnt_face_axis_follows_the_head_not_the_body() {

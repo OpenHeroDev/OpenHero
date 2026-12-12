@@ -1188,6 +1188,8 @@ fn poll_control(
                             true
                         }
                         "character" | "character_sheet" => {
+                            o.char_sheet_open = open;
+                            o.sheet_opened |= open;
                             o.thread.invoke(
                                 "onChangedCharacterSheetEnabled",
                                 vec![flash_hud::Value::Bool(open)],

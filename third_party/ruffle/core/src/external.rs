@@ -429,6 +429,36 @@ impl<'gc> ExternalInterface<'gc> {
         entry.push(bitmap);
     }
 
+    /// The lookup key of an `img://rtt_*` address: lower case, without its
+    /// `:w,h` size.
+    fn rtt_key(base_address: &str) -> String {
+        let rest = base_address.strip_prefix("img://").unwrap_or(base_address);
+        let raw_path = match rest.rsplit_once(':') {
+            Some((path, size)) if size.contains(',') => path,
+            _ => rest,
+        };
+        format!(
+            "img://{}",
+            raw_path
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_ascii_lowercase()
+        )
+    }
+
+    /// The live bitmaps the movie holds for an `img://rtt_*` address, for a
+    /// host that writes their textures on the GPU itself.
+    pub fn rtt_bitmap_list(
+        &mut self,
+        base_address: &str,
+    ) -> Vec<crate::bitmap::bitmap_data::BitmapData<'gc>> {
+        let Some(list) = self.rtt_bitmaps.get_mut(&Self::rtt_key(base_address)) else {
+            return Vec::new();
+        };
+        list.retain(|b| !b.disposed());
+        list.clone()
+    }
+
     pub fn update_rtt_bitmap(
         &mut self,
         mc: &gc_arena::Mutation<'gc>,
@@ -437,18 +467,7 @@ impl<'gc> ExternalInterface<'gc> {
         height: u32,
         rgba: &[u8],
     ) -> bool {
-        let rest = base_address.strip_prefix("img://").unwrap_or(base_address);
-        let raw_path = match rest.rsplit_once(':') {
-            Some((path, size)) if size.contains(',') => path,
-            _ => rest,
-        };
-        let key = format!(
-            "img://{}",
-            raw_path
-                .replace('\\', "/")
-                .trim_start_matches('/')
-                .to_ascii_lowercase()
-        );
+        let key = Self::rtt_key(base_address);
         let Some(list) = self.rtt_bitmaps.get_mut(&key) else {
             return false;
         };
@@ -541,7 +560,7 @@ impl<'gc> ExternalInterface<'gc> {
 /// Walk a dotted path from `_global` (or `_root` when the path starts with
 /// `_root`) to an AVM1 object. Used by hosts that drive a movie's own
 /// ActionScript, the way Scaleform's Invoke and SetVariable do.
-fn avm1_object_at_path<'gc>(
+pub(crate) fn avm1_object_at_path<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     path: &str,
 ) -> Option<Avm1Object<'gc>> {
@@ -563,6 +582,120 @@ fn avm1_object_at_path<'gc>(
         object = object.get(name, activation).ok()?.as_object(activation)?;
     }
     Some(object)
+}
+
+/// Scaleform's aux button events, which Flash does not have: a right
+/// press or release over a clip calls `onPressAux` / `onReleaseAux`
+/// (`mouseIdx`, `keyboardOrMouse`, `buttonIdx` = 1 for the right button) on
+/// the hovered clip, or the nearest parent that has one. SWTOR's icon
+/// buttons (`as.ConversionIconButton`) take their right clicks this way:
+/// using an item, removing a stamp. Returns whether a handler ran.
+pub fn call_avm1_aux_button(context: &mut UpdateContext<'_>, release: bool) -> bool {
+    use crate::display_object::TInteractiveObject as _;
+    let Some(hovered) = context.mouse_data.hovered else {
+        return false;
+    };
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[AuxButton]"),
+        base_clip,
+    );
+    let name = AvmString::new_utf8(
+        activation.gc(),
+        if release { "onReleaseAux" } else { "onPressAux" },
+    );
+    let mut at = Some(hovered.as_displayobject());
+    while let Some(d) = at {
+        if let Some(object) = d.object1()
+            && let Ok(handler) = object.get(name, &mut activation)
+            && matches!(handler, Avm1Value::Object(_))
+        {
+            let args = [
+                Avm1Value::Number(0.0),
+                Avm1Value::Number(0.0),
+                Avm1Value::Number(1.0),
+            ];
+            let _ = object.call_method(
+                name,
+                &args,
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            return true;
+        }
+        at = d.parent();
+    }
+    false
+}
+
+/// SWTOR's drag and drop (`as.Dragger`) places a dropped icon through
+/// Scaleform's mouse-target lookups, which leave a drop on an Outfitter
+/// slot unplaced here. Called after a left release: while the dragger
+/// still carries an icon and the topmost clip under the mouse is (inside)
+/// `bwaui_panel_outfitter`'s `mcOutfitSlot<n>`, the dragger's own
+/// `endDrag(n + 1, CON_DRAGGER_PLAYER_OUTFIT)` drops it there. Returns
+/// whether it did.
+pub fn finish_swtor_outfit_drop(context: &mut UpdateContext<'_>) -> bool {
+    use crate::display_object::TDisplayObject as _;
+    const CON_DRAGGER_PLAYER_OUTFIT: f64 = 21.0;
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[OutfitDrop]"),
+        base_clip,
+    );
+    let Some(dragger) = avm1_object_at_path(&mut activation, "as.Dragger") else {
+        return false;
+    };
+    let dragging_k = AvmString::new_utf8(activation.gc(), "m_isDragging");
+    let version = activation.swf_version();
+    let dragging = dragger
+        .get(dragging_k, &mut activation)
+        .is_ok_and(|v| v.as_bool(version));
+    let top = crate::avm1::globals::mouse::top_most_entity(&mut activation);
+    if !dragging {
+        return false;
+    }
+    let Some(top) = top else {
+        return false;
+    };
+    let mut slot = None;
+    let mut in_outfitter = false;
+    let mut at = Some(top);
+    while let Some(d) = at {
+        let name = d.name().map(|n| n.to_string()).unwrap_or_default();
+        if slot.is_none()
+            && let Some(n) = name
+                .strip_prefix("mcOutfitSlot")
+                .and_then(|n| n.parse::<u32>().ok())
+        {
+            slot = Some(n);
+        }
+        if name == "bwaui_panel_outfitter" {
+            in_outfitter = true;
+        }
+        at = d.parent();
+    }
+    let (Some(slot), true) = (slot, in_outfitter) else {
+        return false;
+    };
+    let end_k = AvmString::new_utf8(activation.gc(), "endDrag");
+    dragger
+        .call_method(
+            end_k,
+            &[
+                Avm1Value::Number(f64::from(slot + 1)),
+                Avm1Value::Number(CON_DRAGGER_PLAYER_OUTFIT),
+            ],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        )
+        .is_ok()
 }
 
 /// SWTOR's holocom (`as.ConversationAlertManager`) listens for its

@@ -85,12 +85,17 @@ fn trace_live_ui_flows_end_to_end() {
         );
     }
 
-    // 2. Trace 6 real inventory items from PrototypeCatalog + .tor icons.
+    // 2. Trace the real starter items from PrototypeCatalog + .tor icons.
     let mut inv = inventory_ui::PlayerInventory::default();
     inv.ensure_seeded("Jedi Consular", 1, Some(&catalog_install), Some(&catalog));
-    eprintln!("=== TRACE 2: 6 LIVE INVENTORY ITEMS FROM .TOR ARCHIVES ===");
-    for slot in 1..=6u32 {
-        let item = inv.find_bag(slot).expect("seeded test item in bag");
+    eprintln!("=== TRACE 2: LIVE STARTER ITEMS FROM .TOR ARCHIVES ===");
+    let worn: Vec<_> = inv.equipped.iter().flatten().cloned().collect();
+    assert!(worn.len() >= 2, "starter items read from the install");
+    for (slot, item) in worn.iter().enumerate() {
+        assert!(inv.item_records.contains_key(&item.id));
+        if item.icon.is_empty() {
+            continue;
+        }
         let icon_url = format!("img://gfx/icons/{}.dds:62,62", item.icon);
         let img = game
             .image(&icon_url)
@@ -126,7 +131,7 @@ fn trace_live_ui_flows_end_to_end() {
     assert_eq!((vr_img.width, vr_img.height), (474, 558));
     let mut vr = crate::portrait::VirtualRoomState::default();
     let start_zoom = vr.zoom;
-    vr.activate("rtt_csheet_pc", Some((474, 558)));
+    vr.activate("rtt_csheet_pc", Some((474.0, 558.0)), 1.0);
     vr.rotate(0.3);
     vr.scroll_zoom(1.0);
     assert!(vr.active);

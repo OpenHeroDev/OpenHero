@@ -45,6 +45,12 @@ pub struct MissionTask {
     pub map_targets: Vec<MapTarget>,
     /// The quest variables set when it is done ([`qst::DONE_SETS`]).
     pub done_sets: Vec<u64>,
+    /// The item it counts, when its variable is one of the quest's item
+    /// variables ([`qst::ITEM_VARIABLES`]): the task is done by holding
+    /// its count of the item, not by the kill or use of its records, whose
+    /// bodies drop the item instead ("Recover a Key from a Flesh Raider
+    /// Warmaster": the warmaster's corpse holds the key).
+    pub item: Option<u64>,
 }
 
 /// One thing the map marks for a task.
@@ -93,6 +99,29 @@ pub struct MissionStep {
     pub next_branches: Vec<i64>,
     /// The quest variables set when it is done ([`qst::DONE_SETS`]).
     pub done_sets: Vec<u64>,
+    /// The item variables whose items reaching it gives the player
+    /// ([`qst::STEP_ITEMS_GIVEN`]) and takes back
+    /// ([`qst::STEP_ITEMS_TAKEN`]).
+    pub items_given: Vec<u64>,
+    pub items_taken: Vec<u64>,
+}
+
+/// An item a defeated record leaves on its body for a mission
+/// ([`Missions::loot_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drop {
+    /// The mission's index in [`Missions`].
+    pub mission: usize,
+    /// The item record (`itm.…`).
+    pub item: u64,
+}
+
+/// A held mission's item ([`Missions::held_items`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldItem {
+    pub mission: usize,
+    pub item: u64,
+    pub count: i64,
 }
 
 /// A holocom call waiting for the player ([`Missions::waiting_calls`]).
@@ -140,9 +169,22 @@ pub struct Mission {
     /// The picture the mission log shows (`qstMissionIcon`): a codex
     /// image's name, such as `cdx.location.tython.the_gnarls`.
     pub image: Option<String>,
+    /// Its item variables ([`qst::ITEM_VARIABLES`]).
+    pub items: Vec<qst::QuestItem>,
 }
 
 impl Mission {
+    /// How many of `item` the player holds for this mission (its item
+    /// variable, 0 when unset or not one of its items).
+    pub fn item_count(&self, log: &Log, item: u64) -> i64 {
+        self.items
+            .iter()
+            .filter(|i| i.item == item)
+            .map(|i| log.variable(self.id, i.variable).unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The title when the install has one, else the internal name.
     pub fn label(&self) -> &str {
         self.title
@@ -371,6 +413,10 @@ pub struct Missions {
     talks_by_name: HashMap<String, Vec<Objective>>,
     kills_by_id: HashMap<u64, Vec<Objective>>,
     talks_by_id: HashMap<u64, Vec<Objective>>,
+    /// The records whose bodies hold an item task's item, by name and id
+    /// ([`MissionTask::item`]).
+    drops_by_name: HashMap<String, Vec<Objective>>,
+    drops_by_id: HashMap<u64, Vec<Objective>>,
     /// The missions whose steps show or hide a record, by its name.
     phased_by_name: HashMap<String, Vec<usize>>,
     /// A phased record's id, by its name.
@@ -510,10 +556,13 @@ impl Missions {
     /// game's encounter scripts turn a target on the player (Callef, who
     /// talks first and fights once "Defeat Callef" is the task).
     pub fn current_kill_target(&self, log: &Log, record: &str) -> bool {
-        self.kills(record).iter().any(|o| {
-            let quest = self.missions[o.mission].id;
-            log.step(quest) == Some(o.step) && log.task_count(quest, o.key) < o.count
-        })
+        self.kills(record)
+            .iter()
+            .chain(self.drops(record))
+            .any(|o| {
+                let quest = self.missions[o.mission].id;
+                log.step(quest) == Some(o.step) && log.task_count(quest, o.key) < o.count
+            })
     }
 
     /// Whether a held mission's current step has the player use `record`
@@ -528,6 +577,161 @@ impl Missions {
     /// The objectives a record's death ticks, by record id.
     pub fn kills_by_id(&self, id: u64) -> &[Objective] {
         self.kills_by_id.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The item tasks whose item a record's body holds ([`MissionTask::item`]),
+    /// a spawner's variant counting as the record as for [`Self::kills`].
+    pub fn drops(&self, record: &str) -> &[Objective] {
+        let mut name = record;
+        loop {
+            if let Some(found) = self.drops_by_name.get(name) {
+                return found;
+            }
+            match strip_variant(name) {
+                Some(shorter) => name = shorter,
+                None => return &[],
+            }
+        }
+    }
+
+    pub fn drops_by_id(&self, id: u64) -> &[Objective] {
+        self.drops_by_id.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the body of `record` (by name), defeated now, holds for the
+    /// player: one of each item a held mission's current step still needs
+    /// from it. As SWTOR, a mission item drops only for a player on that
+    /// task, and not once they hold the task's count.
+    pub fn loot_for(&self, log: &Log, record: &str) -> Vec<Drop> {
+        self.loot_from(log, self.drops(record))
+    }
+
+    pub fn loot_for_id(&self, log: &Log, id: u64) -> Vec<Drop> {
+        self.loot_from(log, self.drops_by_id(id))
+    }
+
+    fn loot_from(&self, log: &Log, objectives: &[Objective]) -> Vec<Drop> {
+        let mut out: Vec<Drop> = vec![];
+        for o in objectives {
+            let m = &self.missions[o.mission];
+            if log.step(m.id) != Some(o.step) {
+                continue;
+            }
+            let Some(task) = m.tasks_at(o.step).iter().find(|t| t.key == o.key) else {
+                continue;
+            };
+            let Some(item) = task.item else {
+                continue;
+            };
+            if m.item_count(log, item) >= task.count {
+                continue;
+            }
+            let drop = Drop {
+                mission: o.mission,
+                item,
+            };
+            if !out.contains(&drop) {
+                out.push(drop);
+            }
+        }
+        out
+    }
+
+    /// The player has taken a mission item from a body (one of `item` for
+    /// `mission`): the mission's item variable counts it, up to its most,
+    /// and each task of the current step tracking that item ticks to the
+    /// count held, which may finish the step.
+    pub fn record_loot(&self, log: &mut Log, mission: usize, item: u64) -> Vec<Change> {
+        let Some(m) = self.by_index(mission) else {
+            return vec![];
+        };
+        let Some(qi) = m.items.iter().find(|i| i.item == item) else {
+            return vec![];
+        };
+        if log.step(m.id).is_none() {
+            return vec![];
+        }
+        let held = (log.variable(m.id, qi.variable).unwrap_or(0) + 1).min(qi.max);
+        log.set_variable(m.id, qi.variable, held);
+        self.tick_held(log, mission)
+    }
+
+    /// The player has destroyed one of a mission's items: its item
+    /// variable counts one fewer. Tasks already ticked stay ticked; while
+    /// the step that drops it is current, its foes drop another
+    /// ([`Self::loot_for`] counts what is held). False when none was held.
+    pub fn destroy_item(&self, log: &mut Log, mission: usize, item: u64) -> bool {
+        let Some(m) = self.by_index(mission) else {
+            return false;
+        };
+        let Some(qi) = m.items.iter().find(|i| i.item == item) else {
+            return false;
+        };
+        let held = log.variable(m.id, qi.variable).unwrap_or(0);
+        if held <= 0 {
+            return false;
+        }
+        log.set_variable(m.id, qi.variable, held - 1);
+        true
+    }
+
+    /// Ticks each item task of a mission's current step to the count of its
+    /// item held.
+    fn tick_held(&self, log: &mut Log, mission: usize) -> Vec<Change> {
+        let Some(m) = self.by_index(mission) else {
+            return vec![];
+        };
+        let Some(step) = log.step(m.id) else {
+            return vec![];
+        };
+        let mut objectives = vec![];
+        for t in m.tasks_at(step) {
+            let Some(item) = t.item else {
+                continue;
+            };
+            let want = m.item_count(log, item).min(t.count);
+            let have = log.task_count(m.id, t.key);
+            if want <= have {
+                continue;
+            }
+            // All but the last count quietly; the last ticks (and may
+            // finish the step).
+            if want - have > 1 {
+                log.add_task(m.id, t.key, want - have - 1);
+            }
+            objectives.push(Objective {
+                mission,
+                step,
+                key: t.key,
+                count: t.count,
+            });
+        }
+        self.tick(log, &objectives)
+    }
+
+    /// The mission items the player holds: each held (not done) mission's
+    /// item variables above 0, in mission then declaration order.
+    pub fn held_items(&self, log: &Log) -> Vec<HeldItem> {
+        let mut out = vec![];
+        for (quest, _) in log.iter() {
+            if log.step(quest).is_none() {
+                continue;
+            }
+            let Some(&mission) = self.by_id.get(&quest) else {
+                continue;
+            };
+            for qi in &self.missions[mission].items {
+                let count = log.variable(quest, qi.variable).unwrap_or(0);
+                if count > 0 {
+                    out.push(HeldItem {
+                        mission,
+                        item: qi.item,
+                        count,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// The objectives an interaction with a record ticks.
@@ -1129,14 +1333,39 @@ impl Missions {
         match m.next_step_with(step, intent, choice.is_some()) {
             Some(next) => {
                 log.set_step(m.id, next);
-                vec![Change::Advanced {
+                let mut changes = vec![Change::Advanced {
                     mission,
                     from: step,
                     to: next,
-                }]
+                }];
+                // The step reached hands its items over and takes others
+                // back; an item the new step's tasks track may finish them
+                // at once (one picked up before the step asked for it).
+                if let Some(s) = m.step(next) {
+                    for &v in &s.items_given {
+                        let max = m
+                            .items
+                            .iter()
+                            .find(|i| i.variable == v)
+                            .map_or(1, |i| i.max);
+                        let held = log.variable(m.id, v).unwrap_or(0);
+                        log.set_variable(m.id, v, (held + 1).min(max));
+                    }
+                    for &v in &s.items_taken {
+                        log.set_variable(m.id, v, 0);
+                    }
+                }
+                changes.extend(self.tick_held(log, mission));
+                changes
             }
             None => {
                 log.finish(m.id);
+                // Its mission items leave with it.
+                for i in &m.items {
+                    if log.variable(m.id, i.variable).is_some() {
+                        log.set_variable(m.id, i.variable, 0);
+                    }
+                }
                 vec![Change::Completed { mission }]
             }
         }
@@ -1218,6 +1447,9 @@ impl Missions {
                             .filter_map(|r| MapTarget::parse(r))
                             .collect(),
                         done_sets: t.done_sets.clone(),
+                        item: t.id.and_then(|v| {
+                            quest.items.iter().find(|i| i.variable == v).map(|i| i.item)
+                        }),
                     }
                 })
                 .collect();
@@ -1236,6 +1468,8 @@ impl Missions {
                 phases: step.phases.clone(),
                 next_branches: step.next_branches.clone(),
                 done_sets: step.done_sets.clone(),
+                items_given: step.items_given.clone(),
+                items_taken: step.items_taken.clone(),
             });
         }
         Mission {
@@ -1255,6 +1489,7 @@ impl Missions {
             difficulty: quest.difficulty,
             credits_row: quest.credits,
             image: quest.icon.filter(|i| !i.is_empty()),
+            items: quest.items,
         }
     }
 
@@ -1268,6 +1503,10 @@ impl Missions {
         ) = Default::default();
         let mut by_id: (HashMap<u64, Vec<Objective>>, HashMap<u64, Vec<Objective>>) =
             Default::default();
+        let mut drops: (
+            HashMap<String, Vec<Objective>>,
+            HashMap<u64, Vec<Objective>>,
+        ) = Default::default();
         // Every target's name in one pass, bucket by bucket.
         let names_of = catalog.names_by_ids(
             install,
@@ -1286,6 +1525,23 @@ impl Missions {
                         key: task.key,
                         count: task.count,
                     };
+                    // An item task's records hold its item: neither their
+                    // death nor their use ticks it.
+                    if task.item.is_some() {
+                        for record in task.kills.iter().chain(&task.talks) {
+                            let ids = drops.1.entry(*record).or_default();
+                            if !ids.contains(&objective) {
+                                ids.push(objective);
+                            }
+                            if let Some(name) = names_of.get(record) {
+                                let names = drops.0.entry(name.clone()).or_default();
+                                if !names.contains(&objective) {
+                                    names.push(objective);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     for (records, names, ids) in [
                         (&task.kills, &mut by_name.0, &mut by_id.0),
                         (&task.talks, &mut by_name.1, &mut by_id.1),
@@ -1337,6 +1593,8 @@ impl Missions {
         self.talks_by_name = by_name.1;
         self.kills_by_id = by_id.0;
         self.talks_by_id = by_id.1;
+        self.drops_by_name = drops.0;
+        self.drops_by_id = drops.1;
     }
 }
 
@@ -1374,7 +1632,13 @@ fn phase_defaults(
     let auto = |f: &fmt_swtor::gom::fields::Fields| {
         matches!(field(f, SPAWNER_AUTO_START), Some(Value::Bool(true)))
     };
+    // Read in bucket order, the encounters' slot spawners in a second pass
+    // (also in bucket order): each bucket is decompressed about once. Read
+    // in hash order the bucket cache thrashed and this took 15-20 s.
+    let mut ids: Vec<u64> = ids.into_iter().collect();
+    catalog.sort_by_bucket(&mut ids);
     let mut out = HashMap::new();
+    let mut encounters: Vec<(u64, Vec<u64>)> = Vec::new();
     for id in ids {
         let Ok((name, f)) = catalog.fields_and_name_by_id(install, id) else {
             continue;
@@ -1384,19 +1648,34 @@ fn phase_defaults(
         } else if name.starts_with("enc.")
             && let Some(Value::Map(slots)) = field(&f, ENCOUNTER_SLOT_SPAWNERS)
         {
-            let starts: Vec<bool> = slots
+            let refs: Vec<u64> = slots
                 .iter()
                 .filter_map(|(_, v)| match v {
-                    Value::Ref(r) | Value::Ref2(r) => catalog
-                        .fields_and_name_by_id(install, *r)
-                        .ok()
-                        .map(|(_, f)| auto(&f)),
+                    Value::Ref(r) | Value::Ref2(r) => Some(*r),
                     _ => None,
                 })
                 .collect();
-            if !starts.is_empty() {
-                out.insert(id, starts.contains(&true));
-            }
+            encounters.push((id, refs));
+        }
+    }
+    let mut slots: Vec<u64> = encounters
+        .iter()
+        .flat_map(|(_, r)| r.iter().copied())
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    catalog.sort_by_bucket(&mut slots);
+    let starts: HashMap<u64, bool> = slots
+        .into_iter()
+        .filter_map(|r| {
+            let (_, f) = catalog.fields_and_name_by_id(install, r).ok()?;
+            Some((r, auto(&f)))
+        })
+        .collect();
+    for (id, refs) in encounters {
+        let known: Vec<bool> = refs.iter().filter_map(|r| starts.get(r).copied()).collect();
+        if !known.is_empty() {
+            out.insert(id, known.contains(&true));
         }
     }
     out
@@ -1637,6 +1916,7 @@ mod tests {
                     phases: Vec::new(),
                     next_branches: Vec::new(),
                     done_sets: Vec::new(),
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()
@@ -1660,7 +1940,11 @@ mod tests {
                         count: task.count,
                     };
                     for record in &task.kills {
-                        out.kills_by_id.entry(*record).or_default().push(objective);
+                        if task.item.is_some() {
+                            out.drops_by_id.entry(*record).or_default().push(objective);
+                        } else {
+                            out.kills_by_id.entry(*record).or_default().push(objective);
+                        }
                     }
                 }
             }
@@ -1670,6 +1954,155 @@ mod tests {
 
     const Q: u64 = 0xe000_0000_0000_00aa;
     const K: u64 = 0xe000_0000_0000_0011;
+
+    /// High-Tech Savages' shape: step 1 asks for the warmaster's key (an
+    /// item task whose record is the warmaster), step 2 is a talk, and step
+    /// 3, the last, takes the key back.
+    fn key_mission() -> Missions {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        const VAR: u64 = 0x941a_e7d5_c4d8_00b9;
+        let mut m = mission(
+            Q,
+            "qst.hts",
+            &[
+                (1, &[(1, 1, &[K])]),
+                (2, &[(1, 1, &[])]),
+                (3, &[(1, 1, &[])]),
+            ],
+        );
+        m.items = vec![qst::QuestItem {
+            variable: VAR,
+            item: KEY,
+            max: 1,
+        }];
+        m.steps[0].tasks[0].item = Some(KEY);
+        m.steps[0].tasks[0].variable = Some(VAR);
+        m.steps[2].items_taken = vec![VAR];
+        catalog_with(vec![m])
+    }
+
+    #[test]
+    fn an_item_task_s_record_drops_its_item_instead_of_ticking_on_death() {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        let missions = key_mission();
+        let mut log = Log::default();
+        assert!(
+            missions.loot_for_id(&log, K).is_empty(),
+            "not on the mission"
+        );
+        log.take(Q);
+        assert!(
+            missions.record_kill_by_id(&mut log, K).is_empty(),
+            "the kill ticks nothing"
+        );
+        assert_eq!(log.step(Q), Some(1));
+        assert_eq!(
+            missions.loot_for_id(&log, K),
+            [Drop {
+                mission: 0,
+                item: KEY
+            }]
+        );
+        assert!(
+            missions.loot_for_id(&log, 0x99).is_empty(),
+            "another record holds nothing"
+        );
+        // Taking the key does the task and moves the mission on.
+        let changes = missions.record_loot(&mut log, 0, KEY);
+        assert!(matches!(
+            changes[0],
+            Change::Tick {
+                count: 1,
+                needed: 1,
+                ..
+            }
+        ));
+        assert!(changes.contains(&Change::Advanced {
+            mission: 0,
+            from: 1,
+            to: 2
+        }));
+        assert_eq!(
+            missions.held_items(&log),
+            [HeldItem {
+                mission: 0,
+                item: KEY,
+                count: 1
+            }]
+        );
+        // No second key drops once the step has passed.
+        assert!(missions.loot_for_id(&log, K).is_empty());
+    }
+
+    #[test]
+    fn a_destroyed_mission_item_drops_again_while_its_step_is_current() {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        let missions = key_mission();
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_variable(Q, 0x941a_e7d5_c4d8_00b9, 1);
+        assert!(missions.loot_for_id(&log, K).is_empty(), "held");
+        assert!(missions.destroy_item(&mut log, 0, KEY));
+        assert!(missions.held_items(&log).is_empty());
+        assert_eq!(missions.loot_for_id(&log, K).len(), 1, "drops again");
+        assert!(!missions.destroy_item(&mut log, 0, KEY), "none left");
+        assert!(!missions.destroy_item(&mut log, 0, 0x1234), "not its item");
+    }
+
+    #[test]
+    fn a_mission_item_drops_only_until_the_task_s_count_is_held() {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        let missions = key_mission();
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_variable(Q, 0x941a_e7d5_c4d8_00b9, 1);
+        assert!(missions.loot_for_id(&log, K).is_empty(), "already held");
+        // Held before the step asked for it, the next tick finishes it.
+        let changes = missions.record_loot(&mut log, 0, KEY);
+        assert!(changes.contains(&Change::Advanced {
+            mission: 0,
+            from: 1,
+            to: 2
+        }));
+        assert_eq!(missions.held_items(&log)[0].count, 1, "capped at its most");
+    }
+
+    #[test]
+    fn the_step_that_takes_a_mission_item_back_empties_the_tab() {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        let missions = key_mission();
+        let mut log = Log::default();
+        log.take(Q);
+        missions.record_loot(&mut log, 0, KEY);
+        assert_eq!(missions.held_items(&log).len(), 1);
+        log.add_task(Q, task_key(1, 2, 1), 1);
+        let changes = missions.advance(&mut log, 0);
+        assert!(changes.contains(&Change::Advanced {
+            mission: 0,
+            from: 2,
+            to: 3
+        }));
+        assert!(missions.held_items(&log).is_empty(), "step 3 takes the key");
+    }
+
+    #[test]
+    fn a_finished_mission_s_items_leave_with_it() {
+        const KEY: u64 = 0xe000_6576_ff76_6533;
+        let mut missions = key_mission();
+        missions.missions[0].steps[2].items_taken.clear();
+        let mut log = Log::default();
+        log.take(Q);
+        missions.record_loot(&mut log, 0, KEY);
+        log.set_step(Q, 3);
+        log.add_task(Q, task_key(1, 3, 1), 1);
+        assert!(
+            missions
+                .advance(&mut log, 0)
+                .contains(&Change::Completed { mission: 0 })
+        );
+        assert!(missions.held_items(&log).is_empty());
+        assert_eq!(log.variable(Q, 0x941a_e7d5_c4d8_00b9), Some(0));
+    }
 
     #[test]
     fn a_kill_ticks_the_task_only_while_the_mission_is_at_its_step() {

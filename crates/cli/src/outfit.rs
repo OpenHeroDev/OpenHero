@@ -128,6 +128,7 @@ mod tests {
                         "resources/art/shaders/materials/eye_human_a01.mat".into(),
                     )],
                     attachments: vec!["resources/art/dynamic/head/hair_human_bfn_a01.gr2".into()],
+                    skin_group: None,
                 },
                 Part {
                     slot: "chest".into(),
@@ -136,6 +137,7 @@ mod tests {
                     material: None,
                     overrides: vec![],
                     attachments: vec![],
+                    skin_group: None,
                 },
             ],
             no_index: vec!["skincolor".into()],

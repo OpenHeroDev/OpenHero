@@ -985,6 +985,12 @@ impl Player {
         self.needs_render
     }
 
+    /// Asks for the stage to be drawn again although the movie did not
+    /// change: the host wrote new pixels into a bitmap's texture itself.
+    pub fn request_render(&mut self) {
+        self.needs_render = true;
+    }
+
     pub fn background_color(&mut self) -> Option<Color> {
         self.mutate_with_update_context(|context| context.stage.background_color())
     }
@@ -1236,7 +1242,7 @@ impl Player {
                     Some((
                         istr!(context, "Mouse"),
                         istr!(context, "onMouseDown"),
-                        vec![],
+                        scaleform_mouse_down_args(context),
                     )),
                 ),
                 InputEvent::MouseWheel { delta } => {
@@ -3285,7 +3291,37 @@ pub struct DragObject<'gc> {
     pub constraint: Rectangle<Twips>,
 }
 
-fn run_mouse_pick<'gc>(
+/// The arguments Scaleform gives `Mouse` listeners' `onMouseDown`:
+/// (button, target path, mouse index, x, y, double click). SWTOR's drag and
+/// drop drops a carried icon where the next click lands by them.
+fn scaleform_mouse_down_args<'gc>(context: &mut UpdateContext<'gc>) -> Vec<Value<'gc>> {
+    use crate::display_object::TDisplayObject as _;
+    let Some(root) = context.stage.root_clip() else {
+        return vec![];
+    };
+    let (x, y) = (
+        context.mouse_position.x.to_pixels(),
+        context.mouse_position.y.to_pixels(),
+    );
+    let mut activation = Activation::from_nothing(
+        context,
+        ActivationIdentifier::root("[MouseDownArgs]"),
+        root,
+    );
+    let target = crate::avm1::globals::mouse::top_most_entity(&mut activation)
+        .map(|d| Value::String(AvmString::new(activation.gc(), d.path())))
+        .unwrap_or(Value::Undefined);
+    vec![
+        Value::Number(0.0),
+        target,
+        Value::Number(0.0),
+        Value::Number(x),
+        Value::Number(y),
+        Value::Bool(false),
+    ]
+}
+
+pub(crate) fn run_mouse_pick<'gc>(
     context: &mut UpdateContext<'gc>,
     require_button_mode: bool,
 ) -> Option<InteractiveObject<'gc>> {

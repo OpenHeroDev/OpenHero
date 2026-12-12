@@ -4095,6 +4095,19 @@ fn missions(
                 let names: Vec<String> = task.talks.iter().map(|r| name_of(*r)).collect();
                 println!("        use: {}", names.join(", "));
             }
+            if let Some(item) = task.item {
+                println!("        holds: {} (their bodies drop it)", name_of(item));
+            }
+        }
+        for (what, list) in [("gives", &step.items_given), ("takes", &step.items_taken)] {
+            let names: Vec<String> = list
+                .iter()
+                .filter_map(|v| mission.items.iter().find(|i| i.variable == *v))
+                .map(|i| name_of(i.item))
+                .collect();
+            if !names.is_empty() {
+                println!("      reached, {what}: {}", names.join(", "));
+            }
         }
     }
 }

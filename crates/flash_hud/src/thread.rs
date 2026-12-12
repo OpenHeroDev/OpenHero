@@ -42,6 +42,7 @@ enum Command {
     Disciplines(Vec<crate::panels::DisciplineEntry>),
     Currencies(Vec<crate::panels::CurrencyEntry>),
     AbilityTabs(Vec<crate::panels::AbilityTabEntry>),
+    Collections(Box<crate::collections::Collections>),
     Timer(u32, Option<crate::game::Timer>),
     Gcd(Option<crate::game::Timer>),
     TargetLevelGap(Option<i32>),
@@ -84,6 +85,8 @@ pub struct HudThread {
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
+    text_focus: Arc<AtomicBool>,
+    text_release: Mutex<Option<Instant>>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     /// Commands the HUD sent for the host, oldest first.
     outbox: Outbox,
@@ -104,8 +107,14 @@ pub struct HudThread {
     /// The host's HUD image, published by the render world each frame once it
     /// exists, so a frame is drawn straight into it and never copied.
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    /// The host's live pictures on the shared GPU (the 3D previews),
+    /// published by the render world each frame while they show.
+    live_images: LiveSlot,
     handle: Option<std::thread::JoinHandle<()>>,
 }
+
+/// Where the host publishes its live pictures for the HUD thread.
+pub type LiveSlot = Arc<Mutex<Vec<crate::live_image::LiveImage>>>;
 
 /// How the HUD thread is doing, for the host's log and debug text.
 #[derive(Debug, Clone, Default)]
@@ -182,6 +191,7 @@ impl HudThread {
         let recycle = Arc::new(Mutex::new(None));
         let status = Arc::new(Mutex::new(Status::default()));
         let cursor_over = Arc::new(AtomicBool::new(false));
+        let text_focus = Arc::new(AtomicBool::new(false));
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
@@ -219,12 +229,15 @@ impl HudThread {
         let input_sent: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
+        let live_images: LiveSlot = Arc::new(Mutex::new(Vec::new()));
+        let live_slot = live_images.clone();
         let (
             slot,
             gpu_slot,
             pool,
             report,
             over_flag,
+            focus_flag,
             dock_slot,
             mail,
             fs_mail,
@@ -237,6 +250,7 @@ impl HudThread {
             recycle.clone(),
             status.clone(),
             cursor_over.clone(),
+            text_focus.clone(),
             prefs_dock.clone(),
             outbox.clone(),
             fs_outbox.clone(),
@@ -273,11 +287,13 @@ impl HudThread {
                             pool,
                             report,
                             over_flag,
+                            focus_flag,
                             dock_slot,
                             mail,
                             fs_mail,
                             in_mail,
                             target_slot,
+                            live_slot,
                         )
                     }
                     Err(error) => {
@@ -298,6 +314,8 @@ impl HudThread {
             recycle,
             status,
             cursor_over,
+            text_focus,
+            text_release: Mutex::new(None),
             prefs_dock,
             outbox,
             fs_outbox,
@@ -308,6 +326,7 @@ impl HudThread {
             np_handle,
             input_sent,
             draw_target,
+            live_images,
             handle,
         }
     }
@@ -332,6 +351,13 @@ impl HudThread {
         self.draw_target.clone()
     }
 
+    /// The slot the host publishes its live GPU pictures in (the 3D
+    /// previews): each HUD frame writes them into the movie's bitmaps on the
+    /// GPU, and the HUD draws every frame the game asks for while any shows.
+    pub fn live_image_slot(&self) -> LiveSlot {
+        self.live_images.clone()
+    }
+
     /// Same as [`HudThread::gpu_frame_slot`], for the nameplate movie.
     pub fn nameplate_gpu_frame_slot(&self) -> Arc<Mutex<Option<GpuFrame>>> {
         self.latest_nameplates_gpu.clone()
@@ -342,6 +368,19 @@ impl HudThread {
         if let Ok(mut slot) = self.input_sent.lock() {
             *slot = Some(Instant::now());
         }
+    }
+
+    /// Whether a HUD text field has the keyboard (typing, not keybinds), as
+    /// of the last frame the HUD thread ran. Also true for a moment after
+    /// Enter or Escape ended the typing.
+    pub fn text_focused(&self) -> bool {
+        if self.text_focus.load(Ordering::Relaxed) {
+            return true;
+        }
+        self.text_release
+            .lock()
+            .map(|r| r.is_some_and(|t| t > Instant::now()))
+            .unwrap_or(false)
     }
 
     /// Whether the last mouse position hit a visible Flash HUD element.
@@ -478,6 +517,11 @@ impl HudThread {
         let _ = self.commands.send(Command::AbilityTabs(tabs));
     }
 
+    /// Put the install's collection categories and items on the Collections window.
+    pub fn set_collections(&self, collections: crate::collections::Collections) {
+        let _ = self.commands.send(Command::Collections(Box::new(collections)));
+    }
+
     /// Start, restart or end (`None`) cooldown timer `id`.
     pub fn set_timer(&self, id: u32, timer: Option<crate::game::Timer>) {
         let _ = self.commands.send(Command::Timer(id, timer));
@@ -527,6 +571,18 @@ impl HudThread {
     /// Pass keyboard, character, clipboard, or focus input to the HUD.
     pub fn key(&self, input: crate::KeyInput) {
         self.note_input();
+        // Enter and Escape end the typing; the movie drops the focus a moment
+        // later, so the same press must not also reach the keybinds.
+        if self.text_focus.load(Ordering::Relaxed)
+            && let crate::KeyInput::Down(d) = &input
+            && matches!(
+                d.logical_key,
+                crate::LogicalKey::Named(crate::NamedKey::Enter | crate::NamedKey::Escape)
+            )
+            && let Ok(mut r) = self.text_release.lock()
+        {
+            *r = Some(Instant::now() + Duration::from_millis(250));
+        }
         let _ = self.commands.send(Command::Key(input));
     }
 
@@ -825,11 +881,13 @@ fn run(
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
+    text_focus: Arc<AtomicBool>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     outbox: Outbox,
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
     input_sent: Arc<Mutex<Option<Instant>>>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    live_slot: LiveSlot,
 ) {
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
@@ -853,6 +911,10 @@ fn run(
         let mut draw_requested = false;
         let mut pointer_moved = false;
         let mut pending_resize: Option<(u32, u32)> = None;
+        // Pictures sent since the last pass, the newest per address: a
+        // preview streaming a picture every frame is taken in once per pass
+        // and only redraws the HUD, without running the movie a step.
+        let mut images: Vec<(String, crate::game::Image)> = Vec::new();
         let mut first = queued_cmd.take();
         loop {
             let cmd = match first.take() {
@@ -874,8 +936,10 @@ fn run(
                 }
                 Ok(Command::Ability(id, ability)) => hud.set_ability(id, ability),
                 Ok(Command::DynamicImage(addr, img)) => {
-                    hud.set_dynamic_image(&addr, img);
-                    discrete_event = true;
+                    match images.iter_mut().find(|(a, _)| *a == addr) {
+                        Some(slot) => slot.1 = img,
+                        None => images.push((addr, img)),
+                    }
                 }
                 Ok(Command::Missions(owner, missions)) => {
                     hud.set_missions(owner, missions);
@@ -908,6 +972,9 @@ fn run(
                 }
                 Ok(Command::AbilityTabs(tabs)) => {
                     hud.set_ability_tabs(tabs);
+                }
+                Ok(Command::Collections(collections)) => {
+                    hud.set_collections(*collections);
                 }
                 Ok(Command::Timer(id, timer)) => {
                     hud.game().set_timer(id, timer);
@@ -944,7 +1011,20 @@ fn run(
                     cursor_over.store(over, Ordering::Relaxed);
                 }
                 Ok(Command::Key(input)) => {
+                    let ends = matches!(
+                        &input,
+                        crate::KeyInput::Down(d) if matches!(
+                            d.logical_key,
+                            crate::LogicalKey::Named(
+                                crate::NamedKey::Enter | crate::NamedKey::Escape
+                            )
+                        )
+                    );
+                    let was_typing = ends && hud.text_focused();
                     hud.key(input);
+                    if was_typing {
+                        hud.blur_text();
+                    }
                     discrete_event = true;
                 }
                 Ok(Command::Profile(xml)) => {
@@ -1040,8 +1120,13 @@ fn run(
             hud.resize(w, h);
             discrete_event = true;
         }
+        for (addr, img) in images {
+            hud.set_dynamic_image(&addr, img);
+            draw_requested = true;
+        }
         if any_command {
             last_activity = Instant::now();
+            text_focus.store(hud.text_focused(), Ordering::Relaxed);
         }
 
         // The nameplates' own thread draws with this HUD's game data once
@@ -1113,7 +1198,15 @@ fn run(
             ticks += 1;
         }
 
-        let active_render = last_activity.elapsed() < Duration::from_millis(500)
+        // A live picture (the 3D preview) changes every frame the game
+        // draws, so the HUD draws every frame asked for while one shows.
+        let live: Vec<crate::live_image::LiveImage> = if hud.uses_shared_gpu() {
+            live_slot.lock().map(|l| l.clone()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let active_render = !live.is_empty()
+            || last_activity.elapsed() < Duration::from_millis(500)
             || hud.game().has_active_timers()
             || dialog_state.active
             || number < 4;
@@ -1127,6 +1220,9 @@ fn run(
         };
         if hud.stage() == Stage::Ready && render_due {
             let started = Instant::now();
+            if !live.is_empty() {
+                hud.draw_live_images(&live);
+            }
             if hud.uses_shared_gpu() {
                 // The host publishes its HUD image once it exists; a frame is
                 // then drawn straight into it and the host has nothing to
@@ -1162,6 +1258,7 @@ fn run(
                         });
                     }
                     input_to_draw = note_drawn(&input_sent, drawn_at, input_to_draw);
+                    crate::HUD_FRAMES_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     render_total += started.elapsed();
                     renders += 1;
                 }
@@ -1187,6 +1284,7 @@ fn run(
                         *pool = Some(prev.rgba);
                     }
                     input_to_draw = note_drawn(&input_sent, drawn_at, input_to_draw);
+                    crate::HUD_FRAMES_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     render_total += started.elapsed();
                     renders += 1;
                 } else if let Ok(mut pool) = recycle.lock()

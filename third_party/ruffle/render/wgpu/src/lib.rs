@@ -268,6 +268,12 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// The bitmap's own texture on the device, for a host that draws into
+    /// it directly (a live render target fed from the host's GPU).
+    pub fn wgpu_texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+
     pub fn bind_group(
         &self,
         repeating: bool,

@@ -50,6 +50,11 @@ pub(super) struct SharedHudGpuState {
     /// Where the HUD thread draws: the HUD image itself, once the render
     /// world has it.
     pub(super) draw_target: Option<Arc<Mutex<Option<flash_hud::gpu_blit::DrawTarget>>>>,
+    /// The 3D preview's image and the addresses it shows at, while it
+    /// shows; the render world hands its texture to the HUD thread.
+    pub(super) live_preview: Option<(AssetId<Image>, Vec<String>)>,
+    /// Where the HUD thread takes the live pictures from.
+    pub(super) live_slot: Option<flash_hud::thread::LiveSlot>,
 }
 
 /// Shared bridge between `HudThread`, Bevy's main world (`start`/`show`), and
@@ -108,6 +113,26 @@ pub(super) fn swap_hud_gpu_texture(
                     "SWTOR HUD draws straight into its own image ({} by {}), with no copy",
                     size.width, size.height
                 );
+            }
+        }
+    }
+    // The 3D preview's texture, for the HUD thread to write into the
+    // movie's bitmaps itself each frame it draws: no copy back to the CPU.
+    if let Some(slot) = guard.live_slot.as_ref()
+        && let Ok(mut live) = slot.lock()
+    {
+        live.clear();
+        if let Some((id, addresses)) = guard.live_preview.as_ref()
+            && let Some(gpu_image) = gpu_images.get(*id)
+        {
+            let size = gpu_image.texture_descriptor.size;
+            for address in addresses {
+                live.push(flash_hud::live_image::LiveImage {
+                    address: address.clone(),
+                    texture: (*gpu_image.texture).clone(),
+                    width: size.width,
+                    height: size.height,
+                });
             }
         }
     }
@@ -295,7 +320,7 @@ pub(super) fn start(
         font_swf.0.take(),
         shared,
     );
-    prime(&thread, &game);
+    prime(&thread, &game, size);
     let image = images.add(blank(size.0, size.1, !using_shared_gpu));
     let nameplates_image = images.add(blank(size.0, size.1, !using_shared_gpu));
     if using_shared_gpu {
@@ -309,6 +334,7 @@ pub(super) fn start(
         guard.frames = Some(thread.gpu_frame_slot());
         guard.nameplate_frames = Some(thread.nameplate_gpu_frame_slot());
         guard.draw_target = Some(thread.draw_target_slot());
+        guard.live_slot = Some(thread.live_image_slot());
     }
     commands.spawn((
         Node {
@@ -579,6 +605,10 @@ impl Overlay {
             last_alignment: None,
             last_discipline: None,
             drag_source: None,
+            press_at: None,
+            drag_begun_at: None,
+            world_drop_due: None,
+            game_mouse_interest: false,
             untracked_quests: std::collections::HashSet::new(),
             player_xp: 0,
             player_level: 1,
@@ -589,10 +619,13 @@ impl Overlay {
             last_pos: None,
             last_char_sheet: flash_hud::panels::CharacterSheetInfo::default(),
             char_sheet_open: false,
+            sheet_opened: false,
             inventory_open: false,
             mission_log_open: false,
             death_window_open: false,
             answer_call: None,
+            loot_commands: Vec::new(),
+            loot_window_items: Vec::new(),
             game_options_open: false,
             abilities_open: false,
             map_open: false,
@@ -620,7 +653,7 @@ impl Overlay {
 
 /// What a new movie is given before anything else: the player's HUD scale
 /// and the render targets at their full sizes.
-fn prime(thread: &HudThread, game: &crate::Game) {
+fn prime(thread: &HudThread, game: &crate::Game, window: (u32, u32)) {
     let saved_scale = game.menu.hud_scale_value();
     if (saved_scale - 1.0).abs() > 0.001 {
         thread.set_scale(f64::from(saved_scale));
@@ -631,20 +664,21 @@ fn prime(thread: &HudThread, game: &crate::Game) {
     // registered at their full sizes before the HUD's map windows load them:
     // the minimap (`Map`), the overlay map (`HudWorldMap`) and the World
     // Map's views (`WorldMap`, `ZoomMapContainer`, `WorldMapLeftPanel`).
+    // The 3D previews take the size of their first picture as their
+    // texture's for good: their on-screen size at the HUD's usual scale for
+    // the window (it lays out 720 pixels high), so the first opening is
+    // sharp too. Later pictures are drawn at the measured size.
+    let (preview_w, preview_h) = crate::portrait::virtual_room_size(
+        crate::portrait::SHEET_PREVIEW_UNITS.0,
+        crate::portrait::SHEET_PREVIEW_UNITS.1,
+        window.1 as f32 / 720.0,
+    );
     for (address, width, height) in [
         ("img://rtt_minimap", MINIMAP_SIZE, MINIMAP_SIZE),
         ("img://rtt_worldmap", WORLDMAP_SIZE, WORLDMAP_SIZE),
         ("img://rtt_smallmap", SMALLMAP_SIZE, SMALLMAP_SIZE),
-        (
-            "img://rtt_csheet_pc",
-            crate::portrait::VIRTUAL_ROOM_WIDTH,
-            crate::portrait::VIRTUAL_ROOM_HEIGHT,
-        ),
-        (
-            "img://rtt_legacydressingroom",
-            crate::portrait::VIRTUAL_ROOM_WIDTH,
-            crate::portrait::VIRTUAL_ROOM_HEIGHT,
-        ),
+        ("img://rtt_csheet_pc", preview_w, preview_h),
+        ("img://rtt_legacydressingroom", preview_w, preview_h),
     ] {
         thread.set_dynamic_image(
             address,
@@ -675,7 +709,7 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
     } = old;
     thread.change_root(root);
     if let Some(game) = world.get_resource::<crate::Game>() {
-        prime(&thread, game);
+        prime(&thread, game, size);
     }
     world.insert_resource(Overlay::fresh(thread, image, nameplates_image, size));
     eprintln!("flash hud: now {root}");

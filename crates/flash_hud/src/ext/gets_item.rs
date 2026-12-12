@@ -65,7 +65,11 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
     let val = match name {
         // Core item identity, stats, and equipment queries.
         "getsItemName" => Value::String(item.map_or_else(String::new, |it| it.name)),
-        "getsItemOwner" => Value::Number(item.map_or(0.0, |it| f64::from(it.owner_id))),
+        // `IconButtonIdItem.updateOwner` reads `[owner name, owned by the
+        // player]`; an item not the player's shows "Companions do not gain
+        // any statistical bonuses from equipment". Every item is the
+        // player's: there are no companions.
+        "getsItemOwner" => Value::List(vec![Value::String(String::new()), Value::Bool(true)]),
         "getsItemRating" => Value::Number(item.map_or(0.0, |it| f64::from(it.item_rating))),
         "getsItemArmorRating" => Value::Number(item.map_or(0.0, |it| f64::from(it.armor_rating))),
         "getsItemQuality" => Value::Number(item.map_or(1.0, |it| f64::from(it.quality))),
@@ -90,12 +94,15 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
                 .and_then(|it| it.equip_slot)
                 .is_some_and(is_weapon_slot),
         ),
-        "getsItemSlotDisplayName" => Value::String(
-            item.as_ref()
-                .and_then(|it| it.equip_slot)
-                .map_or("", slot_display_name)
-                .to_string(),
-        ),
+        // `IconButtonIdItem` joins `[text, usable, text, usable, ...]` pairs
+        // with spaces into the tooltip's slot line.
+        "getsItemSlotDisplayName" => match item.as_ref().and_then(|it| it.equip_slot) {
+            Some(slot) if !slot_display_name(slot).is_empty() => Value::List(vec![
+                Value::String(slot_display_name(slot).to_string()),
+                Value::Bool(true),
+            ]),
+            _ => Value::List(Vec::new()),
+        },
         "getsEquipSlots" => match item.as_ref().and_then(|it| it.equip_slot) {
             Some(slot) => Value::List(vec![Value::Number(f64::from(slot))]),
             None => Value::List(Vec::new()),
@@ -169,7 +176,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemCartelRarity"
         | "getsItemCurrencyCount"
         | "getsItemCurrencyType"
-        | "getsItemPlotType"
         | "getsItemSchematicArmorRating"
         | "getsItemSchematicRating"
         | "getsItemShieldAbsorb"
@@ -194,7 +200,9 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemMakersMark"
         | "getsItemStatDelta"
         | "getsItemTuningEnhancementDescription"
-        | "getsItemUniqueness" => Value::String(String::new()),
+        | "getsItemPlotType" => Value::String(String::new()),
+        // Read as a number: anything but 0 shows "Unique".
+        "getsItemUniqueness" => Value::Number(0.0),
 
         // Array item queries.
         "getsCollectionAssociatedItemBindingsDataByItem"

@@ -626,6 +626,8 @@ pub(crate) fn new_game(scripted: bool) -> Game {
         npc_attitudes: std::collections::HashMap::new(),
         phased_units: vec![],
         foe_died_at: std::collections::HashMap::new(),
+        corpse_loot: std::collections::HashMap::new(),
+        loot_request: None,
         player_level: 1,
         player_xp: 0,
         player_xp_needed: 0,

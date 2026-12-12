@@ -171,6 +171,20 @@ fn credits_path(toon: Option<u32>) -> Option<std::path::PathBuf> {
     discovered_path(toon).map(|p| p.with_extension("credits"))
 }
 
+impl Taxis {
+    /// The character's credits.
+    pub(crate) fn credits(&self) -> i64 {
+        self.credits
+    }
+
+    /// Sets the character's credits, keeps them and shows them again.
+    pub(crate) fn set_credits(&mut self, credits: i64) {
+        self.credits = credits;
+        self.money_shown = false;
+        save_credits(self);
+    }
+}
+
 fn save_credits(taxis: &Taxis) {
     if let Some(path) = credits_path(taxis.toon) {
         let _ = std::fs::write(path, format!("{}\n", taxis.credits));

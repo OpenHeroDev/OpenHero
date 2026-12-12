@@ -23,7 +23,7 @@ pub(crate) fn read_input(
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
     pads: Query<&Gamepad>,
-    time: Res<Time>,
+    (time, overlay): (Res<Time>, Option<Res<flash::Overlay>>),
 ) {
     let g = &mut *game;
     // Keep the ability queue window synced to the options menu (`gameplay.txt`).
@@ -72,12 +72,15 @@ pub(crate) fn read_input(
     }
     // Character select shows the character but does not play it: no keys
     // walk or steer it, as with the HUD's preferences window open.
-    if g.flash_prefs_open || charselect::active() {
+    // A HUD text field with the focus (a search box, a rename box, chat)
+    // takes every key: none of them is a keybind until Enter/Escape end it.
+    let typing = overlay.as_ref().is_some_and(|o| o.thread.text_focused());
+    if g.flash_prefs_open || charselect::active() || typing {
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
         // Escape closes the preferences window, as SWTOR's does.
         let escape = keys.just_pressed(KeyCode::Escape) || released.pressed.contains(&Action::Menu);
-        if escape && g.flash_prefs_open && !charselect::active() {
+        if escape && g.flash_prefs_open && !charselect::active() && !typing {
             g.flash_prefs_open = false;
         }
         act(
@@ -1047,7 +1050,8 @@ pub(crate) fn click_target(
                 0.50,
                 Pick::Unit(u.id),
             );
-        } else {
+        } else if g.corpse_loot.get(&u.id).is_some_and(Option::is_none) {
+            // Only a corpse with something to take answers the pointer.
             let p = feet + Vec3::Y * 0.35;
             offer_capsule(p, p + Vec3::Y * 0.05, 0.65, Pick::Corpse(u.id));
         }
@@ -1176,7 +1180,7 @@ pub(crate) fn click_target(
                     .cloned()
                     .unwrap_or_else(|| format!("#{}", id.0));
                 if dist <= reach {
-                    g.log.push(format!("looted {name}"));
+                    g.loot_request = Some(id);
                 } else {
                     g.log.push(format!("{name} is out of range"));
                 }
@@ -2022,9 +2026,7 @@ pub(crate) const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
 /// How long a corpse with nothing to loot stays before it goes (estimate).
 pub(crate) const CORPSE_UNLOOTED_MS: u64 = 30_000;
 
-/// How long a looted corpse takes to fade away (estimate; nothing can be
-/// looted yet, so corpses take the [`CORPSE_UNLOOTED_MS`] path).
-#[allow(dead_code)]
+/// How long a looted corpse takes to fade away (estimate).
 pub(crate) const CORPSE_LOOTED_FADE_MS: u64 = 2_000;
 
 /// When a foe that died comes back, if ever: soon in the practice arena;
@@ -2039,8 +2041,14 @@ pub(crate) fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
 }
 
 /// Whether a dead foe's body has gone: its corpse lingers a while first.
-pub(crate) fn corpse_gone(died_at: Option<u64>, now: u64) -> bool {
-    died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS)
+/// `loot` is its entry in `Game::corpse_loot`: a corpse holding loot stays,
+/// one emptied goes once it has faded.
+pub(crate) fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: u64) -> bool {
+    match loot {
+        Some(None) => false,
+        Some(Some(emptied)) => now >= emptied + CORPSE_LOOTED_FADE_MS,
+        None => died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS),
+    }
 }
 
 /// The player's body while using an object: its interact ability's effect
@@ -2946,6 +2954,9 @@ pub(crate) fn sync(
     // to re-enable `viewer::camera_view_smoothed`).
     let (eye, look, head) = camera_view(&g.rig, feet, &walk.collision);
     let first_person = head && !filming;
+    // In first person the world's camera no longer draws the player, but
+    // the character sheet's preview and the portrait still do.
+    crate::portrait::set_player_first_person(first_person);
     for (body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
@@ -3013,13 +3024,18 @@ pub(crate) fn sync(
         // dressed body stays on show while dead, so its death clip and pose
         // can be seen; the shapes vanish as before.
         let shown = (u.alive() || skinned.is_some())
-            && (u.alive() || !corpse_gone(g.foe_died_at.get(&u.id).copied(), g.world.now));
+            && (u.alive()
+                || !corpse_gone(
+                    g.foe_died_at.get(&u.id).copied(),
+                    g.corpse_loot.get(&u.id).copied(),
+                    g.world.now,
+                ));
         // SWTOR's creator shows no one on its Allegiance page.
         let off_stage = u.id == PLAYER
             && creating
                 .as_deref()
                 .is_some_and(|s| s.hidden && s.shot.is_some());
-        let wanted_vis = if shown && !(u.id == PLAYER && first_person) && !off_stage {
+        let wanted_vis = if shown && !off_stage {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -3170,9 +3186,17 @@ mod respawn_tests {
 
     #[test]
     fn a_corpse_lingers_then_goes() {
-        assert!(!corpse_gone(Some(1_000), 1_000 + 10_000));
-        assert!(corpse_gone(Some(1_000), 1_000 + CORPSE_UNLOOTED_MS));
-        assert!(!corpse_gone(None, u64::MAX));
+        assert!(!corpse_gone(Some(1_000), None, 1_000 + 10_000));
+        assert!(corpse_gone(Some(1_000), None, 1_000 + CORPSE_UNLOOTED_MS));
+        assert!(!corpse_gone(None, None, u64::MAX));
+        // One holding loot stays; one emptied goes once it has faded.
+        assert!(!corpse_gone(Some(1_000), Some(None), u64::MAX));
+        assert!(!corpse_gone(Some(1_000), Some(Some(90_000)), 90_000 + 1_000));
+        assert!(corpse_gone(
+            Some(1_000),
+            Some(Some(90_000)),
+            90_000 + CORPSE_LOOTED_FADE_MS
+        ));
     }
 
     #[test]

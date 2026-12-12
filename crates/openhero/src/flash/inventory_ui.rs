@@ -22,8 +22,12 @@ use super::PLAYER_ID;
 
 /// Number of player equipment slots in `GearPanel` (`1..=15`, `nSlotOffset = 1`).
 pub(crate) const EQUIP_SLOT_COUNT: usize = 15;
-/// Number of player inventory bag slots (`1..=80`).
-pub(crate) const BAG_SLOT_COUNT: usize = 80;
+/// Number of player inventory bag slots (`1..=50`): SWTOR's starting bag.
+pub(crate) const BAG_SLOT_COUNT: usize = 50;
+/// Room kept behind the bag for a character who already holds more (a save
+/// from when the bag had 80 slots, a whole set claimed into a near-full
+/// bag): their capacity stays above 50 until they hold few enough again.
+pub(crate) const BAG_STORAGE: usize = 200;
 
 pub(crate) use flash_hud::hsl_enums::{
     CON_DRAGGER_ABILITY_PANEL, CON_DRAGGER_DESTROY, CON_DRAGGER_INVENTORY,
@@ -49,16 +53,26 @@ pub(crate) enum UseItemOutcome {
         item_name: String,
         heal_percent: u32,
     },
+    /// Worn gear right-clicked with no free bag slot: it stays on.
+    BagFull,
+    /// An item with no use the game has yet (a mount, a pet, an emote
+    /// unlock): nothing happens.
+    NoUse {
+        item_name: String,
+    },
 }
 
 /// Live player inventory, equipped gear, and Character Sheet vanity state.
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct PlayerInventory {
     pub equipped: [Option<ItemEntry>; EQUIP_SLOT_COUNT],
-    pub bag: [Option<ItemEntry>; BAG_SLOT_COUNT],
+    pub bag: [Option<ItemEntry>; BAG_STORAGE],
+    /// Slots the bag offers (`BAG_SLOT_COUNT`, or more while the character
+    /// holds more than that).
+    pub bag_capacity: usize,
     /// Tracks which 0-based bag slots were previously populated on the HUD so
     /// we only invoke `onChangedInventorySlot` for occupied or newly-cleared slots.
-    last_occupied_bag: [bool; BAG_SLOT_COUNT],
+    last_occupied_bag: [bool; BAG_STORAGE],
     pub hide_helmet: bool,
     pub unify_colors: bool,
     pub dark_side_corruption: bool,
@@ -67,8 +81,324 @@ pub(crate) struct PlayerInventory {
     /// Starter gear icons resolved from the install, kept so a later re-seed
     /// does not read and parse the catalog again.
     pub(crate) gear_icons: Option<GearIcons>,
+    /// The `itm.*` record each real item was read from, by item id: what its
+    /// look and its saved state are found by.
+    pub(crate) item_records: std::collections::HashMap<u32, String>,
+    /// The next number [`PlayerInventory::put_in_bag`] gives an item.
+    next_item_id: u32,
     /// Set whenever any slot or vanity flag changes so the HUD refreshes.
     pub dirty: bool,
+}
+
+/// First number handed to items added at run time (looted, claimed, read
+/// from records); the made-up test gear uses 9001-9106.
+pub(crate) const FIRST_RUNTIME_ITEM_ID: u32 = 20_000;
+
+/// SWTOR's line for a full bag (`str.gui.container` 46, "Your inventory is
+/// full!"), read once from the install (the first call that has one).
+pub(crate) fn inventory_full_text(install: Option<&tor_vfs::Install>) -> String {
+    static TEXT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let read = match install {
+        Some(install) => TEXT.get_or_init(|| {
+            let bytes = install
+                .read("/resources/en-us/str/gui/container.stb")
+                .and_then(Result::ok)?;
+            fmt_swtor::stb::read(&bytes)
+                .ok()?
+                .iter()
+                .find(|e| e.id as u32 == 46)
+                .map(|e| e.text.to_string())
+        }),
+        None => TEXT.get().unwrap_or(&None),
+    };
+    read.clone()
+        .unwrap_or_else(|| "Your inventory is full!".into())
+}
+
+/// The equipment slot (`1..=15`, `hsl_enums::EQUIP_SLOT_*`) an item's
+/// `itmSlotTypes` entry names: a value of the install's `conSlot` enum,
+/// counted from 1 (`conSlotEquipHumanChest` is 7). Inventory, bank, loot
+/// and the like name no equipment slot.
+pub(crate) fn equip_slot_for_con_slot(con_slot: i64) -> Option<u8> {
+    use flash_hud::hsl_enums as e;
+    Some(match con_slot {
+        3 | 29 | 34 | 38 | 39 => e::EQUIP_SLOT_MAIN_HAND, // main hand, ranged, custom
+        4 | 35 | 40 | 50 => e::EQUIP_SLOT_OFFHAND,        // off hand, shield, focus
+        5 => e::EQUIP_SLOT_WRISTS,
+        6 => e::EQUIP_SLOT_WAIST,
+        7 => e::EQUIP_SLOT_CHEST,
+        8 => e::EQUIP_SLOT_EAR,
+        9 => e::EQUIP_SLOT_HEAD,
+        10 => e::EQUIP_SLOT_FEET,
+        11 => e::EQUIP_SLOT_HANDS,
+        12 => e::EQUIP_SLOT_IMPLANT_1,
+        13 => e::EQUIP_SLOT_LEGS,
+        49 => e::EQUIP_SLOT_RELIC_1,
+        _ => return None,
+    })
+}
+
+/// An item as the bag holds it, read from its `itm.*` record: its English
+/// name, icon, quality, rating and the equipment slot it goes in. `id` is
+/// left 0 for [`PlayerInventory::put_in_bag`] to number.
+pub(crate) fn item_from_record(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    fqn: &str,
+) -> Option<ItemEntry> {
+    items_from_records(install, catalog, &[fqn.to_string()])
+        .pop()
+        .flatten()
+}
+
+/// Item record ids by name, learnt from records read by id: the catalog
+/// does not index most item names.
+static ITEM_IDS: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
+    std::sync::Mutex::new(None);
+
+/// Remembers that item record `name` has id `id`.
+pub(crate) fn remember_item_id(name: &str, id: u64) {
+    if let Ok(mut ids) = ITEM_IDS.lock() {
+        ids.get_or_insert_with(Default::default)
+            .insert(name.to_string(), id);
+    }
+}
+
+/// Every item record id learnt, for the gear file.
+pub(crate) fn known_item_ids() -> Vec<(String, u64)> {
+    let mut out: Vec<_> = ITEM_IDS
+        .lock()
+        .ok()
+        .and_then(|ids| ids.as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect()))
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// An item record's id: learnt, or from the catalog's names.
+pub(crate) fn item_id(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    name: &str,
+) -> Option<u64> {
+    let learnt = ITEM_IDS
+        .lock()
+        .ok()
+        .and_then(|ids| ids.as_ref()?.get(name).copied());
+    learnt.or_else(|| {
+        let id = catalog.id_by_name(install, name)?;
+        remember_item_id(name, id);
+        Some(id)
+    })
+}
+
+/// An item record's fields, by name or by its learnt id.
+pub(crate) fn item_fields(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    name: &str,
+) -> Option<fmt_swtor::gom::fields::Fields> {
+    if let Ok(fields) = catalog.fields_by_name(install, name) {
+        return Some(fields);
+    }
+    let id = item_id(install, catalog, name)?;
+    catalog
+        .fields_and_name_by_id(install, id)
+        .ok()
+        .map(|(_, f)| f)
+}
+
+/// [`item_from_record`] for many records, their names read from the string
+/// tables in one pass.
+pub(crate) fn items_from_records(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    fqns: &[String],
+) -> Vec<Option<ItemEntry>> {
+    use fmt_swtor::gom::known;
+    let read: Vec<_> = fqns
+        .iter()
+        .map(|fqn| {
+            let fields = item_fields(install, catalog, fqn)?;
+            Some((
+                known::ItemRecord::from_fields(&fields),
+                fmt_swtor::cnv::string_ref(&fields.fields),
+            ))
+        })
+        .collect();
+    let refs: Vec<_> = read
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((play::AbilityId(i as u64), r.as_ref()?.1.clone()?)))
+        .collect();
+    let names = if refs.is_empty() {
+        Default::default()
+    } else {
+        swtor_world::abilities::english_names(install, &refs)
+    };
+    read.into_iter()
+        .zip(fqns)
+        .enumerate()
+        .map(|(i, (r, fqn))| {
+            let (record, _) = r?;
+            let name = names
+                .get(&play::AbilityId(i as u64))
+                .filter(|n| !n.is_empty())
+                .cloned()
+                .unwrap_or_else(|| fqn.rsplit('.').next().unwrap_or(fqn).to_string());
+            let equip_slot = record
+                .slot_types
+                .iter()
+                .find_map(|s| equip_slot_for_con_slot(*s));
+            let stack = record.stack_size.unwrap_or(1).max(1) as u32;
+            Some(ItemEntry {
+                id: 0,
+                name,
+                icon: record.icon.clone().unwrap_or_default(),
+                quality: record.base_quality.unwrap_or(1).max(0) as u32,
+                item_rating: record
+                    .effective_rating
+                    .or(record.base_level)
+                    .unwrap_or(1)
+                    .max(0) as u32,
+                armor_rating: 0,
+                owner_id: PLAYER_ID as u32,
+                equip_slot,
+                stack_count: 1,
+                // Grey junk stacks too but has no use (vendor trash).
+                is_consumable: equip_slot.is_none()
+                    && stack > 1
+                    && !fqn.starts_with(crate::loot::JUNK_PREFIX),
+            })
+        })
+        .collect()
+}
+
+/// The played character's origin as a data class (`jedi_knight`): the
+/// character's, else the run's story or class, else the Jedi Knight.
+pub(crate) fn origin() -> &'static str {
+    crate::charselect::origin_key().unwrap_or("jedi_knight")
+}
+
+/// Whose gear the bag holds: the origin and the saved character.
+pub(crate) fn seed_key() -> String {
+    format!("{}#{:?}", origin(), crate::story::current_toon())
+}
+
+/// The planet and the outfit name a class's origin story starts on, as the
+/// install names its `itm.custom.vanity.origin_story.<planet>.<class>` sets.
+fn origin_outfit(origin: &str) -> Option<(&'static str, &'static str)> {
+    Some(match origin {
+        "jedi_knight" => ("tython", "knight"),
+        "jedi_wizard" | "jedi_consular" => ("tython", "consular"),
+        "trooper" => ("ord_mantell", "trooper"),
+        "smuggler" => ("ord_mantell", "smuggler"),
+        "sith_warrior" => ("korriban", "warrior"),
+        "sith_sorcerer" | "sith_inquisitor" => ("korriban", "inquisitor"),
+        "bounty_hunter" => ("hutta", "bounty_hunter"),
+        "spy" | "agent" => ("hutta", "agent"),
+        _ => return None,
+    })
+}
+
+/// The gear a new character of `origin` wears: the class's starter weapon
+/// (`itm.gen.quest.starting_items.*`, the one the fight strikes with) and
+/// the origin planet's outfit
+/// (`itm.custom.vanity.origin_story.<planet>.<class>.armor_*`), by
+/// equipment slot.
+pub(crate) fn starter_records(origin: &str) -> Vec<(u8, String)> {
+    use flash_hud::hsl_enums::EQUIP_SLOT_WRISTS;
+    let mut out = vec![(
+        SLOT_MAIN_HAND,
+        swtor_world::arsenal::starter_weapon_record(origin).to_string(),
+    )];
+    if let Some((planet, outfit)) = origin_outfit(origin) {
+        for (slot, part) in [
+            (SLOT_HEAD, "head"),
+            (SLOT_CHEST, "chest"),
+            (EQUIP_SLOT_WRISTS, "wrists"),
+            (SLOT_HANDS, "hands"),
+            (SLOT_WAIST, "waist"),
+            (SLOT_LEGS, "legs"),
+            (SLOT_FEET, "feet"),
+        ] {
+            out.push((
+                slot,
+                format!("itm.custom.vanity.origin_story.{planet}.{outfit}.armor_{part}"),
+            ));
+        }
+    }
+    out
+}
+
+/// A character's gear read from the install: what they saved, else what a
+/// new character of their origin starts with. Items named by
+/// `OPENHERO_GIVE_ITEMS` (record names, comma separated; for tests) go in
+/// the bag of a character with nothing saved.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Seed {
+    pub key: String,
+    /// (equipment slot, item, record).
+    pub equipped: Vec<(u8, ItemEntry, String)>,
+    /// (bag slot, item, record).
+    pub bag: Vec<(u8, ItemEntry, String)>,
+    pub hide_helmet: bool,
+}
+
+pub(crate) fn resolve_seed(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> Seed {
+    let key = seed_key();
+    let (equipped, bag, hide_helmet) = match super::outfitter::SavedGear::load() {
+        Some(saved) => (saved.equipped, saved.bag, saved.hide_helmet),
+        None => {
+            let given: Vec<(u8, String)> = std::env::var("OPENHERO_GIVE_ITEMS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                // A record may be given by its id (`0xe000…`).
+                .filter_map(|r| match r.strip_prefix("0x") {
+                    Some(hex) => {
+                        let id = u64::from_str_radix(hex, 16).ok()?;
+                        let (name, _) = catalog.fields_and_name_by_id(install, id).ok()?;
+                        remember_item_id(&name, id);
+                        Some(name)
+                    }
+                    None => Some(r.to_string()),
+                })
+                .enumerate()
+                .map(|(i, r)| ((i + 1) as u8, r))
+                .collect();
+            (starter_records(origin()), given, false)
+        }
+    };
+    let records: Vec<String> = equipped
+        .iter()
+        .chain(&bag)
+        .map(|(_, r)| r.clone())
+        .collect();
+    let mut items = items_from_records(install, catalog, &records).into_iter();
+    let mut take = |list: Vec<(u8, String)>| -> Vec<(u8, ItemEntry, String)> {
+        list.into_iter()
+            .filter_map(|(slot, record)| {
+                let item = items.next().flatten();
+                if item.is_none() {
+                    warn!("inventory: no item record {record}");
+                }
+                Some((slot, item?, record))
+            })
+            .collect()
+    };
+    let equipped = take(equipped);
+    let bag = take(bag);
+    Seed {
+        key,
+        equipped,
+        bag,
+        hide_helmet,
+    }
 }
 
 impl Default for PlayerInventory {
@@ -76,13 +406,16 @@ impl Default for PlayerInventory {
         Self {
             equipped: std::array::from_fn(|_| None),
             bag: std::array::from_fn(|_| None),
-            last_occupied_bag: [false; BAG_SLOT_COUNT],
+            bag_capacity: BAG_SLOT_COUNT,
+            last_occupied_bag: [false; BAG_STORAGE],
             hide_helmet: false,
             unify_colors: false,
             dark_side_corruption: false,
             seeded_class: None,
             seeded_with_catalog: false,
             gear_icons: None,
+            item_records: Default::default(),
+            next_item_id: FIRST_RUNTIME_ITEM_ID,
             dirty: true,
         }
     }
@@ -100,6 +433,8 @@ pub(crate) struct GearIcons {
     feet: String,
     waist: String,
     head: String,
+    /// The character's real gear, read on the same worker.
+    pub(crate) seed: Option<Seed>,
 }
 
 /// Read the starter gear icons out of the install. Each lookup parses an item
@@ -154,13 +489,23 @@ pub(crate) fn resolve_gear_icons(
             .unwrap_or_default(),
         head: resolve("itm.gen.lots.armor.bh_tro_dps.operation.ilvl_0160.artifact.armor_head")
             .unwrap_or_default(),
+        seed: Some(resolve_seed(install, catalog)),
     }
 }
 
 impl PlayerInventory {
-    /// Seed starter equipped gear and the 6 test items in bag slots `1..=6`
-    /// (lightsaber, chestpiece, pants, gloves, boots, and helmet), resolving
-    /// real `/resources/gfx/icons/` names from `itm.*` records in the install.
+    /// Whose gear the bag holds ([`seed_key`]), once it holds real items.
+    pub fn seeded_key(&self) -> Option<&str> {
+        self.seeded_with_catalog
+            .then_some(self.seeded_class.as_deref())
+            .flatten()
+    }
+
+    /// Fills the gear slots and the bag once per character: with the
+    /// install, the character's saved gear or a new character's real
+    /// starter items ([`resolve_seed`]); without one (tests), made-up gear
+    /// and six test items in bag slots `1..=6` (lightsaber, chestpiece,
+    /// pants, gloves, boots, and helmet), re-made when the loadout changes.
     pub fn ensure_seeded(
         &mut self,
         loadout: &str,
@@ -168,26 +513,27 @@ impl PlayerInventory {
         install: Option<&tor_vfs::Install>,
         catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
     ) {
-        let has_catalog = install.is_some() && catalog.is_some();
-        if self.seeded_class.as_deref() == Some(loadout)
-            && (self.seeded_with_catalog || !has_catalog)
-        {
+        if let (Some(inst), Some(cat)) = (install, catalog) {
+            let key = seed_key();
+            if self.seeded_with_catalog && self.seeded_class.as_deref() == Some(&key) {
+                return;
+            }
+            let seed = match self.gear_icons.as_mut().and_then(|g| g.seed.take()) {
+                Some(seed) if seed.key == key => seed,
+                _ => resolve_seed(inst, cat),
+            };
+            self.apply_seed(seed);
+            return;
+        }
+        if self.seeded_class.as_deref() == Some(loadout) {
             return;
         }
         self.seeded_class = Some(loadout.to_string());
-        self.seeded_with_catalog = has_catalog;
+        self.seeded_with_catalog = false;
         self.equipped = std::array::from_fn(|_| None);
         self.bag = std::array::from_fn(|_| None);
 
-        let icons = match (install, catalog) {
-            (Some(inst), Some(cat)) => {
-                if self.gear_icons.is_none() {
-                    self.gear_icons = Some(resolve_gear_icons(inst, cat));
-                }
-                self.gear_icons.clone().unwrap_or_default()
-            }
-            _ => self.gear_icons.clone().unwrap_or_default(),
-        };
+        let icons = self.gear_icons.clone().unwrap_or_default();
 
         let base_rating = 8 + level * 4;
         let base_armor = 40 + level * 5;
@@ -334,7 +680,142 @@ impl PlayerInventory {
         self.dirty = true;
     }
 
-    /// Move or swap two 1-based inventory bag slots (`1..=80`).
+    /// Puts a character's real gear in the slots and the bag.
+    fn apply_seed(&mut self, seed: Seed) {
+        self.seeded_class = Some(seed.key.clone());
+        self.seeded_with_catalog = true;
+        self.equipped = std::array::from_fn(|_| None);
+        self.bag = std::array::from_fn(|_| None);
+        self.item_records.clear();
+        self.next_item_id = FIRST_RUNTIME_ITEM_ID;
+        self.hide_helmet = seed.hide_helmet;
+        for (slot, mut item, record) in seed.equipped {
+            let Some(at) = (slot as usize).checked_sub(1).filter(|i| *i < EQUIP_SLOT_COUNT) else {
+                continue;
+            };
+            item.id = self.next_item_id;
+            self.next_item_id += 1;
+            self.item_records.insert(item.id, record);
+            self.equipped[at] = Some(item);
+        }
+        self.bag_capacity = BAG_SLOT_COUNT;
+        let mut late = Vec::new();
+        for (slot, mut item, record) in seed.bag {
+            let Some(at) = (slot as usize).checked_sub(1).filter(|i| *i < BAG_STORAGE) else {
+                continue;
+            };
+            item.id = self.next_item_id;
+            self.next_item_id += 1;
+            self.item_records.insert(item.id, record);
+            if at < BAG_SLOT_COUNT && self.bag[at].is_none() {
+                self.bag[at] = Some(item);
+            } else {
+                late.push(item);
+            }
+        }
+        // Items saved above the bag's end (or on a taken slot) move into a
+        // free slot; with none free the bag grows for this character, so no
+        // item is ever lost.
+        for item in late {
+            let free = match self.first_free() {
+                Some(f) => f,
+                None => {
+                    let Some(f) = self.bag.iter().position(Option::is_none) else {
+                        continue;
+                    };
+                    self.bag_capacity = f + 1;
+                    warn!(
+                        "inventory: {} items need a bag of {} slots, kept for now",
+                        self.bag_used() + 1,
+                        self.bag_capacity
+                    );
+                    f
+                }
+            };
+            self.bag[free] = Some(item);
+        }
+        info!(
+            "inventory: {} worn and {} carried items for {}",
+            self.equipped.iter().flatten().count(),
+            self.bag.iter().flatten().count(),
+            seed.key
+        );
+        self.dirty = true;
+    }
+
+    /// [`add_item_to_bag`](Self::add_item_to_bag) for an item record known
+    /// by its id (most item names are not in the catalog's index).
+    #[allow(dead_code)] // Called by the collections and loot systems.
+    pub fn add_item_id_to_bag(
+        &mut self,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+        id: u64,
+    ) -> Option<u32> {
+        let (name, _) = catalog.fields_and_name_by_id(install, id).ok()?;
+        remember_item_id(&name, id);
+        self.add_item_to_bag(install, catalog, &name)
+    }
+
+    /// Adds one item, read from its `itm.*` record (`fqn`), to the first free
+    /// bag slot, as SWTOR does when a collection item is claimed or an item
+    /// is looted. Returns the 1-based bag slot it went to; `None` when the
+    /// record cannot be read or the bag is full. Stable entry point for other
+    /// systems (collections, loot).
+    #[allow(dead_code)] // Called by the collections and loot systems.
+    pub fn add_item_to_bag(
+        &mut self,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+        fqn: &str,
+    ) -> Option<u32> {
+        let item = item_from_record(install, catalog, fqn)?;
+        self.put_in_bag(item, Some(fqn))
+    }
+
+    /// Puts an already-built item in the first free bag slot, numbering it
+    /// when its `id` is 0 or already taken; `record` is the `itm.*` record it
+    /// came from, when there is one. Returns the 1-based bag slot.
+    pub fn put_in_bag(&mut self, mut item: ItemEntry, record: Option<&str>) -> Option<u32> {
+        let free = self.first_free()?;
+        let taken = |id: u32, inv: &Self| {
+            inv.bag
+                .iter()
+                .chain(inv.equipped.iter())
+                .flatten()
+                .any(|it| it.id == id)
+        };
+        if item.id == 0 || taken(item.id, self) {
+            while taken(self.next_item_id, self) {
+                self.next_item_id += 1;
+            }
+            item.id = self.next_item_id;
+            self.next_item_id += 1;
+        }
+        if let Some(fqn) = record {
+            self.item_records.insert(item.id, fqn.to_string());
+        }
+        self.bag[free] = Some(item);
+        self.dirty = true;
+        Some(free as u32 + 1)
+    }
+
+    /// The 1-based bag slot of an item: the bag's drags start with the
+    /// item's id (`cmdDragIconBegin(item id, CON_DRAGGER_INVENTORY)`) and
+    /// drop on a slot number, so `id_or_slot` is matched as an id first.
+    pub fn bag_slot_of(&self, id_or_slot: u32) -> Option<u32> {
+        self.bag
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|it| it.id == id_or_slot))
+            .map(|i| i as u32 + 1)
+            .or_else(|| {
+                (1..=self.bag_capacity as u32)
+                    .contains(&id_or_slot)
+                    .then_some(id_or_slot)
+            })
+    }
+
+    /// Move or swap two 1-based inventory bag slots (`1..=50`).
     pub fn move_bag_to_bag(&mut self, src_slot: u32, dst_slot: u32) -> bool {
         let Some(src) = src_slot.checked_sub(1).map(|i| i as usize) else {
             return false;
@@ -342,7 +823,7 @@ impl PlayerInventory {
         let Some(dst) = dst_slot.checked_sub(1).map(|i| i as usize) else {
             return false;
         };
-        if src >= BAG_SLOT_COUNT || dst >= BAG_SLOT_COUNT || src == dst {
+        if src >= self.bag_capacity || dst >= self.bag_capacity || src == dst {
             return false;
         }
         if self.bag[src].is_none() && self.bag[dst].is_none() {
@@ -361,7 +842,7 @@ impl PlayerInventory {
         let Some(eq_idx) = equip_slot.checked_sub(1).map(|i| i as usize) else {
             return false;
         };
-        if bag_idx >= BAG_SLOT_COUNT || eq_idx >= EQUIP_SLOT_COUNT {
+        if bag_idx >= self.bag_capacity || eq_idx >= EQUIP_SLOT_COUNT {
             return false;
         }
         let Some(item) = &self.bag[bag_idx] else {
@@ -380,13 +861,10 @@ impl PlayerInventory {
     /// `SlotPanel.onPlayerSlotPress` and `onPlayerSlotDragOut` start drags
     /// with `slot.getId()` (the equipped item's `id`), so this matches by
     /// `item.id` first and falls back to 1-based equipment slot index `1..=15`.
+    /// An empty bag slot takes it; one holding gear for the same slot swaps
+    /// it in; any other drop puts it in the first free slot. `false` when
+    /// nothing is worn there or the bag is full (it stays on).
     pub fn unequip_to_bag(&mut self, src_item_or_slot: u32, bag_slot: u32) -> bool {
-        let Some(bag_idx) = bag_slot.checked_sub(1).map(|i| i as usize) else {
-            return false;
-        };
-        if bag_idx >= BAG_SLOT_COUNT {
-            return false;
-        }
         let eq_idx = self
             .equipped
             .iter()
@@ -399,11 +877,18 @@ impl PlayerInventory {
             return false;
         };
         let equip_slot_num = (eq_idx + 1) as u8;
-        if let Some(bag_item) = &self.bag[bag_idx]
-            && bag_item.equip_slot != Some(equip_slot_num)
-        {
+        let wanted = bag_slot
+            .checked_sub(1)
+            .map(|i| i as usize)
+            .filter(|i| *i < self.bag_capacity)
+            .filter(|i| {
+                self.bag[*i]
+                    .as_ref()
+                    .is_none_or(|it| it.equip_slot == Some(equip_slot_num))
+            });
+        let Some(bag_idx) = wanted.or_else(|| self.first_free()) else {
             return false;
-        }
+        };
         std::mem::swap(&mut self.equipped[eq_idx], &mut self.bag[bag_idx]);
         self.dirty = true;
         true
@@ -414,7 +899,7 @@ impl PlayerInventory {
         let Some(bag_idx) = bag_slot.checked_sub(1).map(|i| i as usize) else {
             return false;
         };
-        if bag_idx >= BAG_SLOT_COUNT || self.bag[bag_idx].is_none() {
+        if bag_idx >= self.bag_capacity || self.bag[bag_idx].is_none() {
             return false;
         }
         self.bag[bag_idx] = None;
@@ -456,15 +941,20 @@ impl PlayerInventory {
                     };
                 }
             }
-            return UseItemOutcome::None;
+            return UseItemOutcome::NoUse {
+                item_name: item.name.clone(),
+            };
         }
 
+        // Worn gear right-clicked: off into the first free bag slot.
         if let Some(eq_idx) = self
             .equipped
             .iter()
             .position(|slot| slot.as_ref().is_some_and(|it| it.id == item_id))
-            && let Some(free_bag) = self.bag.iter().position(Option::is_none)
         {
+            let Some(free_bag) = self.first_free() else {
+                return UseItemOutcome::BagFull;
+            };
             let name = self.equipped[eq_idx].as_ref().unwrap().name.clone();
             self.bag[free_bag] = self.equipped[eq_idx].take();
             self.dirty = true;
@@ -616,8 +1106,47 @@ impl PlayerInventory {
         self.push_slots_and_vanity(thread);
     }
 
+    /// The first free slot within the bag's capacity.
+    pub fn first_free(&self) -> Option<usize> {
+        self.bag[..self.bag_capacity.min(BAG_STORAGE)]
+            .iter()
+            .position(Option::is_none)
+    }
+
+    /// Free slots within the bag's capacity.
+    pub fn bag_free(&self) -> usize {
+        self.bag[..self.bag_capacity.min(BAG_STORAGE)]
+            .iter()
+            .filter(|s| s.is_none())
+            .count()
+    }
+
+    /// A bag grown for a character who held more than 50 shrinks back once
+    /// they hold few enough: what sits above the 50th slot moves down.
+    pub fn trim_capacity(&mut self) {
+        if self.bag_capacity <= BAG_SLOT_COUNT || self.bag_used() > BAG_SLOT_COUNT {
+            return;
+        }
+        for at in BAG_SLOT_COUNT..BAG_STORAGE {
+            if self.bag[at].is_some() {
+                let Some(free) = self.bag[..BAG_SLOT_COUNT].iter().position(Option::is_none) else {
+                    return;
+                };
+                self.bag[free] = self.bag[at].take();
+            }
+        }
+        self.bag_capacity = BAG_SLOT_COUNT;
+        info!("inventory: the bag is back to {BAG_SLOT_COUNT} slots");
+    }
+
+    /// How many bag slots hold an item.
+    pub fn bag_used(&self) -> usize {
+        self.bag.iter().filter(|s| s.is_some()).count()
+    }
+
     /// Push equipped gear, occupied/changed inventory slots, and vanity flags to `HudThread`.
     pub fn push_slots_and_vanity(&mut self, thread: &HudThread) {
+        self.trim_capacity();
         thread.set_equipped_slots(self.equipped_snapshot());
 
         for (idx, maybe_item) in self.equipped.iter().enumerate() {
@@ -635,7 +1164,7 @@ impl PlayerInventory {
                 );
             }
         }
-        for (idx, maybe_item) in self.bag.iter().enumerate() {
+        for (idx, maybe_item) in self.bag.iter().enumerate().take(self.bag_capacity.max(BAG_SLOT_COUNT)) {
             let slot_num = (idx + 1) as u8;
             if let Some(item) = maybe_item {
                 thread.set_item(item.clone());
@@ -652,6 +1181,16 @@ impl PlayerInventory {
                 self.last_occupied_bag[idx] = false;
             }
         }
+
+        // The bag's counter reads used/total, as in SWTOR (`4/50`).
+        thread.invoke(
+            "setInventoryCapacity",
+            vec![Value::Number(self.bag_used() as f64)],
+        );
+        thread.invoke(
+            "setInventoryMaxCapacity",
+            vec![Value::Number(self.bag_capacity as f64)],
+        );
 
         // `SlotPanel.setHideHelmet(canUseHideHelmet, hideHelmet)` takes 2 booleans.
         thread.invoke("setVanityHideHelmetPaidPermission", vec![Value::Bool(true)]);
@@ -674,6 +1213,182 @@ impl PlayerInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn put_in_bag_fills_the_first_free_slot_and_numbers_items() {
+        let mut inv = PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 1, None, None);
+        let item = ItemEntry {
+            name: "Flesh Raider Key".into(),
+            ..Default::default()
+        };
+        assert_eq!(inv.put_in_bag(item.clone(), Some("itm.test.key")), Some(7));
+        let first = inv.bag[6].as_ref().unwrap().id;
+        assert!(first >= FIRST_RUNTIME_ITEM_ID);
+        assert_eq!(inv.item_records[&first], "itm.test.key");
+        // A second copy gets its own number; a taken number is replaced.
+        let taken = ItemEntry { id: 9101, ..item };
+        assert_eq!(inv.put_in_bag(taken, None), Some(8));
+        assert_ne!(inv.bag[7].as_ref().unwrap().id, 9101);
+        assert_ne!(inv.bag[7].as_ref().unwrap().id, first);
+        // A full bag takes nothing.
+        for slot in inv.bag.iter_mut() {
+            slot.get_or_insert_with(ItemEntry::default);
+        }
+        assert_eq!(inv.put_in_bag(ItemEntry::default(), None), None);
+    }
+
+    #[test]
+    fn a_save_from_the_eighty_slot_bag_loses_nothing() {
+        let item = |n: u32| ItemEntry {
+            id: n,
+            name: format!("Item {n}"),
+            ..Default::default()
+        };
+        // Slots 1-3 and 70-72 held items; 50 slots hold the six easily.
+        let mut inv = PlayerInventory::default();
+        let seed = Seed {
+            key: "t".into(),
+            equipped: Vec::new(),
+            bag: [1u8, 2, 3, 70, 71, 72]
+                .iter()
+                .map(|&s| (s, item(u32::from(s)), format!("itm.t.{s}")))
+                .collect(),
+            hide_helmet: false,
+        };
+        inv.apply_seed(seed);
+        assert_eq!(inv.bag_used(), 6);
+        assert_eq!(inv.bag_capacity, BAG_SLOT_COUNT);
+        assert!(inv.bag[BAG_SLOT_COUNT..].iter().all(Option::is_none));
+        // Sixty items: the bag grows for them, then shrinks once they fit.
+        let mut inv = PlayerInventory::default();
+        let seed = Seed {
+            key: "t".into(),
+            equipped: Vec::new(),
+            bag: (1u8..=60)
+                .map(|s| (s, item(u32::from(s)), format!("itm.t.{s}")))
+                .collect(),
+            hide_helmet: false,
+        };
+        inv.apply_seed(seed);
+        assert_eq!(inv.bag_used(), 60);
+        assert!(inv.bag_capacity >= 60);
+        inv.destroy_bag_slot(1);
+        for slot in 2..=11 {
+            inv.destroy_bag_slot(slot);
+        }
+        assert_eq!(inv.bag_used(), 49);
+        inv.trim_capacity();
+        assert_eq!(inv.bag_capacity, BAG_SLOT_COUNT);
+        assert_eq!(inv.bag_used(), 49);
+        assert!(inv.bag[BAG_SLOT_COUNT..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn the_bag_counts_used_slots_out_of_swtors_fifty() {
+        assert_eq!(BAG_SLOT_COUNT, 50);
+        let mut inv = PlayerInventory::default();
+        assert_eq!(inv.bag_used(), 0);
+        inv.put_in_bag(ItemEntry::default(), None);
+        inv.put_in_bag(ItemEntry::default(), None);
+        assert_eq!(inv.bag_used(), 2);
+    }
+
+    #[test]
+    fn unequip_takes_gear_off_into_the_bag_and_a_full_bag_keeps_it_on() {
+        let mut inv = PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 1, None, None);
+        // Dragged onto an empty bag slot: it lands there.
+        assert!(inv.unequip_to_bag(9003, 20));
+        assert!(inv.equipped[(SLOT_CHEST - 1) as usize].is_none());
+        assert_eq!(inv.bag[19].as_ref().unwrap().id, 9003);
+        // Dragged onto another kind of item: the first free slot instead.
+        assert!(inv.unequip_to_bag(9004, 1));
+        assert_eq!(inv.bag[0].as_ref().unwrap().id, 9101);
+        assert_eq!(inv.bag[6].as_ref().unwrap().id, 9004);
+        // Dragged onto gear for the same slot: they swap.
+        assert!(inv.unequip_to_bag(9005, 5));
+        assert_eq!(inv.equipped[(SLOT_FEET - 1) as usize].as_ref().unwrap().id, 9105);
+        assert_eq!(inv.bag[4].as_ref().unwrap().id, 9005);
+        // Right-click: off into the first free slot.
+        assert_eq!(
+            inv.use_item_by_id(9006),
+            UseItemOutcome::Unequipped {
+                item_name: "Initiate's Gloves".into(),
+                bag_slot: 8,
+            }
+        );
+        // A full bag: SWTOR keeps the gear on.
+        for slot in inv.bag.iter_mut() {
+            slot.get_or_insert_with(ItemEntry::default);
+        }
+        assert_eq!(inv.use_item_by_id(9007), UseItemOutcome::BagFull);
+        assert!(!inv.unequip_to_bag(9007, 30));
+        assert_eq!(inv.equipped[(SLOT_WAIST - 1) as usize].as_ref().unwrap().id, 9007);
+    }
+
+    #[test]
+    fn bag_drags_start_with_the_item_id() {
+        let mut inv = PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 1, None, None);
+        // Helmet 9106 sits in slot 6; a drag names it by id.
+        assert_eq!(inv.bag_slot_of(9106), Some(6));
+        assert_eq!(inv.bag_slot_of(12), Some(12));
+        assert_eq!(inv.bag_slot_of(81), None);
+        assert!(inv.move_bag_to_bag(inv.bag_slot_of(9106).unwrap(), 30));
+        assert_eq!(inv.bag[29].as_ref().unwrap().id, 9106);
+        // Bag to gear slot by id, swapping the worn chest into the bag.
+        assert!(inv.equip_from_bag(inv.bag_slot_of(9102).unwrap(), u32::from(SLOT_CHEST)));
+        assert_eq!(inv.bag[1].as_ref().unwrap().id, 9003);
+    }
+
+    #[test]
+    fn right_click_equips_and_swaps_the_worn_piece_into_the_bag() {
+        let mut inv = PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 1, None, None);
+        // Chestpiece 9102 in bag slot 2 replaces the worn tunic 9003,
+        // which takes its bag slot.
+        assert_eq!(
+            inv.use_item_by_id(9102),
+            UseItemOutcome::Equipped {
+                item_name: "Battlelord's Chestpiece".into(),
+                slot: SLOT_CHEST,
+            }
+        );
+        assert_eq!(inv.equipped[(SLOT_CHEST - 1) as usize].as_ref().unwrap().id, 9102);
+        assert_eq!(inv.bag[1].as_ref().unwrap().id, 9003);
+        // Into an empty slot: the bag slot empties.
+        assert_eq!(
+            inv.use_item_by_id(9106),
+            UseItemOutcome::Equipped {
+                item_name: "Battlelord's Helmet".into(),
+                slot: SLOT_HEAD,
+            }
+        );
+        assert!(inv.bag[5].is_none());
+        // An item with no use (a mount, a pet) does nothing.
+        inv.bag[10] = Some(ItemEntry {
+            id: 777,
+            name: "Speeder".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            inv.use_item_by_id(777),
+            UseItemOutcome::NoUse {
+                item_name: "Speeder".into()
+            }
+        );
+        assert!(inv.bag[10].is_some());
+    }
+
+    #[test]
+    fn con_slots_map_to_sheet_slots() {
+        assert_eq!(equip_slot_for_con_slot(7), Some(SLOT_CHEST));
+        assert_eq!(equip_slot_for_con_slot(3), Some(SLOT_MAIN_HAND));
+        assert_eq!(equip_slot_for_con_slot(9), Some(SLOT_HEAD));
+        assert_eq!(equip_slot_for_con_slot(1), None); // inventory
+        assert_eq!(equip_slot_for_con_slot(67), None); // any
+    }
 
     #[test]
     fn seeds_six_requested_test_items_and_supports_binary_drag_flows() {

@@ -143,6 +143,13 @@ pub struct Game {
     pub foe_respawns: std::collections::HashMap<EntityId, bool>,
     /// When each foe that is down died (sim milliseconds), for its corpse.
     pub foe_died_at: std::collections::HashMap<EntityId, u64>,
+    /// The corpses that hold loot for the player (`None`), or held it until
+    /// it was all taken at a time (`Some(ms)`): one with loot stays, an
+    /// emptied one fades away (`openhero::loot`).
+    pub corpse_loot: std::collections::HashMap<EntityId, Option<u64>>,
+    /// A corpse in reach the player right-clicked to loot, for the loot
+    /// window to open on.
+    pub loot_request: Option<EntityId>,
     /// The character's level in an area or story: their health, ability
     /// damage and weapon follow it. Experience raises it.
     pub player_level: u8,

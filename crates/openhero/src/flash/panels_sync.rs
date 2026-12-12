@@ -277,57 +277,139 @@ pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud
 /// and Inventory capacity from live OpenHero state into `HudThread`.
 #[allow(clippy::too_many_arguments)]
 /// The mission log's reward items, read once each: an item's look, whether
-/// a reward's condition holds, and the player's class record.
+/// a reward's condition holds, and the player's class record. What is not
+/// known yet is read on a worker (the item names' string table alone is
+/// ~60 ms), and the log is filled again when it arrives.
 #[derive(Default)]
 pub(crate) struct RewardLooks {
     looks: std::collections::HashMap<u64, Option<swtor_world::quest_rewards::ItemLook>>,
     conditions: std::collections::HashMap<u64, bool>,
     class: Option<(String, Option<u64>)>,
+    /// What the missions asked for that is not known yet.
+    wanted: RewardWants,
+    task: Option<bevy::tasks::Task<RewardRead>>,
+}
+
+#[derive(Default)]
+struct RewardWants {
+    class: Option<String>,
+    conditions: std::collections::BTreeSet<u64>,
+    items: std::collections::BTreeSet<u64>,
+}
+
+struct RewardRead {
+    class: Option<(String, Option<u64>)>,
+    conditions: Vec<(u64, bool)>,
+    looks: Vec<(u64, Option<swtor_world::quest_rewards::ItemLook>)>,
 }
 
 impl RewardLooks {
-    /// The items a mission gives this player, with their looks.
+    /// Takes in what the worker read; true when something arrived, so the
+    /// mission log is filled again.
+    fn collect(&mut self) -> bool {
+        let Some(task) = self.task.as_mut() else {
+            return false;
+        };
+        let Some(read) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else {
+            return false;
+        };
+        self.task = None;
+        if let Some(class) = read.class {
+            self.class = Some(class);
+        }
+        self.conditions.extend(read.conditions);
+        self.looks.extend(read.looks);
+        true
+    }
+
+    /// Starts the worker on what the missions asked for that is not known.
+    fn read_wanted(
+        &mut self,
+        install: &std::sync::Arc<tor_vfs::Install>,
+        catalog: &std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
+    ) {
+        if self.task.is_some()
+            || (self.wanted.class.is_none()
+                && self.wanted.conditions.is_empty()
+                && self.wanted.items.is_empty())
+        {
+            return;
+        }
+        let wanted = std::mem::take(&mut self.wanted);
+        let (install, catalog) = (install.clone(), catalog.clone());
+        self.task = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            let class = wanted.class.map(|class| {
+                let id = catalog.id_by_name(&install, &format!("class.pc.{class}"));
+                (class, id)
+            });
+            // A new character has no discipline yet, so a reward behind
+            // one goes to the damage role: the conditions that hold are the
+            // `…_dps_only` ones (the Jedi Knight's lightsaber is
+            // `is_weapon_mainhand_saber_dps_only`, its tank one
+            // `is_jugg_guard_tank`).
+            let conditions = wanted
+                .conditions
+                .into_iter()
+                .map(|c| {
+                    let met = catalog
+                        .name_by_id(&install, c)
+                        .is_some_and(|n| n.ends_with("_dps_only"));
+                    (c, met)
+                })
+                .collect();
+            let items: Vec<u64> = wanted.items.into_iter().collect();
+            let found = if items.is_empty() {
+                Default::default()
+            } else {
+                swtor_world::quest_rewards::item_looks(&install, &catalog, &items, "en-us")
+            };
+            let looks = items
+                .into_iter()
+                .map(|id| (id, found.get(&id).cloned()))
+                .collect();
+            RewardRead {
+                class,
+                conditions,
+                looks,
+            }
+        }));
+    }
+
+    /// The items a mission gives this player, with their looks; while some
+    /// of it is still being read, the ones known so far.
     fn items(
         &mut self,
         mission: &swtor_world::quests::Mission,
         tables: &swtor_world::quest_rewards::RewardTables,
         class: &str,
-        install: &tor_vfs::Install,
-        catalog: &swtor_world::catalog::PrototypeCatalog,
     ) -> Vec<flash_hud::panels::RewardItemEntry> {
+        let all = tables.items(mission.id);
+        if all.is_empty() {
+            return Vec::new();
+        }
         if self.class.as_ref().is_none_or(|(c, _)| c != class) {
-            let id = catalog.id_by_name(install, &format!("class.pc.{class}"));
-            self.class = Some((class.to_string(), id));
+            self.wanted.class = Some(class.to_string());
+            return Vec::new();
         }
         let class_id = self.class.as_ref().and_then(|(_, id)| *id);
         let level = mission.level.unwrap_or(1).max(1);
-        let given: Vec<&swtor_world::quest_rewards::RewardItem> = tables
-            .items(mission.id)
+        let given: Vec<&swtor_world::quest_rewards::RewardItem> = all
             .iter()
             .filter(|item| {
                 item.is_for(class_id, level, |condition| {
-                    // A new character has no discipline yet, so a reward
-                    // behind one goes to the damage role: the conditions
-                    // that hold are the `…_dps_only` ones (the Jedi Knight's
-                    // lightsaber is `is_weapon_mainhand_saber_dps_only`,
-                    // its tank one `is_jugg_guard_tank`).
-                    *self.conditions.entry(condition).or_insert_with(|| {
-                        catalog
-                            .name_by_id(install, condition)
-                            .is_some_and(|n| n.ends_with("_dps_only"))
-                    })
+                    match self.conditions.get(&condition) {
+                        Some(met) => *met,
+                        None => {
+                            self.wanted.conditions.insert(condition);
+                            false
+                        }
+                    }
                 })
             })
             .collect();
-        let missing: Vec<u64> = given
-            .iter()
-            .map(|i| i.item)
-            .filter(|id| !self.looks.contains_key(id))
-            .collect();
-        if !missing.is_empty() {
-            let found = swtor_world::quest_rewards::item_looks(install, catalog, &missing, "en-us");
-            for id in missing {
-                self.looks.insert(id, found.get(&id).cloned());
+        for item in &given {
+            if !self.looks.contains_key(&item.item) {
+                self.wanted.items.insert(item.item);
             }
         }
         given
@@ -456,6 +538,7 @@ pub(super) fn sync_panels(
                 Some(&cat.0),
             );
         }
+        super::collections::drive(&overlay.thread, &mut inventory, &inst.0, &cat.0);
     }
     if !overlay.shown {
         // Nothing to fill yet, but a panel the player asked for still opens.
@@ -469,10 +552,16 @@ pub(super) fn sync_panels(
     if !overlay.inventory_init_sent {
         overlay
             .thread
-            .invoke("setInventoryCapacity", vec![Value::Number(80.0)]);
+            .invoke(
+                "setInventoryCapacity",
+                vec![Value::Number(inventory.bag_used() as f64)],
+            );
         overlay
             .thread
-            .invoke("setInventoryMaxCapacity", vec![Value::Number(80.0)]);
+            .invoke(
+                "setInventoryMaxCapacity",
+                vec![Value::Number(inventory.bag_capacity as f64)],
+            );
         overlay.thread.invoke(
             "setPlayerMoney",
             vec![Value::String("10,000".into()), Value::Number(10_000.0)],
@@ -544,6 +633,9 @@ pub(super) fn sync_panels(
         }
         h.finish()
     };
+    if overlay.reward_looks.collect() {
+        overlay.last_missions_hash = None;
+    }
     if overlay.last_missions_hash != Some(missions_hash) {
         overlay.last_missions_hash = Some(missions_hash);
         let mut missions = Vec::new();
@@ -559,14 +651,12 @@ pub(super) fn sync_panels(
                 continue;
             }
             let (image, rewards) = match (meta, quest_index.as_deref(), &install, &catalog) {
-                (Some(m), Some(qi), Some(install), Some(catalog)) => match qi.missions.as_ref() {
+                (Some(m), Some(qi), Some(_), Some(_)) => match qi.missions.as_ref() {
                     Some(ms) => {
                         let tables = &ms.rewards;
                         let level = m.level.unwrap_or(1).max(1);
                         let class = player_class(&game);
-                        let items = overlay
-                            .reward_looks
-                            .items(m, tables, &class, &install.0, &catalog.0);
+                        let items = overlay.reward_looks.items(m, tables, &class);
                         (
                             m.image.clone().unwrap_or_default(),
                             flash_hud::panels::MissionRewards {
@@ -639,6 +729,9 @@ pub(super) fn sync_panels(
         if overlay.last_missions != missions {
             overlay.thread.set_missions(PLAYER_ID, missions.clone());
             overlay.last_missions = missions;
+        }
+        if let (Some(install), Some(catalog)) = (install.as_deref(), catalog.as_deref()) {
+            overlay.reward_looks.read_wanted(&install.0, &catalog.0);
         }
     }
 
@@ -1172,10 +1265,16 @@ pub(super) fn sync_panels(
             );
             overlay
                 .thread
-                .invoke("setInventoryCapacity", vec![Value::Number(80.0)]);
+                .invoke(
+                "setInventoryCapacity",
+                vec![Value::Number(inventory.bag_used() as f64)],
+            );
             overlay
                 .thread
-                .invoke("setInventoryMaxCapacity", vec![Value::Number(80.0)]);
+                .invoke(
+                "setInventoryMaxCapacity",
+                vec![Value::Number(inventory.bag_capacity as f64)],
+            );
             overlay.thread.invoke(
                 "setQuestCapacity",
                 vec![Value::Number(overlay.last_missions.len() as f64)],

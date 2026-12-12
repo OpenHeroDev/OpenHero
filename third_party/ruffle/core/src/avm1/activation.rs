@@ -2715,6 +2715,13 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                 let name = &path[..pos];
                 path = path.slice(pos + 1..).unwrap_or_default();
 
+                // An empty step in a slash path (`//a/b`) stays where it
+                // is, as Scaleform resolves it: SWTOR's drag and drop finds
+                // the drop target's common parent by such a path.
+                if name.is_empty() && is_slash_path {
+                    continue;
+                }
+
                 if is_swf5 && handle_this && name == b"this" {
                     // TODO This doesn't seem to be entirely right, but Ruffle
                     // does not support the `this` variable/keyword properly.

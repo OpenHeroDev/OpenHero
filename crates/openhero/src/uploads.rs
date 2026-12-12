@@ -172,8 +172,17 @@ pub(crate) fn drain_staged(
     let mesh_budget = mesh_budget();
     let image_budget = image_budget();
     let mut bytes = 0usize;
-    // Images first: the materials that use them wait for every texture.
+    // Images first: the materials that use them wait for every texture. An
+    // image that would take the frame past its budget waits for the next
+    // one, so a large one (a terrain layer array, ~40 MB) goes on its own.
     while bytes < image_budget {
+        let fits = staged
+            .images
+            .front()
+            .is_some_and(|(_, _, size)| bytes == 0 || bytes + size <= image_budget);
+        if !fits {
+            break;
+        }
         let Some((id, image, size)) = staged.images.pop_front() else {
             break;
         };

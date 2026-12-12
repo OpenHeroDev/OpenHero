@@ -859,7 +859,9 @@ pub(crate) struct Reveal(pub(crate) String);
 /// One lighting texture decoded ahead, as the `swtor_world::lighting`
 /// reader answered.
 enum LightDecode {
-    Env(Result<(u32, Vec<u8>), String>),
+    /// An environment map's faces, with their mean radiance worked out on
+    /// the worker (~5-10 ms a 512-texel map).
+    Env(Result<(u32, Vec<u8>, f32), String>),
     Lut(Result<(u32, Vec<u8>), String>),
     Ramp(Result<[Vec<[f32; 3]>; 2], String>),
     Cloud(Result<(u32, u32, Vec<u8>), String>),
@@ -979,7 +981,14 @@ pub(crate) fn start_lighting_prefetch(
                     }
                     let files: &dyn swtor_world::materials::Files = &*install;
                     let value = match kind {
-                        0 => LightDecode::Env(swtor_world::lighting::environment_faces(files, name)),
+                        0 => LightDecode::Env(
+                            swtor_world::lighting::environment_faces(files, name).map(
+                                |(size, faces)| {
+                                    let mean = mean_radiance(size, &faces);
+                                    (size, faces, mean)
+                                },
+                            ),
+                        ),
                         1 => LightDecode::Lut(swtor_world::lighting::color_cube(files, name)),
                         2 => LightDecode::Ramp(swtor_world::lighting::ramp_2d(files, name)),
                         _ => LightDecode::Cloud(swtor_world::lighting::light_texture_rgba(
@@ -1152,11 +1161,13 @@ pub(crate) fn load_area_play(
             Some(LightDecode::Env(faces)) => Some(faces),
             _ => None,
         };
-        let loaded = match ahead
-            .unwrap_or_else(|| swtor_world::lighting::environment_faces(&*install, name))
-        {
-            Ok((size, faces)) => {
+        let loaded = match ahead.unwrap_or_else(|| {
+            swtor_world::lighting::environment_faces(&*install, name).map(|(size, faces)| {
                 let mean = mean_radiance(size, &faces);
+                (size, faces, mean)
+            })
+        }) {
+            Ok((size, faces, mean)) => {
                 if announce {
                     let line =
                         format!("environment map: {size} texels a side, mean radiance {mean:.4}");

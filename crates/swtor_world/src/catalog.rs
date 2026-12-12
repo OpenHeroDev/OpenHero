@@ -311,7 +311,15 @@ impl PrototypeCatalog {
                             || node.name.starts_with("dynamic.haircolor.")
                             || node.name.starts_with("dynamic.eyecolor.")
                             || node.name.starts_with("dynamic.garmenthue.")))
-                    || (node.kind() == "itm" && node.name.contains(".ilvl_0160.artifact."))
+                    || (node.kind() == "itm"
+                        && (node.name.contains(".ilvl_0160.artifact.")
+                            // A new character's gear (the inventory's
+                            // starter items).
+                            || node.name.starts_with("itm.gen.quest.starting_items.")
+                            || node.name.starts_with("itm.custom.vanity.origin_story.")
+                            // Random gear and grey junk: estimated drops.
+                            || node.name.starts_with("itm.eq.random.")
+                            || node.name.starts_with("itm.loot.global.junk.")))
                     || !node.name.contains('.');
                 if wanted {
                     names.push((node.name.to_string(), record));
@@ -518,6 +526,16 @@ impl PrototypeCatalog {
             .get(name)
             .ok_or_else(|| format!("no object named {name}"))?
             .fields(install, &self.bucket_cache)
+    }
+
+    /// Sorts ids so those in one bucket come together (ids outside the
+    /// buckets last): reading many records in this order decompresses each
+    /// bucket once instead of again whenever the bucket cache has let it go.
+    pub fn sort_by_bucket(&self, ids: &mut [u64]) {
+        ids.sort_unstable_by_key(|id| {
+            let bucket = self.objects_by_id.get(id).map(|r| r.bucket);
+            (bucket.is_none(), bucket.unwrap_or(0), *id)
+        });
     }
 
     /// A record and its name, by id: from the catalog's buckets, else from
@@ -782,6 +800,42 @@ impl PrototypeCatalog {
 
         let stage = stg::read(&self.fields_by_name(install, name).ok()?);
         (!stage.is_empty()).then(|| (name.to_string(), stage))
+    }
+
+    /// Read many records by id and give each to `read` with its name and
+    /// fields, one bucket at a time (looked up one by one, thousands of
+    /// records cycle the bounded bucket cache). Ids the catalog did not index
+    /// are skipped.
+    pub fn read_objects<T>(
+        &self,
+        install: &tor_vfs::Install,
+        wanted: &[u64],
+        mut read: impl FnMut(&str, &Fields) -> T,
+    ) -> HashMap<u64, T> {
+        let mut by_bucket: U64Map<Vec<(u64, BucketRecord)>> = U64Map::default();
+        for id in wanted {
+            if let Some(record) = self.objects_by_id.get(id) {
+                by_bucket
+                    .entry(record.bucket)
+                    .or_default()
+                    .push((*id, *record));
+            }
+        }
+        let mut out = HashMap::with_capacity(wanted.len());
+        for records in by_bucket.into_values() {
+            let Some((_, first)) = records.first() else {
+                continue;
+            };
+            let Ok(bytes) = first.bucket_bytes(install, &self.bucket_cache) else {
+                continue;
+            };
+            for (id, record) in records {
+                if let (Ok(name), Ok(fields)) = (record.name_in(&bytes), record.fields_in(&bytes)) {
+                    out.insert(id, read(&name, &fields));
+                }
+            }
+        }
+        out
     }
 
     /// The objects among `wanted` a conversation names: their names, the
