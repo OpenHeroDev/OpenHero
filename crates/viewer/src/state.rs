@@ -519,11 +519,11 @@ pub struct AreaMaterials {
     /// frame is no easier to read than none, so it is rewritten twice a
     /// second besides when something changes.
     pub last_report: std::time::Instant,
-    /// Prop materials whose textures are being decoded on a worker
-    /// (`materials::decode_named_maps`), by name: the props wait, grey,
-    /// instead of the frame decoding them.
+    /// Prop materials whose textures and Bevy [`Image`] mip chains are being
+    /// decoded on a worker (`materials::decode_named_maps_with_images`), by
+    /// name: the props wait, grey, instead of the frame decoding them.
     pub decoding:
-        std::collections::HashMap<String, bevy::tasks::Task<swtor_world::materials::Library>>,
+        std::collections::HashMap<String, bevy::tasks::Task<crate::materials::DecodedPropMaterial>>,
     /// Prop materials whose textures the library now holds.
     pub decoded: std::collections::HashSet<String>,
 }

@@ -495,6 +495,14 @@ fn maps_of<'a>(made: impl Iterator<Item = &'a Option<Arc<Resolved>>>) -> Vec<(Ar
                 out.push((map.clone(), linear));
             }
         }
+        if let Some(layers) = &resolved.layers {
+            for map in [&layers.layer1, &layers.layer2, &layers.fresnel]
+                .into_iter()
+                .flatten()
+            {
+                out.push((map.clone(), true));
+            }
+        }
         if let Some(vfx) = &resolved.vfx_layers {
             for map in [&vfx.rotation_map1, &vfx.layer2, &vfx.layer3]
                 .into_iter()
@@ -1962,6 +1970,11 @@ impl Library {
         }
         self.texels += fitted;
         decoded
+    }
+
+    /// Iterates over every resolved material currently held in this library.
+    pub fn resolved_materials(&self) -> impl Iterator<Item = &Arc<Resolved>> {
+        self.materials.values().flatten()
     }
 
     /// Takes every material, texture and sampler `other` resolved, under the
@@ -3567,5 +3580,29 @@ mod tests {
         assert_eq!(world_maps.len(), 7);
         assert!(!world_maps[0].1, "non-character emissive should stay sRGB");
         assert!(world_maps[1..].iter().all(|(_, linear)| *linear));
+
+        let mut layered_res = base_resolved(ShaderKind::Other);
+        layered_res.layers = Some(Layers {
+            layer1: Some(one(80)),
+            layer2: Some(one(90)),
+            fresnel: Some(one(100)),
+            params: mat::AnimLayers {
+                layer1: "l1.dds".to_string(),
+                layer2: Some("l2.dds".to_string()),
+                fresnel: Some("fr.dds".to_string()),
+                tints: [[1.0; 4]; 3],
+                hues: [[0.0; 4]; 2],
+                scrolls: [[0.0; 2]; 3],
+                bloom: [0.0; 2],
+            },
+        });
+        let layered = Some(Arc::new(layered_res));
+        let layered_maps = maps_of(std::iter::once(&layered));
+        assert_eq!(layered_maps.len(), 10);
+        assert!(!layered_maps[0].1, "non-character emissive should stay sRGB");
+        assert!(
+            layered_maps[1..].iter().all(|(_, linear)| *linear),
+            "AnimatedUV layers and other non-diffuse maps must emit linear=true"
+        );
     }
 }

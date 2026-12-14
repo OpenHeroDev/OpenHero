@@ -71,7 +71,7 @@ pub use bridge::{
 };
 pub use front_end::{
     CHARACTER_CREATE_ROOT, CHARACTER_SELECT_ROOT, FrontEnd, HUD_ROOT, Typing, clear_answerer,
-    multiply_tint, set_answer, set_answerer, set_front_end, use_root,
+    multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
 pub use options::OpenHeroOptions;
@@ -1255,8 +1255,12 @@ impl FlashHud {
         self.game.set_ability_tabs(tabs);
     }
 
+    pub fn set_collections_arc(&self, collections: Arc<collections::Collections>) {
+        self.game.set_collections_arc(collections);
+    }
+
     pub fn set_collections(&self, collections: collections::Collections) {
-        self.game.set_collections(collections);
+        self.set_collections_arc(Arc::new(collections));
     }
 
     /// Update a live `img://rtt_*` render target (portraits, minimap, world map)

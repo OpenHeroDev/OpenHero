@@ -464,6 +464,11 @@ pub(crate) struct PendingAreaNpcs {
     pub(crate) reading: std::collections::HashMap<String, bevy::tasks::Task<NpcLookRead>>,
     /// Looks the workers have read, by spawner name.
     pub(crate) read: std::collections::HashMap<String, Result<viewer_bodies::AreaLook, String>>,
+    /// Worker-built skinned meshes, cloth simulations, and weapon meshes ready
+    /// for main-thread dressing, by spawner name (`None` records a failed
+    /// preparation attempt so the spawner falls back once).
+    pub(crate) prepared:
+        std::collections::HashMap<String, Option<viewer_bodies::PreparedNpcGeometry>>,
     /// Spawners a cutscene is waiting for (its cast), read and dressed
     /// before any other: by distance alone they waited behind every nearer
     /// NPC of a freshly loaded area and missed the scene.
@@ -500,6 +505,8 @@ pub(crate) struct NpcLookRead {
         Result<std::sync::Arc<AnimationSet>, String>,
         std::sync::Arc<String>,
     )>,
+    /// Worker-built skinned meshes, cloth simulations, and weapon meshes.
+    pub(crate) prepared: Option<viewer_bodies::PreparedNpcGeometry>,
 }
 
 /// Builds a tiled ground material for outdoor `.hms` terrain tiles, preferring
@@ -3816,11 +3823,19 @@ pub(crate) fn show_area_people(
                         p.jobs,
                         std::mem::take(&mut p.skins),
                         std::mem::take(&mut p.images),
+                        std::mem::take(&mut p.prepared),
                     )
                 });
             let mut prefetched = 0;
             let mut read_here = Vec::new();
-            if let Some((_, libraries, _, skins, images)) = ahead.as_mut() {
+            let mut area_prepared: std::collections::HashMap<
+                String,
+                viewer_bodies::PreparedNpcGeometry,
+            > = ahead
+                .as_mut()
+                .map(|(_, _, _, _, _, prepared)| std::mem::take(prepared))
+                .unwrap_or_default();
+            if let Some((_, libraries, _, skins, images, _)) = ahead.as_mut() {
                 let made: Vec<_> = libraries
                     .drain(..)
                     .map(|(made, count)| {
@@ -3892,23 +3907,46 @@ pub(crate) fn show_area_people(
                 // idle. Anything that cannot be dressed falls back to
                 // the stand-in below.
                 if looks {
-                    match viewer_bodies::dress_area_npc_cached(
-                        &mut commands,
-                        &mut game,
-                        &install,
-                        &catalog,
-                        spawner,
+                    let outcome = if let (Some(look), Some(prep)) = (
                         area_looks.get(&spawner.name),
-                        &mut sets,
-                        &mut clip_names,
-                        &mut placed_looks,
-                        &mut aliases,
-                        &mut look_library,
-                        &mut mesh_cache,
-                        &mut meshes,
-                        &mut materials,
-                        &mut images,
+                        area_prepared.remove(&spawner.name),
                     ) {
+                        viewer_bodies::dress_area_npc_prepared(
+                            &mut commands,
+                            &mut game,
+                            &install,
+                            spawner,
+                            look,
+                            prep,
+                            &mut sets,
+                            &mut placed_looks,
+                            &mut aliases,
+                            &mut look_library,
+                            &mut mesh_cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        )
+                    } else {
+                        viewer_bodies::dress_area_npc_cached(
+                            &mut commands,
+                            &mut game,
+                            &install,
+                            &catalog,
+                            spawner,
+                            area_looks.get(&spawner.name),
+                            &mut sets,
+                            &mut clip_names,
+                            &mut placed_looks,
+                            &mut aliases,
+                            &mut look_library,
+                            &mut mesh_cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        )
+                    };
+                    match outcome {
                         viewer_bodies::DressAreaOutcome::Spawned(entity) => {
                             dressed += 1;
                             heads += 1;
@@ -4034,6 +4072,14 @@ pub(crate) fn show_area_people(
                     .iter()
                     .filter_map(|s| area_looks.remove(&s.name).map(|look| (s.name.clone(), Ok(look))))
                     .collect();
+                let prepared = leftover
+                    .iter()
+                    .filter_map(|s| {
+                        area_prepared
+                            .remove(&s.name)
+                            .map(|geo| (s.name.clone(), Some(geo)))
+                    })
+                    .collect();
                 let mut pending = leftover;
                 pending.extend(deferred_spawners);
                 commands.insert_resource(PendingAreaNpcs {
@@ -4050,6 +4096,7 @@ pub(crate) fn show_area_people(
                     mesh_cache,
                     reading: Default::default(),
                     read,
+                    prepared,
                     first: arrival.clone(),
                     arrival,
                 });
@@ -4374,6 +4421,38 @@ impl ClampSubF32 for f32 {
     }
 }
 
+/// Cached per-area prop snapshot, CSR support graph, and scratch buffers for [`occlude`].
+#[derive(Default)]
+pub(crate) struct PropOcclusionCache {
+    pub(crate) entities: Vec<Entity>,
+    pub(crate) bounds: Vec<Box3>,
+    pub(crate) occluders: Vec<Option<Occluder>>,
+    pub(crate) has_reveal: Vec<bool>,
+    pub(crate) visibilities: Vec<Visibility>,
+    pub(crate) support_graph: swtor_world::occlusion::SupportGraph,
+    pub(crate) support_scratch: swtor_world::occlusion::SupportScratch,
+    pub(crate) select_scratch: swtor_world::occlusion::SelectScratch,
+    pub(crate) occluder_chosen: Vec<(f32, usize)>,
+    pub(crate) occluder_indices: Vec<usize>,
+    pub(crate) keep: Vec<bool>,
+    pub(crate) pending_rebuild: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SUPPORT_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_support_rebuild_for_test() {
+    TEST_SUPPORT_REBUILDS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+fn test_support_rebuilds() -> usize {
+    TEST_SUPPORT_REBUILDS.with(|c| c.get())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn occlude(
     mut commands: Commands,
@@ -4383,20 +4462,21 @@ pub(crate) fn occlude(
     mut images: ResMut<Assets<Image>>,
     camera: Query<(&Transform, &Projection), With<MainCamera>>,
     mut props: Query<(Entity, &AreaProp, &mut Visibility, Option<&Reveal>)>,
-    mut keep: Local<Vec<bool>>,
-    mut boxes: Local<Vec<Box3>>,
-    mut occluder_boxes: Local<Vec<(Box3, Option<Occluder>)>>,
-    mut to_reveal: Local<Vec<(Entity, f32)>>,
+    added_props: Query<(), Added<AreaProp>>,
+    mut removed_props: RemovedComponents<AreaProp>,
+    mut cache: Local<PropOcclusionCache>,
+    mut to_reveal: Local<Vec<(Entity, usize, f32)>>,
     mut last_view: Local<Option<([f32; 3], [f32; 4], f32, f32, usize)>>,
     mut had_pending_reveals: Local<bool>,
     mut last_occluder_count: Local<usize>,
-    // What holds up each prop, for the props as they stand (keyed by which
-    // entities are streamed in).
-    mut held: Local<(u64, Vec<Vec<u32>>)>,
     mut grid_buf: Local<Option<Occlusion>>,
 ) {
     let _slow = SlowSystem::new("occlude");
     let started = std::time::Instant::now();
+    let cache: &mut PropOcclusionCache = &mut *cache;
+    if removed_props.read().next().is_some() {
+        cache.pending_rebuild = true;
+    }
     let (Ok((transform, projection)), Some(area)) = (camera.single(), area.as_mut()) else {
         return;
     };
@@ -4413,9 +4493,11 @@ pub(crate) fn occlude(
     let Projection::Perspective(perspective) = projection else {
         return;
     };
+    let prop_count = props.iter().len();
+    let prop_set_changed =
+        cache.pending_rebuild || !added_props.is_empty() || cache.entities.len() != prop_count;
     let eye = transform.translation.to_array();
     let rotation = transform.rotation;
-    let prop_count = props.iter().len();
     let view_key = (
         eye,
         rotation.to_array(),
@@ -4423,20 +4505,23 @@ pub(crate) fn occlude(
         perspective.aspect_ratio,
         prop_count,
     );
-    let camera_unchanged = last_view.is_some_and(|prev| {
-        prev.4 == view_key.4
-            && prev.2 == view_key.2
-            && prev.3 == view_key.3
-            && (Vec3::from_array(prev.0) - transform.translation).length_squared() < 0.25
-            && Vec4::from_array(prev.1)
-                .dot(Vec4::from_array(view_key.1))
-                .abs()
-                > 0.999
-    });
-    if camera_unchanged && !*had_pending_reveals {
+    let camera_unchanged = !prop_set_changed
+        && last_view.is_some_and(|prev| {
+            prev.4 == view_key.4
+                && prev.2 == view_key.2
+                && prev.3 == view_key.3
+                && (Vec3::from_array(prev.0) - transform.translation).length_squared() < 0.25
+                && Vec4::from_array(prev.1)
+                    .dot(Vec4::from_array(view_key.1))
+                    .abs()
+                    > 0.999
+        });
+    if camera_unchanged && !*had_pending_reveals && area.decoding.is_empty() {
         return;
     }
-    *last_view = Some(view_key);
+    if !camera_unchanged {
+        *last_view = Some(view_key);
+    }
 
     let view = View {
         eye,
@@ -4453,33 +4538,53 @@ pub(crate) fn occlude(
 
     if camera_unchanged {
         occluder_count = *last_occluder_count;
-        for (entity, prop, visibility, reveal) in &props {
-            match *visibility {
+        for idx in 0..cache.entities.len() {
+            match cache.visibilities[idx] {
                 Visibility::Hidden => hidden += 1,
                 _ => {
                     in_view += 1;
-                    if reveal.is_some() {
-                        to_reveal.push((entity, prop.bounds.distance_sq(eye)));
+                    if cache.has_reveal[idx] {
+                        to_reveal.push((
+                            cache.entities[idx],
+                            idx,
+                            cache.bounds[idx].distance_sq(eye),
+                        ));
                     }
                 }
             }
         }
     } else {
-        boxes.clear();
-        boxes.extend(props.iter().map(|(_, prop, _, _)| prop.bounds));
-        // Rebuilt only when props stream in or out.
-        let key = props
-            .iter()
-            .fold(boxes.len() as u64, |h, (entity, _, _, _)| {
-                (h ^ entity.to_bits()).wrapping_mul(0x100_0000_01b3)
-            });
-        if held.0 != key || held.1.len() != boxes.len() {
+        if prop_set_changed {
+            cache.pending_rebuild = false;
+            cache.entities.clear();
+            cache.bounds.clear();
+            cache.occluders.clear();
+            cache.has_reveal.clear();
+            cache.visibilities.clear();
+            cache.entities.reserve(prop_count);
+            cache.bounds.reserve(prop_count);
+            cache.occluders.reserve(prop_count);
+            cache.has_reveal.reserve(prop_count);
+            cache.visibilities.reserve(prop_count);
+            for (entity, prop, visibility, reveal) in &props {
+                cache.entities.push(entity);
+                cache.bounds.push(prop.bounds);
+                cache.occluders.push(prop.occluder);
+                cache.has_reveal.push(reveal.is_some());
+                cache.visibilities.push(*visibility);
+            }
             let started = std::time::Instant::now();
-            *held = (key, swtor_world::occlusion::supports(&boxes));
+            swtor_world::occlusion::supports_into(
+                &cache.bounds,
+                &mut cache.support_graph,
+                &mut cache.support_scratch,
+            );
+            #[cfg(test)]
+            record_support_rebuild_for_test();
             if viewer_bodies::hitch_log() {
                 eprintln!(
                     "occlude: support links for {} props in {:.1} ms",
-                    boxes.len(),
+                    cache.bounds.len(),
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -4488,7 +4593,13 @@ pub(crate) fn occlude(
             draw_distance: area.draw_distance,
             max_visible: area.prop_budget,
         }
-        .select_supported(eye, &boxes, &held.1, &mut keep);
+        .select_supported_into(
+            eye,
+            &cache.bounds,
+            &cache.support_graph,
+            &mut cache.keep,
+            &mut cache.select_scratch,
+        );
 
         let mut grid = if area.enabled {
             let g = match grid_buf.as_mut() {
@@ -4501,16 +4612,16 @@ pub(crate) fn occlude(
             // Only a prop covering a good part of the frame can hide anything worth
             // the work, and only the biggest of those are rastered. `tor occlusion`
             // chooses with the same function, so it names the same structures.
-            occluder_boxes.clear();
-            occluder_boxes.extend(
-                props
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| keep[*i])
-                    .map(|(_, (_, prop, _, _))| (prop.bounds, prop.occluder)),
+            swtor_world::occlusion::occluders_in_frame_split_into(
+                &view,
+                &cache.bounds,
+                &cache.occluders,
+                &cache.keep,
+                &mut cache.occluder_chosen,
+                &mut cache.occluder_indices,
             );
-            for at in swtor_world::occlusion::occluders_in_frame(&view, &occluder_boxes) {
-                if let Some(occluder) = occluder_boxes[at].1 {
+            for &at in &cache.occluder_indices {
+                if let Some(occluder) = cache.occluders[at] {
                     g.add(&occluder);
                 }
             }
@@ -4521,38 +4632,43 @@ pub(crate) fn occlude(
         occluder_count = grid.as_ref().map_or(0, |g| g.occluders());
         *last_occluder_count = occluder_count;
 
-        for (idx, (entity, prop, mut visibility, reveal)) in props.iter_mut().enumerate() {
-            if !keep[idx] {
+        for idx in 0..cache.entities.len() {
+            let wanted_vis;
+            if !cache.keep[idx] {
                 hidden += 1;
-                if *visibility != Visibility::Hidden {
-                    *visibility = Visibility::Hidden;
+                wanted_vis = Visibility::Hidden;
+            } else {
+                let sight = grid
+                    .as_mut()
+                    .map_or(Sight::Visible, |g| g.sight(&cache.bounds[idx]));
+                match sight {
+                    Sight::Hidden => {
+                        hidden += 1;
+                        wanted_vis = Visibility::Hidden;
+                    }
+                    Sight::Visible => {
+                        in_view += 1;
+                        wanted_vis = Visibility::Inherited;
+                        if cache.has_reveal[idx] {
+                            to_reveal.push((
+                                cache.entities[idx],
+                                idx,
+                                cache.bounds[idx].distance_sq(eye),
+                            ));
+                        }
+                    }
+                    Sight::OutOfFrame => {
+                        away += 1;
+                        wanted_vis = Visibility::Inherited;
+                    }
                 }
-                continue;
             }
-            let sight = grid
-                .as_mut()
-                .map_or(Sight::Visible, |g| g.sight(&prop.bounds));
-            match sight {
-                Sight::Hidden => {
-                    hidden += 1;
-                    if *visibility != Visibility::Hidden {
-                        *visibility = Visibility::Hidden;
-                    }
-                }
-                Sight::Visible => {
-                    in_view += 1;
-                    if *visibility != Visibility::Inherited {
-                        *visibility = Visibility::Inherited;
-                    }
-                    if reveal.is_some() {
-                        to_reveal.push((entity, prop.bounds.distance_sq(eye)));
-                    }
-                }
-                Sight::OutOfFrame => {
-                    away += 1;
-                    if *visibility != Visibility::Inherited {
-                        *visibility = Visibility::Inherited;
-                    }
+            if cache.visibilities[idx] != wanted_vis {
+                cache.visibilities[idx] = wanted_vis;
+                if let Ok((_, _, mut visibility, _)) = props.get_mut(cache.entities[idx])
+                    && *visibility != wanted_vis
+                {
+                    *visibility = wanted_vis;
                 }
             }
         }
@@ -4571,46 +4687,63 @@ pub(crate) fn occlude(
         decoded: decoded_names,
         ..
     } = &mut **area;
-    // Materials the workers have finished: their maps join the library.
-    let finished: Vec<String> = decoding_tasks
-        .iter_mut()
-        .filter_map(|(name, task)| {
-            bevy::tasks::block_on(bevy::tasks::poll_once(task)).map(|mut made| {
-                library.absorb(&mut made);
-                name.clone()
-            })
-        })
-        .collect();
-    for name in finished {
+    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+    let mut decoding = std::time::Duration::ZERO;
+    let mut decoded_maps = 0;
+    // Materials the workers have finished: their maps and prebuilt mip chains
+    // join the library inside `FRAME_DECODE_BUDGET`.
+    let mut finished_names: Vec<String> = Vec::new();
+    let mut task_budget_exhausted = false;
+    for (name, task) in decoding_tasks.iter_mut() {
+        let step_started = std::time::Instant::now();
+        if let Some(made) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
+            let before = library.textures_read();
+            library.absorb_with_images(vec![made.library], made.images);
+            decoded_maps += library.textures_read() - before;
+            finished_names.push(name.clone());
+            decoding += step_started.elapsed();
+            if decoding >= FRAME_DECODE_BUDGET {
+                task_budget_exhausted = true;
+                break;
+            }
+        }
+    }
+    let had_finished_tasks = !finished_names.is_empty();
+    for name in finished_names {
         decoding_tasks.remove(&name);
         decoded_names.insert(name);
     }
     let remaining_after_budget = *decode_budget > 0 && to_reveal.len() > *decode_budget;
     if remaining_after_budget {
-        to_reveal.select_nth_unstable_by(*decode_budget - 1, |a, b| a.1.total_cmp(&b.1));
+        to_reveal.select_nth_unstable_by(*decode_budget - 1, |a, b| a.2.total_cmp(&b.2));
         to_reveal.truncate(*decode_budget);
     }
-    *had_pending_reveals = remaining_after_budget;
-    let mut decoded = false;
-    let mut decoding = std::time::Duration::ZERO;
-    let mut decoded_maps = 0;
-    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+    *had_pending_reveals = remaining_after_budget
+        || task_budget_exhausted
+        || had_finished_tasks
+        || !decoding_tasks.is_empty();
+    let mut decoded = had_finished_tasks;
     for idx in 0..to_reveal.len() {
-        let entity = to_reveal[idx].0;
+        if decoding >= FRAME_DECODE_BUDGET {
+            *had_pending_reveals = true;
+            break;
+        }
+        let (entity, cache_idx, _) = to_reveal[idx];
         let Ok((_, _, _, Some(Reveal(name)))) = props.get(entity) else {
+            cache.has_reveal[cache_idx] = false;
             continue;
         };
         let name = name.clone();
-        // Not decoded yet: a worker decodes its maps, and the prop stays as
-        // it is until then (`OPENHERO_SYNC_MATERIALS=1` decodes here, as
-        // before).
+        // Not decoded yet: a worker decodes its maps and prebuilds mip chains,
+        // and the prop stays as it is until then (`OPENHERO_SYNC_MATERIALS=1`
+        // decodes here, as before).
         if !decoded_names.contains(&name) && !sync_materials() {
             if !decoding_tasks.contains_key(&name) && decoding_tasks.len() < 24 {
                 let (install, wanted) = (install.clone(), name.clone());
                 decoding_tasks.insert(
                     name.clone(),
                     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                        viewer::materials::decode_named_maps(&install, &wanted)
+                        viewer::materials::decode_named_maps_with_images(&install, &wanted)
                     }),
                 );
             }
@@ -4641,9 +4774,10 @@ pub(crate) fn occlude(
             }
             commands.entity(entity).insert(MeshMaterial3d(material));
         }
+        commands.entity(entity).remove::<Reveal>();
+        cache.has_reveal[cache_idx] = false;
         decoding += look.elapsed();
         decoded_maps += library.textures_read() - before;
-        commands.entity(entity).remove::<Reveal>();
         decoded = true;
         if decoding >= FRAME_DECODE_BUDGET && idx + 1 < to_reveal.len() {
             *had_pending_reveals = true;
@@ -4812,10 +4946,11 @@ pub(crate) fn stream_area_npcs(
         mesh_cache,
         reading,
         read,
+        prepared,
         arrival,
         ..
     } = pending;
-    // Finished reads: their materials join the library.
+    // Finished reads: their materials and worker-built geometry join the area state.
     let done: Vec<String> = reading
         .iter_mut()
         .filter_map(|(name, task)| {
@@ -4836,6 +4971,7 @@ pub(crate) fn stream_area_npcs(
                     }
                 }
                 read.insert(name.clone(), made.look);
+                prepared.insert(name.clone(), made.prepared);
                 name.clone()
             })
         })
@@ -4843,19 +4979,77 @@ pub(crate) fn stream_area_npcs(
     for name in done {
         reading.remove(&name);
     }
-    // The nearest NPCs whose look is not read yet: start their reads.
+    // The nearest NPCs whose look or geometry is not prepared yet: start their workers.
     if *looks_enabled && !sync_materials() {
+        let cached_mesh_keys = mesh_cache.mesh_keys();
         for (idx, _) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
-            if read.contains_key(&spawner.name)
-                || reading.contains_key(&spawner.name)
-                || reading.len() >= 3
-            {
+            if reading.contains_key(&spawner.name) || reading.len() >= 3 {
+                continue;
+            }
+            if let Some(existing) = read.get(&spawner.name) {
+                let Ok(existing_look) = existing else {
+                    continue;
+                };
+                if prepared.contains_key(&spawner.name) {
+                    continue;
+                }
+                let install = install.clone();
+                let mut look_clone = existing_look.clone();
+                let cached_keys = cached_mesh_keys.clone();
+                let pre_set = sets
+                    .get(&look_clone.outfit.body_type)
+                    .and_then(|s| s.as_ref())
+                    .cloned();
+                let known_body = sets.contains_key(&look_clone.outfit.body_type);
+                let names = shared_clip_names.clone();
+                reading.insert(
+                    spawner.name.clone(),
+                    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                        if look_clone.prefetched_models.is_empty() {
+                            viewer_bodies::prefetch_look_models(&install, &mut look_clone);
+                        }
+                        let body_type = look_clone.outfit.body_type.clone();
+                        let set_res = match pre_set {
+                            Some(s) => Ok(s),
+                            None => viewer_bodies::cached_body_set(&install, &body_type),
+                        };
+                        let prepared_geo = set_res.as_ref().ok().map(|set| {
+                            viewer_bodies::prepare_npc_geometry_with_set(
+                                &install,
+                                &look_clone,
+                                set.clone(),
+                                &cached_keys,
+                            )
+                        });
+                        let body = (!known_body).then(|| {
+                            let names = names.unwrap_or_else(|| {
+                                std::sync::Arc::new(
+                                    viewer_bodies::cached_clip_names(&install).to_string(),
+                                )
+                            });
+                            (body_type, set_res, names)
+                        });
+                        NpcLookRead {
+                            look: Ok(look_clone),
+                            libraries: Vec::new(),
+                            skins: Vec::new(),
+                            images: Vec::new(),
+                            body,
+                            prepared: prepared_geo,
+                        }
+                    }),
+                );
                 continue;
             }
             let (install, catalog, spawner) = (install.clone(), catalog.clone(), spawner.clone());
-            let known: std::collections::HashSet<String> = sets.keys().cloned().collect();
+            let known_sets: std::collections::HashMap<String, std::sync::Arc<AnimationSet>> = sets
+                .iter()
+                .filter_map(|(k, v)| v.as_ref().map(|s| (k.clone(), s.clone())))
+                .collect();
+            let known_keys: std::collections::HashSet<String> = sets.keys().cloned().collect();
             let names = shared_clip_names.clone();
+            let cached_keys = cached_mesh_keys.clone();
             reading.insert(
                 spawner.name.clone(),
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
@@ -4871,26 +5065,40 @@ pub(crate) fn stream_area_npcs(
                         .unwrap_or_default();
                     let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
                     let images = viewer::materials::prebuild_images(&maps);
-                    let body = look
-                        .as_ref()
-                        .ok()
-                        .map(|l| l.outfit.body_type.clone())
-                        .filter(|body| !known.contains(body))
-                        .map(|body| {
-                            let names = names.unwrap_or_else(|| {
-                                std::sync::Arc::new(
-                                    viewer_bodies::cached_clip_names(&install).to_string(),
-                                )
-                            });
-                            let set = viewer_bodies::cached_body_set(&install, &body);
-                            (body, set, names)
-                        });
+                    let mut prepared_geo = None;
+                    let body = match look.as_ref() {
+                        Ok(l) => {
+                            let body_type = l.outfit.body_type.clone();
+                            let set_res = match known_sets.get(&body_type).cloned() {
+                                Some(s) => Ok(s),
+                                None => viewer_bodies::cached_body_set(&install, &body_type),
+                            };
+                            if let Ok(ref set) = set_res {
+                                prepared_geo = Some(viewer_bodies::prepare_npc_geometry_with_set(
+                                    &install,
+                                    l,
+                                    set.clone(),
+                                    &cached_keys,
+                                ));
+                            }
+                            (!known_keys.contains(&body_type)).then(|| {
+                                let names = names.unwrap_or_else(|| {
+                                    std::sync::Arc::new(
+                                        viewer_bodies::cached_clip_names(&install).to_string(),
+                                    )
+                                });
+                                (body_type, set_res, names)
+                            })
+                        }
+                        Err(_) => None,
+                    };
                     NpcLookRead {
                         look,
                         libraries,
                         skins,
                         images,
                         body,
+                        prepared: prepared_geo,
                     }
                 }),
             );
@@ -4901,29 +5109,53 @@ pub(crate) fn stream_area_npcs(
             break;
         }
         let spawner = &list[idx];
-        // Its look is still being read: dressed in a later frame.
-        let early = read.get(&spawner.name).and_then(|r| r.as_ref().ok());
-        if *looks_enabled && !sync_materials() && !read.contains_key(&spawner.name) {
+        // Its look or geometry is still being prepared: dressed in a later frame.
+        if *looks_enabled
+            && !sync_materials()
+            && (!read.contains_key(&spawner.name)
+                || (read.get(&spawner.name).is_some_and(|r| r.is_ok())
+                    && !prepared.contains_key(&spawner.name)))
+        {
             continue;
         }
+        let early = read.get(&spawner.name).and_then(|r| r.as_ref().ok());
+        let prep = prepared.remove(&spawner.name).flatten();
         let outcome = if *looks_enabled {
-            viewer_bodies::dress_area_npc_cached(
-                &mut commands,
-                &mut game,
-                install,
-                catalog,
-                spawner,
-                early,
-                sets,
-                clip_names,
-                placed_looks,
-                aliases_map,
-                look_library,
-                mesh_cache,
-                &mut meshes,
-                &mut materials,
-                &mut images,
-            )
+            match (early, prep) {
+                (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
+                    &mut commands,
+                    &mut game,
+                    install,
+                    spawner,
+                    look,
+                    prep,
+                    sets,
+                    placed_looks,
+                    aliases_map,
+                    look_library,
+                    mesh_cache,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                ),
+                _ => viewer_bodies::dress_area_npc_cached(
+                    &mut commands,
+                    &mut game,
+                    install,
+                    catalog,
+                    spawner,
+                    early,
+                    sets,
+                    clip_names,
+                    placed_looks,
+                    aliases_map,
+                    look_library,
+                    mesh_cache,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                ),
+            }
         } else {
             viewer_bodies::DressAreaOutcome::Failed
         };
@@ -4978,6 +5210,8 @@ pub(crate) fn stream_area_npcs(
     for idx in to_remove {
         let gone = list.swap_remove(idx);
         arrival.remove(&gone.name);
+        read.remove(&gone.name);
+        prepared.remove(&gone.name);
     }
 }
 
@@ -5244,3 +5478,1992 @@ pub(crate) fn spawn_placeable_marker(
 
 // How far the chest turns to aim is `aim_limit_degrees` in
 // `data/tuning/animation.txt`.
+
+#[cfg(test)]
+mod m4_tests {
+    use super::*;
+    use bevy::ecs::schedule::SingleThreadedExecutor;
+    use fmt_swtor::clo::{Cloth, ClothBone, Edge, Particle, fnv1a_lower};
+    use fmt_swtor::gr2::{Attachment, Bone, Kind, Mat4, Mesh as GMesh, Model, Piece, Vertex};
+    use fmt_swtor::jba::{BoneKeys, Jba, RootMotion};
+    use fmt_swtor::math::{Quat as JQuat, V3};
+    use swtor_world::materials::{Files, Library as SwLibrary, Maps};
+    use viewer::appearance::{FaceLayers, Outfit, Part, WeaponMeshes};
+    use viewer::materials::{DecodedPropMaterial, PROP_MAX_SIDE, TEXEL_BUDGET, prebuild_prop_images};
+    use viewer::model::{Spawner, SpawnerKind};
+
+    struct MemFiles(std::collections::HashMap<String, Vec<u8>>);
+
+    impl MemFiles {
+        fn new() -> Self {
+            Self(std::collections::HashMap::new())
+        }
+
+        fn file(mut self, path: &str, bytes: impl Into<Vec<u8>>) -> Self {
+            self.0.insert(path.to_string(), bytes.into());
+            self
+        }
+    }
+
+    impl Files for MemFiles {
+        fn read(&self, path: &str) -> Option<Result<Vec<u8>, String>> {
+            self.0.get(path).map(|b| Ok(b.clone()))
+        }
+    }
+
+    fn make_dds_rgba(width: u32, height: u32, mut pixel_fn: impl FnMut(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let mut out = vec![0u8; 128 + (width * height * 4) as usize];
+        out[0..4].copy_from_slice(b"DDS ");
+        out[4..8].copy_from_slice(&124u32.to_le_bytes());
+        out[12..16].copy_from_slice(&height.to_le_bytes());
+        out[16..20].copy_from_slice(&width.to_le_bytes());
+        out[76..80].copy_from_slice(&32u32.to_le_bytes());
+        out[88..92].copy_from_slice(&32u32.to_le_bytes());
+        for (i, mask) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+            .iter()
+            .enumerate()
+        {
+            out[92 + i * 4..96 + i * 4].copy_from_slice(&mask.to_le_bytes());
+        }
+        let mut at = 128;
+        for y in 0..height {
+            for x in 0..width {
+                let c = pixel_fn(x, y);
+                out[at..at + 4].copy_from_slice(&[c[2], c[1], c[0], c[3]]);
+                at += 4;
+            }
+        }
+        out
+    }
+
+    fn make_temp_install(tag: &str) -> (std::path::PathBuf, std::sync::Arc<tor_vfs::Install>) {
+        let dir = std::env::temp_dir().join(format!("openhero-m4-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        (dir, install)
+    }
+
+    fn synthetic_15k_props() -> (Vec<Box3>, Vec<Option<Occluder>>) {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut next_f32 = |lo: f32, hi: f32| -> f32 {
+            let t = ((next_u64() >> 40) as f32) / ((1u64 << 24) as f32);
+            lo + (hi - lo) * t
+        };
+        let count = 15_000usize;
+        let mut boxes = Vec::with_capacity(count);
+        let mut occluders = Vec::with_capacity(count);
+        for s in 0..(count / 3) {
+            let x = ((s % 70) as f32 - 35.0) * 6.0 + next_f32(-0.5, 0.5);
+            let z = ((s / 70) as f32 - 35.0) * 6.0 + next_f32(-0.5, 0.5);
+            let plinth = Box3::new([x - 1.2, 0.0, z - 1.2], [x + 1.2, 1.0, z + 1.2]);
+            let planter = Box3::new([x - 0.8, 0.85, z - 0.8], [x + 0.8, 2.2, z + 0.8]);
+            let tree = Box3::new([x - 3.5, 2.0, z - 3.5], [x + 3.5, 16.0, z + 3.5]);
+            for (tier_idx, b) in [plinth, planter, tree].into_iter().enumerate() {
+                let occ = if tier_idx == 2 || (s % 7 == 0 && tier_idx == 0) {
+                    Some(Occluder::placed(
+                        &b,
+                        [0.0; 3],
+                        fmt_swtor::math::Quat::IDENTITY,
+                        [1.0; 3],
+                    ))
+                } else {
+                    None
+                };
+                boxes.push(b);
+                occluders.push(occ);
+            }
+        }
+        while boxes.len() < count {
+            let x = next_f32(-220.0, 220.0);
+            let y = next_f32(0.0, 12.0);
+            let z = next_f32(-220.0, 220.0);
+            let hx = next_f32(0.3, 8.0);
+            let hy = next_f32(0.3, 8.0);
+            let hz = next_f32(0.3, 8.0);
+            let b = Box3::new([x - hx, y - hy, z - hz], [x + hx, y + hy, z + hz]);
+            let occ = if hx * hy * hz > 12.0 {
+                Some(Occluder::placed(
+                    &b,
+                    [0.0; 3],
+                    fmt_swtor::math::Quat::IDENTITY,
+                    [1.0; 3],
+                ))
+            } else {
+                None
+            };
+            boxes.push(b);
+            occluders.push(occ);
+        }
+        (boxes, occluders)
+    }
+
+    #[test]
+    fn occlude_skips_support_rebuild_on_reveal_removal_and_drains_tasks_when_stationary() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let (tmp, install) = make_temp_install("occlude-state");
+
+        let mat_a_xml = r#"<Material><Derived>Uber</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\m4_a_d</value></input>
+        </Material>"#;
+        let files = MemFiles::new()
+            .file("resources/art/m4_prop_a.mat", mat_a_xml)
+            .file(
+                "resources/art/m4_a_d.dds",
+                make_dds_rgba(8, 8, |_, _| [200, 150, 100, 255]),
+            );
+        let mut sw_lib = SwLibrary::with_budget(TEXEL_BUDGET);
+        assert!(
+            sw_lib
+                .capped_maps_dyed(&files, "resources/art/m4_prop_a.mat", PROP_MAX_SIDE, Maps::All, None)
+                .is_some()
+        );
+
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        let mut viewer_lib = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        viewer_lib.absorb(&mut sw_lib);
+        let area = AreaMaterials {
+            install: install.clone(),
+            library: viewer_lib,
+            reported: 0,
+            enabled: true,
+            draw_distance: 150.0,
+            prop_budget: 500,
+            decode_budget: 24,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: [r"\art\m4_prop_a".to_string()].into_iter().collect(),
+        };
+        world.insert_resource(area);
+
+        let cam = world
+            .spawn((
+                MainCamera,
+                Transform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+
+        let mut near_reveal_entities = Vec::new();
+        for i in 0..40 {
+            let z = -10.0 - (i as f32) * 1.5;
+            let bounds = Box3::new([-1.0, 0.0, z - 0.5], [1.0, 2.0, z + 0.5]);
+            let e = world
+                .spawn((
+                    AreaProp {
+                        bounds,
+                        occluder: None,
+                    },
+                    Visibility::Hidden,
+                    Reveal(r"\art\m4_prop_a".to_string()),
+                ))
+                .id();
+            near_reveal_entities.push(e);
+        }
+        // Spawn far props that remain Hidden, plus an already-Visible prop.
+        let mut far_entities = Vec::new();
+        for i in 0..20 {
+            let z = -500.0 - (i as f32) * 5.0;
+            let bounds = Box3::new([-0.5, 0.0, z - 0.5], [0.5, 1.0, z + 0.5]);
+            far_entities.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds,
+                            occluder: None,
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .id(),
+            );
+        }
+        let pre_visible = world
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -5.0], [1.0, 2.0, -3.0]),
+                    occluder: None,
+                },
+                Visibility::Inherited,
+            ))
+            .id();
+
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(occlude);
+
+        // Frame 1: initial rebuild + reveals upgraded (Reveal removed from near props).
+        let r0 = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        let r1 = test_support_rebuilds();
+        assert_eq!(r1 - r0, 1, "initial frame must build SupportGraph once");
+        assert_eq!(
+            *world.get::<Visibility>(pre_visible).unwrap(),
+            Visibility::Inherited
+        );
+        for &e in &far_entities {
+            assert_eq!(*world.get::<Visibility>(e).unwrap(), Visibility::Hidden);
+        }
+        let revealed_count = near_reveal_entities
+            .iter()
+            .filter(|&&e| world.get::<Reveal>(e).is_none())
+            .count();
+        assert!(revealed_count > 0, "visible props should lose Reveal");
+
+        // Drain any remaining Reveal props on subsequent frames before panning.
+        for _ in 0..4 {
+            sched.run(&mut world);
+            world.flush();
+        }
+        assert!(
+            near_reveal_entities
+                .iter()
+                .all(|&e| world.get::<Reveal>(e).is_none()),
+            "all in-view Reveal props should finish upgrading"
+        );
+
+        // Frame after Reveal removal: move camera enough to force full visibility pass.
+        // SupportGraph MUST NOT rebuild because no AreaProp was added or removed.
+        world.get_mut::<Transform>(cam).unwrap().translation = Vec3::new(3.5, 2.0, 0.0);
+        let r_before_pan = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        let r_after_pan = test_support_rebuilds();
+        assert_eq!(
+            r_after_pan - r_before_pan,
+            0,
+            "Reveal removal reorders archetypes but must NOT rebuild SupportGraph"
+        );
+
+        // Despawn one prop: SupportGraph MUST rebuild once.
+        world.despawn(far_entities[0]);
+        let r_before_despawn = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        assert_eq!(
+            test_support_rebuilds() - r_before_despawn,
+            1,
+            "removing an AreaProp must rebuild SupportGraph"
+        );
+
+        // Stationary camera must continue draining leftover decoding_tasks across frames
+        // even when to_reveal is empty.
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready_task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            DecodedPropMaterial {
+                library: SwLibrary::with_budget(TEXEL_BUDGET),
+                images: Vec::new(),
+            }
+        });
+        let gate_clone = gate.clone();
+        let done_clone = done_signal.clone();
+        let gated_task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            while !gate_clone.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            done_clone.store(true, std::sync::atomic::Ordering::Release);
+            DecodedPropMaterial {
+                library: SwLibrary::with_budget(TEXEL_BUDGET),
+                images: Vec::new(),
+            }
+        });
+        // Wait for ready_task to complete before running stationary frame.
+        while !ready_task.is_finished() {
+            std::thread::yield_now();
+        }
+        {
+            let mut area = world.resource_mut::<AreaMaterials>();
+            area.decoding.insert("task_ready".to_string(), ready_task);
+            area.decoding.insert("task_gated".to_string(), gated_task);
+        }
+        // Stationary frame 1: drains task_ready, keeps had_pending_reveals = true for task_gated.
+        sched.run(&mut world);
+        world.flush();
+        {
+            let area = world.resource::<AreaMaterials>();
+            assert!(area.decoded.contains("task_ready"));
+            assert!(!area.decoded.contains("task_gated"));
+            assert_eq!(area.decoding.len(), 1);
+        }
+
+        // Release task_gated and wait for completion, then run stationary frame 2.
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        while !done_signal.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        while !world
+            .resource::<AreaMaterials>()
+            .decoding
+            .get("task_gated")
+            .is_some_and(|t| t.is_finished())
+        {
+            std::thread::yield_now();
+        }
+        sched.run(&mut world);
+        world.flush();
+        {
+            let area = world.resource::<AreaMaterials>();
+            assert!(
+                area.decoded.contains("task_gated"),
+                "stationary camera must finish draining leftover decoding_tasks"
+            );
+            assert!(area.decoding.is_empty());
+        }
+
+        // Verify FRAME_DECODE_BUDGET (4 ms) splits heavy synchronous material upgrades across
+        // stationary frames without blocking one frame for all 20 props.
+        let heavy_files = (0..16).fold(MemFiles::new(), |acc, i| {
+            let mat_path = format!("resources/art/m4_heavy_{i}.mat");
+            let diff_path = format!("resources/art/m4_heavy_{i}_d.dds");
+            let norm_path = format!("resources/art/m4_heavy_{i}_n.dds");
+            let mat_xml = format!(
+                r#"<Material><Derived>Uber</Derived><AlphaMode>Test</AlphaMode>
+                    <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\m4_heavy_{i}_d</value></input>
+                    <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\m4_heavy_{i}_n</value></input>
+                </Material>"#
+            );
+            acc.file(&mat_path, mat_xml)
+                .file(
+                    &diff_path,
+                    make_dds_rgba(512, 512, |x, y| {
+                        [180, 140, 100, if (x + y) % 8 == 0 { 255 } else { 0 }]
+                    }),
+                )
+                .file(&norm_path, make_dds_rgba(512, 512, |_, _| [0, 140, 255, 160]))
+        });
+        let mut heavy_sw = SwLibrary::with_budget(TEXEL_BUDGET);
+        let mut heavy_entities = Vec::new();
+        for i in 0..16 {
+            let mat_path = format!("resources/art/m4_heavy_{i}.mat");
+            assert!(
+                heavy_sw
+                    .capped_maps_dyed(&heavy_files, &mat_path, PROP_MAX_SIDE, Maps::All, None)
+                    .is_some()
+            );
+            let mat_name = format!(r"\art\m4_heavy_{i}");
+            world
+                .resource_mut::<AreaMaterials>()
+                .decoded
+                .insert(mat_name.clone());
+            heavy_entities.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds: Box3::new([-1.0, 0.0, -12.0], [1.0, 2.0, -10.0]),
+                            occluder: None,
+                        },
+                        Visibility::Hidden,
+                        Reveal(mat_name),
+                    ))
+                    .id(),
+            );
+        }
+        world
+            .resource_mut::<AreaMaterials>()
+            .library
+            .absorb(&mut heavy_sw);
+        // Frame 1 spawns/visibility-checks heavy props and budgets upgrades at ~4 ms.
+        sched.run(&mut world);
+        world.flush();
+        let remaining_after_first = heavy_entities
+            .iter()
+            .filter(|&&e| world.get::<Reveal>(e).is_some())
+            .count();
+        assert!(
+            remaining_after_first > 0,
+            "FRAME_DECODE_BUDGET should split 16x512x512 unprebuilt upgrades across frames"
+        );
+        // Subsequent stationary frames must drain all remaining Reveal props.
+        for _ in 0..32 {
+            if heavy_entities
+                .iter()
+                .all(|&e| world.get::<Reveal>(e).is_none())
+            {
+                break;
+            }
+            sched.run(&mut world);
+            world.flush();
+        }
+        assert!(
+            heavy_entities
+                .iter()
+                .all(|&e| world.get::<Reveal>(e).is_none()),
+            "stationary camera must drain all budgeted reveals"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prebuild_prop_images_and_absorb_with_images_parity() {
+        let (tmp, install) = make_temp_install("prop-images-parity");
+
+        let uber_mat = r#"<Material><Derived>Uber</Derived><AlphaMode>Test</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\p_diff</value></input>
+            <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\p_norm</value></input>
+            <input><semantic>GlossMap</semantic><type>texture</type><value>\art\p_gloss</value></input>
+            <input><semantic>EmissiveMap</semantic><type>texture</type><value>\art\p_emit</value></input>
+        </Material>"#;
+        let anim_uv_mat = r#"<Material><Derived>AnimatedUV</Derived><AlphaMode>Blend</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\p_uv_d</value></input>
+            <input><semantic>AnimatedTexture1</semantic><type>texture</type><value>\art\p_uv_l1</value></input>
+            <input><semantic>AnimatedTexture2</semantic><type>texture</type><value>\art\p_uv_l2</value></input>
+            <input><semantic>FresnelGradient</semantic><type>texture</type><value>\art\p_uv_fr</value></input>
+        </Material>"#;
+
+        // 16x16 cutout diffuse & emissive (1-texel stripes boost alpha on WorldColor mip chains),
+        // non-flat normal map (chain_normal renormalizes mip vectors).
+        let files = MemFiles::new()
+            .file("resources/art/p_uber.mat", uber_mat)
+            .file("resources/art/p_anim.mat", anim_uv_mat)
+            .file(
+                "resources/art/p_diff.dds",
+                make_dds_rgba(16, 16, |x, _| [220, 120, 60, if x % 8 == 0 { 255 } else { 0 }]),
+            )
+            .file(
+                "resources/art/p_emit.dds",
+                make_dds_rgba(16, 16, |_, y| [40, 200, 240, if y % 8 == 0 { 255 } else { 0 }]),
+            )
+            .file(
+                "resources/art/p_norm.dds",
+                make_dds_rgba(16, 16, |x, _| [0, 140, 255, if x < 8 { 170 } else { 90 }]),
+            )
+            .file(
+                "resources/art/p_gloss.dds",
+                make_dds_rgba(16, 16, |_, _| [180, 120, 60, 200]),
+            )
+            .file(
+                "resources/art/p_uv_d.dds",
+                make_dds_rgba(8, 8, |_, _| [180, 180, 220, 255]),
+            )
+            .file(
+                "resources/art/p_uv_l1.dds",
+                make_dds_rgba(8, 8, |_, _| [128, 128, 128, 255]),
+            )
+            .file(
+                "resources/art/p_uv_l2.dds",
+                make_dds_rgba(8, 8, |_, _| [64, 96, 200, 255]),
+            )
+            .file(
+                "resources/art/p_uv_fr.dds",
+                make_dds_rgba(8, 8, |_, _| [255, 255, 255, 192]),
+            );
+
+        let mut sw_sync = SwLibrary::with_budget(TEXEL_BUDGET);
+        let mut sw_worker = SwLibrary::with_budget(TEXEL_BUDGET);
+        for lib in [&mut sw_sync, &mut sw_worker] {
+            assert!(
+                lib.capped_maps_dyed(&files, "resources/art/p_uber.mat", PROP_MAX_SIDE, Maps::All, None)
+                    .is_some()
+            );
+            assert!(
+                lib.capped_maps_dyed(&files, "resources/art/p_anim.mat", PROP_MAX_SIDE, Maps::All, None)
+                    .is_some()
+            );
+        }
+
+        let prebuilt = prebuild_prop_images(&sw_worker);
+        assert_eq!(
+            prebuilt.len(),
+            9,
+            "expected 9 unique prebuilt images (5 uber: diffuse/emissive/normal/roughness/gloss + 4 animated_uv)"
+        );
+
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs_sync = Assets::<Image>::default();
+        let mut imgs_async = Assets::<Image>::default();
+
+        let mut lib_sync = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        lib_sync.absorb(&mut sw_sync);
+        let sync_uber = lib_sync
+            .named(&install, r"\art\p_uber", &mut mats, &mut imgs_sync)
+            .unwrap();
+        let sync_anim = lib_sync
+            .named(&install, r"\art\p_anim", &mut mats, &mut imgs_sync)
+            .unwrap();
+
+        let mut lib_async = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        lib_async.absorb_with_images(vec![sw_worker], prebuilt);
+        let async_uber = lib_async
+            .named(&install, r"\art\p_uber", &mut mats, &mut imgs_async)
+            .unwrap();
+        let async_anim = lib_async
+            .named(&install, r"\art\p_anim", &mut mats, &mut imgs_async)
+            .unwrap();
+
+        let assert_img_eq = |label: &str, h_sync: &Handle<Image>, h_async: &Handle<Image>| {
+            let a = imgs_sync.get(h_sync).unwrap();
+            let b = imgs_async.get(h_async).unwrap();
+            assert_eq!(a.texture_descriptor.format, b.texture_descriptor.format, "{label} format");
+            assert_eq!(
+                a.texture_descriptor.mip_level_count,
+                b.texture_descriptor.mip_level_count,
+                "{label} mip count"
+            );
+            assert_eq!(a.asset_usage, b.asset_usage, "{label} asset_usage");
+            assert_eq!(a.data, b.data, "{label} mip bytes");
+        };
+
+        let mu_s = mats.get(&sync_uber).unwrap().clone();
+        let mu_a = mats.get(&async_uber).unwrap().clone();
+        assert_img_eq(
+            "prop diffuse (WorldColor)",
+            mu_s.base_color_texture.as_ref().unwrap(),
+            mu_a.base_color_texture.as_ref().unwrap(),
+        );
+        assert_eq!(
+            imgs_async
+                .get(mu_a.base_color_texture.as_ref().unwrap())
+                .unwrap()
+                .texture_descriptor
+                .format,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb
+        );
+        assert_img_eq(
+            "prop emissive (WorldColor)",
+            mu_s.emissive_texture.as_ref().unwrap(),
+            mu_a.emissive_texture.as_ref().unwrap(),
+        );
+        assert_eq!(
+            imgs_async
+                .get(mu_a.emissive_texture.as_ref().unwrap())
+                .unwrap()
+                .texture_descriptor
+                .format,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            "prop emissive must use WorldColor / Rgba8UnormSrgb"
+        );
+        assert_img_eq(
+            "prop normal (Normal)",
+            mu_s.normal_map_texture.as_ref().unwrap(),
+            mu_a.normal_map_texture.as_ref().unwrap(),
+        );
+        assert_img_eq(
+            "prop roughness (LinearData)",
+            mu_s.metallic_roughness_texture.as_ref().unwrap(),
+            mu_a.metallic_roughness_texture.as_ref().unwrap(),
+        );
+
+        let ma_s = mats.get(&sync_anim).unwrap().clone();
+        let ma_a = mats.get(&async_anim).unwrap().clone();
+        assert_img_eq(
+            "animated_uv diffuse",
+            ma_s.base_color_texture.as_ref().unwrap(),
+            ma_a.base_color_texture.as_ref().unwrap(),
+        );
+        let layered_s = viewer::animated_uv::layered(sync_anim.id()).expect("sync layered");
+        let layered_a = viewer::animated_uv::layered(async_anim.id()).expect("async layered");
+        assert_img_eq(
+            "animated_uv layer1",
+            layered_s.ext.layer1.as_ref().unwrap(),
+            layered_a.ext.layer1.as_ref().unwrap(),
+        );
+        assert_img_eq(
+            "animated_uv layer2",
+            layered_s.ext.layer2.as_ref().unwrap(),
+            layered_a.ext.layer2.as_ref().unwrap(),
+        );
+        assert_img_eq(
+            "animated_uv fresnel",
+            layered_s.ext.fresnel.as_ref().unwrap(),
+            layered_a.ext.fresnel.as_ref().unwrap(),
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn occlude_15000_props_chunk_stream_and_camera_pan_benchmark() {
+        let (tmp, install) = make_temp_install("occlude-15k");
+        let (boxes, occluders) = synthetic_15k_props();
+
+        let mut world = bevy::prelude::World::new();
+        let game = crate::config::new_game(false);
+        let budget_cap = viewer::prop_budget_override().unwrap_or_else(|| game.menu.gameplay.prop_budget());
+        world.insert_resource(game);
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.insert_resource(AreaMaterials {
+            install: install.clone(),
+            library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            reported: 0,
+            enabled: true,
+            draw_distance: 150.0,
+            prop_budget: budget_cap,
+            decode_budget: 24,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        });
+
+        let cam_pos = Vec3::new(12.0, 3.0, -18.0);
+        let cam_rot = Quat::IDENTITY;
+        let proj = PerspectiveProjection::default();
+        let cam = world
+            .spawn((
+                MainCamera,
+                Transform::from_translation(cam_pos).with_rotation(cam_rot),
+                Projection::Perspective(proj.clone()),
+            ))
+            .id();
+
+        let mut prop_entities = Vec::with_capacity(boxes.len());
+        for (&b, &occ) in boxes.iter().zip(&occluders) {
+            prop_entities.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds: b,
+                            occluder: occ,
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .id(),
+            );
+        }
+
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(occlude);
+
+        // Warm once.
+        sched.run(&mut world);
+        world.flush();
+
+        // Verify bit-for-bit Visibility parity with legacy occlusion pipeline.
+        let eye = cam_pos.to_array();
+        let view = View {
+            eye,
+            right: (cam_rot * Vec3::X).to_array(),
+            up: (cam_rot * Vec3::Y).to_array(),
+            forward: (cam_rot * Vec3::NEG_Z).to_array(),
+            fov_y: proj.fov.to_degrees(),
+            aspect: proj.aspect_ratio,
+        };
+        let t_leg_sup = std::time::Instant::now();
+        let legacy_held = swtor_world::occlusion::supports(&boxes);
+        let legacy_sup_ms = t_leg_sup.elapsed().as_secs_f64() * 1000.0;
+
+        let mut legacy_keep = Vec::new();
+        let t_leg_pan = std::time::Instant::now();
+        PropBudget {
+            draw_distance: 150.0,
+            max_visible: budget_cap,
+        }
+        .select_supported(eye, &boxes, &legacy_held, &mut legacy_keep);
+        let kept_occ: Vec<(Box3, Option<Occluder>)> = boxes
+            .iter()
+            .zip(&occluders)
+            .enumerate()
+            .filter(|(i, _)| legacy_keep[*i])
+            .map(|(_, (&b, &o))| (b, o))
+            .collect();
+        let mut legacy_grid = Occlusion::new(view, swtor_world::occlusion::COLUMNS);
+        for at in swtor_world::occlusion::occluders_in_frame(&view, &kept_occ) {
+            if let Some(o) = kept_occ[at].1 {
+                legacy_grid.add(&o);
+            }
+        }
+        let mut legacy_vis = Vec::with_capacity(boxes.len());
+        for (i, b) in boxes.iter().enumerate() {
+            if !legacy_keep[i] {
+                legacy_vis.push(Visibility::Hidden);
+            } else {
+                match legacy_grid.sight(b) {
+                    Sight::Hidden => legacy_vis.push(Visibility::Hidden),
+                    Sight::Visible | Sight::OutOfFrame => legacy_vis.push(Visibility::Inherited),
+                }
+            }
+        }
+        let legacy_pan_ms = t_leg_pan.elapsed().as_secs_f64() * 1000.0;
+
+        for (i, &e) in prop_entities.iter().enumerate() {
+            assert_eq!(
+                *world.get::<Visibility>(e).unwrap(),
+                legacy_vis[i],
+                "visibility mismatch at prop {i}"
+            );
+        }
+
+        // Measure steady-state camera-pan frame with PropOcclusionCache.
+        world.get_mut::<Transform>(cam).unwrap().translation = Vec3::new(15.0, 3.0, -21.0);
+        let t_fast_pan = std::time::Instant::now();
+        sched.run(&mut world);
+        world.flush();
+        let fast_pan_ms = t_fast_pan.elapsed().as_secs_f64() * 1000.0;
+
+        // Measure chunk-stream rebuild (adding 500 props to the 15k scene).
+        for i in 0..500 {
+            let x = (i as f32 - 250.0) * 0.5;
+            world.spawn((
+                AreaProp {
+                    bounds: Box3::new([x - 1.0, 0.0, -25.0], [x + 1.0, 2.0, -23.0]),
+                    occluder: None,
+                },
+                Visibility::Hidden,
+            ));
+        }
+        let t_fast_chunk = std::time::Instant::now();
+        sched.run(&mut world);
+        world.flush();
+        let fast_chunk_ms = t_fast_chunk.elapsed().as_secs_f64() * 1000.0;
+
+        // Measure worker-decoded material absorption vs synchronous mip generation on 8x 512x512 prop mats.
+        let mut mat_files = MemFiles::new();
+        for i in 0..8 {
+            let xml = format!(
+                r#"<Material><Derived>Uber</Derived><AlphaMode>Test</AlphaMode>
+                    <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\b_{i}_d</value></input>
+                    <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\b_{i}_n</value></input>
+                    <input><semantic>GlossMap</semantic><type>texture</type><value>\art\b_{i}_s</value></input>
+                    <input><semantic>EmissiveMap</semantic><type>texture</type><value>\art\b_{i}_e</value></input>
+                </Material>"#
+            );
+            mat_files = mat_files
+                .file(&format!("resources/art/b_{i}.mat"), xml)
+                .file(
+                    &format!("resources/art/b_{i}_d.dds"),
+                    make_dds_rgba(512, 512, |x, _| [200, 140, 80, if x % 8 == 0 { 255 } else { 0 }]),
+                )
+                .file(
+                    &format!("resources/art/b_{i}_n.dds"),
+                    make_dds_rgba(512, 512, |_, _| [0, 140, 255, 160]),
+                )
+                .file(
+                    &format!("resources/art/b_{i}_s.dds"),
+                    make_dds_rgba(512, 512, |_, _| [128, 128, 128, 255]),
+                )
+                .file(
+                    &format!("resources/art/b_{i}_e.dds"),
+                    make_dds_rgba(512, 512, |_, _| [40, 200, 240, 255]),
+                );
+        }
+        let mut sync_sw = SwLibrary::with_budget(TEXEL_BUDGET);
+        let mut worker_results = Vec::new();
+        for i in 0..8 {
+            let p = format!("resources/art/b_{i}.mat");
+            sync_sw.capped_maps_dyed(&mat_files, &p, PROP_MAX_SIDE, Maps::All, None);
+            let mut w_sw = SwLibrary::with_budget(TEXEL_BUDGET);
+            w_sw.capped_maps_dyed(&mat_files, &p, PROP_MAX_SIDE, Maps::All, None);
+            let imgs = prebuild_prop_images(&w_sw);
+            worker_results.push(DecodedPropMaterial {
+                library: w_sw,
+                images: imgs,
+            });
+        }
+
+        let mut mats_sync = Assets::<StandardMaterial>::default();
+        let mut imgs_sync = Assets::<Image>::default();
+        let mut vlib_sync = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        vlib_sync.absorb(&mut sync_sw);
+        let t_mat_sync = std::time::Instant::now();
+        for i in 0..8 {
+            let _ = vlib_sync.named(&install, &format!(r"\art\b_{i}"), &mut mats_sync, &mut imgs_sync);
+        }
+        let mat_sync_ms = t_mat_sync.elapsed().as_secs_f64() * 1000.0;
+
+        let mut mats_async = Assets::<StandardMaterial>::default();
+        let mut imgs_async = Assets::<Image>::default();
+        let mut vlib_async = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        let t_mat_async = std::time::Instant::now();
+        for made in worker_results {
+            vlib_async.absorb_with_images(vec![made.library], made.images);
+        }
+        for i in 0..8 {
+            let _ = vlib_async.named(&install, &format!(r"\art\b_{i}"), &mut mats_async, &mut imgs_async);
+        }
+        let mat_async_ms = t_mat_async.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "occlude 15k bench: legacy_supports={legacy_sup_ms:.3} ms, fast_chunk_rebuild={fast_chunk_ms:.3} ms | legacy_pan={legacy_pan_ms:.3} ms, fast_pan={fast_pan_ms:.3} ms | mat_sync={mat_sync_ms:.3} ms, mat_absorb_prebuilt={mat_async_ms:.3} ms"
+        );
+        assert!(mat_async_ms < mat_sync_ms);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn make_test_skeleton_for_stream() -> Model {
+        const ID: Mat4 = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let bone = |name: &str, parent: Option<u32>, y: f32| {
+            let mut local = ID;
+            local[3][1] = y;
+            Bone {
+                name: name.into(),
+                parent,
+                local,
+                inverse_bind: ID,
+            }
+        };
+        Model {
+            kind: Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None, 0.0),
+                bone("Pelvis", Some(0), 0.1),
+                bone("RootSpine", Some(0), 0.05),
+                bone("Chest", Some(2), 0.04),
+                bone("RightCollar", Some(3), 0.02),
+                bone("Neck", Some(3), 0.03),
+                bone("Neck1", Some(5), 0.02),
+                bone("Head", Some(6), 0.02),
+                bone("RightWeapon", Some(3), 0.01),
+                bone("LeftWeapon", Some(3), 0.01),
+                bone("socket_saber_left", Some(1), 0.0),
+                bone("Bip01", Some(0), 0.0),
+            ],
+            attachments: vec![],
+        }
+    }
+
+    fn make_test_anim_set_for_stream(skeleton: Model) -> std::sync::Arc<AnimationSet> {
+        let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+        let track = |name: &str| BoneKeys {
+            name: Some(name.into()),
+            decoding: Default::default(),
+            rotations: vec![JQuat::IDENTITY, JQuat::IDENTITY],
+            translations: vec![V3::ZERO, V3::ZERO],
+            moves: true,
+        };
+        let idle = std::sync::Arc::new(Jba {
+            length: 1.0,
+            fps: 1.0,
+            frames: 2,
+            bones: vec![track("Pelvis"), track("Chest"), track("Neck1"), track("Head")],
+            root_motion: RootMotion::default(),
+        });
+        let idle_bone = viewer::model::match_bones(&skeleton, &idle);
+        let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+            &skeleton, &idle, &idle_bone, 0.0,
+        ));
+        let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
+        std::sync::Arc::new(AnimationSet {
+            folder: "bmnnew".into(),
+            skeleton: std::sync::Arc::new(skeleton),
+            compiled,
+            idle: idle.clone(),
+            walk: idle.clone(),
+            run: idle.clone(),
+            walk_back: idle.clone(),
+            run_back: idle.clone(),
+            strafe_left: idle.clone(),
+            strafe_right: idle.clone(),
+            run_strafe_left: idle.clone(),
+            run_strafe_right: idle,
+            idle_bone: idle_bone.clone(),
+            walk_bone: idle_bone.clone(),
+            run_bone: idle_bone.clone(),
+            walk_back_bone: idle_bone.clone(),
+            run_back_bone: idle_bone.clone(),
+            strafe_left_bone: idle_bone.clone(),
+            strafe_right_bone: idle_bone.clone(),
+            run_strafe_left_bone: idle_bone.clone(),
+            run_strafe_right_bone: idle_bone,
+            rest_joint_transforms,
+            base_inverse_binds,
+        })
+    }
+
+    fn make_test_grid_model(name: &str, bone_names: Vec<String>, cols: usize, rows: usize) -> Model {
+        let mut vertices = Vec::with_capacity(cols * rows);
+        for r in 0..rows {
+            for c in 0..cols {
+                let idx = r * cols + c;
+                vertices.push(Vertex {
+                    position: [c as f32 * 0.02, r as f32 * 0.02, 0.01 * (c % 3) as f32],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [[c as f32 / cols as f32, r as f32 / rows as f32]; 3],
+                    bones: [(idx % bone_names.len()) as u8, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity((rows - 1) * (cols - 1) * 6);
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let i0 = (r * cols + c) as u16;
+                let i1 = i0 + 1;
+                let i2 = i0 + cols as u16;
+                let i3 = i2 + 1;
+                indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+            }
+        }
+        let total_faces = (indices.len() / 3) as u32;
+        Model {
+            kind: Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: name.into(),
+                vertex_size: 24,
+                vertices,
+                indices,
+                pieces: vec![Piece {
+                    first_face: 0,
+                    faces: total_faces,
+                    material: Some(0),
+                    bounds: Default::default(),
+                }],
+                bones: bone_names,
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        }
+    }
+
+    fn make_cloth_84_model(rows: usize) -> (Model, Cloth) {
+        const CLOTH_BONES: usize = 84;
+        let mut bone_names = vec!["Root".to_string(), "Pelvis".to_string()];
+        for i in 0..CLOTH_BONES {
+            bone_names.push(format!("newtonparticle{i:02}"));
+        }
+        let bone_name_hashes = bone_names.iter().map(|n| fnv1a_lower(n)).collect();
+        let mut cloth_bones = Vec::with_capacity(CLOTH_BONES);
+        let mut particles = Vec::with_capacity(CLOTH_BONES);
+        let mut edges = Vec::new();
+        for i in 0..CLOTH_BONES {
+            let strand = i / 6;
+            let seg = i % 6;
+            let parent_name_idx = if seg == 0 { 1 } else { (2 + i - 1) as u32 };
+            let y_off = 0.08 - (seg as f32) * 0.015;
+            let x_off = (strand as f32 - 6.5) * 0.01;
+            cloth_bones.push(ClothBone {
+                bone_to_parent_rot: [0.0, 0.0, 0.0, 1.0],
+                bone_to_parent_trans: if seg == 0 {
+                    [x_off, y_off, 0.0]
+                } else {
+                    [0.0, -0.015, 0.0]
+                },
+                root_to_bone_rot: [0.0, 0.0, 0.0, 1.0],
+                root_to_bone_trans: [-x_off, -(0.1 + y_off), 0.0],
+                rest_dir_local: [0.0, -1.0, 0.0],
+                start_particle: i as i32,
+                end_particle: if seg + 1 < 6 { (i + 1) as i32 } else { -1 },
+                bone_name_idx: (2 + i) as u32,
+                parent_name_idx,
+            });
+            particles.push(Particle {
+                damping: 0.1,
+                movement_force_factor: 0.5,
+                bone_name_idx: (2 + i) as u32,
+                inv_sim_weight: if seg == 0 { 1.0 } else { 0.0 },
+                is_pinned: seg == 0,
+                is_fully_simulated: seg != 0,
+                collider_mask: 0,
+            });
+            if seg > 0 {
+                edges.push(Edge {
+                    node1: (i - 1) as u32,
+                    node2: i as u32,
+                    rest_length: 0.015,
+                    max_length: 0.02,
+                    spring_strength: 1.0,
+                    weight_mode: 0,
+                    min_length: 0.01,
+                });
+            }
+        }
+        let clo = Cloth {
+            gravity: [0.0, -0.98, 0.0],
+            flags: 0,
+            lod_scale: 1.0,
+            lod_dist_sq: [0.0; 4],
+            bone_names,
+            bone_name_hashes,
+            cloth_bones,
+            particles,
+            init_positions: None,
+            collidable_particles: vec![],
+            edges,
+            colliders: vec![],
+            angle_constraints: vec![],
+            triangles: vec![],
+        };
+        let cols = 12usize;
+        let rows = rows.max(2);
+        let mut vertices = Vec::with_capacity(cols * rows);
+        for r in 0..rows {
+            for c in 0..cols {
+                vertices.push(Vertex {
+                    position: [c as f32 * 0.01, 0.1 - r as f32 * 0.01, 0.02],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [[c as f32 / cols as f32, r as f32 / rows as f32]; 3],
+                    bones: [((r * cols + c) % CLOTH_BONES) as u8, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity((rows - 1) * (cols - 1) * 6);
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let i0 = (r * cols + c) as u16;
+                let i1 = i0 + 1;
+                let i2 = i0 + cols as u16;
+                let i3 = i2 + 1;
+                indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+            }
+        }
+        let model = Model {
+            kind: Kind::Cloth,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: "robe_skirt_cloth".into(),
+                vertex_size: 24,
+                vertices,
+                indices,
+                pieces: vec![],
+                bones: (0..CLOTH_BONES).map(|i| format!("newtonparticle{i:02}")).collect(),
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        (model, clo)
+    }
+
+    #[test]
+    fn stream_area_npcs_headless_end_to_end_and_timing_benchmark() {
+        let (tmp, install) = make_temp_install("npc-stream");
+        let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
+        let (cloth_model, clo) = make_cloth_84_model(48);
+        let chest_model = make_test_grid_model("chest_heavy", vec!["Root".into(), "Chest".into(), "Pelvis".into()], 36, 36);
+        let legs_model = make_test_grid_model("legs_heavy", vec!["Root".into(), "Pelvis".into()], 24, 24);
+        let head_model = make_test_grid_model("head_heavy", vec!["Head".into(), "Neck1".into()], 24, 24);
+        let mut saber_model = make_test_grid_model("saber", vec!["RightWeapon".into()], 8, 8);
+        saber_model.meshes[0].bones.clear();
+        for v in &mut saber_model.meshes[0].vertices {
+            v.weights = [0.0; 4];
+        }
+        saber_model.attachments.push(Attachment {
+            name: "fx_saber".into(),
+            bone: String::new(),
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.02, 0.0, 1.0,
+            ],
+        });
+        saber_model.attachments.push(Attachment {
+            name: "fx_clash".into(),
+            bone: String::new(),
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.12, 0.0, 1.0,
+            ],
+        });
+
+        let chest_path = "/resources/art/dynamic/chest/m4_armor.gr2".to_string();
+        let legs_path = "/resources/art/dynamic/leg/m4_legs.gr2".to_string();
+        let head_path = "/resources/art/dynamic/head/m4_head.gr2".to_string();
+        let robe_path = "/resources/art/dynamic/robe/m4_skirt.gr2".to_string();
+        let saber_path = "/resources/art/dynamic/weapon/m4_saber.gr2".to_string();
+
+        let mut prefetched_models = std::collections::HashMap::new();
+        prefetched_models.insert(
+            chest_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: chest_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            legs_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: legs_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            head_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: head_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            robe_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: cloth_model,
+                cloth: Some(clo),
+            }),
+        );
+        prefetched_models.insert(
+            saber_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: saber_model,
+                cloth: None,
+            }),
+        );
+
+        let armor_look = viewer_bodies::AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "chest".into(),
+                        model: 1,
+                        mesh: chest_path.clone(),
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "leg".into(),
+                        model: 2,
+                        mesh: legs_path.clone(),
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "head".into(),
+                        model: 3,
+                        mesh: head_path.clone(),
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes {
+                melee: Some(saber_path.clone()),
+                ..Default::default()
+            },
+            weapon_materials: vec![],
+            prefetched_models: prefetched_models.clone(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let cloth_look = viewer_bodies::AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "chest".into(),
+                        model: 1,
+                        mesh: chest_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![robe_path],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "head".into(),
+                        model: 2,
+                        mesh: head_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models,
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let spawner_armor = Spawner {
+            name: "spn_armor".into(),
+            path: "spn_armor".into(),
+            fqn: "npc.m4.armor".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [0.0, 0.0, -5.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let spawner_cloth = Spawner {
+            name: "spn_cloth_84".into(),
+            path: "spn_cloth_84".into(),
+            fqn: "npc.m4.cloth84".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [10.0, 0.0, -5.0],
+            rotation: JQuat::IDENTITY,
+        };
+
+        // 1. Legacy main-thread baseline timing.
+        let mut legacy_world = bevy::prelude::World::new();
+        legacy_world.init_resource::<Assets<Mesh>>();
+        legacy_world.init_resource::<Assets<StandardMaterial>>();
+        legacy_world.init_resource::<Assets<Image>>();
+        legacy_world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut leg_sched = Schedule::default();
+        leg_sched.add_systems(viewer_bodies::bind_skins);
+        let mut leg_game = crate::config::new_game(false);
+        let mut leg_sets = std::collections::HashMap::from([("bmn".into(), Some(set.clone()))]);
+        let mut leg_clips = None;
+        let mut leg_placed = Vec::new();
+        let mut leg_aliases = std::collections::HashMap::new();
+        let mut leg_lib = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        let mut leg_cache = viewer_bodies::OutfitMeshCache::default();
+        let catalog = std::sync::Arc::new(viewer::talk::PrototypeCatalog::default());
+
+        let t_leg_cloth = std::time::Instant::now();
+        let leg_out = legacy_world.resource_scope(|w, mut meshes: Mut<Assets<Mesh>>| {
+            w.resource_scope(|w, mut materials: Mut<Assets<StandardMaterial>>| {
+                w.resource_scope(|w, mut images: Mut<Assets<Image>>| {
+                    let mut commands = w.commands();
+                    viewer_bodies::dress_area_npc_cached(
+                        &mut commands,
+                        &mut leg_game,
+                        &install,
+                        &catalog,
+                        &spawner_cloth,
+                        Some(&cloth_look),
+                        &mut leg_sets,
+                        &mut leg_clips,
+                        &mut leg_placed,
+                        &mut leg_aliases,
+                        &mut leg_lib,
+                        &mut leg_cache,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        legacy_world.flush();
+        leg_sched.run(&mut legacy_world);
+        legacy_world.flush();
+        let legacy_cloth_ms = t_leg_cloth.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(leg_out, viewer_bodies::DressAreaOutcome::Spawned(_)));
+
+        // 2. Headless Bevy App running `stream_area_npcs` + `bind_skins` end-to-end.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(crate::config::new_game(false));
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::IDENTITY,
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Pre-prepare armor look in `reading` (simulating `NpcLookRead` worker) and leave
+        // cloth look in `read` (simulating `leftover` arrival NPC without prepared geometry).
+        let set_for_task = set.clone();
+        let install_for_task = install.clone();
+        let armor_look_for_task = armor_look.clone();
+        let armor_task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            let prepared = viewer_bodies::prepare_npc_geometry_with_set(
+                &install_for_task,
+                &armor_look_for_task,
+                set_for_task,
+                &Default::default(),
+            );
+            NpcLookRead {
+                look: Ok(armor_look_for_task),
+                libraries: Vec::new(),
+                skins: Vec::new(),
+                images: Vec::new(),
+                body: None,
+                prepared: Some(prepared),
+            }
+        });
+        while !armor_task.is_finished() {
+            std::thread::yield_now();
+        }
+
+        let mut reading = std::collections::HashMap::new();
+        reading.insert(spawner_armor.name.clone(), armor_task);
+        let mut read = std::collections::HashMap::new();
+        read.insert(spawner_cloth.name.clone(), Ok(cloth_look));
+        let arrival = [spawner_cloth.name.clone()].into_iter().collect();
+
+        app.insert_resource(PendingAreaNpcs {
+            install: install.clone(),
+            catalog,
+            pending: vec![spawner_armor.clone(), spawner_cloth.clone()],
+            stream_radius: 65.0,
+            looks_enabled: true,
+            sets: std::collections::HashMap::from([("bmn".into(), Some(set))]),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            mesh_cache: viewer_bodies::OutfitMeshCache::default(),
+            reading,
+            read,
+            prepared: Default::default(),
+            first: Default::default(),
+            arrival,
+        });
+
+        app.add_systems(Update, stream_area_npcs);
+        app.add_systems(PostUpdate, viewer_bodies::bind_skins);
+
+        let mut max_frame_ms = 0.0f64;
+        for _ in 0..200 {
+            let t0 = std::time::Instant::now();
+            app.update();
+            let dt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            max_frame_ms = max_frame_ms.max(dt_ms);
+            if app.world().resource::<PendingAreaNpcs>().pending.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let pending = app.world().resource::<PendingAreaNpcs>();
+        assert!(pending.pending.is_empty(), "all NPCs must finish streaming");
+        assert!(pending.arrival.is_empty(), "arrival set must be cleared");
+        assert!(pending.read.is_empty() && pending.prepared.is_empty());
+        assert!(
+            !pending.mesh_cache.is_empty(),
+            "non-cloth meshes must populate mesh_cache"
+        );
+
+        let mut saw_cloth_84 = false;
+        let mut bodies_q = app.world_mut().query::<&viewer_bodies::SkinnedBody>();
+        let bodies: Vec<_> = bodies_q.iter(app.world()).collect();
+        assert_eq!(bodies.len(), 2, "expected both NPCs spawned");
+        for body in bodies {
+            if !body.cloth.is_empty() {
+                saw_cloth_84 = true;
+                assert_eq!(body.cloth[0].joints.len(), 84);
+                assert_eq!(body.joints.len(), 12 + 84);
+            }
+            for &piece in &body.pieces {
+                assert!(
+                    app.world()
+                        .get::<bevy::mesh::skinning::SkinnedMesh>(piece)
+                        .is_some(),
+                    "piece missing SkinnedMesh"
+                );
+                assert!(
+                    app.world()
+                        .get::<bevy::camera::visibility::DynamicSkinnedMeshBounds>(piece)
+                        .is_some(),
+                    "piece missing DynamicSkinnedMeshBounds"
+                );
+            }
+        }
+        assert!(saw_cloth_84, "expected 84-cloth-joint robed NPC");
+
+        eprintln!(
+            "stream_area_npcs bench: legacy_84_cloth_dress={legacy_cloth_ms:.3} ms, stream_area_npcs_max_frame={max_frame_ms:.3} ms"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_tython_and_fleet_props_occlude_timing() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping live props occlude timing: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        for (label, area_id) in [
+            ("tython", "4611686019869492753"),
+            ("republic_fleet", "4611686198204660000"),
+        ] {
+            let Ok((_, placed, _)) = viewer::model::area_models(&install, area_id) else {
+                continue;
+            };
+            let parts = viewer::model::placed_parts(&install, &placed);
+            let boxes: Vec<Box3> = parts.iter().map(|p| p.bounds).collect();
+            let occluders: Vec<Option<Occluder>> = parts.iter().map(|p| p.occluder).collect();
+            let eye = boxes
+                .first()
+                .map(|b| [b.min[0], b.min[1] + 2.0, b.min[2]])
+                .unwrap_or([0.0, 2.0, 0.0]);
+            let view = View {
+                eye,
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
+                forward: [0.0, 0.0, -1.0],
+                fov_y: 60.0,
+                aspect: 16.0 / 9.0,
+            };
+            let budget = PropBudget {
+                draw_distance: 150.0,
+                max_visible: 2500,
+            };
+
+            let t_leg_sup = std::time::Instant::now();
+            let leg_held = swtor_world::occlusion::supports(&boxes);
+            let leg_sup_ms = t_leg_sup.elapsed().as_secs_f64() * 1000.0;
+            let mut leg_keep = Vec::new();
+            let t_leg_sel = std::time::Instant::now();
+            budget.select_supported(eye, &boxes, &leg_held, &mut leg_keep);
+            let kept: Vec<(Box3, Option<Occluder>)> = boxes
+                .iter()
+                .zip(&occluders)
+                .enumerate()
+                .filter(|(i, _)| leg_keep[*i])
+                .map(|(_, (&b, &o))| (b, o))
+                .collect();
+            let _ = swtor_world::occlusion::occluders_in_frame(&view, &kept);
+            let leg_sel_ms = t_leg_sel.elapsed().as_secs_f64() * 1000.0;
+
+            let mut graph = swtor_world::occlusion::SupportGraph::default();
+            let mut sup_scratch = swtor_world::occlusion::SupportScratch::default();
+            swtor_world::occlusion::supports_into(&boxes, &mut graph, &mut sup_scratch);
+            let t_fast_sup = std::time::Instant::now();
+            swtor_world::occlusion::supports_into(&boxes, &mut graph, &mut sup_scratch);
+            let fast_sup_ms = t_fast_sup.elapsed().as_secs_f64() * 1000.0;
+
+            let mut fast_keep = Vec::new();
+            let mut sel_scratch = swtor_world::occlusion::SelectScratch::default();
+            let mut chosen = Vec::new();
+            let mut occ_out = Vec::new();
+            budget.select_supported_into(eye, &boxes, &graph, &mut fast_keep, &mut sel_scratch);
+            swtor_world::occlusion::occluders_in_frame_split_into(
+                &view,
+                &boxes,
+                &occluders,
+                &fast_keep,
+                &mut chosen,
+                &mut occ_out,
+            );
+            let t_fast_sel = std::time::Instant::now();
+            budget.select_supported_into(eye, &boxes, &graph, &mut fast_keep, &mut sel_scratch);
+            swtor_world::occlusion::occluders_in_frame_split_into(
+                &view,
+                &boxes,
+                &occluders,
+                &fast_keep,
+                &mut chosen,
+                &mut occ_out,
+            );
+            let fast_sel_ms = t_fast_sel.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(fast_keep, leg_keep);
+
+            eprintln!(
+                "live_props_occlude ({label}, {} parts): legacy_supports={leg_sup_ms:.3} ms, fast_supports={fast_sup_ms:.3} ms | legacy_select+occ={leg_sel_ms:.3} ms, fast_select+occ={fast_sel_ms:.3} ms",
+                boxes.len()
+            );
+        }
+    }
+
+    #[test]
+    fn occlude_area_unload_reload_identical_prop_count_rebuilds_support_graph() {
+        let (tmp, install) = make_temp_install("unload-reload");
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.insert_resource(AreaMaterials {
+            install,
+            library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            reported: 0,
+            enabled: true,
+            draw_distance: 100.0,
+            prop_budget: 20,
+            decode_budget: 24,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        });
+        world.spawn((
+            MainCamera,
+            Transform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Area 1: 12 props, all within draw_distance (<= 25m) -> all kept/visible.
+        let mut area1 = Vec::new();
+        for i in 0..12 {
+            let x = (i as f32 - 6.0) * 1.5;
+            area1.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds: Box3::new([x - 0.4, 0.0, -10.0], [x + 0.4, 1.0, -9.0]),
+                            occluder: None,
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .id(),
+            );
+        }
+
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(occlude);
+
+        let r0 = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        assert_eq!(test_support_rebuilds() - r0, 1);
+        for &e in &area1 {
+            assert_eq!(*world.get::<Visibility>(e).unwrap(), Visibility::Inherited);
+        }
+
+        // Simulate area unload on one frame while camera is stationary, then reload
+        // Area 2 with the EXACT SAME prop_count (12) far beyond draw_distance.
+        for e in area1 {
+            world.despawn(e);
+        }
+        sched.run(&mut world);
+        world.flush();
+
+        let mut area2 = Vec::new();
+        for i in 0..12 {
+            let x = (i as f32 - 6.0) * 1.5;
+            area2.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds: Box3::new([x - 0.4, 0.0, -500.0], [x + 0.4, 1.0, -499.0]),
+                            occluder: None,
+                        },
+                        Visibility::Inherited,
+                    ))
+                    .id(),
+            );
+        }
+        let r_before_reload = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        assert_eq!(
+            test_support_rebuilds() - r_before_reload,
+            1,
+            "reloading identical prop_count after unload must still rebuild SupportGraph"
+        );
+        for &e in &area2 {
+            assert_eq!(
+                *world.get::<Visibility>(e).unwrap(),
+                Visibility::Hidden,
+                "Area 2 props beyond draw_distance must be culled after rebuild"
+            );
+        }
+
+        // Also verify same-frame unload + reload with identical prop_count (12 -> 12).
+        for e in area2 {
+            world.despawn(e);
+        }
+        let mut area3 = Vec::new();
+        for i in 0..12 {
+            let x = (i as f32 - 6.0) * 1.5;
+            area3.push(
+                world
+                    .spawn((
+                        AreaProp {
+                            bounds: Box3::new([x - 0.4, 0.0, -12.0], [x + 0.4, 1.0, -11.0]),
+                            occluder: None,
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .id(),
+            );
+        }
+        let r_before_same_frame = test_support_rebuilds();
+        sched.run(&mut world);
+        world.flush();
+        assert_eq!(
+            test_support_rebuilds() - r_before_same_frame,
+            1,
+            "same-frame unload + reload with identical prop_count must rebuild via removed_props"
+        );
+        for &e in &area3 {
+            assert_eq!(*world.get::<Visibility>(e).unwrap(), Visibility::Inherited);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prebuild_prop_images_character_emissive_linear_and_stationary_multi_task_drain() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let (tmp, install) = make_temp_install("char-emit-drain");
+
+        // 1. Character shader emissive (`Garment` -> diffuse_linear = true -> LinearData / Rgba8Unorm)
+        //    vs prop shader emissive (`Uber` -> diffuse_linear = false -> WorldColor / Rgba8UnormSrgb).
+        let char_mat = r#"<Material><Derived>Garment</Derived><AlphaMode>Test</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\ce_d</value></input>
+            <input><semantic>EmissiveMap</semantic><type>texture</type><value>\art\ce_e</value></input>
+        </Material>"#;
+        let files = MemFiles::new()
+            .file("resources/art/char_emit.mat", char_mat)
+            .file(
+                "resources/art/ce_d.dds",
+                make_dds_rgba(16, 16, |x, _| [180, 120, 90, if x % 8 == 0 { 255 } else { 0 }]),
+            )
+            .file(
+                "resources/art/ce_e.dds",
+                make_dds_rgba(16, 16, |_, y| [40, 220, 240, if y % 8 == 0 { 255 } else { 0 }]),
+            );
+        let mut sw_sync = SwLibrary::with_budget(TEXEL_BUDGET);
+        let mut sw_worker = SwLibrary::with_budget(TEXEL_BUDGET);
+        for lib in [&mut sw_sync, &mut sw_worker] {
+            assert!(
+                lib.capped_maps_dyed(&files, "resources/art/char_emit.mat", PROP_MAX_SIDE, Maps::All, None)
+                    .is_some()
+            );
+        }
+        let prebuilt = prebuild_prop_images(&sw_worker);
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs_sync = Assets::<Image>::default();
+        let mut imgs_async = Assets::<Image>::default();
+
+        let mut lib_sync = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        lib_sync.absorb(&mut sw_sync);
+        let m_sync = lib_sync
+            .named(&install, r"\art\char_emit", &mut mats, &mut imgs_sync)
+            .unwrap();
+
+        let mut lib_async = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+        lib_async.absorb_with_images(vec![sw_worker], prebuilt);
+        let m_async = lib_async
+            .named(&install, r"\art\char_emit", &mut mats, &mut imgs_async)
+            .unwrap();
+
+        let ms = mats.get(&m_sync).unwrap().clone();
+        let ma = mats.get(&m_async).unwrap().clone();
+        let es = imgs_sync.get(ms.emissive_texture.as_ref().unwrap()).unwrap();
+        let ea = imgs_async.get(ma.emissive_texture.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            ea.texture_descriptor.format,
+            bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+            "character emissive must stay linear Rgba8Unorm"
+        );
+        assert_eq!(es.texture_descriptor.format, ea.texture_descriptor.format);
+        assert_eq!(es.data, ea.data, "character emissive mip bytes must match Library::named");
+
+        // 2. Stationary multi-frame drain when >1 heavy finished task exceeds FRAME_DECODE_BUDGET (4 ms).
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.insert_resource(AreaMaterials {
+            install: install.clone(),
+            library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            reported: 0,
+            enabled: true,
+            draw_distance: 150.0,
+            prop_budget: 500,
+            decode_budget: 24,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        });
+        world.spawn((
+            MainCamera,
+            Transform::from_translation(Vec3::ZERO),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(occlude);
+        // Prime last_view so subsequent runs are stationary.
+        sched.run(&mut world);
+        world.flush();
+
+        // Spawn 4 finished heavy tasks (>4 ms total absorb_with_images work across 4x8 512x512 maps)
+        let mut task_names = Vec::new();
+        for t in 0..4 {
+            let mut task_files = MemFiles::new();
+            let mut sw = SwLibrary::with_budget(TEXEL_BUDGET);
+            for k in 0..8 {
+                let mp = format!("resources/art/drain_{t}_{k}.mat");
+                let dp = format!("resources/art/drain_{t}_{k}_d.dds");
+                let xml = format!(
+                    r#"<Material><Derived>Uber</Derived><AlphaMode>None</AlphaMode>
+                    <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\drain_{t}_{k}_d</value></input>
+                    </Material>"#
+                );
+                task_files = task_files
+                    .file(&mp, xml)
+                    .file(&dp, make_dds_rgba(512, 512, |_, _| [t as u8 * 40, k as u8 * 25, 180, 255]));
+                assert!(sw.capped_maps_dyed(&task_files, &mp, PROP_MAX_SIDE, Maps::All, None).is_some());
+            }
+            let images = prebuild_prop_images(&sw);
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                DecodedPropMaterial { library: sw, images }
+            });
+            while !task.is_finished() {
+                std::thread::yield_now();
+            }
+            let name = format!("drain_task_{t}");
+            task_names.push(name.clone());
+            world.resource_mut::<AreaMaterials>().decoding.insert(name, task);
+        }
+
+        // Run stationary frames until all 4 finished tasks drain.
+        for _ in 0..16 {
+            if world.resource::<AreaMaterials>().decoding.is_empty() {
+                break;
+            }
+            sched.run(&mut world);
+            world.flush();
+        }
+        let area = world.resource::<AreaMaterials>();
+        assert!(area.decoding.is_empty(), "all tasks must drain while camera is stationary");
+        for name in &task_names {
+            assert!(area.decoded.contains(name), "missing drained task {name}");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stream_area_npcs_concurrent_worker_dedup_and_84_cloth_child_hierarchy() {
+        let (tmp, install) = make_temp_install("npc-conc-dedup");
+        let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
+        let (cloth_model, clo) = make_cloth_84_model(12);
+        let chest_model = make_test_grid_model("chest_conc", vec!["Root".into(), "Chest".into(), "Pelvis".into()], 16, 16);
+        let head_model = make_test_grid_model("head_conc", vec!["Head".into(), "Neck1".into()], 12, 12);
+
+        let chest_path = "/resources/art/dynamic/chest/conc_armor.gr2".to_string();
+        let head_path = "/resources/art/dynamic/head/conc_head.gr2".to_string();
+        let robe_path = "/resources/art/dynamic/robe/conc_skirt.gr2".to_string();
+
+        let mut prefetched_models = std::collections::HashMap::new();
+        prefetched_models.insert(
+            chest_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: chest_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            head_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: head_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            robe_path.clone(),
+            std::sync::Arc::new(viewer_bodies::PrefetchedGr2 {
+                model: cloth_model,
+                cloth: Some(clo),
+            }),
+        );
+
+        let look = viewer_bodies::AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "chest".into(),
+                        model: 1,
+                        mesh: chest_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![robe_path],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "head".into(),
+                        model: 2,
+                        mesh: head_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models,
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let spawner_a = Spawner {
+            name: "conc_a".into(),
+            path: "conc_a".into(),
+            fqn: "npc.conc.a".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [0.0, 0.0, -5.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let spawner_b = Spawner {
+            name: "conc_b".into(),
+            path: "conc_b".into(),
+            fqn: "npc.conc.b".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [12.0, 0.0, -5.0],
+            rotation: JQuat::IDENTITY,
+        };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(crate::config::new_game(false));
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::IDENTITY,
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Simulate two concurrent NpcLookRead worker tasks that BOTH saw empty `cached_mesh_keys`.
+        let mut reading = std::collections::HashMap::new();
+        for spn in [&spawner_a, &spawner_b] {
+            let set_c = set.clone();
+            let inst_c = install.clone();
+            let look_c = look.clone();
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let prepared = viewer_bodies::prepare_npc_geometry_with_set(
+                    &inst_c,
+                    &look_c,
+                    set_c,
+                    &Default::default(),
+                );
+                NpcLookRead {
+                    look: Ok(look_c),
+                    libraries: Vec::new(),
+                    skins: Vec::new(),
+                    images: Vec::new(),
+                    body: None,
+                    prepared: Some(prepared),
+                }
+            });
+            while !task.is_finished() {
+                std::thread::yield_now();
+            }
+            reading.insert(spn.name.clone(), task);
+        }
+
+        app.insert_resource(PendingAreaNpcs {
+            install,
+            catalog: std::sync::Arc::new(viewer::talk::PrototypeCatalog::default()),
+            pending: vec![spawner_a, spawner_b],
+            stream_radius: 65.0,
+            looks_enabled: true,
+            sets: std::collections::HashMap::from([("bmn".into(), Some(set))]),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            mesh_cache: viewer_bodies::OutfitMeshCache::default(),
+            reading,
+            read: Default::default(),
+            prepared: Default::default(),
+            first: Default::default(),
+            arrival: Default::default(),
+        });
+
+        app.add_systems(Update, stream_area_npcs);
+        app.add_systems(PostUpdate, viewer_bodies::bind_skins);
+
+        for _ in 0..32 {
+            app.update();
+            if app.world().resource::<PendingAreaNpcs>().pending.is_empty() {
+                break;
+            }
+        }
+        assert!(app.world().resource::<PendingAreaNpcs>().pending.is_empty());
+
+        // First NPC adds 2 non-cloth (chest + head) + 1 cloth = 3 meshes.
+        // Second concurrent NPC must reuse chest + head from mesh_cache and add ONLY 1 cloth mesh -> 4 total!
+        assert_eq!(
+            app.world().resource::<Assets<Mesh>>().len(),
+            4,
+            "concurrent workers must deduplicate non-cloth Mesh assets on main thread"
+        );
+
+        let mut bodies_q = app
+            .world_mut()
+            .query::<(Entity, &viewer_bodies::SkinnedBody, &Children)>();
+        let bodies: Vec<_> = bodies_q
+            .iter(app.world())
+            .map(|(root, body, children)| {
+                (
+                    root,
+                    body.cloth[0].joints.clone(),
+                    body.joints.clone(),
+                    body.pieces.clone(),
+                    children.iter().collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(bodies.len(), 2);
+        for (root, cloth_joints, all_joints, pieces, root_children) in bodies {
+            assert_eq!(cloth_joints.len(), 84);
+            for cj in &cloth_joints {
+                assert_eq!(
+                    app.world().get::<ChildOf>(*cj).map(|c| c.parent()),
+                    Some(root),
+                    "cloth joint must have ChildOf(root)"
+                );
+                assert!(root_children.contains(cj));
+            }
+            for j in &all_joints {
+                assert_eq!(
+                    app.world().get::<ChildOf>(*j).map(|c| c.parent()),
+                    Some(root),
+                    "skeleton/cloth joint must have ChildOf(root)"
+                );
+            }
+            for p in &pieces {
+                assert_eq!(
+                    app.world().get::<ChildOf>(*p).map(|c| c.parent()),
+                    Some(root),
+                    "skinned piece must have ChildOf(root)"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

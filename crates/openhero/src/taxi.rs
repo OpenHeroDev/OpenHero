@@ -90,6 +90,8 @@ pub(crate) struct Taxis {
     credits: i64,
     /// The HUD shows this character's credits.
     money_shown: bool,
+    /// Bumped whenever `terminals`, `discovered`, or `toon` reloads or mutates.
+    generation: u64,
 }
 
 impl Default for Taxis {
@@ -102,11 +104,16 @@ impl Default for Taxis {
             fresh: false,
             credits: START_CREDITS,
             money_shown: false,
+            generation: 0,
         }
     }
 }
 
 impl Taxis {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     fn by_id(&self, id: u64) -> Option<&Terminal> {
         self.terminals.iter().find(|t| t.id == id)
     }
@@ -221,6 +228,7 @@ pub(crate) fn track(
 ) {
     let toon = crate::story::current_toon();
     if taxis.toon != toon || (taxis.discovered.is_empty() && taxis.toon.is_none()) {
+        let toon_changed = taxis.toon != toon;
         taxis.toon = toon;
         taxis.credits = credits_path(toon)
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -238,6 +246,9 @@ pub(crate) fn track(
                     .collect()
             })
             .unwrap_or_default();
+        if toon_changed || !taxis.discovered.is_empty() {
+            taxis.generation = taxis.generation.wrapping_add(1);
+        }
     }
     let (Some(area), Some(install), Some(catalog)) = (area, install, catalog) else {
         return;
@@ -245,6 +256,7 @@ pub(crate) fn track(
     if taxis.area != area.id {
         taxis.area = area.id.clone();
         taxis.terminals = swtor_world::taxi::terminals(&install.0, &catalog.0, &area.id);
+        taxis.generation = taxis.generation.wrapping_add(1);
         if !taxis.terminals.is_empty() {
             info!(
                 "taxis: {} terminal(s) in area {}",
@@ -270,7 +282,9 @@ pub(crate) fn track(
             .min_by(|a, b| pad(a).distance(feet).total_cmp(&pad(b).distance(feet)))
             .map(|t| t.record.clone())
         {
-            taxis.discovered.insert(first);
+            if taxis.discovered.insert(first) {
+                taxis.generation = taxis.generation.wrapping_add(1);
+            }
             save_discovered(&taxis);
         }
     }
@@ -281,8 +295,12 @@ pub(crate) fn track(
         .map(|t| t.record.clone())
         .collect();
     if !found.is_empty() {
+        let mut added = false;
         for record in found {
-            taxis.discovered.insert(record);
+            added |= taxis.discovered.insert(record);
+        }
+        if added {
+            taxis.generation = taxis.generation.wrapping_add(1);
         }
         save_discovered(&taxis);
         game.log
@@ -334,6 +352,7 @@ pub(crate) fn open(
         return;
     }
     if taxis.discovered.insert(origin.record.clone()) {
+        taxis.generation = taxis.generation.wrapping_add(1);
         save_discovered(&taxis);
     }
     // The window draws the World Map's picture (`img://rtt_worldmap`): the
@@ -1195,6 +1214,15 @@ mod tests {
         assert_eq!(credits_text(10_000), "10,000");
         assert_eq!(credits_text(990), "990");
         assert_eq!(credits_text(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn generation_starts_at_zero_and_advances_on_mutation() {
+        let mut taxis = Taxis::default();
+        assert_eq!(taxis.generation(), 0);
+        assert!(taxis.discovered.insert("tax.tython.temple".into()));
+        taxis.generation = taxis.generation.wrapping_add(1);
+        assert_eq!(taxis.generation(), 1);
     }
 }
 

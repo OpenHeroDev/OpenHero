@@ -772,6 +772,10 @@ mod tests {
             root_motion: RootMotion::default(),
         });
         let map = viewer::model::match_bones(&skeleton, &clip);
+        let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+            &skeleton, &clip, &map, 0.0,
+        ));
+        let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         Arc::new(crate::AnimationSet {
             folder: "test".into(),
             skeleton: Arc::new(skeleton),
@@ -794,6 +798,8 @@ mod tests {
             strafe_right_bone: map.clone(),
             run_strafe_left_bone: map.clone(),
             run_strafe_right_bone: map,
+            rest_joint_transforms,
+            base_inverse_binds,
         })
     }
 

@@ -222,9 +222,6 @@ impl PropBudget {
     /// clutter never evicts rooms or floors when `max_visible` is tight; the
     /// rest are kept largest-looking first (diagonal over distance).
     pub fn select(&self, eye: [f32; 3], boxes: &[Box3], keep: &mut Vec<bool>) {
-        keep.clear();
-        keep.resize(boxes.len(), false);
-        let use_dist = self.draw_distance > 0.0;
         let cap_hint = if self.max_visible > 0 {
             boxes.len().min(self.max_visible * 2)
         } else {
@@ -232,6 +229,22 @@ impl PropBudget {
         };
         let mut structures: Vec<(usize, f32)> = Vec::with_capacity(cap_hint / 4);
         let mut props: Vec<(usize, f32)> = Vec::with_capacity(cap_hint);
+        self.select_with_scratch(eye, boxes, keep, &mut structures, &mut props);
+    }
+
+    fn select_with_scratch(
+        &self,
+        eye: [f32; 3],
+        boxes: &[Box3],
+        keep: &mut Vec<bool>,
+        structures: &mut Vec<(usize, f32)>,
+        props: &mut Vec<(usize, f32)>,
+    ) {
+        keep.clear();
+        keep.resize(boxes.len(), false);
+        structures.clear();
+        props.clear();
+        let use_dist = self.draw_distance > 0.0;
         for (i, b) in boxes.iter().enumerate() {
             let d2 = b.distance_sq(eye);
             let dx = (b.max[0] - b.min[0]).max(0.0);
@@ -260,7 +273,7 @@ impl PropBudget {
                 for &(idx, _) in &structures[self.max_visible..] {
                     keep[idx] = false;
                 }
-                for &(idx, _) in &props {
+                for &(idx, _) in props.iter() {
                     keep[idx] = false;
                 }
             } else {
@@ -274,6 +287,14 @@ impl PropBudget {
             }
         }
     }
+}
+
+/// Reusable scratch buffers for [`PropBudget::select_supported_into`].
+#[derive(Debug, Default)]
+pub struct SelectScratch {
+    structures: Vec<(usize, f32)>,
+    props: Vec<(usize, f32)>,
+    stack: Vec<u32>,
 }
 
 impl PropBudget {
@@ -303,6 +324,43 @@ impl PropBudget {
             }
         }
     }
+
+    /// [`PropBudget::select`], then also keeps every prop that holds up a
+    /// kept one (`graph`, from [`supports_into`]), reusing `keep` and `scratch`
+    /// allocations across frames.
+    pub fn select_supported_into(
+        &self,
+        eye: [f32; 3],
+        boxes: &[Box3],
+        graph: &SupportGraph,
+        keep: &mut Vec<bool>,
+        scratch: &mut SelectScratch,
+    ) {
+        self.select_with_scratch(
+            eye,
+            boxes,
+            keep,
+            &mut scratch.structures,
+            &mut scratch.props,
+        );
+        if graph.len() != boxes.len() {
+            return;
+        }
+        scratch.stack.clear();
+        for (i, &kept) in keep.iter().enumerate() {
+            if kept {
+                scratch.stack.push(i as u32);
+            }
+        }
+        while let Some(i) = scratch.stack.pop() {
+            for &s in graph.supports_of(i as usize) {
+                if !keep[s as usize] {
+                    keep[s as usize] = true;
+                    scratch.stack.push(s);
+                }
+            }
+        }
+    }
 }
 
 /// How far below a prop's base, and how far above it, another prop's top may
@@ -312,14 +370,54 @@ const SUPPORT_ABOVE: f32 = 1.5;
 /// XZ cell size of the grid [`supports`] searches, in metres.
 const SUPPORT_CELL: f32 = 4.0;
 
-/// For each box, the boxes that hold it up: a prop smaller than a structure
-/// (diagonal under 12 m, the ones a budget can drop) that lies under the
-/// box's middle and whose top ends near the box's base. A tree's planter, a
-/// lamp's plinth.
-pub fn supports(boxes: &[Box3]) -> Vec<Vec<u32>> {
+/// Flat compressed-sparse-row (CSR) support graph produced by [`supports_into`].
+#[derive(Debug, Default, Clone)]
+pub struct SupportGraph {
+    pub offsets: Vec<u32>,
+    pub targets: Vec<u32>,
+}
+
+impl SupportGraph {
+    /// Number of props in the graph.
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// Whether the graph holds no props.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Clears all edges without releasing the underlying allocations.
+    pub fn clear(&mut self) {
+        self.offsets.clear();
+        self.targets.clear();
+    }
+
+    /// Indices of props that support prop `idx`.
+    pub fn supports_of(&self, idx: usize) -> &[u32] {
+        let Some(&start) = self.offsets.get(idx) else {
+            return &[];
+        };
+        let Some(&end) = self.offsets.get(idx + 1) else {
+            return &[];
+        };
+        &self.targets[start as usize..end as usize]
+    }
+}
+
+/// Reusable scratch buffers for [`supports_into`], eliminating per-call
+/// `HashMap` and per-cell `Vec` allocations.
+#[derive(Debug, Default)]
+pub struct SupportScratch {
+    cells: Vec<((i32, i32), u32)>,
+}
+
+/// Builds the flat CSR [`SupportGraph`] for `boxes`, reusing `graph` and
+/// `scratch` allocations across rebuilds.
+pub fn supports_into(boxes: &[Box3], graph: &mut SupportGraph, scratch: &mut SupportScratch) {
     let cell = |v: f32| (v / SUPPORT_CELL).floor() as i32;
-    let mut grid: std::collections::HashMap<(i32, i32), Vec<u32>> =
-        std::collections::HashMap::new();
+    scratch.cells.clear();
     for (i, b) in boxes.iter().enumerate() {
         let d = [
             b.max[0] - b.min[0],
@@ -333,33 +431,52 @@ pub fn supports(boxes: &[Box3]) -> Vec<Vec<u32>> {
         }
         for x in cell(b.min[0])..=cell(b.max[0]) {
             for z in cell(b.min[2])..=cell(b.max[2]) {
-                grid.entry((x, z)).or_default().push(i as u32);
+                scratch.cells.push(((x, z), i as u32));
             }
         }
     }
-    boxes
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let (cx, cz) = ((a.min[0] + a.max[0]) * 0.5, (a.min[2] + a.max[2]) * 0.5);
-            let Some(near) = grid.get(&(cell(cx), cell(cz))) else {
-                return Vec::new();
-            };
-            near.iter()
-                .copied()
-                .filter(|&s| {
-                    let b = &boxes[s as usize];
-                    s as usize != i
-                        && b.min[0] <= cx
-                        && cx <= b.max[0]
-                        && b.min[2] <= cz
-                        && cz <= b.max[2]
-                        && b.min[1] < a.min[1]
-                        && b.max[1] >= a.min[1] - SUPPORT_BELOW
-                        && b.max[1] <= a.min[1] + SUPPORT_ABOVE
-                })
-                .collect()
-        })
+    scratch.cells.sort_unstable();
+
+    graph.offsets.clear();
+    graph.targets.clear();
+    graph.offsets.reserve(boxes.len() + 1);
+    graph.offsets.push(0);
+
+    for (i, a) in boxes.iter().enumerate() {
+        let (cx, cz) = ((a.min[0] + a.max[0]) * 0.5, (a.min[2] + a.max[2]) * 0.5);
+        let key = (cell(cx), cell(cz));
+        let start = scratch.cells.partition_point(|entry| entry.0 < key);
+        for &(entry_cell, s) in &scratch.cells[start..] {
+            if entry_cell != key {
+                break;
+            }
+            let b = &boxes[s as usize];
+            if s as usize != i
+                && b.min[0] <= cx
+                && cx <= b.max[0]
+                && b.min[2] <= cz
+                && cz <= b.max[2]
+                && b.min[1] < a.min[1]
+                && b.max[1] >= a.min[1] - SUPPORT_BELOW
+                && b.max[1] <= a.min[1] + SUPPORT_ABOVE
+            {
+                graph.targets.push(s);
+            }
+        }
+        graph.offsets.push(graph.targets.len() as u32);
+    }
+}
+
+/// For each box, the boxes that hold it up: a prop smaller than a structure
+/// (diagonal under 12 m, the ones a budget can drop) that lies under the
+/// box's middle and whose top ends near the box's base. A tree's planter, a
+/// lamp's plinth.
+pub fn supports(boxes: &[Box3]) -> Vec<Vec<u32>> {
+    let mut graph = SupportGraph::default();
+    let mut scratch = SupportScratch::default();
+    supports_into(boxes, &mut graph, &mut scratch);
+    (0..boxes.len())
+        .map(|i| graph.supports_of(i).to_vec())
         .collect()
 }
 
@@ -885,6 +1002,61 @@ pub fn occluders_in_frame(view: &View, props: &[(Box3, Option<Occluder>)]) -> Ve
         .collect()
 }
 
+/// Selects up to [`MAX_OCCLUDERS`] kept props that cover at least
+/// [`OCCLUDER_MIN_AREA`] of the frame, biggest first, writing their indices
+/// into `out` and reusing `chosen` and `out` buffers across frames.
+pub fn occluders_in_frame_into(
+    view: &View,
+    occluders: &[(Box3, Option<Occluder>)],
+    keep: &[bool],
+    chosen: &mut Vec<(f32, usize)>,
+    out: &mut Vec<usize>,
+) {
+    chosen.clear();
+    out.clear();
+    for (at, ((bounds, occluder), &kept)) in occluders.iter().zip(keep.iter()).enumerate() {
+        if !kept || occluder.is_none() {
+            continue;
+        }
+        let area = view.frame_area(bounds);
+        if area >= OCCLUDER_MIN_AREA {
+            chosen.push((area, at));
+        }
+    }
+    chosen.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.extend(chosen.iter().take(MAX_OCCLUDERS).map(|(_, at)| *at));
+}
+
+/// Same as [`occluders_in_frame_into`] for callers storing `bounds` and
+/// `occluders` in separate parallel slices.
+pub fn occluders_in_frame_split_into(
+    view: &View,
+    bounds: &[Box3],
+    occluders: &[Option<Occluder>],
+    keep: &[bool],
+    chosen: &mut Vec<(f32, usize)>,
+    out: &mut Vec<usize>,
+) {
+    chosen.clear();
+    out.clear();
+    for (at, ((bound, occluder), &kept)) in bounds
+        .iter()
+        .zip(occluders.iter())
+        .zip(keep.iter())
+        .enumerate()
+    {
+        if !kept || occluder.is_none() {
+            continue;
+        }
+        let area = view.frame_area(bound);
+        if area >= OCCLUDER_MIN_AREA {
+            chosen.push((area, at));
+        }
+    }
+    chosen.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.extend(chosen.iter().take(MAX_OCCLUDERS).map(|(_, at)| *at));
+}
+
 /// The box's edges, as pairs of corners.
 const EDGES: [(usize, usize); 12] = [
     (0, 1),
@@ -1298,5 +1470,442 @@ mod tests {
         }
         .select([0.0; 3], &boxes, &mut keep);
         assert_eq!(keep, vec![false, true]);
+    }
+
+    fn legacy_supports(boxes: &[Box3]) -> Vec<Vec<u32>> {
+        let cell = |v: f32| (v / SUPPORT_CELL).floor() as i32;
+        let mut grid: std::collections::HashMap<(i32, i32), Vec<u32>> =
+            std::collections::HashMap::new();
+        for (i, b) in boxes.iter().enumerate() {
+            let d = [
+                b.max[0] - b.min[0],
+                b.max[1] - b.min[1],
+                b.max[2] - b.min[2],
+            ];
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] >= 12.0 * 12.0
+                || !d.iter().all(|v| v.is_finite())
+            {
+                continue;
+            }
+            for x in cell(b.min[0])..=cell(b.max[0]) {
+                for z in cell(b.min[2])..=cell(b.max[2]) {
+                    grid.entry((x, z)).or_default().push(i as u32);
+                }
+            }
+        }
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let (cx, cz) = ((a.min[0] + a.max[0]) * 0.5, (a.min[2] + a.max[2]) * 0.5);
+                let Some(near) = grid.get(&(cell(cx), cell(cz))) else {
+                    return Vec::new();
+                };
+                near.iter()
+                    .copied()
+                    .filter(|&s| {
+                        let b = &boxes[s as usize];
+                        s as usize != i
+                            && b.min[0] <= cx
+                            && cx <= b.max[0]
+                            && b.min[2] <= cz
+                            && cz <= b.max[2]
+                            && b.min[1] < a.min[1]
+                            && b.max[1] >= a.min[1] - SUPPORT_BELOW
+                            && b.max[1] <= a.min[1] + SUPPORT_ABOVE
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn synthetic_multi_tier_scene(count: usize) -> (Vec<Box3>, Vec<(Box3, Option<Occluder>)>) {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut next_f32 = |lo: f32, hi: f32| -> f32 {
+            let t = ((next_u64() >> 40) as f32) / ((1u64 << 24) as f32);
+            lo + (hi - lo) * t
+        };
+
+        let mut boxes = Vec::with_capacity(count);
+        let mut props = Vec::with_capacity(count);
+        // Build stacked tiers (plinth -> planter -> tree/column) plus scattered props.
+        let stacks = count / 3;
+        for s in 0..stacks {
+            let x = ((s % 50) as f32 - 25.0) * 6.0 + next_f32(-0.5, 0.5);
+            let z = ((s / 50) as f32 - 25.0) * 6.0 + next_f32(-0.5, 0.5);
+            let plinth = Box3::new([x - 1.2, 0.0, z - 1.2], [x + 1.2, 1.0, z + 1.2]);
+            let planter = Box3::new([x - 0.8, 0.85, z - 0.8], [x + 0.8, 2.2, z + 0.8]);
+            let tree = Box3::new([x - 3.5, 2.0, z - 3.5], [x + 3.5, 16.0, z + 3.5]);
+            for (tier_idx, b) in [plinth, planter, tree].into_iter().enumerate() {
+                let occ = if tier_idx == 2 || (s % 7 == 0 && tier_idx == 0) {
+                    Some(Occluder::placed(&b, [0.0; 3], Quat::IDENTITY, [1.0; 3]))
+                } else {
+                    None
+                };
+                boxes.push(b);
+                props.push((b, occ));
+            }
+        }
+        while boxes.len() < count {
+            let x = next_f32(-180.0, 180.0);
+            let y = next_f32(0.0, 12.0);
+            let z = next_f32(-180.0, 180.0);
+            let hx = next_f32(0.3, 8.0);
+            let hy = next_f32(0.3, 8.0);
+            let hz = next_f32(0.3, 8.0);
+            let b = boxed([x, y, z], [hx, hy, hz]);
+            let occ = if hx * hy * hz > 12.0 {
+                Some(Occluder::placed(&b, [0.0; 3], Quat::IDENTITY, [1.0; 3]))
+            } else {
+                None
+            };
+            boxes.push(b);
+            props.push((b, occ));
+        }
+        (boxes, props)
+    }
+
+    #[test]
+    fn zero_alloc_occlusion_matches_legacy_bit_for_bit() {
+        let (boxes, props) = synthetic_multi_tier_scene(1500);
+        let legacy_held = legacy_supports(&boxes);
+        let mut graph = SupportGraph::default();
+        let mut support_scratch = SupportScratch::default();
+        supports_into(&boxes, &mut graph, &mut support_scratch);
+        assert_eq!(graph.len(), boxes.len());
+        for (i, expected) in legacy_held.iter().enumerate() {
+            assert_eq!(graph.supports_of(i), expected.as_slice(), "prop {i}");
+        }
+
+        let eyes = [
+            [0.0, 2.0, 0.0],
+            [45.0, 5.0, -35.0],
+            [-80.0, 12.0, 60.0],
+        ];
+        let budgets = [
+            PropBudget {
+                draw_distance: 100.0,
+                max_visible: 350,
+            },
+            PropBudget {
+                draw_distance: 60.0,
+                max_visible: 120,
+            },
+            PropBudget {
+                draw_distance: 0.0,
+                max_visible: 400,
+            },
+        ];
+
+        let mut select_scratch = SelectScratch::default();
+        let mut legacy_keep = Vec::new();
+        let mut fast_keep = Vec::new();
+        let mut chosen = Vec::new();
+        let mut fast_occluders = Vec::new();
+        let mut split_occluders = Vec::new();
+        let split_bounds: Vec<Box3> = props.iter().map(|(b, _)| *b).collect();
+        let split_occ: Vec<Option<Occluder>> = props.iter().map(|(_, o)| *o).collect();
+
+        for &eye in &eyes {
+            let view = View {
+                eye,
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
+                forward: [0.0, 0.0, -1.0],
+                fov_y: 60.0,
+                aspect: 16.0 / 9.0,
+            };
+            for &budget in &budgets {
+                budget.select_supported(eye, &boxes, &legacy_held, &mut legacy_keep);
+                budget.select_supported_into(
+                    eye,
+                    &boxes,
+                    &graph,
+                    &mut fast_keep,
+                    &mut select_scratch,
+                );
+                assert_eq!(fast_keep, legacy_keep);
+
+                let filtered: Vec<(Box3, Option<Occluder>)> = props
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| legacy_keep[*i])
+                    .map(|(_, p)| *p)
+                    .collect();
+                let kept_indices: Vec<usize> = (0..boxes.len())
+                    .filter(|&i| legacy_keep[i])
+                    .collect();
+                let legacy_occluders: Vec<usize> = occluders_in_frame(&view, &filtered)
+                    .into_iter()
+                    .map(|filtered_idx| kept_indices[filtered_idx])
+                    .collect();
+
+                occluders_in_frame_into(
+                    &view,
+                    &props,
+                    &fast_keep,
+                    &mut chosen,
+                    &mut fast_occluders,
+                );
+                occluders_in_frame_split_into(
+                    &view,
+                    &split_bounds,
+                    &split_occ,
+                    &fast_keep,
+                    &mut chosen,
+                    &mut split_occluders,
+                );
+                assert_eq!(fast_occluders, legacy_occluders);
+                assert_eq!(split_occluders, legacy_occluders);
+            }
+        }
+    }
+
+    #[test]
+    fn support_graph_and_selection_benchmark_15000_props() {
+        let (boxes, props) = synthetic_multi_tier_scene(15_000);
+        let eye = [12.0, 3.0, -18.0];
+        let view = View {
+            eye,
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            fov_y: 60.0,
+            aspect: 16.0 / 9.0,
+        };
+        let budget = PropBudget {
+            draw_distance: 150.0,
+            max_visible: 2500,
+        };
+
+        let t_legacy_sup = std::time::Instant::now();
+        let legacy_held = legacy_supports(&boxes);
+        let legacy_sup_ms = t_legacy_sup.elapsed().as_secs_f64() * 1000.0;
+
+        let mut graph = SupportGraph::default();
+        let mut support_scratch = SupportScratch::default();
+        // Warm scratch once, then measure steady-state rebuild.
+        supports_into(&boxes, &mut graph, &mut support_scratch);
+        let t_fast_sup = std::time::Instant::now();
+        supports_into(&boxes, &mut graph, &mut support_scratch);
+        let fast_sup_ms = t_fast_sup.elapsed().as_secs_f64() * 1000.0;
+
+        let mut legacy_keep = Vec::new();
+        let t_legacy_sel = std::time::Instant::now();
+        budget.select_supported(eye, &boxes, &legacy_held, &mut legacy_keep);
+        let legacy_sel_ms = t_legacy_sel.elapsed().as_secs_f64() * 1000.0;
+
+        let mut fast_keep = Vec::new();
+        let mut select_scratch = SelectScratch::default();
+        let mut chosen = Vec::new();
+        let mut occ_out = Vec::new();
+        budget.select_supported_into(eye, &boxes, &graph, &mut fast_keep, &mut select_scratch);
+        occluders_in_frame_into(&view, &props, &fast_keep, &mut chosen, &mut occ_out);
+
+        let t_fast_sel = std::time::Instant::now();
+        budget.select_supported_into(eye, &boxes, &graph, &mut fast_keep, &mut select_scratch);
+        occluders_in_frame_into(&view, &props, &fast_keep, &mut chosen, &mut occ_out);
+        let fast_sel_ms = t_fast_sel.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(fast_keep, legacy_keep);
+        assert!(graph.len() == 15_000);
+        eprintln!(
+            "occlusion 15k props: legacy_supports={legacy_sup_ms:.3} ms, fast_supports={fast_sup_ms:.3} ms, legacy_select={legacy_sel_ms:.3} ms, fast_select+occluders={fast_sel_ms:.3} ms"
+        );
+    }
+
+    #[test]
+    fn support_graph_and_selection_boundary_differential_fuzz() {
+        let view = looking();
+
+        // 1. Empty slice
+        let mut graph = SupportGraph::default();
+        let mut sup_scratch = SupportScratch::default();
+        supports_into(&[], &mut graph, &mut sup_scratch);
+        assert!(graph.is_empty());
+        let mut keep = Vec::new();
+        let mut sel_scratch = SelectScratch::default();
+        PropBudget {
+            draw_distance: 100.0,
+            max_visible: 10,
+        }
+        .select_supported_into([0.0; 3], &[], &graph, &mut keep, &mut sel_scratch);
+        assert!(keep.is_empty());
+
+        // 2. Boundary boxes: NaN, Inf, inverted/degenerate, exact 12m threshold,
+        //    exact SUPPORT_CELL=4.0 boundaries, negative coordinates, duplicates,
+        //    and exact SUPPORT_BELOW=0.3 / SUPPORT_ABOVE=1.5 boundaries.
+        let boundary_boxes = vec![
+            // Base planter at exact negative cell boundary [-4.0, 0.0, -4.0]..[0.0, 1.0, 0.0] (diag < 12)
+            Box3::new([-4.0, 0.0, -4.0], [0.0, 1.0, 0.0]),
+            // Duplicate of planter 0
+            Box3::new([-4.0, 0.0, -4.0], [0.0, 1.0, 0.0]),
+            // Supported at exact SUPPORT_BELOW (min_y = 1.0 + 0.3 = 1.3; planter max_y = 1.0 >= 1.3 - 0.3)
+            Box3::new([-2.5, 1.29, -2.5], [-1.5, 3.0, -1.5]),
+            // Supported at exact SUPPORT_ABOVE (min_y = 0.05; planter max_y = 1.0 <= 0.05 + 1.5)
+            Box3::new([-2.5, 0.05, -2.5], [-1.5, 2.0, -1.5]),
+            // Too high above planter (min_y = 1.35 > 1.0 + 0.3)
+            Box3::new([-2.5, 1.35, -2.5], [-1.5, 3.0, -1.5]),
+            // Diagonal just below 12m (11.9, 0, 0) -> can act as supporter
+            Box3::new([4.0, 0.0, 4.0], [15.9, 1.0, 4.5]),
+            // Diagonal exactly 12m (12.0, 0, 0) -> structure, cannot act as supporter
+            Box3::new([4.0, 0.0, 8.0], [16.0, 0.0, 8.0]),
+            // Prop resting on the 12m structure (must NOT be supported by it)
+            Box3::new([9.0, 0.5, 7.5], [11.0, 2.5, 8.5]),
+            // Prop resting on the 11.9m prop (MUST be supported by it)
+            Box3::new([9.0, 1.1, 4.0], [11.0, 3.0, 4.5]),
+            // Inverted / degenerate box (min > max)
+            Box3::new([2.0, 2.0, 2.0], [1.0, 1.0, 1.0]),
+            // Inverted huge box (diag^2 >= 144)
+            Box3::new([0.0, 0.0, 0.0], [-20.0, 0.0, 0.0]),
+            // NaN and Inf boxes
+            Box3::new([f32::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            Box3::new([f32::NEG_INFINITY, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            Box3::new([0.0, 0.0, 0.0], [f32::INFINITY, 1.0, 1.0]),
+        ];
+
+        let legacy_boundary = legacy_supports(&boundary_boxes);
+        supports_into(&boundary_boxes, &mut graph, &mut sup_scratch);
+        for (i, expected) in legacy_boundary.iter().enumerate() {
+            assert_eq!(graph.supports_of(i), expected.as_slice(), "boundary prop {i}");
+        }
+        assert!(graph.supports_of(7).is_empty(), "exact 12m box must not support");
+        assert_eq!(graph.supports_of(8), &[5], "11.9m box must support");
+
+        // Verify select_supported_into matches select_supported across valid non-NaN/non-inverted
+        // boundary boxes (including Inf, negative coords, exact 12m threshold, and max_visible=1).
+        let valid_boundary_boxes: Vec<Box3> = boundary_boxes
+            .iter()
+            .copied()
+            .filter(|b| !b.is_empty() && b.min.iter().chain(&b.max).all(|v| !v.is_nan()))
+            .collect();
+        let legacy_valid_boundary = legacy_supports(&valid_boundary_boxes);
+        supports_into(&valid_boundary_boxes, &mut graph, &mut sup_scratch);
+        let mut leg_keep = Vec::new();
+        for budget in [
+            PropBudget {
+                draw_distance: 50.0,
+                max_visible: 1,
+            },
+            PropBudget {
+                draw_distance: 0.0,
+                max_visible: 3,
+            },
+            PropBudget {
+                draw_distance: 20.0,
+                max_visible: 0,
+            },
+        ] {
+            budget.select_supported(
+                [0.0, 1.0, 0.0],
+                &valid_boundary_boxes,
+                &legacy_valid_boundary,
+                &mut leg_keep,
+            );
+            budget.select_supported_into(
+                [0.0, 1.0, 0.0],
+                &valid_boundary_boxes,
+                &graph,
+                &mut keep,
+                &mut sel_scratch,
+            );
+            assert_eq!(keep, leg_keep, "boundary budget mismatch {budget:?}");
+        }
+
+        // 3. Deterministic 500-box fuzz across cell boundaries and negative coords
+        let mut seed: u64 = 0x517c_c1b7_2722_0a95;
+        let mut next_u64 = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut next_f32 = |lo: f32, hi: f32| -> f32 {
+            let t = ((next_u64() >> 40) as f32) / ((1u64 << 24) as f32);
+            lo + (hi - lo) * t
+        };
+
+        let mut fuzz_boxes = Vec::with_capacity(500);
+        let mut fuzz_occ = Vec::with_capacity(500);
+        for i in 0..500 {
+            let x = if i % 5 == 0 {
+                // Snap near SUPPORT_CELL boundaries (-8, -4, 0, 4, 8)
+                ((i % 5) as f32 - 2.0) * 4.0 + next_f32(-0.05, 0.05)
+            } else {
+                next_f32(-40.0, 40.0)
+            };
+            let y = next_f32(-2.0, 8.0);
+            let z = next_f32(-40.0, 40.0);
+            let hx = next_f32(0.1, 7.5);
+            let hy = next_f32(0.1, 6.0);
+            let hz = next_f32(0.1, 7.5);
+            let b = boxed([x, y, z], [hx, hy, hz]);
+            fuzz_boxes.push(b);
+            fuzz_occ.push((i % 4 == 0).then(|| Occluder::placed(&b, [0.0; 3], Quat::IDENTITY, [1.0; 3])));
+        }
+
+        let leg_fuzz = legacy_supports(&fuzz_boxes);
+        supports_into(&fuzz_boxes, &mut graph, &mut sup_scratch);
+        for (i, expected) in leg_fuzz.iter().enumerate() {
+            assert_eq!(graph.supports_of(i), expected.as_slice(), "fuzz prop {i}");
+        }
+
+        // Verify warmed buffers incur zero reallocations on repeated identical-size runs.
+        let mut chosen = Vec::new();
+        let mut occ_out = Vec::new();
+        let cap_offsets = graph.offsets.capacity();
+        let cap_targets = graph.targets.capacity();
+        let cap_cells = sup_scratch.cells.capacity();
+        supports_into(&fuzz_boxes, &mut graph, &mut sup_scratch);
+        assert_eq!(graph.offsets.capacity(), cap_offsets);
+        assert_eq!(graph.targets.capacity(), cap_targets);
+        assert_eq!(sup_scratch.cells.capacity(), cap_cells);
+
+        let fuzz_props: Vec<(Box3, Option<Occluder>)> =
+            fuzz_boxes.iter().copied().zip(fuzz_occ.iter().copied()).collect();
+        for max_visible in [1usize, 2, 10, 50, 200, 0] {
+            let budget = PropBudget {
+                draw_distance: 35.0,
+                max_visible,
+            };
+            budget.select_supported([0.0, 1.5, 0.0], &fuzz_boxes, &leg_fuzz, &mut leg_keep);
+            budget.select_supported_into(
+                [0.0, 1.5, 0.0],
+                &fuzz_boxes,
+                &graph,
+                &mut keep,
+                &mut sel_scratch,
+            );
+            assert_eq!(keep, leg_keep);
+
+            let filtered: Vec<(Box3, Option<Occluder>)> = fuzz_props
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| leg_keep[*i])
+                .map(|(_, p)| *p)
+                .collect();
+            let kept_indices: Vec<usize> = (0..fuzz_boxes.len())
+                .filter(|&i| leg_keep[i])
+                .collect();
+            let leg_occluders: Vec<usize> = occluders_in_frame(&view, &filtered)
+                .into_iter()
+                .map(|fi| kept_indices[fi])
+                .collect();
+            occluders_in_frame_split_into(
+                &view,
+                &fuzz_boxes,
+                &fuzz_occ,
+                &keep,
+                &mut chosen,
+                &mut occ_out,
+            );
+            assert_eq!(occ_out, leg_occluders);
+        }
     }
 }

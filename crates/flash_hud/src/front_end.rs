@@ -65,6 +65,20 @@ pub fn set_answer(key: &str, value: Value) {
     }
 }
 
+/// Sets or clears (`Value::Undefined`) many answers under a single lock.
+pub fn set_answers_batch(entries: impl IntoIterator<Item = (String, Value)>) {
+    if let Ok(mut slot) = ANSWERS.lock() {
+        let map = slot.get_or_insert_with(HashMap::new);
+        for (key, value) in entries {
+            if matches!(value, Value::Undefined) {
+                map.remove(&key);
+            } else {
+                map.insert(key, value);
+            }
+        }
+    }
+}
+
 /// A host function asked first for every call, on the HUD's own thread,
 /// as the movie makes it: for answers that follow what the movie just did,
 /// such as the creator's styles after it picks a class.
@@ -255,5 +269,54 @@ impl Typing {
             Typing::Right => KeyInput::Control(TextControlCode::MoveRight),
             Typing::Enter => KeyInput::Control(TextControlCode::Enter),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_answers_batch_inserts_overwrites_and_removes_undefined() {
+        let k1 = "testBatchNoteData:101".to_string();
+        let k2 = "testBatchNoteText:102".to_string();
+        let k3 = "testBatchNoteData:103".to_string();
+        set_answer(&k3, Value::Number(9.0));
+        set_answers_batch([
+            (k1.clone(), Value::Number(12.5)),
+            (k2.clone(), Value::String("Jedi Temple".into())),
+            (k3.clone(), Value::Undefined),
+        ]);
+        assert_eq!(host_answer(&k1, &[]), Some(Value::Number(12.5)));
+        assert_eq!(
+            host_answer(&k2, &[]),
+            Some(Value::String("Jedi Temple".into()))
+        );
+        assert_eq!(host_answer(&k3, &[]), None);
+        // Clean up test keys.
+        set_answers_batch([
+            (k1, Value::Undefined),
+            (k2, Value::Undefined),
+        ]);
+    }
+
+    #[test]
+    fn set_answers_batch_preserves_in_batch_order_on_duplicate_keys() {
+        let k_remove_after = "testBatchOrder:1".to_string();
+        let k_revive_after = "testBatchOrder:2".to_string();
+        set_answer(&k_revive_after, Value::Number(1.0));
+        set_answers_batch([
+            (k_remove_after.clone(), Value::Number(10.0)),
+            (k_remove_after.clone(), Value::Number(20.0)),
+            (k_remove_after.clone(), Value::Undefined),
+            (k_revive_after.clone(), Value::Undefined),
+            (k_revive_after.clone(), Value::String("revived".into())),
+        ]);
+        assert_eq!(host_answer(&k_remove_after, &[]), None);
+        assert_eq!(
+            host_answer(&k_revive_after, &[]),
+            Some(Value::String("revived".into()))
+        );
+        set_answers_batch([(k_revive_after, Value::Undefined)]);
     }
 }

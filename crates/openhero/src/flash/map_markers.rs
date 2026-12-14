@@ -23,31 +23,15 @@ use swtor_world::quests::{MapTarget, Mission, MissionTask, Missions};
 
 use super::panel_data::MapMarker;
 
-/// Whether `name` is the name of one of `missions`, remembered for the
-/// missions read: `Missions::find` walks every mission for a name it does
-/// not hold, and the map asked again for each of the page's notes every
-/// frame (36-100 ms a frame).
+/// Whether `name` is the name of one of `missions`, checked in O(1) via
+/// [`Missions::contains_name_ignore_ascii_case`].
 fn names_mission(missions: &Missions, name: &str) -> bool {
-    type Seen = (usize, usize, HashMap<String, bool>);
-    static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> =
-        std::sync::LazyLock::new(Default::default);
-    let which = (std::ptr::from_ref(missions) as usize, missions.len());
-    let Ok(mut seen) = SEEN.lock() else {
-        return missions
-            .find(name)
-            .is_some_and(|f| f.name.eq_ignore_ascii_case(name));
-    };
-    if (seen.0, seen.1) != which {
-        *seen = (which.0, which.1, HashMap::new());
-    }
-    if let Some(known) = seen.2.get(name) {
-        return *known;
-    }
-    let known = missions
-        .find(name)
-        .is_some_and(|f| f.name.eq_ignore_ascii_case(name));
-    seen.2.insert(name.to_string(), known);
-    known
+    missions.contains_name_ignore_ascii_case(name)
+}
+
+fn note_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("OPENHERO_NOTE_LOG").is_ok_and(|v| v == "1"))
 }
 
 /// Ids for markers that are not area notes (NPCs).
@@ -69,7 +53,7 @@ pub(crate) struct Live<'a> {
     pub log: &'a sim::quests::Log,
     pub npcs: &'a [viewer::Npc],
     /// Living foes, with their record and where they are (metres).
-    pub foes: Vec<(String, Vec3)>,
+    pub foes: &'a [(&'a str, Vec3)],
     /// Whether the character has been to a taxi terminal (`tax.*` id).
     pub knows_taxi: &'a dyn Fn(u64) -> bool,
     /// The player's class, as the data names class folders (`jedi_knight`).
@@ -81,7 +65,7 @@ pub(crate) struct Live<'a> {
     /// Where the area's placed things stand (metres), by the spawner or
     /// encounter that places them and by their own record, for the
     /// targets a task names ([`MapTarget`]).
-    pub spots: Vec<(String, Vec3)>,
+    pub spots: &'a [(&'a str, Vec3)],
 }
 
 /// A mission giver's frame: a class mission's story variant, a repeatable
@@ -167,7 +151,7 @@ fn hunting_radius(
     task: &MissionTask,
     h: &Held<'_>,
     missions: &Missions,
-    foes: &[(String, Vec3)],
+    foes: &[(&str, Vec3)],
 ) -> f32 {
     let farthest = foes
         .iter()
@@ -233,7 +217,7 @@ pub(crate) fn collect_with_npcs(
     };
     // `OPENHERO_NOTE_LOG=1`: the held missions' notes in the area, each
     // time what decides them changes.
-    if std::env::var("OPENHERO_NOTE_LOG").is_ok_and(|v| v == "1") {
+    if note_log_enabled() {
         static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         let lines: Vec<String> = live
             .notes
@@ -379,13 +363,13 @@ pub(crate) fn collect_with_npcs(
             )
         } else if !task.kills.is_empty() {
             let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
-                hunting_radius(at, task, h, m, &live.foes)
+                hunting_radius(at, task, h, m, live.foes)
             });
             (format!("QuestArea{suffix}"), radius)
         } else {
             (format!("QuestNpcEnd{suffix}"), 0.0)
         };
-        if std::env::var("OPENHERO_NOTE_LOG").is_ok_and(|v| v == "1") {
+        if note_log_enabled() {
             static LAST: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(vec![]);
             let key = (note.id, format!("{frame} {radius:.0}"));
             if let Ok(mut last) = LAST.lock()
@@ -441,7 +425,7 @@ pub(crate) fn collect_with_npcs(
                     (format!("QuestNpcEnd{story}"), 0.0)
                 } else {
                     let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
-                        hunting_radius(at, task, h, m, &live.foes)
+                        hunting_radius(at, task, h, m, live.foes)
                     });
                     (format!("QuestArea{story}"), radius)
                 };
@@ -573,12 +557,12 @@ mod tests {
             missions: None,
             log: &log,
             npcs: &[],
-            foes: Vec::new(),
+            foes: &[],
             knows_taxi: &knows,
             class: Some("jedi_knight"),
             offers: &offers,
             level: 1,
-            spots: Vec::new(),
+            spots: &[],
         };
         let (world, mini) = collect(&live);
         let frames: Vec<&str> = world.iter().map(|m| m.icon_frame.as_str()).collect();
@@ -611,5 +595,72 @@ mod tests {
         assert_eq!(giver_frame(&[&daily], 1), Some("QuestNpcGrantRepeat"));
         assert_eq!(giver_frame(&[&side], 1), None, "too high a level yet");
         assert_eq!(giver_frame(&[], 50), None);
+    }
+
+    #[test]
+    fn borrowed_live_collects_mission_targets_spots_and_taxis() {
+        use swtor_world::quests::{MissionStep, MissionTask};
+        let mission = Mission {
+            id: 0xe000_0000_0000_0042,
+            name: "qst.tython.raider_hunt".into(),
+            class_quest: true,
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 1,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: fmt_swtor::qst::task_key(1, 1, 1),
+                    count: 1,
+                    text: Some("Defeat Raiders".into()),
+                    kills: vec![0xaa],
+                    map_targets: vec![MapTarget::Spawner {
+                        spawner: "spn.raider_camp".into(),
+                        record: "npc.raider".into(),
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![mission]);
+        let mut log = sim::quests::Log::default();
+        log.take(0xe000_0000_0000_0042);
+
+        let notes = vec![
+            note("mpn.location.tython.taxi.temple", "Taxi", [0.0, 0.0, 0.0]),
+            note("mpn.tython.raider_hunt.camp", "QuestCircle", [20.0, 0.0, 0.0]),
+        ];
+        let overworld = vec!["map_tython_overworld".to_string()];
+        let offers = |_: &viewer::Npc| Vec::new();
+        let foes = [("npc.raider", Vec3::new(35.0, 0.0, 0.0))];
+        let spots = [("spn.raider_camp", Vec3::new(30.0, 0.0, 0.0))];
+
+        let known_false = |_: u64| false;
+        let live_undiscovered = Live {
+            notes: &notes,
+            page: Some(&overworld),
+            missions: Some(&missions),
+            log: &log,
+            npcs: &[],
+            foes: &foes,
+            knows_taxi: &known_false,
+            class: Some("jedi_knight"),
+            offers: &offers,
+            level: 1,
+            spots: &spots,
+        };
+        let (world_a, mini_a) = collect(&live_undiscovered);
+        assert_eq!(world_a.len(), mini_a.len());
+        assert_eq!(world_a[0].icon_frame, "TaxiUndiscovered");
+        assert!(world_a.iter().any(|m| m.icon_frame == "QuestAreaStory"));
+
+        let known_true = |_: u64| true;
+        let live_discovered = Live {
+            knows_taxi: &known_true,
+            ..live_undiscovered
+        };
+        let (world_b, _) = collect(&live_discovered);
+        assert_eq!(world_b[0].icon_frame, "Taxi");
     }
 }

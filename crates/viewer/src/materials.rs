@@ -186,6 +186,98 @@ pub fn decode_named_maps(install: &Install, name: &str) -> swtor_world::material
     library
 }
 
+/// A prop material's decoded maps paired with worker-prebuilt Bevy [`Image`]
+/// mip chains, ready for [`Library::absorb_with_images`] on the main thread.
+pub struct DecodedPropMaterial {
+    pub library: swtor_world::materials::Library,
+    pub images: Vec<((usize, bool), Image)>,
+}
+
+/// Prebuilds Bevy [`Image`] mip chains for every CPU-decoded map in `library`
+/// using the exact [`MipPolicy`] and color-space linearity that [`Library::named`]
+/// applies on the main thread, deduplicating `(decoded_key(map), linear)` and
+/// warming `decoded_key` / `gpu_texture_key` on the calling thread.
+pub fn prebuild_prop_images(library: &swtor_world::materials::Library) -> Vec<((usize, bool), Image)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |map: &Arc<Decoded>, linear: bool, policy: MipPolicy| {
+        let key = (decoded_key(map), linear);
+        if seen.insert(key) {
+            out.push((
+                key,
+                build_image_with_usages(map, linear, policy, RenderAssetUsages::RENDER_WORLD),
+            ));
+        }
+    };
+    for resolved in library.resolved_materials() {
+        let diffuse_linear = resolved.shader.is_character();
+        if let Some(normal) = &resolved.normal {
+            push(normal, true, MipPolicy::Normal);
+        }
+        if let Some(gpu) = &resolved.diffuse_gpu {
+            let _ = gpu_texture_key(gpu);
+        } else if let Some(diffuse) = &resolved.diffuse {
+            let diffuse_policy = if diffuse_linear {
+                MipPolicy::CharacterColor
+            } else {
+                MipPolicy::WorldColor
+            };
+            push(diffuse, diffuse_linear, diffuse_policy);
+        }
+        if let Some(emissive_gpu) = &resolved.emissive_gpu {
+            let _ = gpu_texture_key(emissive_gpu);
+        } else if let Some(emissive) = &resolved.emissive {
+            let emissive_policy = if diffuse_linear {
+                MipPolicy::LinearData
+            } else {
+                MipPolicy::WorldColor
+            };
+            push(emissive, diffuse_linear, emissive_policy);
+        }
+        for map in [
+            &resolved.roughness,
+            &resolved.gloss,
+            &resolved.raw_rotation,
+            &resolved.palette_mask,
+            &resolved.direction,
+            &resolved.age_map,
+            &resolved.wrinkle_map,
+            &resolved.wrinkle_mask,
+            &resolved.animated_texture1,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            push(map, true, MipPolicy::LinearData);
+        }
+        if let Some(layers) = &resolved.layers {
+            for map in [&layers.layer1, &layers.layer2, &layers.fresnel]
+                .into_iter()
+                .flatten()
+            {
+                push(map, true, MipPolicy::LinearData);
+            }
+        }
+        if let Some(vfx) = &resolved.vfx_layers {
+            for map in [&vfx.rotation_map1, &vfx.layer2, &vfx.layer3]
+                .into_iter()
+                .flatten()
+            {
+                push(map, true, MipPolicy::LinearData);
+            }
+        }
+    }
+    out
+}
+
+/// Decodes a prop material's maps and prebuilds its Bevy [`Image`] mip chains
+/// off the main thread so `occlude` only absorbs and registers handles.
+pub fn decode_named_maps_with_images(install: &Install, name: &str) -> DecodedPropMaterial {
+    let library = decode_named_maps(install, name);
+    let images = prebuild_prop_images(&library);
+    DecodedPropMaterial { library, images }
+}
+
 /// The handles one run has made: each material and each image once, by the
 /// file and cap it came from.
 pub struct Library {

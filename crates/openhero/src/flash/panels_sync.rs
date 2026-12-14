@@ -5,8 +5,8 @@ use flash_hud::Value;
 use viewer_hud::TalkScene as _;
 
 use super::maps::{
-    MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, SMALLMAP_SIZE, WORLDMAP_SIZE, load_area_map_cache,
-    render_area_worldmap, render_minimap, render_radar,
+    MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, SMALLMAP_SIZE, WORLDMAP_SIZE, cached_radar,
+    load_area_map_cache, render_area_worldmap, render_minimap,
 };
 use super::{Feed, Overlay, PLAYER_ID, SLOT_ABILITY, inventory_ui, map_markers, panel_data};
 
@@ -493,6 +493,168 @@ fn player_class(g: &crate::Game) -> String {
     })
 }
 
+pub(super) struct CachedMapMarkers {
+    last_input_key: Option<u64>,
+    world: Vec<panel_data::MapMarker>,
+    mini: Vec<panel_data::MapMarker>,
+    notes_hash: u64,
+}
+
+impl Default for CachedMapMarkers {
+    fn default() -> Self {
+        Self {
+            last_input_key: None,
+            world: Vec::new(),
+            mini: Vec::new(),
+            notes_hash: 0,
+        }
+    }
+}
+
+type CodexTask = Option<(
+    String,
+    bevy::tasks::Task<(
+        Vec<flash_hud::panels::CodexCategoryEntry>,
+        Vec<flash_hud::panels::CodexEntry>,
+    )>,
+)>;
+
+fn step_codex_task(
+    codex_task: &mut CodexTask,
+    last_codex_area: &mut Option<String>,
+    wanted_area_name: &str,
+    spawn_task: impl FnOnce(&str) -> bevy::tasks::Task<(
+        Vec<flash_hud::panels::CodexCategoryEntry>,
+        Vec<flash_hud::panels::CodexEntry>,
+    )>,
+) -> Option<(
+    Vec<flash_hud::panels::CodexCategoryEntry>,
+    Vec<flash_hud::panels::CodexEntry>,
+)> {
+    if last_codex_area.as_deref() == Some(wanted_area_name) {
+        *codex_task = None;
+        return None;
+    }
+    if codex_task
+        .as_ref()
+        .is_some_and(|(area_name, _)| area_name != wanted_area_name)
+    {
+        *codex_task = None;
+    }
+    let (_, task) = codex_task
+        .get_or_insert_with(|| (wanted_area_name.to_string(), spawn_task(wanted_area_name)));
+    let (cats, entries) = bevy::tasks::block_on(bevy::tasks::poll_once(task))?;
+    let (task_area, _) = codex_task.take()?;
+    *last_codex_area = Some(task_area);
+    Some((cats, entries))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_markers_input_key(
+    area_changed: bool,
+    map_loaded: bool,
+    page_changed: bool,
+    map_page: Option<usize>,
+    missions_hash: u64,
+    npc_key: u64,
+    taxis_gen: Option<u64>,
+    game: &crate::Game,
+    walk: &crate::Walk,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    area_changed.hash(&mut h);
+    map_loaded.hash(&mut h);
+    page_changed.hash(&mut h);
+    map_page.hash(&mut h);
+    missions_hash.hash(&mut h);
+    npc_key.hash(&mut h);
+    taxis_gen.hash(&mut h);
+    game.destroyed_objects.len().hash(&mut h);
+    game.interactables.len().hash(&mut h);
+
+    let mut foe_count = 0usize;
+    let mut foe_xor = 0u64;
+    let mut foe_sum = 0u64;
+    for id in game.foe_records.keys() {
+        let Some(u) = game.world.unit(*id).filter(|u| u.alive()) else {
+            continue;
+        };
+        let at = walk
+            .foes
+            .get(id)
+            .map(|f| viewer::area_to_bevy(f.motion.feet))
+            .unwrap_or_else(|| viewer::to_bevy(u.position));
+        let qx = (at.x * 0.5).round() as i32;
+        let qz = (at.z * 0.5).round() as i32;
+        let mut item = std::collections::hash_map::DefaultHasher::new();
+        id.0.hash(&mut item);
+        qx.hash(&mut item);
+        qz.hash(&mut item);
+        let v = item.finish();
+        foe_count += 1;
+        foe_xor ^= v;
+        foe_sum = foe_sum.wrapping_add(v);
+    }
+    foe_count.hash(&mut h);
+    foe_xor.hash(&mut h);
+    foe_sum.hash(&mut h);
+
+    let mut spawner_count = 0usize;
+    let mut spawner_xor = 0u64;
+    let mut spawner_sum = 0u64;
+    for id in game.foe_spawners.keys() {
+        let Some(u) = game.world.unit(*id).filter(|u| u.alive()) else {
+            continue;
+        };
+        let at = viewer::to_bevy(u.position);
+        let qx = (at.x * 0.5).round() as i32;
+        let qz = (at.z * 0.5).round() as i32;
+        let mut item = std::collections::hash_map::DefaultHasher::new();
+        id.0.hash(&mut item);
+        qx.hash(&mut item);
+        qz.hash(&mut item);
+        let v = item.finish();
+        spawner_count += 1;
+        spawner_xor ^= v;
+        spawner_sum = spawner_sum.wrapping_add(v);
+    }
+    spawner_count.hash(&mut h);
+    spawner_xor.hash(&mut h);
+    spawner_sum.hash(&mut h);
+
+    h.finish()
+}
+
+fn map_markers_output_hash(
+    world: &[panel_data::MapMarker],
+    mini: &[panel_data::MapMarker],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for m in world.iter().chain(mini) {
+        m.id.hash(&mut hasher);
+        m.icon_frame.hash(&mut hasher);
+        ((m.pos.x * 0.5).round() as i32).hash(&mut hasher);
+        ((m.pos.z * 0.5).round() as i32).hash(&mut hasher);
+        // Whole 5 m steps, so a hunting ground does not resend as its
+        // foes wander.
+        ((m.hunting_area / 5.0).round() as i32).hash(&mut hasher);
+    }
+    mini.len().hash(&mut hasher);
+    let hash = hasher.finish();
+    if hash == 0 { 1 } else { hash }
+}
+
+#[derive(Default)]
+pub(super) struct SyncPanelsLocals {
+    icons_task: Option<bevy::tasks::Task<inventory_ui::GearIcons>>,
+    npc_icons: (Option<u64>, Vec<panel_data::MapMarker>),
+    map_pictures: Option<bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>>,
+    codex_task: CodexTask,
+    marker_cache: CachedMapMarkers,
+}
+
 pub(super) fn sync_panels(
     overlay: Option<ResMut<Overlay>>,
     feed: Res<Feed>,
@@ -506,11 +668,7 @@ pub(super) fn sync_panels(
     taxis: Option<Res<crate::taxi::Taxis>>,
     givers: Option<Res<crate::map_givers::MissionGivers>>,
     armory: Option<Res<crate::armory::Armory>>,
-    mut icons_task: Local<Option<bevy::tasks::Task<inventory_ui::GearIcons>>>,
-    mut npc_icons: Local<(Option<u64>, Vec<panel_data::MapMarker>)>,
-    mut map_pictures: Local<
-        Option<bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>>,
-    >,
+    mut locals: Local<SyncPanelsLocals>,
 ) {
     let _slow = crate::SlowSystem::new("flash::sync_panels");
     let Some(mut overlay) = overlay else { return };
@@ -522,14 +680,14 @@ pub(super) fn sync_panels(
     // (200-300 ms that were one frame), and kept.
     if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
         if inventory.gear_icons.is_none() {
-            let task = icons_task.get_or_insert_with(|| {
+            let task = locals.icons_task.get_or_insert_with(|| {
                 let (inst, cat) = (inst.0.clone(), cat.0.clone());
                 bevy::tasks::AsyncComputeTaskPool::get()
                     .spawn(async move { inventory_ui::resolve_gear_icons(&inst, &cat) })
             });
             if let Some(icons) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
                 inventory.gear_icons = Some(icons);
-                *icons_task = None;
+                locals.icons_task = None;
             }
         }
         if inventory.gear_icons.is_some() {
@@ -927,26 +1085,27 @@ pub(super) fn sync_panels(
             // on the main thread) and sent when they are done, below.
             Some(view) => {
                 let (image, min_xz, max_xz) = (view.image.clone(), view.min_xz, view.max_xz);
-                *map_pictures = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let view = super::maps::MapPageView {
-                        image: &image,
-                        min_xz,
-                        max_xz,
-                    };
-                    (
-                        render_area_worldmap(&view, SMALLMAP_SIZE),
-                        render_area_worldmap(&view, WORLDMAP_SIZE),
-                    )
-                }));
+                locals.map_pictures =
+                    Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                        let view = super::maps::MapPageView {
+                            image: &image,
+                            min_xz,
+                            max_xz,
+                        };
+                        (
+                            render_area_worldmap(&view, SMALLMAP_SIZE),
+                            render_area_worldmap(&view, WORLDMAP_SIZE),
+                        )
+                    }));
             }
             None => {
-                *map_pictures = None;
+                locals.map_pictures = None;
                 overlay
                     .thread
-                    .set_dynamic_image("img://rtt_smallmap", render_radar(SMALLMAP_SIZE));
+                    .set_dynamic_image("img://rtt_smallmap", cached_radar(SMALLMAP_SIZE));
                 overlay
                     .thread
-                    .set_dynamic_image("img://rtt_worldmap", render_radar(WORLDMAP_SIZE));
+                    .set_dynamic_image("img://rtt_worldmap", cached_radar(WORLDMAP_SIZE));
             }
         }
         // The HUD's map data keeps one rectangle for every map but the
@@ -965,10 +1124,10 @@ pub(super) fn sync_panels(
         }
     }
 
-    if let Some(task) = map_pictures.as_mut()
+    if let Some(task) = locals.map_pictures.as_mut()
         && let Some((smallmap, worldmap)) = bevy::tasks::block_on(bevy::tasks::poll_once(task))
     {
-        *map_pictures = None;
+        locals.map_pictures = None;
         overlay
             .thread
             .set_dynamic_image("img://rtt_smallmap", smallmap);
@@ -1346,12 +1505,21 @@ pub(super) fn sync_panels(
                 ability_ids,
             }]);
     }
-    if overlay.last_codex_area.as_deref() != Some(wanted_area_name)
-        && let Some(cat) = catalog.as_deref()
+    if let Some(cat) = catalog.as_deref()
+        && let Some((cats, entries)) = step_codex_task(
+            &mut locals.codex_task,
+            &mut overlay.last_codex_area,
+            wanted_area_name,
+            |area_name| {
+                let cat = cat.0.clone();
+                let area_name = area_name.to_string();
+                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let names = cat.names_starting_with("cdx.");
+                    panel_data::build_codex_from_names(&names, &area_name)
+                })
+            },
+        )
     {
-        overlay.last_codex_area = Some(wanted_area_name.to_string());
-        let names = cat.0.names_starting_with("cdx.");
-        let (cats, entries) = panel_data::build_codex_from_names(&names, wanted_area_name);
         overlay.thread.set_codex(cats, entries);
         overlay.thread.invoke("onCodexLoaded", Vec::new());
     }
@@ -1362,85 +1530,8 @@ pub(super) fn sync_panels(
     // the player to (`map_markers`).
     {
         use std::hash::{Hash, Hasher};
-        let page = overlay
-            .area_map
-            .as_ref()
-            .zip(overlay.map_page)
-            .and_then(|(cached, i)| cached.maps.pages.get(i))
-            .map(|p| {
-                let mut tags = p.tags.clone();
-                tags.push(p.name.to_ascii_lowercase());
-                tags
-            });
-        let notes = overlay
-            .area_map
-            .as_ref()
-            .map_or(&[][..], |c| c.notes.as_slice());
-        // Living foes, and the objects still to destroy: a "Destroy the …"
-        // task's area spans its objects as a hunt's spans its foes.
-        let mut foes: Vec<(String, Vec3)> = game
-            .foe_records
-            .iter()
-            .filter_map(|(id, record)| {
-                let u = game.world.unit(*id).filter(|u| u.alive())?;
-                let at = walk
-                    .foes
-                    .get(id)
-                    .map(|f| viewer::area_to_bevy(f.motion.feet))
-                    .unwrap_or_else(|| viewer::to_bevy(u.position));
-                Some((record.clone(), at))
-            })
-            .collect();
-        foes.extend(
-            game.interactables
-                .iter()
-                .filter(|i| i.destroys && !game.destroyed_objects.contains(&i.id))
-                .map(|i| (i.record.clone(), Vec3::from(i.position))),
-        );
-        let knows_taxi = |id: u64| taxis.as_deref().is_none_or(|t| t.knows(id));
-        let origin = viewer::run_env::var("OPENHERO_CLASS").ok();
-        let offers = |npc: &viewer::Npc| {
-            givers
-                .as_deref()
-                .map(|g| g.offers(npc).to_vec())
-                .unwrap_or_default()
-        };
         let level = i64::from(overlay.player_level.max(1));
-        // Where placed things stand, by spawner, encounter and record.
-        let mut spots: Vec<(String, Vec3)> = game
-            .npcs
-            .iter()
-            .filter(|n| !n.phased_out)
-            .map(|n| (n.record.clone(), viewer::to_bevy(n.position)))
-            .collect();
-        for (id, (spawner, encounter)) in &game.foe_spawners {
-            if let Some(u) = game.world.unit(*id).filter(|u| u.alive()) {
-                let at = viewer::to_bevy(u.position);
-                spots.push((spawner.clone(), at));
-                if let Some(e) = encounter {
-                    spots.push((e.clone(), at));
-                }
-            }
-        }
-        spots.extend(
-            game.interactables
-                .iter()
-                .filter(|i| !game.destroyed_objects.contains(&i.id))
-                .map(|i| (i.record.clone(), Vec3::from(i.position))),
-        );
-        let live = map_markers::Live {
-            spots,
-            offers: &offers,
-            level,
-            notes,
-            page: page.as_deref(),
-            missions: quest_index.as_deref().and_then(|qi| qi.missions.as_ref()),
-            log: &game.world.quests,
-            npcs: &game.npcs,
-            foes,
-            knows_taxi: &knows_taxi,
-            class: origin.as_deref().map(swtor_world::map_notes::class_folder),
-        };
+        let missions_ref = quest_index.as_deref().and_then(|qi| qi.missions.as_ref());
         // The NPCs' icons, worked out again only when what decides them
         // changed: the mission log (`missions_hash`), what NPCs offer, who
         // is phased out, and the level.
@@ -1449,61 +1540,152 @@ pub(super) fn sync_panels(
             missions_hash.hash(&mut h);
             level.hash(&mut h);
             givers.as_deref().map(|g| g.generation()).hash(&mut h);
-            live.missions.is_some().hash(&mut h);
+            missions_ref.is_some().hash(&mut h);
             game.npcs.len().hash(&mut h);
             for npc in &game.npcs {
                 npc.phased_out.hash(&mut h);
             }
             h.finish()
         };
-        if npc_icons.0 != Some(npc_key) {
-            npc_icons.1 = map_markers::npc_markers(&live);
-            npc_icons.0 = Some(npc_key);
+        let input_key = map_markers_input_key(
+            area_changed,
+            map_loaded,
+            page_changed,
+            overlay.map_page,
+            missions_hash,
+            npc_key,
+            taxis.as_deref().map(|t| t.generation()),
+            &game,
+            &walk,
+        );
+        let notes = overlay
+            .area_map
+            .as_ref()
+            .map_or(&[][..], |c| c.notes.as_slice());
+        if area_changed
+            || map_loaded
+            || page_changed
+            || locals.marker_cache.last_input_key != Some(input_key)
+        {
+            let page = overlay
+                .area_map
+                .as_ref()
+                .zip(overlay.map_page)
+                .and_then(|(cached, i)| cached.maps.pages.get(i))
+                .map(|p| {
+                    let mut tags = p.tags.clone();
+                    tags.push(p.name.to_ascii_lowercase());
+                    tags
+                });
+            // Living foes, and the objects still to destroy: a "Destroy the …"
+            // task's area spans its objects as a hunt's spans its foes.
+            let mut foes: Vec<(&str, Vec3)> =
+                Vec::with_capacity(game.foe_records.len() + game.interactables.len());
+            for (id, record) in &game.foe_records {
+                let Some(u) = game.world.unit(*id).filter(|u| u.alive()) else {
+                    continue;
+                };
+                let at = walk
+                    .foes
+                    .get(id)
+                    .map(|f| viewer::area_to_bevy(f.motion.feet))
+                    .unwrap_or_else(|| viewer::to_bevy(u.position));
+                foes.push((record.as_str(), at));
+            }
+            for i in &game.interactables {
+                if i.destroys && !game.destroyed_objects.contains(&i.id) {
+                    foes.push((i.record.as_str(), Vec3::from(i.position)));
+                }
+            }
+            let knows_taxi = |id: u64| taxis.as_deref().is_none_or(|t| t.knows(id));
+            let origin = viewer::run_env::var("OPENHERO_CLASS").ok();
+            let offers = |npc: &viewer::Npc| {
+                givers
+                    .as_deref()
+                    .map(|g| g.offers(npc).to_vec())
+                    .unwrap_or_default()
+            };
+            // Where placed things stand, by spawner, encounter and record.
+            let mut spots: Vec<(&str, Vec3)> = Vec::with_capacity(
+                game.npcs.len() + game.foe_spawners.len() * 2 + game.interactables.len(),
+            );
+            for n in &game.npcs {
+                if !n.phased_out {
+                    spots.push((n.record.as_str(), viewer::to_bevy(n.position)));
+                }
+            }
+            for (id, (spawner, encounter)) in &game.foe_spawners {
+                if let Some(u) = game.world.unit(*id).filter(|u| u.alive()) {
+                    let at = viewer::to_bevy(u.position);
+                    spots.push((spawner.as_str(), at));
+                    if let Some(e) = encounter {
+                        spots.push((e.as_str(), at));
+                    }
+                }
+            }
+            for i in &game.interactables {
+                if !game.destroyed_objects.contains(&i.id) {
+                    spots.push((i.record.as_str(), Vec3::from(i.position)));
+                }
+            }
+            let live = map_markers::Live {
+                spots: &spots,
+                offers: &offers,
+                level,
+                notes,
+                page: page.as_deref(),
+                missions: missions_ref,
+                log: &game.world.quests,
+                npcs: &game.npcs,
+                foes: &foes,
+                knows_taxi: &knows_taxi,
+                class: origin.as_deref().map(swtor_world::map_notes::class_folder),
+            };
+            if locals.npc_icons.0 != Some(npc_key) {
+                locals.npc_icons.1 = map_markers::npc_markers(&live);
+                locals.npc_icons.0 = Some(npc_key);
+            }
+            let (world, mini) = map_markers::collect_with_npcs(&live, &locals.npc_icons.1);
+            let hash = map_markers_output_hash(&world, &mini);
+            locals.marker_cache.last_input_key = Some(input_key);
+            locals.marker_cache.world = world;
+            locals.marker_cache.mini = mini;
+            locals.marker_cache.notes_hash = hash;
         }
-        let (world, mini) = map_markers::collect_with_npcs(&live, &npc_icons.1);
-        // Each note's label (`getsMapNoteText`): a taxi pad's terminal name,
-        // else the note's own text (an area label's name).
-        let note_labels: Vec<(u32, String)> = notes
-            .iter()
-            .filter_map(|n| {
+        if area_changed
+            || map_loaded
+            || page_changed
+            || overlay.last_map_notes_hash == 0
+            || locals.marker_cache.notes_hash != overlay.last_map_notes_hash
+        {
+            // Each note's label (`getsMapNoteText`): a taxi pad's terminal name,
+            // else the note's own text (an area label's name).
+            let note_labels = notes.iter().filter_map(|n| {
                 let terminal = n
                     .taxi
                     .and_then(|id| taxis.as_deref()?.name_of(id))
                     .map(str::to_string);
                 let label = terminal.or_else(|| n.text.clone())?;
                 Some((map_markers::note_id(n.id), label))
-            })
-            .collect();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for m in world.iter().chain(&mini) {
-            m.id.hash(&mut hasher);
-            m.icon_frame.hash(&mut hasher);
-            ((m.pos.x * 0.5).round() as i32).hash(&mut hasher);
-            ((m.pos.z * 0.5).round() as i32).hash(&mut hasher);
-            // Whole 5 m steps, so a hunting ground does not resend as its
-            // foes wander.
-            ((m.hunting_area / 5.0).round() as i32).hash(&mut hasher);
-        }
-        mini.len().hash(&mut hasher);
-        let hash = hasher.finish();
-        if area_changed || map_loaded || page_changed || hash != overlay.last_map_notes_hash {
-            overlay.last_map_notes_hash = hash;
+            });
             // What the icons ask the game for: a hunting ground's radius
             // (`getsMapNoteData(id).m_huntingArea`) and a note's label
             // (`getsMapNoteText(id)`, a taxi's terminal name).
-            for m in &world {
+            let data_entries = locals.marker_cache.world.iter().map(|m| {
                 let mut data = std::collections::BTreeMap::new();
                 data.insert(
                     "m_huntingArea".to_string(),
                     Value::Number(f64::from(m.hunting_area)),
                 );
-                flash_hud::set_answer(&format!("getsMapNoteData:{}", m.id), Value::Object(data));
-            }
-            for (id, label) in note_labels {
-                flash_hud::set_answer(&format!("getsMapNoteText:{id}"), Value::String(label));
-            }
-            let world_args = panel_data::build_map_notes_args(&world);
-            let mini_args = panel_data::build_map_notes_args(&mini);
+                (format!("getsMapNoteData:{}", m.id), Value::Object(data))
+            });
+            let text_entries = note_labels
+                .map(|(id, label)| (format!("getsMapNoteText:{id}"), Value::String(label)));
+            flash_hud::set_answers_batch(data_entries.chain(text_entries));
+            overlay.last_map_notes_hash = locals.marker_cache.notes_hash;
+
+            let world_args = panel_data::build_map_notes_args(&locals.marker_cache.world);
+            let mini_args = panel_data::build_map_notes_args(&locals.marker_cache.mini);
             overlay.thread.invoke("onClearMiniMapNotes", Vec::new());
             overlay.thread.invoke("onClearMapNotes", Vec::new());
             if !mini_args.is_empty() {
@@ -1530,5 +1712,492 @@ impl Drop for SyncMarks {
         if viewer_bodies::hitch_log() && self.0.started.elapsed().as_secs_f64() > 0.012 {
             eprintln!("{}", self.0.line("flash::sync_panels"));
         }
+    }
+}
+
+#[cfg(test)]
+mod r4_tests {
+    use super::*;
+
+    fn test_game_and_walk() -> (crate::Game, crate::Walk, usize, usize) {
+        let mut game = crate::config::new_game(false);
+        let foe_idx = game.world.units.len();
+        game.world.units.push(sim::Unit::new(
+            play::EntityId(10_000),
+            100,
+            [1000, 2000, 0],
+            true,
+        ));
+        let spawner_idx = game.world.units.len();
+        game.world.units.push(sim::Unit::new(
+            play::EntityId(20_000),
+            100,
+            [3000, 4000, 0],
+            true,
+        ));
+        game.foe_records
+            .insert(play::EntityId(10_000), "npc.tython.raider".into());
+        game.foe_spawners.insert(
+            play::EntityId(20_000),
+            ("spn.tython.camp".into(), Some("enc.tython.camp".into())),
+        );
+        (game, crate::Walk::default(), foe_idx, spawner_idx)
+    }
+
+    #[test]
+    fn map_markers_input_key_invalidates_on_foe_death_movement_spawner_and_taxi_gen() {
+        let (mut game, walk, foe_idx, spawner_idx) = test_game_and_walk();
+        let base = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+
+        // Identical state keeps identical key.
+        assert_eq!(
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk),
+            base
+        );
+
+        // Sub-quantized (<1 m) jitter keeps key stable.
+        game.world.units[foe_idx].position[0] = 1020; // +0.2 m
+        assert_eq!(
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk),
+            base
+        );
+
+        // Foe movement past quantized boundary invalidates key.
+        game.world.units[foe_idx].position[0] = 1500; // +5 m
+        let moved = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(moved, base);
+
+        // Foe death invalidates key.
+        game.world.units[foe_idx].hp = 0;
+        let dead = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(dead, moved);
+
+        // Spawner unit death/change invalidates key.
+        game.world.units[spawner_idx].hp = 0;
+        let spawner_dead =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(spawner_dead, dead);
+
+        // Taxi generation bump invalidates key.
+        let taxi_bumped =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(1), &game, &walk);
+        assert_ne!(taxi_bumped, spawner_dead);
+    }
+
+    #[test]
+    fn async_codex_drops_stale_area_task_without_setting_last_area() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut task: CodexTask = None;
+        let mut last_area: Option<String> = None;
+
+        // Spawn slow task for AreaA.
+        let (tx_a, rx_a) = std::sync::mpsc::channel::<()>();
+        let out = step_codex_task(&mut task, &mut last_area, "Tython", |area| {
+            let area = area.to_string();
+            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let _ = rx_a.recv_timeout(std::time::Duration::from_millis(200));
+                panel_data::build_codex_from_names(
+                    &["cdx.locations.tython.gnarls".into()],
+                    &area,
+                )
+            })
+        });
+        assert!(out.is_none());
+        assert_eq!(last_area, None);
+        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Tython"));
+
+        // Area changes to Korriban before Tython completes: Tython task is dropped.
+        let out_b = step_codex_task(&mut task, &mut last_area, "Korriban", |area| {
+            let area = area.to_string();
+            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                panel_data::build_codex_from_names(
+                    &["cdx.locations.korriban.academy".into()],
+                    &area,
+                )
+            })
+        });
+        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Korriban"));
+        drop(tx_a);
+
+        // Poll until Korriban finishes; only Korriban sets last_codex_area.
+        let mut result = out_b;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while result.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            result = step_codex_task(&mut task, &mut last_area, "Korriban", |_| {
+                unreachable!("should not respawn while matching task runs")
+            });
+        }
+        let (cats, entries) = result.expect("korriban codex completed");
+        assert_eq!(last_area.as_deref(), Some("Korriban"));
+        assert!(!cats.is_empty());
+        assert!(entries.iter().any(|e| e.title == "Academy"));
+    }
+
+    #[test]
+    fn async_codex_rapid_a_to_b_to_a_switch_handles_pending_and_cached_states() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+
+        // Case 1: last_codex_area starts None; A -> B -> A before completion ends on A.
+        let mut task: CodexTask = None;
+        let mut last_area: Option<String> = None;
+        let (tx_a1, rx_a1) = std::sync::mpsc::channel::<()>();
+        assert!(
+            step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
+                let area = area.to_string();
+                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let _ = rx_a1.recv_timeout(std::time::Duration::from_millis(200));
+                    panel_data::build_codex_from_names(&["cdx.locations.a.one".into()], &area)
+                })
+            })
+            .is_none()
+        );
+        let (tx_b, rx_b) = std::sync::mpsc::channel::<()>();
+        assert!(
+            step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
+                let area = area.to_string();
+                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let _ = rx_b.recv_timeout(std::time::Duration::from_millis(200));
+                    panel_data::build_codex_from_names(&["cdx.locations.b.one".into()], &area)
+                })
+            })
+            .is_none()
+        );
+        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaB"));
+        let out_a2 = step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
+            let area = area.to_string();
+            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                panel_data::build_codex_from_names(&["cdx.locations.a.two".into()], &area)
+            })
+        });
+        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaA"));
+        drop((tx_a1, tx_b));
+
+        let mut res = out_a2;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while res.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            res = step_codex_task(&mut task, &mut last_area, "AreaA", |_| {
+                unreachable!("matching AreaA task already in flight")
+            });
+        }
+        let (_, entries) = res.expect("AreaA codex completed");
+        assert_eq!(last_area.as_deref(), Some("AreaA"));
+        assert!(entries.iter().any(|e| e.title == "Two"));
+
+        // Case 2: last_codex_area is already Some("AreaA"); A -> B (pending) -> A cancels B without respawning A.
+        let (tx_b2, rx_b2) = std::sync::mpsc::channel::<()>();
+        assert!(
+            step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
+                let area = area.to_string();
+                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let _ = rx_b2.recv_timeout(std::time::Duration::from_millis(200));
+                    panel_data::build_codex_from_names(&["cdx.locations.b.two".into()], &area)
+                })
+            })
+            .is_none()
+        );
+        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaB"));
+        assert!(
+            step_codex_task(&mut task, &mut last_area, "AreaA", |_| {
+                unreachable!("AreaA is already loaded in last_codex_area")
+            })
+            .is_none()
+        );
+        assert!(task.is_none(), "stale AreaB task must be dropped");
+        assert_eq!(last_area.as_deref(), Some("AreaA"));
+        drop(tx_b2);
+    }
+
+    #[test]
+    fn map_markers_input_key_boundary_quantization_spawner_move_and_area_switch_same_len() {
+        let (mut game, mut walk, foe_idx, spawner_idx) = test_game_and_walk();
+        // Add identical-length interactables to verify area_changed distinguishes equal-len areas.
+        game.interactables.push(play::interact::Interactable {
+            id: 1,
+            name: "Console".into(),
+            record: "plc.area_a.console".into(),
+            kind: play::interact::InteractableKind::Terminal,
+            position: [0.0, 0.0, 0.0],
+            reach_m: 3.0,
+            channel_ms: 0,
+            destroys: false,
+            use_ability: None,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+        });
+
+        // Quantization uses `(x * 0.5).round()`, which switches at x = 1.0 m (0.495 -> 0, 0.505 -> 1).
+        game.world.units[foe_idx].position = [98, 0, 0]; // x = 0.98 m -> qx = 0
+        let k_before =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        game.world.units[foe_idx].position = [102, 0, 0]; // x = 1.02 m -> qx = 1
+        let k_after =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(k_before, k_after, "crossing x*0.5 rounding threshold must invalidate");
+
+        // walk.foes overrides u.position and invalidates across threshold.
+        walk.foes.insert(
+            play::EntityId(10_000),
+            viewer::FoeWalk {
+                motion: viewer::collision::Motion {
+                    feet: fmt_swtor::math::V3::new(0.98, 0.0, 0.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let k_walk_a =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        walk.foes.get_mut(&play::EntityId(10_000)).unwrap().motion.feet.x = 5.0;
+        let k_walk_b =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(k_walk_a, k_walk_b);
+
+        // Spawner unit movement past threshold invalidates key.
+        game.world.units[spawner_idx].position = [98, 0, 0];
+        let k_spn_a =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        game.world.units[spawner_idx].position = [102, 0, 0];
+        let k_spn_b =
+            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(k_spn_a, k_spn_b);
+
+        // Area switch with same interactables.len() sets area_changed=true (distinct key + direct gate).
+        let k_area_switched =
+            map_markers_input_key(true, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        assert_ne!(k_spn_b, k_area_switched);
+
+        // output hash is never 0 so last_map_notes_hash == 0 always replays.
+        assert_ne!(map_markers_output_hash(&[], &[]), 0);
+    }
+
+    #[test]
+    fn r4_benchmarks_steady_state_map_markers_codex_collections_and_answers_batch() {
+        use swtor_world::map_notes::AreaNote;
+        use swtor_world::quests::{Mission, MissionStep, MissionTask, Missions};
+
+        // 1. Steady-state map_markers vs dirty rebuild across 200 notes & 5,000 missions.
+        let missions_vec: Vec<Mission> = (0..5_000u64)
+            .map(|i| Mission {
+                id: 0xe000_0000_0000_0000 + i,
+                name: format!("qst.location.tython.m_{i:04}"),
+                steps: vec![MissionStep {
+                    branch: 1,
+                    number: 1,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: fmt_swtor::qst::task_key(1, 1, 1),
+                        count: 1,
+                        text: Some("Investigate".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let missions = Missions::from_list(missions_vec);
+        let mut log = sim::quests::Log::default();
+        log.take(0xe000_0000_0000_0001);
+        let notes: Vec<AreaNote> = (0..200u64)
+            .map(|i| AreaNote {
+                id: 1_000 + i,
+                at: [i as f32 * 5.0, 0.0, 0.0],
+                pages: vec!["map_tython_overworld".into()],
+                record: format!("mpn.location.tython.folder_{i}.note_{i}"),
+                icon: if i % 10 == 0 {
+                    "Taxi".into()
+                } else {
+                    "Vendor".into()
+                },
+                hidden: false,
+                hidden_on_minimap: false,
+                offmap_arrow: false,
+                breadcrumb_only: false,
+                text: Some(format!("Place {i}")),
+                taxi: (i % 10 == 0).then_some(i),
+                link_area: None,
+                link_map: None,
+                metadata_int: None,
+                metadata_id: None,
+            })
+            .collect();
+        let (game, walk, _, _) = test_game_and_walk();
+        let overworld = vec!["map_tython_overworld".to_string()];
+        let offers = |_: &viewer::Npc| Vec::new();
+        let knows = |_: u64| false;
+        let foes: Vec<(&str, Vec3)> = vec![("npc.tython.raider", Vec3::new(10.0, 0.0, 0.0))];
+        let spots: Vec<(&str, Vec3)> = vec![("spn.tython.camp", Vec3::new(30.0, 0.0, 0.0))];
+        let live = map_markers::Live {
+            notes: &notes,
+            page: Some(&overworld),
+            missions: Some(&missions),
+            log: &log,
+            npcs: &[],
+            foes: &foes,
+            knows_taxi: &knows,
+            class: Some("jedi_knight"),
+            offers: &offers,
+            level: 1,
+            spots: &spots,
+        };
+
+        let t_dirty = std::time::Instant::now();
+        let (world, mini) = map_markers::collect_with_npcs(&live, &[]);
+        let dirty_us = t_dirty.elapsed().as_secs_f64() * 1e6;
+        assert!(!world.is_empty() && !mini.is_empty());
+
+        let t_steady = std::time::Instant::now();
+        let mut acc = 0u64;
+        for _ in 0..100 {
+            acc ^= map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        }
+        let steady_us = (t_steady.elapsed().as_secs_f64() * 1e6) / 100.0;
+        assert_ne!(acc, 1);
+
+        // 2. Collections clone vs Arc::clone handoff timing.
+        let mut col = flash_hud::collections::Collections::default();
+        for i in 0..2_000u32 {
+            col.items.push(flash_hud::collections::Item {
+                id: i + 1,
+                mtx_id: i + 10_000,
+                key_name: format!("col.item.{i}"),
+                pieces: vec![u64::from(i) + 1, u64::from(i) + 2],
+                display: vec![u64::from(i) + 1],
+            });
+            col.looks.insert(
+                u64::from(i) + 1,
+                flash_hud::collections::Look {
+                    name: format!("Collection Piece {i}"),
+                    icon: "icn_test_piece".into(),
+                    quality: 4,
+                    description: "Representative collection item tooltip body.".into(),
+                },
+            );
+        }
+        let t_clone = std::time::Instant::now();
+        let cloned = col.clone();
+        let clone_us = t_clone.elapsed().as_secs_f64() * 1e6;
+        let arc_col = std::sync::Arc::new(cloned);
+        let t_arc = std::time::Instant::now();
+        let shared = arc_col.clone();
+        let arc_us = t_arc.elapsed().as_secs_f64() * 1e6;
+        assert!(std::sync::Arc::ptr_eq(&arc_col, &shared));
+
+        // 3. Codex sync build timing (3,000 cdx.* entries).
+        let cdx_names: Vec<String> = (0..3_000)
+            .map(|i| format!("cdx.locations.tython.entry_{i:04}"))
+            .collect();
+        let t_codex = std::time::Instant::now();
+        let (cats, entries) = panel_data::build_codex_from_names(&cdx_names, "Tython");
+        let codex_us = t_codex.elapsed().as_secs_f64() * 1e6;
+        assert_eq!(cats.len(), 1);
+        assert!(!entries.is_empty());
+
+        // 4. set_answer loop vs set_answers_batch timing (200 entries).
+        let t_loop = std::time::Instant::now();
+        for i in 0..200 {
+            flash_hud::set_answer(&format!("r4BenchKey:{i}"), Value::Number(f64::from(i)));
+        }
+        let loop_us = t_loop.elapsed().as_secs_f64() * 1e6;
+        let t_batch = std::time::Instant::now();
+        flash_hud::set_answers_batch(
+            (0..200).map(|i| (format!("r4BenchKey:{i}"), Value::Number(f64::from(i + 1)))),
+        );
+        let batch_us = t_batch.elapsed().as_secs_f64() * 1e6;
+        flash_hud::set_answers_batch((0..200).map(|i| (format!("r4BenchKey:{i}"), Value::Undefined)));
+
+        eprintln!(
+            "R4 benchmarks: map_markers dirty={dirty_us:.1} us steady_gate={steady_us:.2} us | collections clone={clone_us:.1} us arc={arc_us:.3} us | codex_sync(3000)={codex_us:.1} us | answers(200) loop={loop_us:.1} us batch={batch_us:.1} us"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn live_tython_and_fleet_hud_quests_timing() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping live HUD/quests timing: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+        let (game, walk, _, _) = test_game_and_walk();
+        let log = sim::quests::Log::default();
+        let offers = |_: &viewer::Npc| Vec::new();
+        let knows = |_: u64| false;
+
+        for (label, area_id) in [
+            ("tython", "4611686019869492753"),
+            ("republic_fleet", "4611686198204660000"),
+        ] {
+            let notes = swtor_world::map_notes::load(&install, &catalog, area_id);
+            let folders: Vec<String> = notes
+                .iter()
+                .filter_map(|n| {
+                    let rest = n.record.strip_prefix("mpn.")?;
+                    let (_, folder_rest) = rest.split_once('.')?;
+                    Some(folder_rest.split('.').next()?.to_string())
+                })
+                .collect();
+
+            let t_leg_q = std::time::Instant::now();
+            let mut leg_hits = 0usize;
+            for f in &folders {
+                if missions.find(f).is_some_and(|m| m.name.eq_ignore_ascii_case(f)) {
+                    leg_hits += 1;
+                }
+            }
+            let leg_q_ms = t_leg_q.elapsed().as_secs_f64() * 1000.0;
+
+            let t_fast_q = std::time::Instant::now();
+            let mut fast_hits = 0usize;
+            for f in &folders {
+                if missions.contains_name_ignore_ascii_case(f) {
+                    fast_hits += 1;
+                }
+            }
+            let fast_q_ms = t_fast_q.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(leg_hits, fast_hits);
+
+            let live = map_markers::Live {
+                notes: &notes,
+                page: None,
+                missions: Some(&missions),
+                log: &log,
+                npcs: &[],
+                foes: &[],
+                knows_taxi: &knows,
+                class: Some("jedi_knight"),
+                offers: &offers,
+                level: 1,
+                spots: &[],
+            };
+            let t_dirty = std::time::Instant::now();
+            let _ = map_markers::collect_with_npcs(&live, &[]);
+            let dirty_ms = t_dirty.elapsed().as_secs_f64() * 1000.0;
+
+            let t_gate = std::time::Instant::now();
+            let _ = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            let gate_us = t_gate.elapsed().as_secs_f64() * 1e6;
+
+            eprintln!(
+                "live_hud_quests ({label}, {} notes, {} missions): find={leg_q_ms:.3} ms vs contains_name_ignore_ascii_case={fast_q_ms:.3} ms | map_markers_dirty={dirty_ms:.3} ms vs steady_gate={gate_us:.2} us",
+                notes.len(),
+                missions.len()
+            );
+        }
+
+        let t_cdx = std::time::Instant::now();
+        let cdx_names = catalog.names_starting_with("cdx.");
+        let (cats, entries) = panel_data::build_codex_from_names(&cdx_names, "Tython");
+        let cdx_ms = t_cdx.elapsed().as_secs_f64() * 1000.0;
+        assert!(!cats.is_empty() && !entries.is_empty());
+        eprintln!(
+            "live_codex ({} cdx.* names): sync_build={cdx_ms:.3} ms (moved off-thread)",
+            cdx_names.len()
+        );
     }
 }

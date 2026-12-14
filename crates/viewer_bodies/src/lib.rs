@@ -299,13 +299,27 @@ pub struct PieceMesh {
     pub used_bones: Vec<u16>,
 }
 
-/// Shared cache of skinned non-cloth character part meshes, keyed by
-/// `(animation_folder, lowercase_mesh_path)`, so NPCs wearing the same
-/// armour or head reuse the same GPU mesh handle instead of re-reading and
-/// re-skinning the `.gr2` file for every spawner.
+fn look_timing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OPENHERO_LOOK_TIMING").is_ok())
+}
+
+fn look_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OPENHERO_LOOK_TRACE").is_ok())
+}
+
+/// Shared cache of skinned non-cloth character part meshes and bound `.clo`
+/// cloth definitions, keyed by `(animation_folder, lowercase_path)`, so NPCs
+/// wearing the same armour, head, or cloth reuse GPU mesh handles and bound
+/// cloth definitions instead of re-reading and re-binding for every spawner.
 #[derive(Default)]
 pub struct OutfitMeshCache {
     pieces: std::collections::HashMap<(String, String), Vec<PieceMesh>>,
+    cloth: std::collections::HashMap<
+        (String, String),
+        std::sync::Arc<swtor_world::cloth::BoundCloth>,
+    >,
 }
 
 impl OutfitMeshCache {
@@ -316,6 +330,75 @@ impl OutfitMeshCache {
     pub fn is_empty(&self) -> bool {
         self.pieces.is_empty()
     }
+
+    pub fn cloth_len(&self) -> usize {
+        self.cloth.len()
+    }
+
+    pub fn mesh_keys(&self) -> std::collections::HashSet<(String, String)> {
+        self.pieces.keys().cloned().collect()
+    }
+}
+
+/// A single CPU-built mesh piece ready to upload to `Assets<Mesh>`.
+#[derive(Clone)]
+pub struct PreparedMesh {
+    pub mesh: Mesh,
+    pub has_skin: bool,
+    pub group: Option<u32>,
+    pub used_bones: Vec<u16>,
+}
+
+/// One CPU-prepared mesh source or weapon piece inside [`PreparedOutfitPart`].
+pub enum PreparedPiece {
+    /// Non-cloth model whose `(animation_folder, lower_path)` key was already in
+    /// `cached_mesh_keys`, so the worker skipped `.gr2` parsing and mesh building.
+    Cached {
+        cache_key: (String, String),
+        raw_path: String,
+        npc_head: bool,
+    },
+    /// Worker-built outfit mesh pieces (already tangent-generated with skinned
+    /// bounds when skinned), ready for `Assets<Mesh>` and optional insertion into
+    /// [`OutfitMeshCache`].
+    Built {
+        cache_key: Option<(String, String)>,
+        meshes: Vec<PreparedMesh>,
+    },
+    /// Worker-built weapon mesh or lightsaber FX anchor.
+    Weapon {
+        mesh: Option<Mesh>,
+        weapon_fx: Option<WeaponFxSpec>,
+        transform: Transform,
+    },
+}
+
+/// One outfit slot or held weapon prepared off the main thread.
+pub struct PreparedOutfitPart {
+    pub slot: String,
+    pub outfit_part_index: Option<usize>,
+    pub weapon: Option<swtor_world::clipset::Weapon>,
+    pub on_back: bool,
+    pub muzzle: Option<Vec3>,
+    pub weapon_material_path: Option<String>,
+    pub weapon_model_name: Option<String>,
+    pub pieces: Vec<PreparedPiece>,
+}
+
+/// One cloth model's bound simulation and joint indices prepared off the main thread.
+pub struct PreparedClothPiece {
+    pub joints: Vec<usize>,
+    pub sim: swtor_world::cloth::ClothInstance,
+}
+
+/// Worker-built NPC geometry, skinned meshes, cloth simulations, and weapon
+/// meshes ready for main-thread material resolution and ECS attachment.
+pub struct PreparedNpcGeometry {
+    pub set: std::sync::Arc<AnimationSet>,
+    pub parts: Vec<PreparedOutfitPart>,
+    pub cloth: Vec<PreparedClothPiece>,
+    pub cloth_inverse_binds: Vec<fmt_swtor::gr2::Mat4>,
+    pub notes: Vec<String>,
 }
 
 /// Weapon `.fxspec` metadata attached to a hilt's `fx_saber` point.
@@ -394,6 +477,8 @@ pub fn take_cloth(
         read,
         None,
         skeleton,
+        "",
+        None,
         joints_at,
         inverse_binds,
         pieces,
@@ -408,6 +493,13 @@ fn take_cloth_with(
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     prefetched_cloth: Option<&fmt_swtor::clo::Cloth>,
     skeleton: &fmt_swtor::gr2::Model,
+    folder: &str,
+    cloth_cache: Option<
+        &mut std::collections::HashMap<
+            (String, String),
+            std::sync::Arc<swtor_world::cloth::BoundCloth>,
+        >,
+    >,
     joints_at: &mut std::collections::HashMap<String, usize>,
     inverse_binds: &mut Vec<fmt_swtor::gr2::Mat4>,
     pieces: &mut Vec<ClothPiece>,
@@ -424,32 +516,44 @@ fn take_cloth_with(
         notes.push(format!("{path}: a cloth model with no .clo path"));
         return;
     };
-    let parsed;
-    let file = if let Some(file) = prefetched_cloth {
-        file
+    let cache_key = (folder.to_string(), clo_path.to_ascii_lowercase());
+    let bound = if let Some(cached) = cloth_cache
+        .as_ref()
+        .and_then(|cache| cache.get(&cache_key))
+    {
+        (**cached).clone()
     } else {
-        let bytes = match read(&clo_path) {
-            Ok(bytes) => bytes,
+        let parsed;
+        let file = if let Some(file) = prefetched_cloth {
+            file
+        } else {
+            let bytes = match read(&clo_path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    notes.push(format!("{clo_path}: {e}"));
+                    return;
+                }
+            };
+            parsed = match fmt_swtor::clo::read(&bytes) {
+                Ok(file) => file,
+                Err(e) => {
+                    notes.push(format!("{clo_path}: {e}"));
+                    return;
+                }
+            };
+            &parsed
+        };
+        let bound = match swtor_world::cloth::bind(file, skeleton) {
+            Ok(bound) => bound,
             Err(e) => {
                 notes.push(format!("{clo_path}: {e}"));
                 return;
             }
         };
-        parsed = match fmt_swtor::clo::read(&bytes) {
-            Ok(file) => file,
-            Err(e) => {
-                notes.push(format!("{clo_path}: {e}"));
-                return;
-            }
-        };
-        &parsed
-    };
-    let bound = match swtor_world::cloth::bind(&file, skeleton) {
-        Ok(bound) => bound,
-        Err(e) => {
-            notes.push(format!("{clo_path}: {e}"));
-            return;
+        if let Some(cache) = cloth_cache {
+            cache.insert(cache_key, std::sync::Arc::new(bound.clone()));
         }
+        bound
     };
     let mut joints = Vec::with_capacity(bound.attached_bones.len());
     for bone in &bound.attached_bones {
@@ -617,7 +721,7 @@ fn outfit_assets_cached_with_models(
     };
     // `OPENHERO_LOOK_TIMING=1` splits a look's build into its geometry and
     // its materials, which are the two halves worth cutting differently.
-    let timing = std::env::var("OPENHERO_LOOK_TIMING").is_ok();
+    let timing = look_timing();
     let (mut mesh_ms, mut material_ms) = (0.0f64, 0.0f64);
     let mut untextured: Option<Handle<StandardMaterial>> = None;
     let mut assets = OutfitAssets {
@@ -675,6 +779,8 @@ fn outfit_assets_cached_with_models(
                     &read,
                     prefetched_cloth,
                     &set.skeleton,
+                    &set.folder,
+                    Some(&mut mesh_cache.cloth),
                     &mut cloth_at,
                     &mut assets.cloth_inverse_binds,
                     &mut assets.cloth,
@@ -718,6 +824,8 @@ fn outfit_assets_cached_with_models(
                 &read,
                 prefetched_cloth,
                 &set.skeleton,
+                &set.folder,
+                Some(&mut mesh_cache.cloth),
                 &mut cloth_at,
                 &mut assets.cloth_inverse_binds,
                 &mut assets.cloth,
@@ -737,121 +845,152 @@ fn outfit_assets_cached_with_models(
             ));
             continue;
         }
-        // A record's garment slot names two dye hues, and a head and bare
-        // hand take the character's own skin. Both are read the way the look
-        // tool reads them, so an NPC here wears the colours the look tool
-        // previews.
-        let is_hair_slot = part.slot == "hair"
-            || (part.slot == "facehair"
-                && !part.mesh.to_ascii_lowercase().contains("cyber")
-                && !part
-                    .material
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .contains("cyber"));
-        let part_dye = if is_hair_slot {
-            None
-        } else {
-            dyes.get(&part.slot).copied()
-        };
-        let eye_dye = dyes.get("eyes").copied();
-        let part_hair = is_hair_slot.then(|| dyes.get("hair").copied()).flatten();
-        let takes_slot_skin = SKIN_SLOTS.contains(&part.slot.as_str()) || part.slot == "hair";
-        let part_skin = skin.filter(|_| takes_slot_skin);
-        let part_skin_palette = skin_palette.filter(|_| takes_slot_skin);
-        let mut pieces = Vec::with_capacity(shapes.len());
-        for shape in shapes {
-            // A model's groups do not all draw alike: a head's eyeballs are
-            // its second group, and its index swaps the eye material in.
-            let path = viewer::appearance::chosen_material(
-                shape.group,
-                &part.overrides,
-                part.material.as_deref(),
-            );
-            // A garment's bare-skin group (a revealing top's arms, a bare
-            // foot) wears the head's skin material in the character's skin.
-            let bare = is_skin_group(part, shape.group);
-            // The skin paints the character's own skin map, not a material
-            // the index swaps in: a head's eyes keep their eye texture.
-            let is_part_skin = path == part.material.as_deref();
-            let skin_here = if bare {
-                skin
-            } else {
-                is_part_skin.then_some(part_skin).flatten()
-            };
-            let skin_palette_here = if bare {
-                skin_palette
-            } else {
-                is_part_skin.then_some(part_skin_palette).flatten()
-            };
-            // A head's eyeball group takes the record's eye colour.
-            let is_eye = part.slot == "head" && path != part.material.as_deref();
-            let dye = if is_eye {
-                eye_dye
-            } else if bare {
-                None
-            } else {
-                part_dye
-            };
-            let material_at = std::time::Instant::now();
-            let material = path
-                .and_then(|path| {
-                    // Only the head's own skin wears the face's paint.
-                    let face_here = (part.slot == "head"
-                        && (skin_here.is_some() || skin_palette_here.is_some()))
-                    .then_some(face);
-                    library.at_dressed(
-                        install,
-                        path,
-                        viewer::materials::Dress {
-                            dye,
-                            skin: skin_here,
-                            skin_palette: skin_palette_here,
-                            hair: part_hair,
-                            face: face_here,
-                            skin_by_shader: part.slot == "hair",
-                        },
-                        materials,
-                        images,
-                    )
-                })
-                .unwrap_or_else(|| {
-                    untextured
-                        .get_or_insert_with(|| {
-                            materials.add(StandardMaterial {
-                                base_color: Color::srgb(0.62, 0.5, 0.44),
-                                perceptual_roughness: 0.75,
-                                ..default()
-                            })
-                        })
-                        .clone()
-                });
-            material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
-            let shader = library.character_shader(&material);
-            pieces.push(OutfitPiece {
-                weapon_fx: None,
-                mesh: Some(shape.mesh),
-                has_skin: shape.has_skin,
-                used_bones: shape.used_bones,
-                material,
-                is_eye,
-                shader,
-                transform: Transform::default(),
-            });
-        }
-        assets.parts.push(OutfitPart {
-            weapon: None,
-            on_back: false,
-            muzzle: None,
-            slot: part.slot.clone(),
-            pieces,
-        });
+        assets.parts.push(dress_part_shapes(
+            install,
+            part,
+            shapes,
+            skin,
+            skin_palette,
+            dyes,
+            face,
+            library,
+            materials,
+            images,
+            &mut untextured,
+            &mut material_ms,
+        ));
     }
     if timing {
         eprintln!("look build: geometry {mesh_ms:.0} ms, materials {material_ms:.0} ms");
     }
     assets
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dress_part_shapes(
+    install: &tor_vfs::Install,
+    part: &viewer::appearance::Part,
+    shapes: Vec<PieceMesh>,
+    skin: Option<[u8; 3]>,
+    skin_palette: Option<fmt_swtor::mat::SurfacePalette>,
+    dyes: &std::collections::HashMap<String, viewer::materials::Dye>,
+    face: &viewer::materials::FaceLayers,
+    library: &mut viewer::materials::Library,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    untextured: &mut Option<Handle<StandardMaterial>>,
+    material_ms: &mut f64,
+) -> OutfitPart {
+    // A record's garment slot names two dye hues, and a head and bare
+    // hand take the character's own skin. Both are read the way the look
+    // tool reads them, so an NPC here wears the colours the look tool
+    // previews.
+    let is_hair_slot = part.slot == "hair"
+        || (part.slot == "facehair"
+            && !part.mesh.to_ascii_lowercase().contains("cyber")
+            && !part
+                .material
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("cyber"));
+    let part_dye = if is_hair_slot {
+        None
+    } else {
+        dyes.get(&part.slot).copied()
+    };
+    let eye_dye = dyes.get("eyes").copied();
+    let part_hair = is_hair_slot.then(|| dyes.get("hair").copied()).flatten();
+    let takes_slot_skin = SKIN_SLOTS.contains(&part.slot.as_str()) || part.slot == "hair";
+    let part_skin = skin.filter(|_| takes_slot_skin);
+    let part_skin_palette = skin_palette.filter(|_| takes_slot_skin);
+    let mut pieces = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        // A model's groups do not all draw alike: a head's eyeballs are
+        // its second group, and its index swaps the eye material in.
+        let path = viewer::appearance::chosen_material(
+            shape.group,
+            &part.overrides,
+            part.material.as_deref(),
+        );
+        // A garment's bare-skin group (a revealing top's arms, a bare
+        // foot) wears the head's skin material in the character's skin.
+        let bare = is_skin_group(part, shape.group);
+        // The skin paints the character's own skin map, not a material
+        // the index swaps in: a head's eyes keep their eye texture.
+        let is_part_skin = path == part.material.as_deref();
+        let skin_here = if bare {
+            skin
+        } else {
+            is_part_skin.then_some(part_skin).flatten()
+        };
+        let skin_palette_here = if bare {
+            skin_palette
+        } else {
+            is_part_skin.then_some(part_skin_palette).flatten()
+        };
+        // A head's eyeball group takes the record's eye colour.
+        let is_eye = part.slot == "head" && path != part.material.as_deref();
+        let dye = if is_eye {
+            eye_dye
+        } else if bare {
+            None
+        } else {
+            part_dye
+        };
+        let material_at = std::time::Instant::now();
+        let material = path
+            .and_then(|path| {
+                // Only the head's own skin wears the face's paint.
+                let face_here = (part.slot == "head"
+                    && (skin_here.is_some() || skin_palette_here.is_some()))
+                .then_some(face);
+                library.at_dressed(
+                    install,
+                    path,
+                    viewer::materials::Dress {
+                        dye,
+                        skin: skin_here,
+                        skin_palette: skin_palette_here,
+                        hair: part_hair,
+                        face: face_here,
+                        skin_by_shader: part.slot == "hair",
+                    },
+                    materials,
+                    images,
+                )
+            })
+            .unwrap_or_else(|| {
+                untextured
+                    .get_or_insert_with(|| {
+                        materials.add(StandardMaterial {
+                            base_color: Color::srgb(0.62, 0.5, 0.44),
+                            perceptual_roughness: 0.75,
+                            ..default()
+                        })
+                    })
+                    .clone()
+            });
+        *material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
+        let shader = library.character_shader(&material);
+        pieces.push(OutfitPiece {
+            weapon_fx: None,
+            mesh: Some(shape.mesh),
+            has_skin: shape.has_skin,
+            used_bones: shape.used_bones,
+            material,
+            is_eye,
+            shader,
+            transform: Transform::default(),
+        });
+    }
+    OutfitPart {
+        weapon: None,
+        on_back: false,
+        muzzle: None,
+        slot: part.slot.clone(),
+        pieces,
+    }
 }
 
 /// The pieces of a held weapon, read from the model its equipment item names.
@@ -893,6 +1032,95 @@ pub fn weapon_assets(
     weapon_assets_with_model(
         install, path, slot, weapon_fx, None, library, meshes, materials, images,
     )
+}
+
+fn weapon_turn_for_slot(slot: &str) -> Quat {
+    if slot == "ranged" {
+        static GUN_TURN: std::sync::OnceLock<Quat> = std::sync::OnceLock::new();
+        *GUN_TURN.get_or_init(|| parse_weapon_turn_env("OPENHERO_GUN_TURN"))
+    } else {
+        static WEAPON_TURN: std::sync::OnceLock<Quat> = std::sync::OnceLock::new();
+        *WEAPON_TURN.get_or_init(|| parse_weapon_turn_env("OPENHERO_WEAPON_TURN"))
+    }
+}
+
+fn prepare_weapon_part(
+    path: &str,
+    slot: &str,
+    weapon_fx: Option<(&str, Option<&str>, &str)>,
+    model: &fmt_swtor::gr2::Model,
+) -> Option<PreparedOutfitPart> {
+    let weapon_material_path = model
+        .materials
+        .first()
+        .and_then(|name| fmt_swtor::mat::install_path(name));
+    let turn = weapon_turn_for_slot(slot);
+    let mut pieces: Vec<PreparedPiece> = viewer::model::meshes(model)
+        .into_iter()
+        .map(|(_, mesh)| PreparedPiece::Weapon {
+            mesh: Some(mesh),
+            weapon_fx: None,
+            transform: Transform::from_rotation(turn),
+        })
+        .collect();
+    if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
+        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
+        for attachment in &model.attachments {
+            if attachment.name != "fx_saber" && !attachment.name.starts_with("fx_saber_") {
+                continue;
+            }
+            let matrix = attachment.matrix;
+            let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
+            let suffix = attachment.name.strip_prefix("fx_saber").unwrap_or("");
+            let clash = format!("fx_clash{suffix}");
+            let axis = model
+                .attachments
+                .iter()
+                .find(|other| other.name == clash)
+                .map(|other| Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from)
+                .unwrap_or_else(|| -Vec3::new(matrix[1], matrix[5], matrix[9]));
+            let axis = (turn * axis).normalize_or_zero();
+            if axis.length_squared() < 0.5 {
+                continue;
+            }
+            let at = turn * from * viewer::model::GR2_TO_METRES;
+            pieces.push(PreparedPiece::Weapon {
+                mesh: None,
+                weapon_fx: Some(WeaponFxSpec {
+                    fx_spec: fx_spec.to_string(),
+                    hue_name: hue_name.map(str::to_string),
+                    weapon_color: weapon_color.to_string(),
+                    hand,
+                }),
+                transform: Transform {
+                    translation: at,
+                    rotation: Quat::from_rotation_arc(-Vec3::Y, axis),
+                    scale: Vec3::ONE,
+                },
+            });
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let muzzle = model
+        .attachments
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("fx_muzzle"))
+        .map(|a| {
+            turn * Vec3::new(a.matrix[12], a.matrix[13], a.matrix[14])
+                * viewer::model::GR2_TO_METRES
+        });
+    Some(PreparedOutfitPart {
+        slot: slot.into(),
+        outfit_part_index: None,
+        weapon: Some(driven::weapon_from_model(path, slot)),
+        on_back: driven::holstered_on_back(path, slot),
+        muzzle,
+        weapon_material_path,
+        weapon_model_name: Some(file_name(path).to_string()),
+        pieces,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -940,13 +1168,7 @@ fn weapon_assets_with_model(
     // `OPENHERO_WEAPON_TURN` / `OPENHERO_GUN_TURN` ("x y z" degrees, applied
     // in that order) give melee and ranged weapons a turn, for checking a
     // grip against the game.
-    let turn = if slot == "ranged" {
-        static GUN_TURN: std::sync::OnceLock<Quat> = std::sync::OnceLock::new();
-        *GUN_TURN.get_or_init(|| parse_weapon_turn_env("OPENHERO_GUN_TURN"))
-    } else {
-        static WEAPON_TURN: std::sync::OnceLock<Quat> = std::sync::OnceLock::new();
-        *WEAPON_TURN.get_or_init(|| parse_weapon_turn_env("OPENHERO_WEAPON_TURN"))
-    };
+    let turn = weapon_turn_for_slot(slot);
     let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(model)
         .into_iter()
         .map(|(_, mesh)| OutfitPiece {
@@ -1026,6 +1248,36 @@ fn weapon_assets_with_model(
     })
 }
 
+/// Builds CPU-side [`PreparedMesh`] entries for `model` without touching Bevy
+/// `Assets<Mesh>` so it can run on worker threads.
+pub fn prepared_piece_meshes(
+    model: &fmt_swtor::gr2::Model,
+    set: &AnimationSet,
+    cloth_at: &std::collections::HashMap<String, usize>,
+) -> Vec<PreparedMesh> {
+    let skinned = viewer::model::skinned_gpu_with_compiled(model, &set.compiled, cloth_at);
+    if skinned.is_empty() {
+        return viewer::model::meshes(model)
+            .into_iter()
+            .map(|(_, mesh)| PreparedMesh {
+                mesh,
+                has_skin: false,
+                group: None,
+                used_bones: Vec::new(),
+            })
+            .collect();
+    }
+    skinned
+        .into_iter()
+        .map(|part| PreparedMesh {
+            mesh: part.mesh,
+            has_skin: part.has_skin,
+            group: part.group,
+            used_bones: part.used_bones,
+        })
+        .collect()
+}
+
 /// A model's pieces, skinned where its vertices hang from the skeleton and
 /// drawn as the file has them where they do not. A model whose meshes are all
 /// unweighted is drawn the way it always was.
@@ -1035,19 +1287,7 @@ pub fn skinned_pieces(
     meshes: &mut Assets<Mesh>,
     cloth_at: &std::collections::HashMap<String, usize>,
 ) -> Vec<PieceMesh> {
-    let skinned = viewer::model::skinned_gpu_with_compiled(model, &set.compiled, cloth_at);
-    if skinned.is_empty() {
-        return viewer::model::meshes(model)
-            .into_iter()
-            .map(|(_, mesh)| PieceMesh {
-                mesh: meshes.add(mesh),
-                has_skin: false,
-                group: None,
-                used_bones: Vec::new(),
-            })
-            .collect();
-    }
-    skinned
+    prepared_piece_meshes(model, set, cloth_at)
         .into_iter()
         .map(|part| PieceMesh {
             mesh: meshes.add(part.mesh),
@@ -1056,6 +1296,252 @@ pub fn skinned_pieces(
             used_bones: part.used_bones,
         })
         .collect()
+}
+
+/// Builds all CPU-side geometry for `look` (skinned meshes with tangents and
+/// bounds, `.clo` binding + `ClothSim::new`, and weapon meshes) on a worker
+/// thread, skipping non-cloth `.gr2` models whose key already exists in
+/// `cached_mesh_keys`.
+pub fn prepare_npc_geometry(
+    install: &tor_vfs::Install,
+    look: &AreaLook,
+    cached_mesh_keys: &std::collections::HashSet<(String, String)>,
+) -> Result<PreparedNpcGeometry, String> {
+    let set = cached_body_set(install, &look.outfit.body_type)?;
+    Ok(prepare_npc_geometry_with_set(
+        install,
+        look,
+        set,
+        cached_mesh_keys,
+    ))
+}
+
+/// Same as [`prepare_npc_geometry`], using an already-resolved `set`.
+pub fn prepare_npc_geometry_with_set(
+    install: &tor_vfs::Install,
+    look: &AreaLook,
+    set: std::sync::Arc<AnimationSet>,
+    cached_mesh_keys: &std::collections::HashSet<(String, String)>,
+) -> PreparedNpcGeometry {
+    let read = |path: &str| -> Result<Vec<u8>, String> {
+        install
+            .read(path)
+            .ok_or_else(|| format!("{} is not in the install", file_name(path)))?
+            .map(|bytes| bytes.to_vec())
+            .map_err(|e| e.to_string())
+    };
+    let mut parts = Vec::with_capacity(look.outfit.parts.len() + 2);
+    let mut notes = Vec::new();
+    let mut cloth_pieces = Vec::new();
+    let mut cloth_inverse_binds = Vec::new();
+    let mut cloth_at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cloth_cache: std::collections::HashMap<
+        (String, String),
+        std::sync::Arc<swtor_world::cloth::BoundCloth>,
+    > = std::collections::HashMap::new();
+
+    for (part_idx, part) in look.outfit.parts.iter().enumerate() {
+        let mut pieces: Vec<PreparedPiece> = Vec::new();
+        let mut part_read_failed = false;
+        if !part.mesh.is_empty() {
+            let npc_head = look.outfit.player && is_npc_head(&part.slot, &part.mesh);
+            let mut cache_key = (set.folder.clone(), part.mesh.to_ascii_lowercase());
+            if npc_head {
+                cache_key.1.push_str("#player");
+            }
+            if cached_mesh_keys.contains(&cache_key) {
+                pieces.push(PreparedPiece::Cached {
+                    cache_key,
+                    raw_path: part.mesh.clone(),
+                    npc_head,
+                });
+            } else {
+                let mut owned_model;
+                let model_and_cloth: Result<
+                    (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>),
+                    String,
+                > = if let Some(prefetched) = look
+                    .prefetched_models
+                    .get(&part.mesh.to_ascii_lowercase())
+                {
+                    if npc_head {
+                        owned_model = prefetched.model.clone();
+                        tails_follow_the_neck(&mut owned_model);
+                        Ok((&owned_model, prefetched.cloth.as_ref()))
+                    } else {
+                        Ok((&prefetched.model, prefetched.cloth.as_ref()))
+                    }
+                } else {
+                    match read(&part.mesh)
+                        .and_then(|bytes| fmt_swtor::gr2::read(&bytes).map_err(|e| e.to_string()))
+                    {
+                        Ok(model) => {
+                            owned_model = model;
+                            if npc_head {
+                                tails_follow_the_neck(&mut owned_model);
+                            }
+                            Ok((&owned_model, None))
+                        }
+                        Err(e) => Err(e),
+                    }
+                };
+                match model_and_cloth {
+                    Ok((model_ref, prefetched_cloth)) => {
+                        let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
+                        take_cloth_with(
+                            model_ref,
+                            &part.mesh,
+                            &read,
+                            prefetched_cloth,
+                            &set.skeleton,
+                            &set.folder,
+                            Some(&mut cloth_cache),
+                            &mut cloth_at,
+                            &mut cloth_inverse_binds,
+                            &mut cloth_pieces,
+                            &mut notes,
+                        );
+                        let built = prepared_piece_meshes(model_ref, &set, &cloth_at);
+                        pieces.push(PreparedPiece::Built {
+                            cache_key: (!is_cloth).then_some(cache_key),
+                            meshes: built,
+                        });
+                    }
+                    Err(e) => {
+                        notes.push(format!("{}: {e}", part.slot));
+                        part_read_failed = true;
+                    }
+                }
+            }
+        }
+        if part_read_failed {
+            continue;
+        }
+        for attachment in &part.attachments {
+            let cache_key = (set.folder.clone(), attachment.to_ascii_lowercase());
+            if cached_mesh_keys.contains(&cache_key) {
+                pieces.push(PreparedPiece::Cached {
+                    cache_key,
+                    raw_path: attachment.clone(),
+                    npc_head: false,
+                });
+                continue;
+            }
+            let parsed_model;
+            let (model_ref, prefetched_cloth): (
+                &fmt_swtor::gr2::Model,
+                Option<&fmt_swtor::clo::Cloth>,
+            ) = if let Some(prefetched) = look
+                .prefetched_models
+                .get(&attachment.to_ascii_lowercase())
+            {
+                (&prefetched.model, prefetched.cloth.as_ref())
+            } else {
+                let Ok(bytes) = read(attachment) else {
+                    continue;
+                };
+                let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+                    continue;
+                };
+                parsed_model = model;
+                (&parsed_model, None)
+            };
+            let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
+            take_cloth_with(
+                model_ref,
+                attachment,
+                &read,
+                prefetched_cloth,
+                &set.skeleton,
+                &set.folder,
+                Some(&mut cloth_cache),
+                &mut cloth_at,
+                &mut cloth_inverse_binds,
+                &mut cloth_pieces,
+                &mut notes,
+            );
+            let built = prepared_piece_meshes(model_ref, &set, &cloth_at);
+            pieces.push(PreparedPiece::Built {
+                cache_key: (!is_cloth).then_some(cache_key),
+                meshes: built,
+            });
+        }
+        let has_any = pieces.iter().any(|p| match p {
+            PreparedPiece::Cached { .. } => true,
+            PreparedPiece::Built { meshes, .. } => !meshes.is_empty(),
+            PreparedPiece::Weapon { .. } => true,
+        });
+        if !has_any {
+            notes.push(format!(
+                "{}: {} has no meshes",
+                part.slot,
+                file_name(&part.mesh)
+            ));
+            continue;
+        }
+        parts.push(PreparedOutfitPart {
+            slot: part.slot.clone(),
+            outfit_part_index: Some(part_idx),
+            weapon: None,
+            on_back: false,
+            muzzle: None,
+            weapon_material_path: None,
+            weapon_model_name: None,
+            pieces,
+        });
+    }
+
+    let main_wfx = look.weapons.melee_fx_spec.as_deref().map(|spec| {
+        (
+            spec,
+            look.weapons.melee_hue.as_deref(),
+            look.weapons
+                .melee_weapon_color
+                .as_deref()
+                .unwrap_or("blue"),
+        )
+    });
+    for (slot, path, wfx) in [
+        ("mainhand", look.weapons.melee.as_deref(), main_wfx),
+        ("ranged", look.weapons.ranged.as_deref(), None),
+    ] {
+        let Some(path) = path else {
+            continue;
+        };
+        let parsed;
+        let model = if let Some(prefetched) = look.prefetched_models.get(&path.to_ascii_lowercase())
+        {
+            &prefetched.model
+        } else {
+            let Some(Ok(bytes)) = install.read(path) else {
+                continue;
+            };
+            let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+                continue;
+            };
+            parsed = model;
+            &parsed
+        };
+        if let Some(part) = prepare_weapon_part(path, slot, wfx, model) {
+            parts.push(part);
+        }
+    }
+
+    let cloth = cloth_pieces
+        .into_iter()
+        .map(|piece| PreparedClothPiece {
+            joints: piece.joints,
+            sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
+        })
+        .collect();
+
+    PreparedNpcGeometry {
+        set,
+        parts,
+        cloth,
+        cloth_inverse_binds,
+        notes,
+    }
 }
 
 pub fn attach_outfit(
@@ -1072,6 +1558,36 @@ pub fn attach_outfit(
         cloth,
         cloth_inverse_binds,
     } = outfit;
+    let cloth: Vec<PreparedClothPiece> = cloth
+        .into_iter()
+        .map(|piece| PreparedClothPiece {
+            joints: piece.joints,
+            sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
+        })
+        .collect();
+    attach_outfit_inner(
+        commands,
+        set,
+        root,
+        parts,
+        cloth,
+        cloth_inverse_binds,
+        speaks,
+        who,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_outfit_inner(
+    commands: &mut Commands,
+    set: &std::sync::Arc<AnimationSet>,
+    root: Entity,
+    parts: Vec<OutfitPart>,
+    cloth: Vec<PreparedClothPiece>,
+    cloth_inverse_binds: Vec<fmt_swtor::gr2::Mat4>,
+    speaks: bool,
+    who: (&str, Option<&str>),
+) {
     let skeleton_joints = set.skeleton.skeleton.len();
     let mut needed = vec![false; skeleton_joints];
     for (idx, &keep) in set.compiled.keep_joint_bones.iter().enumerate() {
@@ -1091,26 +1607,20 @@ pub fn attach_outfit(
     // One entity per needed skeleton joint, under the root. Unreferenced
     // non-deforming helper slots share a single static child entity with
     // `GlobalTransform` so `SkinnedMesh.joints` stays valid and full length.
-    let rest = viewer::model::joint_transforms(&viewer::model::pose_world(
-        &set.skeleton,
-        &set.idle,
-        &set.idle_bone,
-        0.0,
-    ));
     let mut helper_joint: Option<Entity> = None;
     if needed.iter().any(|&keep| !keep) {
         let helper = commands
-            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(root)))
             .id();
-        commands.entity(root).add_child(helper);
         helper_joint = Some(helper);
     }
     let mut joints: Vec<Entity> = Vec::with_capacity(skeleton_joints + cloth_inverse_binds.len());
     let mut active_joints: Vec<(usize, Entity)> = Vec::with_capacity(skeleton_joints);
-    for (i, at) in rest.into_iter().enumerate() {
+    for (i, &at) in set.rest_joint_transforms.iter().enumerate() {
         if needed.get(i).copied().unwrap_or(false) {
-            let joint = commands.spawn((at, Visibility::Inherited)).id();
-            commands.entity(root).add_child(joint);
+            let joint = commands
+                .spawn((at, Visibility::Inherited, ChildOf(root)))
+                .id();
             joints.push(joint);
             active_joints.push((i, joint));
         } else {
@@ -1123,15 +1633,18 @@ pub fn attach_outfit(
         .iter()
         .map(|inv| {
             let m = bevy::math::Mat4::from_cols_array_2d(inv).inverse();
-            let joint = commands
-                .spawn((Transform::from_matrix(m), Visibility::Inherited))
-                .id();
-            commands.entity(root).add_child(joint);
-            joint
+            commands
+                .spawn((Transform::from_matrix(m), Visibility::Inherited, ChildOf(root)))
+                .id()
         })
         .collect();
     joints.extend(cloth_joints.iter().copied());
-    let inverse_bind = viewer::model::inverse_bindposes_with(&set.skeleton, &cloth_inverse_binds);
+    let mut inverse_bind =
+        Vec::with_capacity(set.base_inverse_binds.len() + cloth_inverse_binds.len());
+    inverse_bind.extend_from_slice(&set.base_inverse_binds);
+    for inv in &cloth_inverse_binds {
+        inverse_bind.push(bevy::math::Mat4::from_cols_array_2d(inv));
+    }
     let cloth: Vec<ClothRun> = cloth
         .into_iter()
         .map(|piece| ClothRun {
@@ -1140,7 +1653,7 @@ pub fn attach_outfit(
                 .iter()
                 .map(|at| cloth_joints[at - skeleton_joints])
                 .collect(),
-            sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
+            sim: piece.sim,
         })
         .collect();
     let head = set.compiled.head;
@@ -1174,9 +1687,12 @@ pub fn attach_outfit(
             .map(|i| joints[i]);
             if let Some(hand) = hand {
                 let point = commands
-                    .spawn((Transform::from_translation(at), Visibility::Inherited))
+                    .spawn((
+                        Transform::from_translation(at),
+                        Visibility::Inherited,
+                        ChildOf(hand),
+                    ))
                     .id();
-                commands.entity(hand).add_child(point);
                 if let Some(kind) = part.weapon
                     && let Some(socket) = driven::stow_socket(kind, part.slot == "offhand")
                     && let Some(i) = set.compiled.index_of(socket)
@@ -1194,19 +1710,27 @@ pub fn attach_outfit(
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
         for piece in part.pieces {
+            let parent = if piece.has_skin {
+                root
+            } else {
+                match part.slot.as_str() {
+                    "mainhand" | "ranged" => right_weapon.map(|i| joints[i]),
+                    "offhand" => left_weapon.map(|i| joints[i]),
+                    slot if is_head_part(slot) => head.map(|i| joints[i]),
+                    _ => None,
+                }
+                .unwrap_or(root)
+            };
             // Characters cast shadows from directional lights and nearby lamps
             // so the player and NPCs ground cleanly on the terrain and decks.
-            let drawn = match piece.mesh {
-                Some(mesh) => commands
-                    .spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(piece.material),
-                        piece.transform,
-                    ))
-                    .id(),
-                None => commands
-                    .spawn((piece.transform, Visibility::Inherited))
-                    .id(),
+            let mut entity = match piece.mesh {
+                Some(mesh) => commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(piece.material),
+                    piece.transform,
+                    ChildOf(parent),
+                )),
+                None => commands.spawn((piece.transform, Visibility::Inherited, ChildOf(parent))),
             };
             if let Some(viewer::materials::CharacterShader::Eye {
                 gloss_map,
@@ -1215,15 +1739,13 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands.entity(drawn).insert(viewer::eye::EyeMesh {
+                entity.insert(viewer::eye::EyeMesh {
                     rotation_map,
                     gloss_map,
                     reflection_params,
                 });
             } else if piece.is_eye {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::eye::EyeMesh::default());
+                entity.insert(viewer::eye::EyeMesh::default());
             } else if let Some(viewer::materials::CharacterShader::Skin {
                 flush_tone,
                 flesh_brightness,
@@ -1238,7 +1760,7 @@ pub fn attach_outfit(
                 uses_fur,
             }) = piece.shader
             {
-                commands.entity(drawn).insert(viewer::skin::SkinMesh {
+                entity.insert(viewer::skin::SkinMesh {
                     flush_tone,
                     flesh_brightness,
                     age_map,
@@ -1260,7 +1782,7 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands.entity(drawn).insert(viewer::hair::HairMesh {
+                entity.insert(viewer::hair::HairMesh {
                     rim_width,
                     rim_strength,
                     direction_map,
@@ -1276,7 +1798,7 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands.entity(drawn).insert(viewer::garment::GarmentMesh {
+                entity.insert(viewer::garment::GarmentMesh {
                     gloss_map,
                     uses_fur,
                     reflection_params,
@@ -1289,15 +1811,13 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::garment_scrolling::GarmentScrollingMesh {
-                        gloss_map,
-                        animated_tex,
-                        scroll_speed,
-                        uses_fur,
-                        reflection_params,
-                    });
+                entity.insert(viewer::garment_scrolling::GarmentScrollingMesh {
+                    gloss_map,
+                    animated_tex,
+                    scroll_speed,
+                    uses_fur,
+                    reflection_params,
+                });
             } else if let Some(viewer::materials::CharacterShader::Creature {
                 flush_tone,
                 flesh_brightness,
@@ -1307,16 +1827,14 @@ pub fn attach_outfit(
                 uses_fur,
             }) = piece.shader
             {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::creature::CreatureMesh {
-                        flush_tone,
-                        flesh_brightness,
-                        gloss_map,
-                        palette_mask,
-                        direction_map,
-                        uses_fur,
-                    });
+                entity.insert(viewer::creature::CreatureMesh {
+                    flush_tone,
+                    flesh_brightness,
+                    gloss_map,
+                    palette_mask,
+                    direction_map,
+                    uses_fur,
+                });
             } else if let Some(viewer::materials::CharacterShader::UberHueable {
                 hue1,
                 hue2,
@@ -1325,15 +1843,13 @@ pub fn attach_outfit(
                 uses_fur,
             }) = piece.shader
             {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::uber_hueable::UberHueableMesh {
-                        hue1,
-                        hue2,
-                        gloss_map,
-                        palette_mask,
-                        uses_fur,
-                    });
+                entity.insert(viewer::uber_hueable::UberHueableMesh {
+                    hue1,
+                    hue2,
+                    gloss_map,
+                    palette_mask,
+                    uses_fur,
+                });
             } else if let Some(viewer::materials::CharacterShader::AtlasChar {
                 mode,
                 flush_tone,
@@ -1355,41 +1871,40 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::atlas_char::AtlasCharMesh {
-                        mode,
-                        flush_tone,
-                        flesh_brightness,
-                        skin_detail_smoothing,
-                        region_param: 0.0,
-                        alpha_ref,
-                        uses_fur,
-                        rotation_map,
-                        gloss_map,
-                        direction_map,
-                        palette_mask,
-                        wrinkle_map,
-                        wrinkle_mask,
-                        wrinkle_intensity,
-                        wrinkle_mult1,
-                        wrinkle_mult2,
-                        animated_tex,
-                        scroll_speed,
-                        reflection_params,
-                    });
+                entity.insert(viewer::atlas_char::AtlasCharMesh {
+                    mode,
+                    flush_tone,
+                    flesh_brightness,
+                    skin_detail_smoothing,
+                    region_param: 0.0,
+                    alpha_ref,
+                    uses_fur,
+                    rotation_map,
+                    gloss_map,
+                    direction_map,
+                    palette_mask,
+                    wrinkle_map,
+                    wrinkle_mask,
+                    wrinkle_intensity,
+                    wrinkle_mult1,
+                    wrinkle_mult2,
+                    animated_tex,
+                    scroll_speed,
+                    reflection_params,
+                });
             }
             if let Some(wfx) = piece.weapon_fx {
                 if body_weapon_color.is_none() {
                     body_weapon_color = Some(wfx.weapon_color.clone());
                 }
-                commands.entity(drawn).insert(driven::WeaponFxAnchor::new(
+                entity.insert(driven::WeaponFxAnchor::new(
                     wfx.fx_spec,
                     wfx.hue_name,
                     wfx.weapon_color,
                     wfx.hand,
                 ));
             }
+            let drawn = entity.id();
             if weapon {
                 if ranged_weapon {
                     ranged_pieces.push(drawn);
@@ -1406,20 +1921,8 @@ pub fn attach_outfit(
             if piece.has_skin {
                 // A skinned piece's vertices are placed on the whole body,
                 // so it hangs off the root; the joints move it.
-                commands.entity(root).add_child(drawn);
                 skinned.push(drawn);
             } else {
-                // A piece with no weights is drawn as the file has it: on the
-                // weapon bone for a hand slot, on the head joint for a head
-                // part, and on the root otherwise.
-                let parent = match part.slot.as_str() {
-                    "mainhand" | "ranged" => right_weapon.map(|i| joints[i]),
-                    "offhand" => left_weapon.map(|i| joints[i]),
-                    slot if is_head_part(slot) => head.map(|i| joints[i]),
-                    _ => None,
-                }
-                .unwrap_or(root);
-                commands.entity(parent).add_child(drawn);
                 // A weapon also has a socket on the body where it is
                 // stowed out of combat: a hip for a saber or pistol,
                 // the back for a rifle, staff or cannon.
@@ -1641,9 +2144,9 @@ impl AreaLook {
     }
 }
 
-/// The skins a look's head and hands wear, painted on the calling (worker)
-/// thread with the same dress [`outfit_assets`] will ask for, so the
-/// material it builds finds them done.
+/// The skins a look's head, hands, and hair-slot attachments wear, painted on
+/// the calling (worker) thread with the same dress [`dress_part_shapes`] will
+/// ask for, so the material it builds finds them done.
 pub fn prepare_look_skins(
     install: &tor_vfs::Install,
     look: &AreaLook,
@@ -1656,31 +2159,50 @@ pub fn prepare_look_skins(
     let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = vec![];
     for part in &look.outfit.parts {
-        // A head's and a hand's own material, and a garment's bare-skin
-        // group (which wears no dye).
-        let own = SKIN_SLOTS
-            .contains(&part.slot.as_str())
-            .then(|| {
-                part.material
+        let is_hair_slot = part.slot == "hair"
+            || (part.slot == "facehair"
+                && !part.mesh.to_ascii_lowercase().contains("cyber")
+                && !part
+                    .material
                     .as_deref()
-                    .map(|p| (p, look.dyes.get(&part.slot).copied()))
-            })
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains("cyber"));
+        let part_dye = if is_hair_slot {
+            None
+        } else {
+            look.dyes.get(&part.slot).copied()
+        };
+        let part_hair = is_hair_slot
+            .then(|| look.dyes.get("hair").copied())
+            .flatten();
+        let takes_slot_skin = SKIN_SLOTS.contains(&part.slot.as_str()) || part.slot == "hair";
+        let skin_by_shader = part.slot == "hair";
+        let face = (part.slot == "head").then_some(&look.face);
+        // A head's, hand's, or hair slot's own material (such as Zabrak
+        // horns), and a garment's bare-skin group (which wears no dye).
+        let own = takes_slot_skin
+            .then(|| part.material.as_deref().map(|p| (p, part_dye)))
             .flatten();
         let bare = part.skin_group.and_then(|group| {
             viewer::appearance::chosen_material(Some(group), &part.overrides, None)
                 .map(|p| (p, None))
         });
         for (path, dye) in [own, bare].into_iter().flatten() {
-            if !done.insert(format!("{}:{dye:?}", path.to_ascii_lowercase())) {
+            let face_active = face.is_some_and(|f| !f.is_empty());
+            if !done.insert(format!(
+                "{}:{dye:?}:{part_hair:?}:{skin_by_shader}:{face_active}",
+                path.to_ascii_lowercase()
+            )) {
                 continue;
             }
             let dress = viewer::materials::Dress {
                 dye,
                 skin: look.skin,
                 skin_palette: look.skin_palette,
-                hair: None,
-                face: (part.slot == "head").then_some(&look.face),
-                skin_by_shader: false,
+                hair: part_hair,
+                face,
+                skin_by_shader,
             };
             if let Some(prepared) =
                 viewer::materials::prepare_skin(&mut inner, install, path, dress)
@@ -1936,7 +2458,7 @@ pub fn dress_area_npc_cached(
 ) -> DressAreaOutcome {
     // `OPENHERO_LOOK_TIMING=1` names what one look costs, split into reading
     // its record, building its meshes and materials, and spawning it.
-    let timing = std::env::var("OPENHERO_LOOK_TIMING").is_ok();
+    let timing = look_timing();
     let started = std::time::Instant::now();
     // A look the area already read is used as it is; otherwise its record is
     // read here, which is what a caller that did not prefetch gets.
@@ -2014,7 +2536,7 @@ pub fn dress_area_npc_cached(
         ));
         return DressAreaOutcome::Deduplicated;
     }
-    if std::env::var("OPENHERO_LOOK_TRACE").is_ok() {
+    if look_trace() {
         println!(
             "look trace {}: body {}, parts {:?}, unresolved {:?}",
             spawner.name,
@@ -2168,6 +2690,348 @@ pub fn dress_area_npc_cached(
             spawner.name,
             outfit.parts.len(),
             started.elapsed().as_secs_f64() * 1000.0 - read_ms - build_ms,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    DressAreaOutcome::Spawned(root)
+}
+
+/// Main-thread counterpart of [`prepare_npc_geometry`]: deduplicates near-identical
+/// NPCs, re-checks `mesh_cache` before uploading worker-built meshes, resolves
+/// materials from `library`, and spawns the rigged body with [`attach_outfit_inner`].
+#[allow(clippy::too_many_arguments)]
+pub fn dress_area_npc_prepared(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    spawner: &viewer::model::Spawner,
+    read: &AreaLook,
+    prepared: PreparedNpcGeometry,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    placed: &mut Vec<(String, Vec3, String)>,
+    aliases: &mut std::collections::HashMap<String, String>,
+    library: &mut viewer::materials::Library,
+    mesh_cache: &mut OutfitMeshCache,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> DressAreaOutcome {
+    let timing = look_timing();
+    let started = std::time::Instant::now();
+    let outfit = &read.outfit;
+    let look: String = std::iter::once(outfit.body_type.as_str())
+        .chain(outfit.parts.iter().map(|part| part.mesh.as_str()))
+        .collect::<Vec<_>>()
+        .join("|");
+    let at = Vec3::from(spawner.position);
+    if let Some((_, _, kept)) = placed
+        .iter()
+        .find(|(other, place, _)| *other == look && place.distance(at) < 1.5)
+    {
+        aliases.insert(spawner.name.clone(), kept.clone());
+        game.log.push(format!(
+            "look {}: the same as {kept}, drawn once",
+            spawner.name
+        ));
+        return DressAreaOutcome::Deduplicated;
+    }
+    if look_trace() {
+        println!(
+            "look trace {}: body {}, parts {:?}, unresolved {:?}",
+            spawner.name,
+            outfit.body_type,
+            outfit
+                .parts
+                .iter()
+                .map(|p| format!("{} {}", p.slot, p.mesh))
+                .collect::<Vec<_>>(),
+            outfit.unresolved
+        );
+    }
+    let PreparedNpcGeometry {
+        set,
+        parts: prepared_parts,
+        cloth,
+        cloth_inverse_binds,
+        notes: _,
+    } = prepared;
+    sets.entry(outfit.body_type.clone())
+        .or_insert_with(|| Some(set.clone()));
+
+    let mut untextured: Option<Handle<StandardMaterial>> = None;
+    let mut default_weapon_mat: Option<Handle<StandardMaterial>> = None;
+    let mut material_ms = 0.0f64;
+    let mut outfit_parts: Vec<OutfitPart> = Vec::with_capacity(prepared_parts.len());
+
+    let fallback_read = |path: &str| -> Result<Vec<u8>, String> {
+        install
+            .read(path)
+            .ok_or_else(|| format!("{} is not in the install", file_name(path)))?
+            .map(|bytes| bytes.to_vec())
+            .map_err(|e| e.to_string())
+    };
+    let mut fallback_cloth_at: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut fallback_cloth_pieces: Vec<ClothPiece> = Vec::new();
+    let mut fallback_cloth_inv: Vec<fmt_swtor::gr2::Mat4> = Vec::new();
+    let mut fallback_notes: Vec<String> = Vec::new();
+
+    for prep_part in prepared_parts {
+        if let Some(part_idx) = prep_part.outfit_part_index {
+            let Some(part) = outfit.parts.get(part_idx) else {
+                continue;
+            };
+            let mut shapes: Vec<PieceMesh> = Vec::new();
+            for piece in prep_part.pieces {
+                match piece {
+                    PreparedPiece::Cached {
+                        cache_key,
+                        raw_path,
+                        npc_head,
+                    } => {
+                        if let Some(cached) = mesh_cache.pieces.get(&cache_key) {
+                            shapes.extend(cached.iter().cloned());
+                        } else {
+                            let mut owned_model;
+                            let model_and_cloth: Option<(
+                                &fmt_swtor::gr2::Model,
+                                Option<&fmt_swtor::clo::Cloth>,
+                            )> = if let Some(prefetched) = read
+                                .prefetched_models
+                                .get(&raw_path.to_ascii_lowercase())
+                            {
+                                if npc_head {
+                                    owned_model = prefetched.model.clone();
+                                    tails_follow_the_neck(&mut owned_model);
+                                    Some((&owned_model, prefetched.cloth.as_ref()))
+                                } else {
+                                    Some((&prefetched.model, prefetched.cloth.as_ref()))
+                                }
+                            } else if let Ok(bytes) = fallback_read(&raw_path)
+                                && let Ok(model) = fmt_swtor::gr2::read(&bytes)
+                            {
+                                owned_model = model;
+                                if npc_head {
+                                    tails_follow_the_neck(&mut owned_model);
+                                }
+                                Some((&owned_model, None))
+                            } else {
+                                None
+                            };
+                            if let Some((model_ref, prefetched_cloth)) = model_and_cloth {
+                                let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
+                                if is_cloth {
+                                    take_cloth_with(
+                                        model_ref,
+                                        &raw_path,
+                                        &fallback_read,
+                                        prefetched_cloth,
+                                        &set.skeleton,
+                                        &set.folder,
+                                        Some(&mut mesh_cache.cloth),
+                                        &mut fallback_cloth_at,
+                                        &mut fallback_cloth_inv,
+                                        &mut fallback_cloth_pieces,
+                                        &mut fallback_notes,
+                                    );
+                                }
+                                let pieces = skinned_pieces(
+                                    model_ref,
+                                    &set,
+                                    meshes,
+                                    &fallback_cloth_at,
+                                );
+                                if !is_cloth {
+                                    mesh_cache.pieces.insert(cache_key, pieces.clone());
+                                }
+                                shapes.extend(pieces);
+                            }
+                        }
+                    }
+                    PreparedPiece::Built {
+                        cache_key,
+                        meshes: built,
+                    } => {
+                        if let Some(key) = cache_key {
+                            // Re-check `mesh_cache.pieces` before calling `meshes.add`
+                            // so concurrent worker misses share one uploaded mesh.
+                            if let Some(cached) = mesh_cache.pieces.get(&key) {
+                                shapes.extend(cached.iter().cloned());
+                            } else {
+                                let uploaded: Vec<PieceMesh> = built
+                                    .into_iter()
+                                    .map(|p| PieceMesh {
+                                        mesh: meshes.add(p.mesh),
+                                        has_skin: p.has_skin,
+                                        group: p.group,
+                                        used_bones: p.used_bones,
+                                    })
+                                    .collect();
+                                mesh_cache.pieces.insert(key, uploaded.clone());
+                                shapes.extend(uploaded);
+                            }
+                        } else {
+                            for p in built {
+                                shapes.push(PieceMesh {
+                                    mesh: meshes.add(p.mesh),
+                                    has_skin: p.has_skin,
+                                    group: p.group,
+                                    used_bones: p.used_bones,
+                                });
+                            }
+                        }
+                    }
+                    PreparedPiece::Weapon { .. } => {}
+                }
+            }
+            if shapes.is_empty() {
+                continue;
+            }
+            outfit_parts.push(dress_part_shapes(
+                install,
+                part,
+                shapes,
+                read.skin,
+                read.skin_palette,
+                &read.dyes,
+                &read.face,
+                library,
+                materials,
+                images,
+                &mut untextured,
+                &mut material_ms,
+            ));
+        } else {
+            let material = prep_part
+                .weapon_material_path
+                .as_deref()
+                .and_then(|path| library.at(install, path, materials, images))
+                .unwrap_or_else(|| {
+                    default_weapon_mat
+                        .get_or_insert_with(|| {
+                            materials.add(StandardMaterial {
+                                base_color: Color::srgb(0.16, 0.16, 0.18),
+                                metallic: 0.7,
+                                perceptual_roughness: 0.4,
+                                ..default()
+                            })
+                        })
+                        .clone()
+                });
+            let mut pieces = Vec::with_capacity(prep_part.pieces.len());
+            for piece in prep_part.pieces {
+                if let PreparedPiece::Weapon {
+                    mesh,
+                    weapon_fx,
+                    transform,
+                } = piece
+                {
+                    pieces.push(OutfitPiece {
+                        weapon_fx,
+                        mesh: mesh.map(|m| meshes.add(m)),
+                        has_skin: false,
+                        used_bones: Vec::new(),
+                        material: material.clone(),
+                        is_eye: false,
+                        shader: None,
+                        transform,
+                    });
+                }
+            }
+            if pieces.is_empty() {
+                continue;
+            }
+            if let Some(name) = prep_part.weapon_model_name {
+                game.log.push(format!(
+                    "look {}: {} weapon {name}",
+                    spawner.name, prep_part.slot
+                ));
+            }
+            outfit_parts.push(OutfitPart {
+                slot: prep_part.slot,
+                pieces,
+                weapon: prep_part.weapon,
+                on_back: prep_part.on_back,
+                muzzle: prep_part.muzzle,
+            });
+        }
+    }
+
+    if outfit_parts.is_empty() {
+        game.log
+            .push(format!("look {}: no part could be drawn", spawner.name));
+        return DressAreaOutcome::Failed;
+    }
+
+    placed.push((look, at, spawner.name.clone()));
+    let root = commands
+        .spawn((
+            Transform::from_translation(Vec3::from(spawner.position))
+                .with_rotation(viewer::model::npc_spawn_rotation(spawner.rotation))
+                .with_scale(Vec3::splat(read.scale)),
+            Visibility::Inherited,
+            AreaNpc,
+        ))
+        .id();
+    let line = format!(
+        "look {}: body {}, {} parts, at {:.1?}",
+        spawner.name,
+        outfit.body_type,
+        outfit_parts.len(),
+        spawner.position
+    );
+    println!("{line}");
+    game.log.push(line);
+    if read.skin.is_some() || !read.dyes.is_empty() {
+        let line = format!(
+            "look {}: skin {:?}, {} dyed slot(s)",
+            spawner.name,
+            read.skin,
+            read.dyes.len()
+        );
+        println!("{line}");
+        game.log.push(line);
+    }
+    if !cloth_inverse_binds.is_empty() {
+        let line = format!(
+            "look {}: {} cloth joints for its hair and skirts",
+            spawner.name,
+            cloth_inverse_binds.len()
+        );
+        println!("{line}");
+        game.log.push(line);
+    }
+    let attach_at = std::time::Instant::now();
+    attach_outfit_inner(
+        commands,
+        &set,
+        root,
+        outfit_parts,
+        cloth,
+        cloth_inverse_binds,
+        false,
+        (outfit.body_type.as_str(), Some(spawner.name.as_str())),
+    );
+    let (offset, [pitch, yaw, roll]) = read.placement;
+    if offset != [0.0; 3] || [pitch, yaw, roll] != [0.0; 3] {
+        let placement =
+            Transform::from_translation(Vec3::from(offset)).with_rotation(Quat::from_euler(
+                EulerRot::YXZ,
+                yaw.to_radians(),
+                pitch.to_radians(),
+                roll.to_radians(),
+            ));
+        commands.entity(root).queue(move |mut e: EntityWorldMut| {
+            if let Some(mut body) = e.get_mut::<SkinnedBody>() {
+                body.placement = placement;
+            }
+        });
+    }
+    if timing {
+        eprintln!(
+            "look timing {}: prepared materials {material_ms:.0} ms, attach {:.0} ms, {:.0} ms total",
+            spawner.name,
+            attach_at.elapsed().as_secs_f64() * 1000.0,
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
@@ -3310,6 +4174,13 @@ pub fn body_type_set(
     let walk_back_bone = viewer::model::match_bones(&skeleton, &walk_back);
     let run_back_bone = viewer::model::match_bones(&skeleton, &run_back);
     let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+    let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+        &skeleton,
+        &idle,
+        &idle_bone,
+        0.0,
+    ));
+    let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     Ok(AnimationSet {
         folder,
         skeleton: std::sync::Arc::new(skeleton),
@@ -3332,6 +4203,8 @@ pub fn body_type_set(
         strafe_right_bone: walk_bone.clone(),
         run_strafe_left_bone: run_bone.clone(),
         run_strafe_right_bone: run_bone,
+        rest_joint_transforms,
+        base_inverse_binds,
     })
 }
 
@@ -3449,6 +4322,10 @@ pub struct AnimationSet {
     pub strafe_right_bone: Vec<Option<usize>>,
     pub run_strafe_left_bone: Vec<Option<usize>>,
     pub run_strafe_right_bone: Vec<Option<usize>>,
+    /// Rest pose joint transforms from `pose_world(&skeleton, &idle, &idle_bone, 0.0)`.
+    pub rest_joint_transforms: Vec<Transform>,
+    /// Skeleton inverse bind matrices from `inverse_bindposes(&skeleton)`.
+    pub base_inverse_binds: Vec<bevy::math::Mat4>,
 }
 
 impl AnimationSet {
@@ -3947,9 +4824,38 @@ pub fn bind_skins(
     mut commands: Commands,
     bodies: Query<&SkinnedBody, Added<SkinnedBody>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut cache: Local<
+        std::collections::HashMap<
+            usize,
+            (
+                std::sync::Weak<AnimationSet>,
+                Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
+            ),
+        >,
+    >,
 ) {
     for body in &bodies {
-        let handle = bindposes.add(body.inverse_bind.clone());
+        let handle = if body.inverse_bind.len() == body.set.base_inverse_binds.len() {
+            let ptr = std::sync::Arc::as_ptr(&body.set) as usize;
+            if let Some((weak, existing)) = cache.get(&ptr)
+                && weak.strong_count() > 0
+                && weak.as_ptr() as usize == ptr
+                && bindposes.contains(existing.id())
+            {
+                existing.clone()
+            } else {
+                cache.retain(|&k, (weak, existing)| {
+                    weak.strong_count() > 0
+                        && weak.as_ptr() as usize == k
+                        && bindposes.contains(existing.id())
+                });
+                let added = bindposes.add(body.inverse_bind.clone());
+                cache.insert(ptr, (std::sync::Arc::downgrade(&body.set), added.clone()));
+                added
+            }
+        } else {
+            bindposes.add(body.inverse_bind.clone())
+        };
         for piece in &body.pieces {
             // The culling box is worked out each frame from where the joints
             // are, not left where the piece was placed: a body a clip moves
@@ -5838,6 +6744,13 @@ pub fn load_animations(
         skeleton.skeleton.len()
     ));
     let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+    let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+        &skeleton,
+        &idle,
+        &idle_bone,
+        0.0,
+    ));
+    let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     let set = std::sync::Arc::new(AnimationSet {
         folder: String::new(),
         skeleton,
@@ -5862,6 +6775,8 @@ pub fn load_animations(
         strafe_right_bone: walk_bone.clone(),
         run_strafe_left_bone: walk_bone.clone(),
         run_strafe_right_bone: walk_bone,
+        rest_joint_transforms,
+        base_inverse_binds,
     });
     commands.insert_resource((*set).clone());
 
@@ -7334,6 +8249,13 @@ mod m3_tests {
         let walk = make_clip(0.8, -15.0, 20.0);
         let idle_bone = viewer::model::match_bones(&skeleton, &idle);
         let walk_bone = viewer::model::match_bones(&skeleton, &walk);
+        let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+            &skeleton,
+            &idle,
+            &idle_bone,
+            0.0,
+        ));
+        let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "test_rig".into(),
             skeleton: std::sync::Arc::new(skeleton),
@@ -7356,6 +8278,8 @@ mod m3_tests {
             strafe_right_bone: walk_bone.clone(),
             run_strafe_left_bone: walk_bone.clone(),
             run_strafe_right_bone: walk_bone,
+            rest_joint_transforms,
+            base_inverse_binds,
         })
     }
 
@@ -7653,5 +8577,2332 @@ mod m3_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod m1_tests {
+    use super::*;
+    use fmt_swtor::clo::{Cloth, ClothBone, Edge, Particle, fnv1a_lower};
+    use fmt_swtor::gr2::{Attachment, Bone, Kind, Mat4, Mesh as GMesh, Model, Piece, Vertex};
+    use fmt_swtor::jba::{BoneKeys, Jba, RootMotion};
+    use fmt_swtor::math::{Quat as JQuat, V3};
+    use viewer::appearance::{FaceLayers, Outfit, Part, WeaponMeshes};
+    use viewer::model::{Spawner, SpawnerKind};
+
+    const ID: Mat4 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+
+    fn make_test_skeleton() -> Model {
+        let bone = |name: &str, parent: Option<u32>, y: f32| {
+            let mut local = ID;
+            local[3][1] = y;
+            Bone {
+                name: name.into(),
+                parent,
+                local,
+                inverse_bind: ID,
+            }
+        };
+        Model {
+            kind: Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None, 0.0),                 // 0
+                bone("Pelvis", Some(0), 0.1),            // 1
+                bone("RootSpine", Some(0), 0.05),        // 2
+                bone("Chest", Some(2), 0.04),            // 3
+                bone("RightCollar", Some(3), 0.02),      // 4
+                bone("Neck", Some(3), 0.03),             // 5
+                bone("Neck1", Some(5), 0.02),            // 6
+                bone("Head", Some(6), 0.02),             // 7
+                bone("RightWeapon", Some(3), 0.01),      // 8
+                bone("LeftWeapon", Some(3), 0.01),       // 9
+                bone("socket_saber_left", Some(1), 0.0), // 10
+                bone("Bip01", Some(0), 0.0),             // 11
+                bone("fx_hand", Some(8), 0.01),          // 12
+                bone("vfx_chest", Some(3), 0.01),        // 13
+                bone("fc_unused_0", Some(7), 0.005),     // 14
+                bone("fc_unused_1", Some(7), 0.005),     // 15
+                bone("helper_twist_0", Some(3), 0.01),   // 16
+                bone("helper_twist_1", Some(3), 0.01),   // 17
+                bone("helper_twist_2", Some(3), 0.01),   // 18
+                bone("helper_twist_3", Some(3), 0.01),   // 19
+            ],
+            attachments: vec![],
+        }
+    }
+
+    fn make_test_animation_set(skeleton: Model) -> std::sync::Arc<AnimationSet> {
+        let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+        let track = |name: &str, ya: f32, yb: f32| BoneKeys {
+            name: Some(name.into()),
+            decoding: Default::default(),
+            rotations: vec![
+                JQuat::from_axis_degrees(V3::Z, ya),
+                JQuat::from_axis_degrees(V3::Z, yb),
+            ],
+            translations: vec![V3::new(0.0, 0.0, 100.0), V3::new(5.0, 0.0, 110.0)],
+            moves: true,
+        };
+        let idle = std::sync::Arc::new(Jba {
+            length: 1.0,
+            fps: 1.0,
+            frames: 2,
+            bones: vec![
+                track("Pelvis", 0.0, 10.0),
+                track("Chest", 5.0, -5.0),
+                track("Neck1", 2.0, -2.0),
+                track("Head", -3.0, 3.0),
+            ],
+            root_motion: RootMotion::default(),
+        });
+        let walk = idle.clone();
+        let idle_bone = viewer::model::match_bones(&skeleton, &idle);
+        let walk_bone = viewer::model::match_bones(&skeleton, &walk);
+        let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+            &skeleton, &idle, &idle_bone, 0.0,
+        ));
+        let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
+        std::sync::Arc::new(AnimationSet {
+            folder: "bmnnew".into(),
+            skeleton: std::sync::Arc::new(skeleton),
+            compiled,
+            idle: idle.clone(),
+            walk: walk.clone(),
+            run: walk.clone(),
+            walk_back: walk.clone(),
+            run_back: walk.clone(),
+            strafe_left: walk.clone(),
+            strafe_right: walk.clone(),
+            run_strafe_left: walk.clone(),
+            run_strafe_right: walk,
+            idle_bone,
+            walk_bone: walk_bone.clone(),
+            run_bone: walk_bone.clone(),
+            walk_back_bone: walk_bone.clone(),
+            run_back_bone: walk_bone.clone(),
+            strafe_left_bone: walk_bone.clone(),
+            strafe_right_bone: walk_bone.clone(),
+            run_strafe_left_bone: walk_bone.clone(),
+            run_strafe_right_bone: walk_bone,
+            rest_joint_transforms,
+            base_inverse_binds,
+        })
+    }
+
+    fn make_test_game() -> Game {
+        Game {
+            world: sim::World::default(),
+            rotation: play::rotation::Priority::default(),
+            mapper: input::Mapper::default(),
+            rig: play::camera::Rig::default(),
+            soft: play::targeting::Soft::default(),
+            repeat: play::repeat::Repeater::default(),
+            queue: play::queue::Queue::default(),
+            queued: vec![],
+            movement: (0.0, 0.0),
+            frame: input::Frame::default(),
+            facing: 0.0,
+            sprinting: false,
+            walking: false,
+            holster: false,
+            sit: false,
+            talk_left: false,
+            talk_tail: vec![],
+            escape: false,
+            autorun: false,
+            focus_target: None,
+            camera_height: play::camera::HeightSmoother::default(),
+            camera_boom: play::camera::BoomState::default(),
+            hover: None,
+            interactables: vec![],
+            interact_channel: None,
+            combat_log_file: None,
+            steer_keys: Default::default(),
+            steered: false,
+            turn_rate: 0.0,
+            log: vec![],
+            caption: String::new(),
+            talk: None,
+            respawn: vec![],
+            alignment_flash: vec![],
+            defeat: None,
+            revive_choice: None,
+            holocall: None,
+            holocall_caller: None,
+            talk_object: None,
+            return_to: [0, 0, 0],
+            med_centers: vec![],
+            orbit: false,
+            mouse_steer: false,
+            mouse_run: false,
+            zoom_target: 4.0,
+            body_yaw: 0.0,
+            npcs: vec![],
+            foe_names: Default::default(),
+            overlay_requests: vec![],
+            overlay_preload: vec![],
+            foe_records: Default::default(),
+            foe_respawns: Default::default(),
+            foe_died_at: Default::default(),
+            corpse_loot: Default::default(),
+            loot_request: None,
+            player_level: 1,
+            player_xp: 0,
+            player_xp_needed: 0,
+            progress_toon: None,
+            used_object: None,
+            destroyed_objects: Default::default(),
+            destroyed_spots: vec![],
+            stats_level: 0,
+            foe_spawners: Default::default(),
+            npc_attitudes: Default::default(),
+            phased_units: vec![],
+            foe_levels: Default::default(),
+            foe_toughness: Default::default(),
+            bar: vec![],
+            bar_keys: vec![],
+            hud_pointer: false,
+            hud_clicks: vec![],
+            hud_cancel_effects: vec![],
+            basic: play::AbilityId(0),
+            player_weapons: None,
+            interact: false,
+            picked_npc: None,
+            menu: viewer::options::Menu::default(),
+            flash_hud: false,
+            flash_prefs_open: false,
+            creating: false,
+        }
+    }
+
+    fn make_cloth_84_fixture(vertex_rows: usize) -> (Model, Cloth) {
+        const CLOTH_BONES: usize = 84;
+        let mut bone_names = vec!["Root".to_string(), "Pelvis".to_string()];
+        for i in 0..CLOTH_BONES {
+            bone_names.push(format!("newtonparticle{i:02}"));
+        }
+        let bone_name_hashes = bone_names.iter().map(|n| fnv1a_lower(n)).collect();
+
+        let mut cloth_bones = Vec::with_capacity(CLOTH_BONES);
+        let mut particles = Vec::with_capacity(CLOTH_BONES);
+        let mut edges = Vec::new();
+        for i in 0..CLOTH_BONES {
+            let strand = i / 6;
+            let seg = i % 6;
+            let parent_name_idx = if seg == 0 { 1 } else { (2 + i - 1) as u32 };
+            let y_off = 0.08 - (seg as f32) * 0.015;
+            let x_off = (strand as f32 - 6.5) * 0.01;
+            cloth_bones.push(ClothBone {
+                bone_to_parent_rot: [0.0, 0.0, 0.0, 1.0],
+                bone_to_parent_trans: if seg == 0 {
+                    [x_off, y_off, 0.0]
+                } else {
+                    [0.0, -0.015, 0.0]
+                },
+                root_to_bone_rot: [0.0, 0.0, 0.0, 1.0],
+                root_to_bone_trans: [-x_off, -(0.1 + y_off), 0.0],
+                rest_dir_local: [0.0, -1.0, 0.0],
+                start_particle: i as i32,
+                end_particle: if seg + 1 < 6 { (i + 1) as i32 } else { -1 },
+                bone_name_idx: (2 + i) as u32,
+                parent_name_idx,
+            });
+            particles.push(Particle {
+                damping: 0.1,
+                movement_force_factor: 0.5,
+                bone_name_idx: (2 + i) as u32,
+                inv_sim_weight: if seg == 0 { 1.0 } else { 0.0 },
+                is_pinned: seg == 0,
+                is_fully_simulated: seg != 0,
+                collider_mask: 0,
+            });
+            if seg > 0 {
+                edges.push(Edge {
+                    node1: (i - 1) as u32,
+                    node2: i as u32,
+                    rest_length: 0.015,
+                    max_length: 0.02,
+                    spring_strength: 1.0,
+                    weight_mode: 0,
+                    min_length: 0.01,
+                });
+            }
+        }
+
+        let clo = Cloth {
+            gravity: [0.0, -0.98, 0.0],
+            flags: 0,
+            lod_scale: 1.0,
+            lod_dist_sq: [0.0; 4],
+            bone_names,
+            bone_name_hashes,
+            cloth_bones,
+            particles,
+            init_positions: None,
+            collidable_particles: vec![],
+            edges,
+            colliders: vec![],
+            angle_constraints: vec![],
+            triangles: vec![],
+        };
+
+        let cols = 12usize;
+        let rows = vertex_rows.max(2);
+        let mut vertices = Vec::with_capacity(cols * rows);
+        for r in 0..rows {
+            for c in 0..cols {
+                let bone = ((r * cols + c) % CLOTH_BONES) as u8;
+                vertices.push(Vertex {
+                    position: [c as f32 * 0.01, 0.1 - r as f32 * 0.01, 0.02],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [[c as f32 / cols as f32, r as f32 / rows as f32]; 3],
+                    bones: [bone, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity((rows - 1) * (cols - 1) * 6);
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let i0 = (r * cols + c) as u16;
+                let i1 = i0 + 1;
+                let i2 = i0 + cols as u16;
+                let i3 = i2 + 1;
+                indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+            }
+        }
+        let model_bones: Vec<String> = (0..CLOTH_BONES)
+            .map(|i| format!("newtonparticle{i:02}"))
+            .collect();
+        let model = Model {
+            kind: Kind::Cloth,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: "robe_skirt_cloth".into(),
+                vertex_size: 24,
+                vertices,
+                indices,
+                pieces: vec![],
+                bones: model_bones,
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        (model, clo)
+    }
+
+    fn make_grid_mesh(name: &str, bone_names: Vec<String>, cols: usize, rows: usize, unweighted_mod: usize) -> Model {
+        let mut vertices = Vec::with_capacity(cols * rows);
+        for r in 0..rows {
+            for c in 0..cols {
+                let idx = r * cols + c;
+                let unweighted = unweighted_mod > 0 && idx % unweighted_mod == 1;
+                let b0 = (idx % bone_names.len()) as u8;
+                let b1 = ((idx + 1) % bone_names.len()) as u8;
+                vertices.push(Vertex {
+                    position: [c as f32 * 0.02, r as f32 * 0.02, 0.01 * (c % 3) as f32],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [[c as f32 / cols as f32, r as f32 / rows as f32]; 3],
+                    bones: [b0, b1, 0, 0],
+                    weights: if unweighted {
+                        [0.0; 4]
+                    } else {
+                        [0.7, 0.3, 0.0, 0.0]
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity((rows - 1) * (cols - 1) * 6);
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let i0 = (r * cols + c) as u16;
+                let i1 = i0 + 1;
+                let i2 = i0 + cols as u16;
+                let i3 = i2 + 1;
+                indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+            }
+        }
+        let total_faces = (indices.len() / 3) as u32;
+        let half = total_faces / 2;
+        Model {
+            kind: Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: name.into(),
+                vertex_size: 24,
+                vertices,
+                indices,
+                pieces: vec![
+                    Piece {
+                        first_face: 0,
+                        faces: half,
+                        material: Some(0),
+                        bounds: Default::default(),
+                    },
+                    Piece {
+                        first_face: half,
+                        faces: total_faces - half,
+                        material: Some(1),
+                        bounds: Default::default(),
+                    },
+                ],
+                bones: bone_names,
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        }
+    }
+
+    fn assert_meshes_bit_identical(a: &Mesh, b: &Mesh) {
+        assert_eq!(a.indices(), b.indices(), "indices mismatch");
+        assert_eq!(
+            a.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()),
+            b.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()),
+            "positions mismatch"
+        );
+        assert_eq!(
+            a.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()),
+            b.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()),
+            "normals mismatch"
+        );
+        match (a.attribute(Mesh::ATTRIBUTE_UV_0), b.attribute(Mesh::ATTRIBUTE_UV_0)) {
+            (
+                Some(bevy::mesh::VertexAttributeValues::Float32x2(va)),
+                Some(bevy::mesh::VertexAttributeValues::Float32x2(vb)),
+            ) => assert_eq!(va, vb, "uv0 mismatch"),
+            (None, None) => {}
+            _ => panic!("uv0 presence/format mismatch"),
+        }
+        match (
+            a.attribute(Mesh::ATTRIBUTE_TANGENT),
+            b.attribute(Mesh::ATTRIBUTE_TANGENT),
+        ) {
+            (
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(va)),
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(vb)),
+            ) => assert_eq!(va, vb, "tangent mismatch"),
+            (None, None) => {}
+            _ => panic!("tangent presence/format mismatch"),
+        }
+        match (
+            a.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+            b.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+        ) {
+            (
+                Some(bevy::mesh::VertexAttributeValues::Uint16x4(va)),
+                Some(bevy::mesh::VertexAttributeValues::Uint16x4(vb)),
+            ) => assert_eq!(va, vb, "joint index mismatch"),
+            (None, None) => {}
+            _ => panic!("joint index mismatch"),
+        }
+        match (
+            a.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+            b.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+        ) {
+            (
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(va)),
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(vb)),
+            ) => assert_eq!(va, vb, "joint weight mismatch"),
+            (None, None) => {}
+            _ => panic!("joint weight mismatch"),
+        }
+        let ba: Vec<_> = a
+            .skinned_mesh_bounds()
+            .map(|sb| sb.iter().map(|(&j, &box3)| (j, box3.center, box3.half_size)).collect())
+            .unwrap_or_default();
+        let bb: Vec<_> = b
+            .skinned_mesh_bounds()
+            .map(|sb| sb.iter().map(|(&j, &box3)| (j, box3.center, box3.half_size)).collect())
+            .unwrap_or_default();
+        assert_eq!(ba, bb, "skinned_mesh_bounds mismatch");
+    }
+
+    #[test]
+    fn viewer_model_skinned_gpu_parity_with_cpu_skin() {
+        let skeleton = make_test_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let extra = std::collections::HashMap::from([("newtonparticle00".to_string(), 20usize)]);
+        // Test both all-weighted and unweighted-nearest paths.
+        let weighted_model = make_grid_mesh(
+            "armor_all_weighted",
+            vec!["Root".into(), "Chest".into(), "Neck1".into()],
+            8,
+            8,
+            0,
+        );
+        let unweighted_model = make_grid_mesh(
+            "hair_with_unweighted",
+            vec!["Head".into(), "Neck1".into(), "newtonparticle00".into()],
+            10,
+            10,
+            4,
+        );
+        for model in [&weighted_model, &unweighted_model] {
+            let cpu = viewer::model::skinned_with(model, &skeleton, &extra);
+            let gpu = viewer::model::skinned_gpu_with_compiled(model, &compiled, &extra);
+            assert_eq!(cpu.len(), gpu.len());
+            for (c, g) in cpu.iter().zip(&gpu) {
+                assert_eq!(c.group, g.group);
+                assert!(g.has_skin);
+                assert_meshes_bit_identical(&c.mesh, &g.mesh);
+                let Some(bevy::mesh::VertexAttributeValues::Uint16x4(ji)) =
+                    g.mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+                else {
+                    panic!("missing joint index");
+                };
+                let Some(bevy::mesh::VertexAttributeValues::Float32x4(jw)) =
+                    g.mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+                else {
+                    panic!("missing joint weight");
+                };
+                let mut expected_bones: Vec<u16> = ji
+                    .iter()
+                    .zip(jw)
+                    .flat_map(|(j, w)| {
+                        (0..4).filter_map(move |s| (w[s] > 0.0).then_some(j[s]))
+                    })
+                    .collect();
+                expected_bones.sort_unstable();
+                expected_bones.dedup();
+                assert_eq!(g.used_bones, expected_bones);
+            }
+        }
+    }
+
+    #[test]
+    fn animation_set_precomputed_rest_and_inverse_binds_match_legacy() {
+        let skeleton = make_test_skeleton();
+        let set = make_test_animation_set(skeleton);
+        let legacy_rest = viewer::model::joint_transforms(&viewer::model::pose_world(
+            &set.skeleton,
+            &set.idle,
+            &set.idle_bone,
+            0.0,
+        ));
+        let legacy_inv = viewer::model::inverse_bindposes(&set.skeleton);
+        assert_eq!(set.rest_joint_transforms.len(), legacy_rest.len());
+        for (a, b) in set.rest_joint_transforms.iter().zip(&legacy_rest) {
+            assert!((a.translation - b.translation).length() < 1e-6);
+            assert!(a.rotation.angle_between(b.rotation) < 1e-6);
+            assert!((a.scale - b.scale).length() < 1e-6);
+        }
+        assert_eq!(set.base_inverse_binds.len(), legacy_inv.len());
+        for (a, b) in set.base_inverse_binds.iter().zip(&legacy_inv) {
+            assert!(a.abs_diff_eq(*b, 1e-6));
+        }
+    }
+
+    #[test]
+    fn bind_skins_per_world_cache_reuses_handles_and_evicts_dead_or_removed() {
+        let set_a = make_test_animation_set(make_test_skeleton());
+        let set_b = make_test_animation_set(make_test_skeleton());
+
+        let spawn_non_cloth_body = |world: &mut World, set: &std::sync::Arc<AnimationSet>| -> Entity {
+            let piece = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+            let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
+                .map(|_| world.spawn((Transform::IDENTITY, Visibility::Inherited, GlobalTransform::IDENTITY)).id())
+                .collect();
+            let root = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+            world.entity_mut(root).insert(SkinnedBody {
+                set: set.clone(),
+                joints: joints.clone(),
+                active_joints: joints.into_iter().enumerate().collect(),
+                helper_joint: None,
+                pieces: vec![piece],
+                speaks: false,
+                body_type: "bmn".into(),
+                spawner: None,
+                weights: idle_weights(),
+                phase: 0.0,
+                aim: 0.0,
+                cutscene_anim: Default::default(),
+                weapon: None,
+                weapon_color: None,
+                muzzle: None,
+                weapon_homes: vec![],
+                stowed: false,
+                stow_wait: 0.0,
+                melee_pieces: vec![],
+                ranged_pieces: vec![],
+                weapon_drawn: false,
+                placement: Transform::IDENTITY,
+                head_pieces: vec![],
+                helmet_pieces: vec![],
+                helmet_hidden: false,
+                look_at_target: None,
+                look_at_yaw: 0.0,
+                look_at_pitch: 0.0,
+                inverse_bind: set.base_inverse_binds.clone(),
+                cloth: vec![],
+                scratch: Default::default(),
+            });
+            piece
+        };
+
+        let mut world1 = World::new();
+        world1.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched1 = Schedule::default();
+        sched1.add_systems(bind_skins);
+
+        let p1 = spawn_non_cloth_body(&mut world1, &set_a);
+        let p2 = spawn_non_cloth_body(&mut world1, &set_a);
+        sched1.run(&mut world1);
+        world1.flush();
+
+        let h1 = world1
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p1)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        let h2 = world1
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p2)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        assert_eq!(h1.id(), h2.id(), "non-cloth bodies in same World must share handle");
+        assert_eq!(
+            world1
+                .resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+                .len(),
+            1
+        );
+
+        // Second independent World must create its own valid handle.
+        let mut world2 = World::new();
+        world2.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched2 = Schedule::default();
+        sched2.add_systems(bind_skins);
+        let p_w2 = spawn_non_cloth_body(&mut world2, &set_a);
+        sched2.run(&mut world2);
+        world2.flush();
+        let h_w2 = world2
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p_w2)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        assert!(
+            world2
+                .resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+                .contains(h_w2.id())
+        );
+
+        // Evict handle from world1 Assets and drop a transient AnimationSet; bind_skins must recover.
+        world1
+            .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .remove(h1.id());
+        let p3 = spawn_non_cloth_body(&mut world1, &set_a);
+        let p4 = spawn_non_cloth_body(&mut world1, &set_b);
+        sched1.run(&mut world1);
+        world1.flush();
+        let h3 = world1
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p3)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        let h4 = world1
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p4)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        assert_ne!(h3.id(), h1.id());
+        let assets1 = world1.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        assert!(assets1.contains(h3.id()));
+        assert!(assets1.contains(h4.id()));
+
+        // Drop set_b and spawn set_a again: dead Weak entry is pruned cleanly.
+        drop(set_b);
+        let p5 = spawn_non_cloth_body(&mut world1, &set_a);
+        sched1.run(&mut world1);
+        world1.flush();
+        let h5 = world1
+            .get::<bevy::mesh::skinning::SkinnedMesh>(p5)
+            .unwrap()
+            .inverse_bindposes
+            .clone();
+        assert_eq!(h5.id(), h3.id());
+    }
+
+    #[test]
+    fn prepared_npc_geometry_parity_84_cloth_joints_player_head_and_dedup() {
+        let tmp = std::env::temp_dir().join(format!("openhero-m1-parity-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("Assets")).unwrap();
+        let install = tor_vfs::Install::open(&tmp).unwrap();
+
+        let set = make_test_animation_set(make_test_skeleton());
+        let (cloth_model, clo) = make_cloth_84_fixture(8);
+        let chest_model = make_grid_mesh(
+            "chest_armor",
+            vec!["Root".into(), "Chest".into(), "Pelvis".into()],
+            8,
+            8,
+            0,
+        );
+        // NPC head referencing Chest and RightCollar, which tails_follow_the_neck rewrites to Neck1.
+        let head_model = make_grid_mesh(
+            "head_nautolan",
+            vec!["Head".into(), "Chest".into(), "RightCollar".into()],
+            6,
+            6,
+            0,
+        );
+        let mut saber_model = make_grid_mesh("lightsaber_hilt", vec!["RightWeapon".into()], 4, 4, 0);
+        saber_model.meshes[0].bones.clear();
+        for v in &mut saber_model.meshes[0].vertices {
+            v.weights = [0.0; 4];
+        }
+        saber_model.attachments.push(Attachment {
+            name: "fx_saber".into(),
+            bone: String::new(),
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.02, 0.0, 1.0,
+            ],
+        });
+        saber_model.attachments.push(Attachment {
+            name: "fx_clash".into(),
+            bone: String::new(),
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.12, 0.0, 1.0,
+            ],
+        });
+
+        let chest_path = "/resources/art/dynamic/chest/armor_a01.gr2".to_string();
+        let robe_path = "/resources/art/dynamic/robe/skirt_a01.gr2".to_string();
+        let head_path = "/resources/art/dynamic/head/head_nautolan_bfa_non_a01.gr2".to_string();
+        let saber_path = "/resources/art/dynamic/weapon/saber_a01.gr2".to_string();
+
+        let mut prefetched_models = std::collections::HashMap::new();
+        prefetched_models.insert(
+            chest_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: chest_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            robe_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: cloth_model,
+                cloth: Some(clo),
+            }),
+        );
+        prefetched_models.insert(
+            head_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: head_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            saber_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: saber_model,
+                cloth: None,
+            }),
+        );
+
+        let look = AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "chest".into(),
+                        model: 1,
+                        mesh: chest_path.clone(),
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![robe_path.clone()],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "head".into(),
+                        model: 2,
+                        mesh: head_path.clone(),
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: true,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes {
+                melee: Some(saber_path.clone()),
+                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+                melee_hue: Some("BLUE".into()),
+                melee_weapon_color: Some("blue".into()),
+                ..Default::default()
+            },
+            weapon_materials: vec![],
+            prefetched_models,
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let spawner_a = Spawner {
+            name: "spn_a".into(),
+            path: "spn_a".into(),
+            fqn: "npc.test.a".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [0.0, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let spawner_b = Spawner {
+            name: "spn_b".into(),
+            path: "spn_b".into(),
+            fqn: "npc.test.b".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [10.0, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+
+        // 1. Legacy path
+        let mut world_legacy = World::new();
+        world_legacy.init_resource::<Assets<Mesh>>();
+        world_legacy.init_resource::<Assets<StandardMaterial>>();
+        world_legacy.init_resource::<Assets<Image>>();
+        world_legacy.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut game_legacy = make_test_game();
+        let mut lib_legacy =
+            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut cache_legacy = OutfitMeshCache::default();
+        let mut sets_legacy =
+            std::collections::HashMap::from([("bmn".to_string(), Some(set.clone()))]);
+        let mut clip_names = None;
+        let mut placed_legacy = vec![];
+        let mut aliases_legacy = std::collections::HashMap::new();
+
+        let legacy_root = world_legacy.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    let out = dress_area_npc_cached(
+                        &mut commands,
+                        &mut game_legacy,
+                        &install,
+                        &viewer::talk::PrototypeCatalog::default(),
+                        &spawner_a,
+                        Some(&look),
+                        &mut sets_legacy,
+                        &mut clip_names,
+                        &mut placed_legacy,
+                        &mut aliases_legacy,
+                        &mut lib_legacy,
+                        &mut cache_legacy,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    );
+                    match out {
+                        DressAreaOutcome::Spawned(e) => e,
+                        other => panic!("expected Spawned, got {other:?}"),
+                    }
+                })
+            })
+        });
+        world_legacy.flush();
+        let mut sched_legacy = Schedule::default();
+        sched_legacy.add_systems(bind_skins);
+        sched_legacy.run(&mut world_legacy);
+        world_legacy.flush();
+
+        // 2. Prepared path (concurrent miss simulation: two workers built with empty keys)
+        let empty_keys = std::collections::HashSet::new();
+        let prepared_a = prepare_npc_geometry_with_set(&install, &look, set.clone(), &empty_keys);
+        let prepared_b = prepare_npc_geometry_with_set(&install, &look, set.clone(), &empty_keys);
+
+        let mut world_prep = World::new();
+        world_prep.init_resource::<Assets<Mesh>>();
+        world_prep.init_resource::<Assets<StandardMaterial>>();
+        world_prep.init_resource::<Assets<Image>>();
+        world_prep.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut game_prep = make_test_game();
+        let mut lib_prep = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut cache_prep = OutfitMeshCache::default();
+        let mut sets_prep = std::collections::HashMap::new();
+        let mut placed_prep = vec![];
+        let mut aliases_prep = std::collections::HashMap::new();
+
+        let prep_root_a = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    match dress_area_npc_prepared(
+                        &mut commands,
+                        &mut game_prep,
+                        &install,
+                        &spawner_a,
+                        &look,
+                        prepared_a,
+                        &mut sets_prep,
+                        &mut placed_prep,
+                        &mut aliases_prep,
+                        &mut lib_prep,
+                        &mut cache_prep,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    ) {
+                        DressAreaOutcome::Spawned(e) => e,
+                        other => panic!("expected Spawned, got {other:?}"),
+                    }
+                })
+            })
+        });
+        world_prep.flush();
+        let meshes_after_a = world_prep.resource::<Assets<Mesh>>().len();
+
+        // Verify `#player` cache key was registered for NPC head on player outfit.
+        let expected_head_key = (set.folder.clone(), format!("{head_path}#player"));
+        assert!(
+            cache_prep.mesh_keys().contains(&expected_head_key),
+            "expected #player suffix cache key for NPC head"
+        );
+
+        // Dress second concurrent worker result: must reuse cached non-cloth meshes without adding duplicate non-cloth Mesh assets!
+        let prep_root_b = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    match dress_area_npc_prepared(
+                        &mut commands,
+                        &mut game_prep,
+                        &install,
+                        &spawner_b,
+                        &look,
+                        prepared_b,
+                        &mut sets_prep,
+                        &mut placed_prep,
+                        &mut aliases_prep,
+                        &mut lib_prep,
+                        &mut cache_prep,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    ) {
+                        DressAreaOutcome::Spawned(e) => e,
+                        other => panic!("expected Spawned, got {other:?}"),
+                    }
+                })
+            })
+        });
+        world_prep.flush();
+        let meshes_after_b = world_prep.resource::<Assets<Mesh>>().len();
+        // Only the 1 cloth mesh + 2 weapon submeshes should have been added for B;
+        // chest (2 submeshes) and head (2 submeshes) must NOT be duplicated!
+        assert_eq!(
+            meshes_after_b - meshes_after_a,
+            3,
+            "expected only cloth(1)+weapon(2) added on concurrent miss dedup, got {}",
+            meshes_after_b - meshes_after_a
+        );
+
+        let mut sched_prep = Schedule::default();
+        sched_prep.add_systems(bind_skins);
+        sched_prep.run(&mut world_prep);
+        world_prep.flush();
+
+        // Verify parity between legacy and prepared SkinnedBody + meshes + 84-cloth-joint simulation.
+        let body_leg = world_legacy.get::<SkinnedBody>(legacy_root).unwrap();
+        let body_prep = world_prep.get::<SkinnedBody>(prep_root_a).unwrap();
+        let body_prep_b = world_prep.get::<SkinnedBody>(prep_root_b).unwrap();
+        assert_eq!(body_leg.joints.len(), 20 + 84);
+        assert_eq!(body_prep.joints.len(), 20 + 84);
+        assert_eq!(body_leg.inverse_bind.len(), 20 + 84);
+        assert_eq!(body_prep.inverse_bind.len(), 20 + 84);
+        for (a, b) in body_leg.inverse_bind.iter().zip(&body_prep.inverse_bind) {
+            assert!(a.abs_diff_eq(*b, 1e-6));
+        }
+        assert_eq!(body_prep.cloth.len(), 1);
+        assert_eq!(body_prep.cloth[0].joints.len(), 84);
+        assert_eq!(body_leg.pieces.len(), body_prep.pieces.len());
+
+        let leg_meshes = world_legacy.resource::<Assets<Mesh>>();
+        let prep_meshes = world_prep.resource::<Assets<Mesh>>();
+        for (idx, (&el, &ep)) in body_leg.pieces.iter().zip(&body_prep.pieces).enumerate() {
+            let ml = leg_meshes.get(world_legacy.get::<Mesh3d>(el).unwrap().0.id()).unwrap();
+            let mp = prep_meshes.get(world_prep.get::<Mesh3d>(ep).unwrap().0.id()).unwrap();
+            assert_meshes_bit_identical(ml, mp);
+            assert!(
+                world_prep.get::<bevy::mesh::skinning::SkinnedMesh>(ep).is_some(),
+                "piece {idx} missing SkinnedMesh"
+            );
+            assert!(
+                world_prep
+                    .get::<bevy::camera::visibility::DynamicSkinnedMeshBounds>(ep)
+                    .is_some(),
+                "piece {idx} missing DynamicSkinnedMeshBounds"
+            );
+        }
+        // Check that player head's Chest/RightCollar weights were remapped to Neck1 (6).
+        let neck1_idx = set.compiled.index_of("Neck1").unwrap() as u16;
+        let chest_idx = set.compiled.index_of("Chest").unwrap() as u16;
+        let collar_idx = set.compiled.index_of("RightCollar").unwrap() as u16;
+        let head_piece_handle = world_prep
+            .get::<Mesh3d>(body_prep.pieces[3])
+            .unwrap()
+            .0
+            .id();
+        let head_mesh = prep_meshes.get(head_piece_handle).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Uint16x4(head_joints)) =
+            head_mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+        else {
+            panic!();
+        };
+        assert!(head_joints.iter().flatten().any(|&j| j == neck1_idx));
+        assert!(!head_joints.iter().flatten().any(|&j| j == chest_idx || j == collar_idx));
+
+        // Verify spawner A and B share non-cloth Mesh handles.
+        assert_eq!(
+            world_prep.get::<Mesh3d>(body_prep.pieces[0]).unwrap().0.id(),
+            world_prep.get::<Mesh3d>(body_prep_b.pieces[0]).unwrap().0.id(),
+        );
+
+        // 3. Verify worker skips non-cloth meshes when cached_mesh_keys is populated.
+        let cached_keys = cache_prep.mesh_keys();
+        let prepared_cached =
+            prepare_npc_geometry_with_set(&install, &look, set.clone(), &cached_keys);
+        assert!(matches!(
+            prepared_cached.parts[0].pieces[0],
+            PreparedPiece::Cached { .. }
+        ));
+        assert!(matches!(
+            prepared_cached.parts[0].pieces[1],
+            PreparedPiece::Built { cache_key: None, .. }
+        ));
+        assert!(matches!(
+            prepared_cached.parts[1].pieces[0],
+            PreparedPiece::Cached { npc_head: true, .. }
+        ));
+
+        // 4. Verify OutfitMeshCache caches BoundCloth on synchronous calls.
+        let mut sync_cache = OutfitMeshCache::default();
+        let mut sync_lib =
+            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let cloth_assets_1 = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|_world, mut images: Mut<Assets<Image>>| {
+                    outfit_assets_cached_with_models(
+                        &install,
+                        &look.outfit,
+                        &set,
+                        look.skin,
+                        look.skin_palette,
+                        &look.dyes,
+                        &look.face,
+                        Some(&look.prefetched_models),
+                        &mut sync_lib,
+                        &mut sync_cache,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        assert_eq!(sync_cache.cloth_len(), 1);
+        let cloth_assets_2 = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|_world, mut images: Mut<Assets<Image>>| {
+                    outfit_assets_cached_with_models(
+                        &install,
+                        &look.outfit,
+                        &set,
+                        look.skin,
+                        look.skin_palette,
+                        &look.dyes,
+                        &look.face,
+                        Some(&look.prefetched_models),
+                        &mut sync_lib,
+                        &mut sync_cache,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        assert_eq!(sync_cache.cloth_len(), 1);
+        assert_eq!(
+            cloth_assets_1.cloth[0].cloth,
+            cloth_assets_2.cloth[0].cloth
+        );
+
+        // 5. Verify ClothInstance::step parity between legacy and prepared paths.
+        let mut leg_sim = world_legacy
+            .get_mut::<SkinnedBody>(legacy_root)
+            .unwrap()
+            .cloth
+            .pop()
+            .unwrap()
+            .sim;
+        let mut prep_sim = world_prep
+            .get_mut::<SkinnedBody>(prep_root_a)
+            .unwrap()
+            .cloth
+            .pop()
+            .unwrap()
+            .sim;
+        let world_pose = viewer::model::pose_world(&set.skeleton, &set.idle, &set.idle_bone, 0.0);
+        let mut leg_mats = Vec::new();
+        let mut prep_mats = Vec::new();
+        for _ in 0..4 {
+            leg_sim.step(
+                &world_pose,
+                swtor_world::cloth::Quat::IDENTITY,
+                swtor_world::cloth::Vec3::ZERO,
+                1.0 / 60.0,
+                Some(5.0),
+            );
+            prep_sim.step(
+                &world_pose,
+                swtor_world::cloth::Quat::IDENTITY,
+                swtor_world::cloth::Vec3::ZERO,
+                1.0 / 60.0,
+                Some(5.0),
+            );
+            leg_sim.joint_matrices_metres_into(&world_pose, &mut leg_mats);
+            prep_sim.joint_matrices_metres_into(&world_pose, &mut prep_mats);
+            assert_eq!(leg_mats.len(), 84);
+            assert_eq!(prep_mats.len(), 84);
+            for (a, b) in leg_mats.iter().zip(&prep_mats) {
+                let ta = viewer::model::cloth_joint_transform(a);
+                let tb = viewer::model::cloth_joint_transform(b);
+                assert!((ta.translation - tb.translation).length() < 1e-6);
+                assert!(ta.rotation.angle_between(tb.rotation) < 1e-6);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn m1_prepared_vs_legacy_main_thread_timing() {
+        let tmp = std::env::temp_dir().join(format!("openhero-m1-bench-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("Assets")).unwrap();
+        let install = tor_vfs::Install::open(&tmp).unwrap();
+
+        let set = make_test_animation_set(make_test_skeleton());
+        let (cloth_model, clo) = make_cloth_84_fixture(48);
+        let chest_model = make_grid_mesh(
+            "chest_heavy",
+            vec!["Root".into(), "Chest".into(), "Pelvis".into(), "Neck".into()],
+            36,
+            36,
+            0,
+        );
+        let legs_model = make_grid_mesh(
+            "legs_heavy",
+            vec!["Root".into(), "Pelvis".into()],
+            24,
+            24,
+            0,
+        );
+        let head_model = make_grid_mesh(
+            "head_heavy",
+            vec!["Head".into(), "Neck1".into()],
+            24,
+            24,
+            5,
+        );
+
+        let chest_path = "/resources/art/dynamic/chest/heavy_a01.gr2".to_string();
+        let legs_path = "/resources/art/dynamic/leg/heavy_a01.gr2".to_string();
+        let robe_path = "/resources/art/dynamic/robe/heavy_cloth_a01.gr2".to_string();
+        let head_path = "/resources/art/dynamic/head/heavy_a01.gr2".to_string();
+
+        let mut prefetched_models = std::collections::HashMap::new();
+        prefetched_models.insert(
+            chest_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: chest_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            legs_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: legs_model,
+                cloth: None,
+            }),
+        );
+        prefetched_models.insert(
+            robe_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: cloth_model,
+                cloth: Some(clo),
+            }),
+        );
+        prefetched_models.insert(
+            head_path.clone(),
+            std::sync::Arc::new(PrefetchedGr2 {
+                model: head_model,
+                cloth: None,
+            }),
+        );
+
+        let look = AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "chest".into(),
+                        model: 1,
+                        mesh: chest_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![robe_path],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "leg".into(),
+                        model: 2,
+                        mesh: legs_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "head".into(),
+                        model: 3,
+                        mesh: head_path,
+                        material: None,
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models,
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let spawner = Spawner {
+            name: "spn_bench".into(),
+            path: "spn_bench".into(),
+            fqn: "npc.bench".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [0.0, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+
+        // Measure legacy cold main-thread dress + bind_skins.
+        let mut world_leg = World::new();
+        world_leg.init_resource::<Assets<Mesh>>();
+        world_leg.init_resource::<Assets<StandardMaterial>>();
+        world_leg.init_resource::<Assets<Image>>();
+        world_leg.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched_leg = Schedule::default();
+        sched_leg.add_systems(bind_skins);
+        let mut game_leg = make_test_game();
+        let mut lib_leg = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut cache_leg = OutfitMeshCache::default();
+        let mut sets_leg = std::collections::HashMap::from([("bmn".to_string(), Some(set.clone()))]);
+        let mut clip_names = None;
+        let mut placed_leg = vec![];
+        let mut aliases_leg = std::collections::HashMap::new();
+
+        let leg_t0 = std::time::Instant::now();
+        let leg_out = world_leg.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    dress_area_npc_cached(
+                        &mut commands,
+                        &mut game_leg,
+                        &install,
+                        &viewer::talk::PrototypeCatalog::default(),
+                        &spawner,
+                        Some(&look),
+                        &mut sets_leg,
+                        &mut clip_names,
+                        &mut placed_leg,
+                        &mut aliases_leg,
+                        &mut lib_leg,
+                        &mut cache_leg,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        world_leg.flush();
+        sched_leg.run(&mut world_leg);
+        world_leg.flush();
+        let legacy_ms = leg_t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(leg_out, DressAreaOutcome::Spawned(_)));
+
+        // Measure prepared off-thread build vs main-thread dress + bind_skins.
+        let worker_t0 = std::time::Instant::now();
+        let prepared_cold = prepare_npc_geometry_with_set(
+            &install,
+            &look,
+            set.clone(),
+            &std::collections::HashSet::new(),
+        );
+        let worker_ms = worker_t0.elapsed().as_secs_f64() * 1000.0;
+
+        let mut world_prep = World::new();
+        world_prep.init_resource::<Assets<Mesh>>();
+        world_prep.init_resource::<Assets<StandardMaterial>>();
+        world_prep.init_resource::<Assets<Image>>();
+        world_prep.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched_prep = Schedule::default();
+        sched_prep.add_systems(bind_skins);
+        let mut game_prep = make_test_game();
+        let mut lib_prep = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut cache_prep = OutfitMeshCache::default();
+        let mut sets_prep = std::collections::HashMap::new();
+        let mut placed_prep = vec![];
+        let mut aliases_prep = std::collections::HashMap::new();
+
+        let main_cold_t0 = std::time::Instant::now();
+        let prep_out = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    dress_area_npc_prepared(
+                        &mut commands,
+                        &mut game_prep,
+                        &install,
+                        &spawner,
+                        &look,
+                        prepared_cold,
+                        &mut sets_prep,
+                        &mut placed_prep,
+                        &mut aliases_prep,
+                        &mut lib_prep,
+                        &mut cache_prep,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        world_prep.flush();
+        sched_prep.run(&mut world_prep);
+        world_prep.flush();
+        let main_cold_ms = main_cold_t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(prep_out, DressAreaOutcome::Spawned(_)));
+
+        // Measure cache-hit repeat NPC.
+        let cached_keys = cache_prep.mesh_keys();
+        let prepared_warm = prepare_npc_geometry_with_set(&install, &look, set.clone(), &cached_keys);
+        let spawner_warm = Spawner {
+            name: "spn_bench_2".into(),
+            position: [20.0, 0.0, 0.0],
+            ..spawner
+        };
+        let main_warm_t0 = std::time::Instant::now();
+        let warm_out = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    dress_area_npc_prepared(
+                        &mut commands,
+                        &mut game_prep,
+                        &install,
+                        &spawner_warm,
+                        &look,
+                        prepared_warm,
+                        &mut sets_prep,
+                        &mut placed_prep,
+                        &mut aliases_prep,
+                        &mut lib_prep,
+                        &mut cache_prep,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                })
+            })
+        });
+        world_prep.flush();
+        sched_prep.run(&mut world_prep);
+        world_prep.flush();
+        let main_warm_ms = main_warm_t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(warm_out, DressAreaOutcome::Spawned(_)));
+
+        eprintln!(
+            "m1_bench (84-cloth-joint + multi-part NPC): legacy main={legacy_ms:.3} ms, worker={worker_ms:.3} ms, prepared cold main={main_cold_ms:.3} ms, prepared warm main={main_warm_ms:.3} ms"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_npc_tier002_and_gnarls_timing() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping live NPC timing: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = viewer::talk::PrototypeCatalog::new(&install);
+        let npc_names = catalog.names_starting_with("npc.");
+        let targets = [
+            "tier002",
+            "trainer_class_knight_gnarls",
+            "trainer_class_consular_gnarls",
+        ];
+        for needle in targets {
+            let Some(fqn) = npc_names
+                .iter()
+                .find(|n| n.to_ascii_lowercase().contains(needle))
+                .cloned()
+            else {
+                eprintln!("live_npc_bench: no npc.* matching {needle:?}");
+                continue;
+            };
+            let spawner = Spawner {
+                name: format!("live_{needle}"),
+                path: format!("live_{needle}"),
+                fqn: fqn.clone(),
+                kind: SpawnerKind::Creature,
+                encounter: None,
+                encounter_instance: None,
+                position: [0.0, 0.0, 0.0],
+                rotation: JQuat::IDENTITY,
+            };
+            let mut look = match read_area_look(&install, &catalog, &spawner) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("live_npc_bench: {fqn} read_area_look failed: {e}");
+                    continue;
+                }
+            };
+            prefetch_look_models(&install, &mut look);
+            let jobs = look.material_jobs();
+            let mat_libs_leg: Vec<swtor_world::materials::Library> =
+                decode_look_materials(&install, &jobs)
+                    .into_iter()
+                    .map(|(l, _)| l)
+                    .collect();
+            let skins_leg = prepare_look_skins(&install, &look);
+            let maps_leg: Vec<_> = mat_libs_leg.iter().flat_map(|l| l.maps()).collect();
+            let prebuilt_imgs_leg = viewer::materials::prebuild_images(&maps_leg);
+
+            let mat_libs_prep: Vec<swtor_world::materials::Library> =
+                decode_look_materials(&install, &jobs)
+                    .into_iter()
+                    .map(|(l, _)| l)
+                    .collect();
+            let skins_prep = prepare_look_skins(&install, &look);
+            let maps_prep: Vec<_> = mat_libs_prep.iter().flat_map(|l| l.maps()).collect();
+            let prebuilt_imgs_prep = viewer::materials::prebuild_images(&maps_prep);
+
+            let mut world_leg = World::new();
+            world_leg.init_resource::<Assets<Mesh>>();
+            world_leg.init_resource::<Assets<StandardMaterial>>();
+            world_leg.init_resource::<Assets<Image>>();
+            world_leg.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            let mut sched_leg = Schedule::default();
+            sched_leg.add_systems(bind_skins);
+            let mut game_leg = make_test_game();
+            let mut lib_leg =
+                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+            lib_leg.absorb_with_images(mat_libs_leg, prebuilt_imgs_leg);
+            lib_leg.add_prepared(skins_leg);
+            let mut cache_leg = OutfitMeshCache::default();
+            let mut sets_leg = std::collections::HashMap::new();
+            let mut clip_names = None;
+            let mut placed_leg = vec![];
+            let mut aliases_leg = std::collections::HashMap::new();
+            let _ = body_set(
+                &install,
+                &mut game_leg,
+                &mut sets_leg,
+                &mut clip_names,
+                &look.outfit.body_type,
+            );
+
+            let t_leg = std::time::Instant::now();
+            let leg_out = world_leg.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                    world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                        let mut commands = world.commands();
+                        dress_area_npc_cached(
+                            &mut commands,
+                            &mut game_leg,
+                            &install,
+                            &catalog,
+                            &spawner,
+                            Some(&look),
+                            &mut sets_leg,
+                            &mut clip_names,
+                            &mut placed_leg,
+                            &mut aliases_leg,
+                            &mut lib_leg,
+                            &mut cache_leg,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        )
+                    })
+                })
+            });
+            world_leg.flush();
+            sched_leg.run(&mut world_leg);
+            world_leg.flush();
+            let leg_ms = t_leg.elapsed().as_secs_f64() * 1000.0;
+            assert!(matches!(leg_out, DressAreaOutcome::Spawned(_)), "{fqn}");
+
+            let set = sets_leg
+                .get(&look.outfit.body_type)
+                .and_then(|s| s.as_ref())
+                .unwrap()
+                .clone();
+            let t_worker = std::time::Instant::now();
+            let prepared = prepare_npc_geometry_with_set(
+                &install,
+                &look,
+                set.clone(),
+                &std::collections::HashSet::new(),
+            );
+            let worker_ms = t_worker.elapsed().as_secs_f64() * 1000.0;
+            let cloth_joints: usize = prepared.cloth.iter().map(|c| c.joints.len()).sum();
+
+            let mut world_prep = World::new();
+            world_prep.init_resource::<Assets<Mesh>>();
+            world_prep.init_resource::<Assets<StandardMaterial>>();
+            world_prep.init_resource::<Assets<Image>>();
+            world_prep.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            let mut sched_prep = Schedule::default();
+            sched_prep.add_systems(bind_skins);
+            let mut game_prep = make_test_game();
+            let mut lib_prep =
+                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+            lib_prep.absorb_with_images(mat_libs_prep, prebuilt_imgs_prep);
+            lib_prep.add_prepared(skins_prep);
+            let mut cache_prep = OutfitMeshCache::default();
+            let mut sets_prep = std::collections::HashMap::new();
+            let mut placed_prep = vec![];
+            let mut aliases_prep = std::collections::HashMap::new();
+
+            let t_prep = std::time::Instant::now();
+            let prep_out = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                    world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                        let mut commands = world.commands();
+                        dress_area_npc_prepared(
+                            &mut commands,
+                            &mut game_prep,
+                            &install,
+                            &spawner,
+                            &look,
+                            prepared,
+                            &mut sets_prep,
+                            &mut placed_prep,
+                            &mut aliases_prep,
+                            &mut lib_prep,
+                            &mut cache_prep,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        )
+                    })
+                })
+            });
+            world_prep.flush();
+            sched_prep.run(&mut world_prep);
+            world_prep.flush();
+            let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
+            assert!(matches!(prep_out, DressAreaOutcome::Spawned(_)), "{fqn}");
+
+            eprintln!(
+                "live_npc_bench ({fqn}, cloth_joints={cloth_joints}): legacy_main={leg_ms:.3} ms | worker={worker_ms:.3} ms, prepared_main={prep_ms:.3} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_look_skins_matches_dress_part_shapes_for_hair_slot_skinb() {
+        fn make_dds(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+            let mut out = vec![0u8; 128];
+            out[0..4].copy_from_slice(b"DDS ");
+            out[4..8].copy_from_slice(&124u32.to_le_bytes());
+            out[12..16].copy_from_slice(&height.to_le_bytes());
+            out[16..20].copy_from_slice(&width.to_le_bytes());
+            out[76..80].copy_from_slice(&32u32.to_le_bytes());
+            out[88..92].copy_from_slice(&32u32.to_le_bytes());
+            for (i, mask) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+                .iter()
+                .enumerate()
+            {
+                out[92 + i * 4..96 + i * 4].copy_from_slice(&mask.to_le_bytes());
+            }
+            let bgra = [rgba[2], rgba[1], rgba[0], rgba[3]];
+            for _ in 0..width * height {
+                out.extend_from_slice(&bgra);
+            }
+            out
+        }
+
+        fn make_install(
+            dir: &std::path::Path,
+            diffuse_rgba: [u8; 4],
+            pal_rgba: [u8; 4],
+        ) -> tor_vfs::Install {
+            let skinb_mat = b"<Material><Derived>SkinB</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\horns_d</value></input>\
+                <input><semantic>GlossMap</semantic><type>texture</type><value>\\art\\horns_s</value></input>\
+                <input><semantic>PaletteMap</semantic><type>texture</type><value>\\art\\horns_pal</value></input>\
+                <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\horns_pm</value></input>\
+                </Material>";
+            let garment_mat = b"<Material><Derived>Garment</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\horns_d</value></input>\
+                </Material>";
+            let hairc_mat = b"<Material><Derived>HairC</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\horns_d</value></input>\
+                </Material>";
+            let diffuse = make_dds(4, 4, diffuse_rgba);
+            let gloss = make_dds(4, 4, [128, 128, 128, 255]);
+            let pal = make_dds(2, 2, pal_rgba);
+            let pm = make_dds(2, 2, [255, 0, 0, 255]);
+
+            let files: &[(&str, &[u8], bool)] = &[
+                ("/resources/art/horns_skinb.mat", skinb_mat, false),
+                ("/resources/art/band_garment.mat", garment_mat, false),
+                ("/resources/art/hair_hairc.mat", hairc_mat, false),
+                ("/resources/art/horns_d.dds", &diffuse, false),
+                ("/resources/art/horns_s.dds", &gloss, false),
+                ("/resources/art/horns_pal.dds", &pal, false),
+                ("/resources/art/horns_pm.dds", &pm, false),
+            ];
+            std::fs::create_dir_all(dir.join("Assets")).unwrap();
+            let built: Vec<_> = files
+                .iter()
+                .map(|(p, d, z)| (tor_vfs::hash::file_hash(p), *d, *z))
+                .collect();
+            std::fs::write(dir.join("Assets/main_test_1.tor"), tor_vfs::myp::build(&built))
+                .unwrap();
+            let mut install = tor_vfs::Install::open(dir).unwrap();
+            install.set_override_dir(None);
+            install
+        }
+
+        let base_tmp = std::env::temp_dir().join(format!(
+            "openhero-hair-skinb-{}",
+            std::process::id()
+        ));
+        let worker_dir = base_tmp.join("worker");
+        let main_dir = base_tmp.join("main");
+        let _ = std::fs::remove_dir_all(&base_tmp);
+        let install_worker = make_install(&worker_dir, [220, 40, 40, 255], [255, 140, 120, 170]);
+        let install_main = make_install(&main_dir, [10, 200, 10, 255], [255, 20, 240, 40]);
+
+        let mut dyes = std::collections::HashMap::new();
+        dyes.insert(
+            "hair".to_string(),
+            viewer::materials::Dye([40, 30, 20], [80, 60, 40], None),
+        );
+        let look = AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    Part {
+                        slot: "hair".into(),
+                        model: 1,
+                        mesh: "/resources/art/horns.gr2".into(),
+                        material: Some("/resources/art/horns_skinb.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "hair".into(),
+                        model: 2,
+                        mesh: "/resources/art/band.gr2".into(),
+                        material: Some("/resources/art/band_garment.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    Part {
+                        slot: "hair".into(),
+                        model: 3,
+                        mesh: "/resources/art/hair.gr2".into(),
+                        material: Some("/resources/art/hair_hairc.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    // Same SkinB material in `hand` slot (hair: None, skin_by_shader: false):
+                    // `done` must keep both entries distinct.
+                    Part {
+                        slot: "hand".into(),
+                        model: 4,
+                        mesh: "/resources/art/hand.gr2".into(),
+                        material: Some("/resources/art/horns_skinb.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: Some(fmt_swtor::mat::SurfacePalette {
+                hue: 0.25,
+                saturation: 0.6,
+                brightness: 0.05,
+                contrast: 1.0,
+                ..Default::default()
+            }),
+            dyes,
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models: Default::default(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let skins = prepare_look_skins(&install_worker, &look);
+        assert_eq!(
+            skins.len(),
+            2,
+            "expected PreparedSkin for both hair-slot SkinB and hand-slot SkinB, skipping Garment/HairC"
+        );
+
+        let dress_part_base_bytes = |install: &tor_vfs::Install,
+                                     part: &Part,
+                                     prepared: Vec<viewer::materials::PreparedSkin>|
+         -> Vec<u8> {
+            let mut lib =
+                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+            lib.add_prepared(prepared);
+            let mut materials = Assets::<StandardMaterial>::default();
+            let mut images = Assets::<Image>::default();
+            let mut untextured = None;
+            let mut mat_ms = 0.0;
+            let shapes = vec![PieceMesh {
+                mesh: Handle::default(),
+                has_skin: true,
+                group: None,
+                used_bones: vec![],
+            }];
+            let out = dress_part_shapes(
+                install,
+                part,
+                shapes,
+                look.skin,
+                look.skin_palette,
+                &look.dyes,
+                &look.face,
+                &mut lib,
+                &mut materials,
+                &mut images,
+                &mut untextured,
+                &mut mat_ms,
+            );
+            let mat = materials.get(&out.pieces[0].material).unwrap();
+            let tex = mat.base_color_texture.as_ref().unwrap();
+            images.get(tex).unwrap().data.as_ref().unwrap().clone()
+        };
+
+        let worker_hair_bytes =
+            dress_part_base_bytes(&install_worker, &look.outfit.parts[0], vec![]);
+        let main_unprepared_hair_bytes =
+            dress_part_base_bytes(&install_main, &look.outfit.parts[0], vec![]);
+        assert_ne!(worker_hair_bytes, main_unprepared_hair_bytes);
+
+        let mut lib_prepared =
+            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        lib_prepared.add_prepared(skins);
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut untextured = None;
+        let mut mat_ms = 0.0;
+        let hair_out = dress_part_shapes(
+            &install_main,
+            &look.outfit.parts[0],
+            vec![PieceMesh {
+                mesh: Handle::default(),
+                has_skin: true,
+                group: None,
+                used_bones: vec![],
+            }],
+            look.skin,
+            look.skin_palette,
+            &look.dyes,
+            &look.face,
+            &mut lib_prepared,
+            &mut materials,
+            &mut images,
+            &mut untextured,
+            &mut mat_ms,
+        );
+        let hand_out = dress_part_shapes(
+            &install_main,
+            &look.outfit.parts[3],
+            vec![PieceMesh {
+                mesh: Handle::default(),
+                has_skin: true,
+                group: None,
+                used_bones: vec![],
+            }],
+            look.skin,
+            look.skin_palette,
+            &look.dyes,
+            &look.face,
+            &mut lib_prepared,
+            &mut materials,
+            &mut images,
+            &mut untextured,
+            &mut mat_ms,
+        );
+
+        let hair_tex = materials
+            .get(&hair_out.pieces[0].material)
+            .unwrap()
+            .base_color_texture
+            .as_ref()
+            .unwrap();
+        let hand_tex = materials
+            .get(&hand_out.pieces[0].material)
+            .unwrap()
+            .base_color_texture
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            images.get(hair_tex).unwrap().data.as_ref().unwrap(),
+            &worker_hair_bytes,
+            "hair-slot SkinB must hit PreparedSkin without main-thread skin painting"
+        );
+        assert_eq!(
+            images.get(hand_tex).unwrap().data.as_ref().unwrap(),
+            &worker_hair_bytes,
+            "hand-slot SkinB must also hit its own PreparedSkin without deduplication collision"
+        );
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn viewer_model_skinned_gpu_overflow_bones_and_empty_unweighted_edge_cases() {
+        let skeleton = make_test_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+
+        // Empty model (0 vertices, 0 indices)
+        let empty_model = Model {
+            kind: Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: "empty".into(),
+                vertex_size: 24,
+                vertices: vec![],
+                indices: vec![],
+                pieces: vec![],
+                bones: vec![],
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        assert!(viewer::model::skinned_gpu_with_compiled(&empty_model, &compiled, &Default::default()).is_empty());
+
+        // All-unweighted mesh must be skipped by both skinned_with and skinned_gpu_with_compiled
+        let mut all_unweighted = make_grid_mesh("unweighted", vec!["Root".into()], 4, 4, 0);
+        for v in &mut all_unweighted.meshes[0].vertices {
+            v.weights = [0.0; 4];
+        }
+        assert!(viewer::model::skinned_with(&all_unweighted, &skeleton, &Default::default()).is_empty());
+        assert!(viewer::model::skinned_gpu_with_compiled(&all_unweighted, &compiled, &Default::default()).is_empty());
+
+        // >= 1024 bone indices (overflow path beyond [u64; 16]) + partial unweighted vertices + UV_1 / UV_2
+        let bone_names = vec![
+            "Root".to_string(),
+            "overflow_1023".to_string(),
+            "overflow_1024".to_string(),
+            "overflow_1025".to_string(),
+            "overflow_65535".to_string(),
+        ];
+        let extra = std::collections::HashMap::from([
+            ("overflow_1023".to_string(), 1023usize),
+            ("overflow_1024".to_string(), 1024usize),
+            ("overflow_1025".to_string(), 1025usize),
+            ("overflow_65535".to_string(), 65535usize),
+        ]);
+        let mut overflow_model = make_grid_mesh("overflow_cloth", bone_names, 6, 6, 5);
+        // Put high bone indices in submesh 1 only (keeping submesh 0 on Root + 1023)
+        // and populate distinct UV_1 / UV_2 coordinates.
+        for (idx, v) in overflow_model.meshes[0].vertices.iter_mut().enumerate() {
+            v.uv[1] = [0.25 + idx as f32 * 0.01, 0.5];
+            v.uv[2] = [0.75, 0.25 + idx as f32 * 0.01];
+            if idx < 18 {
+                v.bones = [0, 1, 0, 0];
+            } else {
+                v.bones = [4, 2, 3, 1];
+                if v.weights[0] > 0.0 {
+                    v.weights = [0.25, 0.25, 0.25, 0.25];
+                }
+            }
+        }
+        let cpu = viewer::model::skinned_with(&overflow_model, &skeleton, &extra);
+        let gpu = viewer::model::skinned_gpu_with_compiled(&overflow_model, &compiled, &extra);
+        assert_eq!(cpu.len(), 2);
+        assert_eq!(gpu.len(), 2);
+        for (c, g) in cpu.iter().zip(&gpu) {
+            assert_meshes_bit_identical(&c.mesh, &g.mesh);
+            assert!(g.mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
+            assert!(g.mesh.attribute(viewer::animated_uv::ATTRIBUTE_UV_2).is_some());
+            let Some(bevy::mesh::VertexAttributeValues::Uint16x4(ji)) =
+                g.mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+            else {
+                panic!();
+            };
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(jw)) =
+                g.mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            else {
+                panic!();
+            };
+            let mut expected: Vec<u16> = ji
+                .iter()
+                .zip(jw)
+                .flat_map(|(j, w)| (0..4).filter_map(move |s| (w[s] > 0.0).then_some(j[s])))
+                .collect();
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(g.used_bones, expected);
+        }
+        assert!(
+            gpu[1].used_bones.contains(&1023)
+                && gpu[1].used_bones.contains(&1024)
+                && gpu[1].used_bones.contains(&1025)
+                && gpu[1].used_bones.contains(&65535),
+            "overflow bones missing from used_bones: {:?}",
+            gpu[1].used_bones
+        );
+    }
+
+    #[test]
+    fn bind_skins_rapid_drop_realloc_remove_across_worlds() {
+        let mut world_a = World::new();
+        world_a.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched_a = Schedule::default();
+        sched_a.add_systems(bind_skins);
+
+        let mut world_b = World::new();
+        world_b.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let mut sched_b = Schedule::default();
+        sched_b.add_systems(bind_skins);
+
+        let spawn_body = |world: &mut World, set: &std::sync::Arc<AnimationSet>, extra_cloth: usize| -> Entity {
+            let piece = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+            let joints: Vec<Entity> = (0..set.skeleton.skeleton.len() + extra_cloth)
+                .map(|_| world.spawn((Transform::IDENTITY, Visibility::Inherited, GlobalTransform::IDENTITY)).id())
+                .collect();
+            let mut inverse_bind = set.base_inverse_binds.clone();
+            inverse_bind.resize(set.base_inverse_binds.len() + extra_cloth, bevy::math::Mat4::IDENTITY);
+            let root = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+            world.entity_mut(root).insert(SkinnedBody {
+                set: set.clone(),
+                joints: joints.clone(),
+                active_joints: joints.into_iter().enumerate().collect(),
+                helper_joint: None,
+                pieces: vec![piece],
+                speaks: false,
+                body_type: "bmn".into(),
+                spawner: None,
+                weights: idle_weights(),
+                phase: 0.0,
+                aim: 0.0,
+                cutscene_anim: Default::default(),
+                weapon: None,
+                weapon_color: None,
+                muzzle: None,
+                weapon_homes: vec![],
+                stowed: false,
+                stow_wait: 0.0,
+                melee_pieces: vec![],
+                ranged_pieces: vec![],
+                weapon_drawn: false,
+                placement: Transform::IDENTITY,
+                head_pieces: vec![],
+                helmet_pieces: vec![],
+                helmet_hidden: false,
+                look_at_target: None,
+                look_at_yaw: 0.0,
+                look_at_pitch: 0.0,
+                inverse_bind,
+                cloth: vec![],
+                scratch: Default::default(),
+            });
+            piece
+        };
+
+        for cycle in 0..32 {
+            let set = make_test_animation_set(make_test_skeleton());
+            let p_a1 = spawn_body(&mut world_a, &set, 0);
+            let p_a2 = spawn_body(&mut world_a, &set, 0);
+            let p_ac = spawn_body(&mut world_a, &set, 84);
+            let p_b1 = spawn_body(&mut world_b, &set, 0);
+            sched_a.run(&mut world_a);
+            world_a.flush();
+            sched_b.run(&mut world_b);
+            world_b.flush();
+
+            let h_a1 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a1).unwrap().inverse_bindposes.clone();
+            let h_a2 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a2).unwrap().inverse_bindposes.clone();
+            let h_ac = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_ac).unwrap().inverse_bindposes.clone();
+            let h_b1 = world_b.get::<bevy::mesh::skinning::SkinnedMesh>(p_b1).unwrap().inverse_bindposes.clone();
+
+            assert_eq!(h_a1.id(), h_a2.id(), "cycle {cycle}: non-cloth handles must match in world_a");
+            assert_ne!(h_a1.id(), h_ac.id(), "cycle {cycle}: cloth body must not share non-cloth bindposes");
+            {
+                let assets_a = world_a.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                let assets_b = world_b.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                assert_eq!(assets_a.get(h_a1.id()).unwrap().len(), set.base_inverse_binds.len());
+                assert_eq!(assets_a.get(h_ac.id()).unwrap().len(), set.base_inverse_binds.len() + 84);
+                assert_eq!(assets_b.get(h_b1.id()).unwrap().len(), set.base_inverse_binds.len());
+            }
+
+            if cycle % 2 == 0 {
+                world_a
+                    .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+                    .remove(h_a1.id());
+                let p_a3 = spawn_body(&mut world_a, &set, 0);
+                sched_a.run(&mut world_a);
+                world_a.flush();
+                let h_a3 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a3).unwrap().inverse_bindposes.clone();
+                assert_ne!(h_a3.id(), h_a1.id());
+                assert!(
+                    world_a
+                        .resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+                        .contains(h_a3.id())
+                );
+            }
+            drop(set);
+        }
+    }
+
+    #[test]
+    fn prepare_look_skins_matches_dress_part_shapes_across_slots_and_face_layers() {
+        fn make_dds(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+            let mut out = vec![0u8; 128];
+            out[0..4].copy_from_slice(b"DDS ");
+            out[4..8].copy_from_slice(&124u32.to_le_bytes());
+            out[12..16].copy_from_slice(&height.to_le_bytes());
+            out[16..20].copy_from_slice(&width.to_le_bytes());
+            out[76..80].copy_from_slice(&32u32.to_le_bytes());
+            out[88..92].copy_from_slice(&32u32.to_le_bytes());
+            for (i, mask) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+                .iter()
+                .enumerate()
+            {
+                out[92 + i * 4..96 + i * 4].copy_from_slice(&mask.to_le_bytes());
+            }
+            let bgra = [rgba[2], rgba[1], rgba[0], rgba[3]];
+            for _ in 0..width * height {
+                out.extend_from_slice(&bgra);
+            }
+            out
+        }
+
+        fn make_install(
+            dir: &std::path::Path,
+            skin_rgba: [u8; 4],
+            scar_rgba: [u8; 4],
+        ) -> tor_vfs::Install {
+            let skinb_head = b"<Material><Derived>SkinB</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\skin_d</value></input>\
+                <input><semantic>RotationMap1</semantic><type>texture</type><value>\\art\\skin_n</value></input>\
+                <input><semantic>PaletteMap</semantic><type>texture</type><value>\\art\\skin_pal</value></input>\
+                <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\skin_pm</value></input>\
+                </Material>";
+            let eye_mat = b"<Material><Derived>Eye</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\eye_d</value></input>\
+                </Material>";
+            let garment_mat = b"<Material><Derived>Garment</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\armor_d</value></input>\
+                </Material>";
+            let hairc_mat = b"<Material><Derived>HairC</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\hair_d</value></input>\
+                </Material>";
+            let skin_d = make_dds(4, 4, skin_rgba);
+            let skin_n = make_dds(4, 4, [0, 128, 255, 128]);
+            let pal = make_dds(2, 2, [200, 150, 120, 255]);
+            let pm = make_dds(2, 2, [255, 0, 0, 255]);
+            let layer_comp = make_dds(4, 4, [180, 140, 110, 64]);
+            let layer_cosm = make_dds(4, 4, [200, 40, 80, 96]);
+            let layer_scar = make_dds(4, 4, scar_rgba);
+            let layer_paint = make_dds(4, 4, [20, 20, 180, 80]);
+            let eye_d = make_dds(4, 4, [40, 120, 220, 255]);
+            let armor_d = make_dds(4, 4, [100, 100, 110, 255]);
+            let hair_d = make_dds(4, 4, [160, 120, 60, 255]);
+
+            let files: &[(&str, &[u8], bool)] = &[
+                ("/resources/art/head_skin.mat", skinb_head, false),
+                ("/resources/art/hand_skin.mat", skinb_head, false),
+                ("/resources/art/bare_skin.mat", skinb_head, false),
+                ("/resources/art/eye.mat", eye_mat, false),
+                ("/resources/art/chest_armor.mat", garment_mat, false),
+                ("/resources/art/beard_hairc.mat", hairc_mat, false),
+                ("/resources/art/skin_d.dds", &skin_d, false),
+                ("/resources/art/skin_n.dds", &skin_n, false),
+                ("/resources/art/skin_pal.dds", &pal, false),
+                ("/resources/art/skin_pm.dds", &pm, false),
+                ("/resources/art/layer_comp.dds", &layer_comp, false),
+                ("/resources/art/layer_cosm.dds", &layer_cosm, false),
+                ("/resources/art/layer_scar.dds", &layer_scar, false),
+                ("/resources/art/layer_paint.dds", &layer_paint, false),
+                ("/resources/art/eye_d.dds", &eye_d, false),
+                ("/resources/art/armor_d.dds", &armor_d, false),
+                ("/resources/art/hair_d.dds", &hair_d, false),
+            ];
+            std::fs::create_dir_all(dir.join("Assets")).unwrap();
+            let built: Vec<_> = files
+                .iter()
+                .map(|(p, d, z)| (tor_vfs::hash::file_hash(p), *d, *z))
+                .collect();
+            std::fs::write(dir.join("Assets/main_test_1.tor"), tor_vfs::myp::build(&built))
+                .unwrap();
+            let mut install = tor_vfs::Install::open(dir).unwrap();
+            install.set_override_dir(None);
+            install
+        }
+
+        let base_tmp = std::env::temp_dir().join(format!(
+            "openhero-look-skins-all-{}",
+            std::process::id()
+        ));
+        let worker_dir = base_tmp.join("worker");
+        let main_dir = base_tmp.join("main");
+        let _ = std::fs::remove_dir_all(&base_tmp);
+        let install_worker = make_install(&worker_dir, [210, 150, 120, 255], [140, 160, 140, 200]);
+        let install_main = make_install(&main_dir, [10, 240, 10, 255], [20, 20, 20, 200]);
+
+        let dyes = std::collections::HashMap::from([
+            (
+                "chest".to_string(),
+                viewer::materials::Dye([20, 30, 40], [50, 60, 70], None),
+            ),
+            (
+                "hair".to_string(),
+                viewer::materials::Dye([90, 60, 30], [110, 80, 40], None),
+            ),
+            (
+                "facehair".to_string(),
+                viewer::materials::Dye([15, 25, 35], [45, 55, 65], None),
+            ),
+            (
+                "eyes".to_string(),
+                viewer::materials::Dye([10, 100, 200], [10, 100, 200], None),
+            ),
+        ]);
+
+        let look = AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    // head with eye override + face layers
+                    Part {
+                        slot: "head".into(),
+                        model: 1,
+                        mesh: "/resources/art/head.gr2".into(),
+                        material: Some("/resources/art/head_skin.mat".into()),
+                        overrides: vec![(1, "/resources/art/eye.mat".into())],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    // hand
+                    Part {
+                        slot: "hand".into(),
+                        model: 2,
+                        mesh: "/resources/art/hand.gr2".into(),
+                        material: Some("/resources/art/hand_skin.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    // chest with bare-skin override group 1
+                    Part {
+                        slot: "chest".into(),
+                        model: 3,
+                        mesh: "/resources/art/chest.gr2".into(),
+                        material: Some("/resources/art/chest_armor.mat".into()),
+                        overrides: vec![(1, "/resources/art/bare_skin.mat".into())],
+                        attachments: vec![],
+                        skin_group: Some(1),
+                    },
+                    // facehair non-cyber (uses hair dye)
+                    Part {
+                        slot: "facehair".into(),
+                        model: 4,
+                        mesh: "/resources/art/beard.gr2".into(),
+                        material: Some("/resources/art/beard_hairc.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                    // facehair cyber (uses facehair slot dye, NOT hair dye)
+                    Part {
+                        slot: "facehair".into(),
+                        model: 5,
+                        mesh: "/resources/art/cyber_beard.gr2".into(),
+                        material: Some("/resources/art/chest_armor.mat".into()),
+                        overrides: vec![],
+                        attachments: vec![],
+                        skin_group: None,
+                    },
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: Some([220, 175, 145]),
+            skin_palette: None,
+            dyes,
+            face: viewer::appearance::FaceLayers {
+                complexion: Some("/resources/art/layer_comp.dds".into()),
+                cosmetics: Some("/resources/art/layer_cosm.dds".into()),
+                scar: Some("/resources/art/layer_scar.dds".into()),
+                facepaint: Some("/resources/art/layer_paint.dds".into()),
+            },
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models: Default::default(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let skins = prepare_look_skins(&install_worker, &look);
+        assert_eq!(skins.len(), 3, "expected head, hand, and chest bare-skin PreparedSkins");
+
+        let mut lib_worker_ref =
+            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut lib_main_prepared =
+            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        lib_main_prepared.add_prepared(skins);
+
+        let mut mats_ref = Assets::<StandardMaterial>::default();
+        let mut imgs_ref = Assets::<Image>::default();
+        let mut mats_prep = Assets::<StandardMaterial>::default();
+        let mut imgs_prep = Assets::<Image>::default();
+
+        // Check head (group 0 = skin + face layers + scar; group 1 = eyes),
+        // hand (group 0 = skin without face layers),
+        // chest (group 0 = armor; group 1 = bare skin without dye).
+        let checks: &[(usize, Option<u32>, bool)] = &[
+            (0, Some(0), true),
+            (0, Some(1), false),
+            (1, Some(0), true),
+            (2, Some(0), false),
+            (2, Some(1), true),
+            (3, Some(0), false),
+            (4, Some(0), false),
+        ];
+        for &(part_idx, group, expect_skin_hit) in checks {
+            let part = &look.outfit.parts[part_idx];
+            let mut untextured = None;
+            let mut mat_ms = 0.0;
+            let out_ref = dress_part_shapes(
+                &install_worker,
+                part,
+                vec![PieceMesh {
+                    mesh: Handle::default(),
+                    has_skin: true,
+                    group,
+                    used_bones: vec![],
+                }],
+                look.skin,
+                look.skin_palette,
+                &look.dyes,
+                &look.face,
+                &mut lib_worker_ref,
+                &mut mats_ref,
+                &mut imgs_ref,
+                &mut untextured,
+                &mut mat_ms,
+            );
+            let out_prep = dress_part_shapes(
+                &install_main,
+                part,
+                vec![PieceMesh {
+                    mesh: Handle::default(),
+                    has_skin: true,
+                    group,
+                    used_bones: vec![],
+                }],
+                look.skin,
+                look.skin_palette,
+                &look.dyes,
+                &look.face,
+                &mut lib_main_prepared,
+                &mut mats_prep,
+                &mut imgs_prep,
+                &mut untextured,
+                &mut mat_ms,
+            );
+            let mat_ref = mats_ref.get(&out_ref.pieces[0].material).unwrap();
+            let mat_prep = mats_prep.get(&out_prep.pieces[0].material).unwrap();
+            assert_eq!(out_ref.pieces[0].is_eye, out_prep.pieces[0].is_eye);
+            if expect_skin_hit {
+                let b_ref = imgs_ref
+                    .get(mat_ref.base_color_texture.as_ref().unwrap())
+                    .unwrap()
+                    .data
+                    .as_ref()
+                    .unwrap();
+                let b_prep = imgs_prep
+                    .get(mat_prep.base_color_texture.as_ref().unwrap())
+                    .unwrap()
+                    .data
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(b_ref, b_prep, "part {part_idx} group {group:?} diffuse must hit PreparedSkin");
+                if let (Some(n_ref), Some(n_prep)) = (&mat_ref.normal_map_texture, &mat_prep.normal_map_texture) {
+                    assert_eq!(
+                        imgs_ref.get(n_ref).unwrap().data,
+                        imgs_prep.get(n_prep).unwrap().data,
+                        "part {part_idx} group {group:?} normal/scar must match"
+                    );
+                }
+            } else {
+                // Non-skin groups (eyes, armor, hair, cyber facehair) use install_main's own textures
+                assert_eq!(mat_ref.base_color, mat_prep.base_color);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
     }
 }

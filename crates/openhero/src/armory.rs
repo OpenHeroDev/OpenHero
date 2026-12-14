@@ -907,6 +907,9 @@ pub(crate) struct LookPrefetch {
     pub(crate) skins: Vec<viewer::materials::PreparedSkin>,
     /// The images for the libraries' maps, mips and all.
     pub(crate) images: Vec<((usize, bool), Image)>,
+    /// Worker-built skinned meshes, cloth simulations, and weapon meshes for
+    /// the arrival's looks, keyed by spawner name.
+    pub(crate) prepared: std::collections::HashMap<String, viewer_bodies::PreparedNpcGeometry>,
     /// The saved character's materials, skins and images, for the player.
     pub(crate) player: Option<viewer_bodies::PlayerPrefetch>,
 }
@@ -965,9 +968,22 @@ pub(crate) fn start_look_prefetch(
         let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
         let player = viewer_bodies::prefetch_saved_player(&install, &catalog);
+        let empty_mesh_keys = std::collections::HashSet::new();
+        let mut prepared = std::collections::HashMap::new();
+        for (name, res) in &mut looks {
+            if let Ok(look) = res {
+                viewer_bodies::prefetch_look_models(&install, look);
+                if let Ok(geo) =
+                    viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys)
+                {
+                    prepared.insert(name.clone(), geo);
+                }
+            }
+        }
         info!(
-            "perf: {} NPC looks and {} materials read in {:.0} ms on a worker",
+            "perf: {} NPC looks ({} prepared) and {} materials read in {:.0} ms on a worker",
             looks.len(),
+            prepared.len(),
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
@@ -978,6 +994,7 @@ pub(crate) fn start_look_prefetch(
             jobs: jobs.len(),
             skins,
             images,
+            prepared,
             player,
         }
     });

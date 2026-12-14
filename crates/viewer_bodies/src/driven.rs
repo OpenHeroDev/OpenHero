@@ -1589,6 +1589,13 @@ fn build_set(
     let run = get(Role::RunForward).unwrap_or_else(|| walk.clone());
     let walk_back = get(Role::WalkBack).unwrap_or_else(|| walk.clone());
     let run_back = get(Role::RunBack).unwrap_or_else(|| run.clone());
+    let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
+        &base.skeleton,
+        &idle.clip,
+        &idle.bones,
+        0.0,
+    ));
+    let base_inverse_binds = base.base_inverse_binds.clone();
     Some(AnimationSet {
         folder: base.folder.clone(),
         skeleton: base.skeleton.clone(),
@@ -1611,6 +1618,8 @@ fn build_set(
         strafe_right_bone: walk.bones.clone(),
         run_strafe_left_bone: run.bones.clone(),
         run_strafe_right_bone: run.bones.clone(),
+        rest_joint_transforms,
+        base_inverse_binds,
     })
 }
 

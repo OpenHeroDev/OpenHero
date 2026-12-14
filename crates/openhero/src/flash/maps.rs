@@ -426,6 +426,18 @@ pub(super) fn render_minimap(
     }
 }
 
+/// Cached radar fallback image for [`SMALLMAP_SIZE`] and [`WORLDMAP_SIZE`],
+/// avoiding synchronous per-`area_changed` 1024x1024 pixel generation.
+pub(super) fn cached_radar(size: u32) -> flash_hud::game::Image {
+    static SMALL: std::sync::OnceLock<flash_hud::game::Image> = std::sync::OnceLock::new();
+    static WORLD: std::sync::OnceLock<flash_hud::game::Image> = std::sync::OnceLock::new();
+    match size {
+        SMALLMAP_SIZE => SMALL.get_or_init(|| render_radar(SMALLMAP_SIZE)).clone(),
+        WORLDMAP_SIZE => WORLD.get_or_init(|| render_radar(WORLDMAP_SIZE)).clone(),
+        _ => render_radar(size),
+    }
+}
+
 /// A plain grid for when the area has no map page, centred on the player,
 /// who is a cyan dot.
 pub(super) fn render_radar(size: u32) -> flash_hud::game::Image {
@@ -462,5 +474,36 @@ pub(super) fn render_radar(size: u32) -> flash_hud::game::Image {
         width: size,
         height: size,
         rgba,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_radar_matches_render_radar_and_avoids_recomputation() {
+        let t_cold = std::time::Instant::now();
+        let cached_small = cached_radar(SMALLMAP_SIZE);
+        let cached_world = cached_radar(WORLDMAP_SIZE);
+        let cold_us = t_cold.elapsed().as_secs_f64() * 1e6;
+
+        let t_hot = std::time::Instant::now();
+        let cached_small_hit = cached_radar(SMALLMAP_SIZE);
+        let cached_world_hit = cached_radar(WORLDMAP_SIZE);
+        let hot_us = t_hot.elapsed().as_secs_f64() * 1e6;
+
+        let t_uncached = std::time::Instant::now();
+        let direct_small = render_radar(SMALLMAP_SIZE);
+        let direct_world = render_radar(WORLDMAP_SIZE);
+        let uncached_us = t_uncached.elapsed().as_secs_f64() * 1e6;
+
+        assert_eq!(cached_small, direct_small);
+        assert_eq!(cached_small_hit, direct_small);
+        assert_eq!(cached_world, direct_world);
+        assert_eq!(cached_world_hit, direct_world);
+        eprintln!(
+            "maps::cached_radar (256+1024): uncached={uncached_us:.1} us, first={cold_us:.1} us, cached_hit={hot_us:.1} us"
+        );
     }
 }

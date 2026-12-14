@@ -408,6 +408,7 @@ pub struct Objective {
 pub struct Missions {
     missions: Vec<Mission>,
     by_name: HashMap<String, usize>,
+    by_name_lower: HashMap<String, usize>,
     by_id: HashMap<u64, usize>,
     kills_by_name: HashMap<String, Vec<Objective>>,
     talks_by_name: HashMap<String, Vec<Objective>>,
@@ -465,6 +466,11 @@ impl Missions {
             .enumerate()
             .map(|(i, m)| (m.name.clone(), i))
             .collect();
+        let by_name_lower = missions
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.name.to_ascii_lowercase(), i))
+            .collect();
         let by_id = missions
             .iter()
             .enumerate()
@@ -473,6 +479,7 @@ impl Missions {
         Missions {
             missions,
             by_name,
+            by_name_lower,
             by_id,
             ..Default::default()
         }
@@ -485,6 +492,27 @@ impl Missions {
 
     pub fn by_index(&self, index: usize) -> Option<&Mission> {
         self.missions.get(index)
+    }
+
+    /// Whether the catalog holds a mission whose internal name matches `name`
+    /// ignoring ASCII case, in O(1) without scanning every mission.
+    pub fn contains_name_ignore_ascii_case(&self, name: &str) -> bool {
+        if self.by_name.contains_key(name) {
+            return true;
+        }
+        if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+            return self.by_name_lower.contains_key(name);
+        }
+        if name.len() <= 256 {
+            let mut buf = [0u8; 256];
+            for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            if let Ok(lower) = std::str::from_utf8(&buf[..name.len()]) {
+                return self.by_name_lower.contains_key(lower);
+            }
+        }
+        self.by_name_lower.contains_key(&name.to_ascii_lowercase())
     }
 
     /// A mission by 16-hex-digit id, exact name, then the shortest name it
@@ -1399,6 +1427,7 @@ impl Missions {
         out.missions.sort_by(|a, b| a.name.cmp(&b.name));
         for (i, m) in out.missions.iter().enumerate() {
             out.by_name.insert(m.name.clone(), i);
+            out.by_name_lower.insert(m.name.to_ascii_lowercase(), i);
             out.by_id.insert(m.id, i);
         }
         out.reindex(install, catalog);
@@ -1931,6 +1960,8 @@ mod tests {
         for (index, mission) in out.missions.iter().enumerate() {
             out.by_id.insert(mission.id, index);
             out.by_name.insert(mission.name.clone(), index);
+            out.by_name_lower
+                .insert(mission.name.to_ascii_lowercase(), index);
             for step in &mission.steps {
                 for task in &step.tasks {
                     let objective = Objective {
@@ -2885,5 +2916,171 @@ mod tests {
             "answering the call moves the mission on"
         );
         assert!(missions.waiting_calls(&log).is_empty());
+    }
+
+    #[test]
+    fn contains_name_ignore_ascii_case_matches_linear_lookup_and_is_fast() {
+        let mut list = Vec::with_capacity(5_000);
+        for i in 0..5_000u64 {
+            list.push(Mission {
+                id: 0xe000_0000_0000_0000 + i,
+                name: format!("qst.location.tython.mission_{i:04}"),
+                ..Default::default()
+            });
+        }
+        list.push(Mission {
+            id: 0xe000_0000_0000_9999,
+            name: "qst.MixedCase.Special".into(),
+            ..Default::default()
+        });
+        let missions = Missions::from_list(list);
+
+        let queries = [
+            "qst.location.tython.mission_0000",
+            "QST.LOCATION.TYTHON.MISSION_2500",
+            "qst.mixedcase.special",
+            "QST.MIXEDCASE.SPECIAL",
+            "location",
+            "tython",
+            "mission_0000",
+            "qst.location.tython.missing",
+            "",
+        ];
+        for q in queries {
+            let legacy = missions
+                .find(q)
+                .is_some_and(|f| f.name.eq_ignore_ascii_case(q));
+            let direct = missions.iter().any(|m| m.name.eq_ignore_ascii_case(q));
+            assert_eq!(
+                missions.contains_name_ignore_ascii_case(q),
+                direct,
+                "mismatch for {q:?}"
+            );
+            assert_eq!(
+                missions.contains_name_ignore_ascii_case(q),
+                legacy,
+                "legacy find parity mismatch for {q:?}"
+            );
+        }
+
+        // Long (>256 byte) mixed-case name fallback check.
+        let long_name = format!("qst.{}", "a".repeat(300));
+        let long_upper = long_name.to_ascii_uppercase();
+        let long_missions = Missions::from_list(vec![Mission {
+            id: 1,
+            name: long_name.clone(),
+            ..Default::default()
+        }]);
+        assert!(long_missions.contains_name_ignore_ascii_case(&long_name));
+        assert!(long_missions.contains_name_ignore_ascii_case(&long_upper));
+        assert!(!long_missions.contains_name_ignore_ascii_case("qst.other"));
+
+        // Timing comparison: 200 missing folder queries over 5,000 missions.
+        let missing_queries: Vec<String> = (0..200).map(|i| format!("folder_{i}")).collect();
+        let t_fast = std::time::Instant::now();
+        let mut fast_hits = 0usize;
+        for q in &missing_queries {
+            if missions.contains_name_ignore_ascii_case(q) {
+                fast_hits += 1;
+            }
+        }
+        let fast_us = t_fast.elapsed().as_secs_f64() * 1e6;
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_hits = 0usize;
+        for q in &missing_queries {
+            if missions
+                .find(q)
+                .is_some_and(|f| f.name.eq_ignore_ascii_case(q))
+            {
+                legacy_hits += 1;
+            }
+        }
+        let legacy_us = t_legacy.elapsed().as_secs_f64() * 1e6;
+        assert_eq!(fast_hits, 0);
+        assert_eq!(legacy_hits, 0);
+        eprintln!(
+            "quests::contains_name_ignore_ascii_case (200 misses / 5000 missions): fast={fast_us:.1} us vs legacy_find={legacy_us:.1} us"
+        );
+    }
+
+    #[test]
+    fn contains_name_ignore_ascii_case_handles_utf8_lengths_empty_and_case_duplicates() {
+        // Empty name present vs absent.
+        let empty_catalog = Missions::from_list(vec![Mission {
+            id: 1,
+            name: String::new(),
+            ..Default::default()
+        }]);
+        assert!(empty_catalog.contains_name_ignore_ascii_case(""));
+        assert!(!empty_catalog.contains_name_ignore_ascii_case("qst.a"));
+
+        // Exact 256-byte boundary, 257-byte heap fallback, and non-ASCII UTF-8 mixed with ASCII uppercase.
+        let boundary_256 = format!("qst.{}", "a".repeat(252));
+        assert_eq!(boundary_256.len(), 256);
+        let fallback_257 = format!("qst.{}", "b".repeat(253));
+        assert_eq!(fallback_257.len(), 257);
+        let utf8_short = "qst.Café_ÜBER_É_Mission";
+        let utf8_long = format!("qst.Café_ÜBER_{}", "z".repeat(250));
+        assert!(utf8_long.len() > 256);
+
+        let catalog = Missions::from_list(vec![
+            Mission {
+                id: 10,
+                name: boundary_256.clone(),
+                ..Default::default()
+            },
+            Mission {
+                id: 11,
+                name: fallback_257.clone(),
+                ..Default::default()
+            },
+            Mission {
+                id: 12,
+                name: utf8_short.to_string(),
+                ..Default::default()
+            },
+            Mission {
+                id: 13,
+                name: utf8_long.clone(),
+                ..Default::default()
+            },
+            // Exact-case vs mixed-case duplicates in from_list.
+            Mission {
+                id: 14,
+                name: "qst.DuplicateCase".to_string(),
+                ..Default::default()
+            },
+            Mission {
+                id: 15,
+                name: "qst.duplicatecase".to_string(),
+                ..Default::default()
+            },
+        ]);
+
+        let cases = [
+            boundary_256.as_str(),
+            &boundary_256.to_ascii_uppercase(),
+            fallback_257.as_str(),
+            &fallback_257.to_ascii_uppercase(),
+            "qst.café_über_é_mission",
+            "QST.CAFé_ÜBER_É_MISSION",
+            // Non-ASCII case change ('é' -> 'É') must NOT match ASCII-case-insensitive lookup.
+            "qst.cafÉ_über_é_mission",
+            utf8_long.as_str(),
+            &utf8_long.to_ascii_uppercase(),
+            "qst.DuplicateCase",
+            "qst.duplicatecase",
+            "QST.DUPLICATECASE",
+            "",
+        ];
+        for q in cases {
+            let expected = catalog.iter().any(|m| m.name.eq_ignore_ascii_case(q));
+            assert_eq!(
+                catalog.contains_name_ignore_ascii_case(q),
+                expected,
+                "contains_name_ignore_ascii_case mismatch for {q:?}"
+            );
+        }
     }
 }

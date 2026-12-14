@@ -18,7 +18,7 @@ enum Load {
     Idle,
     Working,
     /// Read, not yet given to the HUD.
-    Ready(Box<Collections>),
+    Ready(Arc<Collections>),
     Done,
 }
 
@@ -154,7 +154,7 @@ pub(super) fn drive(
                     let read = load(&install, &catalog);
                     if let Ok(mut state) = LOAD.lock() {
                         *state = match read {
-                            Some(c) => Load::Ready(Box::new(c)),
+                            Some(c) => Load::Ready(Arc::new(c)),
                             None => {
                                 eprintln!("collections: the install's records were not read");
                                 Load::Done
@@ -169,11 +169,10 @@ pub(super) fn drive(
         }
         Load::Ready(_) => {
             if let Load::Ready(c) = std::mem::replace(&mut *load_state, Load::Done) {
-                let c = *c;
                 if let Ok(mut loaded) = LOADED.lock() {
-                    *loaded = Some(Arc::new(c.clone()));
+                    *loaded = Some(c.clone());
                 }
-                thread.set_collections(c);
+                thread.set_collections_arc(c);
             }
         }
         Load::Working | Load::Done => {}
@@ -188,22 +187,24 @@ pub(super) fn drive(
             thread.invoke("openCollectionItemDetails", collection.details(item));
         }
     }
-    // Read once, so the HUD side can print it without the install.
-    let full_text = super::inventory_ui::inventory_full_text(Some(install));
     let claims: Vec<u32> = CLAIM.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-    for id in claims {
-        let Some(item) = collection.item(id) else {
-            continue;
-        };
-        if let Claim::BagFull { .. } = claim(&collection, item, inventory, install, catalog) {
-            thread.invoke(
-                "addChatMessage",
-                vec![
-                    Value::Number(0.0),
-                    Value::Number(f64::from(0xFF6666u32)),
-                    Value::String(full_text.clone()),
-                ],
-            );
+    if !claims.is_empty() {
+        // Read once, so the HUD side can print it without the install.
+        let full_text = super::inventory_ui::inventory_full_text(Some(install));
+        for id in claims {
+            let Some(item) = collection.item(id) else {
+                continue;
+            };
+            if let Claim::BagFull { .. } = claim(&collection, item, inventory, install, catalog) {
+                thread.invoke(
+                    "addChatMessage",
+                    vec![
+                        Value::Number(0.0),
+                        Value::Number(f64::from(0xFF6666u32)),
+                        Value::String(full_text.clone()),
+                    ],
+                );
+            }
         }
     }
 }

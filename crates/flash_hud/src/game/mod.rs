@@ -718,11 +718,16 @@ impl GameData {
         self.items.lock().ok()?.get(&id).cloned()
     }
 
+    /// Put the collection on the Collections window without cloning it.
+    pub fn set_collections_arc(&self, collections: Arc<crate::collections::Collections>) {
+        if let Ok(mut guard) = self.collections.lock() {
+            *guard = Some(collections);
+        }
+    }
+
     /// Put the collection on the Collections window.
     pub fn set_collections(&self, collections: crate::collections::Collections) {
-        if let Ok(mut guard) = self.collections.lock() {
-            *guard = Some(Arc::new(collections));
-        }
+        self.set_collections_arc(Arc::new(collections));
     }
 
     /// The collection, once the host has set it.
@@ -1150,5 +1155,41 @@ mod relative_level_tests {
         assert_eq!(relative_level_colour_name(0), "clr.font.medium");
         assert_eq!(relative_level_colour_name(-4), "clr.font.easy");
         assert_eq!(relative_level_colour_name(-10), "clr.font.bluegrey");
+    }
+
+    #[test]
+    fn set_collections_arc_preserves_shared_allocation() {
+        let dir = std::env::temp_dir().join("openhero_game_test_collections_arc");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let game = super::GameData::new(tor_vfs::Install::open(&dir).expect("empty test install"));
+        let mut collections = crate::collections::Collections::default();
+        collections.items.push(crate::collections::Item {
+            id: 42,
+            mtx_id: 7,
+            key_name: "itm.test".into(),
+            pieces: vec![1],
+            display: vec![1],
+        });
+        let shared = std::sync::Arc::new(collections);
+        game.set_collections_arc(shared.clone());
+        let got = game.collections().expect("collections stored");
+        assert!(std::sync::Arc::ptr_eq(&shared, &got));
+        assert_eq!(got.items.len(), 1);
+
+        // Concurrent readers share the exact same Arc allocation without cloning Collections.
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let game = game.clone();
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    let read = game.collections().expect("collections readable on worker");
+                    assert!(std::sync::Arc::ptr_eq(&shared, &read));
+                    read.items[0].id
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().expect("reader thread"), 42);
+        }
     }
 }

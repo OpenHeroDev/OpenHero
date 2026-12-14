@@ -27,27 +27,30 @@ fn bevy_submesh(
     skin_joints: Option<&[[u16; 4]]>,
     skin_weights: Option<&[[f32; 4]]>,
 ) -> (Mesh, Vec<u16>) {
-    let mut used = vec![false; m.vertices.len()];
+    let mut remap = vec![u32::MAX; m.vertices.len()];
+    let mut used_count = 0usize;
     for &old_idx in indices {
-        if let Some(slot) = used.get_mut(old_idx as usize) {
-            *slot = true;
+        if let Some(slot) = remap.get_mut(old_idx as usize)
+            && *slot == u32::MAX
+        {
+            *slot = 0;
+            used_count += 1;
         }
     }
-    let mut remap = vec![u16::MAX; m.vertices.len()];
-    let mut used_vertices: Vec<usize> = Vec::new();
-    for (old, &is_used) in used.iter().enumerate() {
-        if is_used {
-            remap[old] = used_vertices.len() as u16;
+    let mut used_vertices: Vec<usize> = Vec::with_capacity(used_count);
+    for (old, slot) in remap.iter_mut().enumerate() {
+        if *slot != u32::MAX {
+            *slot = used_vertices.len() as u32;
             used_vertices.push(old);
         }
     }
-    let mut remapped_indices: Vec<u16> = indices
-        .iter()
-        .filter_map(|&old| {
-            let old = old as usize;
-            (old < m.vertices.len()).then(|| remap[old])
-        })
-        .collect();
+    let mut remapped_indices: Vec<u16> = Vec::with_capacity(indices.len());
+    for &old in indices {
+        let old = old as usize;
+        if old < m.vertices.len() {
+            remapped_indices.push(remap[old] as u16);
+        }
+    }
     if !counter_clockwise {
         for t in remapped_indices.as_chunks_mut::<3>().0 {
             t.swap(1, 2);
@@ -91,6 +94,8 @@ fn bevy_submesh(
     if let (Some(joints), Some(weights)) = (skin_joints, skin_weights) {
         let mut compacted_joints: Vec<[u16; 4]> = Vec::with_capacity(used_vertices.len());
         let mut compacted_weights: Vec<[f32; 4]> = Vec::with_capacity(used_vertices.len());
+        let mut seen = [0u64; 16];
+        let mut overflow: Vec<u16> = Vec::new();
         for &i in &used_vertices {
             let j = joints[i];
             let w = weights[i];
@@ -98,12 +103,29 @@ fn bevy_submesh(
             compacted_weights.push(w);
             for slot in 0..4 {
                 if w[slot] > 0.0 {
-                    used_bones.push(j[slot]);
+                    let bone = j[slot];
+                    let idx = bone as usize;
+                    if idx < seen.len() * 64 {
+                        seen[idx >> 6] |= 1u64 << (idx & 63);
+                    } else {
+                        overflow.push(bone);
+                    }
                 }
             }
         }
-        used_bones.sort_unstable();
-        used_bones.dedup();
+        for (word_idx, &word) in seen.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                used_bones.push(((word_idx << 6) + bit) as u16);
+                bits &= bits - 1;
+            }
+        }
+        if !overflow.is_empty() {
+            overflow.sort_unstable();
+            overflow.dedup();
+            used_bones.extend(overflow);
+        }
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
             bevy::mesh::VertexAttributeValues::Uint16x4(compacted_joints),
@@ -857,9 +879,8 @@ fn skinned_gpu_inner(
         let vcount = m.vertices.len();
         let mut joints: Vec<[u16; 4]> = Vec::with_capacity(vcount);
         let mut weights: Vec<[f32; 4]> = Vec::with_capacity(vcount);
-        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(vcount);
         let mut weighted = false;
-        let mut weighted_at: Vec<usize> = Vec::new();
+        let mut has_unweighted = false;
 
         for v in &m.vertices {
             let mut bones = [0u16; 4];
@@ -884,22 +905,34 @@ fn skinned_gpu_inner(
                     *weight /= total;
                 }
                 weighted = true;
-                weighted_at.push(joints.len());
+            } else {
+                has_unweighted = true;
             }
             joints.push(bones);
             weights.push(w);
-            positions.push(v.position.map(|x| x * GR2_TO_METRES));
         }
 
         if !weighted {
             continue;
         }
 
-        fill_unweighted_nearest_spatial(&positions, &weighted_at, &mut joints, &mut weights);
-        for (j, w) in joints.iter_mut().zip(&mut weights) {
-            if w.iter().sum::<f32>() <= 0.0 {
-                *j = [0; 4];
-                *w = [1.0, 0.0, 0.0, 0.0];
+        if has_unweighted {
+            let positions: Vec<[f32; 3]> = m
+                .vertices
+                .iter()
+                .map(|v| v.position.map(|x| x * GR2_TO_METRES))
+                .collect();
+            let weighted_at: Vec<usize> = weights
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, w)| (w.iter().sum::<f32>() > 0.0).then_some(idx))
+                .collect();
+            fill_unweighted_nearest_spatial(&positions, &weighted_at, &mut joints, &mut weights);
+            for (j, w) in joints.iter_mut().zip(&mut weights) {
+                if w.iter().sum::<f32>() <= 0.0 {
+                    *j = [0; 4];
+                    *w = [1.0, 0.0, 0.0, 0.0];
+                }
             }
         }
 
