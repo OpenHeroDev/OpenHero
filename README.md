@@ -26,33 +26,18 @@ When the month ends, my contribution to this project ends and it's in everybody 
   tab-target camera or an action camera with a reticle, and an optional
   one-button rotation helper.
 
-The design rules are in [`docs/DESIGN.md`](docs/DESIGN.md). Sources and checks against real game files are in [`docs/REFERENCES.md`](docs/REFERENCES.md). Ability data sources are in [`docs/ABILITIES.md`](docs/ABILITIES.md). The lighting and shader findings are in [`docs/LIGHTING-AUDIT.md`](docs/LIGHTING-AUDIT.md). The combat visual effects reference is in [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md). The Scaleform and ActionScript host interface specification is in [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md). The full 22-crate performance and rewrite audit is in [`docs/OPTIMIZATION-AUDIT.md`](docs/OPTIMIZATION-AUDIT.md).
+The design rules are in [`docs/DESIGN.md`](docs/DESIGN.md). Sources and checks against real game files are in [`docs/REFERENCES.md`](docs/REFERENCES.md). Ability data sources are in [`docs/ABILITIES.md`](docs/ABILITIES.md). The lighting and shader findings are in [`docs/LIGHTING-AUDIT.md`](docs/LIGHTING-AUDIT.md) and [`docs/SHADERS-COMPLETE-SPEC.md`](docs/SHADERS-COMPLETE-SPEC.md). The combat visual effects reference and parity audit are in [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md) and [`docs/FX-PARITY-AUDIT.md`](docs/FX-PARITY-AUDIT.md). The Scaleform and ActionScript host interface specification is in [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md). Elevator panel behavior is specified in [`docs/ELEVATOR-PANELS-SPEC.md`](docs/ELEVATOR-PANELS-SPEC.md), and companion data is documented in [`docs/COMPANIONS.md`](docs/COMPANIONS.md). The 22-crate performance audit is in [`docs/OPTIMIZATION-AUDIT.md`](docs/OPTIMIZATION-AUDIT.md), and all ten major runtime rewrites (`RW-01` through `RW-10`) are now complete.
 
 ## Status
 
-Early. The archive reader, input, cameras, targeting, the rotation helper and
-a deterministic combat simulation are in place and tested. Readers for the
-game's models, skeletons, animation clips, areas, terrain tiles, visual effects
-and game data are in as well. The viewer plays them. The Republic ship is lit by
-its own room profiles, and portal-scoped lamps light their rooms without wall
-bleed. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat
-materials, billboard grass, water bodies, heightfield collision, skyboxes,
-the game's loading screen, and worker-streamed props. Characters wear
-their records' looks, cloth moves on their hair and skirts, and combat plays
-real `.fxspec` and `.prt` visual effects with a dedicated lightsaber blade
-shader. A conversation plays on the game's stage cameras with voice, lip sync,
-hologram effects and gestures that crossfade, and the area's music comes from
-the install's own sound banks. The game's own Flash HUD runs over the view by
-default in Ruffle (set `OPENHERO_FLASH_HUD=0` to disable it), with 3D portraits,
-ability bars, tooltips, the Character Sheet, Inventory, Mission Log, World Map,
-Interface Layout Editor with profile version migration, and SWTOR's floating
-nameplate movie (`bwaui_nameplates.gfx`). A model, an area or a clip from your install can
-still be shown on its own.
+In progress. The archive reader, character select for up to 50 characters (preserving each character's last-worn gear), character creator, input, cameras, targeting, rotation helper, and deterministic combat simulation are in place. All 8 base classes and 16 advanced classes are playable with talents, passives, procs, reactions, dispels, charges, Guard, reflect, resolve, floating combat text, per-character XP and levels, and loot drops. Combat plays rewritten `.fxspec` and `.prt` particle, lightning, projector, and lightsaber visual effects driven by a live appearance script runner. Players wear real equipped gear on their body with bare skin and garment cut-outs, manage a 50-slot inventory bag, claim items from Collections, configure Outfitter appearances, earn per-character credits, and loot enemies through SWTOR's loot window and destroy prompt.
+
+Mission progression supports step hand-offs, spawner and object phasing, map and world markers, interact abilities, trigger volumes, hologram calls, and mission item drops. Conversations play on stage cameras with voice, lip sync, full-body holograms, cutscene overlays, and crossfading gestures, while area music plays from the install's own sound banks. Runtime area switching works through area doors, elevator panels, area exits, and taxis with speeder rides. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat materials, billboard grass, water bodies, heightfield collision, 8 shadow cascades, shadow quality presets, NPC patrol paths, and Fleet civilian crowds, backed by completed `RW-01` through `RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, and zero-copy Flash HUD rendering). The game's own Flash HUD runs over the view by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it), with GPU-rendered 3D portraits, ability bars, tooltips, the Character Sheet, Outfitter, Collections, Inventory, Loot Window, Mission Log, World Map, Interface Layout Editor, Taxi Window, Elevator Panels, and floating nameplates (`bwaui_nameplates.gfx`). A model, an area, or a clip from your install can still be shown on its own.
 
 ### Data coverage
 
 The install holds 812,754 files, 726,494 game objects and 156,852 XML
-files. The audit in [`docs/DATA-STATUS.md`](docs/DATA-STATUS.md) counts what
+files. The 2026-12-03 audit in [`docs/DATA-STATUS.md`](docs/DATA-STATUS.md) counts what
 each reader takes and what the engine then does with it.
 
 | what was counted | share implemented |
@@ -66,32 +51,12 @@ each reader takes and what the engine then does with it.
 The format figure is high because textures, models, clips and string tables
 hold most of the files, and the engine reads and draws all of them. The
 object and field figures are low because most records describe systems the
-engine has not built yet: items, conditions, crafting, achievements, phases,
-and the whole effect system. A format that is read but not used scores half,
+engine had not built yet at the time of that survey. A format that is read but not used scores half,
 so the distance between the two rows is real work rather than a counting
 trick. Weighted by how much data each item carries, the same four rows give
 42%.
 
-The last pass of the audit read three more things from the install. Each
-texture's sampler state comes from the `.tex` file beside it, each garment
-dye's numbers come from its `<Palette>` file, and each body type's animation
-folder and action tables now load directly from its character specification
-(`/resources/art/dynamic/spec/<body_type>.dat`). Dynamic GOM decoders now also
-read all 8 base classes, 16 advanced classes, and 48 disciplines (`class.*` and
-`dis.*`), discover playable areas from `world.*` (`mapDataContainerAreaID`),
-read the `appSlot` enum from `client.gom`, decode species names and scales
-(`chrSpeciesScalePrototype`), link items to their `ipp.*` appearances and read
-gear, vendor, and loot fields (`itm.*`, `npcVendorPackages`, `npcLootPackages`),
-decode and evaluate `cnd.*` condition trees, and read `emt.*` emotes, `pth.*`
-patrol paths, `mpn.*` map notes, `tax.*` taxi routes, `cdx.*` codex entries,
-`phs.*` area phases, `nco.*` companion contacts, `ach.*` achievements, `schem.*`
-crafting schematics, `npp.*` soundset overrides, and `spn.*` idle and entry
-animations. On the animation and rendering side, Morpheme `.mph` networks now
-expose their chunk-0 state paths and control parameters, `.emt` environment
-blends resolve in `envmaterial_index` order, and `.hms` terrain tiles build
-Bevy-ready vertex and index buffers (`viewer::terrain`). See
-[`docs/HARDCODED-GAMEPLAY-AUDIT.md`](docs/HARDCODED-GAMEPLAY-AUDIT.md) for the
-full tracking audit.
+Since the 2026-12-03 audit, readers and decoders have been added for texture sampler state (`.tex`), garment dye palettes (`<Palette>`), character specifications (`/resources/art/dynamic/spec/<body_type>.dat`), all 8 base classes, 16 advanced classes, and 48 disciplines (`class.*` and `dis.*`), playable areas (`world.*`), `appSlot`, species names and scales (`chrSpeciesScalePrototype`), items and appearances (`ipp.*`, `itm.*`, `npcVendorPackages`, `npcLootPackages`), `cnd.*` condition trees, `emt.*` emotes, `pth.*` patrol paths, `mpn.*` map notes, `tax.*` taxi routes, `cdx.*` codex entries, `phs.*` area phases, `nco.*` companion contacts, `ach.*` achievements, `schem.*` crafting schematics, `npp.*` soundset overrides, and `spn.*` idle and entry animations. Later work also added full compiled Hydra scripts (`fmt_swtor::scpt`), elevator panel definitions, taxi networks, Collections and Outfitter records, loot tables, companion roster tables, and client FX parameter curves (`fmt_swtor::fxparam`, `fmt_swtor::fxparticle`), alongside Morpheme `.mph` state paths, `.emt` environment blends, and `.hms` terrain tiles. See [`docs/HARDCODED-GAMEPLAY-AUDIT.md`](docs/HARDCODED-GAMEPLAY-AUDIT.md) for the full tracking audit.
 
 ### Milestones
 
@@ -108,29 +73,29 @@ eye, such as a palette's colours or the direction a placement is turned,
 carries a `[verify]` note and stays out of the count until someone has
 looked at it.
 
-Together the fifteen slices come to 41%.
+Together the fifteen slices come to 62%.
 
-`████████░░░░░░░░░░░░`
+`████████████░░░░░░░░`
 
 | # | Milestone | Progress | Where it stands |
 |---|---|---|---|
-| 1 | **Walk the Republic ship** | `███████████████████░` 97% | The ship loads from your install and you can walk it, with every prop in its own material, every model read in the game's current format, skybox rooms, and each room lit by its own profile. Space-windowed rooms stay in interior lighting, doorway crossings hold interior profiles, and portal-scoped lamps light their rooms without wall bleed. Lighting colours and movement capsule numbers are verified against the game, and outdoor `.hms` terrain draws with `.emt` splats and heightfield collision. Still to do: dynamic `planet_vfx` and galaxy map effects, and quest-phase hiding for later ship companions. |
-| 2 | **Meet the ship's droid** | `████████████████████` 100% | C2-N2's introduction plays with the game's own stage cameras, dialogue wheel, voice, lip sync, hologram shader and `--demo-ship`. Consecutive gestures crossfade, the head follows whoever speaks, and a camera pan eases across a room. Letterbox framing for unvoiced lines, the eye shader on screen, keeping the player's lightsaber extinguished in conversations, and companion gear are all done and verified. |
-| 3 | **The player character** | `████████████████████` 100% | A dressed player wears a saved character from the character creator (`character.look`) or a record's whole look from your install, with its skin, hair and eye colours, scars, cybernetics and face attachments, and plays its body type's idle, walk, run and backward clips, blended as it moves. Cloth moves on its hair and skirt, `HairC` samples `DirectionMap` for strand highlights, and hair opacity, 142 garment dyes, and skin, dye, hair and eye colours on screen are all verified. |
-| 4 | **One fight on the Esseles** | `███████████████░░░░░` 75% | A fight resolves with real abilities, animations, sounds, class offhand weapons, `.fxspec` and `.prt` combat visual effects (soft particles, GPU mask atlases, skinned character decals, saber trails, chained lightning, ground projectors, 3D FX sounds and projectiles) and the lightsaber blade shader. See [`docs/COMBAT-VFX-REFERENCE.md`](docs/COMBAT-VFX-REFERENCE.md) for the combat VFX field coverage. The damage and healing tables, bonus damage, alacrity tiers, damage over time and threat are read, and live area enemies everywhere are wired to `Brain::swtor` using `chrFactionPackagesPrototype` faction attitudes, `npcAggroPackage` radii, and room encounter `aggro_group` packs. Still to do: verify a live encounter inside the Esseles flashpoint and verify ability animations and effects in a window. The fight's outcome is slice 6, so the two slices never count the same work. |
-| 5 | **The interface** | `███████████████████░` 95% | The game's own Flash HUD runs by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it) with live 3D portraits, ability icons, 72 unlocked quickbar slots with drag-and-drop swapping, cooldowns, token-formatted tooltips (`ablDescriptionTokens`), buff and debuff trays (`as.GetsEffect`), cast bars with interrupt and cancel outcomes, Target of Target, combat chat, XP progression, Character Sheet stats and starter gear, Inventory, Mission Log with journal text and quest actions, 1024px real SWTOR area maps, Interface Layout Editor with `defaultProfiles.xml` enumeration and `gui_profile_versions.xml` migration, menubar dropdowns, draggable closeable windows, an on-disk SWF cache, and idle frame skipping. The Ruffle host now binds all 14 `_root` native functions at movie startup (including circular minimap `updateIconsRound`, `verifyEmailFormat`, `decodeHyperlink*`, and `setNameplatesScreenScale`) and invokes `_root.onCustomFunctionsReady()`, parses `img://<path>[:w,h]` with 52x52 and built-in `rtt_worldmap`/`rtt_smallmap`/`rtt_minimap` defaults, handles `setLanguage` and `setVarAndCache` `fscommand` calls, defaults bare `loc:<id>` keys to the `"scaleform"` string table, decodes `.tga` textures alongside `.dds`, and hosts SWTOR's floating nameplate movie (`bwaui_nameplates.gfx`) behind the main HUD. See [`docs/FLASH-HUD-CENSUS.md`](docs/FLASH-HUD-CENSUS.md) and [`docs/SCALEFORM-INTERFACE-SPEC.md`](docs/SCALEFORM-INTERFACE-SPEC.md) for the ActionScript and Scaleform specifications. The native Bevy HUD (`viewer_hud`) also draws bars, the options screen, player and party frames, 3D portraits, the dialogue wheel, subtitles and the area picker with SWTOR's own fonts. Still to do: visual verification of target cast bars, World Map closing, tab headers, minimap `updateIconsRound`, and floating nameplates, plus companion, Codex, and Achievement panel data as those gameplay systems come online. |
-| 6 | **One fight that ends** | `███░░░░░░░░░░░░░░░░░` 15% | Each enemy fights with the abilities its own record gives it, at the level and rank the record names. Its health is the install's own standard health for that level times its rank's measured share, and the avoidance and resistance it rolls are the client's own 5% against melee, ranged, tech and Force attacks. The client's rating curves are read too: a step is one item rating, and the number beside it is the value of one stat, one point of bonus damage or one point of bonus healing that rating buys. A lost fight ends in a defeat panel with a countdown, and the way back puts the player at the area's entrance with full health while the enemies let go. Still to do: accuracy and critical chance, which the install holds for no NPC, and the standard-damage key settled against one tooltip. |
-| 7 | **A mission that advances** | `██████░░░░░░░░░░░░░░` 30% | A mission is read with its title, level, flags and every step's tasks, each task's line comes from the install's string table, and the log moves to the next step when its tasks are done. A kill or an interaction ticks the tasks the record it names carries, and a conversation's start node follows the step. `tor quest` prints a mission and walks one its kills without a window. Still to do: interactive journal actions, rewards and contacts, and spawners that appear and disappear with a step. |
-| 8 | **Gear and the character sheet** | `██░░░░░░░░░░░░░░░░░░` 10% | The stat sheet turns ratings into bonus damage, healing and the level 50 and 75 curves, and the client's own rating-to-stat rules are read: 17 rules over 80 levels, telling each of 73 classes which stats a rating feeds, with the install's own names for every stat. `data/combat/loadout.txt` reads real item records and feeds their `itmEquipModStats` into the sheet. No number has been checked in the game itself. Still to do: equip slots read from records instead of the file, armour, credits, a vendor, and worn gear driving the player's look. |
-| 9 | **The class's own abilities** | `██████████░░░░░░░░░░` 50% | All 8 classes and 16 advanced classes can be chosen, and each ability's package and effects are read. The Trooper's energy costs the install's own numbers, an enemy uses its package's priorities and chances, stuns and slows last the duration their effects name, guards/absorbs/pulls/heals work, each ability plays the clip its own script asks for (with channel middles repeating), and `.fxspec`/`.prt` visual effects render in combat. Still to do: experience and level, training, and remaining buffs and heals. |
-| 10 | **Two areas and the way between them** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. Place-to-place play waits on a load between areas, a mission step showing and hiding spawners, and a save that survives the trip. |
-| 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. It sits on the ten slices above. |
-| 12 | **The starting planet** | `█████████░░░░░░░░░░░` 45% | Large outdoor areas such as Tython now load in 8 to 13 seconds and run at 52 to 60 fps on an RTX 3060, with `.hms` terrain tiles, 3-layer `.emt` splat shaders, heightfield collision, outdoor sun/skybox/fog, and two-tier prop and NPC streaming. Still to do: starting-planet class mission chains, outdoor encounter placement, and full-zone budget verification. |
-| 13 | **The content pipeline** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. `tor check` and `tor probe` are the shape its reports would take. |
-| 14 | **Companions and groups** | `█░░░░░░░░░░░░░░░░░░░` 5% | Companion records are read from the install and each wears its dressed base look. Still to do: a companion that follows, fights and wears gear, and the group side of combat. |
+| 1 | **Walk the Republic ship** | `███████████████████░` 98% | The ship loads from your install and you can walk it with every prop in its own material, skybox rooms, 8 shadow cascades, PolyType material collision, interior culling, and portal-scoped lamps without wall bleed. Area doors and mission-state spawner phasing are in place, and outdoor `.hms` terrain draws with `.emt` splats and heightfield collision. Still to do: dynamic `planet_vfx` and galaxy map effects. |
+| 2 | **Meet the ship's droid** | `████████████████████` 100% | C2-N2's introduction plays with the game's own stage cameras, dialogue wheel, full voice lines heard to their end, lip sync, full-body hologram callers, cutscene overlays, exact actor names, a single cutscene clock, late cast joining mid-animation, holocall wheel, and `--demo-ship`. Consecutive gestures crossfade, the head follows whoever speaks, camera pans ease across a room, letterbox framing works, and the player's lightsaber stays extinguished in conversations. |
+| 3 | **The player character** | `████████████████████` 100% | Character select supports up to 50 characters, preserves last-worn gear, and cleans up all files on deletion. The character creator supports NPC heads on every body type, skin, hair, and eye colours, Twi'lek lekku matching face hue, scars, cybernetics, and face attachments. Characters wear bare skin on garments and undergarments, hold equipped weapons everywhere, move with blended body-type clips and smooth jump crossfades, and simulate hair and skirt cloth. |
+| 4 | **One fight on the Esseles** | `██████████████████░░` 90% | A fight resolves with real abilities, rewritten `.fxspec` and `.prt` particle, lightning, projector, and lightsaber visual effects, and a live appearance script runner driving script sounds, animations, and lifetimes. Combat includes buffs, debuffs, auras, resolve, procs, reactions, dispels, charges, Guard, reflect, talents, passives, floating combat text, and projectile travel, with area enemies wired to `Brain::swtor` and `aggro_group` packs. Still to do: verify a live encounter inside the Esseles flashpoint itself. |
+| 5 | **The interface** | `███████████████████░` 97% | The game's own Flash HUD runs by default in Ruffle with zero-copy GPU rendering (`RW-03`), 9-slice Scaleform clips, GPU-rendered Character Sheet previews drawn only while open, ability bars with 72 quickbar slots, token-formatted tooltips, buff and debuff trays, cast bars, Target of Target, combat chat, Outfitter, Collections, Inventory with a 50-slot bag counter, SWTOR's loot window and Mission Items tab, destroy prompt, Mission Log, 1024px area maps, Interface Layout Editor, Taxi Window, Elevator Panels, focused text-field input capture, and floating nameplates (`bwaui_nameplates.gfx`). Still to do: companion, Codex, and Achievement panel data as those systems come online, plus remaining visual verification. |
+| 6 | **One fight that ends** | `███████████░░░░░░░░░` 55% | Enemies fight with their own record's abilities, level, toughness rank, health tables, and 5% avoidance/resistance rolls, alongside full combat effect mechanics. Defeat plays the death panel countdown and returns the player to the area entrance with full health, and defeated enemies drop mission items, credits, junk, and gear from the install's items through single-item looting. Still to do: server-side enemy accuracy and critical chance, and settling the standard-damage key against a live tooltip. |
+| 7 | **A mission that advances** | `████████████████░░░░` 80% | Missions read titles, levels, flags, branches, steps, and tasks, advancing through step hand-offs with mission-state spawner and object phasing, map and world markers, go-to-location and taxi tasks, hologram talks crediting used statues, interact abilities with use times and animations, trigger volumes playing conversations, quest hooks and variables, live mission tracker updates, and mission items dropping into the Mission Items tab. Still to do: full mission reward selection UI, remaining Hydra script actions, and end-to-end verification across full planet story chains. |
+| 8 | **Gear and the character sheet** | `███████████████░░░░░` 75% | Players wear real equipped gear on their body with bare skin and cut-outs, equip items by dragging or right-clicking from the 50-slot bag, unequip slots, configure Outfitter appearances, claim items from Collections into the bag, inspect item tooltips, confirm item destruction, and track per-character credits. The Character Sheet shows derived stat blocks and a GPU character preview, and character select remembers last-worn gear. Still to do: vendors (buying and selling), armour ratings from item records, and live tooltip stat verification. |
+| 9 | **The class's own abilities** | `████████████████░░░░` 80% | All 8 classes and 16 advanced classes are playable with per-character XP and levels, talents and passives, procs with proc glow, dispels, charges, Guard, reflect, projectile travel, and whole effect records. A live appearance script runner drives ability animations, sounds, and lifetimes alongside rebuilt combat visual effects. Still to do: ability trainers, remaining class-specific buffs and heals, and verification across all 16 advanced classes. |
+| 10 | **Two areas and the way between them** | `█████████████░░░░░░░` 65% | Runtime area switching works through area doors, elevator panels, area exits, and the front end, alongside mission-state spawner phasing and per-character persistent saves (look, gear, credits, XP, level, and quests). Still to do: full round-trip verification between areas and identifying the elevator floor-name string table. |
+| 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started as an end-to-end flashpoint playthrough, though most underlying combat, mission, phasing, and transition systems are now built. |
+| 12 | **The starting planet** | `██████████████░░░░░░` 70% | Outdoor areas such as Tython draw `.hms` terrain with 3-layer `.emt` splats, heightfield collision, 8 shadow cascades, shadow quality presets, and vegetation lighting. Taxis (taxi droids, taxi window, fares, discovery, and speeder rides with rider lean and pitch), NPC patrol paths, ambient wandering, Fleet civilian crowds, and all `RW-01`–`RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, staged uploads) are in place. Still to do: full starting-planet class mission chain playthroughs and outdoor encounter/budget verification. |
+| 13 | **The content pipeline** | `██░░░░░░░░░░░░░░░░░░` 10% | `tor check`, `tor probe`, `tor quest --check`, and the full compiled-script reader (`fmt_swtor::scpt`) are built. Still to do: per-planet coverage reports and automated patch-to-patch diffs. |
+| 14 | **Companions and groups** | `███░░░░░░░░░░░░░░░░░` 15% | Companion records are read from the client's roster tables, each wears its dressed base look, and role and weapon-set kits are documented in [`docs/COMPANIONS.md`](docs/COMPANIONS.md). Still to do: follower AI, companion combat, companion gear, and party/group play. |
 | 15 | **The rest of the game** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. |
 
-The piece in hand is finishing the first five milestones alongside combat and outdoor areas. All 8 classes and 16 advanced classes can be chosen, and the player fights with real abilities, animations, sounds, and `.fxspec`/`.prt` combat visual effects. The enemies use the abilities their records give them, in the priority order and with the chance their packages name, and their attacks can stun a target, slow it, or spend the Trooper's energy. A fight ends when the player falls, and the way back is the area's entrance. In Slice 5, the Flash HUD now runs by default with 3D portraits, 72 quickbar slots with drag-and-drop editing, token-formatted tooltips, buff and debuff trays, cast interrupt feedback, Target of Target, combat chat, XP progression, Character Sheet stats and starter gear, Inventory, Mission Log journal text and actions, 1024px real SWTOR area maps, the Interface Layout Editor, an on-disk SWF cache, and idle frame skipping (documented in [`docs/FLASH-HUD-CENSUS.md`](docs/FLASH-HUD-CENSUS.md)). Large areas such as Carrick Station and Tython now load in 8 to 13 seconds and draw outdoor terrain at 52 to 60 fps. Slice 6 is the encounter's own plan. An NPC's abilities, its level, its hit points and the avoidance it rolls against now come from its records and the install's tables; its accuracy and critical chance have no field in any record, so they stay the one standard enemy set. The one open guess is which standard-damage key an attacker uses, and that is a setting to check against a single tooltip.
+The focus is moving from core engine systems into full end-to-end gameplay chains. All 8 base classes and 16 advanced classes are playable with talents, procs, Guard, reflect, per-character XP and levels, loot drops, and rewritten particle, lightning, projector, and lightsaber visual effects driven by a live appearance script runner. Players can create and manage up to 50 characters, equip real gear on their body, use Outfitter and Collections, advance multi-step missions with spawner phasing and interactable objects, and travel across areas using doors, elevator panels, area exits, and taxis. In Slice 5, the Flash HUD runs with zero-copy GPU rendering (`RW-03`), GPU-rendered character sheet previews, 72 quickbar slots, Outfitter, Collections, the loot window, taxi and elevator interfaces, and floating nameplates. Across the engine, all ten major performance rewrites (`RW-01` through `RW-10`) are complete, adding GPU-compressed textures, worker NPC skinning, cached occlusion, and staged uploads for large zones such as Carrick Station and Tython.
 
 | Classic camera, tab target | Action camera, reticle target |
 |---|---|
@@ -221,7 +186,8 @@ It starts in SWTOR's own style: classic camera, tab targeting, abilities on
 the bars, no block or dodge.
 
 **Loadouts.** In an area, the player fights with a class's real abilities,
-read from the install. Four loadouts are offered:
+read from the install. All 8 base classes and 16 advanced classes are supported,
+with four example loadouts shown in the table below:
 
 | Loadout | Fights as | Weapon | Basic attack | Interrupt | Resource |
 |---|---|---|---|---|---|
@@ -506,8 +472,9 @@ first, and it stays until the area has been built and drawn, so the window
 never shows a half-built scene. Nothing from the install is read until a map
 is picked, and the fight simulation does not run while the list is open.
 
-Loading a second area after the first one is not in yet. To change areas,
-start the program again.
+Runtime area switching is now implemented through area doors, area exits,
+elevator panels, and the front end, so players can travel between areas without
+restarting the viewer.
 
 Typing part of an area's name narrows the list to the areas whose name holds
 it, ignoring case. Backspace erases a letter, and Esc clears the whole filter
@@ -536,11 +503,14 @@ calls `republic_fleet`:
 ```
 
 The station has 133 rooms and about 24,000 placements. With instanced two-level
-collision, static prop bounding boxes, and two-tier chunk streaming, large areas
-such as Carrick Station and Tython now load in roughly 8 to 13 seconds and run
-at 52 to 60 frames per second on an RTX 3060. Measured
-loading costs are recorded in [`docs/LOADING-OPTIMIZATION.md`](docs/LOADING-OPTIMIZATION.md),
-and the full 22-crate performance and rewrite audit is in
+collision, static prop bounding boxes, two-tier chunk streaming, and the
+completed `RW-01` through `RW-10` runtime optimizations (including worker NPC
+skinning, cached occlusion, GPU-compressed textures, and staged uploads), large
+areas such as Carrick Station and Tython load in roughly 8 to 13 seconds and run
+at 52 to 60 frames per second on an RTX 3060. Carrick Station also populates
+ambient Fleet civilian crowds. Measured loading costs are recorded in
+[`docs/LOADING-OPTIMIZATION.md`](docs/LOADING-OPTIMIZATION.md), and the full
+22-crate performance and rewrite audit is in
 [`docs/OPTIMIZATION-AUDIT.md`](docs/OPTIMIZATION-AUDIT.md).
 
 ## Building
@@ -840,16 +810,23 @@ appearance. The record reader that will wear it at run time is still to come
 | crate | role |
 |---|---|
 | `tor_vfs` | finds the install, reads archives in place, the override folder, patch fingerprints |
-| `fmt_*`, `*_prep` | file formats parsed from bytes (materials, animations, lip sync, audio, scene marks) |
+| `fmt_*`, `*_prep` | file formats parsed from bytes (materials, animations, lip sync, audio, scene marks, compiled scripts, FX curves) |
 | `input` | keyboard, mouse and gamepad to actions; gamepad bars by trigger chords; saved control schemes |
 | `play` | intents, classic and action cameras, tab and reticle targeting, hold-to-attack, one-button rotation |
-| `sim` | the deterministic world: abilities, global cooldown, casts, cooldowns, resources, buffs |
+| `sim` | the deterministic world: abilities, global cooldown, casts, cooldowns, resources, buffs, loot, missions |
+| `physics` | two-level collision acceleration, heightfield colliders, and material PolyType queries |
+| `store` | persistent per-character saves, settings, control schemes, and character select data |
+| `tuning` | hot-reloaded text tuning files in `data/tuning` |
+| `console` | in-viewer developer console and command execution |
+| `movie` | video and cinematic movie playback |
 | `swtor_world` | the install's own world without a window: spawners, appearances, materials and palettes, areas, conversations, model math — shared by `tor` and the viewer |
 | `cli` | the `tor` command: `check`, `ls`, `hash`, `extract`, `gom`, `area`, `lights`, `materials`, `occlusion`, `spawners`, `arena`, `walk`, `terrain`, `coverage`, `outfit`, `palette`, `dds`, `ui`, `gfx`, `ability`, `loadout`, `plays`, `clips`, `combat`, `companions`, `motions`, `clip`, `probe`, `cnv`, `face`, `str`, `scan` |
+| `looktool` | standalone character appearance and garment inspection tool |
+| `flash_hud` | vendored Ruffle Scaleform host, SWF conversion, GPU texture sharing, and floating nameplates |
 | `viewer` | what the window is built from (Bevy): device names, sim space in Bevy's, models, materials, looks, the options screen, the tuning files |
 | `viewer_lighting` | room lighting: a room's lighting profile as Bevy lights, eased between rooms, lamp shadows, the rim light and the sky scene |
 | `viewer_music` | area music: zone playlists, cutscene music cues and the quieter music during a conversation |
-| `viewer_bodies` | character bodies: dressing a unit from its appearance, idle and walking blends, aiming and head turns, cutscene gestures, lip sync, and the combat action clips, lightsaber blades and stowed weapons |
+| `viewer_bodies` | character bodies: dressing a unit from its appearance, idle and walking blends, aiming and head turns, cutscene gestures, lip sync, combat action clips, lightsaber blades, stowed weapons, and FX rendering |
 | `viewer_talk` | conversations and cutscenes: opening a conversation, its lines and choices, voice audio, the cutscene stage, actors and camera, and putting everything back when it closes |
 | `viewer_hud` | the HUD: the panels, the conversation wheel and the menus, drawn from one model each frame, and the UI scale for the window size |
 | `openhero` | the `openhero` program: puts `viewer` and its plugin crates together, reads input, runs the sim, moves the camera, builds areas and the HUD's model, and orders the systems of every crate |
