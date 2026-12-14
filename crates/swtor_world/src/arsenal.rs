@@ -547,6 +547,9 @@ fn build(
 /// How many attacks the player's bar holds. The keyboard bar has 12 slots,
 /// and the twelfth is kept for the interrupt.
 pub const BAR_ATTACKS: usize = 11;
+/// Total quickbar slots built for a player kit (`BAR_ATTACKS` plus the
+/// interrupt slot).
+pub const BAR_SLOTS: usize = BAR_ATTACKS + 1;
 /// At most this many self-only abilities (the rest, then defensive
 /// cooldowns such as Saber Ward) share those slots, so the bar keeps most
 /// of its attacks. This is our choice.
@@ -696,7 +699,8 @@ pub fn player_kit(
     read.sort_by_key(|(a, e)| (e.level.unwrap_or(0), a.name.clone()));
     let basic = basic_attack(read.iter().map(|(a, _)| a)).map(|a| a.name.clone());
     let interrupt = interrupt_of(read.iter().map(|(a, _)| a)).map(|a| a.name.clone());
-    let (mut attacks, mut defensives) = (vec![], vec![]);
+    let (mut attacks, mut rests, mut combat_heals, mut other_defensives) =
+        (vec![], vec![], vec![], vec![]);
     // The first taunt the class learns keeps a slot of its own, as the
     // interrupt does: a tank needs it however many attacks there are.
     let mut taunt_slot = None;
@@ -716,7 +720,8 @@ pub fn player_kit(
                 || a.meta.restore.is_some());
         // A taunt strikes nothing either, but a tank fights with it.
         let taunts = a.controls.taunt_ms.is_some();
-        if !(is_basic || is_interrupt || loadout::strikes(a) || guards || taunts)
+        let heals = !a.heal.is_empty() && !a.numbers.passive;
+        if !(is_basic || is_interrupt || loadout::strikes(a) || guards || taunts || heals)
             || a.numbers.passive
         {
             continue;
@@ -724,7 +729,7 @@ pub fn player_kit(
         match build(a, tables, keys, caster, is_interrupt) {
             Ok(def) => {
                 let id = def.id;
-                let striking = !guards || loadout::strikes(a) || taunts;
+                let striking = (!guards && !heals) || loadout::strikes(a) || taunts;
                 out.abilities.push((def, a.name.clone()));
                 if let Some(r) = &a.name_ref {
                     out.name_refs.push((id, r.clone()));
@@ -746,26 +751,42 @@ pub fn player_kit(
                     attacks.push(id);
                 } else if a.meta.regen_share.is_some() {
                     // The rest first: a player reaches for it after every fight.
-                    defensives.insert(0, id);
+                    rests.push(id);
+                } else if heals {
+                    combat_heals.push(id);
                 } else {
-                    defensives.push(id);
+                    other_defensives.push(id);
                 }
             }
             Err(error) => out.problems.push(format!("{}: {error}", a.name)),
         }
     }
     // The basic attack goes in slot 1 (key 1), matching SWTOR's default
-    // quickbar layout. The remaining attacks follow by level, then the
-    // defensive cooldowns. When the bar is short of room, a defensive takes
-    // the place of the highest-level attack.
-    let basic_slots = usize::from(out.basic.is_some());
+    // quickbar layout. Rest stays at defensive index 0, active combat heals
+    // follow immediately ahead of non-heal defensives/restores, and any
+    // overflow combat heals route into remaining quickbar slots after attacks
+    // within `BAR_SLOTS` without displacing `basic` or `interrupt`.
+    let mut defensives = rests;
+    let heal_slots_in_defensives = BAR_DEFENSIVES.saturating_sub(defensives.len());
+    let overflow_start = combat_heals.len().min(heal_slots_in_defensives);
+    let mut overflow_heals = combat_heals.split_off(overflow_start);
+    defensives.extend(combat_heals);
+    defensives.extend(other_defensives);
     defensives.truncate(BAR_DEFENSIVES);
+
+    let basic_slots = usize::from(out.basic.is_some());
     let taunt_slots = usize::from(taunt_slot.is_some());
-    attacks.truncate(BAR_ATTACKS.saturating_sub(basic_slots + defensives.len() + taunt_slots));
+    let interrupt_slots = usize::from(out.interrupt.is_some());
+    let slot_budget = BAR_ATTACKS
+        .min(BAR_SLOTS.saturating_sub(interrupt_slots))
+        .saturating_sub(basic_slots + defensives.len() + taunt_slots);
+    attacks.truncate(slot_budget.saturating_sub(overflow_heals.len()));
+    overflow_heals.truncate(slot_budget.saturating_sub(attacks.len()));
     if let Some(id) = out.basic {
         out.bar.push(id);
     }
     out.bar.extend(attacks);
+    out.bar.extend(overflow_heals);
     out.bar.extend(defensives);
     out.bar.extend(taunt_slot);
     // The interrupt goes last on the bar, where a player looks for it.
@@ -921,6 +942,48 @@ pub fn npc_health(
         )
         .unwrap_or(practice.npc_base_health);
     practice.health_at(base, rank)
+}
+
+/// Percentage HP multiplier applied in solo Story Mode flashpoints (`100`
+/// means unscaled open-world or group HP).
+///
+/// Open-world zones (`solo_flashpoint == false`) and non-boss tiers
+/// (`toughness < 6`: Weak, Standard, Strong, and Elite) always remain at
+/// `100%`. Champion (`6..=10`) and Boss (`>= 11`) tiers in solo Story Mode
+/// flashpoints scale down from raw 4-player group toughness (`40x` standard
+/// HP) to `25%` (`10x` standard HP) so a solo character can clear them.
+pub fn story_mode_hp_scale(toughness: i64, solo_flashpoint: bool) -> i64 {
+    if !solo_flashpoint || toughness < 6 {
+        return 100;
+    }
+    25
+}
+
+/// Applies [`story_mode_hp_scale`] to `max_hp` (in centi-points), keeping
+/// open-world and sub-Champion HP unchanged and rounding scaled HP to whole
+/// points with a 1-point (`100` centi) floor.
+pub fn scale_story_mode_hp(max_hp: Centi, toughness: i64, solo_flashpoint: bool) -> Centi {
+    let pct = story_mode_hp_scale(toughness, solo_flashpoint);
+    if pct == 100 {
+        return max_hp;
+    }
+    ((max_hp / 100) * pct / 100).max(1) * 100
+}
+
+/// As [`npc_fight`], optionally scaling Champion and Boss HP when
+/// `solo_flashpoint` is `true` for a Story Mode flashpoint encounter.
+/// Leaves open-world and non-Champion/Boss tiers unchanged.
+pub fn npc_fight_scaled(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    npc: &Fields,
+    practice: &Practice,
+    solo_flashpoint: bool,
+) -> NpcFight {
+    let mut fight = npc_fight(source, tables, keys, npc, practice);
+    fight.max_hp = scale_story_mode_hp(fight.max_hp, fight.toughness, solo_flashpoint);
+    fight
 }
 
 /// An enemy's fight from its `npc.…` record: its package's striking
@@ -1355,5 +1418,380 @@ mod tests {
             knight.discipline_package("defense"),
             "apc.jedi_knight.guardian.defense"
         );
+    }
+
+    struct KitSource {
+        by_name: std::collections::HashMap<String, Fields>,
+        by_id: std::collections::HashMap<u64, (String, Fields)>,
+    }
+
+    impl PrototypeSource for KitSource {
+        fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
+            self.by_name
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("no fixture {name}"))
+        }
+        fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+            self.by_id
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| format!("no fixture id {id:#x}"))
+        }
+    }
+
+    fn kit_tables() -> Tables {
+        let mut level_rows = Vec::new();
+        for level in 1..=80 {
+            level_rows.push((Value::Int(level), Value::Int(100 * level)));
+        }
+        let table_fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: 1,
+                kind: 8,
+                value: Value::Map(
+                    [2, 3, 4, 5, 6, 7, 10]
+                        .into_iter()
+                        .map(|key| (Value::Int(key), Value::Map(level_rows.clone())))
+                        .collect(),
+                ),
+            }],
+        };
+        Tables {
+            damage: known::StandardTable::from_fields(&table_fields),
+            healing: known::StandardTable::from_fields(&table_fields),
+            shield: Default::default(),
+            rating: Default::default(),
+            derived: Default::default(),
+            names: Default::default(),
+            weapon: Default::default(),
+            armor: Default::default(),
+        }
+    }
+
+    fn ability_fields(fields: Vec<Field>) -> Fields {
+        Fields {
+            header_ids: vec![],
+            class: 0,
+            fields,
+        }
+    }
+
+    fn action_entry(kind: i64, floats: Vec<(i64, f32)>) -> Value {
+        let mut sub = vec![Field {
+            id: known::ACTION_TYPE,
+            kind: 0,
+            value: Value::Enum(kind),
+        }];
+        if !floats.is_empty() {
+            sub.push(Field {
+                id: known::FLOAT_PARAMS,
+                kind: 0,
+                value: Value::Map(
+                    floats
+                        .into_iter()
+                        .map(|(k, v)| (Value::Int(k), Value::Float(v)))
+                        .collect(),
+                ),
+            });
+        }
+        Value::Object(sub)
+    }
+
+    fn effect_list(actions: Vec<Value>) -> Field {
+        Field {
+            id: known::EFFECTS,
+            kind: 0,
+            value: Value::List(vec![Value::Object(vec![Field {
+                id: known::ACTIONS,
+                kind: 0,
+                value: Value::List(actions),
+            }])]),
+        }
+    }
+
+    fn attack_fields(cost: f32, cooldown: f32) -> Fields {
+        let mut f = vec![
+            Field {
+                id: 0x4000_0000_3d2e_4226, // target_rule = Enemy (2)
+                kind: 0,
+                value: Value::Enum(2),
+            },
+            Field {
+                id: 0x4000_0000_3d2e_4220, // max_range = 3.0 (30 m)
+                kind: 0,
+                value: Value::Float(3.0),
+            },
+            effect_list(vec![action_entry(
+                known::ACTION_DAMAGE,
+                vec![
+                    (known::PARAM_COEFFICIENT, 1.0),
+                    (known::PARAM_STANDARD_HEALTH_MIN, 0.1),
+                    (known::PARAM_STANDARD_HEALTH_MAX, 0.1),
+                ],
+            )]),
+        ];
+        if cost > 0.0 {
+            f.push(Field {
+                id: 0x4000_0000_3d2e_421d, // energy_cost
+                kind: 0,
+                value: Value::Float(cost),
+            });
+        }
+        if cooldown > 0.0 {
+            f.push(Field {
+                id: 0x4000_0000_3d2e_41ff, // cooldown
+                kind: 0,
+                value: Value::Float(cooldown),
+            });
+        }
+        ability_fields(f)
+    }
+
+    fn heal_fields(passive: bool) -> Fields {
+        let mut f = vec![
+            Field {
+                id: 0x4000_0000_3d2e_4226, // target_rule = Friendly (3)
+                kind: 0,
+                value: Value::Enum(3),
+            },
+            Field {
+                id: 0x4000_0000_3d2e_4220, // max_range = 3.0 (30 m)
+                kind: 0,
+                value: Value::Float(3.0),
+            },
+            effect_list(vec![action_entry(
+                known::ACTION_HEAL,
+                vec![
+                    (known::PARAM_COEFFICIENT, 1.5),
+                    (known::PARAM_STANDARD_HEALTH_MIN, 0.12),
+                    (known::PARAM_STANDARD_HEALTH_MAX, 0.15),
+                ],
+            )]),
+        ];
+        if passive {
+            f.push(Field {
+                id: 0x4000_0000_3d2e_41ef, // is_passive
+                kind: 0,
+                value: Value::Bool(true),
+            });
+        }
+        ability_fields(f)
+    }
+
+    fn rest_fields() -> Fields {
+        ability_fields(vec![
+            Field {
+                id: 0x4000_0000_3d2e_4226,
+                kind: 0,
+                value: Value::Enum(0),
+            },
+            effect_list(vec![action_entry(
+                known::ACTION_REGEN_HEALTH,
+                vec![(known::PARAM_REGEN_SHARE, 0.07)],
+            )]),
+        ])
+    }
+
+    fn restore_fields() -> Fields {
+        ability_fields(vec![
+            Field {
+                id: 0x4000_0000_3d2e_4226,
+                kind: 0,
+                value: Value::Enum(0),
+            },
+            effect_list(vec![action_entry(
+                known::ACTION_RESTORE_ENERGY,
+                vec![(known::PARAM_AMOUNT, 50.0)],
+            )]),
+        ])
+    }
+
+    fn interrupt_fields() -> Fields {
+        ability_fields(vec![
+            Field {
+                id: 0x4000_0000_3d2e_4226,
+                kind: 0,
+                value: Value::Enum(2),
+            },
+            Field {
+                id: 0x4000_0000_3d2e_4220,
+                kind: 0,
+                value: Value::Float(3.0),
+            },
+            effect_list(vec![action_entry(known::ACTION_ABILITY_INTERRUPT, vec![])]),
+        ])
+    }
+
+    fn pkg_entry(level: i64) -> Value {
+        Value::Object(vec![
+            Field {
+                id: loadout::ENTRY_LEVEL,
+                kind: 0,
+                value: Value::Int(level),
+            },
+            Field {
+                id: loadout::ENTRY_AUTO_ACQUIRE,
+                kind: 0,
+                value: Value::Bool(true),
+            },
+        ])
+    }
+
+    #[test]
+    fn player_kit_prioritizes_combat_heals_and_routes_overflow_without_dropping_basic_or_interrupt()
+    {
+        let tables = kit_tables();
+        let keys = Keys::default();
+        let knight = class_kit("jedi_knight");
+        let mut by_name = std::collections::HashMap::new();
+        let mut by_id = std::collections::HashMap::new();
+        let mut pkg_map = Vec::new();
+        let mut next_id = 1000u64;
+        let mut add = |name: &str, level: i64, fields: Fields| -> AbilityId {
+            let id = next_id;
+            next_id += 1;
+            by_id.insert(id, (name.to_string(), fields));
+            pkg_map.push((Value::Ref(id), pkg_entry(level)));
+            play::rotation::ability(name)
+        };
+
+        let basic_id = add("abl.flurry.strike", 1, attack_fields(0.0, 0.0));
+        let rest_id = add("abl.jedi_knight.introspection", 1, rest_fields());
+        let restore1 = add("abl.jedi_knight.restore_a", 2, restore_fields());
+        let restore2 = add("abl.jedi_knight.restore_b", 3, restore_fields());
+        let restore3 = add("abl.jedi_knight.restore_c", 4, restore_fields());
+        let heal1 = add("abl.jedi_knight.heal_one", 5, heal_fields(false));
+        let heal2 = add("abl.jedi_knight.heal_two", 6, heal_fields(false));
+        let heal3 = add("abl.jedi_knight.heal_three", 7, heal_fields(false));
+        let heal4 = add("abl.jedi_knight.heal_four", 8, heal_fields(false));
+        let passive_heal = add("abl.jedi_knight.passive_heal", 9, heal_fields(true));
+        let interrupt_id = add("abl.jedi_knight.force_kick", 18, interrupt_fields());
+        for i in 0..8 {
+            add(&format!("abl.jedi_knight.attack_{i}"), 10 + i, attack_fields(20.0, 6.0));
+        }
+
+        let pkg = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: known::ABL_PACKAGE_ABILITIES_LIST,
+                kind: 8,
+                value: Value::Map(pkg_map),
+            }],
+        };
+        by_name.insert(knight.base(), pkg);
+        by_name.insert(knight.package(), ability_fields(vec![]));
+
+        let src = KitSource { by_name, by_id };
+        let kit = player_kit(&src, &tables, &keys, knight, None, 20);
+
+        assert_eq!(kit.bar.first().copied(), Some(basic_id));
+        assert_eq!(kit.bar.last().copied(), Some(interrupt_id));
+        assert!(kit.bar.len() <= BAR_SLOTS);
+        // Passive heal must stay excluded.
+        assert!(!kit.bar.contains(&passive_heal));
+        // Rest and all four active combat heals must stay on the bar despite 3 earlier restores.
+        assert!(kit.bar.contains(&rest_id));
+        for h in [heal1, heal2, heal3, heal4] {
+            assert!(kit.bar.contains(&h), "missing combat heal {h:?} from bar");
+            let def = &kit.abilities.iter().find(|(d, _)| d.id == h).unwrap().0;
+            assert!(def.heal.is_some());
+            assert_eq!(def.damage, 0);
+        }
+        // Rest stays ahead of heals in defensives, and non-heal restores did not crowd out heals.
+        let rest_pos = kit.bar.iter().position(|&id| id == rest_id).unwrap();
+        let heal1_pos = kit.bar.iter().position(|&id| id == heal1).unwrap();
+        assert!(rest_pos < heal1_pos);
+        assert!(!kit.bar.contains(&restore1) || !kit.bar.contains(&restore2) || !kit.bar.contains(&restore3));
+    }
+
+    #[test]
+    fn story_mode_hp_scale_and_npc_fight_scaled_keep_open_world_unchanged() {
+        assert_eq!(story_mode_hp_scale(3, false), 100);
+        assert_eq!(story_mode_hp_scale(6, false), 100);
+        assert_eq!(story_mode_hp_scale(11, false), 100);
+        assert_eq!(story_mode_hp_scale(2, true), 100);
+        assert_eq!(story_mode_hp_scale(3, true), 100);
+        assert_eq!(story_mode_hp_scale(4, true), 100);
+        assert_eq!(story_mode_hp_scale(5, true), 100);
+        assert!(story_mode_hp_scale(6, true) < 100);
+        assert!(story_mode_hp_scale(11, true) < 100);
+
+        let tables = kit_tables();
+        let keys = Keys::default();
+        let practice = Practice::default();
+        let mut by_name = std::collections::HashMap::new();
+        let mut by_id = std::collections::HashMap::new();
+        let basic_id = 5001u64;
+        by_id.insert(
+            basic_id,
+            (
+                "abl.flurry.npc.melee".to_string(),
+                attack_fields(0.0, 0.0),
+            ),
+        );
+        by_name.insert(
+            "abl.flurry.npc.melee".to_string(),
+            attack_fields(0.0, 0.0),
+        );
+        let apn_id = 5002u64;
+        by_id.insert(
+            apn_id,
+            (
+                "apn.test.boss".to_string(),
+                Fields {
+                    header_ids: vec![],
+                    class: 0,
+                    fields: vec![Field {
+                        id: known::ABL_PACKAGE_ABILITIES_LIST,
+                        kind: 8,
+                        value: Value::Map(vec![(Value::Ref(basic_id), pkg_entry(10))]),
+                    }],
+                },
+            ),
+        );
+        let src = KitSource { by_name, by_id };
+
+        let npc_fields = |toughness: i64| Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                Field {
+                    id: known::NPC_TOUGHNESS,
+                    kind: 0,
+                    value: Value::Int(toughness),
+                },
+                Field {
+                    id: known::NPC_MIN_LEVEL,
+                    kind: 0,
+                    value: Value::Int(10),
+                },
+                Field {
+                    id: known::CHR_ABILITY_PACKAGE,
+                    kind: 0,
+                    value: Value::Ref(apn_id),
+                },
+            ],
+        };
+
+        let boss = npc_fields(11);
+        let open_world = npc_fight(&src, &tables, &keys, &boss, &practice);
+        let unscaled = npc_fight_scaled(&src, &tables, &keys, &boss, &practice, false);
+        assert_eq!(unscaled.max_hp, open_world.max_hp);
+
+        let story_boss = npc_fight_scaled(&src, &tables, &keys, &boss, &practice, true);
+        assert!(story_boss.max_hp < open_world.max_hp);
+        assert_eq!(
+            story_boss.max_hp,
+            scale_story_mode_hp(open_world.max_hp, 11, true)
+        );
+
+        let elite = npc_fields(5);
+        let open_elite = npc_fight(&src, &tables, &keys, &elite, &practice);
+        let story_elite = npc_fight_scaled(&src, &tables, &keys, &elite, &practice, true);
+        assert_eq!(story_elite.max_hp, open_elite.max_hp);
     }
 }

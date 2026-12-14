@@ -218,10 +218,11 @@ pub(crate) struct Armory {
     pub(crate) catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
     /// Authoritative NPC faction attitude table from `chrFactionPackagesPrototype`.
     pub(crate) factions: fmt_swtor::gom::known::FactionTable,
-    /// Cached combat specs for live area enemies, keyed by `(npc_fqn, empire_player)`.
+    /// Cached combat specs for live area enemies, keyed by
+    /// `(npc_fqn, empire_player, story_mode_flashpoint)`.
     /// `None` means the record is friendly/non-hostile or has no playable combat kit.
     pub(crate) area_enemies: std::sync::Mutex<
-        std::collections::HashMap<(String, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
+        std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
     /// Cached encounter facts, keyed by `enc.*` FQN: the pull delay in
     /// milliseconds, and whether its units respawn (a world mob encounter).
@@ -2810,6 +2811,42 @@ pub(crate) fn area_enemy_aggro_cm(npc: &fmt_swtor::gom::known::Npc) -> i32 {
     (metres * 100.0).round() as i32
 }
 
+/// Whether `area_id` is The Esseles (`4611686033507370314`) or another Story Mode
+/// flashpoint area when played solo. Open-world and planetary areas always
+/// return `false` so their NPC HP values remain completely untouched.
+pub(crate) fn is_story_mode_flashpoint(area_id: &str) -> bool {
+    matches!(
+        area_id.trim(),
+        "4611686033507370314" // (Republic) The Esseles
+            | "4611686027378771320" // (Empire) The Black Talon
+            | "4611686051463571693" // (Republic) Taral V
+            | "4611686051463571770" // (Republic) Maelstrom Prison
+            | "4611686051284472468" // (Empire) Boarding Party
+            | "4611686051983571021" // (Empire) The Foundry
+            | "4611686056896931332" // Directive 7
+            | "4611686053134237022" // Battle of Ilum
+            | "4611686053134231191" // The False Emperor
+            | "4611686348053967000" // Assault on Tython
+            | "4611686298214250068" // Korriban Incursion
+            | "4611686349056137002" // Depths of Manaan
+            | "4611686350302787022" // Legacy of the Rakata
+            | "4611686351202427000" // Blood Hunt
+            | "4611686350943797003" // Battle of Rishi
+    )
+}
+
+pub(crate) fn area_enemy_cache_key(
+    record: &str,
+    empire_player: bool,
+    area_id: &str,
+) -> (String, bool, bool) {
+    (
+        record.to_string(),
+        empire_player,
+        is_story_mode_flashpoint(area_id),
+    )
+}
+
 /// Wires placed live area enemies to `sim::ai::Brain::swtor` once `Armory` and
 /// `Walk` are ready. Friendly NPCs are left untouched as normal `AreaNpc`
 /// entities; hostile NPCs receive a `sim::Unit`, `Brain::swtor`, `FoeWalk`,
@@ -2820,7 +2857,7 @@ pub(crate) fn arm_area_enemies(
     mut pending: Option<ResMut<PendingAreaEnemies>>,
     mut game: ResMut<Game>,
     armory: Option<Res<Armory>>,
-    area: Option<Res<AreaMaterials>>,
+    (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut walk: Option<ResMut<Walk>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     mut sounds: ResMut<viewer_music::sfx::AbilitySounds>,
@@ -2847,6 +2884,8 @@ pub(crate) fn arm_area_enemies(
         catalog: &armory.catalog,
         install,
     };
+    let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+    let solo_flashpoint = is_story_mode_flashpoint(area_id);
     let loadout = game.menu.gameplay.loadout;
     let empire_player =
         empire_player(input::options::LOADOUTS[loadout.min(input::options::LOADOUTS.len() - 1)].0);
@@ -2862,7 +2901,7 @@ pub(crate) fn arm_area_enemies(
             // Every placed NPC's nameplate colour, fighter or not.
             let attitude = record_attitude(&armory, install, &record, empire_player);
             game.npc_attitudes.insert(spawner.fqn.clone(), attitude);
-            let cache_key = (record.clone(), empire_player);
+            let cache_key = area_enemy_cache_key(&record, empire_player, area_id);
             let cached = armory
                 .area_enemies
                 .lock()
@@ -2878,6 +2917,7 @@ pub(crate) fn arm_area_enemies(
                         &record,
                         empire_player,
                         false,
+                        solo_flashpoint,
                         banks.as_deref(),
                         &mut audio,
                         &mut sounds,
@@ -2920,6 +2960,7 @@ pub(crate) fn arm_area_enemies(
                     &record,
                     empire_player,
                     true,
+                    solo_flashpoint,
                     banks.as_deref(),
                     &mut audio,
                     &mut sounds,
@@ -3131,6 +3172,7 @@ fn build_area_enemy_spec(
     record: &str,
     empire_player: bool,
     mission_target: bool,
+    solo_flashpoint: bool,
     banks: Option<&viewer_music::sfx::SfxBanks>,
     audio: &mut Assets<AudioSource>,
     sounds: &mut viewer_music::sfx::AbilitySounds,
@@ -3147,12 +3189,13 @@ fn build_area_enemy_spec(
         "foes: {record} is hostile to the {}",
         if empire_player { "Empire" } else { "Republic" }
     );
-    let fight = swtor_world::arsenal::npc_fight(
+    let fight = swtor_world::arsenal::npc_fight_scaled(
         source,
         &armory.tables,
         &armory.keys,
         &fields,
         &armory.practice,
+        solo_flashpoint,
     );
     if fight.kit.bar.is_empty() {
         return None;
@@ -3467,6 +3510,7 @@ pub(crate) fn arm_player(
                 && Some(d.id) != kit.interrupt
                 && !d.defensive()
                 && d.regen == 0
+                && !(d.damage == 0 && d.heal.is_some())
                 && !(d.damage == 0 && d.builds > 0 && d.range == 0)
         })
         .collect();
@@ -3680,6 +3724,45 @@ mod event_pair_tests {
             Some(("Play_flame_loop".into(), "Stop_flame_loop".into()))
         );
         assert_eq!(super::split_event_pair("Play_sniper_intro"), None);
+    }
+
+    #[test]
+    fn story_mode_flashpoint_scope_and_cache_key_isolate_open_world_from_esseles() {
+        assert!(super::is_story_mode_flashpoint("4611686033507370314")); // The Esseles
+        assert!(super::is_story_mode_flashpoint("4611686027378771320")); // The Black Talon
+        assert!(!super::is_story_mode_flashpoint("4611686019869492753")); // Tython
+        assert!(!super::is_story_mode_flashpoint("4611686022825732973")); // Korriban
+        assert!(!super::is_story_mode_flashpoint("4611686019047870293")); // Coruscant
+        assert!(!super::is_story_mode_flashpoint(""));
+
+        let open_key =
+            super::area_enemy_cache_key("npc.shared.boss", false, "4611686019047870293");
+        let fp_key =
+            super::area_enemy_cache_key("npc.shared.boss", false, "4611686033507370314");
+        assert_ne!(open_key, fp_key);
+
+        let mut cache: std::collections::HashMap<
+            (String, bool, bool),
+            std::sync::Arc<super::AreaEnemySpec>,
+        > = std::collections::HashMap::new();
+        let make_spec = |hp| {
+            std::sync::Arc::new(super::AreaEnemySpec {
+                fight: swtor_world::arsenal::NpcFight {
+                    kit: swtor_world::arsenal::Kit::default(),
+                    rank: swtor_prep::stats::NpcRank::Boss,
+                    toughness: 11,
+                    level: 10,
+                    max_hp: hp,
+                    armour: 0,
+                },
+                aggro_cm: 1200,
+                reach_cm: 500,
+            })
+        };
+        cache.insert(open_key.clone(), make_spec(400_000));
+        cache.insert(fp_key.clone(), make_spec(100_000));
+        assert_eq!(cache[&open_key].fight.max_hp, 400_000);
+        assert_eq!(cache[&fp_key].fight.max_hp, 100_000);
     }
 }
 

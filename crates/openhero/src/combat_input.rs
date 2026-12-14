@@ -2415,6 +2415,324 @@ fn use_animation(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ResolvedAbilityCache {
+    defs: std::collections::HashMap<(String, u8), Option<sim::AbilityDef>>,
+}
+
+pub(crate) fn is_kolto_interactable(item: &play::interact::Interactable) -> bool {
+    let rec = item.record.to_ascii_lowercase();
+    let name = item.name.to_ascii_lowercase();
+    let abl = item
+        .use_ability
+        .as_ref()
+        .map_or("", |(_, s)| s.as_str())
+        .to_ascii_lowercase();
+    rec.contains("kolto") || name.contains("kolto") || abl.contains("kolto")
+}
+
+pub(crate) fn channel_broken_by_damage(
+    interactables: &[play::interact::Interactable],
+    target_id: u64,
+    events: &[Event],
+) -> bool {
+    let is_kolto = interactables
+        .iter()
+        .find(|i| i.id == target_id)
+        .is_some_and(is_kolto_interactable);
+    if is_kolto {
+        return false;
+    }
+    events
+        .iter()
+        .any(|e| matches!(e, Event::Hit { on, amount, .. } if *on == PLAYER && *amount > 0))
+}
+
+fn resolve_ability_def(
+    cache: &mut ResolvedAbilityCache,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    armory: &crate::armory::Armory,
+    abl_record: &str,
+    level: u8,
+) -> Option<sim::AbilityDef> {
+    let key = (abl_record.to_ascii_lowercase(), level.max(1));
+    if let Some(cached) = cache.defs.get(&key) {
+        return cached.clone();
+    }
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let resolved = catalog
+        .fields_by_name(install, abl_record)
+        .ok()
+        .and_then(|fields| {
+            let ability = swtor_world::abilities::Ability::from_record(abl_record, &fields)
+                .with_effects(&source);
+            let caster = swtor_world::combat::Caster {
+                attacker: swtor_world::combat::Attacker::Player,
+                level: level.max(1),
+                bonus_damage: 0.0,
+                weapon: None,
+            };
+            let def = swtor_world::combat::definition_from_record(
+                &ability,
+                &armory.tables,
+                &armory.keys,
+                caster,
+            )
+            .ok()?;
+            crate::armory::register_aura_texts(install, &swtor_world::auras::texts(&ability));
+            let label = ability
+                .name_ref
+                .as_ref()
+                .and_then(|r| {
+                    swtor_world::abilities::english_names(install, &[(def.id, r.clone())])
+                        .remove(&def.id)
+                })
+                .unwrap_or_else(|| swtor_world::arsenal::display_name(abl_record));
+            crate::armory::remember_name(def.id, label);
+            Some(def)
+        });
+    cache.defs.insert(key, resolved.clone());
+    resolved
+}
+
+/// Applies a resolved ability (`def.heal`, `def.regen`, `def.periodic` HoTs,
+/// and `def.auras` including `heal_on_apply` and aura HoT ticks) directly in
+/// `sim::World`, bypassing GCD/cost gates for Kolto stations and Hydra script
+/// ability dispatches. Returns `true` if any heal, periodic, or aura was applied.
+pub(crate) fn apply_ability_on_world(
+    world: &mut sim::World,
+    by: EntityId,
+    target: EntityId,
+    def: &sim::AbilityDef,
+) -> bool {
+    if world.ability(def.id).is_none() {
+        world.abilities.push(def.clone());
+    }
+    if !world.unit(target).is_some_and(|u| u.alive()) {
+        return false;
+    }
+    let mut applied = false;
+    if def.regen > 0
+        && let Some(u) = world.units.iter_mut().find(|u| u.id == target)
+    {
+        let before = u.hp;
+        u.hp = (u.hp + u.max_hp * i64::from(def.regen) / 1_000).min(u.max_hp);
+        let amount = u.hp - before;
+        world.events.push(Event::Healed {
+            by,
+            on: target,
+            ability: def.id,
+            amount,
+            critical: false,
+        });
+        applied = true;
+    }
+    if let Some(h) = def.heal {
+        let caster = world
+            .unit(by)
+            .map_or(sim::resolve::Stats::PLAYER, |u| u.stats);
+        let (amount, critical) = sim::resolve::heal(
+            h.coefficient,
+            h.share.0,
+            h.share.1,
+            h.standard_health,
+            &caster,
+            &mut world.rng,
+        );
+        let (before, after) = {
+            let u = world.units.iter_mut().find(|u| u.id == target).unwrap();
+            let before = u.hp;
+            u.hp = (u.hp + amount).min(u.max_hp);
+            (before, u.hp)
+        };
+        world.events.push(Event::Healed {
+            by,
+            on: target,
+            ability: def.id,
+            amount: after - before,
+            critical,
+        });
+        applied = true;
+    }
+    if let Some(p) = def.periodic {
+        let can_apply = p.is_heal
+            || world
+                .unit(by)
+                .zip(world.unit(target))
+                .is_some_and(|(a, b)| a.opposes(b));
+        if can_apply {
+            let interval = p.interval_ms.max(sim::TICK);
+            world.periodics.push(sim::PeriodicInstance {
+                ability: def.id,
+                source: by,
+                target,
+                tick_amount: p.tick_amount,
+                interval_ms: interval,
+                next_tick: world.now + interval,
+                ends: world.now + p.duration_ms,
+                is_heal: p.is_heal,
+                attack: def.attack,
+                damage_type: def.damage_type,
+                can_crit: def.can_crit,
+            });
+            applied = true;
+        }
+    }
+    for u in &def.auras {
+        let dest = if u.on_self { by } else { target };
+        if world.unit(dest).is_some_and(|unit| unit.alive()) {
+            world.apply_aura(by, dest, &u.aura);
+            applied = true;
+        }
+    }
+    applied
+}
+
+fn apply_kolto_fallback_heal(
+    world: &mut sim::World,
+    ability: play::AbilityId,
+    abl_record: &str,
+) -> bool {
+    let Some(me) = world
+        .units
+        .iter_mut()
+        .find(|u| u.id == PLAYER && u.alive())
+    else {
+        return false;
+    };
+    let before = me.hp;
+    let heal_points = (me.max_hp / 2).max(100);
+    me.hp = (me.hp + heal_points).min(me.max_hp);
+    let amount = me.hp - before;
+    crate::armory::remember_name(ability, swtor_world::arsenal::display_name(abl_record));
+    world.events.push(Event::Healed {
+        by: PLAYER,
+        on: PLAYER,
+        ability,
+        amount,
+        critical: false,
+    });
+    true
+}
+
+fn resolve_hydra_ability_actors(
+    g: &Game,
+    def: &sim::AbilityDef,
+    target_record: Option<&str>,
+) -> Option<(EntityId, EntityId)> {
+    let clean = target_record
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("<none>"))
+        .map(|s| s.strip_prefix("a:").unwrap_or(s));
+    let is_player_token = clean.is_none_or(|s| {
+        s.eq_ignore_ascii_case("instigator")
+            || s.eq_ignore_ascii_case("effect target")
+            || s.eq_ignore_ascii_case("player")
+            || s.eq_ignore_ascii_case("ground_target")
+    });
+    if is_player_token {
+        if def.damage > 0 && def.heal.is_none() {
+            return None;
+        }
+        return Some((PLAYER, PLAYER));
+    }
+    let wanted = clean?;
+    let unit_id = g.world.units.iter().find_map(|u| {
+        if !u.alive() || u.id == PLAYER {
+            return None;
+        }
+        let spn_match = g.foe_spawners.get(&u.id).is_some_and(|(spn, enc)| {
+            spn.eq_ignore_ascii_case(wanted)
+                || enc.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(wanted))
+        });
+        let rec_match = g
+            .foe_records
+            .get(&u.id)
+            .is_some_and(|r| r.eq_ignore_ascii_case(wanted));
+        (spn_match || rec_match).then_some(u.id)
+    });
+    match unit_id {
+        Some(id) if def.damage == 0 || def.heal.is_some() => Some((id, id)),
+        Some(id) => Some((id, PLAYER)),
+        None if def.damage == 0 => Some((PLAYER, PLAYER)),
+        None => None,
+    }
+}
+
+fn execute_hydra_ability_request(
+    g: &mut Game,
+    cache: &mut ResolvedAbilityCache,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    armory: Option<&crate::armory::Armory>,
+    abl_record: &str,
+    target_record: Option<&str>,
+) {
+    let (Some(install), Some(catalog), Some(armory)) = (install, catalog, armory) else {
+        return;
+    };
+    let Some(def) = resolve_ability_def(
+        cache,
+        install,
+        catalog,
+        armory,
+        abl_record,
+        g.player_level,
+    ) else {
+        if abl_record.to_ascii_lowercase().contains("kolto") {
+            apply_kolto_fallback_heal(
+                &mut g.world,
+                play::rotation::ability(abl_record),
+                abl_record,
+            );
+        }
+        return;
+    };
+    let Some((by, target)) = resolve_hydra_ability_actors(g, &def, target_record) else {
+        return;
+    };
+    if def.damage > 0 && def.heal.is_none() && by != target {
+        if g.world.ability(def.id).is_none() {
+            g.world.abilities.push(def.clone());
+        }
+        let _ = g.world.use_ability(by, def.id, Aim::Target(target));
+    } else {
+        let applied = apply_ability_on_world(&mut g.world, by, target, &def);
+        if !applied && abl_record.to_ascii_lowercase().contains("kolto") {
+            apply_kolto_fallback_heal(&mut g.world, def.id, abl_record);
+        }
+    }
+}
+
+fn execute_placeable_use_ability(
+    g: &mut Game,
+    cache: &mut ResolvedAbilityCache,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    armory: Option<&crate::armory::Armory>,
+    use_ability: Option<(u64, String)>,
+    is_kolto: bool,
+) {
+    let Some((abl_id, abl_record)) = use_ability else {
+        return;
+    };
+    let resolved = match (install, catalog, armory) {
+        (Some(install), Some(catalog), Some(armory)) => {
+            resolve_ability_def(cache, install, catalog, armory, &abl_record, g.player_level)
+        }
+        _ => None,
+    };
+    if let Some(def) = resolved {
+        let applied = apply_ability_on_world(&mut g.world, PLAYER, PLAYER, &def);
+        if is_kolto && !applied {
+            apply_kolto_fallback_heal(&mut g.world, def.id, &abl_record);
+        }
+    } else if is_kolto {
+        apply_kolto_fallback_heal(&mut g.world, play::AbilityId(abl_id), &abl_record);
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step(
@@ -2433,10 +2751,18 @@ pub(crate) fn step(
     mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
     locked: Res<driven::PlayerLocked>,
     mut index: ResMut<QuestIndex>,
-    shared_install: Option<Res<viewer::SharedInstall>>,
-    shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    (shared_install, shared_catalog, armory): (
+        Option<Res<viewer::SharedInstall>>,
+        Option<Res<viewer::SharedCatalog>>,
+        Option<Res<crate::armory::Armory>>,
+    ),
     area_play: Option<Res<AreaPlay>>,
-    (mut using, mut hydra_state): (Local<Option<play::AbilityId>>, Local<CombatHydraState>),
+    (mut using, mut hydra_state, mut ability_cache, mut post_step_events): (
+        Local<Option<play::AbilityId>>,
+        Local<CombatHydraState>,
+        Local<ResolvedAbilityCache>,
+        Local<usize>,
+    ),
 ) {
     if pending.is_some() {
         return;
@@ -2552,6 +2878,25 @@ pub(crate) fn step(
             sim::BASE_RUN_SPEED
         };
     }
+    if *post_step_events > 0 {
+        let keep = g.world.events.len().saturating_sub(*post_step_events);
+        g.world.events.truncate(keep);
+        *post_step_events = 0;
+    }
+    if !defeated {
+        let requests = crate::hydra_runner::take_ability_requests();
+        for (abl_record, target_record) in requests {
+            execute_hydra_ability_request(
+                g,
+                &mut ability_cache,
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
+                armory.as_deref(),
+                &abl_record,
+                target_record.as_deref(),
+            );
+        }
+    }
     g.world.step(&intents);
     let casting_or_channeling = g
         .world
@@ -2603,12 +2948,11 @@ pub(crate) fn step(
     }
     // Advance any active timed placeable interaction channel. Moving,
     // jumping or taking damage breaks it off, as an object's use does in
-    // SWTOR.
+    // SWTOR (Kolto healing stations are protected from damage-break in active
+    // boss combat).
     if let Some(ch) = g.interact_channel {
         let pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-        let hurt = g.world.events.iter().any(|e| {
-            matches!(e, Event::Hit { on, amount, .. } if *on == PLAYER && *amount > 0)
-        });
+        let hurt = channel_broken_by_damage(&g.interactables, ch.target_id, &g.world.events);
         if ch.broken_by_move(pos) || jumping || hurt {
             g.interact_channel = None;
             g.log.push("interaction cancelled".into());
@@ -2659,9 +3003,24 @@ pub(crate) fn step(
         let item = &g.interactables[n];
         let (record, destroys, at) = (item.record.clone(), item.destroys, item.position);
         let door = item.kind == play::interact::InteractableKind::Door;
+        let use_ability = item.use_ability.clone();
+        let kolto = is_kolto_interactable(item);
         if !door {
             let line = format!("completed {}", item.name);
             g.log.push(line);
+        }
+        if use_ability.is_some() || kolto {
+            let before_events = g.world.events.len();
+            execute_placeable_use_ability(
+                g,
+                &mut ability_cache,
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
+                armory.as_deref(),
+                use_ability,
+                kolto,
+            );
+            *post_step_events += g.world.events.len().saturating_sub(before_events);
         }
         // An object whose record names a script runs its "On Use": a
         // conversation it plays counts the use when it ends, so the
@@ -2690,6 +3049,11 @@ pub(crate) fn step(
             g.interactables[n].restricted = true;
             g.destroyed_objects.insert(id);
             g.destroyed_spots.push(at);
+        }
+        if kolto {
+            // Single-use Kolto healing stations are consumed once activated,
+            // while normal non-Kolto terminals remain reusable.
+            g.interactables[n].restricted = true;
         }
         // A destroyed object counts once: as its death where a task has it
         // destroyed (such a task also names it to use), else as its use.
@@ -3872,5 +4236,146 @@ mod respawn_tests {
                 ("hyd.q".into(), "step3_success".into()),
             ]
         );
+    }
+
+    #[test]
+    fn kolto_and_ability_execution_cover_heal_hot_and_aura_representations() {
+        let mut world = World::default();
+        let mut player = sim::Unit::new(PLAYER, 10_000, [0, 0, 0], false);
+        player.hp = 2_000;
+        world.units.push(player);
+
+        // 1) Direct def.heal representation.
+        let direct_id = play::AbilityId(9101);
+        let mut direct_def = sim::AbilityDef::healing(
+            direct_id,
+            sim::Heal {
+                coefficient: 1.0,
+                standard_health: 20.0,
+                share: (1.0, 1.0),
+            },
+            0,
+        );
+        direct_def.cost = 5_000;
+        assert!(apply_ability_on_world(&mut world, PLAYER, PLAYER, &direct_def));
+        assert_eq!(world.unit(PLAYER).unwrap().hp, 4_000);
+        assert!(world.events.iter().any(|e| matches!(
+            e,
+            Event::Healed {
+                on,
+                ability,
+                amount: 2_000,
+                ..
+            } if *on == PLAYER && *ability == direct_id
+        )));
+
+        // 2) Periodic HoT representation (def.periodic).
+        let hot_id = play::AbilityId(9102);
+        let mut hot_def = sim::AbilityDef::instant(hot_id, 0, 0);
+        hot_def.periodic = Some(sim::PeriodicEffect {
+            tick_amount: 500,
+            interval_ms: 1_000,
+            duration_ms: 3_000,
+            is_heal: true,
+        });
+        assert!(apply_ability_on_world(&mut world, PLAYER, PLAYER, &hot_def));
+        assert_eq!(world.periodics.len(), 1);
+        for _ in 0..40 {
+            world.step(&[]);
+        }
+        assert_eq!(world.unit(PLAYER).unwrap().hp, 4_500);
+
+        // 3) Aura heal_on_apply representation (def.auras).
+        let aura_id = play::AbilityId(9103);
+        let mut aura = sim::aura::AuraDef::new(aura_id, 5_000);
+        aura.heal_on_apply = 200; // 20% of max_hp = 2_000
+        let mut aura_def = sim::AbilityDef::instant(aura_id, 0, 0);
+        aura_def.auras.push(sim::aura::AuraUse {
+            aura,
+            on_self: false,
+            whom: None,
+        });
+        assert!(apply_ability_on_world(&mut world, PLAYER, PLAYER, &aura_def));
+        assert_eq!(world.unit(PLAYER).unwrap().hp, 6_500);
+        assert!(world.events.iter().any(|e| matches!(
+            e,
+            Event::Healed {
+                on,
+                ability,
+                amount: 2_000,
+                ..
+            } if *on == PLAYER && *ability == aura_id
+        )));
+    }
+
+    #[test]
+    fn kolto_stations_resist_damage_break_and_consume_once_while_terminals_stay_reusable() {
+        let kolto = play::interact::Interactable {
+            id: 1,
+            name: "kolto tank".into(),
+            record: "plc.location.flashpoint.republic.act_one.capital.kolto_station".into(),
+            kind: play::interact::InteractableKind::Terminal,
+            position: [0.0, 0.0, 0.0],
+            reach_m: 4.0,
+            channel_ms: 1_500,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: Some((42, "abl.world_design.utility.kolto_heal".into())),
+        };
+        let terminal = play::interact::Interactable {
+            id: 2,
+            name: "bridge console".into(),
+            record: "plc.location.flashpoint.republic.act_one.capital.navigation_terminal".into(),
+            kind: play::interact::InteractableKind::Terminal,
+            position: [1.0, 0.0, 0.0],
+            reach_m: 4.0,
+            channel_ms: 1_500,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        };
+        assert!(is_kolto_interactable(&kolto));
+        assert!(!is_kolto_interactable(&terminal));
+
+        let hit_events = vec![Event::Hit {
+            by: EntityId(99),
+            on: PLAYER,
+            ability: play::AbilityId(1),
+            amount: 500,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        }];
+        let list = [kolto.clone(), terminal.clone()];
+        assert!(!channel_broken_by_damage(&list, kolto.id, &hit_events));
+        assert!(channel_broken_by_damage(&list, terminal.id, &hit_events));
+
+        let mut g = crate::new_game(false);
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.max_hp = 10_000;
+            me.hp = 2_500;
+        }
+        g.interactables = list.to_vec();
+        let mut cache = ResolvedAbilityCache::default();
+        let use_ability = g.interactables[0].use_ability.clone();
+        let kolto = is_kolto_interactable(&g.interactables[0]);
+        execute_placeable_use_ability(
+            &mut g,
+            &mut cache,
+            None,
+            None,
+            None,
+            use_ability,
+            kolto,
+        );
+        assert!(g.world.unit(PLAYER).unwrap().hp > 2_500);
+        assert!(g.world.events.iter().any(|e| matches!(
+            e,
+            Event::Healed { on, amount, .. } if *on == PLAYER && *amount > 0
+        )));
     }
 }

@@ -106,34 +106,98 @@ pub fn nearest_medical_center(centers: &[[i32; 3]], at: [i32; 3]) -> Option<[i32
 /// left on them: a stun, a slow, a block, a guard, a leap, a target.
 ///
 /// Every enemy that had them targeted lets go, so the way back is not a
-/// second ambush. Answers whether there was a dead unit to bring back.
+/// second ambush. Engaged enemies reset their health, position, threat, and
+/// active casts, and hostile ground zones, periodic DoTs, and projectiles in
+/// flight against `who` are cleared. Answers whether there was a dead unit to
+/// bring back.
 pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
     let now = world.now;
-    let Some(me) = world.units.iter_mut().find(|u| u.id == who) else {
+    let Some(me_idx) = world.units.iter().position(|u| u.id == who) else {
         return false;
     };
-    if me.alive() {
+    if world.units[me_idx].alive() {
         return false;
     }
-    me.hp = me.max_hp;
-    me.position = at;
-    me.target = None;
-    me.blocking = false;
-    me.staggered_until = 0;
-    me.stagger_immune_until = 0;
-    me.stunned_until = 0;
-    me.slowed = (100, 0);
-    me.guarded = None;
-    me.leaping = None;
-    me.gcd_until = now;
+    let any_other_friendly_alive = world
+        .units
+        .iter()
+        .any(|u| !u.hostile && u.id != who && u.alive());
+    {
+        let me = &mut world.units[me_idx];
+        me.hp = me.max_hp;
+        me.position = at;
+        me.target = None;
+        me.blocking = false;
+        me.staggered_until = 0;
+        me.stagger_immune_until = 0;
+        me.stunned_until = 0;
+        me.slowed = (100, 0);
+        me.guarded = None;
+        me.leaping = None;
+        me.gcd_until = now;
+        me.in_combat = false;
+        me.caster.activating = None;
+        me.cast_origin = None;
+        me.cast_pushbacks = 0;
+    }
+    let mut reset_enemies: Vec<EntityId> = Vec::new();
     for enemy in world.units.iter_mut().filter(|u| u.hostile) {
-        if enemy.target == Some(who) {
+        let engaged_with_who = if any_other_friendly_alive {
+            enemy.target == Some(who)
+                || (enemy.engaged_by_player
+                    && (enemy.target.is_none() || enemy.target == Some(who)))
+                || enemy.brain.as_ref().is_some_and(|b| {
+                    !b.threat.is_empty() && b.threat.iter().all(|(id, _)| *id == who)
+                })
+        } else {
+            enemy.target == Some(who)
+                || enemy.engaged_by_player
+                || enemy.brain.as_ref().is_some_and(|b| !b.threat.is_empty())
+        };
+        if engaged_with_who {
+            reset_enemies.push(enemy.id);
+            if enemy.alive() {
+                enemy.hp = enemy.max_hp;
+            }
             enemy.target = None;
-        }
-        if let Some(brain) = &mut enemy.brain {
+            enemy.engaged_by_player = false;
+            enemy.in_combat = false;
+            enemy.caster.activating = None;
+            enemy.caster.cooldowns.clear();
+            enemy.cast_origin = None;
+            enemy.cast_pushbacks = 0;
+            enemy.leaping = None;
+            if let Some(brain) = &mut enemy.brain {
+                enemy.position = brain.home;
+                brain.threat.clear();
+                brain.forced = None;
+                brain.ready_at = 0;
+            }
+        } else if let Some(brain) = &mut enemy.brain {
+            brain.threat.retain(|(id, _)| *id != who);
+            if brain.forced.is_some_and(|(id, _)| id == who) {
+                brain.forced = None;
+            }
             brain.ready_at = 0;
         }
     }
+    let units = &world.units;
+    let is_hostile = |id: EntityId| units.iter().any(|u| u.id == id && u.hostile);
+    world.ground_zones.retain(|z| {
+        if !is_hostile(z.source) {
+            return true;
+        }
+        if !any_other_friendly_alive {
+            return false;
+        }
+        !reset_enemies.contains(&z.source)
+    });
+    world
+        .periodics
+        .retain(|p| !(p.target == who && is_hostile(p.source)));
+    world
+        .flights
+        .retain(|f| !(f.target == who && is_hostile(f.by)));
     true
 }
 
@@ -275,5 +339,124 @@ mod tests {
         let mut w = arena();
         assert!(!revive(&mut w, ME, [1, 2, 3]));
         assert_eq!(w.unit(ME).unwrap().position, [0, 550, 0]);
+    }
+
+    #[test]
+    fn reviving_here_resets_engaged_enemies_hazards_periodics_and_flights() {
+        use crate::resolve::{Attack, DamageType};
+        use crate::{AbilityDef, Flight, GroundZone, PeriodicInstance, ai};
+        use play::AbilityId;
+        use swtor_prep::combat::Activation;
+
+        let mut w = World::default();
+        let ability_id = AbilityId(77);
+        w.abilities.push(AbilityDef::instant(ability_id, 500, 3_000));
+
+        let mut me = Unit::new(ME, 30_000, [700, 0, 0], false);
+        me.hp = 0;
+        w.units.push(me);
+
+        let home = [2_000, 1_000, 0];
+        let mut boss = Unit::new(FOE, 100_000, [750, 0, 0], true);
+        boss.hp = 42_000;
+        boss.target = Some(ME);
+        boss.engaged_by_player = true;
+        boss.in_combat = true;
+        let _ = boss
+            .caster
+            .start(100, 0, Some(ME.0), Activation::Cast { ms: 2_000 }, true, 100);
+        let mut brain = ai::Brain::swtor(home, vec![ability_id], 400, 1_200, None);
+        brain.add_threat(ME, 5_000);
+        brain.taunt(ME, 6_000);
+        brain.ready_at = 1_500;
+        boss.brain = Some(brain);
+        w.units.push(boss);
+
+        let dead_add = EntityId(3);
+        let mut add = Unit::new(dead_add, 10_000, [900, 0, 0], true);
+        add.hp = 0;
+        add.engaged_by_player = true;
+        w.units.push(add);
+
+        // Hostile ground zone, DoT, and projectile in flight, plus a friendly ground zone.
+        w.ground_zones.push(GroundZone {
+            ability: ability_id,
+            source: FOE,
+            center: [700, 0, 0],
+            radius_cm: 500,
+            max_targets: 8,
+            tick_amount: 400,
+            interval_ms: 1_000,
+            next_tick: 1_000,
+            ends: 10_000,
+            attack: Attack::Force,
+            damage_type: DamageType::Internal,
+            can_crit: true,
+            is_heal: false,
+        });
+        w.ground_zones.push(GroundZone {
+            ability: ability_id,
+            source: ME,
+            center: [700, 0, 0],
+            radius_cm: 500,
+            max_targets: 8,
+            tick_amount: 300,
+            interval_ms: 1_000,
+            next_tick: 1_000,
+            ends: 10_000,
+            attack: Attack::Force,
+            damage_type: DamageType::Internal,
+            can_crit: false,
+            is_heal: true,
+        });
+        w.periodics.push(PeriodicInstance {
+            ability: ability_id,
+            source: FOE,
+            target: ME,
+            tick_amount: 250,
+            interval_ms: 1_000,
+            next_tick: 1_000,
+            ends: 8_000,
+            is_heal: false,
+            attack: Attack::Tech,
+            damage_type: DamageType::Elemental,
+            can_crit: true,
+        });
+        w.flights.push(Flight {
+            at: 500,
+            by: FOE,
+            ability: ability_id,
+            target: ME,
+        });
+
+        let mut defeat = Some(Defeat::start(ME, 100, [0, 0, 0]));
+        assert!(tick_choice(&mut w, &mut defeat, Some(Choice::Here)));
+        assert!(defeat.is_none());
+
+        let me_after = w.unit(ME).unwrap();
+        assert_eq!(me_after.position, [700, 0, 0]);
+        assert!(me_after.alive());
+
+        let boss_after = w.unit(FOE).unwrap();
+        assert_eq!(boss_after.hp, boss_after.max_hp);
+        assert_eq!(boss_after.position, home);
+        assert_eq!(boss_after.target, None);
+        assert!(!boss_after.engaged_by_player);
+        assert!(!boss_after.in_combat);
+        assert!(boss_after.caster.activating.is_none());
+        let b_after = boss_after.brain.as_ref().unwrap();
+        assert!(b_after.threat.is_empty());
+        assert_eq!(b_after.forced, None);
+        assert_eq!(b_after.ready_at, 0);
+
+        assert!(!w.unit(dead_add).unwrap().alive(), "dead add stays dead");
+        assert_eq!(
+            w.ground_zones.len(),
+            1,
+            "hostile ground zone cleared while player zone remains"
+        );
+        assert_eq!(w.ground_zones[0].source, ME);
+        assert!(w.periodics.is_empty(), "hostile DoT on player cleared");
+        assert!(w.flights.is_empty(), "hostile projectile cleared");
     }
 }

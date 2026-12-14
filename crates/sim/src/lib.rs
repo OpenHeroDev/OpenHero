@@ -152,6 +152,24 @@ pub struct PeriodicInstance {
     pub can_crit: bool,
 }
 
+/// Persistent ground hazard or healing area spawned by `TargetRule::PersistentGround`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroundZone {
+    pub ability: AbilityId,
+    pub source: EntityId,
+    pub center: [i32; 3],
+    pub radius_cm: i32,
+    pub max_targets: u8,
+    pub tick_amount: Centi,
+    pub interval_ms: Ms,
+    pub next_tick: Ms,
+    pub ends: Ms,
+    pub attack: Attack,
+    pub damage_type: DamageType,
+    pub can_crit: bool,
+    pub is_heal: bool,
+}
+
 /// Incoming attack direction relative to defender facing, split at `45°` and `135°`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImpactQuadrant {
@@ -301,6 +319,10 @@ pub struct AbilityDef {
     /// Its strike flies to the target (`effAction_InvokeProjectile`): it
     /// lands when the bolt arrives.
     pub travel: Option<Travel>,
+    /// Total duration of a `PersistentGround` zone in milliseconds (`0` when none).
+    pub ground_duration_ms: Ms,
+    /// Tick interval of a `PersistentGround` zone in milliseconds (`0` uses default).
+    pub ground_interval_ms: Ms,
 }
 
 /// How a projectile reaches its target: in a fixed time
@@ -414,6 +436,8 @@ impl AbilityDef {
             deeds: vec![],
             charges: None,
             travel: None,
+            ground_duration_ms: 0,
+            ground_interval_ms: 0,
         }
     }
 
@@ -798,6 +822,7 @@ pub enum Event {
 struct WorldScratch {
     fired: Vec<CastEvent>,
     periodics_due: Vec<PeriodicInstance>,
+    ground_due: Vec<GroundZone>,
     flights_due: Vec<Flight>,
     combat_engaged: Vec<bool>,
     combat_left: Vec<EntityId>,
@@ -831,6 +856,8 @@ pub struct World {
     effects: Vec<AbilityId>,
     /// Active periodic DoT/HoT instances ticked deterministically in `step`.
     pub periodics: Vec<PeriodicInstance>,
+    /// Active persistent ground hazard/healing zones ticked in `step`.
+    pub ground_zones: Vec<GroundZone>,
     /// Buffs and debuffs running (`aura`).
     pub auras: Vec<aura::Aura>,
     /// How deep auras' reactions are setting one another off now
@@ -1145,6 +1172,7 @@ impl World {
         self.recharge(now);
         self.tick_auras(now);
         self.tick_periodics(now);
+        self.tick_ground_zones(now);
         self.buffs.advance(now);
         self.track_combat(now);
         self.stepped = self.events.len();
@@ -1347,6 +1375,138 @@ impl World {
         }
         due.clear();
         self.scratch.periodics_due = due;
+    }
+
+    fn tick_ground_zones(&mut self, now: Ms) {
+        if self.ground_zones.is_empty() {
+            return;
+        }
+        self.ensure_unit_index();
+        let mut due = std::mem::take(&mut self.scratch.ground_due);
+        due.clear();
+        for zone in &mut self.ground_zones {
+            if now >= zone.next_tick && now <= zone.ends {
+                due.push(*zone);
+                zone.next_tick = zone.next_tick.saturating_add(zone.interval_ms.max(TICK));
+            }
+        }
+        let units = &self.units;
+        let unit_index = &self.unit_index;
+        self.ground_zones.retain(|zone| {
+            if now >= zone.ends {
+                return false;
+            }
+            if let Some(&idx) = unit_index.get(&zone.source)
+                && let Some(u) = units.get(idx)
+                && u.id == zone.source
+            {
+                return u.alive();
+            }
+            units.iter().any(|u| u.id == zone.source && u.alive())
+        });
+        for &zone in &due {
+            if !self.unit(zone.source).is_some_and(|u| u.alive()) {
+                continue;
+            }
+            self.apply_ground_zone_tick(zone);
+        }
+        due.clear();
+        self.scratch.ground_due = due;
+    }
+
+    fn collect_circle_targets_into(
+        &mut self,
+        by: EntityId,
+        center: [i32; 3],
+        radius_cm: i32,
+        max_targets: u8,
+        allied: bool,
+    ) {
+        self.scratch.aoe_targets.clear();
+        let Some(me_idx) = self.unit_idx(by) else {
+            return;
+        };
+        let me_alignment = self.units[me_idx].alignment;
+        let r2 = i64::from(radius_cm).pow(2);
+        let list = &mut self.scratch.aoe_candidates;
+        list.clear();
+        for u in &self.units {
+            if !u.alive() {
+                continue;
+            }
+            let valid = if allied {
+                !me_alignment.opposes(u.alignment) && u.alignment != Alignment::Crowd
+            } else {
+                me_alignment.opposes(u.alignment)
+            };
+            if valid {
+                let d2 = dist2(u.position, center);
+                if d2 <= r2 {
+                    list.push((d2, u.id));
+                }
+            }
+        }
+        list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        list.truncate(usize::from(max_targets.max(1)));
+        self.scratch
+            .aoe_targets
+            .extend(list.iter().map(|&(_, id)| id));
+        list.clear();
+    }
+
+    fn apply_ground_zone_tick(&mut self, zone: GroundZone) {
+        if zone.tick_amount <= 0 {
+            return;
+        }
+        self.collect_circle_targets_into(
+            zone.source,
+            zone.center,
+            zone.radius_cm,
+            zone.max_targets,
+            zone.is_heal,
+        );
+        let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
+        for &t in &targets {
+            if !self.unit(t).is_some_and(|u| u.alive()) {
+                continue;
+            }
+            if zone.is_heal {
+                let amount = self.aura_scaled_heal(zone.source, t, zone.tick_amount);
+                let (before, after) = {
+                    let u = self.unit_mut(t).unwrap();
+                    let before = u.hp;
+                    u.hp = (u.hp + amount).min(u.max_hp);
+                    (before, u.hp)
+                };
+                self.events.push(Event::Healed {
+                    by: zone.source,
+                    on: t,
+                    ability: zone.ability,
+                    amount: after - before,
+                    critical: false,
+                });
+                self.record_heal_threat(zone.source, after - before);
+                self.after_heal(zone.source, t, zone.ability, after - before, false);
+            } else {
+                self.periodic_hit(PeriodicInstance {
+                    ability: zone.ability,
+                    source: zone.source,
+                    target: t,
+                    tick_amount: zone.tick_amount,
+                    interval_ms: zone.interval_ms,
+                    next_tick: zone.next_tick,
+                    ends: zone.ends,
+                    is_heal: false,
+                    attack: zone.attack,
+                    damage_type: zone.damage_type,
+                    can_crit: zone.can_crit,
+                });
+            }
+        }
+        targets.clear();
+        if targets.capacity() >= self.scratch.aoe_targets.capacity() {
+            self.scratch.aoe_targets = targets;
+        }
     }
 
     /// One tick of damage over time (or a proc's strike): resolved as a
@@ -2272,6 +2432,95 @@ impl World {
         target: Option<EntityId>,
         ground_cm: Option<[i32; 3]>,
     ) {
+        if def.target_rule == TargetRule::PersistentGround
+            && let AoE::GroundCircle {
+                radius_cm,
+                max_targets,
+            } = def.aoe
+            && def.ground_duration_ms > 0
+        {
+            let me_pos = self.unit(by).map_or([0, 0, 0], |u| u.position);
+            let primary_pos = target.and_then(|t| self.unit(t)).map(|u| u.position);
+            let center = ground_cm.or(primary_pos).unwrap_or(me_pos);
+            let interval = if def.ground_interval_ms > 0 {
+                def.ground_interval_ms.max(TICK)
+            } else {
+                1_000
+            };
+            let (tick_amount, is_heal) = if let Some(p) = def.periodic {
+                (p.tick_amount, p.is_heal)
+            } else if let Some(h) = def.heal {
+                let caster_stats = self.unit(by).map_or(Stats::PLAYER, |u| u.stats);
+                let amt = resolve::ability_healing(
+                    h.coefficient,
+                    h.share.0,
+                    h.share.1,
+                    caster_stats.bonus_healing as f32 / 100.0,
+                    h.standard_health,
+                    500,
+                );
+                (amt, true)
+            } else if def.damage > 0 {
+                (self.unit(by).map_or(def.damage, |u| u.damage_of(def)), false)
+            } else if let Some(t) = def.auras.iter().find_map(|u| u.aura.tick) {
+                (t.amount, t.heal)
+            } else {
+                (0, false)
+            };
+            let zone = GroundZone {
+                ability: def.id,
+                source: by,
+                center,
+                radius_cm,
+                max_targets,
+                tick_amount,
+                interval_ms: interval,
+                next_tick: self.now + interval,
+                ends: self.now + def.ground_duration_ms,
+                attack: def.attack,
+                damage_type: def.damage_type,
+                can_crit: def.can_crit,
+                is_heal,
+            };
+            if def.damage > 0 || def.heal.is_some() {
+                self.collect_circle_targets_into(
+                    by,
+                    center,
+                    radius_cm,
+                    max_targets,
+                    def.heal.is_some(),
+                );
+                if self.scratch.aoe_targets.is_empty() {
+                    if def.builds > 0
+                        && let Some(u) = self.unit_mut(by)
+                    {
+                        u.resource.gain(def.builds);
+                    }
+                } else {
+                    let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
+                    for (i, &t) in targets.iter().enumerate() {
+                        self.land_inner(by, def, Some(t), i == 0);
+                    }
+                    targets.clear();
+                    if targets.capacity() >= self.scratch.aoe_targets.capacity() {
+                        self.scratch.aoe_targets = targets;
+                    }
+                }
+            } else if def.periodic.is_some() {
+                if def.builds > 0
+                    && let Some(u) = self.unit_mut(by)
+                {
+                    u.resource.gain(def.builds);
+                }
+                self.apply_ground_zone_tick(zone);
+            } else if def.builds > 0
+                && let Some(u) = self.unit_mut(by)
+            {
+                u.resource.gain(def.builds);
+            }
+            self.ground_zones.push(zone);
+            return;
+        }
         if def.aoe != AoE::None && def.heal.is_none() {
             self.collect_aoe_targets_into(by, def, target, ground_cm);
             if self.scratch.aoe_targets.is_empty() {
@@ -3063,6 +3312,18 @@ impl World {
         for f in &self.flights {
             eat(f.at as i64 ^ f.ability.0 as i64 ^ (f.target.0 as i64) << 40);
         }
+        for z in &self.ground_zones {
+            eat(z.ability.0 as i64);
+            eat(z.source.0 as i64);
+            for p in z.center {
+                eat(i64::from(p));
+            }
+            eat(i64::from(z.radius_cm));
+            eat(z.next_tick as i64);
+            eat(z.ends as i64);
+            eat(z.tick_amount);
+            eat(i64::from(z.max_targets) ^ ((z.is_heal as i64) << 8));
+        }
         for b in &self.buffs.running {
             eat(b.ability as i64);
             eat(b.target as i64);
@@ -3740,5 +4001,199 @@ mod m1_tests {
             ratio < 64.0,
             "expected near-linear scaling from N=32 to N=512 (ratio={ratio:.2}x, d32={d32:.0}ns, d512={d512:.0}ns)"
         );
+    }
+}
+
+#[cfg(test)]
+mod ground_zone_tests {
+    use super::*;
+
+    const ME: EntityId = EntityId(1);
+    const FOE1: EntityId = EntityId(2);
+    const FOE2: EntityId = EntityId(3);
+
+    fn zone_world() -> World {
+        let mut w = World::default();
+        let mut me = Unit::new(ME, 50_000, [0, 0, 0], false);
+        me.stats = Stats {
+            defence: 0,
+            crit: 0,
+            armour: 0,
+            resist: 0,
+            shield: 0,
+            ..Stats::PLAYER
+        };
+        let mut foe1 = Unit::new(FOE1, 50_000, [2_000, 0, 0], true);
+        foe1.stats = me.stats;
+        let mut foe2 = Unit::new(FOE2, 50_000, [500, 0, 0], true);
+        foe2.stats = me.stats;
+        w.units = vec![me, foe1, foe2];
+        w
+    }
+
+    #[test]
+    fn persistent_ground_spawns_when_empty_ticks_entering_units_expires_and_hashes() {
+        let mut w = zone_world();
+        let puddle_id = AbilityId(901);
+        let mut puddle = AbilityDef::instant(puddle_id, 1_000, 3_000);
+        puddle.target_rule = TargetRule::PersistentGround;
+        puddle.aoe = AoE::GroundCircle {
+            radius_cm: 300,
+            max_targets: 1,
+        };
+        puddle.ground_duration_ms = 2_000;
+        puddle.ground_interval_ms = 500;
+        puddle.attack = Attack::Force;
+        puddle.damage_type = DamageType::Internal;
+        puddle.can_crit = false;
+        w.abilities.push(puddle);
+
+        let hash_before = w.hash();
+        // Cast onto empty ground at [10.0m, 0, 0] = [1000, 0, 0] cm.
+        w.step(&[(
+            ME,
+            Intent::Use {
+                ability: puddle_id,
+                aim: Aim::Ground([10.0, 0.0, 0.0]),
+            },
+        )]);
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, Event::Whiffed { .. })),
+            "PersistentGround must not emit Whiffed when cast on empty ground"
+        );
+        assert_eq!(w.ground_zones.len(), 1);
+        assert_eq!(w.ground_zones[0].center, [1_000, 0, 0]);
+        assert_ne!(w.hash(), hash_before, "GroundZone must affect World::hash");
+
+        // Move FOE2 inside at [1000, 0, 0] and FOE1 at [1200, 0, 0] (radius 300, max_targets 1 -> FOE2 closer).
+        w.unit_mut(FOE2).unwrap().position = [1_000, 0, 0];
+        w.unit_mut(FOE1).unwrap().position = [1_200, 0, 0];
+
+        // Advance past first tick at t = 525 ms (cast happened at t = 25 ms, next_tick = 525 ms).
+        let mut foe2_hits = 0;
+        let mut foe1_hits = 0;
+        for _ in 0..(500 / TICK) {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Hit { on, amount, .. } = *e {
+                    assert_eq!(amount, 1_000);
+                    if on == FOE2 {
+                        foe2_hits += 1;
+                    } else if on == FOE1 {
+                        foe1_hits += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(foe2_hits, 1, "closer unit takes the 500 ms tick");
+        assert_eq!(foe1_hits, 0, "max_targets=1 excludes farther unit");
+
+        // Move FOE2 out of the circle, leaving only FOE1 inside for the remaining duration.
+        w.unit_mut(FOE2).unwrap().position = [5_000, 0, 0];
+        for _ in 0..(1_500 / TICK) {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Hit { on, .. } = *e {
+                    if on == FOE2 {
+                        foe2_hits += 1;
+                    } else if on == FOE1 {
+                        foe1_hits += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(foe2_hits, 1, "unit that left stops taking ticks");
+        assert_eq!(foe1_hits, 3, "FOE1 takes ticks at 1025, 1525, 2025 ms");
+        assert!(
+            w.ground_zones.is_empty(),
+            "ground zone expires naturally after ends"
+        );
+    }
+
+    #[test]
+    fn persistent_ground_cleans_up_when_source_dies() {
+        let mut w = zone_world();
+        let puddle_id = AbilityId(902);
+        let mut puddle = AbilityDef::instant(puddle_id, 500, 3_000);
+        puddle.target_rule = TargetRule::PersistentGround;
+        puddle.aoe = AoE::GroundCircle {
+            radius_cm: 500,
+            max_targets: 8,
+        };
+        puddle.ground_duration_ms = 5_000;
+        puddle.ground_interval_ms = 500;
+        w.abilities.push(puddle);
+
+        w.step(&[(
+            FOE1,
+            Intent::Use {
+                ability: puddle_id,
+                aim: Aim::Target(ME),
+            },
+        )]);
+        assert_eq!(w.ground_zones.len(), 1);
+        let me_hp_after_cast = w.unit(ME).unwrap().hp;
+
+        // Kill FOE1 before next tick.
+        w.unit_mut(FOE1).unwrap().hp = 0;
+        for _ in 0..(1_000 / TICK) {
+            w.step(&[]);
+        }
+        assert!(
+            w.ground_zones.is_empty(),
+            "ground zone vanishes when source dies"
+        );
+        assert_eq!(
+            w.unit(ME).unwrap().hp,
+            me_hp_after_cast,
+            "dead source's zone must not tick"
+        );
+    }
+
+    #[test]
+    fn persistent_ground_periodic_and_heal_zones_work() {
+        let mut w = zone_world();
+        let heal_zone_id = AbilityId(903);
+        let mut hz = AbilityDef::healing(
+            heal_zone_id,
+            Heal {
+                coefficient: 1.0,
+                standard_health: 1_000.0,
+                share: (0.1, 0.1),
+            },
+            3_000,
+        );
+        hz.target_rule = TargetRule::PersistentGround;
+        hz.aoe = AoE::GroundCircle {
+            radius_cm: 400,
+            max_targets: 4,
+        };
+        hz.ground_duration_ms = 1_500;
+        hz.ground_interval_ms = 500;
+        w.abilities.push(hz);
+
+        w.unit_mut(ME).unwrap().hp = 10_000;
+        w.step(&[(
+            ME,
+            Intent::Use {
+                ability: heal_zone_id,
+                aim: Aim::Ground([0.0, 0.0, 0.0]),
+            },
+        )]);
+        let after_initial = w.unit(ME).unwrap().hp;
+        assert!(after_initial > 10_000, "initial heal tick applied");
+        assert_eq!(w.ground_zones.len(), 1);
+        assert!(w.ground_zones[0].is_heal);
+
+        for _ in 0..(1_500 / TICK) {
+            w.step(&[]);
+        }
+        assert!(
+            w.unit(ME).unwrap().hp > after_initial,
+            "periodic ground heal ticks continue"
+        );
+        assert!(w.ground_zones.is_empty());
     }
 }

@@ -2582,23 +2582,11 @@ pub(crate) fn show_area(
             // take them out of the scene.
             let mut destroyable_spots: Vec<Vec3> = vec![];
             let mut first_placeable = usize::MAX;
-            // The medical centers a defeated player can return to: each
-            // planet's `spn.location.<planet>.medcenter.med_*` spawners, not
-            // their medic droids.
-            game.med_centers = spawner_list
-                .as_ref()
-                .map(|spawners| {
-                    spawners
-                        .iter()
-                        .filter(|s| {
-                            s.fqn.contains(".medcenter.") && !s.fqn.ends_with("_medic_droid")
-                        })
-                        .map(|s| {
-                            viewer::from_bevy(Vec3::from(s.position)).map(|x| x.round() as i32)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            // The medical centers and flashpoint respawn markers a defeated
+            // player can return to: each planet's `spn.location.<planet>.medcenter.*`
+            // spawners (excluding `_medic_droid` vendor NPCs), flashpoint
+            // respawn spawners, and area respawn path markers.
+            game.med_centers = collect_med_centers(spawner_list.as_deref().ok(), &area.paths);
             if let Ok(spawners) = &spawner_list {
                 commands.insert_resource(viewer::AreaPropSpawners(
                     spawners
@@ -7511,5 +7499,144 @@ mod m4_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Extracts medical center and flashpoint respawn markers (in sim centimetres)
+/// from area spawners and `area.dat` paths.
+///
+/// Preserves planetary `.medcenter.` spawners (excluding `_medic_droid` vendor
+/// NPCs) and also captures flashpoint/Esseles respawn spawners and area respawn
+/// path markers, keeping `Game::return_to` as the safe fallback when none exist.
+pub(crate) fn collect_med_centers(
+    spawners: Option<&[viewer::model::Spawner]>,
+    paths: &[fmt_swtor::area::Path],
+) -> Vec<[i32; 3]> {
+    let mut centers = Vec::new();
+    let mut push_unique = |sim: [i32; 3]| {
+        if !centers.contains(&sim) {
+            centers.push(sim);
+        }
+    };
+    if let Some(spawners) = spawners {
+        for s in spawners {
+            let fqn = s.fqn.to_ascii_lowercase();
+            let name = s.name.to_ascii_lowercase();
+            if fqn.ends_with("_medic_droid")
+                || fqn.contains("medic_droid")
+                || fqn.contains("medcenter_droid")
+                || name.ends_with("_medic_droid")
+            {
+                continue;
+            }
+            let is_medcenter = fqn.contains(".medcenter.");
+            let is_respawn_spawner = s.encounter.is_none()
+                && (fqn.contains("medcenter")
+                    || fqn.contains("respawn")
+                    || name.contains("medcenter")
+                    || name.contains("respawn"));
+            if is_medcenter || is_respawn_spawner {
+                push_unique(viewer::from_bevy(Vec3::from(s.position)).map(|x| x.round() as i32));
+            }
+        }
+    }
+    for path in paths {
+        if path.points.is_empty() {
+            continue;
+        }
+        let name = path.name.to_ascii_lowercase();
+        let fqn = path.fqn.to_ascii_lowercase();
+        if name.contains("respawn")
+            || fqn.contains("respawn")
+            || name.contains("medcenter")
+            || fqn.contains("medcenter")
+            || name.contains("med_center")
+            || fqn.contains("med_center")
+        {
+            if let Some(pt) = path.points.first() {
+                let bevy = Vec3::from(pt.position) * viewer::model::GR2_TO_METRES;
+                push_unique(viewer::from_bevy(bevy).map(|x| x.round() as i32));
+            }
+        }
+    }
+    centers
+}
+
+#[cfg(test)]
+mod med_center_tests {
+    use super::collect_med_centers;
+
+    fn spawner(name: &str, fqn: &str, pos: [f32; 3]) -> viewer::model::Spawner {
+        viewer::model::Spawner {
+            name: name.to_string(),
+            path: String::new(),
+            fqn: fqn.to_string(),
+            kind: viewer::model::SpawnerKind::Placeable,
+            encounter: None,
+            encounter_instance: None,
+            position: pos,
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn collect_med_centers_captures_planet_medcenters_and_esseles_respawns_excluding_droids() {
+        let spawners = vec![
+            spawner(
+                "med_01",
+                "spn.location.tython.medcenter.med_temple",
+                [10.0, 2.0, -3.0],
+            ),
+            spawner(
+                "med_droid",
+                "spn.location.tython.medcenter.med_temple_medic_droid",
+                [11.0, 2.0, -3.0],
+            ),
+            spawner(
+                "fp_respawn",
+                "spn.location.flashpoint.republic.act_one.capital.respawn_bridge",
+                [50.0, 0.0, -10.0],
+            ),
+        ];
+        let paths = vec![
+            fmt_swtor::area::Path {
+                id: 1,
+                name: "respawn_hangar".into(),
+                fqn: "pth.location.flashpoint.esseles.respawn_hangar".into(),
+                color: [0.0; 4],
+                circular: false,
+                smooth: false,
+                points: vec![fmt_swtor::area::PathPoint {
+                    id: 1,
+                    position: [2.0, 0.5, 1.0], // 20m, 5m, 10m in Bevy -> [2000, -1000, 500] in sim
+                    rotation: [0.0; 3],
+                    properties: String::new(),
+                }],
+            },
+            fmt_swtor::area::Path {
+                id: 2,
+                name: "arrival".into(),
+                fqn: String::new(),
+                color: [0.0; 4],
+                circular: false,
+                smooth: false,
+                points: vec![fmt_swtor::area::PathPoint {
+                    id: 2,
+                    position: [0.0, 0.0, 0.0],
+                    rotation: [0.0; 3],
+                    properties: String::new(),
+                }],
+            },
+        ];
+
+        let centers = collect_med_centers(Some(&spawners), &paths);
+        assert_eq!(centers.len(), 3);
+        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(10.0, 2.0, -3.0)).map(|x| x.round() as i32)));
+        assert!(!centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(11.0, 2.0, -3.0)).map(|x| x.round() as i32)));
+        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(50.0, 0.0, -10.0)).map(|x| x.round() as i32)));
+        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(20.0, 5.0, 10.0)).map(|x| x.round() as i32)));
+
+        // Empty spawners and paths return empty so Game::return_to remains the fallback.
+        assert!(collect_med_centers(None, &[]).is_empty());
     }
 }

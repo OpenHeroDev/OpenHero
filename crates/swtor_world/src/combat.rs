@@ -790,6 +790,16 @@ pub fn definition(
             },
         };
     }
+    if def.target_rule == sim::TargetRule::PersistentGround
+        && let Some(duration_ms) = a.meta.duration_ms.filter(|&d| d > 0)
+    {
+        def.ground_duration_ms = duration_ms as u64;
+        def.ground_interval_ms = a
+            .meta
+            .tick_interval_ms
+            .filter(|&t| t > 0)
+            .map_or(1_000, |t| t as u64);
+    }
     def.cooldown = u64::from(a.cooldown_ms().unwrap_or(0));
     // Force and the class resource both live in the sim's one pool.
     def.cost = a
@@ -1639,5 +1649,29 @@ mod tests {
         let def = definition(&a, &tables, &keyed(), player(), Shape::default()).unwrap();
         assert_eq!((def.damage, def.heal), (0, None));
         assert_eq!(def.range, 0);
+    }
+
+    #[test]
+    fn persistent_ground_populates_duration_and_interval() {
+        let (tables, _) = Tables::read(&fixture());
+        let mut a = record("abl.fixture.puddle/2/1", known::ACTION_DAMAGE, &[(RANGE, Value::Float(3.0))]);
+        a.numbers.target_rule = Some(21);
+        a.meta.duration_ms = Some(6_000);
+        a.meta.tick_interval_ms = Some(1_000);
+        a.meta.areas.push(known::AreaShape::Sphere {
+            radius_metres: 5.0,
+            max_targets: 8,
+        });
+        let def = definition(&a, &tables, &keyed(), player(), Shape::default()).unwrap();
+        assert_eq!(def.target_rule, sim::TargetRule::PersistentGround);
+        assert_eq!(
+            def.aoe,
+            sim::AoE::GroundCircle {
+                radius_cm: 500,
+                max_targets: 8
+            }
+        );
+        assert_eq!(def.ground_duration_ms, 6_000);
+        assert_eq!(def.ground_interval_ms, 1_000);
     }
 }
