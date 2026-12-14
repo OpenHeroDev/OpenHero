@@ -66,39 +66,23 @@ pub fn decode_payload_bytes(payload: &[u8], encrypted: bool) -> Vec<u8> {
 
 /// Reads one HeroEngine `JInputStream` big-endian varint at `*pos`.
 ///
-/// Tag layout: `< 0xc0` = literal 1-byte value, `0xc9` = `u16` BE,
-/// `0xca` = `u24` BE, `0xcb` = `u32` BE, `0xcf` = `u64` BE.
+/// A byte below `0xc0` is the value itself. A byte from `0xc8` to `0xcf` is
+/// followed by one to eight big-endian bytes that hold the value. On failure
+/// the position is left unchanged.
 pub fn read_jvarint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let tag = *buf.get(*pos)?;
-    *pos += 1;
     if tag < 0xc0 {
+        *pos += 1;
         return Some(tag as u64);
     }
-    match tag {
-        0xc9 => {
-            let s = buf.get(*pos..*pos + 2)?;
-            *pos += 2;
-            Some(u16::from_be_bytes([s[0], s[1]]) as u64)
-        }
-        0xca => {
-            let s = buf.get(*pos..*pos + 3)?;
-            *pos += 3;
-            Some(((s[0] as u64) << 16) | ((s[1] as u64) << 8) | (s[2] as u64))
-        }
-        0xcb => {
-            let s = buf.get(*pos..*pos + 4)?;
-            *pos += 4;
-            Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as u64)
-        }
-        0xcf => {
-            let s = buf.get(*pos..*pos + 8)?;
-            *pos += 8;
-            Some(u64::from_be_bytes([
-                s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-            ]))
-        }
-        _ => None,
+    if !(0xc8..=0xcf).contains(&tag) {
+        return None;
     }
+    // 0xc8 is followed by one big-endian byte and 0xcf by eight.
+    let n = (tag - 0xc7) as usize;
+    let s = buf.get(*pos + 1..*pos + 1 + n)?;
+    *pos += 1 + n;
+    Some(s.iter().fold(0u64, |v, &b| (v << 8) | b as u64))
 }
 
 /// Reads an `SCPT` header and returns its raw payload slice.
@@ -263,6 +247,514 @@ pub fn decode(file: &[u8]) -> Result<DecodedScript, Error> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Full section reader.
+//
+// The body of a compiled script is a sequence of tables, read in this order:
+// strings, external hashes, the context block, types, signatures, imports,
+// fields, a second field table, channels, configuration ids, code and data
+// sections, symbols, relocations, functions, line numbers and the field
+// cache. The body ends with one 0xd3 byte. The layout is recorded in
+// docs/EMULATOR-CROSS-REFERENCE.md.
+
+/// One type descriptor from the type table or the context block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeDesc {
+    /// A type with no payload, by its type number.
+    Simple(u64),
+    /// Types 5, 9 and 15, which carry one id (a class, enum or node id).
+    WithId(u64, u64),
+    /// Type 7, a list of the element type.
+    List(Box<TypeDesc>),
+    /// Type 8, a map from the key type to the value type.
+    Map(Box<TypeDesc>, Box<TypeDesc>),
+    /// Type 23, a function type. Each parameter has a signed direction.
+    Function {
+        direction: i64,
+        ret: Box<TypeDesc>,
+        params: Vec<(i64, TypeDesc)>,
+    },
+    /// Types 24 and 25, which list several member types.
+    Group(u64, Vec<TypeDesc>),
+}
+
+impl TypeDesc {
+    pub fn code(&self) -> u64 {
+        match self {
+            TypeDesc::Simple(t) | TypeDesc::WithId(t, _) | TypeDesc::Group(t, _) => *t,
+            TypeDesc::List(_) => 7,
+            TypeDesc::Map(..) => 8,
+            TypeDesc::Function { .. } => 23,
+        }
+    }
+}
+
+/// One value from the context block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptValue {
+    Unsigned(u64),
+    Signed(i64),
+    Byte(u8),
+    Float(f32),
+    Text(Vec<u8>),
+    Vec3([f32; 3]),
+    Pair(u64, u64),
+    List(Vec<ScriptValue>),
+    Map(Vec<(ScriptValue, ScriptValue)>),
+    /// Field-id deltas are kept as the absolute field ids they add up to.
+    Object(Vec<(i64, ScriptValue)>),
+    Tuple(Vec<ScriptValue>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub alignment: u64,
+    /// The section's bytes, or `None` when only its size is stored.
+    pub data: Option<Vec<u8>>,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    /// Kind 1, a place in a section.
+    Local { section: u64, offset: u64 },
+    /// Kinds 2 and 3, a named place in a section.
+    Named { kind: u8, name: u64, section: u64, offset: u64 },
+    /// Kind 4, a string from the string table.
+    String { index: u64 },
+    /// Kind 5, a named import.
+    Import { name: u64, import: u64 },
+    /// Kinds 6 and 7, a bare name.
+    Name { kind: u8, name: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Relocation {
+    pub symbol: i64,
+    pub kind: u64,
+    pub section: u64,
+    pub offset: u64,
+    pub addend: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Function {
+    /// An index into the name-hash table.
+    pub name: u64,
+    pub signature: u64,
+    pub line: u64,
+    pub flags: u64,
+}
+
+impl Function {
+    /// Bit 0x4 lets an area request call the function.
+    pub fn area_callable(&self) -> bool {
+        self.flags & 0x4 != 0 && self.flags & 0x600 == 0
+    }
+    /// Bit 0x8 lets a node request call the function.
+    pub fn node_callable(&self) -> bool {
+        self.flags & 0x8 != 0 && self.flags & 0x600 == 0
+    }
+}
+
+/// Every table of one compiled script.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub content_version: u16,
+    pub transport_version: u16,
+    pub script_id: u64,
+    pub encrypted: bool,
+    pub platform: u64,
+    pub strings: Vec<String>,
+    /// External function hashes. Unencrypted files also store each name.
+    pub hashes: Vec<(u32, Option<String>)>,
+    pub context: Vec<(TypeDesc, ScriptValue)>,
+    pub types: Vec<TypeDesc>,
+    /// Each signature lists (direction, type index) pairs. Pair 0 is the return.
+    pub signatures: Vec<Vec<(u64, u64)>>,
+    /// (name-hash index, signature index).
+    pub imports: Vec<(u64, u64)>,
+    /// (name-hash index, type index, offset).
+    pub fields: Vec<(u64, u64, u64)>,
+    pub fields2: Vec<(u64, u64)>,
+    pub channels: Vec<u64>,
+    pub config_ids: Vec<u64>,
+    pub code_size: u64,
+    pub data_size: u64,
+    pub code_sections: Vec<Section>,
+    pub data_sections: Vec<Section>,
+    pub symbols: Vec<Symbol>,
+    pub relocations: Vec<Relocation>,
+    pub functions: Vec<Function>,
+    pub lines: Vec<u64>,
+    pub field_cache: Vec<(u64, u64)>,
+}
+
+impl Module {
+    pub fn string(&self, i: u64) -> Option<&str> {
+        self.strings.get(i as usize).map(String::as_str)
+    }
+    /// The name hash at an index of the name-hash table. Imports, fields,
+    /// symbols and functions name themselves by this index.
+    pub fn name_hash(&self, i: u64) -> Option<u32> {
+        self.hashes.get(i as usize).map(|h| h.0)
+    }
+    /// The call target a remote request uses for a function of this script.
+    pub fn rpc_target(script: &str, method: &str) -> u64 {
+        ((fnv1a_upper(script) as u64) << 32) | fnv1a_upper(method) as u64
+    }
+}
+
+const MAX_COUNT: u64 = 1 << 20;
+const MAX_DEPTH: u32 = 64;
+
+struct Body<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+impl<'a> Body<'a> {
+    fn err(&self, what: &str) -> Error {
+        Error::Value { at: self.p, what: what.into() }
+    }
+    fn byte(&mut self) -> Result<u8, Error> {
+        let v = *self.b.get(self.p).ok_or(Error::Short { at: self.p })?;
+        self.p += 1;
+        Ok(v)
+    }
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let s = self
+            .b
+            .get(self.p..self.p.saturating_add(n))
+            .ok_or(Error::Short { at: self.p })?;
+        self.p += n;
+        Ok(s)
+    }
+    fn u(&mut self) -> Result<u64, Error> {
+        read_jvarint(self.b, &mut self.p).ok_or_else(|| self.err("packed unsigned"))
+    }
+    fn i(&mut self) -> Result<i64, Error> {
+        let b = *self.b.get(self.p).ok_or(Error::Short { at: self.p })?;
+        if (0xc0..=0xc7).contains(&b) {
+            self.p += 1;
+            let s = self.bytes((b - 0xbf) as usize)?;
+            let v = s.iter().fold(0u64, |v, &x| (v << 8) | x as u64);
+            return Ok((v as i64).wrapping_neg());
+        }
+        if b == 0xd0 {
+            self.p += 1;
+            return Ok(i64::MIN);
+        }
+        Ok(self.u()? as i64)
+    }
+    fn count(&mut self) -> Result<u64, Error> {
+        let n = self.u()?;
+        if n > MAX_COUNT {
+            return Err(self.err("count too large"));
+        }
+        Ok(n)
+    }
+    fn blob(&mut self) -> Result<&'a [u8], Error> {
+        let n = self.count()? as usize;
+        self.bytes(n)
+    }
+    fn expect(&mut self, t: u8) -> Result<(), Error> {
+        if self.byte()? != t {
+            self.p -= 1;
+            return Err(self.err(&format!("expected byte {t:#x}")));
+        }
+        Ok(())
+    }
+    fn f32(&mut self) -> Result<f32, Error> {
+        // Floats are stored little-endian.
+        Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+    }
+
+    fn type_desc(&mut self, depth: u32) -> Result<TypeDesc, Error> {
+        if depth > MAX_DEPTH {
+            return Err(self.err("type nesting too deep"));
+        }
+        self.expect(0xd1)?;
+        if self.u()? != 0 {
+            return Err(self.err("type descriptor marker"));
+        }
+        let t = self.u()?;
+        let d = match t {
+            5 | 9 | 15 => TypeDesc::WithId(t, self.u()?),
+            7 => TypeDesc::List(Box::new(self.type_desc(depth + 1)?)),
+            8 => {
+                let k = self.type_desc(depth + 1)?;
+                TypeDesc::Map(Box::new(k), Box::new(self.type_desc(depth + 1)?))
+            }
+            23 => {
+                let direction = self.i()?;
+                let ret = Box::new(self.type_desc(depth + 1)?);
+                let n = self.count()?;
+                let mut params = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let d = self.i()?;
+                    params.push((d, self.type_desc(depth + 1)?));
+                }
+                TypeDesc::Function { direction, ret, params }
+            }
+            24 | 25 => {
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    v.push(self.type_desc(depth + 1)?);
+                }
+                TypeDesc::Group(t, v)
+            }
+            _ => TypeDesc::Simple(t),
+        };
+        self.expect(0xd3)?;
+        Ok(d)
+    }
+
+    fn value(&mut self, tag: u64, depth: u32) -> Result<ScriptValue, Error> {
+        if depth > MAX_DEPTH {
+            return Err(self.err("value nesting too deep"));
+        }
+        Ok(match tag {
+            1 | 5 | 14 | 15 | 16 | 19 => ScriptValue::Unsigned(self.u()?),
+            2 | 20 | 21 => ScriptValue::Signed(self.i()?),
+            3 => ScriptValue::Byte(self.byte()?),
+            4 => ScriptValue::Float(self.f32()?),
+            6 | 22 => ScriptValue::Text(self.blob()?.to_vec()),
+            18 => ScriptValue::Vec3([self.f32()?, self.f32()?, self.f32()?]),
+            23 => ScriptValue::Pair(self.u()?, self.u()?),
+            7 => {
+                let e = self.u()?;
+                let _counter = self.u()?;
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n.min(4096) as usize);
+                for _ in 0..n {
+                    v.push(self.value(e, depth + 1)?);
+                }
+                ScriptValue::List(v)
+            }
+            8 => {
+                let (k, vt) = (self.u()?, self.u()?);
+                let _counter = self.u()?;
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n.min(4096) as usize);
+                for _ in 0..n {
+                    let key = self.value(k, depth + 1)?;
+                    v.push((key, self.value(vt, depth + 1)?));
+                }
+                ScriptValue::Map(v)
+            }
+            9 => {
+                let _counter = self.u()?;
+                let n = self.count()?;
+                let mut id = 0i64;
+                let mut v = Vec::with_capacity(n.min(4096) as usize);
+                for _ in 0..n {
+                    id = id.wrapping_add(self.i()?);
+                    let t = self.u()?;
+                    v.push((id, self.value(t, depth + 1)?));
+                }
+                ScriptValue::Object(v)
+            }
+            24 => {
+                let _counter = self.u()?;
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n.min(4096) as usize);
+                for _ in 0..n {
+                    let t = self.u()?;
+                    v.push(self.value(t, depth + 1)?);
+                }
+                ScriptValue::Tuple(v)
+            }
+            _ => return Err(self.err(&format!("value tag {tag}"))),
+        })
+    }
+
+    fn sections(&mut self, n: u64) -> Result<Vec<Section>, Error> {
+        let mut v = Vec::with_capacity(n.min(4096) as usize);
+        for _ in 0..n {
+            let has = self.u()? != 0;
+            let alignment = self.u()?;
+            if alignment == 0 || !alignment.is_power_of_two() || alignment > 4096 {
+                return Err(self.err("section alignment"));
+            }
+            if has {
+                let d = self.blob()?.to_vec();
+                v.push(Section { alignment, size: d.len(), data: Some(d) });
+            } else {
+                let size = self.u()? as usize;
+                v.push(Section { alignment, size, data: None });
+            }
+        }
+        Ok(v)
+    }
+}
+
+/// Reads every table of a compiled script. Returns an error unless the body
+/// ends exactly on its closing byte.
+pub fn parse(file: &[u8]) -> Result<Module, Error> {
+    let hdr = read(file)?;
+    if hdr.payload.len() != hdr.payload_len as usize {
+        return Err(Error::Short { at: file.len() });
+    }
+    let plain = decode_payload_bytes(hdr.payload, hdr.encrypted);
+    let platform = u64::from_le_bytes(file[25..33].try_into().unwrap());
+    let mut r = Body { b: &plain, p: 0 };
+
+    let n = r.count()?;
+    let mut strings = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        strings.push(String::from_utf8_lossy(r.blob()?).into_owned());
+    }
+    let n = r.count()?;
+    let mut hashes = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let h = r.u()?;
+        if h > u32::MAX as u64 {
+            return Err(r.err("hash wider than 32 bits"));
+        }
+        let name = if hdr.encrypted {
+            None
+        } else {
+            Some(String::from_utf8_lossy(r.blob()?).into_owned())
+        };
+        hashes.push((h as u32, name));
+    }
+
+    r.expect(0xd1)?;
+    if r.u()? != 3 {
+        return Err(r.err("context block marker"));
+    }
+    let n = r.count()?;
+    let mut context = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let t = r.type_desc(0)?;
+        let v = r.value(t.code(), 0)?;
+        context.push((t, v));
+    }
+    r.expect(0xd3)?;
+
+    let n = r.count()?;
+    let mut types = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        types.push(r.type_desc(0)?);
+    }
+    let n = r.count()?;
+    let mut signatures = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let argc = r.count()?;
+        let mut s = Vec::with_capacity(argc as usize);
+        for _ in 0..argc {
+            s.push((r.u()?, r.u()?));
+        }
+        signatures.push(s);
+    }
+    let n = r.count()?;
+    let mut imports = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        imports.push((r.u()?, r.u()?));
+    }
+    let n = r.count()?;
+    let mut fields = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        fields.push((r.u()?, r.u()?, r.u()?));
+    }
+    let n = r.count()?;
+    let mut fields2 = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        fields2.push((r.u()?, r.u()?));
+    }
+    let n = r.count()?;
+    let channels = (0..n).map(|_| r.u()).collect::<Result<Vec<_>, _>>()?;
+    let n = r.count()?;
+    let config_ids = (0..n).map(|_| r.u()).collect::<Result<Vec<_>, _>>()?;
+
+    let code_size = r.u()?;
+    let code_count = r.count()?;
+    let data_size = r.u()?;
+    let data_count = r.count()?;
+    let code_sections = r.sections(code_count)?;
+    let data_sections = r.sections(data_count)?;
+
+    let mut symbols = Vec::new();
+    loop {
+        let k = r.u()?;
+        let s = match k {
+            0 => break,
+            1 => Symbol::Local { section: r.u()?, offset: r.u()? },
+            2 | 3 => Symbol::Named { kind: k as u8, name: r.u()?, section: r.u()?, offset: r.u()? },
+            4 => Symbol::String { index: r.u()? },
+            5 => Symbol::Import { name: r.u()?, import: r.u()? },
+            6 | 7 => Symbol::Name { kind: k as u8, name: r.u()? },
+            _ => return Err(r.err(&format!("symbol kind {k}"))),
+        };
+        if symbols.len() as u64 >= MAX_COUNT {
+            return Err(r.err("too many symbols"));
+        }
+        symbols.push(s);
+    }
+    let mut relocations = Vec::new();
+    loop {
+        let symbol = r.i()?;
+        if symbol == -1 {
+            break;
+        }
+        if relocations.len() as u64 >= MAX_COUNT {
+            return Err(r.err("too many relocations"));
+        }
+        relocations.push(Relocation {
+            symbol,
+            kind: r.u()?,
+            section: r.u()?,
+            offset: r.u()?,
+            addend: r.u()?,
+        });
+    }
+    let n = r.count()?;
+    let mut functions = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        functions.push(Function { name: r.u()?, signature: r.u()?, line: r.u()?, flags: r.u()? });
+    }
+    let n = r.count()?;
+    let lines = (0..n).map(|_| r.u()).collect::<Result<Vec<_>, _>>()?;
+    let n = r.count()?;
+    let mut field_cache = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        field_cache.push((r.u()?, r.u()?));
+    }
+    r.expect(0xd3)?;
+    if r.p != plain.len() {
+        return Err(r.err("bytes after the closing byte"));
+    }
+
+    Ok(Module {
+        content_version: hdr.version_major,
+        transport_version: hdr.version_minor,
+        script_id: hdr.script_id,
+        encrypted: hdr.encrypted,
+        platform,
+        strings,
+        hashes,
+        context,
+        types,
+        signatures,
+        imports,
+        fields,
+        fields2,
+        channels,
+        config_ids,
+        code_size,
+        data_size,
+        code_sections,
+        data_sections,
+        symbols,
+        relocations,
+        functions,
+        lines,
+        field_cache,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +777,24 @@ mod tests {
         assert!(s.encrypted);
         assert_eq!(s.payload_len, 4);
         assert_eq!(s.payload.len(), 4);
+    }
+
+    #[test]
+    fn packed_integers_use_every_width() {
+        let b = [0x05, 0xc8, 0xff, 0xc9, 0x01, 0x02, 0xcf, 0, 0, 0, 0, 0, 0, 0, 7];
+        let mut p = 0;
+        assert_eq!(read_jvarint(&b, &mut p), Some(5));
+        assert_eq!(read_jvarint(&b, &mut p), Some(0xff));
+        assert_eq!(read_jvarint(&b, &mut p), Some(0x102));
+        assert_eq!(read_jvarint(&b, &mut p), Some(7));
+        assert_eq!(p, b.len());
+    }
+
+    #[test]
+    fn rpc_target_combines_script_and_method_hashes() {
+        let t = Module::rpc_target("a", "b");
+        assert_eq!(t >> 32, fnv1a_upper("A") as u64);
+        assert_eq!(t & 0xffff_ffff, fnv1a_upper("B") as u64);
     }
 
     #[test]

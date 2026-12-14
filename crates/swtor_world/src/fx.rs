@@ -4727,6 +4727,51 @@ mod tests {
     }
 
     #[test]
+    fn every_live_compiled_script_parses_to_its_end() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let list = install
+            .read("/resources/systemgenerated/scriptdef.list")
+            .expect("scriptdef.list is in the install")
+            .expect("read scriptdef.list");
+        // The list stores each script id as 0xcf and eight big-endian bytes.
+        let mut ids = std::collections::BTreeSet::new();
+        for w in list.windows(9) {
+            if w[0] == 0xcf && w[1] == 0xd0 {
+                ids.insert(u64::from_be_bytes(w[1..9].try_into().unwrap()));
+            }
+        }
+        assert!(ids.len() > 1000, "only {} script ids in the list", ids.len());
+        let (mut parsed, mut missing, mut functions) = (0, 0, 0);
+        for id in &ids {
+            let path = format!("/resources/systemgenerated/compilednative/{id}");
+            let Some(bytes) = install.read(&path) else {
+                missing += 1;
+                continue;
+            };
+            let bytes = bytes.unwrap_or_else(|e| panic!("{path}: {e}"));
+            let m = fmt_swtor::scpt::parse(&bytes)
+                .unwrap_or_else(|e| panic!("0x{id:016x} does not parse: {e}"));
+            assert_eq!(m.script_id, *id);
+            assert!(m.relocations.iter().all(|r| r.kind == 1));
+            for &(name, sig) in &m.imports {
+                assert!(m.name_hash(name).is_some() && (sig as usize) < m.signatures.len());
+            }
+            for f in &m.functions {
+                assert!(m.name_hash(f.name).is_some(), "0x{id:016x} function name index");
+                assert!((f.signature as usize) < m.signatures.len());
+            }
+            functions += m.functions.len();
+            parsed += 1;
+        }
+        eprintln!("compiled scripts: {parsed} parsed, {missing} missing, {functions} functions");
+        assert_eq!(missing, 0, "{missing} listed scripts have no file");
+        assert!(parsed >= 1196 && functions > 0, "{parsed} parsed, {functions} functions");
+    }
+
+    #[test]
     fn decodes_live_scpt_vfx_and_camera_shake_scripts() {
         let Some(root) = tor_vfs::Install::find() else {
             return;
