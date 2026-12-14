@@ -9,7 +9,7 @@
 //! pixels into images and the look into a [`StandardMaterial`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -521,7 +521,10 @@ impl Library {
                     // the game paints the character's skin over it.
                     if prepared.as_ref().is_some_and(|p| p.base.is_some()) {
                         scar_baked = face.is_some_and(|f| f.scar.is_some());
-                        let base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
+                        let mut base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
+                        if self.track_upscale {
+                            base.asset_usage = RenderAssetUsages::default();
+                        }
                         add_image(base, images, resolved.sampler)
                     } else {
                         let timing = std::env::var_os("OPENHERO_LOOK_TIMING").is_some();
@@ -568,12 +571,18 @@ impl Library {
                             }
                         }
                         let t3 = std::time::Instant::now();
-                        let handle = into_image_with_policy(
+                        let usages = if self.track_upscale {
+                            RenderAssetUsages::default()
+                        } else {
+                            RenderAssetUsages::RENDER_WORLD
+                        };
+                        let handle = into_image_with_usages(
                             tinted,
                             images,
                             diffuse_linear,
                             diffuse_policy,
                             resolved.sampler,
+                            usages,
                         );
                         if timing {
                             eprintln!("head timing: image {:.0} ms", t3.elapsed().as_secs_f64() * 1000.0);
@@ -642,7 +651,7 @@ impl Library {
                     .and_then(|face| face.scar.as_deref());
                 let n1 = match scar_path {
                     Some(path) => {
-                        let key = (Arc::as_ptr(normal) as usize, path.to_ascii_lowercase());
+                        let key = (decoded_key(normal), path.to_ascii_lowercase());
                         match self.scarred.get(&key) {
                             Some(cached) => cached.clone(),
                             None if prepared.as_ref().is_some_and(|p| p.scarred.is_some()) => {
@@ -654,12 +663,13 @@ impl Library {
                             None => {
                                 let n_at = std::time::Instant::now();
                                 let handle = match self.inner.texture(install, path, max_side) {
-                                    Some(scar) => into_image_with_policy(
+                                    Some(scar) => into_image_with_usages(
                                         swtor_world::materials::scarred_normal(normal, &scar),
                                         images,
                                         true,
                                         MipPolicy::Normal,
                                         None,
+                                        RenderAssetUsages::RENDER_WORLD,
                                     ),
                                     None => self.image_with_policy(
                                         normal,
@@ -834,12 +844,13 @@ impl Library {
                 } else if let Some(pal) = skin_palette
                     && let Some(tinted_gloss) = resolved.skin_gloss_palette(pal)
                 {
-                    Some(into_image_with_policy(
+                    Some(into_image_with_usages(
                         tinted_gloss,
                         images,
                         true,
                         MipPolicy::LinearData,
                         None,
+                        RenderAssetUsages::RENDER_WORLD,
                     ))
                 } else {
                     resolved
@@ -1082,7 +1093,7 @@ impl Library {
         linear: bool,
         sampler: Option<SamplerSpec>,
     ) -> Handle<Image> {
-        let key = (Arc::as_ptr(tex) as usize, linear);
+        let key = (gpu_texture_key(tex), linear);
         if let Some(cached) = self.gpu_images.get(&key) {
             return cached.clone();
         }
@@ -1117,11 +1128,14 @@ impl Library {
         policy: MipPolicy,
         sampler: Option<SamplerSpec>,
     ) -> Handle<Image> {
-        let key = (Arc::as_ptr(decoded) as usize, linear);
+        let key = (decoded_key(decoded), linear);
         if let Some(cached) = self.images.get(&key) {
             return cached.clone();
         }
-        if let Some(built) = self.prebuilt.remove(&key) {
+        if let Some(mut built) = self.prebuilt.remove(&key) {
+            if self.track_upscale {
+                built.asset_usage = RenderAssetUsages::default();
+            }
             let made = add_image(built, images, sampler);
             self.images.insert(key, made.clone());
             return made;
@@ -1204,7 +1218,7 @@ impl Library {
                 .inner
                 .new_maps(&other)
                 .iter()
-                .map(|(map, linear)| (Arc::as_ptr(map) as usize, *linear))
+                .map(|(map, linear)| (decoded_key(map), *linear))
                 .collect();
             self.inner.absorb(&mut other);
             for key in kept {
@@ -1262,7 +1276,7 @@ pub fn upscale_image_2x(src: &Image) -> Option<Image> {
         TextureDimension::D2,
         mip_data,
         src.texture_descriptor.format,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     out.texture_descriptor.mip_level_count = levels;
     out.sampler = src.sampler.clone();
@@ -1369,11 +1383,27 @@ pub fn prepare_skin(
         .skin_palette
         .filter(|_| is_skin)
         .and_then(|pal| resolved.skin_gloss_palette(pal))
-        .map(|d| build_image_with_policy(&d, true, MipPolicy::LinearData));
+        .map(|d| {
+            build_image_with_usages(
+                &d,
+                true,
+                MipPolicy::LinearData,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+        });
     Some(PreparedSkin {
         key: material_key(path, max_side, &dress),
-        base: base.map(|d| build_image_with_policy(&d, true, MipPolicy::CharacterColor)),
-        scarred: scarred.map(|d| build_image_with_policy(&d, true, MipPolicy::Normal)),
+        base: base.map(|d| {
+            build_image_with_usages(
+                &d,
+                true,
+                MipPolicy::CharacterColor,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+        }),
+        scarred: scarred.map(|d| {
+            build_image_with_usages(&d, true, MipPolicy::Normal, RenderAssetUsages::RENDER_WORLD)
+        }),
         gloss,
     })
 }
@@ -1427,14 +1457,123 @@ enum MipPolicy {
     Normal,
 }
 
-fn into_image_with_policy(
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn hash_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    h = mix64(h ^ (bytes.len() as u64));
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        h = (h ^ word)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= u64::from(b) << (i * 8);
+        }
+        h = (h ^ tail)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
+    }
+    mix64(h)
+}
+
+#[inline]
+fn fold_usize(h: u64) -> usize {
+    #[cfg(target_pointer_width = "64")]
+    {
+        h as usize
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        (h ^ (h >> 32)) as usize
+    }
+}
+
+fn memoized_arc_key<T>(
+    cache: &OnceLock<Mutex<HashMap<usize, (Weak<T>, usize)>>>,
+    arc: &Arc<T>,
+    compute: impl FnOnce(&T) -> usize,
+) -> usize {
+    let ptr = Arc::as_ptr(arc) as usize;
+    let map = cache.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some((weak, key)) = guard.get(&ptr)
+        && weak.strong_count() > 0
+        && weak.as_ptr() as usize == ptr
+    {
+        return *key;
+    }
+    let key = compute(arc.as_ref());
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() > 8192 {
+            guard.retain(|_, (weak, _)| weak.strong_count() > 0);
+        }
+        guard.insert(ptr, (Arc::downgrade(arc), key));
+    }
+    key
+}
+
+fn hash_decoded(decoded: &Decoded) -> usize {
+    let mut h = mix64((u64::from(decoded.width) << 32) | u64::from(decoded.height));
+    h = mix64(h ^ (decoded.mips.len() as u64));
+    h = hash_bytes(h, &decoded.rgba);
+    for mip in &decoded.mips {
+        h = hash_bytes(h, mip);
+    }
+    fold_usize(h)
+}
+
+/// Deterministic content identity key for a [`Decoded`] texture, memoized per
+/// live `Arc` allocation so freed and reused allocations never alias.
+fn decoded_key(decoded: &Arc<Decoded>) -> usize {
+    static CACHE: OnceLock<Mutex<HashMap<usize, (Weak<Decoded>, usize)>>> = OnceLock::new();
+    memoized_arc_key(&CACHE, decoded, hash_decoded)
+}
+
+fn hash_gpu_texture(tex: &fmt_swtor::dds::GpuTexture) -> usize {
+    let fmt_tag = match tex.format {
+        fmt_swtor::dds::GpuFormat::Bc1 => 1u64,
+        fmt_swtor::dds::GpuFormat::Bc3 => 3u64,
+        fmt_swtor::dds::GpuFormat::Bc5 => 5u64,
+    };
+    let mut h = mix64((u64::from(tex.width) << 32) | u64::from(tex.height));
+    h = mix64(h ^ (u64::from(tex.mip_count) << 8) ^ fmt_tag);
+    h = hash_bytes(h, &tex.data);
+    fold_usize(h)
+}
+
+/// Deterministic content identity key for a [`fmt_swtor::dds::GpuTexture`],
+/// memoized per live `Arc` allocation so freed and reused allocations never
+/// alias.
+fn gpu_texture_key(tex: &Arc<fmt_swtor::dds::GpuTexture>) -> usize {
+    static CACHE: OnceLock<Mutex<HashMap<usize, (Weak<fmt_swtor::dds::GpuTexture>, usize)>>> =
+        OnceLock::new();
+    memoized_arc_key(&CACHE, tex, hash_gpu_texture)
+}
+
+fn into_image_with_usages(
     decoded: Decoded,
     images: &mut Assets<Image>,
     linear: bool,
     policy: MipPolicy,
     sampler: Option<SamplerSpec>,
+    usages: RenderAssetUsages,
 ) -> Handle<Image> {
-    add_image(build_image_with_policy(&decoded, linear, policy), images, sampler)
+    add_image(
+        build_image_with_usages(&decoded, linear, policy, usages),
+        images,
+        sampler,
+    )
 }
 
 /// The images for `maps` (each with whether it holds numbers), built on the
@@ -1449,8 +1588,8 @@ pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Ima
                 MipPolicy::WorldColor
             };
             (
-                (Arc::as_ptr(map) as usize, *linear),
-                build_image_with_policy(map, *linear, policy),
+                (decoded_key(map), *linear),
+                build_image_with_usages(map, *linear, policy, RenderAssetUsages::RENDER_WORLD),
             )
         })
         .collect()
@@ -1467,6 +1606,7 @@ fn add_image(
 }
 
 /// A texture's image with its full mip chain, without a sampler.
+#[cfg(test)]
 fn build_image_with_policy(decoded: &Decoded, linear: bool, policy: MipPolicy) -> Image {
     build_image_with_usages(decoded, linear, policy, RenderAssetUsages::default())
 }
@@ -1486,7 +1626,9 @@ fn build_image_with_usages(
         decoded.mip_chain_bytes()
     } else {
         match policy {
-            MipPolicy::Normal => crate::mips::chain_normal(decoded.width, decoded.height, &decoded.rgba),
+            MipPolicy::Normal => {
+                crate::mips::chain_normal(decoded.width, decoded.height, &decoded.rgba)
+            }
             MipPolicy::WorldColor => {
                 let keep = crate::mips::is_cutout(&decoded.rgba);
                 crate::mips::chain(decoded.width, decoded.height, &decoded.rgba, keep)
@@ -1554,16 +1696,28 @@ mod tests {
         }
         let decoded = Decoded::new(w, h, rgba);
         let char_img = build_image_with_policy(&decoded, true, MipPolicy::CharacterColor);
-        assert_eq!(char_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            char_img.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
         let world_img = build_image_with_policy(&decoded, false, MipPolicy::WorldColor);
-        assert_eq!(world_img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            world_img.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
 
         // At mip 2 (4x4), character map has unboosted alpha (~64) whereas world cutout boosts it.
         let mip2_at = ((16 * 16 + 8 * 8) * 4) as usize;
         let char_a = char_img.data.as_ref().unwrap()[mip2_at + 3];
         let world_a = world_img.data.as_ref().unwrap()[mip2_at + 3];
-        assert!(char_a < 128, "character mip alpha should not be boosted: {char_a}");
-        assert!(world_a > char_a, "world cutout mip alpha should be boosted: {world_a} vs {char_a}");
+        assert!(
+            char_a < 128,
+            "character mip alpha should not be boosted: {char_a}"
+        );
+        assert!(
+            world_a > char_a,
+            "world cutout mip alpha should be boosted: {world_a} vs {char_a}"
+        );
     }
 
     #[test]
@@ -1603,6 +1757,101 @@ mod tests {
     #[test]
     fn character_emissive_uses_unit_scale_not_hdr_boost() {
         assert_eq!(material_emissive_color(true), LinearRgba::WHITE);
-        assert_eq!(material_emissive_color(false), LinearRgba::rgb(3.2, 3.2, 3.2));
+        assert_eq!(
+            material_emissive_color(false),
+            LinearRgba::rgb(3.2, 3.2, 3.2)
+        );
+    }
+
+    #[test]
+    fn prebuild_images_uses_render_world_and_track_upscale_restores_cpu_access() {
+        let mut lib = Library::default();
+        lib.track_upscale = true;
+
+        let map = Arc::new(Decoded::new(8, 8, [110u8, 70, 30, 255].repeat(64)));
+        let built = prebuild_images(&[(Arc::clone(&map), true)]);
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].1.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+        for (k, img) in built {
+            lib.prebuilt.insert(k, img);
+        }
+        let mut images = Assets::<Image>::default();
+        let handle =
+            lib.image_with_policy(&map, &mut images, true, MipPolicy::CharacterColor, None);
+        let stored = images.get(&handle).expect("image added");
+        assert_eq!(stored.asset_usage, RenderAssetUsages::default());
+        assert!(upscale_image_2x(stored).is_some());
+    }
+
+    #[test]
+    fn dropped_and_reallocated_arc_decoded_does_not_alias_cache_key() {
+        let mut lib = Library::default();
+        let mut images = Assets::<Image>::default();
+
+        let first = Arc::new(Decoded::new(4, 4, [10u8, 20, 30, 255].repeat(16)));
+        let h1 = lib.image_with_policy(&first, &mut images, false, MipPolicy::WorldColor, None);
+        let k1 = decoded_key(&first);
+        drop(first);
+
+        let second = Arc::new(Decoded::new(4, 4, [200u8, 150, 100, 255].repeat(16)));
+        let k2 = decoded_key(&second);
+        assert_ne!(
+            k1, k2,
+            "distinct Decoded contents must produce distinct keys"
+        );
+        let h2 = lib.image_with_policy(&second, &mut images, false, MipPolicy::WorldColor, None);
+        assert_ne!(
+            h1.id(),
+            h2.id(),
+            "distinct Decoded contents must not share cache handle"
+        );
+        assert_eq!(
+            images.get(&h2).unwrap().data.as_ref().unwrap()[..4],
+            [200, 150, 100, 255]
+        );
+    }
+
+    #[test]
+    fn prepared_skin_uses_render_world_and_track_upscale_restores_default_usage() {
+        let base = build_image_with_usages(
+            &Decoded::new(8, 8, [90u8, 60, 40, 255].repeat(64)),
+            true,
+            MipPolicy::CharacterColor,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        assert_eq!(base.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+        let mut prepared = PreparedSkin {
+            key: "k".to_string(),
+            base: Some(base),
+            scarred: None,
+            gloss: None,
+        };
+        let mut lib = Library::default();
+        lib.track_upscale = true;
+        let mut images = Assets::<Image>::default();
+        let mut base_img = prepared.base.take().unwrap();
+        if lib.track_upscale {
+            base_img.asset_usage = RenderAssetUsages::default();
+        }
+        let handle = add_image(base_img, &mut images, None);
+        let stored = images.get(&handle).unwrap();
+        assert_eq!(stored.asset_usage, RenderAssetUsages::default());
+        assert!(upscale_image_2x(stored).is_some());
+    }
+
+    #[test]
+    fn memoized_decoded_key_hits_live_arc_and_separates_dropped_arc() {
+        let live = Arc::new(Decoded::new(4, 4, [11u8, 22, 33, 255].repeat(16)));
+        let k1 = decoded_key(&live);
+        let k1_again = decoded_key(&live);
+        assert_eq!(k1, k1_again);
+        drop(live);
+
+        let replacement = Arc::new(Decoded::new(4, 4, [99u8, 88, 77, 255].repeat(16)));
+        let k2 = decoded_key(&replacement);
+        assert_ne!(k1, k2);
+        assert_eq!(k2, decoded_key(&replacement));
     }
 }

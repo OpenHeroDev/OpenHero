@@ -484,12 +484,23 @@ fn maps_of<'a>(made: impl Iterator<Item = &'a Option<Arc<Resolved>>>) -> Vec<(Ar
             (&resolved.normal, true),
             (&resolved.raw_rotation, true),
             (&resolved.palette_mask, true),
-            (&resolved.emissive, false),
+            (&resolved.emissive, diffuse_linear),
             (&resolved.direction, true),
+            (&resolved.age_map, true),
+            (&resolved.wrinkle_map, true),
+            (&resolved.wrinkle_mask, true),
             (&resolved.animated_texture1, true),
         ] {
             if let Some(map) = map {
                 out.push((map.clone(), linear));
+            }
+        }
+        if let Some(vfx) = &resolved.vfx_layers {
+            for map in [&vfx.rotation_map1, &vfx.layer2, &vfx.layer3]
+                .into_iter()
+                .flatten()
+            {
+                out.push((map.clone(), true));
             }
         }
     }
@@ -584,7 +595,7 @@ impl Files for tor_vfs::Install {
 
 /// Which of a material's maps to read: all of them, or only the diffuse and
 /// its opacity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Maps {
     All,
     /// The diffuse and, when the material cuts or blends, its opacity. The
@@ -845,13 +856,116 @@ pub struct Layers {
     pub params: mat::AnimLayers,
 }
 
+#[inline]
+fn f32_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PaletteKey {
+    hue: u32,
+    saturation: u32,
+    brightness: u32,
+    contrast: u32,
+    specular: [u32; 3],
+    metallic_specular: [u32; 3],
+    car_paint: [u32; 4],
+    metallic_adjust: [u32; 4],
+    env_map_adjust: [u32; 4],
+}
+
+impl From<SurfacePalette> for PaletteKey {
+    fn from(p: SurfacePalette) -> Self {
+        Self {
+            hue: f32_bits(p.hue),
+            saturation: f32_bits(p.saturation),
+            brightness: f32_bits(p.brightness),
+            contrast: f32_bits(p.contrast),
+            specular: p.specular.map(f32_bits),
+            metallic_specular: p.metallic_specular.map(f32_bits),
+            car_paint: p.car_paint.map(f32_bits),
+            metallic_adjust: p.metallic_adjust.map(f32_bits),
+            env_map_adjust: p.env_map_adjust.map(f32_bits),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct DyeKey {
+    primary: [u8; 3],
+    secondary: [u8; 3],
+    palettes: Option<[PaletteKey; 2]>,
+}
+
+impl From<Dye> for DyeKey {
+    fn from(dye: Dye) -> Self {
+        Self {
+            primary: dye.0,
+            secondary: dye.1,
+            palettes: dye
+                .2
+                .map(|[a, b]| [PaletteKey::from(a), PaletteKey::from(b)]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MatKey {
+    maps: Maps,
+    max_side: u32,
+    path: String,
+    dye: Option<DyeKey>,
+    hair_dye: Option<DyeKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TexKey {
+    Raw {
+        min_mip: u32,
+        max_side: u32,
+        path: String,
+    },
+    Diffuse {
+        max_side: u32,
+        path: String,
+        opacity: String,
+        garment: bool,
+    },
+    Gloss {
+        max_side: u32,
+        uses_reflection: bool,
+        refl_key: u32,
+        path: String,
+    },
+    Emissive {
+        max_side: u32,
+        diffuse_path: String,
+        rotation_path: String,
+    },
+    Normal {
+        max_side: u32,
+        path: String,
+    },
+    Recolour {
+        max_side: u32,
+        dye: Option<DyeKey>,
+        diffuse_path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct GpuTexKey {
+    max_side: Option<u32>,
+    path: String,
+}
+
 /// One run's resolved materials and decoded textures, by file and cap, so a
 /// texture a hundred props share is decoded once.
 #[derive(Debug)]
 pub struct Library {
-    materials: HashMap<String, Option<Arc<Resolved>>>,
-    textures: HashMap<String, Option<Arc<Decoded>>>,
-    gpu_textures: HashMap<String, Option<Arc<dds::GpuTexture>>>,
+    materials: HashMap<MatKey, Option<Arc<Resolved>>>,
+    textures: HashMap<TexKey, Option<Arc<Decoded>>>,
+    gpu_textures: HashMap<GpuTexKey, Option<Arc<dds::GpuTexture>>>,
     /// When true, static world/prop diffuse and standalone emissive maps bypass
     /// CPU decoding and return raw BC1/BC3 mip chains in `diffuse_gpu` /
     /// `emissive_gpu`. Defaults to `false` so software tools (such as `looktool`)
@@ -1021,13 +1135,13 @@ impl Library {
         dye: Option<Dye>,
         hair_dye: Option<Dye>,
     ) -> Option<Arc<Resolved>> {
-        let key = format!(
-            "{:?}:{max_side}:{}:{:?}:{:?}",
+        let key = MatKey {
             maps,
-            path.to_ascii_lowercase(),
-            dye,
-            hair_dye
-        );
+            max_side,
+            path: path.to_ascii_lowercase(),
+            dye: dye.map(DyeKey::from),
+            hair_dye: hair_dye.map(DyeKey::from),
+        };
         if let Some(cached) = self.materials.get(&key) {
             return cached.clone();
         }
@@ -1094,9 +1208,7 @@ impl Library {
         // Determine shader and recolour needs up front so static world/prop
         // diffuses that do not need CPU pixel compositing can upload directly
         // as GPU-compressed BC1/BC3 mip chains with zero CPU decompression.
-        let recolour = all
-            .then(|| material.surface_maps().recolour)
-            .flatten();
+        let recolour = all.then(|| material.surface_maps().recolour).flatten();
         // A skin's palette is painted when the character's colour is known,
         // not here.
         let skin_recolour = recolour.clone().filter(|settings| settings.skin);
@@ -1142,10 +1254,8 @@ impl Library {
                     | ShaderKind::AtlasHead
                     | ShaderKind::HighQualityCharacter
             ))
-            .then(|| {
-                rotation.and_then(|packed| self.raw(files, &mat::full_path(packed), max_side))
-            })
-            .flatten();
+        .then(|| rotation.and_then(|packed| self.raw(files, &mat::full_path(packed), max_side)))
+        .flatten();
         let opacity_path = (look.cut.is_some() || look.blended)
             .then(|| rotation.map(mat::full_path))
             .flatten();
@@ -1166,15 +1276,10 @@ impl Library {
             None
         };
         let mut diffuse = if diffuse_gpu.is_none() {
-            material
-                .diffuse()
-                .and_then(|d| {
-                    let garment = matches!(
-                        shader,
-                        ShaderKind::Garment | ShaderKind::GarmentScrolling
-                    );
-                    self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
-                })
+            material.diffuse().and_then(|d| {
+                let garment = matches!(shader, ShaderKind::Garment | ShaderKind::GarmentScrolling);
+                self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
+            })
         } else {
             None
         };
@@ -1344,24 +1449,21 @@ impl Library {
         if palette_mask.is_none()
             && matches!(
                 shader,
-                ShaderKind::Creature
-                    | ShaderKind::UberHueable
-                    | ShaderKind::HighQualityCharacter
+                ShaderKind::Creature | ShaderKind::UberHueable | ShaderKind::HighQualityCharacter
             )
         {
             palette_mask = material
                 .texture("PaletteMaskMap")
                 .and_then(|name| self.raw(files, &mat::full_path(name), max_side));
         }
-        let animated_texture1 = if all
-            && matches!(shader, ShaderKind::GarmentScrolling | ShaderKind::AtlasBody)
-        {
-            material
-                .animated_texture1()
-                .and_then(|name| self.raw(files, &mat::full_path(name), max_side))
-        } else {
-            None
-        };
+        let animated_texture1 =
+            if all && matches!(shader, ShaderKind::GarmentScrolling | ShaderKind::AtlasBody) {
+                material
+                    .animated_texture1()
+                    .and_then(|name| self.raw(files, &mat::full_path(name), max_side))
+            } else {
+                None
+            };
         let scrolling_uv_speed = material.scrolling_uv_speed();
         let uses_fur = material.uses_fur();
         let skin_detail_smoothing = material.skin_detail_smoothing();
@@ -1522,28 +1624,29 @@ impl Library {
         max_side: u32,
     ) -> Option<Arc<Decoded>> {
         let path = mat::full_path(diffuse);
-        let key = format!(
-            "diffuse:{max_side}:{path}:{}:{garment}",
-            opacity.map(mat::full_path).unwrap_or_default()
-        );
+        let Some(opacity) = opacity else {
+            return self.raw(files, &path, max_side);
+        };
+        let opacity_path = mat::full_path(opacity);
+        let key = TexKey::Diffuse {
+            max_side,
+            path: path.clone(),
+            opacity: opacity_path.clone(),
+            garment,
+        };
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
         let made = self.raw(files, &path, max_side).and_then(|diffuse| {
-            match opacity {
-                // A rotation map whose red channel is empty carries no
-                // opacity (`tyt_speedtree_main_pine02_leaf_n` is all zero
-                // there): its "255 - red" would make the whole card solid,
-                // and the diffuse's own alpha holds the cut-out instead.
-                Some(opacity) => {
-                    let opacity = self.raw(files, &mat::full_path(opacity), max_side)?;
-                    if garment || carries_opacity(&opacity) {
-                        dds::with_opacity(&diffuse, &opacity).map(Arc::new)
-                    } else {
-                        Some(Arc::clone(&diffuse))
-                    }
-                }
-                None => Some(Arc::clone(&diffuse)),
+            // A rotation map whose red channel is empty carries no
+            // opacity (`tyt_speedtree_main_pine02_leaf_n` is all zero
+            // there): its "255 - red" would make the whole card solid,
+            // and the diffuse's own alpha holds the cut-out instead.
+            let opacity = self.raw(files, &opacity_path, max_side)?;
+            if garment || carries_opacity(&opacity) {
+                dds::with_opacity(&diffuse, &opacity).map(Arc::new)
+            } else {
+                Some(Arc::clone(&diffuse))
             }
         });
         self.textures.insert(key, made.clone());
@@ -1564,7 +1667,12 @@ impl Library {
         } else {
             0
         };
-        let key = format!("gloss:{max_side}:{uses_reflection}:{refl_key}:{path}");
+        let key = TexKey::Gloss {
+            max_side,
+            uses_reflection,
+            refl_key,
+            path: path.to_string(),
+        };
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
@@ -1589,7 +1697,11 @@ impl Library {
         rotation_path: &str,
         max_side: u32,
     ) -> Option<Arc<Decoded>> {
-        let key = format!("emissive:{max_side}:{diffuse_path}:{rotation_path}");
+        let key = TexKey::Emissive {
+            max_side,
+            diffuse_path: diffuse_path.to_string(),
+            rotation_path: rotation_path.to_string(),
+        };
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
@@ -1604,7 +1716,10 @@ impl Library {
     /// A packed rotation map as the tangent-space normal map a renderer
     /// samples.
     fn normal(&mut self, files: &dyn Files, path: &str, max_side: u32) -> Option<Arc<Decoded>> {
-        let key = format!("normal:{max_side}:{path}");
+        let key = TexKey::Normal {
+            max_side,
+            path: path.to_string(),
+        };
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
@@ -1630,7 +1745,11 @@ impl Library {
             max_side,
             dye,
         } = *request;
-        let key = format!("recolour:{max_side}:{:?}:{diffuse_path}", dye);
+        let key = TexKey::Recolour {
+            max_side,
+            dye: dye.map(DyeKey::from),
+            diffuse_path: diffuse_path.to_string(),
+        };
         let mut found = [None, None];
         for (slot, name) in found
             .iter_mut()
@@ -1758,9 +1877,9 @@ impl Library {
         path: &str,
         max_side: Option<u32>,
     ) -> Option<Arc<dds::GpuTexture>> {
-        let key = match max_side {
-            Some(cap) => format!("gpu:{cap}:{path}"),
-            None => format!("gpu:full:{path}"),
+        let key = GpuTexKey {
+            max_side,
+            path: path.to_string(),
         };
         if let Some(cached) = self.gpu_textures.get(&key) {
             return cached.clone();
@@ -1785,15 +1904,17 @@ impl Library {
         min_mip: u32,
         max_side: u32,
     ) -> Option<Arc<Decoded>> {
-        let key = if min_mip == 0 {
-            format!("raw:{max_side}:{path}")
-        } else {
-            format!("raw_mip{min_mip}:{max_side}:{path}")
+        let key = TexKey::Raw {
+            min_mip,
+            max_side,
+            path: path.to_string(),
         };
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
-        let made = self.decode_mip(files, path, min_mip, max_side).map(Arc::new);
+        let made = self
+            .decode_mip(files, path, min_mip, max_side)
+            .map(Arc::new);
         self.textures.insert(key, made.clone());
         made
     }
@@ -2075,6 +2196,172 @@ pub const UPSCALE_MAX_SIDE: u32 = 2048;
 /// xBRZ's 5x5 edge-directed interpolation to eliminate stair-stepping, while
 /// subtle fabric and skin grain blends smoothly with bilinear filtering.
 /// Textures already at or above [`UPSCALE_MAX_SIDE`] are returned unchanged.
+#[inline]
+fn upscale_texel(buf: &[u8], w: u32, h: u32, x: i32, y: i32) -> [u8; 4] {
+    let cx = x.clamp(0, w as i32 - 1) as usize;
+    let cy = y.clamp(0, h as i32 - 1) as usize;
+    let idx = (cy * (w as usize) + cx) * 4;
+    [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+}
+
+fn deposterize_row(src: &[u8], dst_row: &mut [u8], y: i32, w: u32, h: u32) {
+    for x in 0..w as i32 {
+        let c = upscale_texel(src, w, h, x, y);
+        let l = upscale_texel(src, w, h, x - 1, y);
+        let r = upscale_texel(src, w, h, x + 1, y);
+        let u = upscale_texel(src, w, h, x, y - 1);
+        let d = upscale_texel(src, w, h, x, y + 1);
+        let mut out = c;
+        for ch in 0..4 {
+            let cv = c[ch] as i32;
+            let h_same = (l[ch] as i32 - r[ch] as i32).abs() <= 2;
+            let v_same = (u[ch] as i32 - d[ch] as i32).abs() <= 2;
+            let mut acc = cv;
+            let mut n = 1;
+            if h_same && (cv - l[ch] as i32).abs() <= 24 {
+                acc += (l[ch] as i32 + r[ch] as i32) / 2;
+                n += 1;
+            }
+            if v_same && (cv - u[ch] as i32).abs() <= 24 {
+                acc += (u[ch] as i32 + d[ch] as i32) / 2;
+                n += 1;
+            }
+            out[ch] = (acc / n).clamp(0, 255) as u8;
+        }
+        let dst = (x as usize) * 4;
+        dst_row[dst..dst + 4].copy_from_slice(&out);
+    }
+}
+
+#[inline]
+fn xbr_yuv_dist(a: [u8; 4], b: [u8; 4]) -> f32 {
+    let dr = a[0] as f32 - b[0] as f32;
+    let dg = a[1] as f32 - b[1] as f32;
+    let db = a[2] as f32 - b[2] as f32;
+    let da = (a[3] as f32 - b[3] as f32) * 0.5;
+    let dy = 0.299 * dr + 0.587 * dg + 0.114 * db;
+    let dcb = -0.168736 * dr - 0.331264 * dg + 0.5 * db;
+    let dcr = 0.5 * dr - 0.418688 * dg - 0.081312 * db;
+    (dy * dy + 0.5 * dcb * dcb + 0.5 * dcr * dcr + da * da).sqrt()
+}
+
+#[inline]
+fn xbr_mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    [
+        (a[0] as f32 * inv + b[0] as f32 * t).round() as u8,
+        (a[1] as f32 * inv + b[1] as f32 * t).round() as u8,
+        (a[2] as f32 * inv + b[2] as f32 * t).round() as u8,
+        (a[3] as f32 * inv + b[3] as f32 * t).round() as u8,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn xbr_corner(
+    e: [u8; 4],
+    b: [u8; 4],
+    c: [u8; 4],
+    d: [u8; 4],
+    f: [u8; 4],
+    g: [u8; 4],
+    h: [u8; 4],
+    i: [u8; 4],
+    f4: [u8; 4],
+    h5: [u8; 4],
+    i4: [u8; 4],
+    i5: [u8; 4],
+) -> ([u8; 4], f32) {
+    let e_grad = xbr_yuv_dist(e, c)
+        + xbr_yuv_dist(e, g)
+        + xbr_yuv_dist(i, h5)
+        + xbr_yuv_dist(i, f4)
+        + 4.0 * xbr_yuv_dist(h, f);
+    let i_grad = xbr_yuv_dist(h, d)
+        + xbr_yuv_dist(h, i5)
+        + xbr_yuv_dist(f, i4)
+        + xbr_yuv_dist(f, b)
+        + 4.0 * xbr_yuv_dist(e, i);
+    let diff = i_grad - e_grad;
+    if diff <= 4.0 {
+        return (e, 0.0);
+    }
+    // Pick the closer of the two orthogonal neighbors (`f` or `h`) to blend
+    // into `e` along the detected diagonal edge.
+    let px = if xbr_yuv_dist(e, f) <= xbr_yuv_dist(e, h) {
+        f
+    } else {
+        h
+    };
+    let fg = xbr_yuv_dist(f, g);
+    let hc = xbr_yuv_dist(h, c);
+    let steep = if 2.0 * fg <= hc || 2.0 * hc <= fg {
+        0.85
+    } else {
+        0.65
+    };
+    let conf = (diff / 22.0).clamp(0.0, 1.0);
+    (xbr_mix_px(e, px, steep * conf), conf)
+}
+
+fn upscale_row_pair(depost: &[u8], out_pair: &mut [u8], y: i32, w: u32, h: u32) {
+    let out_row_bytes = (w as usize) * 2 * 4;
+    for x in 0..w as i32 {
+        // 5x5 neighborhood around E = (x, y).
+        let a1 = upscale_texel(depost, w, h, x - 1, y - 2);
+        let b1 = upscale_texel(depost, w, h, x, y - 2);
+        let c1 = upscale_texel(depost, w, h, x + 1, y - 2);
+        let a0 = upscale_texel(depost, w, h, x - 2, y - 1);
+        let a = upscale_texel(depost, w, h, x - 1, y - 1);
+        let b = upscale_texel(depost, w, h, x, y - 1);
+        let c = upscale_texel(depost, w, h, x + 1, y - 1);
+        let c4 = upscale_texel(depost, w, h, x + 2, y - 1);
+        let d0 = upscale_texel(depost, w, h, x - 2, y);
+        let d = upscale_texel(depost, w, h, x - 1, y);
+        let e = upscale_texel(depost, w, h, x, y);
+        let f = upscale_texel(depost, w, h, x + 1, y);
+        let f4 = upscale_texel(depost, w, h, x + 2, y);
+        let g0 = upscale_texel(depost, w, h, x - 2, y + 1);
+        let g = upscale_texel(depost, w, h, x - 1, y + 1);
+        let h_px = upscale_texel(depost, w, h, x, y + 1);
+        let i = upscale_texel(depost, w, h, x + 1, y + 1);
+        let i4 = upscale_texel(depost, w, h, x + 2, y + 1);
+        let g5 = upscale_texel(depost, w, h, x - 1, y + 2);
+        let h5 = upscale_texel(depost, w, h, x, y + 2);
+        let i5 = upscale_texel(depost, w, h, x + 1, y + 2);
+
+        // Four corners of E: top-left, top-right, bottom-left, bottom-right.
+        let (e0_xbr, c0) = xbr_corner(e, h_px, g, f, d, c, b, a, a0, b1, a1, d0);
+        let (e1_xbr, c1_conf) = xbr_corner(e, d, a, h_px, b, i, f, c, c1, f4, b1, c4);
+        let (e2_xbr, c2) = xbr_corner(e, f, i, b, h_px, a, d, g, g5, d0, g0, h5);
+        let (e3_xbr, c3) = xbr_corner(e, b, c, d, f, g, h_px, i, f4, h5, i4, i5);
+
+        // Crisp 2x bicubic-like fallback (tight 0.125 neighbor blend keeps detail
+        // sharp without bilinear muddiness), blended with xBRZ on edges.
+        let crisp = |p00: [u8; 4], p10: [u8; 4], p01: [u8; 4], p11: [u8; 4]| -> [u8; 4] {
+            xbr_mix_px(xbr_mix_px(p00, p10, 0.14), xbr_mix_px(p01, p11, 0.14), 0.14)
+        };
+        let e0_bil = crisp(e, d, b, a);
+        let e1_bil = crisp(e, f, b, c);
+        let e2_bil = crisp(e, d, h_px, g);
+        let e3_bil = crisp(e, f, h_px, i);
+
+        let corners = [
+            (0usize, 0usize, e0_xbr, e0_bil, c0),
+            (1, 0, e1_xbr, e1_bil, c1_conf),
+            (0, 1, e2_xbr, e2_bil, c2),
+            (1, 1, e3_xbr, e3_bil, c3),
+        ];
+        for (sx, sy, xbr_px, crisp_px, conf) in corners {
+            let hybrid = xbr_mix_px(crisp_px, xbr_px, 0.95 * conf);
+            let ox = (x as usize) * 2 + sx;
+            let dst = sy * out_row_bytes + ox * 4;
+            out_pair[dst..dst + 4].copy_from_slice(&hybrid);
+        }
+    }
+}
+
 pub fn upscale_2x_deposterize(map: &Decoded) -> Decoded {
     let (w, h) = (map.width, map.height);
     if w == 0 || h == 0 || w >= UPSCALE_MAX_SIDE || h >= UPSCALE_MAX_SIDE {
@@ -2085,175 +2372,62 @@ pub fn upscale_2x_deposterize(map: &Decoded) -> Decoded {
         return map.clone();
     }
     let src = &map.rgba;
-    let at = |buf: &[u8], x: i32, y: i32| -> [u8; 4] {
-        let cx = x.clamp(0, w as i32 - 1) as usize;
-        let cy = y.clamp(0, h as i32 - 1) as usize;
-        let idx = (cy * (w as usize) + cx) * 4;
-        [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+    let in_row_bytes = (w as usize) * 4;
+    let workers = if texels < 65_536 || h <= 1 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(1, 8)
+            .min(h as usize)
     };
 
     // Pass 1: deposterize 1-texel banding steps.
     let mut depost = vec![0u8; texels * 4];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let c = at(src, x, y);
-            let l = at(src, x - 1, y);
-            let r = at(src, x + 1, y);
-            let u = at(src, x, y - 1);
-            let d = at(src, x, y + 1);
-            let mut out = c;
-            for ch in 0..4 {
-                let cv = c[ch] as i32;
-                let h_same = (l[ch] as i32 - r[ch] as i32).abs() <= 2;
-                let v_same = (u[ch] as i32 - d[ch] as i32).abs() <= 2;
-                let mut acc = cv;
-                let mut n = 1;
-                if h_same && (cv - l[ch] as i32).abs() <= 24 {
-                    acc += (l[ch] as i32 + r[ch] as i32) / 2;
-                    n += 1;
-                }
-                if v_same && (cv - u[ch] as i32).abs() <= 24 {
-                    acc += (u[ch] as i32 + d[ch] as i32) / 2;
-                    n += 1;
-                }
-                out[ch] = (acc / n).clamp(0, 255) as u8;
+    if workers <= 1 {
+        for (y, dst_row) in depost.chunks_exact_mut(in_row_bytes).enumerate() {
+            deposterize_row(src, dst_row, y as i32, w, h);
+        }
+    } else {
+        let rows_each = (h as usize).div_ceil(workers).max(1);
+        let prio = tor_vfs::priority::Inherit::here();
+        std::thread::scope(|scope| {
+            for (part, block) in depost.chunks_mut(rows_each * in_row_bytes).enumerate() {
+                scope.spawn(move || {
+                    tor_vfs::priority::inherit(prio);
+                    let first = part * rows_each;
+                    for (r, dst_row) in block.chunks_exact_mut(in_row_bytes).enumerate() {
+                        deposterize_row(src, dst_row, (first + r) as i32, w, h);
+                    }
+                });
             }
-            let dst = ((y as usize) * (w as usize) + (x as usize)) * 4;
-            depost[dst..dst + 4].copy_from_slice(&out);
-        }
+        });
     }
-
-    // Perceptual YCbCr-weighted colour distance (matching xBRZ's metric).
-    let yuv_dist = |a: [u8; 4], b: [u8; 4]| -> f32 {
-        let dr = a[0] as f32 - b[0] as f32;
-        let dg = a[1] as f32 - b[1] as f32;
-        let db = a[2] as f32 - b[2] as f32;
-        let da = (a[3] as f32 - b[3] as f32) * 0.5;
-        let dy = 0.299 * dr + 0.587 * dg + 0.114 * db;
-        let dcb = -0.168736 * dr - 0.331264 * dg + 0.5 * db;
-        let dcr = 0.5 * dr - 0.418688 * dg - 0.081312 * db;
-        (dy * dy + 0.5 * dcb * dcb + 0.5 * dcr * dcr + da * da).sqrt()
-    };
-
-    let mix_px = |a: [u8; 4], b: [u8; 4], t: f32| -> [u8; 4] {
-        let t = t.clamp(0.0, 1.0);
-        let inv = 1.0 - t;
-        [
-            (a[0] as f32 * inv + b[0] as f32 * t).round() as u8,
-            (a[1] as f32 * inv + b[1] as f32 * t).round() as u8,
-            (a[2] as f32 * inv + b[2] as f32 * t).round() as u8,
-            (a[3] as f32 * inv + b[3] as f32 * t).round() as u8,
-        ]
-    };
-
-    // Evaluates one corner of center texel `e` using xBR's 5x5 directional
-    // edge gradient, returning (blended_pixel, edge_confidence).
-    let xbr_corner = |e: [u8; 4],
-                      b: [u8; 4],
-                      c: [u8; 4],
-                      d: [u8; 4],
-                      f: [u8; 4],
-                      g: [u8; 4],
-                      h: [u8; 4],
-                      i: [u8; 4],
-                      f4: [u8; 4],
-                      h5: [u8; 4],
-                      i4: [u8; 4],
-                      i5: [u8; 4]|
-     -> ([u8; 4], f32) {
-        let e_grad = yuv_dist(e, c)
-            + yuv_dist(e, g)
-            + yuv_dist(i, h5)
-            + yuv_dist(i, f4)
-            + 4.0 * yuv_dist(h, f);
-        let i_grad = yuv_dist(h, d)
-            + yuv_dist(h, i5)
-            + yuv_dist(f, i4)
-            + yuv_dist(f, b)
-            + 4.0 * yuv_dist(e, i);
-        let diff = i_grad - e_grad;
-        if diff <= 4.0 {
-            return (e, 0.0);
-        }
-        // Pick the closer of the two orthogonal neighbors (`f` or `h`) to blend
-        // into `e` along the detected diagonal edge.
-        let px = if yuv_dist(e, f) <= yuv_dist(e, h) {
-            f
-        } else {
-            h
-        };
-        let fg = yuv_dist(f, g);
-        let hc = yuv_dist(h, c);
-        let steep = if 2.0 * fg <= hc || 2.0 * hc <= fg {
-            0.85
-        } else {
-            0.65
-        };
-        let conf = (diff / 22.0).clamp(0.0, 1.0);
-        (mix_px(e, px, steep * conf), conf)
-    };
 
     // Pass 2: Hybrid 2x xBRZ + bilinear upscale.
     let out_w = w * 2;
     let out_h = h * 2;
+    let out_pair_bytes = (out_w as usize) * 2 * 4;
     let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            // 5x5 neighborhood around E = (x, y).
-            let a1 = at(&depost, x - 1, y - 2);
-            let b1 = at(&depost, x, y - 2);
-            let c1 = at(&depost, x + 1, y - 2);
-            let a0 = at(&depost, x - 2, y - 1);
-            let a = at(&depost, x - 1, y - 1);
-            let b = at(&depost, x, y - 1);
-            let c = at(&depost, x + 1, y - 1);
-            let c4 = at(&depost, x + 2, y - 1);
-            let d0 = at(&depost, x - 2, y);
-            let d = at(&depost, x - 1, y);
-            let e = at(&depost, x, y);
-            let f = at(&depost, x + 1, y);
-            let f4 = at(&depost, x + 2, y);
-            let g0 = at(&depost, x - 2, y + 1);
-            let g = at(&depost, x - 1, y + 1);
-            let h = at(&depost, x, y + 1);
-            let i = at(&depost, x + 1, y + 1);
-            let i4 = at(&depost, x + 2, y + 1);
-            let g5 = at(&depost, x - 1, y + 2);
-            let h5 = at(&depost, x, y + 2);
-            let i5 = at(&depost, x + 1, y + 2);
-
-            // Four corners of E: top-left, top-right, bottom-left, bottom-right.
-            let (e0_xbr, c0) = xbr_corner(e, h, g, f, d, c, b, a, a0, b1, a1, d0);
-            let (e1_xbr, c1_conf) = xbr_corner(e, d, a, h, b, i, f, c, c1, f4, b1, c4);
-            let (e2_xbr, c2) = xbr_corner(e, f, i, b, h, a, d, g, g5, d0, g0, h5);
-            let (e3_xbr, c3) = xbr_corner(e, b, c, d, f, g, h, i, f4, h5, i4, i5);
-
-            // Crisp 2x bicubic-like fallback (tight 0.125 neighbor blend keeps detail
-            // sharp without bilinear muddiness), blended with xBRZ on edges.
-            let crisp = |p00: [u8; 4], p10: [u8; 4], p01: [u8; 4], p11: [u8; 4]| -> [u8; 4] {
-                mix_px(mix_px(p00, p10, 0.14), mix_px(p01, p11, 0.14), 0.14)
-            };
-            let e0_bil = crisp(e, d, b, a);
-            let e1_bil = crisp(e, f, b, c);
-            let e2_bil = crisp(e, d, h, g);
-            let e3_bil = crisp(e, f, h, i);
-
-            let corners = [
-                (0usize, 0usize, e0_xbr, e0_bil, c0),
-                (1, 0, e1_xbr, e1_bil, c1_conf),
-                (0, 1, e2_xbr, e2_bil, c2),
-                (1, 1, e3_xbr, e3_bil, c3),
-            ];
-            for (sx, sy, xbr_px, crisp_px, conf) in corners {
-                // Use xBRZ on edges (up to 95%) and crisp sub-texels in flat areas.
-                let hybrid = mix_px(crisp_px, xbr_px, 0.95 * conf);
-                let ox = (x as usize) * 2 + sx;
-                let oy = (y as usize) * 2 + sy;
-                let dst = (oy * (out_w as usize) + ox) * 4;
-                rgba[dst..dst + 4].copy_from_slice(&hybrid);
-            }
+    if workers <= 1 {
+        for (y, out_pair) in rgba.chunks_exact_mut(out_pair_bytes).enumerate() {
+            upscale_row_pair(&depost, out_pair, y as i32, w, h);
         }
+    } else {
+        let depost_ref: &[u8] = &depost;
+        let rows_each = (h as usize).div_ceil(workers).max(1);
+        let prio = tor_vfs::priority::Inherit::here();
+        std::thread::scope(|scope| {
+            for (part, block) in rgba.chunks_mut(rows_each * out_pair_bytes).enumerate() {
+                scope.spawn(move || {
+                    tor_vfs::priority::inherit(prio);
+                    let first = part * rows_each;
+                    for (r, out_pair) in block.chunks_exact_mut(out_pair_bytes).enumerate() {
+                        upscale_row_pair(depost_ref, out_pair, (first + r) as i32, w, h);
+                    }
+                });
+            }
+        });
     }
 
     Decoded {
@@ -2333,8 +2507,7 @@ mod tests {
         let groove = one([0, 128, 0, 128]);
         let scarred = painted_face(&skin, None, None, Some(&groove), None, flush);
         assert_eq!(&scarred.rgba[..3], &[160, 64, 28]);
-        let scarred_with_paint =
-            painted_face(&skin, None, None, Some(&groove), Some(&full), flush);
+        let scarred_with_paint = painted_face(&skin, None, None, Some(&groove), Some(&full), flush);
         assert_eq!(&scarred_with_paint.rgba[..3], &[10, 20, 30]);
         let clear = one([0, 128, 255, 128]);
         assert_eq!(
@@ -2952,6 +3125,105 @@ mod tests {
     }
 
     #[test]
+    fn diffuse_deduplicates_unmasked_handles_and_uses_typed_tex_keys() {
+        let files = Map::new()
+            .file(
+                "resources/art/a.mat",
+                mat("None", &[("DiffuseMap", r"\art\x_d")]),
+            )
+            .file(
+                "resources/art/b.mat",
+                mat(
+                    "Test",
+                    &[("DiffuseMap", r"\art\x_d"), ("RotationMap1", r"\art\x_n")],
+                ),
+            )
+            .file("resources/art/x_d.dds", dds(4, 4, [10, 20, 30, 255]))
+            .file("resources/art/x_n.dds", dds(4, 4, [0, 128, 0, 128]));
+
+        let mut library = Library::default();
+        let mat_a = library.named(&files, r"\art\a").unwrap();
+        // Opaque diffuse shares the exact Arc<Decoded> stored under TexKey::Raw without
+        // inserting a duplicate "diffuse:..." entry in `library.textures`.
+        let raw_arc = library
+            .texture(&files, "resources/art/x_d.dds", PROP_MAX_SIDE)
+            .unwrap();
+        assert!(Arc::ptr_eq(mat_a.diffuse.as_ref().unwrap(), &raw_arc));
+        assert_eq!(
+            library.textures.len(),
+            1,
+            "unmasked diffuse must not insert a duplicate cache entry"
+        );
+
+        // Second lookup hits typed MatKey cache cleanly.
+        let mat_a2 = library
+            .capped_maps_dyed_hair(
+                &files,
+                "resources/ART/A.MAT",
+                PROP_MAX_SIDE,
+                Maps::All,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(&mat_a, &mat_a2));
+
+        // Tested material whose rotation map carries no opacity also aliases the raw Arc.
+        let mat_b = library.named(&files, r"\art\b").unwrap();
+        assert!(Arc::ptr_eq(mat_b.diffuse.as_ref().unwrap(), &raw_arc));
+    }
+
+    fn scalar_upscale_2x_reference(map: &Decoded) -> Decoded {
+        let (w, h) = (map.width, map.height);
+        let texels = (w as usize) * (h as usize);
+        let in_row_bytes = (w as usize) * 4;
+        let mut depost = vec![0u8; texels * 4];
+        for (y, dst_row) in depost.chunks_exact_mut(in_row_bytes).enumerate() {
+            deposterize_row(&map.rgba, dst_row, y as i32, w, h);
+        }
+        let out_w = w * 2;
+        let out_h = h * 2;
+        let out_pair_bytes = (out_w as usize) * 2 * 4;
+        let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+        for (y, out_pair) in rgba.chunks_exact_mut(out_pair_bytes).enumerate() {
+            upscale_row_pair(&depost, out_pair, y as i32, w, h);
+        }
+        Decoded {
+            width: out_w,
+            height: out_h,
+            rgba,
+            mips: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn upscale_2x_deposterize_parallel_matches_serial_bit_for_bit() {
+        for &(w, h) in &[(64u32, 64u32), (256, 256), (512, 512)] {
+            let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = ((y * w + x) * 4) as usize;
+                    // Combine diagonal edges, banding steps, and fine grain.
+                    let edge = if x * 3 + y * 2 < (w * 2) { 240 } else { 20 };
+                    rgba[idx] = ((edge + (x * 7 + y * 13) % 41) & 0xff) as u8;
+                    rgba[idx + 1] = ((x * 5 ^ y * 11) & 0xff) as u8;
+                    rgba[idx + 2] = ((255 - edge / 2 + (x + y) % 19) & 0xff) as u8;
+                    rgba[idx + 3] = if (x + y) % 17 == 0 { 128 } else { 255 };
+                }
+            }
+            let input = Decoded::new(w, h, rgba);
+            let serial = scalar_upscale_2x_reference(&input);
+            let parallel = upscale_2x_deposterize(&input);
+            assert_eq!(parallel.width, serial.width);
+            assert_eq!(parallel.height, serial.height);
+            assert_eq!(
+                parallel.rgba, serial.rgba,
+                "parallel upscale diverged on {w}x{h}"
+            );
+        }
+    }
+
+    #[test]
     fn traces_real_character_materials_end_to_end() {
         let Some(root) = tor_vfs::Install::find() else {
             return;
@@ -3083,13 +3355,9 @@ mod tests {
             }
             for (_, ov_path) in &part.overrides {
                 let eye_dye = dyes.get("eyes").copied();
-                if let Some(res) = lib.capped_maps_dyed(
-                    &install,
-                    ov_path,
-                    HEAD_MAX_SIDE,
-                    Maps::All,
-                    eye_dye,
-                ) && res.shader == ShaderKind::Eye
+                if let Some(res) =
+                    lib.capped_maps_dyed(&install, ov_path, HEAD_MAX_SIDE, Maps::All, eye_dye)
+                    && res.shader == ShaderKind::Eye
                 {
                     saw_eye = true;
                     assert!(res.recolour, "Eye routed through palette::recolour");
@@ -3129,9 +3397,8 @@ mod tests {
             .read("resources/art/dynamic/garmenthue/garmenthue_bh_h01_p.xml")
             .expect("garmenthue_bh_h01_p.xml exists")
             .expect("read xml");
-        let xml_pal =
-            fmt_swtor::appearance::read_dye_palette(&String::from_utf8_lossy(&xml_bytes))
-                .expect("parse xml palette");
+        let xml_pal = fmt_swtor::appearance::read_dye_palette(&String::from_utf8_lossy(&xml_bytes))
+            .expect("parse xml palette");
         let gom_fields = catalog
             .fields_by_name(&install, "dynamic.garmenthue.garmenthue_bh_h01_p")
             .expect("decode GOM prototype");
@@ -3154,9 +3421,13 @@ mod tests {
             "npp.companion.jedi_knight.kira_carsen",
         )
         .expect("resolve Kira Carsen");
-        let skin_pal = crate::appearance::skin_palette_with_catalog(&install, &catalog, &appearance)
-            .expect("Kira Carsen authored GOM skincolor palette");
-        assert!(skin_pal.contrast > 0.0, "authored skin palette has positive contrast");
+        let skin_pal =
+            crate::appearance::skin_palette_with_catalog(&install, &catalog, &appearance)
+                .expect("Kira Carsen authored GOM skincolor palette");
+        assert!(
+            skin_pal.contrast > 0.0,
+            "authored skin palette has positive contrast"
+        );
         let dyes = crate::appearance::look_dyes_with_catalog(&install, &catalog, &appearance);
         assert!(
             dyes.get("hair").and_then(|d| d.2).is_some(),
@@ -3188,5 +3459,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn maps_of_emits_character_emissive_linear_and_extra_character_maps() {
+        let one = |tag: u8| Arc::new(Decoded::new(1, 1, vec![tag, tag, tag, 255]));
+        let base_resolved = |shader: ShaderKind| Resolved {
+            path: "test.mat".to_string(),
+            cap: 1024,
+            shader,
+            takes_skin: false,
+            skin_palette: None,
+            character: CharacterParams::default(),
+            diffuse: None,
+            diffuse_gpu: None,
+            roughness: None,
+            gloss: None,
+            skin_raw_gloss: None,
+            normal: None,
+            raw_rotation: None,
+            palette_mask: None,
+            emissive: Some(one(10)),
+            emissive_gpu: None,
+            direction: None,
+            age_map: Some(one(20)),
+            wrinkle_map: Some(one(30)),
+            wrinkle_mask: Some(one(40)),
+            wrinkle_intensity: 0.0,
+            wrinkle_mult1: [0.0; 4],
+            wrinkle_mult2: [0.0; 4],
+            uses_fur: false,
+            skin_detail_smoothing: 0.0,
+            hue1: [1.0; 4],
+            hue2: [1.0; 4],
+            animated_texture1: None,
+            scrolling_uv_speed: [0.0; 2],
+            metallic: false,
+            uses_reflection: false,
+            reflection_intensity: 0.0,
+            reflection_blur: 0.0,
+            reflection_contrast: 0.0,
+            reflection_spec: 1.0,
+            layers: None,
+            vfx_layers: Some(VfxLayers {
+                rotation_map1: Some(one(50)),
+                layer2: Some(one(60)),
+                layer3: Some(one(70)),
+                params: {
+                    let layer = mat::AnimVfxLayer {
+                        enable: false,
+                        hsla: [0.0; 4],
+                        pan: [0.0; 4],
+                        rot: [0.0; 4],
+                        tint_dist: [0.0; 4],
+                        tint_only: false,
+                        alpha_invert: false,
+                        ignore_alpha: false,
+                    };
+                    mat::AnimVfx {
+                        is_alpha_blend: false,
+                        is_hueable: false,
+                        diffuse_map: None,
+                        rotation_map1: None,
+                        animated_texture1: None,
+                        animated_texture2: None,
+                        layers: [layer.clone(), layer.clone(), layer],
+                        layer1_tile: [1.0; 4],
+                        layer3_tile: [1.0; 4],
+                        distortion_enable: false,
+                        distortion_pan: [0.0; 4],
+                        distortion_rot: [0.0; 4],
+                        projection_modes: [0.0; 4],
+                        layer_blend_modes: [0.0; 4],
+                        fresnel_enable: false,
+                        fresnel_params: [0.0; 4],
+                        fresnel_blend_modes: [0.0; 4],
+                        fresnel_hue0: [0.0; 4],
+                        fresnel_hue1: [0.0; 4],
+                        diffuse_alpha_max: 1.0,
+                        alpha_ref: 0.5,
+                        bloom: [0.0; 2],
+                    }
+                },
+            }),
+            tint: [1.0; 4],
+            uv_scroll: None,
+            vegetation_params2: [1.0; 4],
+            uv_rotation: None,
+            uv_scale: None,
+            hdr_gain: 1.0,
+            alpha: Alpha::Opaque,
+            two_sided: false,
+            unlit: false,
+            skydome: false,
+            opacity_fade: None,
+            recolour: false,
+            sampler: None,
+        };
+
+        let garment = Some(Arc::new(base_resolved(ShaderKind::Garment)));
+        let garment_maps = maps_of(std::iter::once(&garment));
+        assert_eq!(garment_maps.len(), 7);
+        assert!(garment_maps.iter().all(|(_, linear)| *linear));
+
+        let world = Some(Arc::new(base_resolved(ShaderKind::Other)));
+        let world_maps = maps_of(std::iter::once(&world));
+        assert_eq!(world_maps.len(), 7);
+        assert!(!world_maps[0].1, "non-character emissive should stay sRGB");
+        assert!(world_maps[1..].iter().all(|(_, linear)| *linear));
     }
 }

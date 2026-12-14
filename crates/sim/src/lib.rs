@@ -782,6 +782,24 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Default)]
+struct WorldScratch {
+    fired: Vec<CastEvent>,
+    periodics_due: Vec<PeriodicInstance>,
+    flights_due: Vec<Flight>,
+    combat_engaged: Vec<bool>,
+    combat_left: Vec<EntityId>,
+    combat_entered: Vec<EntityId>,
+    heal_threat_targets: Vec<usize>,
+    aoe_candidates: Vec<(i64, EntityId)>,
+    aoe_targets: Vec<EntityId>,
+    def_buf: Option<AbilityDef>,
+    deflect_guards: Vec<(EntityId, aura::Redirect)>,
+    reaction_auras: Vec<aura::Aura>,
+    reaction_targets: Vec<EntityId>,
+    aggro_grid: ai::AggroGrid,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct World {
     pub rules: Rules,
     /// Every roll comes from here, in a fixed order: same seed and same
@@ -813,6 +831,13 @@ pub struct World {
     stepped: usize,
     /// Strikes in flight (`AbilityDef::travel`).
     pub flights: Vec<Flight>,
+    unit_index: std::collections::HashMap<EntityId, usize>,
+    indexed_units_len: usize,
+    indexed_units_ends: Option<(EntityId, EntityId)>,
+    ability_index: std::collections::HashMap<AbilityId, usize>,
+    indexed_abilities_len: usize,
+    indexed_abilities_ends: Option<(AbilityId, AbilityId)>,
+    scratch: WorldScratch,
 }
 
 /// `Buffs` numbers effects as u32: abilities by index, other effects from here.
@@ -830,21 +855,167 @@ pub(crate) fn dist2(a: [i32; 3], b: [i32; 3]) -> i64 {
 /// `swtor_prep::combat` numbers abilities as u32; ours are hashes. The
 /// index into `World::abilities` is the bridge.
 fn slot(w: &World, id: AbilityId) -> Option<u32> {
-    w.abilities
-        .iter()
-        .position(|a| a.id == id)
-        .map(|i| i as u32)
+    w.ability_idx(id).map(|i| i as u32)
 }
 
 impl World {
+    fn rebuild_unit_index(&mut self) {
+        self.unit_index.clear();
+        let len = self.units.len();
+        if self.unit_index.capacity() < len {
+            self.unit_index.reserve(len);
+        }
+        for (i, u) in self.units.iter().enumerate() {
+            self.unit_index.entry(u.id).or_insert(i);
+        }
+        self.indexed_units_len = len;
+        self.indexed_units_ends = self
+            .units
+            .first()
+            .zip(self.units.last())
+            .map(|(a, b)| (a.id, b.id));
+    }
+
+    pub(crate) fn ensure_unit_index(&mut self) {
+        let ends = self
+            .units
+            .first()
+            .zip(self.units.last())
+            .map(|(a, b)| (a.id, b.id));
+        if self.indexed_units_len != self.units.len() || self.indexed_units_ends != ends {
+            self.rebuild_unit_index();
+        }
+    }
+
+    fn rebuild_ability_index(&mut self) {
+        self.ability_index.clear();
+        let len = self.abilities.len();
+        if self.ability_index.capacity() < len {
+            self.ability_index.reserve(len);
+        }
+        for (i, a) in self.abilities.iter().enumerate() {
+            self.ability_index.entry(a.id).or_insert(i);
+        }
+        self.indexed_abilities_len = len;
+        self.indexed_abilities_ends = self
+            .abilities
+            .first()
+            .zip(self.abilities.last())
+            .map(|(a, b)| (a.id, b.id));
+    }
+
+    pub(crate) fn ensure_ability_index(&mut self) {
+        let ends = self
+            .abilities
+            .first()
+            .zip(self.abilities.last())
+            .map(|(a, b)| (a.id, b.id));
+        if self.indexed_abilities_len != self.abilities.len() || self.indexed_abilities_ends != ends
+        {
+            self.rebuild_ability_index();
+        }
+    }
+
+    pub(crate) fn unit_idx(&self, id: EntityId) -> Option<usize> {
+        if let Some(&idx) = self.unit_index.get(&id)
+            && self.units.get(idx).is_some_and(|u| u.id == id)
+        {
+            return Some(idx);
+        }
+        self.units.iter().position(|u| u.id == id)
+    }
+
+    fn unit_idx_mut(&mut self, id: EntityId) -> Option<usize> {
+        if let Some(&idx) = self.unit_index.get(&id)
+            && self.units.get(idx).is_some_and(|u| u.id == id)
+        {
+            return Some(idx);
+        }
+        let ends = self
+            .units
+            .first()
+            .zip(self.units.last())
+            .map(|(a, b)| (a.id, b.id));
+        if self.unit_index.contains_key(&id)
+            || self.indexed_units_len != self.units.len()
+            || self.indexed_units_ends != ends
+        {
+            self.rebuild_unit_index();
+            return self
+                .unit_index
+                .get(&id)
+                .copied()
+                .filter(|&idx| self.units.get(idx).is_some_and(|u| u.id == id));
+        }
+        if let Some(pos) = self.units.iter().position(|u| u.id == id) {
+            self.rebuild_unit_index();
+            return Some(pos);
+        }
+        None
+    }
+
+    pub(crate) fn ability_idx(&self, id: AbilityId) -> Option<usize> {
+        if let Some(&idx) = self.ability_index.get(&id)
+            && self.abilities.get(idx).is_some_and(|a| a.id == id)
+        {
+            return Some(idx);
+        }
+        self.abilities.iter().position(|a| a.id == id)
+    }
+
+    pub(crate) fn ability_idx_mut(&mut self, id: AbilityId) -> Option<usize> {
+        if let Some(&idx) = self.ability_index.get(&id)
+            && self.abilities.get(idx).is_some_and(|a| a.id == id)
+        {
+            return Some(idx);
+        }
+        let ends = self
+            .abilities
+            .first()
+            .zip(self.abilities.last())
+            .map(|(a, b)| (a.id, b.id));
+        if self.ability_index.contains_key(&id)
+            || self.indexed_abilities_len != self.abilities.len()
+            || self.indexed_abilities_ends != ends
+        {
+            self.rebuild_ability_index();
+            return self
+                .ability_index
+                .get(&id)
+                .copied()
+                .filter(|&idx| self.abilities.get(idx).is_some_and(|a| a.id == id));
+        }
+        if let Some(pos) = self.abilities.iter().position(|a| a.id == id) {
+            self.rebuild_ability_index();
+            return Some(pos);
+        }
+        None
+    }
+
+    pub(crate) fn take_def_scratch(&mut self, idx: usize) -> AbilityDef {
+        match self.scratch.def_buf.take() {
+            Some(mut buf) => {
+                buf.clone_from(&self.abilities[idx]);
+                buf
+            }
+            None => self.abilities[idx].clone(),
+        }
+    }
+
+    pub(crate) fn restore_def_scratch(&mut self, def: AbilityDef) {
+        if self.scratch.def_buf.is_none() {
+            self.scratch.def_buf = Some(def);
+        }
+    }
+
     pub fn unit(&self, id: EntityId) -> Option<&Unit> {
-        self.units.iter().find(|u| u.id == id)
+        self.unit_idx(id).map(|idx| &self.units[idx])
     }
     fn unit_mut(&mut self, id: EntityId) -> Option<&mut Unit> {
-        self.units.iter_mut().find(|u| u.id == id)
+        self.unit_idx_mut(id).map(|idx| &mut self.units[idx])
     }
     pub fn ability(&self, id: AbilityId) -> Option<&AbilityDef> {
-        self.abilities.iter().find(|a| a.id == id)
+        self.ability_idx(id).map(|idx| &self.abilities[idx])
     }
 
     /// A unit's cooldown on an ability while it runs: when the ability is
@@ -877,6 +1048,8 @@ impl World {
     /// One tick: intents in the order given (the host's order in co-op),
     /// then casts, buffs and resources move on.
     pub fn step(&mut self, intents: &[(EntityId, Intent)]) {
+        self.ensure_unit_index();
+        self.ensure_ability_index();
         // What happened between steps (a buff cancelled from the HUD, a
         // kit's passives armed) is reported with this step.
         self.events.drain(..self.stepped.min(self.events.len()));
@@ -897,12 +1070,15 @@ impl World {
         // Then every enemy, in a fixed order, through the same rules.
         ai::act(self);
         let now = self.now;
-        let mut fired = vec![];
+        let mut fired = std::mem::take(&mut self.scratch.fired);
+        fired.clear();
         for u in &mut self.units {
             u.resource.advance(now);
-            fired.extend(u.caster.advance(now));
+            if u.caster.activating.is_some() {
+                fired.extend(u.caster.advance(now));
+            }
         }
-        for e in fired {
+        for e in fired.drain(..) {
             match e {
                 CastEvent::Fired {
                     ability,
@@ -916,17 +1092,19 @@ impl World {
                     target,
                     ..
                 } => {
-                    let def = self.abilities[ability as usize].clone();
+                    let def = self.take_def_scratch(ability as usize);
                     // A channel whose target has fallen stops
                     // (`AbilityCancel` in its record's `Else`).
                     if def.range > 0
                         && target
                             .is_some_and(|t| !self.unit(EntityId(t)).is_some_and(|u| u.alive()))
                     {
+                        self.restore_def_scratch(def);
                         self.cancel_cast(EntityId(caster));
                         continue;
                     }
                     self.launch(EntityId(caster), &def, target.map(EntityId), None);
+                    self.restore_def_scratch(def);
                 }
                 CastEvent::Broken {
                     ability, caster, ..
@@ -943,6 +1121,7 @@ impl World {
                 }
             }
         }
+        self.scratch.fired = fired;
         for u in &mut self.units {
             if u.caster.activating.is_none() {
                 u.cast_origin = None;
@@ -963,23 +1142,78 @@ impl World {
     /// drains, once `tuning::OUT_OF_COMBAT_DELAY_MS` have passed since the
     /// last enemy let go.
     fn track_combat(&mut self, now: Ms) {
-        let engaged: Vec<bool> = self
-            .units
-            .iter()
-            .map(|u| u.alive() && self.in_combat(u.id))
-            .collect();
-        let mut left = Vec::new();
-        let mut entered = Vec::new();
-        for (u, engaged) in self.units.iter_mut().zip(engaged) {
-            if u.in_combat && !engaged {
+        self.ensure_unit_index();
+        let n = self.units.len();
+        let mut engaged = std::mem::take(&mut self.scratch.combat_engaged);
+        engaged.clear();
+        engaged.resize(n, false);
+        let mut stale = false;
+        let mut checked_missing = false;
+        for u in &self.units {
+            if !u.alive() {
+                continue;
+            }
+            let Some(tid) = u.target else {
+                continue;
+            };
+            if let Some(&tidx) = self.unit_index.get(&tid) {
+                if let Some(tu) = self.units.get(tidx)
+                    && tu.id == tid
+                {
+                    if tu.alive() && tu.hostile != u.hostile {
+                        engaged[tidx] = true;
+                    }
+                } else {
+                    stale = true;
+                    break;
+                }
+            } else if !checked_missing {
+                checked_missing = true;
+                if self.units.iter().any(|x| {
+                    !self
+                        .unit_index
+                        .get(&x.id)
+                        .is_some_and(|&idx| self.units.get(idx).is_some_and(|y| y.id == x.id))
+                }) {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        if stale {
+            self.rebuild_unit_index();
+            engaged.fill(false);
+            for u in &self.units {
+                if !u.alive() {
+                    continue;
+                }
+                let Some(tid) = u.target else {
+                    continue;
+                };
+                if let Some(&tidx) = self.unit_index.get(&tid)
+                    && let Some(tu) = self.units.get(tidx)
+                    && tu.id == tid
+                    && tu.alive()
+                    && tu.hostile != u.hostile
+                {
+                    engaged[tidx] = true;
+                }
+            }
+        }
+        let mut left = std::mem::take(&mut self.scratch.combat_left);
+        left.clear();
+        let mut entered = std::mem::take(&mut self.scratch.combat_entered);
+        entered.clear();
+        for (u, &eng) in self.units.iter_mut().zip(engaged.iter()) {
+            if u.in_combat && !eng {
                 u.left_combat_at = now;
                 left.push(u.id);
             }
-            if !u.in_combat && engaged {
+            if !u.in_combat && eng {
                 entered.push(u.id);
             }
-            u.in_combat = engaged;
-            if engaged || !u.alive() || u.brain.is_some() || u.hostile {
+            u.in_combat = eng;
+            if eng || !u.alive() || u.brain.is_some() || u.hostile {
                 continue;
             }
             if now.saturating_sub(u.left_combat_at) < tuning::OUT_OF_COMBAT_DELAY_MS {
@@ -995,13 +1229,19 @@ impl World {
                 u.resource.current = (u.resource.current - loss).max(0);
             }
         }
-        for who in left {
+        for &who in &left {
             self.events.push(Event::LeftCombat { who });
             self.react(who, aura::On::ExitCombat, reaction::Ctx::default());
         }
-        for who in entered {
+        for &who in &entered {
             self.react(who, aura::On::EnterCombat, reaction::Ctx::default());
         }
+        engaged.clear();
+        left.clear();
+        entered.clear();
+        self.scratch.combat_engaged = engaged;
+        self.scratch.combat_left = left;
+        self.scratch.combat_entered = entered;
     }
 
     /// Whether `who` is currently engaged in combat with any living opposing unit.
@@ -1035,7 +1275,12 @@ impl World {
     }
 
     fn tick_periodics(&mut self, now: Ms) {
-        let mut due = Vec::new();
+        if self.periodics.is_empty() {
+            return;
+        }
+        self.ensure_unit_index();
+        let mut due = std::mem::take(&mut self.scratch.periodics_due);
+        due.clear();
         for inst in &mut self.periodics {
             if now >= inst.next_tick && now <= inst.ends {
                 due.push(*inst);
@@ -1043,10 +1288,20 @@ impl World {
             }
         }
         let units = &self.units;
+        let unit_index = &self.unit_index;
         self.periodics.retain(|inst| {
-            now < inst.ends && units.iter().any(|u| u.id == inst.target && u.alive())
+            if now >= inst.ends {
+                return false;
+            }
+            if let Some(&idx) = unit_index.get(&inst.target)
+                && let Some(u) = units.get(idx)
+                && u.id == inst.target
+            {
+                return u.alive();
+            }
+            units.iter().any(|u| u.id == inst.target && u.alive())
         });
-        for inst in due {
+        for &inst in &due {
             if !self.unit(inst.target).is_some_and(|u| u.alive()) {
                 continue;
             }
@@ -1066,11 +1321,19 @@ impl World {
                     critical: false,
                 });
                 self.record_heal_threat(inst.source, after - before);
-                self.after_heal(inst.source, inst.target, inst.ability, after - before, false);
+                self.after_heal(
+                    inst.source,
+                    inst.target,
+                    inst.ability,
+                    after - before,
+                    false,
+                );
             } else {
                 self.periodic_hit(inst);
             }
         }
+        due.clear();
+        self.scratch.periodics_due = due;
     }
 
     /// One tick of damage over time (or a proc's strike): resolved as a
@@ -1188,21 +1451,24 @@ impl World {
         let Some(by_hostile) = by_hostile else { return };
         // SWTOR: a heal makes half its healing in threat, shared evenly
         // between every enemy in combat, not given whole to each.
-        let engaged = |u: &Unit| {
-            u.alive() && u.hostile != by_hostile && u.target.is_some() && u.brain.is_some()
-        };
-        let enemies = self.units.iter().filter(|u| engaged(u)).count() as i64;
+        let targets = &mut self.scratch.heal_threat_targets;
+        targets.clear();
+        for (idx, u) in self.units.iter().enumerate() {
+            if u.alive() && u.hostile != by_hostile && u.target.is_some() && u.brain.is_some() {
+                targets.push(idx);
+            }
+        }
+        let enemies = targets.len() as i64;
         if enemies == 0 {
             return;
         }
         let threat = amount / 2 / enemies;
-        for u in &mut self.units {
-            if engaged(u)
-                && let Some(brain) = &mut u.brain
-            {
+        for &idx in targets.iter() {
+            if let Some(brain) = &mut self.units[idx].brain {
                 brain.add_threat(by, threat);
             }
         }
+        targets.clear();
     }
 
     fn apply(&mut self, who: EntityId, intent: &Intent) {
@@ -1596,12 +1862,16 @@ impl World {
             ]),
             _ => None,
         };
-        let mut def = self.ability(ability).unwrap().clone();
+        let Some(idx) = self.ability_idx_mut(ability) else {
+            return Err(Refusal::UnknownAbility);
+        };
+        let mut def = self.take_def_scratch(idx);
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
+            self.restore_def_scratch(def);
             return Err(Refusal::Busy);
         }
-        let idx = slot(self, ability).unwrap();
+        let idx = idx as u32;
         let now = self.now;
         // Talents and passives change its cost, cooldown, cast time and
         // global cooldown.
@@ -1620,9 +1890,13 @@ impl World {
         let pace = u.pace;
         // The cast first: its own check would see the cooldown as running.
         if let Some(act) = def.activation {
-            u.caster
+            if u.caster
                 .start(now, idx, target.map(|t| t.0), act, def.interruptible, pace)
-                .map_err(|_| Refusal::Busy)?;
+                .is_err()
+            {
+                self.restore_def_scratch(def);
+                return Err(Refusal::Busy);
+            }
             u.cast_origin = Some(u.position);
             u.cast_pushbacks = 0;
         }
@@ -1684,6 +1958,7 @@ impl World {
         if def.activation.is_none() {
             self.launch(who, &def, target, ground_cm);
         }
+        self.restore_def_scratch(def);
         Ok(())
     }
 
@@ -1771,15 +2046,14 @@ impl World {
 
     /// Charges coming back as their recharge runs out.
     fn recharge(&mut self, now: Ms) {
-        let maxes: Vec<(u32, Ms)> = self
-            .abilities
-            .iter()
-            .map(|d| d.charges.map_or((0, 0), |(_, max, r)| (max, r)))
-            .collect();
+        let abilities = &self.abilities;
         for u in &mut self.units {
             let pace = u.pace;
             for e in &mut u.charges {
-                let (max, recharge) = maxes.get(e.0 as usize).copied().unwrap_or((0, 0));
+                let (max, recharge) = abilities
+                    .get(e.0 as usize)
+                    .and_then(|d| d.charges)
+                    .map_or((0, 0), |(_, max, r)| (max, r));
                 while e.2 > 0 && now >= e.2 {
                     e.1 = (e.1 + 1).min(max);
                     e.2 = if e.1 < max && recharge > 0 {
@@ -1827,113 +2101,140 @@ impl World {
         if self.flights.is_empty() {
             return;
         }
-        let (due, rest): (Vec<Flight>, Vec<Flight>) =
-            self.flights.drain(..).partition(|f| f.at <= now);
-        self.flights = rest;
-        for f in due {
+        let mut due = std::mem::take(&mut self.scratch.flights_due);
+        due.clear();
+        self.flights.retain(|f| {
+            if f.at <= now {
+                due.push(f.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for f in due.drain(..) {
             if !self.unit(f.by).is_some_and(|u| u.alive()) {
                 continue;
             }
-            if let Some(def) = self.ability(f.ability).cloned() {
+            if let Some(idx) = self.ability_idx_mut(f.ability) {
+                let def = self.take_def_scratch(idx);
                 self.land_with_ground(f.by, &def, Some(f.target), None);
+                self.restore_def_scratch(def);
             }
         }
+        self.scratch.flights_due = due;
     }
 
-    fn collect_aoe_targets(
-        &self,
+    fn collect_aoe_targets_into(
+        &mut self,
         by: EntityId,
         def: &AbilityDef,
         primary: Option<EntityId>,
         ground_cm: Option<[i32; 3]>,
-    ) -> Vec<EntityId> {
-        let Some(me) = self.unit(by) else {
-            return Vec::new();
+    ) {
+        self.scratch.aoe_targets.clear();
+        let Some(me_idx) = self.unit_idx(by) else {
+            return;
         };
+        let me_pos = self.units[me_idx].position;
+        let me_hostile = self.units[me_idx].hostile;
+        let me_facing_deg = self.units[me_idx].facing_deg;
+        let primary_pos = primary.and_then(|t| self.unit(t)).map(|u| u.position);
         match def.aoe {
-            AoE::None => primary.into_iter().collect(),
+            AoE::None => {
+                if let Some(p) = primary {
+                    self.scratch.aoe_targets.push(p);
+                }
+            }
             AoE::Sphere {
                 radius_cm,
                 max_targets,
             } => {
-                let center = primary
-                    .and_then(|t| self.unit(t))
-                    .map_or(me.position, |u| u.position);
+                let center = primary_pos.unwrap_or(me_pos);
                 let r2 = i64::from(radius_cm).pow(2);
-                let mut list: Vec<(i64, EntityId)> = self
-                    .units
-                    .iter()
-                    .filter(|u| u.alive() && me.opposes(u))
-                    .map(|u| (dist2(u.position, center), u.id))
-                    .filter(|(d2, _)| *d2 <= r2)
-                    .collect();
+                let list = &mut self.scratch.aoe_candidates;
+                list.clear();
+                for u in &self.units {
+                    if u.alive() && u.hostile != me_hostile {
+                        let d2 = dist2(u.position, center);
+                        if d2 <= r2 {
+                            list.push((d2, u.id));
+                        }
+                    }
+                }
                 list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
                 list.truncate(usize::from(max_targets.max(1)));
-                list.into_iter().map(|(_, id)| id).collect()
+                self.scratch
+                    .aoe_targets
+                    .extend(list.iter().map(|&(_, id)| id));
+                list.clear();
             }
             AoE::GroundCircle {
                 radius_cm,
                 max_targets,
             } => {
-                let center = ground_cm
-                    .or_else(|| primary.and_then(|t| self.unit(t)).map(|u| u.position))
-                    .unwrap_or(me.position);
+                let center = ground_cm.or(primary_pos).unwrap_or(me_pos);
                 let r2 = i64::from(radius_cm).pow(2);
-                let mut list: Vec<(i64, EntityId)> = self
-                    .units
-                    .iter()
-                    .filter(|u| u.alive() && me.opposes(u))
-                    .map(|u| (dist2(u.position, center), u.id))
-                    .filter(|(d2, _)| *d2 <= r2)
-                    .collect();
+                let list = &mut self.scratch.aoe_candidates;
+                list.clear();
+                for u in &self.units {
+                    if u.alive() && u.hostile != me_hostile {
+                        let d2 = dist2(u.position, center);
+                        if d2 <= r2 {
+                            list.push((d2, u.id));
+                        }
+                    }
+                }
                 list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
                 list.truncate(usize::from(max_targets.max(1)));
-                list.into_iter().map(|(_, id)| id).collect()
+                self.scratch
+                    .aoe_targets
+                    .extend(list.iter().map(|&(_, id)| id));
+                list.clear();
             }
             AoE::Cone {
                 range_cm,
                 half_arc_deg,
                 max_targets,
             } => {
-                let dir_vec = primary
-                    .and_then(|t| self.unit(t))
-                    .map(|u| {
-                        [
-                            (u.position[0] - me.position[0]) as f32,
-                            (u.position[1] - me.position[1]) as f32,
-                        ]
-                    })
+                let dir_vec = primary_pos
+                    .map(|p| [(p[0] - me_pos[0]) as f32, (p[1] - me_pos[1]) as f32])
                     .filter(|v| v[0] * v[0] + v[1] * v[1] > 1.0)
                     .unwrap_or_else(|| {
-                        let rad = (me.facing_deg as f32).to_radians();
+                        let rad = (me_facing_deg as f32).to_radians();
                         [rad.sin(), rad.cos()]
                     });
                 let len = (dir_vec[0] * dir_vec[0] + dir_vec[1] * dir_vec[1]).sqrt();
                 let (fx, fy) = (dir_vec[0] / len, dir_vec[1] / len);
                 let cos_min = (f32::from(half_arc_deg).to_radians()).cos();
                 let r2 = i64::from(range_cm).pow(2);
-                let mut list: Vec<(i64, EntityId)> = self
-                    .units
-                    .iter()
-                    .filter(|u| u.alive() && me.opposes(u))
-                    .filter_map(|u| {
-                        let ox = (u.position[0] - me.position[0]) as i64;
-                        let oy = (u.position[1] - me.position[1]) as i64;
-                        let d2 = ox * ox + oy * oy;
-                        if d2 > r2 {
-                            return None;
-                        }
-                        if d2 == 0 {
-                            return Some((0, u.id));
-                        }
-                        let d = (d2 as f32).sqrt();
-                        let dot = (ox as f32 * fx + oy as f32 * fy) / d;
-                        (dot >= cos_min).then_some((d2, u.id))
-                    })
-                    .collect();
+                let list = &mut self.scratch.aoe_candidates;
+                list.clear();
+                for u in &self.units {
+                    if !u.alive() || u.hostile == me_hostile {
+                        continue;
+                    }
+                    let ox = (u.position[0] - me_pos[0]) as i64;
+                    let oy = (u.position[1] - me_pos[1]) as i64;
+                    let d2 = ox * ox + oy * oy;
+                    if d2 > r2 {
+                        continue;
+                    }
+                    if d2 == 0 {
+                        list.push((0, u.id));
+                        continue;
+                    }
+                    let d = (d2 as f32).sqrt();
+                    let dot = (ox as f32 * fx + oy as f32 * fy) / d;
+                    if dot >= cos_min {
+                        list.push((d2, u.id));
+                    }
+                }
                 list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
                 list.truncate(usize::from(max_targets.max(1)));
-                list.into_iter().map(|(_, id)| id).collect()
+                self.scratch
+                    .aoe_targets
+                    .extend(list.iter().map(|&(_, id)| id));
+                list.clear();
             }
         }
     }
@@ -1946,8 +2247,8 @@ impl World {
         ground_cm: Option<[i32; 3]>,
     ) {
         if def.aoe != AoE::None && def.heal.is_none() {
-            let targets = self.collect_aoe_targets(by, def, target, ground_cm);
-            if targets.is_empty() {
+            self.collect_aoe_targets_into(by, def, target, ground_cm);
+            if self.scratch.aoe_targets.is_empty() {
                 if def.builds > 0
                     && let Some(u) = self.unit_mut(by)
                 {
@@ -1959,15 +2260,13 @@ impl World {
                 });
                 return;
             }
-            for (i, t) in targets.into_iter().enumerate() {
-                let mut single = def.clone();
-                if i > 0 {
-                    // Builders and self-regen only trigger once per cast, not per AoE target.
-                    single.builds = 0;
-                    single.regen = 0;
-                    single.leap = false;
-                }
-                self.land(by, &single, Some(t));
+            let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
+            for (i, &t) in targets.iter().enumerate() {
+                self.land_inner(by, def, Some(t), i == 0);
+            }
+            targets.clear();
+            if targets.capacity() >= self.scratch.aoe_targets.capacity() {
+                self.scratch.aoe_targets = targets;
             }
             return;
         }
@@ -2067,13 +2366,34 @@ impl World {
     }
 
     fn land(&mut self, by: EntityId, def: &AbilityDef, target: Option<EntityId>) {
+        self.land_inner(by, def, target, true);
+    }
+
+    fn land_inner(
+        &mut self,
+        by: EntityId,
+        def: &AbilityDef,
+        target: Option<EntityId>,
+        primary_caster_effects: bool,
+    ) {
         let now = self.now;
-        if def.regen > 0
+        let regen = if primary_caster_effects { def.regen } else { 0 };
+        let builds = if primary_caster_effects {
+            def.builds
+        } else {
+            0
+        };
+        let leap = if primary_caster_effects {
+            def.leap
+        } else {
+            false
+        };
+        if regen > 0
             && let Some(u) = self.unit_mut(by)
             && u.alive()
         {
             let before = u.hp;
-            u.hp = (u.hp + u.max_hp * i64::from(def.regen) / 1_000).min(u.max_hp);
+            u.hp = (u.hp + u.max_hp * i64::from(regen) / 1_000).min(u.max_hp);
             let amount = u.hp - before;
             self.events.push(Event::Healed {
                 by,
@@ -2083,10 +2403,10 @@ impl World {
                 critical: false,
             });
         }
-        if def.builds > 0
+        if builds > 0
             && let Some(u) = self.unit_mut(by)
         {
-            u.resource.gain(def.builds)
+            u.resource.gain(builds)
         }
         // Its buffs on its user go on whatever it strikes; those for its
         // group, companion or master go to them.
@@ -2138,7 +2458,7 @@ impl World {
             }
         }
         // A leap carries the user to just short of its target.
-        if def.leap
+        if leap
             && let (Some(from), Some(to)) = (
                 self.unit(by).map(|u| u.position),
                 self.unit(t).map(|u| u.position),
@@ -2189,9 +2509,9 @@ impl World {
                 &mut self.rng,
             );
             let amount = self.aura_scaled_heal(by, t, amount);
-            let amount =
-                amount * i64::from(1_000 + self.meta(by, def.id, aura::MetaStat::Healing)).max(0)
-                    / 1_000;
+            let amount = amount
+                * i64::from(1_000 + self.meta(by, def.id, aura::MetaStat::Healing)).max(0)
+                / 1_000;
             let (before, after) = {
                 let u = self.unit_mut(t).unwrap();
                 let before = u.hp;
@@ -2272,7 +2592,7 @@ impl World {
             damage_type: def.damage_type,
             damage: self.unit(by).map_or(def.damage, |u| {
                 // A taunted unit deals less damage to anyone but its taunter.
-                let amount = u.damage_of(&def);
+                let amount = u.damage_of(def);
                 match u.brain.as_ref().and_then(|b| b.forced) {
                     Some((on, until)) if self.now < until && on != t => {
                         amount * (100 - TAUNT_DAMAGE_CUT) / 100
@@ -2403,7 +2723,7 @@ impl World {
         }
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
-            self.follow_up_strikes(by, t, &def, guard);
+            self.follow_up_strikes(by, t, def, guard);
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
@@ -2531,14 +2851,20 @@ impl World {
         }
         // Redirects: each guardian in reach takes its share.
         let from_player = self.unit(by).is_some_and(|u| u.brain.is_none());
-        let guards: Vec<(EntityId, aura::Redirect)> = self
-            .auras
-            .iter()
-            .filter(|a| a.target == on && a.ends > now && a.source != on && a.source != by)
-            .filter_map(|a| a.def.redirect.map(|r| (a.source, r)))
-            .collect();
+        let mut guards = std::mem::take(&mut self.scratch.deflect_guards);
+        guards.clear();
+        for a in &self.auras {
+            if a.target == on
+                && a.ends > now
+                && a.source != on
+                && a.source != by
+                && let Some(r) = a.def.redirect
+            {
+                guards.push((a.source, r));
+            }
+        }
         let at = self.unit(on).map(|u| u.position);
-        for (guardian, r) in guards {
+        for &(guardian, r) in &guards {
             if left <= 0 || (r.players && !from_player) {
                 continue;
             }
@@ -2572,6 +2898,10 @@ impl World {
             if died {
                 self.falls(guardian, by);
             }
+        }
+        guards.clear();
+        if guards.capacity() >= self.scratch.deflect_guards.capacity() {
+            self.scratch.deflect_guards = guards;
         }
         left
     }
@@ -2815,3 +3145,560 @@ impl play::rotation::View for View<'_> {
 mod aura_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod m1_tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    static ALLOC_TEST_MUTEX: Mutex<()> = Mutex::new(());
+    static ALLOC_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static ALLOC_OWNER_TID: AtomicU64 = AtomicU64::new(0);
+    static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(unix)]
+    #[inline]
+    fn current_tid() -> u64 {
+        unsafe extern "C" {
+            fn pthread_self() -> usize;
+        }
+        unsafe { pthread_self() as u64 }
+    }
+
+    #[cfg(not(unix))]
+    #[inline]
+    fn current_tid() -> u64 {
+        1
+    }
+
+    struct CountingAlloc;
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if ALLOC_ACTIVE.load(Ordering::Relaxed)
+                && ALLOC_OWNER_TID.load(Ordering::Relaxed) == current_tid()
+            {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if ALLOC_ACTIVE.load(Ordering::Relaxed)
+                && ALLOC_OWNER_TID.load(Ordering::Relaxed) == current_tid()
+            {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if ALLOC_ACTIVE.load(Ordering::Relaxed)
+                && ALLOC_OWNER_TID.load(Ordering::Relaxed) == current_tid()
+            {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+            }
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    struct AllocScope {
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl AllocScope {
+        fn start() -> Self {
+            let guard = ALLOC_TEST_MUTEX.lock().unwrap();
+            ALLOC_COUNT.store(0, Ordering::SeqCst);
+            ALLOC_BYTES.store(0, Ordering::SeqCst);
+            ALLOC_OWNER_TID.store(current_tid(), Ordering::SeqCst);
+            ALLOC_ACTIVE.store(true, Ordering::SeqCst);
+            Self { _guard: guard }
+        }
+
+        fn counts(&self) -> (usize, usize) {
+            (
+                ALLOC_COUNT.load(Ordering::SeqCst),
+                ALLOC_BYTES.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl Drop for AllocScope {
+        fn drop(&mut self) {
+            ALLOC_ACTIVE.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn world_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<World>();
+    }
+
+    #[test]
+    fn self_healing_lookups_handle_direct_external_mutations() {
+        let mut w = World::default();
+        let u1 = EntityId(1);
+        let u2 = EntityId(2);
+        let u3 = EntityId(3);
+        let u4 = EntityId(4);
+        let a1 = AbilityId(101);
+        let a2 = AbilityId(102);
+        let a3 = AbilityId(103);
+        let a4 = AbilityId(104);
+
+        w.units.push(Unit::new(u1, 1_000, [0, 0, 0], false));
+        w.units.push(Unit::new(u2, 2_000, [100, 0, 0], true));
+        w.abilities.push(AbilityDef::instant(a1, 100, 500));
+        w.abilities.push(AbilityDef::instant(a2, 200, 500));
+        w.step(&[]);
+
+        // Direct push without calling `step`: `&self` and `&mut self` lookups must find them immediately.
+        w.units.push(Unit::new(u3, 3_000, [200, 0, 0], true));
+        w.abilities.push(AbilityDef::instant(a3, 300, 500));
+        assert_eq!(w.unit(u3).unwrap().max_hp, 3_000);
+        assert_eq!(w.ability(a3).unwrap().damage, 300);
+        assert_eq!(slot(&w, a3), Some(2));
+        assert_eq!(w.unit_mut(u3).unwrap().hp, 3_000);
+
+        // Swap units & abilities in-place without changing lengths.
+        w.units.swap(0, 2);
+        w.abilities.swap(0, 2);
+        assert_eq!(w.unit(u1).unwrap().max_hp, 1_000);
+        assert_eq!(w.unit(u3).unwrap().max_hp, 3_000);
+        assert_eq!(w.ability(a1).unwrap().damage, 100);
+        assert_eq!(w.ability(a3).unwrap().damage, 300);
+        assert_eq!(slot(&w, a1), Some(2));
+        assert_eq!(slot(&w, a3), Some(0));
+
+        // Replace middle element in-place (same length and same ends).
+        w.units[1] = Unit::new(u4, 4_000, [300, 0, 0], false);
+        w.abilities[1] = AbilityDef::instant(a4, 400, 500);
+        assert!(w.unit(u2).is_none(), "removed unit must never alias");
+        assert!(w.ability(a2).is_none(), "removed ability must never alias");
+        assert_eq!(w.unit(u4).unwrap().max_hp, 4_000);
+        assert_eq!(w.ability(a4).unwrap().damage, 400);
+        assert_eq!(slot(&w, a4), Some(1));
+
+        // Mutating lookups repair the index cleanly.
+        assert!(w.unit_mut(u2).is_none());
+        assert_eq!(w.unit_mut(u4).unwrap().hp, 4_000);
+        w.move_cooldown(u4, a4, None);
+        w.move_cooldown_share(u4, a4, -500);
+
+        // Sync index via step, then replace interior element in-place (preserving len and ends)
+        // and immediately call `step` / `track_combat` before calling `unit_mut` on the new ID.
+        w.step(&[]);
+        let u5 = EntityId(5);
+        let mut replacement = Unit::new(u5, 5_000, [10_000, 0, 0], false);
+        replacement.hostile = false;
+        w.units[1] = replacement;
+        w.units[0].target = Some(u5);
+        w.step(&[]);
+        assert!(
+            w.unit(u5).unwrap().in_combat,
+            "interior in-place unit replacement must self-heal in track_combat/step"
+        );
+    }
+
+    fn brute_force_in_combat(w: &World, who: EntityId) -> bool {
+        let Some(me) = w.units.iter().find(|u| u.id == who) else {
+            return false;
+        };
+        w.units
+            .iter()
+            .any(|u| u.alive() && u.hostile != me.hostile && u.target == Some(who))
+    }
+
+    fn brute_force_aggro_target(w: &World, idx: usize) -> Option<EntityId> {
+        let me = &w.units[idx];
+        let b = me.brain.as_ref()?;
+        if !me.alive() || b.aggro <= 0 {
+            return None;
+        }
+        let leash_sq = (b.leash as i64).pow(2);
+        let aggro_sq = (b.aggro as i64).pow(2);
+        let stealth_aggro_sq = ((b.aggro / 2) as i64).pow(2);
+        w.units
+            .iter()
+            .filter(|u| {
+                u.alive() && u.hostile != me.hostile && dist2(u.position, b.home) <= leash_sq
+            })
+            .map(|u| (dist2(u.position, me.position), u.stealthed, u.id))
+            .filter(|&(d, stealthed, _)| {
+                let lim = if stealthed {
+                    stealth_aggro_sq
+                } else {
+                    aggro_sq
+                };
+                d <= lim
+            })
+            .min_by_key(|&(d, _, id)| (d, id))
+            .map(|(_, _, id)| id)
+    }
+
+    #[test]
+    fn spatial_aggro_and_o_n_combat_match_brute_force_reference() {
+        let mut w = World::default();
+        let strike_id = AbilityId(1);
+        let dot_id = AbilityId(2);
+        let hot_id = AbilityId(3);
+        let aoe_id = AbilityId(4);
+
+        let mut strike = AbilityDef::instant(strike_id, 500, 1_000);
+        strike.cooldown = 1_500;
+        strike.travel = Some(Travel {
+            ms: 50,
+            cm_per_s: 0,
+        });
+
+        let mut dot = AbilityDef::instant(dot_id, 200, 1_500);
+        dot.cooldown = 2_000;
+        dot.periodic = Some(PeriodicEffect {
+            tick_amount: 100,
+            interval_ms: 100,
+            duration_ms: 1_000,
+            is_heal: false,
+        });
+
+        let mut hot = AbilityDef::healing(
+            hot_id,
+            Heal {
+                coefficient: 1.0,
+                standard_health: 1_000.0,
+                share: (0.2, 0.2),
+            },
+            2_000,
+        );
+        hot.cooldown = 2_000;
+        hot.periodic = Some(PeriodicEffect {
+            tick_amount: 150,
+            interval_ms: 100,
+            duration_ms: 1_000,
+            is_heal: true,
+        });
+
+        let mut aoe = AbilityDef::instant(aoe_id, 300, 1_500);
+        aoe.cooldown = 2_000;
+        aoe.aoe = AoE::Sphere {
+            radius_cm: 800,
+            max_targets: 4,
+        };
+
+        w.abilities = vec![strike, dot, hot, aoe];
+
+        // Mixed-faction AI + players across negative/positive coords, stealth, distant aggro, ties, large aggro.
+        for i in 0..40u32 {
+            let x = ((i as i32 % 8) - 4) * 900;
+            let y = ((i as i32 / 8) - 2) * 900;
+            let mut u = Unit::new(EntityId(100 + i), 100_000, [x, y, 0], false);
+            u.stealthed = i % 5 == 0;
+            if i % 3 == 0 {
+                // Friendly AI unit so opposing AI units can move during `ai::act`.
+                let aggro = if i % 6 == 0 { 3_500 } else { 1_200 };
+                u.brain = Some(ai::Brain::swtor(
+                    [x, y, 0],
+                    vec![strike_id, aoe_id],
+                    400,
+                    aggro,
+                    None,
+                ));
+            }
+            w.units.push(u);
+        }
+        for i in 0..40u32 {
+            let x = ((i as i32 % 8) - 4) * 900 + 250;
+            let y = ((i as i32 / 8) - 2) * 900 + 250;
+            let mut u = Unit::new(EntityId(200 + i), 100_000, [x, y, 0], true);
+            let aggro = match i % 4 {
+                0 => 0,      // zero aggro
+                1 => 600,    // clamped cell_size = 1_000
+                2 => 4_200,  // r_cells = 1 or 2
+                _ => 12_500, // large aggro (> 10_000 clamp)
+            };
+            u.brain = Some(ai::Brain::swtor(
+                [x, y, 0],
+                vec![strike_id, dot_id],
+                400,
+                aggro,
+                None,
+            ));
+            w.units.push(u);
+        }
+
+        // Distant combat pair 50,000 cm apart: `in_combat` has no distance cap.
+        let mut far_friend = Unit::new(EntityId(900), 100_000, [-25_000, 0, 0], false);
+        far_friend.target = Some(EntityId(901));
+        let mut far_foe = Unit::new(EntityId(901), 100_000, [25_000, 0, 0], true);
+        far_foe.target = Some(EntityId(900));
+        w.units.push(far_friend);
+        w.units.push(far_foe);
+
+        // Verify aggro selection on every idle AI unit against brute-force reference before mutations.
+        let mut grid = ai::AggroGrid::default();
+        assert!(grid.rebuild(&w.units));
+        let mut w_for_ref = w.clone();
+        // Run single-step AI on an idle copy and check every newly acquired target against brute force.
+        for idx in 0..w_for_ref.units.len() {
+            if w_for_ref.units[idx].brain.is_some()
+                && w_for_ref.units[idx].target.is_none()
+                && w_for_ref.units[idx].alive()
+            {
+                let expected = brute_force_aggro_target(&w_for_ref, idx);
+                // Temporarily isolate only this unit's aggro selection via a single-turn copy:
+                let mut single = w_for_ref.clone();
+                // Keep units stationary for pure aggro comparison on the initial frame.
+                for u in &mut single.units {
+                    if let Some(b) = &mut u.brain {
+                        b.ready_at = Ms::MAX;
+                    }
+                }
+                if let Some(b) = &mut single.units[idx].brain {
+                    b.ready_at = Ms::MAX;
+                }
+                ai::act(&mut single);
+                assert_eq!(
+                    single.units[idx].target, expected,
+                    "aggro mismatch at unit index {idx}"
+                );
+            }
+        }
+        w_for_ref.units.clear();
+
+        // Run multi-tick simulation with DoTs, HoTs, AoE, heal threat, and direct `units.push`.
+        for tick in 0..30 {
+            let mut intents = Vec::new();
+            if tick == 0 {
+                intents.push((
+                    EntityId(101),
+                    Intent::Use {
+                        ability: dot_id,
+                        aim: Aim::Target(EntityId(201)),
+                    },
+                ));
+                intents.push((
+                    EntityId(102),
+                    Intent::Use {
+                        ability: hot_id,
+                        aim: Aim::Target(EntityId(101)),
+                    },
+                ));
+                intents.push((
+                    EntityId(104),
+                    Intent::Use {
+                        ability: aoe_id,
+                        aim: Aim::Target(EntityId(202)),
+                    },
+                ));
+            }
+            if tick == 10 {
+                // External direct push mid-combat.
+                let mut extra = Unit::new(EntityId(999), 80_000, [500, 500, 0], true);
+                extra.brain = Some(ai::Brain::swtor(
+                    [500, 500, 0],
+                    vec![strike_id],
+                    400,
+                    2_500,
+                    None,
+                ));
+                w.units.push(extra);
+            }
+            w.step(&intents);
+            for u in &w.units {
+                let expected_combat = u.alive() && brute_force_in_combat(&w, u.id);
+                assert_eq!(
+                    u.in_combat, expected_combat,
+                    "in_combat mismatch for {:?} at tick {tick}",
+                    u.id
+                );
+            }
+        }
+        assert!(w.unit(EntityId(900)).unwrap().in_combat);
+        assert!(w.unit(EntityId(901)).unwrap().in_combat);
+        assert!(w.unit(EntityId(999)).is_some());
+    }
+
+    #[test]
+    fn zero_steady_state_allocations_in_64_unit_combat_with_periodics() {
+        let mut w = World::default();
+        let instant_hit = AbilityId(10);
+        let aoe_hit = AbilityId(11);
+        let bolt = AbilityId(12);
+
+        let mut hit_def = AbilityDef::instant(instant_hit, 100, 2_000);
+        hit_def.cooldown = 1_000;
+        let mut aoe_def = AbilityDef::instant(aoe_hit, 50, 2_000);
+        aoe_def.cooldown = 1_500;
+        aoe_def.aoe = AoE::Sphere {
+            radius_cm: 600,
+            max_targets: 4,
+        };
+        let mut bolt_def = AbilityDef::instant(bolt, 80, 2_000);
+        bolt_def.cooldown = 1_000;
+        bolt_def.travel = Some(Travel {
+            ms: 50,
+            cm_per_s: 0,
+        });
+        w.abilities = vec![hit_def, aoe_def, bolt_def];
+
+        // 32 friendly units + 32 hostile AI units = 64 units in active combat.
+        for i in 0..32u32 {
+            let x = (i as i32 % 8) * 300;
+            let y = (i as i32 / 8) * 300;
+            let mut f = Unit::new(EntityId(1 + i), 10_000_000, [x, y, 0], false);
+            f.target = Some(EntityId(101 + i));
+            w.units.push(f);
+
+            let mut e = Unit::new(EntityId(101 + i), 10_000_000, [x + 100, y, 0], true);
+            e.target = Some(EntityId(1 + i));
+            let mut brain = ai::Brain::swtor(
+                [x + 100, y, 0],
+                vec![instant_hit, bolt, aoe_hit],
+                500,
+                2_000,
+                None,
+            );
+            brain.ready_at = 0;
+            brain.pull_delay_ms = 0;
+            e.brain = Some(brain);
+            w.units.push(e);
+        }
+        assert_eq!(w.units.len(), 64);
+
+        // Long-lived active DoTs & HoTs across all 64 units so `tick_periodics` & `record_heal_threat` run every tick.
+        for i in 0..32u32 {
+            w.periodics.push(PeriodicInstance {
+                ability: instant_hit,
+                source: EntityId(1 + i),
+                target: EntityId(101 + i),
+                tick_amount: 50,
+                interval_ms: TICK,
+                next_tick: TICK,
+                ends: 100_000,
+                is_heal: false,
+                attack: Attack::Force,
+                damage_type: DamageType::Internal,
+                can_crit: true,
+            });
+            w.periodics.push(PeriodicInstance {
+                ability: instant_hit,
+                source: EntityId(1 + i),
+                target: EntityId(1 + i),
+                tick_amount: 40,
+                interval_ms: TICK,
+                next_tick: TICK,
+                ends: 100_000,
+                is_heal: true,
+                attack: Attack::Force,
+                damage_type: DamageType::Internal,
+                can_crit: false,
+            });
+            // Pre-populate unit hp slightly below max so HoTs actually heal and trigger `record_heal_threat`.
+            w.units[(i * 2) as usize].hp = 9_000_000;
+        }
+
+        // Warmup ticks: saturate `events`, `flights`, `brain.threat`, `caster.cooldowns`, `WorldScratch`, `AggroGrid`.
+        for _ in 0..80 {
+            w.step(&[]);
+        }
+        // Keep friendly units slightly below max_hp before measurement window.
+        for i in 0..32usize {
+            w.units[i * 2].hp = 9_000_000;
+        }
+
+        // Measure steady-state ticks with allocation-free counting allocator.
+        let mut saw_periodic_events = false;
+        let scope = AllocScope::start();
+        for _ in 0..20 {
+            w.step(&[]);
+            if w.events
+                .iter()
+                .any(|e| matches!(e, Event::Hit { .. } | Event::Healed { .. }))
+            {
+                saw_periodic_events = true;
+            }
+            ai::act(&mut w);
+        }
+        let (alloc_count, alloc_bytes) = scope.counts();
+        drop(scope);
+
+        assert!(
+            saw_periodic_events,
+            "expected active combat/periodic events during steady state"
+        );
+        assert_eq!(
+            alloc_count, 0,
+            "expected 0 steady-state allocations during 64-unit World::step + ai::act, got {alloc_count} ({alloc_bytes} bytes)"
+        );
+    }
+
+    #[test]
+    fn ai_and_track_combat_scale_near_linearly_from_32_to_512_units() {
+        fn build_world(n: u32) -> World {
+            let mut w = World::default();
+            let hit = AbilityId(1);
+            let mut def = AbilityDef::instant(hit, 100, 400);
+            def.cooldown = 1_500;
+            w.abilities.push(def);
+            let cols = (n as f64).sqrt().ceil() as i32;
+            for i in 0..n {
+                let gx = (i as i32 % cols) * 1_500;
+                let gy = (i as i32 / cols) * 1_500;
+                let hostile = i % 2 == 1;
+                let mut u = Unit::new(EntityId(1 + i), 100_000, [gx, gy, 0], hostile);
+                u.brain = Some(ai::Brain::swtor([gx, gy, 0], vec![hit], 300, 2_000, None));
+                w.units.push(u);
+            }
+            w.ensure_unit_index();
+            w.ensure_ability_index();
+            w
+        }
+
+        let mut w32 = build_world(32);
+        let mut w512 = build_world(512);
+
+        // Warm up caches/buffers.
+        ai::act(&mut w32);
+        w32.track_combat(TICK);
+        ai::act(&mut w512);
+        w512.track_combat(TICK);
+
+        let iters = 100;
+        let t0 = std::time::Instant::now();
+        for step in 1..=iters {
+            w32.now = step * TICK;
+            ai::act(&mut w32);
+            w32.track_combat(w32.now);
+        }
+        let d32 = t0.elapsed().as_nanos().max(1) as f64;
+
+        let t1 = std::time::Instant::now();
+        for step in 1..=iters {
+            w512.now = step * TICK;
+            ai::act(&mut w512);
+            w512.track_combat(w512.now);
+        }
+        let d512 = t1.elapsed().as_nanos().max(1) as f64;
+
+        let ratio = d512 / d32;
+        // 16x unit increase: O(N) expects ~16x (vs O(N^2) ~256x).
+        assert!(
+            ratio < 64.0,
+            "expected near-linear scaling from N=32 to N=512 (ratio={ratio:.2}x, d32={d32:.0}ns, d512={d512:.0}ns)"
+        );
+    }
+}

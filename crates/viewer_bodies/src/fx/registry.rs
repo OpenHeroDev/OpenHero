@@ -213,12 +213,17 @@ static ABILITY_SCRIPTS: std::sync::Mutex<
 /// plays its effects through the script runner, not through its use and hit
 /// lists.
 pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_world::appearance_script::ScriptPlan>) {
+    let plans: Vec<Arc<swtor_world::appearance_script::ScriptPlan>> =
+        plans.into_iter().map(Arc::new).collect();
+    if !plans.is_empty() {
+        super::materials::enqueue_prewarm_plans(&plans);
+    }
     let mut guard = ABILITY_SCRIPTS.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
     if plans.is_empty() {
         map.remove(&id);
     } else {
-        map.insert(id, plans.into_iter().map(Arc::new).collect());
+        map.insert(id, plans);
     }
 }
 

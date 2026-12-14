@@ -23,7 +23,6 @@ use swtor_world::fx::{NodeMover, NodeRef, Placement};
 use super::*;
 use crate::SkinnedBody;
 
-
 /// What an effect's `CASTER` or `TARGET` stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum End {
@@ -49,20 +48,34 @@ pub(super) struct PlacedMover {
     pub(super) arrived: bool,
 }
 
-fn body(id: EntityId, bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>) -> Option<Entity> {
-    bodies.iter().find(|(_, b, _, _)| b.0 == id).map(|(e, ..)| e)
+fn body(
+    id: EntityId,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Option<Entity> {
+    bodies
+        .iter()
+        .find(|(_, b, _, _)| b.0 == id)
+        .map(|(e, ..)| e)
 }
 
 /// The object or point the effect's `CASTER` (`target = false`) or
 /// `TARGET` (`target = true`) stands for.
-pub(super) fn end(inst: &FxInstance, target: bool, bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>) -> Option<End> {
+pub(super) fn end(
+    inst: &FxInstance,
+    target: bool,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Option<End> {
     if let Some(c) = inst.carrier {
         return Some(End::Object(c));
     }
     if target && let Some(e) = inst.target_entity {
         return Some(End::Object(e));
     }
-    let id = if target { inst.target } else { Some(inst.caster) };
+    let id = if target {
+        inst.target
+    } else {
+        Some(inst.caster)
+    };
     if let Some(e) = id.and_then(|id| body(id, bodies)) {
         return Some(End::Object(e));
     }
@@ -77,16 +90,20 @@ pub(super) fn end(inst: &FxInstance, target: bool, bodies: &Query<(Entity, &FxId
 /// The joint a bone list names on a body: the first the skeleton has, or
 /// `Bip01` when none is (the client's default bone for a character).
 /// A body without a skeleton gives itself.
-pub(super) fn bone_on(object: Entity, bones: &[String], bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>) -> Entity {
+pub(super) fn bone_on(
+    object: Entity,
+    bones: &[String],
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Entity {
     let Ok((_, _, Some(skinned), _)) = bodies.get(object) else {
         return object;
     };
-    let names = &skinned.set.skeleton.skeleton;
     let find = |want: &str| {
-        names
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case(want))
-            .and_then(|i| skinned.joints.get(i).copied())
+        skinned
+            .set
+            .compiled
+            .index_of(want)
+            .and_then(|i| skinned.joint(i))
     };
     for b in bones {
         if let Some(j) = find(b) {
@@ -108,7 +125,11 @@ pub(super) fn bone_on(object: Entity, bones: &[String], bodies: &Query<(Entity, 
 /// The bone list for `CASTER` or `TARGET`, after the script's bone
 /// overrides (which the client puts in the effect's caster and target
 /// blocks, and which win over the node's own bone).
-fn bones_for<'a>(inst: &'a FxInstance, target: bool, own: &'a [String]) -> std::borrow::Cow<'a, [String]> {
+fn bones_for<'a>(
+    inst: &'a FxInstance,
+    target: bool,
+    own: &'a [String],
+) -> std::borrow::Cow<'a, [String]> {
     let over = if target {
         inst.target_bone_override.as_deref()
     } else {
@@ -122,7 +143,11 @@ fn bones_for<'a>(inst: &'a FxInstance, target: bool, own: &'a [String]) -> std::
 
 /// A placed node's world transform, from this frame's spawns when the node
 /// is new (its `GlobalTransform` is not computed until the frame ends).
-pub(super) fn world_of(inst: &FxInstance, ent: Entity, places: &Query<&GlobalTransform>) -> GlobalTransform {
+pub(super) fn world_of(
+    inst: &FxInstance,
+    ent: Entity,
+    places: &Query<&GlobalTransform>,
+) -> GlobalTransform {
     if let Some(w) = inst.spawn_world.get(&ent) {
         return *w;
     }
@@ -130,19 +155,32 @@ pub(super) fn world_of(inst: &FxInstance, ent: Entity, places: &Query<&GlobalTra
 }
 
 /// The world transform of an object, or of one of its bones.
-fn object_world(inst: &FxInstance, obj: Entity, bones: &[String], bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>, places: &Query<&GlobalTransform>) -> GlobalTransform {
+fn object_world(
+    inst: &FxInstance,
+    obj: Entity,
+    bones: &[String],
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> GlobalTransform {
     let at = bone_on(obj, bones, bodies);
     world_of(inst, at, places)
 }
 
 /// The object a name stands for, as the client resolves it: the caster's
 /// or target's object, or a node of this effect.
-pub(super) fn resolve_ref(inst: &FxInstance, r: &NodeRef, bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>) -> Option<End> {
+pub(super) fn resolve_ref(
+    inst: &FxInstance,
+    r: &NodeRef,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Option<End> {
     match r {
         NodeRef::None => None,
         NodeRef::Caster => end(inst, false, bodies),
         NodeRef::Target => end(inst, true, bodies),
-        NodeRef::Node(n) => inst.nodes.get(&n.to_ascii_lowercase()).map(|&e| End::Object(e)),
+        NodeRef::Node(n) => inst
+            .nodes
+            .get(&n.to_ascii_lowercase())
+            .map(|&e| End::Object(e)),
     }
 }
 
@@ -169,7 +207,12 @@ pub(super) fn ref_world(
 
 /// The entity a name stands for (a bone joint, a body, a node or the
 /// projectile), for things that follow it every frame.
-pub(super) fn ref_entity(inst: &FxInstance, r: &NodeRef, bones: &[String], bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>) -> Option<Entity> {
+pub(super) fn ref_entity(
+    inst: &FxInstance,
+    r: &NodeRef,
+    bones: &[String],
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Option<Entity> {
     match resolve_ref(inst, r, bodies)? {
         End::Object(e) => {
             let bones = match r {
@@ -191,7 +234,11 @@ pub(super) fn rough_position(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) -> Vec3 {
-    let r = if place.attach != NodeRef::None { &place.attach } else { &place.start };
+    let r = if place.attach != NodeRef::None {
+        &place.attach
+    } else {
+        &place.start
+    };
     match resolve_ref(inst, r, bodies).or_else(|| end(inst, false, bodies)) {
         Some(End::Object(e)) => world_of(inst, e, places).translation(),
         Some(End::Point(p)) => p,
@@ -201,7 +248,12 @@ pub(super) fn rough_position(
 
 /// The place a free node starts at: its expired position, or its start
 /// object's bone plus `_fxStartLocOffset` (world space, not turned).
-fn start_point(inst: &FxInstance, place: &Placement, bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>, places: &Query<&GlobalTransform>) -> Vec3 {
+fn start_point(
+    inst: &FxInstance,
+    place: &Placement,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Vec3 {
     if let Some(p) = place.expired_position {
         return Vec3::from_array(p);
     }
@@ -292,7 +344,10 @@ pub(super) fn spawn_placed(
             match end(inst, target, bodies) {
                 Some(End::Object(e)) => {
                     let bones = bones_for(inst, target, &place.attach_bones);
-                    if bones.first().is_some_and(|b| b.eq_ignore_ascii_case("nameplate")) {
+                    if bones
+                        .first()
+                        .is_some_and(|b| b.eq_ignore_ascii_case("nameplate"))
+                    {
                         on_nameplate = true;
                         Some(e)
                     } else {
@@ -319,7 +374,8 @@ pub(super) fn spawn_placed(
             };
             if on_nameplate {
                 // The body's scale carries the height, as it does the name.
-                local.translation.y += super::attach::NAMEPLATE_HEIGHT + super::attach::ABOVE_NAMEPLATE;
+                local.translation.y +=
+                    super::attach::NAMEPLATE_HEIGHT + super::attach::ABOVE_NAMEPLATE;
             }
             (local, pw.mul_transform(local))
         }
@@ -357,10 +413,16 @@ pub(super) fn spawn_placed(
             };
             tf.rotation = pr.inverse() * wr;
             let (s, _, t) = world.to_scale_rotation_translation();
-            world = GlobalTransform::from(Transform { translation: t, rotation: wr, scale: s });
+            world = GlobalTransform::from(Transform {
+                translation: t,
+                rotation: wr,
+                scale: s,
+            });
         }
     }
-    let ent = commands.spawn((tf, Visibility::Visible, FxNode, extra)).id();
+    let ent = commands
+        .spawn((tf, Visibility::Visible, FxNode, extra))
+        .id();
     if let Some(p) = parent {
         try_add_child(commands, p, ent);
     }
@@ -403,13 +465,25 @@ pub(super) fn spawn_placed(
 }
 
 /// A mover's destination object (or point) and its world position now.
-fn resolve_mover(inst: &FxInstance, m: &NodeMover, bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>, places: &Query<&GlobalTransform>) -> Option<(PlacedMover, Vec3)> {
+fn resolve_mover(
+    inst: &FxInstance,
+    m: &NodeMover,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Option<(PlacedMover, Vec3)> {
     let offset = Vec3::from_array(m.offset);
     let (dest, dest_point) = match &m.target {
         r @ (NodeRef::Caster | NodeRef::Target) => {
             let target = matches!(r, NodeRef::Target);
             match end(inst, target, bodies)? {
-                End::Object(e) => (Some(bone_on(e, &bones_for(inst, target, &m.target_bones), bodies)), Vec3::ZERO),
+                End::Object(e) => (
+                    Some(bone_on(
+                        e,
+                        &bones_for(inst, target, &m.target_bones),
+                        bodies,
+                    )),
+                    Vec3::ZERO,
+                ),
                 End::Point(p) => (None, p),
             }
         }
@@ -499,7 +573,10 @@ pub(super) fn launch_carrier(
 ) {
     let Some(caster) = body(inst.caster, bodies) else {
         if fx_log_enabled() {
-            println!("fx[{}] launch '{}' failed: no caster body", inst.spec.name, order.name);
+            println!(
+                "fx[{}] launch '{}' failed: no caster body",
+                inst.spec.name, order.name
+            );
         }
         return;
     };
@@ -513,13 +590,22 @@ pub(super) fn launch_carrier(
             Some(p) => (None, p),
             None => {
                 if fx_log_enabled() {
-                    println!("fx[{}] launch '{}' failed: no target", inst.spec.name, order.name);
+                    println!(
+                        "fx[{}] launch '{}' failed: no target",
+                        inst.spec.name, order.name
+                    );
                 }
                 return;
             }
         },
     };
-    let (start, vel) = launch(start, dest, order.start_offset, order.speed, order.constant_time);
+    let (start, vel) = launch(
+        start,
+        dest,
+        order.start_offset,
+        order.speed,
+        order.constant_time,
+    );
     let speed = vel.length().max(0.01);
     let flight = (dest - start).length() / speed;
     let tx = oracle.launch(
@@ -550,7 +636,13 @@ pub(super) fn launch_carrier(
 /// The world-space start and velocity of a projectile, as the client
 /// launches one: straight from the start toward the destination, moved
 /// forward by the start offset, and never longer than 5 seconds of flight.
-pub(super) fn launch(start: Vec3, dest: Vec3, start_offset: f32, speed: f32, constant_time: Option<f32>) -> (Vec3, Vec3) {
+pub(super) fn launch(
+    start: Vec3,
+    dest: Vec3,
+    start_offset: f32,
+    speed: f32,
+    constant_time: Option<f32>,
+) -> (Vec3, Vec3) {
     let d = dest - start;
     let dist = d.length();
     let dir = if dist > 1e-4 { d / dist } else { Vec3::X };
@@ -560,7 +652,11 @@ pub(super) fn launch(start: Vec3, dest: Vec3, start_offset: f32, speed: f32, con
     }
     let rest = (dest - start).length();
     let cap = speed * 5.0;
-    let start = if rest > cap && cap > 0.0 { dest - dir * cap } else { start };
+    let start = if rest > cap && cap > 0.0 {
+        dest - dir * cap
+    } else {
+        start
+    };
     (start, dir * speed)
 }
 
@@ -577,7 +673,14 @@ mod tests {
 
     #[test]
     fn facing_turns_plus_z_toward_the_destination() {
-        for d in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::new(1.0, 1.0, 0.5), Vec3::new(-2.0, -1.0, 3.0)] {
+        for d in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Z,
+            Vec3::NEG_Z,
+            Vec3::new(1.0, 1.0, 0.5),
+            Vec3::new(-2.0, -1.0, 3.0),
+        ] {
             let q = facing(d);
             let z = q * Vec3::Z;
             assert!((z - d.normalize()).length() < 1e-4, "{d:?} -> {z:?}");
@@ -586,7 +689,12 @@ mod tests {
 
     #[test]
     fn a_projectile_flies_along_its_plus_x() {
-        for v in [Vec3::X, Vec3::NEG_Z, Vec3::new(3.0, 1.0, -2.0), Vec3::new(-1.0, -0.5, 0.2)] {
+        for v in [
+            Vec3::X,
+            Vec3::NEG_Z,
+            Vec3::new(3.0, 1.0, -2.0),
+            Vec3::new(-1.0, -0.5, 0.2),
+        ] {
             let x = projectile_rotation(v) * Vec3::X;
             assert!((x - v.normalize()).length() < 1e-4, "{v:?} -> {x:?}");
         }
@@ -625,5 +733,179 @@ mod tests {
         step_mover(&mut m, &mut tf2, Vec3::ZERO, None, 1.0);
         assert_eq!(tf2.translation, Vec3::ZERO);
         assert!(((tf2.rotation * Vec3::Z) - Vec3::X).length() < 1e-4);
+    }
+
+    fn test_animation_set(bone_names: &[&str]) -> std::sync::Arc<crate::AnimationSet> {
+        use fmt_swtor::gr2::{Bone, Kind, Mat4, Model};
+        use fmt_swtor::jba::{Jba, RootMotion};
+        use std::sync::Arc;
+
+        const ID: Mat4 = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let skeleton = Model {
+            kind: Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: bone_names
+                .iter()
+                .enumerate()
+                .map(|(i, &name)| Bone {
+                    name: name.to_string(),
+                    parent: if i == 0 { None } else { Some(0) },
+                    local: ID,
+                    inverse_bind: ID,
+                })
+                .collect(),
+            attachments: vec![],
+        };
+        let compiled = Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+        let clip = Arc::new(Jba {
+            length: 1.0,
+            fps: 1.0,
+            frames: 1,
+            bones: Vec::new(),
+            root_motion: RootMotion::default(),
+        });
+        let map = viewer::model::match_bones(&skeleton, &clip);
+        Arc::new(crate::AnimationSet {
+            folder: "test".into(),
+            skeleton: Arc::new(skeleton),
+            compiled,
+            idle: clip.clone(),
+            walk: clip.clone(),
+            run: clip.clone(),
+            walk_back: clip.clone(),
+            run_back: clip.clone(),
+            strafe_left: clip.clone(),
+            strafe_right: clip.clone(),
+            run_strafe_left: clip.clone(),
+            run_strafe_right: clip,
+            idle_bone: map.clone(),
+            walk_bone: map.clone(),
+            run_bone: map.clone(),
+            walk_back_bone: map.clone(),
+            run_back_bone: map.clone(),
+            strafe_left_bone: map.clone(),
+            strafe_right_bone: map.clone(),
+            run_strafe_left_bone: map.clone(),
+            run_strafe_right_bone: map,
+        })
+    }
+
+    fn test_skinned_body(
+        set: std::sync::Arc<crate::AnimationSet>,
+        joints: Vec<Entity>,
+        helper_joint: Option<Entity>,
+    ) -> SkinnedBody {
+        SkinnedBody {
+            set,
+            joints,
+            active_joints: Vec::new(),
+            helper_joint,
+            pieces: Vec::new(),
+            speaks: false,
+            body_type: "bfn".into(),
+            spawner: None,
+            weights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            phase: 0.0,
+            aim: 0.0,
+            cutscene_anim: Default::default(),
+            weapon: None,
+            weapon_color: None,
+            muzzle: None,
+            weapon_homes: Vec::new(),
+            stowed: true,
+            stow_wait: 0.0,
+            melee_pieces: Vec::new(),
+            ranged_pieces: Vec::new(),
+            weapon_drawn: false,
+            placement: Transform::IDENTITY,
+            head_pieces: Vec::new(),
+            helmet_pieces: Vec::new(),
+            helmet_hidden: false,
+            look_at_target: None,
+            look_at_yaw: 0.0,
+            look_at_pitch: 0.0,
+            inverse_bind: Vec::new(),
+            cloth: Vec::new(),
+            scratch: Default::default(),
+        }
+    }
+
+    #[test]
+    fn bone_on_resolves_retained_fx_bones_and_never_returns_helper_joint() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let set_with_bip01 = test_animation_set(&[
+            "Root",
+            "Bip01",
+            "LeftWrist",
+            "Bip01 R Hand",
+            "fc_jaw",
+            "helper_unused",
+        ]);
+
+        let root_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let bip01_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let left_wrist_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let right_hand_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let helper_ent = world.spawn(GlobalTransform::IDENTITY).id();
+
+        let skinned = test_skinned_body(
+            set_with_bip01,
+            vec![
+                root_ent,
+                bip01_ent,
+                left_wrist_ent,
+                right_hand_ent,
+                helper_ent,
+                helper_ent,
+            ],
+            Some(helper_ent),
+        );
+        world
+            .entity_mut(root_ent)
+            .insert((FxId(EntityId(1)), skinned));
+
+        // Second body where even Bip01 is unspawned (points at helper_ent) -> falls back to object.
+        let set_no_bip01 = test_animation_set(&["Root", "fc_jaw"]);
+        let fallback_obj = world.spawn(GlobalTransform::IDENTITY).id();
+        let helper_ent2 = world.spawn(GlobalTransform::IDENTITY).id();
+        let skinned_no_bip01 = test_skinned_body(
+            set_no_bip01,
+            vec![fallback_obj, helper_ent2],
+            Some(helper_ent2),
+        );
+        world
+            .entity_mut(fallback_obj)
+            .insert((FxId(EntityId(2)), skinned_no_bip01));
+
+        let mut state: SystemState<Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>> =
+            SystemState::new(&mut world);
+        let bodies = state.get(&world).unwrap();
+
+        assert_eq!(
+            bone_on(root_ent, &["LeftWrist".into()], &bodies),
+            left_wrist_ent
+        );
+        assert_eq!(
+            bone_on(root_ent, &["Bip01 R Hand".into()], &bodies),
+            right_hand_ent
+        );
+        assert_eq!(bone_on(root_ent, &["fc_jaw".into()], &bodies), bip01_ent);
+        assert_eq!(
+            bone_on(root_ent, &["helper_unused".into()], &bodies),
+            bip01_ent
+        );
+        assert_eq!(
+            bone_on(fallback_obj, &["fc_jaw".into()], &bodies),
+            fallback_obj
+        );
     }
 }

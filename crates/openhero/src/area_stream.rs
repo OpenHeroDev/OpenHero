@@ -4859,7 +4859,10 @@ pub(crate) fn stream_area_npcs(
             reading.insert(
                 spawner.name.clone(),
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let look = viewer_bodies::read_area_look(&install, &catalog, &spawner);
+                    let mut look = viewer_bodies::read_area_look(&install, &catalog, &spawner);
+                    if let Ok(ref mut l) = look {
+                        viewer_bodies::prefetch_look_models(&install, l);
+                    }
                     let jobs: Vec<_> = look.as_ref().map(|l| l.material_jobs()).unwrap_or_default();
                     let libraries = viewer_bodies::decode_look_materials(&install, &jobs);
                     let skins = look

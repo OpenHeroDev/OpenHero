@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
@@ -14,6 +16,8 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use fmt_swtor::fxspec::Curve;
+use swtor_world::appearance_script::ScriptPlan;
+use swtor_world::fx::ResolvedFx;
 use viewer::state::SharedInstall;
 
 /// Cached `.dds` effect textures (including hue-baked and masked variants) and `.gr2` meshes.
@@ -25,6 +29,446 @@ pub struct FxTextureCache {
     pub(super) quad: Option<Handle<Mesh>>,
     /// The six faces an attached `*CUBE*` projector draws its volume with.
     pub(super) volume: Option<Handle<Mesh>>,
+    pub(super) install_attached: bool,
+}
+
+const KEY_REPEAT: u64 = 0x5245_5045_4154u64;
+const KEY_CLAMP: u64 = 0x434c_414d_50u64;
+
+enum PrewarmJob {
+    TextureOpt {
+        path: String,
+        key_hash: u64,
+    },
+    TextureAddressed {
+        path: String,
+        repeat: bool,
+        key_hash: u64,
+    },
+    TextureMasked {
+        path: String,
+        mask_path: String,
+        key_hash: u64,
+    },
+    Model {
+        path: String,
+    },
+}
+
+enum PrewarmedAsset {
+    Texture((String, u64), Option<Image>),
+    Model(String, Option<Vec<(String, Mesh)>>),
+}
+
+#[derive(Default)]
+struct PrewarmInner {
+    install: Option<Arc<tor_vfs::Install>>,
+    seen_tex: HashSet<(String, u64)>,
+    seen_models: HashSet<String>,
+    pending: VecDeque<PrewarmJob>,
+    completed: Vec<PrewarmedAsset>,
+    worker_spawned: bool,
+}
+
+struct PrewarmState {
+    inner: Mutex<PrewarmInner>,
+    wake: Condvar,
+}
+
+static PREWARM: OnceLock<PrewarmState> = OnceLock::new();
+static PREWARM_READY: AtomicBool = AtomicBool::new(false);
+
+fn prewarm_state() -> &'static PrewarmState {
+    PREWARM.get_or_init(|| PrewarmState {
+        inner: Mutex::new(PrewarmInner::default()),
+        wake: Condvar::new(),
+    })
+}
+
+fn spawn_prewarm_worker_locked(inner: &mut PrewarmInner) {
+    if inner.worker_spawned || inner.install.is_none() || inner.pending.is_empty() {
+        return;
+    }
+    inner.worker_spawned = true;
+    let _ = std::thread::Builder::new()
+        .name("fx-prewarm".into())
+        .spawn(|| {
+            let state = prewarm_state();
+            loop {
+                let (job, install) = {
+                    let mut guard = state.inner.lock().unwrap();
+                    loop {
+                        if let Some(inst) = guard.install.clone()
+                            && let Some(job) = guard.pending.pop_front()
+                        {
+                            break (job, inst);
+                        }
+                        guard = state.wake.wait(guard).unwrap();
+                    }
+                };
+                let asset = match job {
+                    PrewarmJob::TextureOpt { path, key_hash } => {
+                        let img = install
+                            .read(&path)
+                            .and_then(Result::ok)
+                            .and_then(|bytes| decode_dds_to_image(&bytes));
+                        PrewarmedAsset::Texture((path, key_hash), img)
+                    }
+                    PrewarmJob::TextureAddressed {
+                        path,
+                        repeat,
+                        key_hash,
+                    } => {
+                        let img = install
+                            .read(&path)
+                            .and_then(Result::ok)
+                            .and_then(|bytes| build_addressed_image(&bytes, repeat));
+                        PrewarmedAsset::Texture((path, key_hash), img)
+                    }
+                    PrewarmJob::TextureMasked {
+                        path,
+                        mask_path,
+                        key_hash,
+                    } => {
+                        let mask_dds = install
+                            .read(&mask_path)
+                            .and_then(Result::ok)
+                            .and_then(|bytes| fmt_swtor::dds::read(&bytes).ok());
+                        let img = install
+                            .read(&path)
+                            .and_then(Result::ok)
+                            .and_then(|bytes| build_masked_image(&bytes, mask_dds.as_ref()));
+                        PrewarmedAsset::Texture((path, key_hash), img)
+                    }
+                    PrewarmJob::Model { path } => {
+                        let meshes = install
+                            .read(&path)
+                            .and_then(Result::ok)
+                            .and_then(|bytes| build_model_meshes(&bytes));
+                        PrewarmedAsset::Model(path, meshes)
+                    }
+                };
+                let mut guard = state.inner.lock().unwrap();
+                guard.completed.push(asset);
+                PREWARM_READY.store(true, Ordering::Release);
+            }
+        });
+}
+
+fn push_tex_opt(inner: &mut PrewarmInner, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    let key = (path.to_string(), 0);
+    if inner.seen_tex.insert(key.clone()) {
+        inner.pending.push_back(PrewarmJob::TextureOpt {
+            path: key.0,
+            key_hash: 0,
+        });
+    }
+}
+
+fn push_tex_addressed(inner: &mut PrewarmInner, path: &str, repeat: bool) {
+    if path.is_empty() {
+        return;
+    }
+    let key_hash = if repeat { KEY_REPEAT } else { KEY_CLAMP };
+    let key = (path.to_string(), key_hash);
+    if inner.seen_tex.insert(key.clone()) {
+        inner.pending.push_back(PrewarmJob::TextureAddressed {
+            path: key.0,
+            repeat,
+            key_hash,
+        });
+    }
+}
+
+fn push_tex_masked(inner: &mut PrewarmInner, diffuse: Option<&str>, mask: Option<&str>) {
+    let Some(path) = diffuse.filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let Some(mask_path) = mask.filter(|m| !m.is_empty()) else {
+        push_tex_opt(inner, path);
+        return;
+    };
+    let key_hash = hash_str_opt(Some(mask_path));
+    let key = (path.to_string(), key_hash);
+    if inner.seen_tex.insert(key.clone()) {
+        inner.pending.push_back(PrewarmJob::TextureMasked {
+            path: key.0,
+            mask_path: mask_path.to_string(),
+            key_hash,
+        });
+    }
+}
+
+fn push_model(inner: &mut PrewarmInner, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    if inner.seen_models.insert(path.to_string()) {
+        inner.pending.push_back(PrewarmJob::Model {
+            path: path.to_string(),
+        });
+    }
+}
+
+fn push_anim_vfx_textures(inner: &mut PrewarmInner, vfx: Option<&fmt_swtor::mat::AnimVfx>) {
+    let Some(vfx) = vfx else {
+        return;
+    };
+    for p in [
+        vfx.rotation_map1.as_deref(),
+        vfx.animated_texture1.as_deref(),
+        vfx.animated_texture2.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let norm = fmt_swtor::fxspec::normalize_fx_path(p, "/resources")
+            .unwrap_or_else(|| format!("/{p}"));
+        push_tex_addressed(inner, &norm, false);
+    }
+}
+
+fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    for e in &fx.emitters {
+        if let Some(tree) = &e.tree
+            && let Some(child) = &tree.child
+        {
+            let p = &child.spec;
+            if let Some(tex) = p.texture.as_deref()
+                && let Some(norm) =
+                    fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
+            {
+                push_tex_addressed(inner, &norm, false);
+            }
+            for (_, tex) in &e.weapon_color_textures {
+                push_tex_addressed(inner, tex, false);
+            }
+            if p.do_trail {
+                if let Some(tex) = p.trail_texture.as_deref()
+                    && let Some(norm) =
+                        fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
+                {
+                    push_tex_addressed(inner, &norm, false);
+                }
+                for (_, tex) in &e.weapon_color_trail_textures {
+                    push_tex_addressed(inner, tex, false);
+                }
+            }
+            if let Some(gr2) = p.granny_file.as_deref()
+                && let Some(norm) = fmt_swtor::fxspec::normalize_fx_path(gr2, "/resources")
+            {
+                push_model(inner, &norm);
+            }
+            for slot in &e.particle_model_materials {
+                push_tex_masked(
+                    inner,
+                    slot.diffuse_texture.as_deref(),
+                    slot.mask_texture.as_deref(),
+                );
+                push_anim_vfx_textures(inner, slot.anim_vfx.as_ref());
+            }
+        }
+        if let Some(sub_fx) = &e.particle_fx {
+            collect_fx_prewarm_jobs(inner, sub_fx, depth + 1);
+        }
+    }
+    for m in &fx.models {
+        push_model(inner, &m.resource);
+        push_tex_masked(
+            inner,
+            m.diffuse_texture.as_deref(),
+            m.mask_texture.as_deref(),
+        );
+        if m.diffuse_texture.is_some() && m.mask_texture.is_some() {
+            // Distortion models request diffuse and mask separately as well.
+            push_tex_opt(inner, m.diffuse_texture.as_deref().unwrap_or(""));
+            push_tex_opt(inner, m.mask_texture.as_deref().unwrap_or(""));
+        }
+        for slot in &m.materials {
+            push_tex_masked(
+                inner,
+                slot.diffuse_texture.as_deref(),
+                slot.mask_texture.as_deref(),
+            );
+            push_anim_vfx_textures(inner, slot.anim_vfx.as_ref());
+        }
+    }
+    for p in &fx.projectors {
+        if let Some(tex) = p.texture.as_deref() {
+            push_tex_opt(inner, tex);
+        }
+        if let Some(l1) = &p.layer1
+            && let Some(tex) = l1.texture.as_deref()
+        {
+            push_tex_opt(inner, tex);
+        }
+    }
+    for z in &fx.lightning {
+        if let Some(tex) = z.texture.as_deref() {
+            push_tex_addressed(inner, tex, z.spec.tile_texture);
+        }
+    }
+}
+
+/// Queues textures and models referenced by resolved ability script plans for
+/// non-blocking background pre-warming.
+pub(super) fn enqueue_prewarm_plans(plans: &[Arc<ScriptPlan>]) {
+    let state = prewarm_state();
+    let mut guard = state.inner.lock().unwrap();
+    let before = guard.pending.len();
+    for plan in plans {
+        for fx in plan
+            .effects
+            .iter()
+            .chain(plan.voices.iter())
+            .chain(plan.weapons.iter())
+            .flatten()
+        {
+            collect_fx_prewarm_jobs(&mut guard, fx, 0);
+        }
+    }
+    if guard.pending.len() > before && guard.install.is_some() {
+        spawn_prewarm_worker_locked(&mut guard);
+        state.wake.notify_one();
+    }
+}
+
+/// Decodes a `.dds` texture, routing unmodified `BC1`/`BC3` images through
+/// [`fmt_swtor::dds::read_gpu`] + [`viewer::dds::compressed_image`] with
+/// `RenderAssetUsages::RENDER_WORLD`, while keeping `Bc5` and uncompressed
+/// textures on the RGBA8 CPU decode path.
+pub(super) fn decode_dds_to_image(bytes: &[u8]) -> Option<Image> {
+    if let Ok(gpu) = fmt_swtor::dds::read_gpu(bytes, None)
+        && matches!(
+            gpu.format,
+            fmt_swtor::dds::GpuFormat::Bc1 | fmt_swtor::dds::GpuFormat::Bc3
+        )
+    {
+        return Some(viewer::dds::compressed_image(&gpu, false));
+    }
+    let dds = fmt_swtor::dds::read(bytes).ok()?;
+    Some(Image::new(
+        Extent3d {
+            width: dds.width,
+            height: dds.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        dds.rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+fn build_addressed_image(bytes: &[u8], repeat: bool) -> Option<Image> {
+    let mode = if repeat {
+        bevy::image::ImageAddressMode::Repeat
+    } else {
+        bevy::image::ImageAddressMode::ClampToEdge
+    };
+    let mut image = decode_dds_to_image(bytes)?;
+    image.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        mag_filter: bevy::image::ImageFilterMode::Linear,
+        min_filter: bevy::image::ImageFilterMode::Linear,
+        mipmap_filter: bevy::image::ImageFilterMode::Linear,
+        ..default()
+    });
+    Some(image)
+}
+
+fn build_hue_image(bytes: &[u8], hue_ramp: Option<&Curve<[f32; 4]>>) -> Option<Image> {
+    let Some(ramp) = hue_ramp else {
+        return decode_dds_to_image(bytes);
+    };
+    let mut dds = fmt_swtor::dds::read(bytes).ok()?;
+    let has_alpha = dds.rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
+    for px in dds.rgba.as_chunks_mut::<4>().0 {
+        let lum = crate::fx_eval::eval_hue_luminance(
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
+        let c = ramp.sample(lum);
+        px[0] = (c[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[1] = (c[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[2] = (c[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let dark_fade = (lum * 4.0).clamp(0.0, 1.0);
+        let src_a = if has_alpha {
+            (px[3] as f32 / 255.0) * dark_fade
+        } else {
+            lum
+        };
+        px[3] = (src_a * c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    Some(Image::new(
+        Extent3d {
+            width: dds.width,
+            height: dds.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        dds.rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+fn build_masked_image(bytes: &[u8], mask_dds: Option<&fmt_swtor::dds::Decoded>) -> Option<Image> {
+    let mut dds = fmt_swtor::dds::read(bytes).ok()?;
+    if let Some(mask) = mask_dds
+        && mask.width > 0
+        && mask.height > 0
+        && dds.width > 0
+        && dds.height > 0
+    {
+        let dw = dds.width as usize;
+        let dh = dds.height as usize;
+        let mw = mask.width as usize;
+        let mh = mask.height as usize;
+        for y in 0..dh {
+            let my = (y * mh) / dh;
+            for x in 0..dw {
+                let mx = (x * mw) / dw;
+                let mi = (my * mw + mx) * 4;
+                let m_lum = (0.299 * mask.rgba[mi] as f32
+                    + 0.587 * mask.rgba[mi + 1] as f32
+                    + 0.114 * mask.rgba[mi + 2] as f32)
+                    / 255.0;
+                let m_alpha = mask.rgba[mi + 3] as f32 / 255.0;
+                let m_factor = m_lum * m_alpha;
+                let di = (y * dw + x) * 4;
+                dds.rgba[di] = (dds.rgba[di] as f32 * m_factor).round() as u8;
+                dds.rgba[di + 1] = (dds.rgba[di + 1] as f32 * m_factor).round() as u8;
+                dds.rgba[di + 2] = (dds.rgba[di + 2] as f32 * m_factor).round() as u8;
+                dds.rgba[di + 3] = (dds.rgba[di + 3] as f32 * m_factor).round() as u8;
+            }
+        }
+    }
+    Some(Image::new(
+        Extent3d {
+            width: dds.width,
+            height: dds.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        dds.rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
+    let model = fmt_swtor::gr2::read(bytes).ok()?;
+    let list = viewer::model::meshes(&model);
+    if list.is_empty() { None } else { Some(list) }
 }
 
 /// How far inside the projection volume's boundary the box's faces sit.
@@ -59,6 +503,60 @@ pub(super) fn hash_str_opt(s: Option<&str>) -> u64 {
 }
 
 impl FxTextureCache {
+    /// Registers the active install for background FX pre-warming and absorbs
+    /// any completed textures/meshes without blocking the frame thread.
+    pub(super) fn drain_prewarm(
+        &mut self,
+        install: Option<&SharedInstall>,
+        images: &mut Assets<Image>,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        if let Some(shared) = install
+            && !self.install_attached
+        {
+            let state = prewarm_state();
+            let mut guard = state.inner.lock().unwrap();
+            let same = guard
+                .install
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(existing, &shared.0));
+            if !same {
+                guard.install = Some(shared.0.clone());
+            }
+            if !guard.pending.is_empty() {
+                spawn_prewarm_worker_locked(&mut guard);
+                state.wake.notify_one();
+            }
+            self.install_attached = true;
+        }
+        if !PREWARM_READY.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let completed = {
+            let state = prewarm_state();
+            let mut guard = state.inner.lock().unwrap();
+            std::mem::take(&mut guard.completed)
+        };
+        for item in completed {
+            match item {
+                PrewarmedAsset::Texture(key, img) => {
+                    self.by_key
+                        .entry(key)
+                        .or_insert_with(|| img.map(|i| images.add(i)));
+                }
+                PrewarmedAsset::Model(path, list) => {
+                    self.models.entry(path).or_insert_with(|| {
+                        list.map(|v| {
+                            v.into_iter()
+                                .map(|(mat_name, m)| (mat_name, meshes.add(m)))
+                                .collect()
+                        })
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn quad_mesh(&mut self, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         self.quad
             .get_or_insert_with(|| meshes.add(Mesh::from(Rectangle::new(1.0, 1.0))))
@@ -91,44 +589,12 @@ impl FxTextureCache {
         if let Some(cached) = self.by_key.get(&key) {
             return cached.clone();
         }
+        // Synchronous fallback on cache miss so un-warmed VFX never vanish.
         let decoded = install
             .and_then(|s| s.0.read(path))
             .and_then(Result::ok)
-            .and_then(|bytes| fmt_swtor::dds::read(&bytes).ok())
-            .map(|mut dds| {
-                if let Some(ramp) = hue_ramp {
-                    let has_alpha = dds.rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
-                    for px in dds.rgba.as_chunks_mut::<4>().0 {
-                        let lum = crate::fx_eval::eval_hue_luminance(
-                            px[0] as f32 / 255.0,
-                            px[1] as f32 / 255.0,
-                            px[2] as f32 / 255.0,
-                        );
-                        let c = ramp.sample(lum);
-                        px[0] = (c[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-                        px[1] = (c[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-                        px[2] = (c[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-                        let dark_fade = (lum * 4.0).clamp(0.0, 1.0);
-                        let src_a = if has_alpha {
-                            (px[3] as f32 / 255.0) * dark_fade
-                        } else {
-                            lum
-                        };
-                        px[3] = (src_a * c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
-                    }
-                }
-                images.add(Image::new(
-                    Extent3d {
-                        width: dds.width,
-                        height: dds.height,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    dds.rgba,
-                    TextureFormat::Rgba8UnormSrgb,
-                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
-                ))
-            });
+            .and_then(|bytes| build_hue_image(&bytes, hue_ramp))
+            .map(|img| images.add(img));
         self.by_key.insert(key, decoded.clone());
         decoded
     }
@@ -144,41 +610,19 @@ impl FxTextureCache {
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
         let path = path?;
-        let key = (path.to_string(), if repeat { 0x5245_5045_4154u64 } else { 0x434c_414d_50u64 });
+        let key = (
+            path.to_string(),
+            if repeat { KEY_REPEAT } else { KEY_CLAMP },
+        );
         if let Some(cached) = self.by_key.get(&key) {
             return cached.clone();
         }
-        let mode = if repeat {
-            bevy::image::ImageAddressMode::Repeat
-        } else {
-            bevy::image::ImageAddressMode::ClampToEdge
-        };
+        // Synchronous fallback on cache miss so un-warmed VFX never vanish.
         let decoded = install
             .and_then(|s| s.0.read(path))
             .and_then(Result::ok)
-            .and_then(|bytes| fmt_swtor::dds::read(&bytes).ok())
-            .map(|dds| {
-                let mut image = Image::new(
-                    Extent3d {
-                        width: dds.width,
-                        height: dds.height,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    dds.rgba,
-                    TextureFormat::Rgba8UnormSrgb,
-                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
-                );
-                image.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
-                    address_mode_u: mode,
-                    address_mode_v: mode,
-                    mag_filter: bevy::image::ImageFilterMode::Linear,
-                    min_filter: bevy::image::ImageFilterMode::Linear,
-                    mipmap_filter: bevy::image::ImageFilterMode::Linear,
-                    ..default()
-                });
-                images.add(image)
-            });
+            .and_then(|bytes| build_addressed_image(&bytes, repeat))
+            .map(|img| images.add(img));
         self.by_key.insert(key, decoded.clone());
         decoded
     }
@@ -212,6 +656,7 @@ impl FxTextureCache {
         if let Some(cached) = self.by_key.get(&key) {
             return cached.clone();
         }
+        // Synchronous fallback on cache miss so un-warmed VFX never vanish.
         let mask_dds = install
             .and_then(|s| s.0.read(mask_path))
             .and_then(Result::ok)
@@ -219,49 +664,8 @@ impl FxTextureCache {
         let decoded = install
             .and_then(|s| s.0.read(path))
             .and_then(Result::ok)
-            .and_then(|bytes| fmt_swtor::dds::read(&bytes).ok())
-            .map(|mut dds| {
-                if let Some(mask) = &mask_dds
-                    && mask.width > 0
-                    && mask.height > 0
-                    && dds.width > 0
-                    && dds.height > 0
-                {
-                    let dw = dds.width as usize;
-                    let dh = dds.height as usize;
-                    let mw = mask.width as usize;
-                    let mh = mask.height as usize;
-                    for y in 0..dh {
-                        let my = (y * mh) / dh;
-                        for x in 0..dw {
-                            let mx = (x * mw) / dw;
-                            let mi = (my * mw + mx) * 4;
-                            let m_lum = (0.299 * mask.rgba[mi] as f32
-                                + 0.587 * mask.rgba[mi + 1] as f32
-                                + 0.114 * mask.rgba[mi + 2] as f32)
-                                / 255.0;
-                            let m_alpha = mask.rgba[mi + 3] as f32 / 255.0;
-                            let m_factor = m_lum * m_alpha;
-                            let di = (y * dw + x) * 4;
-                            dds.rgba[di] = (dds.rgba[di] as f32 * m_factor).round() as u8;
-                            dds.rgba[di + 1] = (dds.rgba[di + 1] as f32 * m_factor).round() as u8;
-                            dds.rgba[di + 2] = (dds.rgba[di + 2] as f32 * m_factor).round() as u8;
-                            dds.rgba[di + 3] = (dds.rgba[di + 3] as f32 * m_factor).round() as u8;
-                        }
-                    }
-                }
-                images.add(Image::new(
-                    Extent3d {
-                        width: dds.width,
-                        height: dds.height,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    dds.rgba,
-                    TextureFormat::Rgba8UnormSrgb,
-                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
-                ))
-            });
+            .and_then(|bytes| build_masked_image(&bytes, mask_dds.as_ref()))
+            .map(|img| images.add(img));
         self.by_key.insert(key, decoded.clone());
         decoded
     }
@@ -275,17 +679,16 @@ impl FxTextureCache {
         if let Some(cached) = self.models.get(path) {
             return cached.clone();
         }
+        // Synchronous fallback on cache miss so un-warmed VFX never vanish.
         let loaded = install
             .and_then(|s| s.0.read(path))
             .and_then(Result::ok)
-            .and_then(|bytes| fmt_swtor::gr2::read(&bytes).ok())
-            .map(|model| {
-                viewer::model::meshes(&model)
-                    .into_iter()
+            .and_then(|bytes| build_model_meshes(&bytes))
+            .map(|list| {
+                list.into_iter()
                     .map(|(mat_name, m)| (mat_name, meshes.add(m)))
                     .collect::<Vec<_>>()
-            })
-            .filter(|v| !v.is_empty());
+            });
         self.models.insert(path.to_string(), loaded.clone());
         loaded
     }
@@ -332,7 +735,12 @@ pub fn bloom_hdr_weight(bloom_mode: u8, bloom_enabled: bool) -> f32 {
 /// 0.75 in grey, each placed at its own value.
 pub(super) fn client_hue_stops(ramp: Option<&fmt_swtor::fxparam::ColorParam>) -> [Vec4; 4] {
     let Some(fmt_swtor::fxparam::ColorParam::Tv(tv)) = ramp else {
-        return [Vec4::ZERO, Vec4::splat(0.25), Vec4::splat(0.5), Vec4::splat(0.75)];
+        return [
+            Vec4::ZERO,
+            Vec4::splat(0.25),
+            Vec4::splat(0.5),
+            Vec4::splat(0.75),
+        ];
     };
     let skip = usize::from(tv.keys.len() > 4);
     let mut keys = tv.keys.iter().skip(skip);
@@ -595,7 +1003,10 @@ impl MaterialExtension for ProjectorDecalExt {
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Add,
         };
-        descriptor.vertex.shader_defs.retain(|def| !is_premultiply_def(def));
+        descriptor
+            .vertex
+            .shader_defs
+            .retain(|def| !is_premultiply_def(def));
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.retain(|def| !is_premultiply_def(def));
             if let Some(Some(target)) = fragment.targets.first_mut() {
@@ -749,5 +1160,185 @@ pub fn step_projector_fresnel(
             mat.extension.fresnel1.x = edge1;
             mat.extension.fresnel1.y = face1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dds_header(width: u32, height: u32, fourcc: &[u8; 4], mips: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&height.to_le_bytes());
+        bytes[16..20].copy_from_slice(&width.to_le_bytes());
+        bytes[28..32].copy_from_slice(&mips.to_le_bytes());
+        bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(fourcc);
+        bytes
+    }
+
+    #[test]
+    fn decode_dds_fast_paths_bc1_and_bc3_and_keeps_bc5_off_srgb() {
+        let mut bc1 = dds_header(8, 8, b"DXT1", 2);
+        bc1.extend_from_slice(&[0x11u8; 4 * 8 + 8]);
+        let img1 = decode_dds_to_image(&bc1).expect("BC1 loads");
+        assert_eq!(
+            img1.texture_descriptor.format,
+            TextureFormat::Bc1RgbaUnormSrgb
+        );
+        assert_eq!(img1.texture_descriptor.mip_level_count, 2);
+        assert_eq!(
+            img1.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
+        );
+
+        let mut bc3 = dds_header(4, 4, b"DXT5", 1);
+        bc3.extend_from_slice(&[0x22u8; 16]);
+        let img3 = decode_dds_to_image(&bc3).expect("BC3 loads");
+        assert_eq!(
+            img3.texture_descriptor.format,
+            TextureFormat::Bc3RgbaUnormSrgb
+        );
+        assert_eq!(
+            img3.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
+        );
+
+        let mut bc5 = dds_header(4, 4, b"ATI2", 1);
+        bc5.extend_from_slice(&[0u8; 16]);
+        let img5 = decode_dds_to_image(&bc5).expect("BC5 falls back to RGBA8");
+        assert_eq!(
+            img5.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(
+            img5.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
+        );
+    }
+
+    #[test]
+    fn cache_miss_fallback_and_prewarm_dedup() {
+        let mut cache = FxTextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+
+        // Sync fallback on miss populates the cache cleanly even without pre-warming.
+        assert!(
+            cache
+                .texture_opt(
+                    Some("/resources/art/fx/missing.dds"),
+                    None,
+                    None,
+                    &mut images
+                )
+                .is_none()
+        );
+        assert!(
+            cache
+                .by_key
+                .contains_key(&("/resources/art/fx/missing.dds".to_string(), 0))
+        );
+        assert!(
+            cache
+                .texture_addressed(
+                    Some("/resources/art/fx/missing.dds"),
+                    true,
+                    None,
+                    &mut images
+                )
+                .is_none()
+        );
+        assert!(
+            cache
+                .by_key
+                .contains_key(&("/resources/art/fx/missing.dds".to_string(), KEY_REPEAT))
+        );
+        assert!(
+            cache
+                .model_meshes("/resources/art/fx/missing.gr2", None, &mut meshes)
+                .is_none()
+        );
+        assert!(cache.models.contains_key("/resources/art/fx/missing.gr2"));
+
+        // Prewarm queue deduplicates repeated texture/model keys across specs.
+        let mut fx = ResolvedFx::default();
+        fx.projectors.push(swtor_world::fx::ResolvedProjector {
+            place: swtor_world::fx::Placement::default(),
+            name: "p".into(),
+            gate: fmt_swtor::fxspec::StartGate::default(),
+            owner_name: String::new(),
+            texture: Some("/resources/art/fx/prewarm_test_unique.dds".into()),
+            hue_ramp: None,
+            use_hueing: false,
+            use_external_hue: false,
+            fresnel_edge: None,
+            fresnel_facing: None,
+            falloff_angle_start: 0.0,
+            falloff_angle_stop: 0.0,
+            project_on_models_in_fx_only: false,
+            project_on_characters: false,
+            project_on_objects: false,
+            project_on_heightmaps: false,
+            attach_target: swtor_world::fx::AttachTarget::Caster,
+            attach_bone: String::new(),
+            attach_to_node: None,
+            when_to_start: swtor_world::fx::FxTrigger::OnFxStart,
+            start_fx_name: String::new(),
+            when_to_stop: swtor_world::fx::FxTrigger::Never,
+            stop_fx_name: String::new(),
+            start_delay: 0.0,
+            stop_delay: 0.0,
+            start_tick: 0,
+            stop_tick: 0,
+            duration: 1.0,
+            offset: [0.0; 3],
+            local_offset: [0.0; 3],
+            rotation: [0.0; 3],
+            local_rotation: [0.0; 3],
+            scale: [1.0; 3],
+            animated_position: None,
+            animated_scale: None,
+            animated_rotation: None,
+            animated_full_rotation_deg: None,
+            fade_in: None,
+            fade_out: None,
+            color: Curve::constant([1.0; 4]),
+            color_intensity: 1.0,
+            additive: false,
+            projection_shape: String::new(),
+            u_scroll: 0.0,
+            v_scroll: 0.0,
+            u_tile: 1.0,
+            v_tile: 1.0,
+            project_on_world: true,
+            project_two_sided: false,
+            project_on_speed_tree: false,
+            project_on_water: false,
+            transformer: None,
+            layer1: None,
+        });
+        let fx_arc = Arc::new(fx);
+        let plan = Arc::new(ScriptPlan {
+            name: "test_plan".into(),
+            start: swtor_world::appearance_script::Start::Use,
+            script: fmt_swtor::gom::epp::Script::default(),
+            effects: vec![Some(fx_arc.clone()), Some(fx_arc)],
+            voices: Vec::new(),
+            weapons: Vec::new(),
+            caster_weapons: Vec::new(),
+            gate: None,
+            action_clips: Vec::new(),
+        });
+        enqueue_prewarm_plans(&[plan]);
+        let guard = prewarm_state().inner.lock().unwrap();
+        let count = guard
+            .pending
+            .iter()
+            .filter(|j| matches!(j, PrewarmJob::TextureOpt { path, .. } if path == "/resources/art/fx/prewarm_test_unique.dds"))
+            .count();
+        assert!(count <= 1, "expected deduplicated prewarm job, got {count}");
     }
 }

@@ -54,8 +54,16 @@ impl PatrolState {
         start_index: usize,
     ) -> Self {
         let len = waypoints.len();
-        let index = if len == 0 { 0 } else { start_index.min(len - 1) };
-        let dir = if style == PatrolStyle::Backward { -1 } else { 1 };
+        let index = if len == 0 {
+            0
+        } else {
+            start_index.min(len - 1)
+        };
+        let dir = if style == PatrolStyle::Backward {
+            -1
+        } else {
+            1
+        };
         Self {
             waypoints,
             style,
@@ -251,17 +259,86 @@ impl Brain {
     }
 }
 
-/// Every enemy's turn, in the order the world lists them.
-pub fn act(w: &mut World) {
-    let count = w.units.len();
-    for idx in 0..count {
-        if w.units[idx].brain.is_some() {
-            turn(w, idx);
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AggroGrid {
+    pub(crate) cell_size: i32,
+    pub(crate) max_ai_step: i32,
+    heads: std::collections::HashMap<(i32, i32), u32>,
+    next: Vec<u32>,
+}
+
+impl AggroGrid {
+    pub(crate) fn rebuild(&mut self, units: &[crate::Unit]) -> bool {
+        let mut max_aggro = 0i32;
+        let mut has_friendly_brain = false;
+        let mut has_hostile_brain = false;
+        let mut max_step = 0i32;
+        for u in units {
+            if let Some(b) = &u.brain
+                && u.alive()
+            {
+                max_aggro = max_aggro.max(b.aggro);
+                max_step = max_step.max(u.speed);
+                if let Some(p) = &b.patrol {
+                    max_step = max_step.max(p.walk_speed);
+                }
+                if u.hostile {
+                    has_hostile_brain = true;
+                } else {
+                    has_friendly_brain = true;
+                }
+            }
         }
+        if max_aggro <= 0 {
+            self.cell_size = 0;
+            self.max_ai_step = 0;
+            self.heads.clear();
+            self.next.clear();
+            return false;
+        }
+        let cell_size = max_aggro.clamp(1_000, 10_000);
+        self.cell_size = cell_size;
+        // Pad search radius only when opposing AI units can move earlier in the same `ai::act` pass.
+        self.max_ai_step = if has_friendly_brain && has_hostile_brain {
+            max_step.saturating_mul(2)
+        } else {
+            0
+        };
+        self.heads.clear();
+        if self.heads.capacity() < units.len() {
+            self.heads.reserve(units.len());
+        }
+        self.next.clear();
+        self.next.resize(units.len(), u32::MAX);
+        for (i, u) in units.iter().enumerate() {
+            if !u.alive() {
+                continue;
+            }
+            let cx = u.position[0].div_euclid(cell_size);
+            let cy = u.position[1].div_euclid(cell_size);
+            let prev = self.heads.insert((cx, cy), i as u32);
+            self.next[i] = prev.unwrap_or(u32::MAX);
+        }
+        true
     }
 }
 
-fn turn(w: &mut World, idx: usize) {
+/// Every enemy's turn, in the order the world lists them.
+pub fn act(w: &mut World) {
+    w.ensure_unit_index();
+    w.ensure_ability_index();
+    let mut grid = std::mem::take(&mut w.scratch.aggro_grid);
+    let has_grid = grid.rebuild(&w.units);
+    let count = w.units.len();
+    for idx in 0..count {
+        if w.units[idx].brain.is_some() {
+            turn(w, idx, has_grid.then_some(&grid));
+        }
+    }
+    w.scratch.aggro_grid = grid;
+}
+
+fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let now = w.now;
     let (
         id,
@@ -356,6 +433,44 @@ fn turn(w: &mut World, idx: usize) {
         if aggro <= 0 {
             return None;
         }
+        if let Some(grid) = grid
+            && grid.cell_size > 0
+        {
+            let cell_size = grid.cell_size;
+            let search_dist = i64::from(aggro) + i64::from(grid.max_ai_step);
+            let r_cells = ((search_dist + i64::from(cell_size) - 1) / i64::from(cell_size)) as i32;
+            let side = i64::from(r_cells) * 2 + 1;
+            if side * side <= (w.units.len() as i64).max(64) {
+                let cx = position[0].div_euclid(cell_size);
+                let cy = position[1].div_euclid(cell_size);
+                let mut best: Option<(i64, EntityId)> = None;
+                for dy in -r_cells..=r_cells {
+                    for dx in -r_cells..=r_cells {
+                        let mut cur = grid
+                            .heads
+                            .get(&(cx + dx, cy + dy))
+                            .copied()
+                            .unwrap_or(u32::MAX);
+                        while cur != u32::MAX {
+                            let u = &w.units[cur as usize];
+                            if u.alive() && u.hostile != hostile && leashed(u.position) {
+                                let d = dist2(u.position, position);
+                                let lim = if u.stealthed {
+                                    stealth_aggro_sq
+                                } else {
+                                    aggro_sq
+                                };
+                                if d <= lim && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
+                                    best = Some((d, u.id));
+                                }
+                            }
+                            cur = grid.next[cur as usize];
+                        }
+                    }
+                }
+                return best.map(|(_, id)| id);
+            }
+        }
         w.units
             .iter()
             .filter(|u| u.alive() && u.hostile != hostile && leashed(u.position))
@@ -390,7 +505,12 @@ fn turn(w: &mut World, idx: usize) {
             });
         }
         if dist2(position, home) > 100 * 100 {
-            if w.units[idx].brain.as_ref().and_then(|b| b.patrol.as_ref()).is_none() {
+            if w.units[idx]
+                .brain
+                .as_ref()
+                .and_then(|b| b.patrol.as_ref())
+                .is_none()
+            {
                 step_toward(w, id, position, home, speed);
                 return;
             }
@@ -608,8 +728,22 @@ mod tests {
             w.step(&[]);
         }
         let pos_at_pause = w.unit(foe).unwrap().position[0];
-        assert!(pos_at_pause >= 120 && pos_at_pause <= 200, "pos={pos_at_pause}");
-        assert_eq!(w.unit(foe).unwrap().brain.as_ref().unwrap().patrol.as_ref().unwrap().index, 2);
+        assert!(
+            pos_at_pause >= 120 && pos_at_pause <= 200,
+            "pos={pos_at_pause}"
+        );
+        assert_eq!(
+            w.unit(foe)
+                .unwrap()
+                .brain
+                .as_ref()
+                .unwrap()
+                .patrol
+                .as_ref()
+                .unwrap()
+                .index,
+            2
+        );
 
         // Next tick should be paused at waypoint 1.
         w.step(&[]);
@@ -619,7 +753,15 @@ mod tests {
         for _ in 0..25 {
             w.step(&[]);
         }
-        let p = w.unit(foe).unwrap().brain.as_ref().unwrap().patrol.as_ref().unwrap();
+        let p = w
+            .unit(foe)
+            .unwrap()
+            .brain
+            .as_ref()
+            .unwrap()
+            .patrol
+            .as_ref()
+            .unwrap();
         assert_eq!(p.dir, -1);
         assert_eq!(p.index, 1);
     }
@@ -629,8 +771,14 @@ mod tests {
         use super::{PatrolState, PatrolStyle, PatrolWaypoint};
         let mut rng = crate::Rng(1);
         let wps = vec![
-            PatrolWaypoint { position: [0, 0, 0], pause_ms: 0 },
-            PatrolWaypoint { position: [100, 0, 0], pause_ms: 0 },
+            PatrolWaypoint {
+                position: [0, 0, 0],
+                pause_ms: 0,
+            },
+            PatrolWaypoint {
+                position: [100, 0, 0],
+                pause_ms: 0,
+            },
         ];
         let mut fwd = PatrolState::new(wps.clone(), PatrolStyle::Forward, 5, 0);
         fwd.advance(&mut rng);

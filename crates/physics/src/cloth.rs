@@ -865,6 +865,19 @@ impl ClothSim {
     /// driven cloth bone, applying shortest-arc orientation write-back for each
     /// cloth bone that names a `start_particle` and `end_particle`.
     pub fn bone_transforms(&mut self, anim_pose: &[PoseTransform]) -> Vec<(usize, PoseTransform)> {
+        let mut out = Vec::with_capacity(self.def.particles.len());
+        self.bone_transforms_into(anim_pose, &mut out);
+        out
+    }
+
+    /// Writes the final model-space `(bone_idx, PoseTransform)` pairs into `out`
+    /// without allocating once `out` has capacity for `self.def.particles.len()`.
+    pub fn bone_transforms_into(
+        &mut self,
+        anim_pose: &[PoseTransform],
+        out: &mut Vec<(usize, PoseTransform)>,
+    ) {
+        out.clear();
         self.scratch_writeback_dir.fill(None);
         for bone in &self.def.bones {
             if let (Some(sp), Some(ep)) = (bone.start_particle, bone.end_particle)
@@ -878,7 +891,6 @@ impl ClothSim {
             }
         }
 
-        let mut out = Vec::with_capacity(self.def.particles.len());
         for (i, p) in self.def.particles.iter().enumerate() {
             let anim = anim_pose
                 .get(p.bone_idx)
@@ -900,7 +912,6 @@ impl ClothSim {
                 },
             ));
         }
-        out
     }
 }
 
@@ -1133,6 +1144,88 @@ fn closest_triangle_segment(a: Vec3, b: Vec3, c: Vec3, s0: Vec3, s1: Vec3) -> (V
 }
 
 #[cfg(test)]
+pub(crate) mod alloc_counter {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+    }
+
+    struct CountingAlloc;
+
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    static OWNER_TID: AtomicU64 = AtomicU64::new(0);
+    static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    #[inline]
+    fn is_tracked_thread() -> bool {
+        if !ACTIVE.load(Ordering::Relaxed) {
+            return false;
+        }
+        // SAFETY: `pthread_self` reads the current thread ID without TLS lazy init or allocation.
+        let tid = unsafe { pthread_self() as u64 };
+        OWNER_TID.load(Ordering::Relaxed) == tid
+    }
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if is_tracked_thread() {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if is_tracked_thread() {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if is_tracked_thread() {
+                REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+            }
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    pub(crate) fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize, usize) {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: `pthread_self` has no preconditions and never allocates.
+        let tid = unsafe { pthread_self() as u64 };
+        OWNER_TID.store(tid, Ordering::SeqCst);
+        ALLOC_COUNT.store(0, Ordering::SeqCst);
+        REALLOC_COUNT.store(0, Ordering::SeqCst);
+        ALLOC_BYTES.store(0, Ordering::SeqCst);
+        ACTIVE.store(true, Ordering::SeqCst);
+        let res = f();
+        ACTIVE.store(false, Ordering::SeqCst);
+        (
+            res,
+            ALLOC_COUNT.load(Ordering::SeqCst),
+            REALLOC_COUNT.load(Ordering::SeqCst),
+            ALLOC_BYTES.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1332,6 +1425,125 @@ mod tests {
         assert!(
             (rotated_dir - Vec3::X).length() < 1e-4,
             "expected bone dir +X, got {rotated_dir:?}"
+        );
+    }
+
+    #[test]
+    fn bone_transforms_into_matches_and_has_zero_steady_state_allocations() {
+        let count = 12;
+        let particles: Vec<ClothParticleDef> = (0..count)
+            .map(|i| ClothParticleDef {
+                bone_idx: i,
+                damping: 0.2,
+                movement_force_factor: 0.5,
+                inv_sim_weight: if i == 0 { 1.0 } else { 0.0 },
+                is_pinned: i == 0,
+                is_fully_simulated: i > 0,
+                collider_mask: 0x1,
+            })
+            .collect();
+        let bones: Vec<ClothBoneDef> = (0..count - 1)
+            .map(|i| ClothBoneDef {
+                bone_idx: i,
+                rest_dir_local: Vec3::NEG_Y,
+                start_particle: Some(i),
+                end_particle: Some(i + 1),
+            })
+            .collect();
+        let edges: Vec<ClothEdgeDef> = (0..count - 1)
+            .map(|i| ClothEdgeDef {
+                node1: i,
+                node2: i + 1,
+                rest_length: 0.02,
+                min_length: 0.015,
+                max_length: 0.025,
+                spring_strength: 6.0,
+                weight_mode: 1,
+            })
+            .collect();
+        let angle_constraints: Vec<ClothAngleDef> = (0..count - 2)
+            .map(|i| ClothAngleDef {
+                node_a: i,
+                node_b: i + 1,
+                node_c: i + 2,
+                spring_strength: 2.0,
+                cos_half_rest_angle: 1.0,
+                weight_a: 0.5,
+                weight_c: 0.5,
+            })
+            .collect();
+        let triangles: Vec<ClothTriangleDef> = (0..count - 2)
+            .map(|i| ClothTriangleDef {
+                p0: i,
+                p1: i + 1,
+                p2: i + 2,
+                collider_mask: 0x1,
+            })
+            .collect();
+        let def = ClothDef {
+            gravity: Vec3::new(0.0, -2.5, 0.0),
+            lod_scale: 0.01,
+            has_custom_lod_distances: false,
+            lod_dist_sq: [-1.0; 4],
+            bones,
+            particles,
+            collidable_particles: vec![CollidableParticleDef {
+                particle_idx: count - 1,
+                collider_mask: 0x1,
+                radius: 0.005,
+            }],
+            edges,
+            colliders: vec![ClothColliderDef {
+                local_rot: Quat::IDENTITY,
+                local_pos: Vec3::new(0.0, 0.05, 0.02),
+                bone1_idx: 0,
+                bone2_idx: None,
+                collider_type: ColliderType::Sphere,
+                radius: 0.03,
+                height: 0.0,
+                friction: 0.4,
+            }],
+            angle_constraints,
+            triangles,
+        };
+        let pose: Vec<PoseTransform> = (0..count)
+            .map(|i| PoseTransform {
+                rot: Quat::IDENTITY,
+                pos: Vec3::new(0.0, 0.2 - i as f32 * 0.02, 0.0),
+            })
+            .collect();
+
+        let mut sim = ClothSim::new(def);
+        let mut world = PoseTransform::IDENTITY;
+        sim.init(&pose, world);
+
+        let mut out = Vec::with_capacity(count);
+        // Warmup frames so internal pose/scratch buffers reach steady-state capacity.
+        for frame in 0..8 {
+            world.pos.z = -0.005 * frame as f32;
+            sim.update(&pose, world, 1.0 / 60.0, None);
+            sim.bone_transforms_into(&pose, &mut out);
+        }
+
+        let expected = sim.bone_transforms(&pose);
+        assert_eq!(out.len(), expected.len());
+        for ((bi_a, xf_a), (bi_b, xf_b)) in out.iter().zip(&expected) {
+            assert_eq!(bi_a, bi_b);
+            assert!((xf_a.pos - xf_b.pos).length() < 1e-6);
+            assert!(xf_a.rot.angle_between(xf_b.rot) < 1e-6);
+        }
+
+        let (_, allocs, reallocs, bytes) = alloc_counter::measure(|| {
+            for frame in 8..38 {
+                world.pos.z = -0.005 * frame as f32;
+                sim.update(&pose, world, 1.0 / 60.0, None);
+                sim.bone_transforms_into(&pose, &mut out);
+            }
+        });
+        assert_eq!(
+            (allocs, reallocs, bytes),
+            (0, 0, 0),
+            "expected zero heap allocations in steady-state ClothSim::update + bone_transforms_into, got allocs={allocs}, reallocs={reallocs}, bytes={bytes}"
         );
     }
 }

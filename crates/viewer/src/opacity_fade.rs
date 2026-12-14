@@ -57,6 +57,12 @@ pub fn fade_opacity(fade: [f32; 4], distance: f32) -> f32 {
 #[derive(Resource, Default)]
 struct UpgradedFades(HashMap<(AssetId<StandardMaterial>, [u32; 4]), Handle<OpacityFadeMaterial>>);
 
+impl crate::upgrades::ForgetMaterials for UpgradedFades {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|(id, _), _| !gone.contains(id));
+    }
+}
+
 pub struct OpacityFadePlugin;
 
 impl Plugin for OpacityFadePlugin {
@@ -64,13 +70,17 @@ impl Plugin for OpacityFadePlugin {
         embedded_asset!(app, "opacity_fade.wgsl");
         app.add_plugins(MaterialPlugin::<OpacityFadeMaterial>::default())
             .init_resource::<UpgradedFades>()
-            .add_systems(PostUpdate, upgrade_fade_materials);
+            .add_systems(PostUpdate, upgrade_fade_materials)
+            .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedFades>);
     }
 }
 
 fn upgrade_fade_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &OpacityFadeMesh), Added<OpacityFadeMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &OpacityFadeMesh),
+        Added<OpacityFadeMesh>,
+    >,
     standard: Res<Assets<StandardMaterial>>,
     mut fades: ResMut<Assets<OpacityFadeMaterial>>,
     mut cache: ResMut<UpgradedFades>,
@@ -116,5 +126,28 @@ mod tests {
         assert!((fade_opacity(fade, 12.5) - 0.375).abs() < 1e-6);
         assert_eq!(fade_opacity(fade, 25.0), 0.75);
         assert_eq!(fade_opacity(fade, 80.0), 0.75);
+    }
+
+    #[test]
+    fn forget_materials_prunes_despawned_fade_entries() {
+        use std::collections::HashSet;
+
+        use crate::upgrades::ForgetMaterials;
+
+        let mut mats = Assets::<StandardMaterial>::default();
+        let gone_mat = mats.add(StandardMaterial::default()).id();
+        let live_mat = mats.add(StandardMaterial::default()).id();
+        let bits = [0.0f32, 25.0, 0.0, 0.75].map(f32::to_bits);
+
+        let mut cache = UpgradedFades::default();
+        cache.0.insert((gone_mat, bits), Handle::default());
+        cache.0.insert((live_mat, bits), Handle::default());
+
+        let mut gone = HashSet::new();
+        gone.insert(gone_mat);
+        cache.forget(&gone);
+
+        assert!(!cache.0.contains_key(&(gone_mat, bits)));
+        assert!(cache.0.contains_key(&(live_mat, bits)));
     }
 }

@@ -20,7 +20,7 @@ use fmt_swtor::facefx::SkeletonKey;
 use fmt_swtor::gr2::{self, Mat4, Model};
 use fmt_swtor::jba::Jba;
 
-use crate::model::LocalBone;
+use crate::model::{CompiledSkeleton, LocalBone};
 
 /// Maximum outgoing clips kept alive during rapid transitions.
 const MAX_OUTGOING: usize = 3;
@@ -67,19 +67,17 @@ impl BoneMask {
     /// Returns `None` for `BoneMask::Full` (no filtering needed) or if the
     /// anchor bone does not exist in `skeleton` (falls back to full body).
     pub fn resolve(self, skeleton: &Model) -> Option<Vec<bool>> {
-        let root_name = match self {
-            BoneMask::Full => return None,
-            BoneMask::UpperBody => "RootSpine",
-            BoneMask::HeadOnly => "Neck",
-        };
-        let anchor = skeleton
-            .skeleton
-            .iter()
-            .position(|bone| bone.name.eq_ignore_ascii_case(root_name))?;
-        let mask = (0..skeleton.skeleton.len())
-            .map(|joint| is_descendant(skeleton, joint, anchor))
-            .collect();
-        Some(mask)
+        let compiled = CompiledSkeleton::new(skeleton);
+        self.resolve_compiled(&compiled).map(|s| s.to_vec())
+    }
+
+    /// Returns a pre-resolved mask slice from `compiled` with zero allocations.
+    pub fn resolve_compiled(self, compiled: &CompiledSkeleton) -> Option<&[bool]> {
+        match self {
+            BoneMask::Full => None,
+            BoneMask::UpperBody => compiled.upper_body_mask.as_deref(),
+            BoneMask::HeadOnly => compiled.head_only_mask.as_deref(),
+        }
     }
 }
 
@@ -368,15 +366,29 @@ pub fn blend_local_masked(
 /// space and blends them onto `base` in order, respecting each clip's
 /// [`BoneMask`].
 pub fn apply_overlays_local(skeleton: &Model, base: &mut [LocalBone], stack: &OverlayStack) {
-    let sample_and_blend = |base: &mut [LocalBone], overlay: &OverlayClip| {
+    let compiled = CompiledSkeleton::new(skeleton);
+    let mut scratch = Vec::with_capacity(compiled.bone_count);
+    apply_overlays_local_into(&compiled, base, stack, &mut scratch);
+}
+
+/// Evaluates all outgoing and active overlay clips in `stack` in local bone
+/// space using `compiled` and `scratch` with zero heap allocations once
+/// `scratch` has capacity for `compiled.bone_count`.
+pub fn apply_overlays_local_into(
+    compiled: &CompiledSkeleton,
+    base: &mut [LocalBone],
+    stack: &OverlayStack,
+    scratch: &mut Vec<LocalBone>,
+) {
+    let mut sample_and_blend = |base: &mut [LocalBone], overlay: &OverlayClip| {
         let w = overlay.weight();
         if w <= 1e-4 {
             return;
         }
         let t = overlay.time.clamp(0.0, overlay.clip.length.max(0.0));
-        let sampled = crate::model::sample_local(skeleton, &overlay.clip, &overlay.bone_map, t);
-        let mask = overlay.mask.resolve(skeleton);
-        blend_local_masked(base, &sampled, w, mask.as_deref());
+        crate::model::sample_local_into(compiled, &overlay.clip, &overlay.bone_map, t, scratch);
+        let mask = overlay.mask.resolve_compiled(compiled);
+        blend_local_masked(base, scratch, w, mask);
     };
 
     for outgoing in stack.outgoing() {
@@ -490,71 +502,58 @@ pub fn look_at_angles(actor_transform: &Transform, eye_height: f32, target_world
 /// Applies additive spine/neck yaw and pitch from `look` onto `places` without
 /// moving the pelvis or legs.
 pub fn apply_aim_look(skeleton: &Model, places: &mut [Transform], look: AimLook) {
+    if look.yaw.abs() < 1e-5 && look.pitch.abs() < 1e-5 {
+        return;
+    }
+    let compiled = CompiledSkeleton::new(skeleton);
+    apply_aim_look_compiled(&compiled, places, look);
+}
+
+/// Applies additive spine/neck yaw and pitch from `look` onto `places` using
+/// precompiled chains and Euler ancestry checks in `compiled`.
+pub fn apply_aim_look_compiled(
+    compiled: &CompiledSkeleton,
+    places: &mut [Transform],
+    look: AimLook,
+) {
     if look.yaw.abs() >= 1e-5 {
-        rotate_chain(skeleton, places, YAW_CHAIN, Vec3::Y, look.yaw);
+        rotate_chain_compiled(compiled, places, &compiled.yaw_chain, Vec3::Y, look.yaw);
     }
     if look.pitch.abs() >= 1e-5 {
         // Positive pitch looks up (+Y), which is a negative rotation around +X
         // for a model facing +Z.
-        rotate_chain(skeleton, places, PITCH_CHAIN, Vec3::X, -look.pitch);
+        rotate_chain_compiled(
+            compiled,
+            places,
+            &compiled.pitch_chain,
+            Vec3::X,
+            -look.pitch,
+        );
     }
 }
 
-fn rotate_chain(
-    skeleton: &Model,
+fn rotate_chain_compiled(
+    compiled: &CompiledSkeleton,
     places: &mut [Transform],
-    chain: &[(&str, f32)],
+    chain: &[(usize, f32)],
     axis: Vec3,
     angle: f32,
 ) {
-    let n = places.len().min(skeleton.skeleton.len());
-    // Stack-allocated descendant mask avoids O(B^2) parent-chain walks.
-    let mut is_desc = [false; 256];
-    let mut heap_desc = Vec::new();
-    for (name, share) in chain {
-        let Some(index) = skeleton
-            .skeleton
-            .iter()
-            .position(|bone| bone.name.eq_ignore_ascii_case(name))
-        else {
-            continue;
-        };
+    let n = places.len().min(compiled.bone_count);
+    for &(index, share) in chain {
         if index >= n {
             continue;
         }
         let pivot = places[index].translation;
         let turn = Quat::from_axis_angle(axis, angle * share);
-        let mask: &mut [bool] = if n <= is_desc.len() {
-            is_desc[..n].fill(false);
-            &mut is_desc[..n]
-        } else {
-            heap_desc.clear();
-            heap_desc.resize(n, false);
-            &mut heap_desc
-        };
-        mask[index] = true;
-        // Parent bones in SWTOR skeletons precede their children, so one pass
-        // marks the entire subtree; fall back to `is_descendant` only if a
-        // bone's parent has a higher index than the bone itself.
-        for joint in 0..n {
-            if mask[joint] {
-                continue;
-            }
-            if let Some(p) = skeleton.skeleton[joint].parent {
-                let p = p as usize;
-                if p < joint {
-                    mask[joint] = mask[p];
-                } else {
-                    mask[joint] = is_descendant(skeleton, joint, index);
-                }
-            }
-        }
+        let tin_p = compiled.tin[index];
+        let tout_p = compiled.tout[index];
         for (joint, place) in places[..n].iter_mut().enumerate() {
-            if !mask[joint] {
+            if compiled.tin[joint] < tin_p || compiled.tout[joint] > tout_p {
                 continue;
             }
             place.translation = pivot + turn * (place.translation - pivot);
-            place.rotation = turn * place.rotation;
+            place.rotation = (turn * place.rotation).normalize();
         }
     }
 }
@@ -562,10 +561,22 @@ fn rotate_chain(
 /// Converts Bevy joint transforms back into SWTOR clip-frame world matrices
 /// (used by cloth simulation).
 pub fn world_from_transforms(places: &[Transform]) -> Vec<Mat4> {
-    places
-        .iter()
-        .map(|place| gr2::mul(&place.to_matrix().to_cols_array_2d(), &gr2::HALF_TURN_Y))
-        .collect()
+    let mut out = Vec::with_capacity(places.len());
+    world_from_transforms_into(places, &mut out);
+    out
+}
+
+/// Writes [`world_from_transforms`] into a reusable `out` buffer with zero
+/// allocations once `out` has capacity for `places.len()`.
+pub fn world_from_transforms_into(places: &[Transform], out: &mut Vec<Mat4>) {
+    out.clear();
+    out.reserve(places.len());
+    for place in places {
+        out.push(gr2::mul(
+            &place.to_matrix().to_cols_array_2d(),
+            &gr2::HALF_TURN_Y,
+        ));
+    }
 }
 
 /// Normalizes a 9-gait locomotion weight array so its positive entries sum to 1.

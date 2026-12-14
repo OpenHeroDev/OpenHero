@@ -285,15 +285,18 @@ pub struct OutfitPart {
     pub muzzle: Option<Vec3>,
 }
 
-/// One mesh of a slot before its material is chosen: the Bevy mesh, its
-/// skin, and the model's material group its faces belong to.
+/// One mesh of a slot before its material is chosen: the Bevy mesh, whether
+/// it is weighted to a skeleton, the model's material group its faces belong
+/// to, and the skeleton bone indices referenced by its vertices.
 #[derive(Clone)]
 pub struct PieceMesh {
     pub mesh: Handle<Mesh>,
-    /// `None` for a piece no vertex of which is weighted. It is drawn as the
+    /// `false` for a piece no vertex of which is weighted. It is drawn as the
     /// file has it, on the joint its slot names.
-    pub skin: Option<viewer::model::Skin>,
+    pub has_skin: bool,
     pub group: Option<u32>,
+    /// Unique skeleton or cloth joint indices referenced by this piece.
+    pub used_bones: Vec<u16>,
 }
 
 /// Shared cache of skinned non-cloth character part meshes, keyed by
@@ -330,9 +333,11 @@ pub struct OutfitPiece {
     /// effect spec, hue name, color bucket, and hand at the `fx_saber` anchor.
     pub weapon_fx: Option<WeaponFxSpec>,
     pub mesh: Option<Handle<Mesh>>,
-    /// `None` for a piece no vertex of which is weighted. It is drawn as the
+    /// `false` for a piece no vertex of which is weighted. It is drawn as the
     /// file has it, on the joint its slot names.
-    pub skin: Option<viewer::model::Skin>,
+    pub has_skin: bool,
+    /// Unique skeleton or cloth joint indices referenced by this piece.
+    pub used_bones: Vec<u16>,
     pub material: Handle<StandardMaterial>,
     pub is_eye: bool,
     pub shader: Option<viewer::materials::CharacterShader>,
@@ -383,6 +388,31 @@ pub fn take_cloth(
     pieces: &mut Vec<ClothPiece>,
     notes: &mut Vec<String>,
 ) {
+    take_cloth_with(
+        model,
+        path,
+        read,
+        None,
+        skeleton,
+        joints_at,
+        inverse_binds,
+        pieces,
+        notes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn take_cloth_with(
+    model: &fmt_swtor::gr2::Model,
+    path: &str,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    prefetched_cloth: Option<&fmt_swtor::clo::Cloth>,
+    skeleton: &fmt_swtor::gr2::Model,
+    joints_at: &mut std::collections::HashMap<String, usize>,
+    inverse_binds: &mut Vec<fmt_swtor::gr2::Mat4>,
+    pieces: &mut Vec<ClothPiece>,
+    notes: &mut Vec<String>,
+) {
     if model.kind != fmt_swtor::gr2::Kind::Cloth {
         return;
     }
@@ -394,19 +424,25 @@ pub fn take_cloth(
         notes.push(format!("{path}: a cloth model with no .clo path"));
         return;
     };
-    let bytes = match read(&clo_path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            notes.push(format!("{clo_path}: {e}"));
-            return;
-        }
-    };
-    let file = match fmt_swtor::clo::read(&bytes) {
-        Ok(file) => file,
-        Err(e) => {
-            notes.push(format!("{clo_path}: {e}"));
-            return;
-        }
+    let parsed;
+    let file = if let Some(file) = prefetched_cloth {
+        file
+    } else {
+        let bytes = match read(&clo_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                notes.push(format!("{clo_path}: {e}"));
+                return;
+            }
+        };
+        parsed = match fmt_swtor::clo::read(&bytes) {
+            Ok(file) => file,
+            Err(e) => {
+                notes.push(format!("{clo_path}: {e}"));
+                return;
+            }
+        };
+        &parsed
     };
     let bound = match swtor_world::cloth::bind(&file, skeleton) {
         Ok(bound) => bound,
@@ -539,6 +575,39 @@ pub fn outfit_assets_cached(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> OutfitAssets {
+    outfit_assets_cached_with_models(
+        install,
+        outfit,
+        set,
+        skin,
+        skin_palette,
+        dyes,
+        face,
+        None,
+        library,
+        mesh_cache,
+        meshes,
+        materials,
+        images,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn outfit_assets_cached_with_models(
+    install: &tor_vfs::Install,
+    outfit: &viewer::appearance::Outfit,
+    set: &AnimationSet,
+    skin: Option<[u8; 3]>,
+    skin_palette: Option<fmt_swtor::mat::SurfacePalette>,
+    dyes: &std::collections::HashMap<String, viewer::materials::Dye>,
+    face: &viewer::materials::FaceLayers,
+    prefetched_models: Option<&std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>>,
+    library: &mut viewer::materials::Library,
+    mesh_cache: &mut OutfitMeshCache,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> OutfitAssets {
     let read = |path: &str| -> Result<Vec<u8>, String> {
         install
             .read(path)
@@ -572,23 +641,39 @@ pub fn outfit_assets_cached(
             if let Some(cached) = mesh_cache.pieces.get(&cache_key) {
                 cached.clone()
             } else {
-                let mut model = match read(&part.mesh)
-                    .and_then(|bytes| fmt_swtor::gr2::read(&bytes).map_err(|e| e.to_string()))
-                {
-                    Ok(model) => model,
-                    Err(e) => {
-                        assets.notes.push(format!("{}: {e}", part.slot));
-                        continue;
-                    }
-                };
-                if npc_head {
-                    tails_follow_the_neck(&mut model);
-                }
-                let is_cloth = model.kind == fmt_swtor::gr2::Kind::Cloth;
-                take_cloth(
-                    &model,
+                let mut owned_model;
+                let (model_ref, prefetched_cloth): (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>) =
+                    if let Some(prefetched) = prefetched_models
+                        .and_then(|map| map.get(&part.mesh.to_ascii_lowercase()))
+                    {
+                        if npc_head {
+                            owned_model = prefetched.model.clone();
+                            tails_follow_the_neck(&mut owned_model);
+                            (&owned_model, prefetched.cloth.as_ref())
+                        } else {
+                            (&prefetched.model, prefetched.cloth.as_ref())
+                        }
+                    } else {
+                        owned_model = match read(&part.mesh)
+                            .and_then(|bytes| fmt_swtor::gr2::read(&bytes).map_err(|e| e.to_string()))
+                        {
+                            Ok(model) => model,
+                            Err(e) => {
+                                assets.notes.push(format!("{}: {e}", part.slot));
+                                continue;
+                            }
+                        };
+                        if npc_head {
+                            tails_follow_the_neck(&mut owned_model);
+                        }
+                        (&owned_model, None)
+                    };
+                let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
+                take_cloth_with(
+                    model_ref,
                     &part.mesh,
                     &read,
+                    prefetched_cloth,
                     &set.skeleton,
                     &mut cloth_at,
                     &mut assets.cloth_inverse_binds,
@@ -596,7 +681,7 @@ pub fn outfit_assets_cached(
                     &mut assets.notes,
                 );
                 let at = std::time::Instant::now();
-                let pieces = skinned_pieces(&model, set, meshes, &cloth_at);
+                let pieces = skinned_pieces(model_ref, set, meshes, &cloth_at);
                 mesh_ms += at.elapsed().as_secs_f64() * 1000.0;
                 if !is_cloth {
                     mesh_cache.pieces.insert(cache_key, pieces.clone());
@@ -610,24 +695,35 @@ pub fn outfit_assets_cached(
                 shapes.extend(cached.clone());
                 continue;
             }
-            let Ok(bytes) = read(attachment) else {
-                continue;
-            };
-            let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
-                continue;
-            };
-            let is_cloth = model.kind == fmt_swtor::gr2::Kind::Cloth;
-            take_cloth(
-                &model,
+            let parsed_model;
+            let (model_ref, prefetched_cloth): (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>) =
+                if let Some(prefetched) = prefetched_models
+                    .and_then(|map| map.get(&attachment.to_ascii_lowercase()))
+                {
+                    (&prefetched.model, prefetched.cloth.as_ref())
+                } else {
+                    let Ok(bytes) = read(attachment) else {
+                        continue;
+                    };
+                    let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+                        continue;
+                    };
+                    parsed_model = model;
+                    (&parsed_model, None)
+                };
+            let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
+            take_cloth_with(
+                model_ref,
                 attachment,
                 &read,
+                prefetched_cloth,
                 &set.skeleton,
                 &mut cloth_at,
                 &mut assets.cloth_inverse_binds,
                 &mut assets.cloth,
                 &mut assets.notes,
             );
-            let pieces = skinned_pieces(&model, set, meshes, &cloth_at);
+            let pieces = skinned_pieces(model_ref, set, meshes, &cloth_at);
             if !is_cloth {
                 mesh_cache.pieces.insert(cache_key, pieces.clone());
             }
@@ -702,9 +798,9 @@ pub fn outfit_assets_cached(
             let material = path
                 .and_then(|path| {
                     // Only the head's own skin wears the face's paint.
-                    let face_here =
-                        (part.slot == "head" && (skin_here.is_some() || skin_palette_here.is_some()))
-                            .then_some(face);
+                    let face_here = (part.slot == "head"
+                        && (skin_here.is_some() || skin_palette_here.is_some()))
+                    .then_some(face);
                     library.at_dressed(
                         install,
                         path,
@@ -736,7 +832,8 @@ pub fn outfit_assets_cached(
             pieces.push(OutfitPiece {
                 weapon_fx: None,
                 mesh: Some(shape.mesh),
-                skin: shape.skin,
+                has_skin: shape.has_skin,
+                used_bones: shape.used_bones,
                 material,
                 is_eye,
                 shader,
@@ -793,8 +890,31 @@ pub fn weapon_assets(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Option<OutfitPart> {
-    let bytes = install.read(path)?.ok()?;
-    let model = fmt_swtor::gr2::read(&bytes).ok()?;
+    weapon_assets_with_model(
+        install, path, slot, weapon_fx, None, library, meshes, materials, images,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn weapon_assets_with_model(
+    install: &tor_vfs::Install,
+    path: &str,
+    slot: &str,
+    weapon_fx: Option<(&str, Option<&str>, &str)>,
+    prefetched_model: Option<&fmt_swtor::gr2::Model>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Option<OutfitPart> {
+    let parsed;
+    let model = if let Some(model) = prefetched_model {
+        model
+    } else {
+        let bytes = install.read(path)?.ok()?;
+        parsed = fmt_swtor::gr2::read(&bytes).ok()?;
+        &parsed
+    };
     let material = model
         .materials
         .first()
@@ -827,12 +947,13 @@ pub fn weapon_assets(
         static WEAPON_TURN: std::sync::OnceLock<Quat> = std::sync::OnceLock::new();
         *WEAPON_TURN.get_or_init(|| parse_weapon_turn_env("OPENHERO_WEAPON_TURN"))
     };
-    let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(&model)
+    let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(model)
         .into_iter()
         .map(|(_, mesh)| OutfitPiece {
             weapon_fx: None,
             mesh: Some(meshes.add(mesh)),
-            skin: None,
+            has_skin: false,
+            used_bones: Vec::new(),
             material: material.clone(),
             is_eye: false,
             shader: None,
@@ -870,7 +991,8 @@ pub fn weapon_assets(
                     hand,
                 }),
                 mesh: None,
-                skin: None,
+                has_skin: false,
+                used_bones: Vec::new(),
                 material: material.clone(),
                 is_eye: false,
                 shader: None,
@@ -913,14 +1035,15 @@ pub fn skinned_pieces(
     meshes: &mut Assets<Mesh>,
     cloth_at: &std::collections::HashMap<String, usize>,
 ) -> Vec<PieceMesh> {
-    let skinned = viewer::model::skinned_with(model, &set.skeleton, cloth_at);
+    let skinned = viewer::model::skinned_gpu_with_compiled(model, &set.compiled, cloth_at);
     if skinned.is_empty() {
         return viewer::model::meshes(model)
             .into_iter()
             .map(|(_, mesh)| PieceMesh {
                 mesh: meshes.add(mesh),
-                skin: None,
+                has_skin: false,
                 group: None,
+                used_bones: Vec::new(),
             })
             .collect();
     }
@@ -928,8 +1051,9 @@ pub fn skinned_pieces(
         .into_iter()
         .map(|part| PieceMesh {
             mesh: meshes.add(part.mesh),
-            skin: Some(part.skin),
+            has_skin: part.has_skin,
             group: part.group,
+            used_bones: part.used_bones,
         })
         .collect()
 }
@@ -948,25 +1072,53 @@ pub fn attach_outfit(
         cloth,
         cloth_inverse_binds,
     } = outfit;
-    // One entity a skeleton joint, under the root. The GPU skins every
-    // piece of the body from these; [`animate_skinned_bodies`] poses them.
+    let skeleton_joints = set.skeleton.skeleton.len();
+    let mut needed = vec![false; skeleton_joints];
+    for (idx, &keep) in set.compiled.keep_joint_bones.iter().enumerate() {
+        if keep {
+            needed[idx] = true;
+        }
+    }
+    for part in &parts {
+        for piece in &part.pieces {
+            for &bone_idx in &piece.used_bones {
+                if let Some(slot) = needed.get_mut(bone_idx as usize) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    // One entity per needed skeleton joint, under the root. Unreferenced
+    // non-deforming helper slots share a single static child entity with
+    // `GlobalTransform` so `SkinnedMesh.joints` stays valid and full length.
     let rest = viewer::model::joint_transforms(&viewer::model::pose_world(
         &set.skeleton,
         &set.idle,
         &set.idle_bone,
         0.0,
     ));
-    let mut joints: Vec<Entity> = rest
-        .into_iter()
-        .map(|at| {
+    let mut helper_joint: Option<Entity> = None;
+    if needed.iter().any(|&keep| !keep) {
+        let helper = commands
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        commands.entity(root).add_child(helper);
+        helper_joint = Some(helper);
+    }
+    let mut joints: Vec<Entity> = Vec::with_capacity(skeleton_joints + cloth_inverse_binds.len());
+    let mut active_joints: Vec<(usize, Entity)> = Vec::with_capacity(skeleton_joints);
+    for (i, at) in rest.into_iter().enumerate() {
+        if needed.get(i).copied().unwrap_or(false) {
             let joint = commands.spawn((at, Visibility::Inherited)).id();
             commands.entity(root).add_child(joint);
-            joint
-        })
-        .collect();
+            joints.push(joint);
+            active_joints.push((i, joint));
+        } else {
+            joints.push(helper_joint.expect("helper_joint spawned when any joint skipped"));
+        }
+    }
     // A cloth joint follows the skeleton's own, one per cloth bone, starting at
     // the inverse of its `root_to_bone` bind matrix so frame 0 skins at rest.
-    let skeleton_joints = joints.len();
     let cloth_joints: Vec<Entity> = cloth_inverse_binds
         .iter()
         .map(|inv| {
@@ -991,25 +1143,13 @@ pub fn attach_outfit(
             sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
         })
         .collect();
-    let head = set
-        .skeleton
-        .skeleton
-        .iter()
-        .position(|bone| bone.name.eq_ignore_ascii_case("Head"));
+    let head = set.compiled.head;
     // A held weapon hangs from the skeleton's own weapon bones: `RightWeapon`
     // for a main hand and `LeftWeapon` for an off hand. Both are on the body
     // type's skeleton (`bmanew_skeleton.gr2`), beside the back sockets the
     // game uses for a stowed weapon.
-    let right_weapon = set
-        .skeleton
-        .skeleton
-        .iter()
-        .position(|bone| bone.name.eq_ignore_ascii_case("RightWeapon"));
-    let left_weapon = set
-        .skeleton
-        .skeleton
-        .iter()
-        .position(|bone| bone.name.eq_ignore_ascii_case("LeftWeapon"));
+    let right_weapon = set.compiled.right_weapon;
+    let left_weapon = set.compiled.left_weapon;
     let mut skinned = Vec::new();
     let mut melee_pieces = Vec::new();
     let mut ranged_pieces = Vec::new();
@@ -1039,11 +1179,7 @@ pub fn attach_outfit(
                 commands.entity(hand).add_child(point);
                 if let Some(kind) = part.weapon
                     && let Some(socket) = driven::stow_socket(kind, part.slot == "offhand")
-                    && let Some(i) = set
-                        .skeleton
-                        .skeleton
-                        .iter()
-                        .position(|bone| bone.name.eq_ignore_ascii_case(socket))
+                    && let Some(i) = set.compiled.index_of(socket)
                 {
                     weapon_homes.push((point, hand, joints[i]));
                 }
@@ -1085,7 +1221,9 @@ pub fn attach_outfit(
                     reflection_params,
                 });
             } else if piece.is_eye {
-                commands.entity(drawn).insert(viewer::eye::EyeMesh::default());
+                commands
+                    .entity(drawn)
+                    .insert(viewer::eye::EyeMesh::default());
             } else if let Some(viewer::materials::CharacterShader::Skin {
                 flush_tone,
                 flesh_brightness,
@@ -1138,13 +1276,11 @@ pub fn attach_outfit(
                 reflection_params,
             }) = piece.shader
             {
-                commands
-                    .entity(drawn)
-                    .insert(viewer::garment::GarmentMesh {
-                        gloss_map,
-                        uses_fur,
-                        reflection_params,
-                    });
+                commands.entity(drawn).insert(viewer::garment::GarmentMesh {
+                    gloss_map,
+                    uses_fur,
+                    reflection_params,
+                });
             } else if let Some(viewer::materials::CharacterShader::GarmentScrolling {
                 gloss_map,
                 animated_tex,
@@ -1267,57 +1403,50 @@ pub fn attach_outfit(
             if is_head {
                 head_pieces.push(drawn);
             }
-            match piece.skin {
+            if piece.has_skin {
                 // A skinned piece's vertices are placed on the whole body,
                 // so it hangs off the root; the joints move it.
-                Some(_) => {
-                    commands.entity(root).add_child(drawn);
-                    skinned.push(drawn);
-                }
+                commands.entity(root).add_child(drawn);
+                skinned.push(drawn);
+            } else {
                 // A piece with no weights is drawn as the file has it: on the
                 // weapon bone for a hand slot, on the head joint for a head
                 // part, and on the root otherwise.
-                None => {
-                    let parent = match part.slot.as_str() {
-                        "mainhand" | "ranged" => right_weapon.map(|i| joints[i]),
-                        "offhand" => left_weapon.map(|i| joints[i]),
-                        slot if is_head_part(slot) => head.map(|i| joints[i]),
-                        _ => None,
+                let parent = match part.slot.as_str() {
+                    "mainhand" | "ranged" => right_weapon.map(|i| joints[i]),
+                    "offhand" => left_weapon.map(|i| joints[i]),
+                    slot if is_head_part(slot) => head.map(|i| joints[i]),
+                    _ => None,
+                }
+                .unwrap_or(root);
+                commands.entity(parent).add_child(drawn);
+                // A weapon also has a socket on the body where it is
+                // stowed out of combat: a hip for a saber or pistol,
+                // the back for a rifle, staff or cannon.
+                if weapon
+                    && let Some(kind) = part.weapon
+                    && let Some(socket) = if part.on_back {
+                        Some(driven::back_socket(part.slot == "offhand"))
+                    } else {
+                        driven::stow_socket(kind, part.slot == "offhand")
                     }
-                    .unwrap_or(root);
-                    commands.entity(parent).add_child(drawn);
-                    // A weapon also has a socket on the body where it is
-                    // stowed out of combat: a hip for a saber or pistol,
-                    // the back for a rifle, staff or cannon.
-                    if weapon
-                        && let Some(kind) = part.weapon
-                        && let Some(socket) = if part.on_back {
-                            Some(driven::back_socket(part.slot == "offhand"))
+                    && let Some(at) = set.compiled.index_of(socket)
+                {
+                    weapon_homes.push((drawn, parent, joints[at]));
+                }
+                if weapon && let Some(kind) = part.weapon {
+                    if ranged_weapon {
+                        if part.slot == "offhand"
+                            && ranged_kind == Some(swtor_world::clipset::Weapon::Pistol)
+                        {
+                            ranged_kind = Some(swtor_world::clipset::Weapon::DualPistol);
                         } else {
-                            driven::stow_socket(kind, part.slot == "offhand")
+                            ranged_kind.get_or_insert(kind);
                         }
-                        && let Some(at) = set
-                            .skeleton
-                            .skeleton
-                            .iter()
-                            .position(|bone| bone.name.eq_ignore_ascii_case(socket))
-                    {
-                        weapon_homes.push((drawn, parent, joints[at]));
-                    }
-                    if weapon && let Some(kind) = part.weapon {
-                        if ranged_weapon {
-                            if part.slot == "offhand"
-                                && ranged_kind == Some(swtor_world::clipset::Weapon::Pistol)
-                            {
-                                ranged_kind = Some(swtor_world::clipset::Weapon::DualPistol);
-                            } else {
-                                ranged_kind.get_or_insert(kind);
-                            }
-                        } else if part.slot == "mainhand" {
-                            melee_kind = Some(kind);
-                        } else if melee_kind == Some(swtor_world::clipset::Weapon::Saber) {
-                            melee_kind = Some(swtor_world::clipset::Weapon::DualSaber);
-                        }
+                    } else if part.slot == "mainhand" {
+                        melee_kind = Some(kind);
+                    } else if melee_kind == Some(swtor_world::clipset::Weapon::Saber) {
+                        melee_kind = Some(swtor_world::clipset::Weapon::DualSaber);
                     }
                 }
             }
@@ -1334,6 +1463,8 @@ pub fn attach_outfit(
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
         joints,
+        active_joints,
+        helper_joint,
         pieces: skinned,
         speaks,
         body_type: who.0.to_string(),
@@ -1360,6 +1491,7 @@ pub fn attach_outfit(
         look_at_pitch: 0.0,
         inverse_bind,
         cloth,
+        scratch: viewer::model::PoseScratch::default(),
     });
 }
 
@@ -1368,10 +1500,18 @@ pub fn attach_outfit(
 /// its own body type and playing that body type's idle. Answers whether it
 /// drew anything; a reason it did not is put in the log.
 #[allow(clippy::too_many_arguments)]
+/// A `.gr2` model (and optional companion `.clo` cloth asset) decoded on a
+/// worker thread so main-thread dressing avoids archive I/O and binary parsing.
+#[derive(Debug, Clone)]
+pub struct PrefetchedGr2 {
+    pub model: fmt_swtor::gr2::Model,
+    pub cloth: Option<fmt_swtor::clo::Cloth>,
+}
+
 /// A spawner's look, read from its record before anything is built: the
 /// parts it wears, the skin and dyes its record names, and the face layers
-/// over its head. Reading it once lets the materials be decoded ahead on
-/// worker threads, which is where most of a look's cost is.
+/// over its head. Reading it once lets the materials and models be decoded
+/// ahead on worker threads, which is where most of a look's cost is.
 #[derive(Debug, Clone)]
 pub struct AreaLook {
     pub outfit: viewer::appearance::Outfit,
@@ -1384,12 +1524,58 @@ pub struct AreaLook {
     /// (a lightsaber's material cost ~60 ms on the main thread).
     pub weapons: viewer::appearance::WeaponMeshes,
     pub weapon_materials: Vec<String>,
+    /// Pre-parsed `.gr2` models and companion `.clo` cloth assets keyed by
+    /// lowercased install path.
+    pub prefetched_models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
     /// The scale the whole body is drawn at: 1 for a character, a cutscene
     /// placeable's own (the dropship's 0.75).
     pub scale: f32,
     /// A placeable's own offset of its visual from where it stands: metres
     /// and a turn in degrees (pitch, yaw, roll).
     pub placement: ([f32; 3], [f32; 3]),
+}
+
+/// Reads and parses every unique `.gr2` model (and companion `.clo` cloth file)
+/// referenced by `look` on the calling thread, storing them in
+/// `look.prefetched_models`.
+pub fn prefetch_look_models(install: &tor_vfs::Install, look: &mut AreaLook) {
+    let mut paths: Vec<String> = Vec::new();
+    for part in &look.outfit.parts {
+        if !part.mesh.is_empty() {
+            paths.push(part.mesh.clone());
+        }
+        paths.extend(part.attachments.iter().cloned());
+    }
+    if let Some(melee) = &look.weapons.melee {
+        paths.push(melee.clone());
+    }
+    if let Some(ranged) = &look.weapons.ranged {
+        paths.push(ranged.clone());
+    }
+    for path in paths {
+        let key = path.to_ascii_lowercase();
+        if look.prefetched_models.contains_key(&key) {
+            continue;
+        }
+        let Some(Ok(bytes)) = install.read(&path) else {
+            continue;
+        };
+        let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+            continue;
+        };
+        let cloth = if model.kind == fmt_swtor::gr2::Kind::Cloth {
+            path.strip_suffix(".gr2")
+                .or_else(|| path.strip_suffix(".GR2"))
+                .map(|stem| format!("{stem}.clo"))
+                .and_then(|clo_path| install.read(&clo_path))
+                .and_then(Result::ok)
+                .and_then(|clo_bytes| fmt_swtor::clo::read(&clo_bytes).ok())
+        } else {
+            None
+        };
+        look.prefetched_models
+            .insert(key, std::sync::Arc::new(PrefetchedGr2 { model, cloth }));
+    }
 }
 
 impl AreaLook {
@@ -1474,7 +1660,11 @@ pub fn prepare_look_skins(
         // group (which wears no dye).
         let own = SKIN_SLOTS
             .contains(&part.slot.as_str())
-            .then(|| part.material.as_deref().map(|p| (p, look.dyes.get(&part.slot).copied())))
+            .then(|| {
+                part.material
+                    .as_deref()
+                    .map(|p| (p, look.dyes.get(&part.slot).copied()))
+            })
             .flatten();
         let bare = part.skin_group.and_then(|group| {
             viewer::appearance::chosen_material(Some(group), &part.overrides, None)
@@ -1559,6 +1749,7 @@ pub fn placeable_look(
         face: Default::default(),
         weapons: Default::default(),
         weapon_materials: vec![],
+        prefetched_models: Default::default(),
         scale,
         placement: (offset, turn),
     })
@@ -1587,6 +1778,7 @@ pub fn read_area_look(
         face: viewer::appearance::face_layers(install, &appearance),
         weapon_materials: weapon_material_paths(install, &weapons),
         weapons,
+        prefetched_models: Default::default(),
         outfit,
         scale: 1.0,
         placement: ([0.0; 3], [0.0; 3]),
@@ -1785,6 +1977,7 @@ pub fn dress_area_npc_cached(
                 face: viewer::appearance::face_layers(install, &appearance),
                 weapon_materials: vec![],
                 weapons,
+                prefetched_models: Default::default(),
                 outfit,
                 scale: 1.0,
                 placement: ([0.0; 3], [0.0; 3]),
@@ -1838,7 +2031,8 @@ pub fn dress_area_npc_cached(
         return DressAreaOutcome::Failed;
     };
     let built_at = std::time::Instant::now();
-    let mut assets = outfit_assets_cached(
+    let prefetched_models = read.map(|r| &r.prefetched_models);
+    let mut assets = outfit_assets_cached_with_models(
         install,
         outfit,
         &set,
@@ -1846,6 +2040,7 @@ pub fn dress_area_npc_cached(
         skin_palette,
         dyes,
         face,
+        prefetched_models,
         library,
         mesh_cache,
         meshes,
@@ -1870,8 +2065,19 @@ pub fn dress_area_npc_cached(
         let Some(path) = path else {
             continue;
         };
-        if let Some(part) = weapon_assets(
-            install, path, slot, wfx, library, meshes, materials, images,
+        let prefetched_weapon = prefetched_models
+            .and_then(|map| map.get(&path.to_ascii_lowercase()))
+            .map(|p| &p.model);
+        if let Some(part) = weapon_assets_with_model(
+            install,
+            path,
+            slot,
+            wfx,
+            prefetched_weapon,
+            library,
+            meshes,
+            materials,
+            images,
         ) {
             game.log.push(format!(
                 "look {}: {slot} weapon {}",
@@ -2074,6 +2280,7 @@ pub fn saved_player_look(
         face: viewer::appearance::face_layers(install, &appearance),
         weapon_materials: vec![],
         weapons: Default::default(),
+        prefetched_models: Default::default(),
         outfit: viewer::appearance::outfit_for_appearance(install, &appearance),
         scale: 1.0,
         placement: ([0.0; 3], [0.0; 3]),
@@ -2134,6 +2341,7 @@ fn record_look(
         face: viewer::appearance::face_layers(install, &appearance),
         weapon_materials: vec![],
         weapons: Default::default(),
+        prefetched_models: Default::default(),
         outfit: viewer::appearance::outfit_for_appearance(install, &appearance),
         scale: 1.0,
         placement: ([0.0; 3], [0.0; 3]),
@@ -2324,14 +2532,10 @@ pub const LOOK_PREFIX: &str = "look:";
 
 /// Changes the player's appearance before it is dressed: the host puts the
 /// gear the character wears (or the outfit shown over it) in its gear slots.
-pub type PlayerLookFilter = fn(
-    &tor_vfs::Install,
-    &viewer::talk::PrototypeCatalog,
-    &mut fmt_swtor::appearance::Appearance,
-);
+pub type PlayerLookFilter =
+    fn(&tor_vfs::Install, &viewer::talk::PrototypeCatalog, &mut fmt_swtor::appearance::Appearance);
 
-static PLAYER_LOOK_FILTER: std::sync::Mutex<Option<PlayerLookFilter>> =
-    std::sync::Mutex::new(None);
+static PLAYER_LOOK_FILTER: std::sync::Mutex<Option<PlayerLookFilter>> = std::sync::Mutex::new(None);
 
 /// What the player holds instead of their loadout's weapon: the host's
 /// answer for the weapons they have equipped (`item:<main>[+<off>]`, or
@@ -2598,14 +2802,16 @@ pub fn dress_unit(
         let mut w = if let Some(ids) = rec_name.strip_prefix("item:") {
             let mesh = |id: Option<u64>| {
                 let item_id = id?;
-                let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
+                let path =
+                    swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                 let melee = name.contains("saber")
                     || name.contains("vibro")
                     || name.contains("electrostaff");
                 let is_saber = melee && name.contains("saber");
-                let (fx_spec, hue, wc) =
-                    swtor_world::appearance::weapon_fx_from_item(install, catalog, item_id, is_saber);
+                let (fx_spec, hue, wc) = swtor_world::appearance::weapon_fx_from_item(
+                    install, catalog, item_id, is_saber,
+                );
                 Some((path, melee, fx_spec, hue, wc))
             };
             let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
@@ -2686,9 +2892,9 @@ pub fn dress_unit(
         let Some(path) = path else {
             continue;
         };
-        if let Some(part) = weapon_assets(
-            install, path, slot, wfx, library, meshes, materials, images,
-        ) {
+        if let Some(part) =
+            weapon_assets(install, path, slot, wfx, library, meshes, materials, images)
+        {
             say(
                 game,
                 format!("{who} {name}: {slot} weapon {}", file_name(&path)),
@@ -3103,9 +3309,11 @@ pub fn body_type_set(
     let run_bone = viewer::model::match_bones(&skeleton, &run);
     let walk_back_bone = viewer::model::match_bones(&skeleton, &walk_back);
     let run_back_bone = viewer::model::match_bones(&skeleton, &run_back);
+    let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
     Ok(AnimationSet {
         folder,
         skeleton: std::sync::Arc::new(skeleton),
+        compiled,
         idle: std::sync::Arc::new(idle),
         walk: std::sync::Arc::new(walk),
         run: std::sync::Arc::new(run),
@@ -3222,6 +3430,7 @@ pub struct AnimationSet {
     /// `protocol`, ...), used to resolve cutscene gesture clips lazily.
     pub folder: String,
     pub skeleton: std::sync::Arc<fmt_swtor::gr2::Model>,
+    pub compiled: std::sync::Arc<viewer::model::CompiledSkeleton>,
     pub idle: std::sync::Arc<fmt_swtor::jba::Jba>,
     pub walk: std::sync::Arc<fmt_swtor::jba::Jba>,
     pub run: std::sync::Arc<fmt_swtor::jba::Jba>,
@@ -3552,7 +3761,13 @@ impl CutsceneAnim {
         if let Some((snap, w)) = &self.snapshot {
             viewer::blend::blend_local_masked(pose, snap, viewer::blend::smoothstep(*w), None);
         }
-        self.last_pose = Some(pose.to_vec());
+        match &mut self.last_pose {
+            Some(buf) => {
+                buf.clear();
+                buf.extend_from_slice(pose);
+            }
+            None => self.last_pose = Some(pose.to_vec()),
+        }
     }
 
     /// Advances playheads and blend weights by `dt` seconds.
@@ -3636,6 +3851,11 @@ pub struct SkinnedBody {
     pub set: std::sync::Arc<AnimationSet>,
     /// One entity a skeleton joint, in the skeleton's order.
     pub joints: Vec<Entity>,
+    /// Spawned skeleton joint `(bone_index, entity)` pairs updated each frame.
+    pub active_joints: Vec<(usize, Entity)>,
+    /// Single static child entity stored in unspawned helper slots so every
+    /// entry in `joints` carries a valid `GlobalTransform`.
+    helper_joint: Option<Entity>,
     /// The skinned pieces, which [`bind_skins`] gives their joints.
     pub pieces: Vec<Entity>,
     /// Whether `OPENHERO_FACE_LINE`'s face plays on it: only the stand-in's.
@@ -3698,6 +3918,21 @@ pub struct SkinnedBody {
     pub inverse_bind: Vec<bevy::math::Mat4>,
     /// The cloth models this body wears, stepped every frame.
     pub cloth: Vec<ClothRun>,
+    /// Reusable per-body pose evaluation scratch buffers.
+    pub scratch: viewer::model::PoseScratch,
+}
+
+impl SkinnedBody {
+    /// Returns the spawned joint entity at `idx`, or `None` when `idx` is out
+    /// of bounds or refers to an unspawned helper bone slot.
+    pub fn joint(&self, idx: usize) -> Option<Entity> {
+        let entity = self.joints.get(idx).copied()?;
+        if self.helper_joint == Some(entity) {
+            None
+        } else {
+            Some(entity)
+        }
+    }
 }
 
 /// One cloth model bound to a body: its simulation and one joint per cloth bone.
@@ -3824,7 +4059,11 @@ pub fn lip_sync(
                         !matches!(**vis, Visibility::Hidden)
                             && body.spawner.as_deref().is_some_and(|s| {
                                 let s = norm(s);
-                                if exact { s == short } else { s.contains(&short) }
+                                if exact {
+                                    s == short
+                                } else {
+                                    s.contains(&short)
+                                }
                             })
                     })
                 };
@@ -4019,25 +4258,35 @@ pub fn aim_transforms(skeleton: &fmt_swtor::gr2::Model, places: &mut [Transform]
     if yaw.abs() < 1e-5 {
         return;
     }
-    for (name, share) in AIM_CHAIN {
-        let Some(index) = skeleton
-            .skeleton
-            .iter()
-            .position(|bone| bone.name.eq_ignore_ascii_case(name))
-        else {
-            continue;
-        };
-        if index >= places.len() {
+    let compiled = viewer::model::CompiledSkeleton::new(skeleton);
+    aim_transforms_compiled(&compiled, places, yaw);
+}
+
+/// Applies [`aim_transforms`] using precompiled aim chains and Euler ancestry
+/// intervals in `compiled` with zero string scans and zero allocations.
+pub fn aim_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    yaw: f32,
+) {
+    if yaw.abs() < 1e-5 {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
+    for &(index, share) in &compiled.yaw_chain {
+        if index >= n {
             continue;
         }
         let pivot = places[index].translation;
         let turn = Quat::from_rotation_y(yaw * share);
-        for (joint, place) in places.iter_mut().enumerate() {
-            if !is_descendant(skeleton, joint, index) {
+        let tin_p = compiled.tin[index];
+        let tout_p = compiled.tout[index];
+        for (joint, place) in places[..n].iter_mut().enumerate() {
+            if compiled.tin[joint] < tin_p || compiled.tout[joint] > tout_p {
                 continue;
             }
             place.translation = pivot + turn * (place.translation - pivot);
-            place.rotation = turn * place.rotation;
+            place.rotation = (turn * place.rotation).normalize();
         }
     }
 }
@@ -4045,13 +4294,8 @@ pub fn aim_transforms(skeleton: &fmt_swtor::gr2::Model, places: &mut [Transform]
 /// Bones that share a cutscene `Set Look At` head turn.
 /// The joint entity of a body's `Head` bone, when its skeleton has one.
 pub fn head_joint(body: &SkinnedBody) -> Option<Entity> {
-    let at = body
-        .set
-        .skeleton
-        .skeleton
-        .iter()
-        .position(|bone| bone.name.eq_ignore_ascii_case("Head"))?;
-    body.joints.get(at).copied()
+    let at = body.set.compiled.head?;
+    body.joint(at)
 }
 
 pub const HEAD_LOOK_CHAIN: [(&str, f32); 3] = [("Neck", 0.25), ("Neck1", 0.25), ("Head", 0.50)];
@@ -4088,47 +4332,53 @@ pub fn head_look_transforms(
     if yaw.abs() < 1e-4 && pitch.abs() < 1e-4 {
         return;
     }
-    let mut chain: Vec<(usize, f32)> = Vec::new();
+    let compiled = viewer::model::CompiledSkeleton::new(skeleton);
+    head_look_transforms_compiled(&compiled, places, yaw, pitch);
+}
+
+/// Applies [`head_look_transforms`] using precompiled bone indices and Euler
+/// ancestry intervals in `compiled` with zero string scans and zero allocations.
+pub fn head_look_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    yaw: f32,
+    pitch: f32,
+) {
+    if yaw.abs() < 1e-4 && pitch.abs() < 1e-4 {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
     let mut weight_sum = 0.0f32;
-    for (name, share) in HEAD_LOOK_CHAIN {
-        if let Some(index) = skeleton
-            .skeleton
-            .iter()
-            .position(|bone| bone.name.eq_ignore_ascii_case(name))
-            && index < places.len()
-        {
-            chain.push((index, share));
+    for &(index, share) in &compiled.head_look_chain {
+        if index < n {
             weight_sum += share;
         }
     }
     if weight_sum <= 1e-5 {
         return;
     }
-    for (index, share) in chain {
+    for &(index, share) in &compiled.head_look_chain {
+        if index >= n {
+            continue;
+        }
         let s = share / weight_sum;
         let pivot = places[index].translation;
         let turn = Quat::from_rotation_y(yaw * s) * Quat::from_rotation_x(pitch * s);
-        for (joint, place) in places.iter_mut().enumerate() {
-            if !is_descendant(skeleton, joint, index) {
+        let tin_p = compiled.tin[index];
+        let tout_p = compiled.tout[index];
+        for (joint, place) in places[..n].iter_mut().enumerate() {
+            if compiled.tin[joint] < tin_p || compiled.tout[joint] > tout_p {
                 continue;
             }
             place.translation = pivot + turn * (place.translation - pivot);
-            place.rotation = turn * place.rotation;
+            place.rotation = (turn * place.rotation).normalize();
         }
     }
 }
 
 /// The clip-frame world matrices for a posed set of joint transforms.
 pub fn world_from_transforms(places: &[Transform]) -> Vec<fmt_swtor::gr2::Mat4> {
-    places
-        .iter()
-        .map(|place| {
-            fmt_swtor::gr2::mul(
-                &place.to_matrix().to_cols_array_2d(),
-                &fmt_swtor::gr2::HALF_TURN_Y,
-            )
-        })
-        .collect()
+    viewer::blend::world_from_transforms(places)
 }
 
 /// Pose a skeleton from a weighted set of clips. Every clip is sampled at the
@@ -4144,6 +4394,19 @@ pub fn pose_blended_local(
     weights: &[f32; 9],
     phase: f32,
 ) -> Vec<viewer::model::LocalBone> {
+    let mut scratch = viewer::model::PoseScratch::default();
+    pose_blended_local_into(set, weights, phase, &mut scratch);
+    scratch.local
+}
+
+/// Samples and blends all active locomotion gaits into `scratch.local` with
+/// zero heap allocations once `scratch` is warmed.
+pub fn pose_blended_local_into(
+    set: &AnimationSet,
+    weights: &[f32; 9],
+    phase: f32,
+    scratch: &mut viewer::model::PoseScratch,
+) {
     let fallback = idle_weights();
     let weights = if weights.iter().any(|weight| *weight > 1e-4) {
         weights
@@ -4154,56 +4417,90 @@ pub fn pose_blended_local(
         .iter()
         .zip(weights)
         .filter(|(_, weight)| **weight > 1e-4);
-    let Some((gait, _)) = active.next() else {
-        return pose_blended_local(set, &fallback, phase);
+    let Some((first_gait, _)) = active.next() else {
+        let (clip, bone) = set.clip(Gait::Idle);
+        viewer::model::sample_local_into(
+            &set.compiled,
+            clip,
+            bone,
+            phase * clip.length,
+            &mut scratch.local,
+        );
+        return;
     };
-    let sample = |gait: Gait| {
-        let (clip, bone) = set.clip(gait);
-        viewer::model::sample_local(&set.skeleton, clip, bone, phase * clip.length)
-    };
-    let mut local = sample(*gait);
-    let mut total = weights[gait.index()];
+    let (first_clip, first_bone) = set.clip(*first_gait);
+    viewer::model::sample_local_into(
+        &set.compiled,
+        first_clip,
+        first_bone,
+        phase * first_clip.length,
+        &mut scratch.local,
+    );
+    let mut total = weights[first_gait.index()];
     for (gait, _) in active {
         let weight = weights[gait.index()];
         if weight <= 1e-4 {
             continue;
         }
-        let next = sample(*gait);
+        let (clip, bone) = set.clip(*gait);
+        viewer::model::sample_local_into(
+            &set.compiled,
+            clip,
+            bone,
+            phase * clip.length,
+            &mut scratch.layer_local,
+        );
         let t = weight / (total + weight);
-        viewer::blend::blend_local_masked(&mut local, &next, t, None);
+        viewer::blend::blend_local_masked(&mut scratch.local, &scratch.layer_local, t, None);
         total += weight;
     }
-    local
 }
 
 /// Applies optional FaceFX lip-sync keys once in local space, runs forward
 /// kinematics once, and applies additive spine aim and cutscene head look-at.
 pub fn finish_local_pose(
     skeleton: &fmt_swtor::gr2::Model,
-    mut local: Vec<viewer::model::LocalBone>,
+    local: Vec<viewer::model::LocalBone>,
     aim: f32,
     look_at: Option<(f32, f32)>,
     face_keys: Option<(&[fmt_swtor::facefx::SkeletonKey], f32)>,
 ) -> (Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>) {
+    let compiled = viewer::model::CompiledSkeleton::new(skeleton);
+    let mut scratch = viewer::model::PoseScratch {
+        local,
+        ..Default::default()
+    };
+    finish_local_pose_into(&compiled, skeleton, &mut scratch, aim, look_at, face_keys);
+    (scratch.places, scratch.world)
+}
+
+/// Applies FaceFX lip-sync keys, forward kinematics, spine aim, and head
+/// look-at in place using `scratch`, writing results into `scratch.places` and
+/// `scratch.world` with zero heap allocations once `scratch` is warmed.
+pub fn finish_local_pose_into(
+    compiled: &viewer::model::CompiledSkeleton,
+    skeleton: &fmt_swtor::gr2::Model,
+    scratch: &mut viewer::model::PoseScratch,
+    aim: f32,
+    look_at: Option<(f32, f32)>,
+    face_keys: Option<(&[fmt_swtor::facefx::SkeletonKey], f32)>,
+) {
     if let Some((keys, weight)) = face_keys {
-        viewer::model::apply_face_local_weighted(skeleton, &mut local, keys, weight);
+        viewer::model::apply_face_local_weighted_into(compiled, &mut scratch.local, keys, weight);
     }
-    let world_fk = viewer::model::world_from_local(skeleton, &local);
-    let mut places = viewer::model::joint_transforms(&world_fk);
+    viewer::model::world_from_local_into(skeleton, &scratch.local, &mut scratch.world);
+    viewer::model::joint_transforms_into(&scratch.world, &mut scratch.places);
     let mut turned = false;
     if aim.abs() >= 1e-5 {
-        aim_transforms(skeleton, &mut places, aim);
+        aim_transforms_compiled(compiled, &mut scratch.places, aim);
         turned = true;
     }
     if let Some((yaw, pitch)) = look_at {
-        head_look_transforms(skeleton, &mut places, yaw, pitch);
+        head_look_transforms_compiled(compiled, &mut scratch.places, yaw, pitch);
         turned = true;
     }
     if turned {
-        let world = world_from_transforms(&places);
-        (places, world)
-    } else {
-        (places, world_fk)
+        viewer::blend::world_from_transforms_into(&scratch.places, &mut scratch.world);
     }
 }
 
@@ -4269,7 +4566,7 @@ pub fn attach_drivers(
 /// animation set, whether the body speaks, its clips and their weights, and
 /// the joint and cloth-space matrices worked out for it.
 type PosedBody = (
-    *const AnimationSet,
+    usize,
     bool,
     [u32; 9],
     u32,
@@ -4340,7 +4637,21 @@ pub fn animate_skinned_bodies(
         ResMut<saberlock::SaberLocks>,
         ResMut<driven::CombatSoundQueue>,
     ),
-    mut stats: Local<AnimStats>,
+    (
+        mut stats,
+        mut actor_positions,
+        mut posed,
+        mut posed_pool,
+        mut shared_scratch,
+        mut cloth_matrices,
+    ): (
+        Local<AnimStats>,
+        Local<std::collections::HashMap<Entity, Vec3>>,
+        Local<Vec<PosedBody>>,
+        Local<Vec<(Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>)>>,
+        Local<viewer::model::PoseScratch>,
+        Local<Vec<fmt_swtor::gr2::Mat4>>,
+    ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let stats_on =
@@ -4368,8 +4679,7 @@ pub fn animate_skinned_bodies(
     }
     clock.phase += time.delta_secs();
     // Snapshot visible actor world transforms once per frame for head look-at.
-    let mut actor_positions: std::collections::HashMap<Entity, Vec3> =
-        std::collections::HashMap::new();
+    actor_positions.clear();
     let mut player_entity: Option<Entity> = None;
     for (entity, _, sim, visibility, transform, _, _, _) in bodies.iter() {
         if matches!(*visibility, Visibility::Hidden) {
@@ -4403,8 +4713,11 @@ pub fn animate_skinned_bodies(
     let anim_dist_sq = npc_anim_distance_sq();
     // Each body type's skeleton is posed once a frame, and once more for the
     // body that speaks; every body of that type shares the pose.
-    let mut posed: Vec<PosedBody> = Vec::new();
-    for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies {
+    for p in posed.drain(..) {
+        posed_pool.push((p.5, p.6));
+    }
+    for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies
+    {
         // A hidden test body waits its turn; posing it would only cost time.
         stats.bodies += 1;
         if matches!(*visibility, Visibility::Hidden) {
@@ -4513,11 +4826,14 @@ pub fn animate_skinned_bodies(
                     atk_yaw - my_yaw,
                 ))
             };
-            d.script_actions = script_actions
-                .iter()
-                .filter(|a| Some(a.who) == id)
-                .cloned()
-                .collect();
+            d.script_actions.clear();
+            if !script_actions.is_empty() {
+                for a in &script_actions {
+                    if Some(a.who) == id {
+                        d.script_actions.push(a.clone());
+                    }
+                }
+            }
             d.activating = id
                 .and_then(|i| game.world.unit(i))
                 .is_some_and(|u| u.caster.activating.is_some());
@@ -4870,13 +5186,12 @@ pub fn animate_skinned_bodies(
                 let clip_name = d
                     .sets()
                     .clip(d.driver.stance(), role)
-                    .unwrap_or("mv_run_forward")
-                    .to_string();
-                let loaded = bank.clip(install, &body.set.folder, &body.set.skeleton, &clip_name);
+                    .unwrap_or("mv_run_forward");
+                let loaded = bank.clip(install, &body.set.folder, &body.set.skeleton, clip_name);
                 let clip_len = loaded.as_ref().map_or(0.8, |l| l.clip.length.max(0.1));
                 let cur_t = body.phase * clip_len;
                 let prev_t = match &d.prev_loco_time {
-                    Some((prev_name, t)) if prev_name == &clip_name => *t,
+                    Some((prev_name, t)) if prev_name == clip_name => *t,
                     _ => cur_t,
                 };
                 let mut fired_fs = false;
@@ -4940,7 +5255,7 @@ pub fn animate_skinned_bodies(
                     }
                 }
                 let _ = fired_fs;
-                d.prev_loco_time = Some((clip_name, cur_t));
+                d.record_loco_time(role, cur_t);
             } else {
                 d.prev_loco_time = None;
             }
@@ -5003,206 +5318,278 @@ pub fn animate_skinned_bodies(
             .as_ref()
             .filter(|_| speaks)
             .map(|(k, w)| (k.as_slice(), *w));
-        let sample_clip = |clip: &fmt_swtor::jba::Jba, bone_map: &[Option<usize>], t: f32| {
-            let t = t.min(clip.length.max(0.0));
-            viewer::model::sample_local(&set.skeleton, clip, bone_map, t)
-        };
-        let (gesture_places, gesture_world) =
-            if body.cutscene_anim.is_active() || has_look_at || driving {
-                let mut base = pose_blended_local(&set, &weights, body.phase);
-                // Every cutscene weight changes at a steady rate. It is eased
-                // here, so a gesture or posture starts and ends its blend
-                // gently instead of pulling the body back into its idle.
-                let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
-                let ease = |w: f32| {
-                    let w = w.clamp(0.0, 1.0);
-                    if eased {
-                        viewer::blend::smoothstep(w)
-                    } else {
-                        w
-                    }
-                };
-                // A whole-pose clip blends over the base; an additive one
-                // (`cineaction.ad_…`) turns its bones on top of it.
-                let layer =
-                    |base: &mut Vec<viewer::model::LocalBone>, g: &ActiveGesture, w: f32| {
-                        let local = sample_clip(&g.clip, &g.bone_map, g.time);
-                        if viewer::blend::is_additive(&g.clip) {
-                            viewer::blend::add_local(base, &local, &g.bone_map, w);
-                        } else {
-                            viewer::blend::blend_local_masked(base, &local, w, None);
-                        }
-                    };
-                // Layer any cutscene standing/sitting posture over the base in local bone space.
-                if let Some(posture) = &body.cutscene_anim.posture {
-                    layer(&mut base, posture, ease(posture.weight));
-                }
-                let additive = |g: &Option<ActiveGesture>| {
-                    g.as_ref()
-                        .is_some_and(|g| viewer::blend::is_additive(&g.clip))
-                };
-                // Crossfade directly from outgoing gesture into incoming gesture
-                // in local bone space so consecutive gestures never snap through idle
-                // or shrink limbs mid-swing.
-                match (&body.cutscene_anim.outgoing, &body.cutscene_anim.gesture) {
-                    (out, inc) if additive(out) || additive(inc) => {
-                        for g in [out, inc].into_iter().flatten() {
-                            layer(&mut base, g, ease(g.weight));
-                        }
-                    }
-                    (Some(out), Some(inc)) => {
-                        let w_out = out.weight.clamp(0.0, 1.0);
-                        let w_in = inc.weight.clamp(0.0, 1.0);
-                        let total = w_out + w_in;
-                        if total > 1e-4 {
-                            let mut combined = sample_clip(&out.clip, &out.bone_map, out.time);
-                            let inc_local = sample_clip(&inc.clip, &inc.bone_map, inc.time);
-                            viewer::blend::blend_local_masked(
-                                &mut combined,
-                                &inc_local,
-                                ease(w_in / total),
-                                None,
-                            );
-                            viewer::blend::blend_local_masked(
-                                &mut base,
-                                &combined,
-                                ease(total.min(1.0)),
-                                None,
-                            );
-                        }
-                    }
-                    (Some(out), None) => {
-                        let out_local = sample_clip(&out.clip, &out.bone_map, out.time);
-                        viewer::blend::blend_local_masked(
-                            &mut base,
-                            &out_local,
-                            ease(out.weight),
-                            None,
-                        );
-                    }
-                    (None, Some(inc)) => {
-                        let inc_local = sample_clip(&inc.clip, &inc.bone_map, inc.time);
-                        viewer::blend::blend_local_masked(
-                            &mut base,
-                            &inc_local,
-                            ease(inc.weight),
-                            None,
-                        );
-                    }
-                    (None, None) => {}
-                }
-                // Control layers last: the ramp lowers over whatever the ship
-                // is flying.
-                for c in &body.cutscene_anim.controls {
-                    let local = sample_clip(&c.clip, &c.bone_map, c.clip.length);
-                    if viewer::blend::is_additive(&c.clip) {
-                        viewer::blend::add_local(&mut base, &local, &c.bone_map, c.weight);
-                    } else {
-                        viewer::blend::blend_local_masked(&mut base, &local, c.weight, None);
-                    }
-                }
-                if driving && let (Some(d), Some(install)) = (driven.as_deref_mut(), install) {
-                    d.apply(&mut base, &mut bank, install, &set);
-                }
-                // `OPENHERO_POSE_LOG=1` logs, for each conversation body,
-                // the largest turn any bone makes in one frame, in degrees.
-                // A snap back to the idle shows as a spike.
-                static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                let pose_log = *POSE_LOG
-                    .get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
-                let before = if pose_log {
-                    body.cutscene_anim.last_pose.clone()
+        let body = &mut *body;
+        let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving;
+        if use_body_scratch {
+            pose_blended_local_into(&set, &weights, body.phase, &mut body.scratch);
+            // Every cutscene weight changes at a steady rate. It is eased
+            // here, so a gesture or posture starts and ends its blend
+            // gently instead of pulling the body back into its idle.
+            let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
+            let ease = |w: f32| {
+                let w = w.clamp(0.0, 1.0);
+                if eased {
+                    viewer::blend::smoothstep(w)
                 } else {
-                    None
-                };
-                body.cutscene_anim.finish_pose(&mut base);
-                if let (Some(last), Some(now)) = (&before, &body.cutscene_anim.last_pose)
-                    && last.len() == now.len()
-                {
-                    let most = last
-                        .iter()
-                        .zip(now.iter())
-                        .map(|(a, b)| a.rotation.angle_between(b.rotation).to_degrees())
-                        .fold(0.0f32, f32::max);
-                    // The gesture's playhead and length follow, so speed,
-                    // freeze and playing backwards can be checked.
-                    let (at, len) = body
-                        .cutscene_anim
-                        .gesture
-                        .as_ref()
-                        .map_or((-1.0, 0.0), |g| (g.time, g.clip.length));
-                    eprintln!(
-                        "pose: {} {:.2} {:.3} {:.3} {:.2} {:.2}",
-                        body.spawner.as_deref().unwrap_or("-"),
-                        most,
-                        clock.phase,
-                        at,
-                        len,
-                        body.cutscene_anim.turn.to_degrees()
+                    w
+                }
+            };
+            // A whole-pose clip blends over the base; an additive one
+            // (`cineaction.ad_…`) turns its bones on top of it.
+            let layer = |scratch: &mut viewer::model::PoseScratch, g: &ActiveGesture, w: f32| {
+                let t = g.time.min(g.clip.length.max(0.0));
+                viewer::model::sample_local_into(
+                    &set.compiled,
+                    &g.clip,
+                    &g.bone_map,
+                    t,
+                    &mut scratch.layer_local,
+                );
+                if viewer::blend::is_additive(&g.clip) {
+                    viewer::blend::add_local(
+                        &mut scratch.local,
+                        &scratch.layer_local,
+                        &g.bone_map,
+                        w,
+                    );
+                } else {
+                    viewer::blend::blend_local_masked(
+                        &mut scratch.local,
+                        &scratch.layer_local,
+                        w,
+                        None,
                     );
                 }
-                let look = has_look_at.then_some((body.look_at_yaw, body.look_at_pitch));
-                let (mut places, mut world) =
-                    finish_local_pose(&set.skeleton, base, body.aim, look, face_keys);
-                // An action can turn the actor a few degrees from its mark,
-                // or nudge it a centimetre or two. Every joint is placed in
-                // the body's own space with Y up, so the whole body turns
-                // about Y.
-                let turn = body.cutscene_anim.turn;
-                let offset = body.cutscene_anim.offset;
-                if turn.abs() > 1e-4 || offset.length_squared() > 1e-8 {
-                    let spin = Quat::from_rotation_y(turn);
-                    let shift = Vec3::new(offset.x, 0.0, offset.y);
-                    for place in places.iter_mut() {
-                        place.translation = spin * place.translation + shift;
-                        place.rotation = spin * place.rotation;
+            };
+            // Layer any cutscene standing/sitting posture over the base in local bone space.
+            if let Some(posture) = &body.cutscene_anim.posture {
+                layer(&mut body.scratch, posture, ease(posture.weight));
+            }
+            let additive = |g: &Option<ActiveGesture>| {
+                g.as_ref()
+                    .is_some_and(|g| viewer::blend::is_additive(&g.clip))
+            };
+            // Crossfade directly from outgoing gesture into incoming gesture
+            // in local bone space so consecutive gestures never snap through idle
+            // or shrink limbs mid-swing.
+            match (&body.cutscene_anim.outgoing, &body.cutscene_anim.gesture) {
+                (out, inc) if additive(out) || additive(inc) => {
+                    for g in [out, inc].into_iter().flatten() {
+                        layer(&mut body.scratch, g, ease(g.weight));
                     }
-                    world = world_from_transforms(&places);
                 }
-                stats.own += 1;
-                (Some(places), Some(world))
-            } else {
-                body.cutscene_anim.last_pose = None;
-                (None, None)
-            };
-        let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) =
-            if let (Some(places), Some(world)) = (&gesture_places, &gesture_world) {
-                (places.as_slice(), world.as_slice())
-            } else {
-                let key = (
-                    std::sync::Arc::as_ptr(&set),
-                    speaks,
-                    weights.map(f32::to_bits),
-                    body.phase.to_bits(),
-                    body.aim.to_bits(),
+                (Some(out), Some(inc)) => {
+                    let w_out = out.weight.clamp(0.0, 1.0);
+                    let w_in = inc.weight.clamp(0.0, 1.0);
+                    let total = w_out + w_in;
+                    if total > 1e-4 {
+                        viewer::model::sample_local_into(
+                            &set.compiled,
+                            &out.clip,
+                            &out.bone_map,
+                            out.time.min(out.clip.length.max(0.0)),
+                            &mut body.scratch.layer_local,
+                        );
+                        viewer::model::sample_local_into(
+                            &set.compiled,
+                            &inc.clip,
+                            &inc.bone_map,
+                            inc.time.min(inc.clip.length.max(0.0)),
+                            &mut body.scratch.crossfade_local,
+                        );
+                        viewer::blend::blend_local_masked(
+                            &mut body.scratch.layer_local,
+                            &body.scratch.crossfade_local,
+                            ease(w_in / total),
+                            None,
+                        );
+                        viewer::blend::blend_local_masked(
+                            &mut body.scratch.local,
+                            &body.scratch.layer_local,
+                            ease(total.min(1.0)),
+                            None,
+                        );
+                    }
+                }
+                (Some(out), None) => {
+                    viewer::model::sample_local_into(
+                        &set.compiled,
+                        &out.clip,
+                        &out.bone_map,
+                        out.time.min(out.clip.length.max(0.0)),
+                        &mut body.scratch.layer_local,
+                    );
+                    viewer::blend::blend_local_masked(
+                        &mut body.scratch.local,
+                        &body.scratch.layer_local,
+                        ease(out.weight),
+                        None,
+                    );
+                }
+                (None, Some(inc)) => {
+                    viewer::model::sample_local_into(
+                        &set.compiled,
+                        &inc.clip,
+                        &inc.bone_map,
+                        inc.time.min(inc.clip.length.max(0.0)),
+                        &mut body.scratch.layer_local,
+                    );
+                    viewer::blend::blend_local_masked(
+                        &mut body.scratch.local,
+                        &body.scratch.layer_local,
+                        ease(inc.weight),
+                        None,
+                    );
+                }
+                (None, None) => {}
+            }
+            // Control layers last: the ramp lowers over whatever the ship
+            // is flying.
+            for c in &body.cutscene_anim.controls {
+                viewer::model::sample_local_into(
+                    &set.compiled,
+                    &c.clip,
+                    &c.bone_map,
+                    c.clip.length.max(0.0),
+                    &mut body.scratch.layer_local,
                 );
-                let at = match posed
-                    .iter()
-                    .position(|(s, f, w, t, a, _, _)| (*s, *f, *w, *t, *a) == key)
-                {
-                    Some(at) => {
-                        stats.reused += 1;
-                        at
-                    }
-                    None => {
-                        stats.shared += 1;
-                        let local = pose_blended_local(&set, &weights, body.phase);
-                        let (places, world) =
-                            finish_local_pose(&set.skeleton, local, body.aim, None, face_keys);
-                        posed.push((key.0, key.1, key.2, key.3, key.4, places, world));
-                        posed.len() - 1
-                    }
-                };
-                (&posed[at].5, &posed[at].6)
+                if viewer::blend::is_additive(&c.clip) {
+                    viewer::blend::add_local(
+                        &mut body.scratch.local,
+                        &body.scratch.layer_local,
+                        &c.bone_map,
+                        c.weight,
+                    );
+                } else {
+                    viewer::blend::blend_local_masked(
+                        &mut body.scratch.local,
+                        &body.scratch.layer_local,
+                        c.weight,
+                        None,
+                    );
+                }
+            }
+            if driving && let (Some(d), Some(install)) = (driven.as_deref_mut(), install) {
+                d.apply(&mut body.scratch.local, &mut bank, install, &set);
+            }
+            // `OPENHERO_POSE_LOG=1` logs, for each conversation body,
+            // the largest turn any bone makes in one frame, in degrees.
+            // A snap back to the idle shows as a spike.
+            static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let pose_log = *POSE_LOG
+                .get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
+            let before = if pose_log {
+                body.cutscene_anim.last_pose.clone()
+            } else {
+                None
             };
+            body.cutscene_anim.finish_pose(&mut body.scratch.local);
+            if let (Some(last), Some(now)) = (&before, &body.cutscene_anim.last_pose)
+                && last.len() == now.len()
+            {
+                let most = last
+                    .iter()
+                    .zip(now.iter())
+                    .map(|(a, b)| a.rotation.angle_between(b.rotation).to_degrees())
+                    .fold(0.0f32, f32::max);
+                // The gesture's playhead and length follow, so speed,
+                // freeze and playing backwards can be checked.
+                let (at, len) = body
+                    .cutscene_anim
+                    .gesture
+                    .as_ref()
+                    .map_or((-1.0, 0.0), |g| (g.time, g.clip.length));
+                eprintln!(
+                    "pose: {} {:.2} {:.3} {:.3} {:.2} {:.2}",
+                    body.spawner.as_deref().unwrap_or("-"),
+                    most,
+                    clock.phase,
+                    at,
+                    len,
+                    body.cutscene_anim.turn.to_degrees()
+                );
+            }
+            let look = has_look_at.then_some((body.look_at_yaw, body.look_at_pitch));
+            finish_local_pose_into(
+                &set.compiled,
+                &set.skeleton,
+                &mut body.scratch,
+                body.aim,
+                look,
+                face_keys,
+            );
+            // An action can turn the actor a few degrees from its mark,
+            // or nudge it a centimetre or two. Every joint is placed in
+            // the body's own space with Y up, so the whole body turns
+            // about Y.
+            let turn = body.cutscene_anim.turn;
+            let offset = body.cutscene_anim.offset;
+            if turn.abs() > 1e-4 || offset.length_squared() > 1e-8 {
+                let spin = Quat::from_rotation_y(turn);
+                let shift = Vec3::new(offset.x, 0.0, offset.y);
+                for place in body.scratch.places.iter_mut() {
+                    place.translation = spin * place.translation + shift;
+                    place.rotation = spin * place.rotation;
+                }
+                viewer::blend::world_from_transforms_into(
+                    &body.scratch.places,
+                    &mut body.scratch.world,
+                );
+            }
+            stats.own += 1;
+        } else {
+            body.cutscene_anim.last_pose = None;
+        }
+        let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) = if use_body_scratch {
+            (&body.scratch.places, &body.scratch.world)
+        } else {
+            let key = (
+                std::sync::Arc::as_ptr(&set) as usize,
+                speaks,
+                weights.map(f32::to_bits),
+                body.phase.to_bits(),
+                body.aim.to_bits(),
+            );
+            let at = match posed
+                .iter()
+                .position(|(s, f, w, t, a, _, _)| (*s, *f, *w, *t, *a) == key)
+            {
+                Some(at) => {
+                    stats.reused += 1;
+                    at
+                }
+                None => {
+                    stats.shared += 1;
+                    pose_blended_local_into(&set, &weights, body.phase, &mut shared_scratch);
+                    finish_local_pose_into(
+                        &set.compiled,
+                        &set.skeleton,
+                        &mut shared_scratch,
+                        body.aim,
+                        None,
+                        face_keys,
+                    );
+                    let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
+                    places.clear();
+                    places.extend_from_slice(&shared_scratch.places);
+                    world.clear();
+                    world.extend_from_slice(&shared_scratch.world);
+                    posed.push((key.0, key.1, key.2, key.3, key.4, places, world));
+                    posed.len() - 1
+                }
+            };
+            (&posed[at].5, &posed[at].6)
+        };
         stats.pose_us += t_pose.elapsed().as_secs_f64() * 1e6;
         let t_write = std::time::Instant::now();
-        for (joint, place) in body.joints.iter().zip(places_ref) {
-            if let Ok(mut transform) = transforms.get_mut(*joint) {
+        for &(idx, joint) in &body.active_joints {
+            if let Some(place) = places_ref.get(idx)
+                && let Ok(mut transform) = transforms.get_mut(joint)
+            {
                 *transform = *place;
             }
         }
-        stats.joints += body.joints.len();
+        stats.joints += body.active_joints.len();
         stats.write_us += t_write.elapsed().as_secs_f64() * 1e6;
         let t_cloth = std::time::Instant::now();
         // Hair and skirts hang from the same pose: each particle's joint is
@@ -5235,13 +5622,11 @@ pub fn animate_skinned_bodies(
                 } else {
                     run.sim.snap_to_pose(world_ref, world_rot, world_pos);
                 }
-                for (joint, place) in run
-                    .joints
-                    .iter()
-                    .zip(run.sim.joint_matrices_metres(world_ref))
-                {
+                run.sim
+                    .joint_matrices_metres_into(world_ref, &mut cloth_matrices);
+                for (joint, place) in run.joints.iter().zip(&cloth_matrices) {
                     if let Ok(mut transform) = transforms.get_mut(*joint) {
-                        *transform = viewer::model::cloth_joint_transform(&place);
+                        *transform = viewer::model::cloth_joint_transform(place);
                     }
                 }
                 stats.cloth += 1;
@@ -5452,9 +5837,11 @@ pub fn load_animations(
         idle_bone.iter().flatten().count(),
         skeleton.skeleton.len()
     ));
+    let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
     let set = std::sync::Arc::new(AnimationSet {
         folder: String::new(),
         skeleton,
+        compiled,
         idle,
         // One clip named for the environment stands in for every gait,
         // since the environment names only an idle and a walk.
@@ -5774,12 +6161,7 @@ pub fn dressed_standin(
     let skinned: usize = assets
         .parts
         .iter()
-        .map(|part| {
-            part.pieces
-                .iter()
-                .filter(|piece| piece.skin.is_some())
-                .count()
-        })
+        .map(|part| part.pieces.iter().filter(|piece| piece.has_skin).count())
         .sum();
     // Left of the player's start, where the joint mannequin used to stand, so
     // a look and the player are in one frame.
@@ -6152,8 +6534,8 @@ pub fn load_gesture_clip(
         .unwrap_or_default();
     for stem in candidates {
         let query = format!("{folder}/{stem}");
-        let listed = swtor_world::clips::choose_in(names_list, names_lower, &query)
-            .map(str::to_string);
+        let listed =
+            swtor_world::clips::choose_in(names_list, names_lower, &query).map(str::to_string);
         let from_library = || {
             let lib = library.as_deref()?;
             library_names
@@ -6774,4 +7156,502 @@ fn swap_placeable_rest(
         return;
     };
     swtor_world::retarget::swap_rest(clip, &source, skeleton, map);
+}
+
+#[cfg(all(test, unix))]
+mod m3_alloc_guard {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+    }
+
+    struct CountingAlloc;
+
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    static OWNER_TID: AtomicU64 = AtomicU64::new(0);
+    static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    #[inline]
+    fn is_tracked() -> bool {
+        if !ACTIVE.load(Ordering::Relaxed) {
+            return false;
+        }
+        // SAFETY: `pthread_self` reads the OS thread ID without TLS lazy init or allocation.
+        let tid = unsafe { pthread_self() as u64 };
+        OWNER_TID.load(Ordering::Relaxed) == tid
+    }
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if is_tracked() {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if is_tracked() {
+                ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if is_tracked() {
+                REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    pub struct Scope {
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Scope {
+        pub fn start() -> Self {
+            let guard = TEST_LOCK.lock().unwrap();
+            ALLOC_COUNT.store(0, Ordering::SeqCst);
+            REALLOC_COUNT.store(0, Ordering::SeqCst);
+            let tid = unsafe { pthread_self() as u64 };
+            OWNER_TID.store(tid, Ordering::SeqCst);
+            ACTIVE.store(true, Ordering::SeqCst);
+            Self { _guard: guard }
+        }
+
+        pub fn counts(&self) -> (usize, usize) {
+            (
+                ALLOC_COUNT.load(Ordering::SeqCst),
+                REALLOC_COUNT.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            ACTIVE.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod m3_tests {
+    use super::*;
+    use fmt_swtor::gr2::{Bone, Kind, Mat4, Mesh as GMesh, Model, Vertex};
+    use fmt_swtor::jba::{BoneKeys, Jba, RootMotion};
+    use fmt_swtor::math::{Quat as JQuat, V3};
+
+    const ID: Mat4 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+
+    fn make_skeleton_20() -> Model {
+        let bone = |name: &str, parent: Option<u32>, y: f32| {
+            let mut local = ID;
+            local[3][1] = y;
+            Bone {
+                name: name.into(),
+                parent,
+                local,
+                inverse_bind: ID,
+            }
+        };
+        Model {
+            kind: Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None, 0.0),                 // 0
+                bone("Pelvis", Some(0), 0.1),            // 1
+                bone("RootSpine", Some(0), 0.05),        // 2
+                bone("Chest", Some(2), 0.04),            // 3
+                bone("Neck", Some(3), 0.03),             // 4
+                bone("Neck1", Some(4), 0.02),            // 5
+                bone("Head", Some(5), 0.02),             // 6
+                bone("RightWeapon", Some(3), 0.01),      // 7
+                bone("LeftWeapon", Some(3), 0.01),       // 8
+                bone("socket_saber_left", Some(1), 0.0), // 9
+                bone("Bip01", Some(0), 0.0),             // 10
+                bone("fx_hand", Some(7), 0.01),          // 11
+                bone("vfx_chest", Some(3), 0.01),        // 12
+                bone("fc_unused_0", Some(6), 0.005),     // 13
+                bone("fc_unused_1", Some(6), 0.005),     // 14
+                bone("fc_unused_2", Some(6), 0.005),     // 15
+                bone("fc_unused_3", Some(6), 0.005),     // 16
+                bone("helper_twist_0", Some(3), 0.01),   // 17
+                bone("helper_twist_1", Some(3), 0.01),   // 18
+                bone("helper_twist_2", Some(3), 0.01),   // 19
+            ],
+            attachments: vec![],
+        }
+    }
+
+    fn make_clip(length: f32, yaw_a: f32, yaw_b: f32) -> std::sync::Arc<Jba> {
+        let track = |name: &str, ya: f32, yb: f32| BoneKeys {
+            name: Some(name.into()),
+            decoding: Default::default(),
+            rotations: vec![
+                JQuat::from_axis_degrees(V3::Z, ya),
+                JQuat::from_axis_degrees(V3::Z, yb),
+            ],
+            translations: vec![V3::new(0.0, 0.0, 100.0), V3::new(5.0, 0.0, 110.0)],
+            moves: true,
+        };
+        std::sync::Arc::new(Jba {
+            length,
+            fps: 1.0 / length.max(0.01),
+            frames: 2,
+            bones: vec![
+                track("Pelvis", yaw_a, yaw_b),
+                track("RootSpine", yaw_a * 0.5, yaw_b * 0.5),
+                track("Chest", -yaw_a, yaw_b),
+                track("Neck", 0.0, yaw_b * 0.3),
+                track("Head", yaw_a * 0.2, -yaw_b * 0.2),
+            ],
+            root_motion: RootMotion::default(),
+        })
+    }
+
+    fn make_animation_set(skeleton: Model) -> std::sync::Arc<AnimationSet> {
+        let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+        let idle = make_clip(1.0, 0.0, 10.0);
+        let walk = make_clip(0.8, -15.0, 20.0);
+        let idle_bone = viewer::model::match_bones(&skeleton, &idle);
+        let walk_bone = viewer::model::match_bones(&skeleton, &walk);
+        std::sync::Arc::new(AnimationSet {
+            folder: "test_rig".into(),
+            skeleton: std::sync::Arc::new(skeleton),
+            compiled,
+            idle: idle.clone(),
+            walk: walk.clone(),
+            run: walk.clone(),
+            walk_back: walk.clone(),
+            run_back: walk.clone(),
+            strafe_left: walk.clone(),
+            strafe_right: walk.clone(),
+            run_strafe_left: walk.clone(),
+            run_strafe_right: walk,
+            idle_bone,
+            walk_bone: walk_bone.clone(),
+            run_bone: walk_bone.clone(),
+            walk_back_bone: walk_bone.clone(),
+            run_back_bone: walk_bone.clone(),
+            strafe_left_bone: walk_bone.clone(),
+            strafe_right_bone: walk_bone.clone(),
+            run_strafe_left_bone: walk_bone.clone(),
+            run_strafe_right_bone: walk_bone,
+        })
+    }
+
+    #[test]
+    fn piece_mesh_has_no_skin_and_attach_outfit_reduces_joints_with_global_transform() {
+        let skeleton = make_skeleton_20();
+        let skel_len = skeleton.skeleton.len();
+        let set = make_animation_set(skeleton);
+
+        // Weighted quad referencing ONLY Root (0) and Chest (3).
+        let v = |x: f32, y: f32| Vertex {
+            position: [x, y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            bones: [0, 1, 0, 0],
+            weights: [0.6, 0.4, 0.0, 0.0],
+            ..Default::default()
+        };
+        let model = Model {
+            kind: Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: "chest_piece".into(),
+                vertex_size: 24,
+                vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                pieces: vec![],
+                bones: vec!["Root".into(), "Chest".into()],
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+
+        let cloth_at = std::collections::HashMap::new();
+        let piece_meshes = world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
+            skinned_pieces(&model, &set, &mut meshes, &cloth_at)
+        });
+        assert_eq!(piece_meshes.len(), 1);
+        assert!(piece_meshes[0].has_skin);
+        assert_eq!(piece_meshes[0].used_bones, vec![0, 3]);
+        // PieceMesh has no CPU Skin field (only Handle<Mesh>, bool, Option<u32>, Vec<u16>).
+        assert!(
+            std::mem::size_of::<PieceMesh>() <= 64,
+            "PieceMesh unexpectedly large: {}",
+            std::mem::size_of::<PieceMesh>()
+        );
+
+        let mat = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let outfit = OutfitAssets {
+            parts: vec![OutfitPart {
+                slot: "chest".into(),
+                pieces: vec![OutfitPiece {
+                    weapon_fx: None,
+                    mesh: Some(piece_meshes[0].mesh.clone()),
+                    has_skin: piece_meshes[0].has_skin,
+                    used_bones: piece_meshes[0].used_bones.clone(),
+                    material: mat,
+                    is_eye: false,
+                    shader: None,
+                    transform: Transform::IDENTITY,
+                }],
+                weapon: None,
+                on_back: false,
+                muzzle: None,
+            }],
+            notes: vec![],
+            cloth: vec![],
+            cloth_inverse_binds: vec![ID, ID],
+        };
+        let cloth_count = outfit.cloth_inverse_binds.len();
+
+        let root = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        {
+            let mut commands = world.commands();
+            attach_outfit(&mut commands, &set, root, outfit, false, ("bmn", None));
+        }
+        world.flush();
+
+        let mut bind_schedule = Schedule::default();
+        bind_schedule.add_systems(bind_skins);
+        bind_schedule.run(&mut world);
+        world.flush();
+
+        let body = world.get::<SkinnedBody>(root).unwrap();
+        assert_eq!(body.joints.len(), skel_len + cloth_count);
+        assert!(
+            body.active_joints.len() < skel_len,
+            "expected fewer active joints than {skel_len}, got {}",
+            body.active_joints.len()
+        );
+        // Unreferenced helper/facial slots (13..20) return None from joint(idx),
+        // while kept attachment/weapon/weighted bones return Some(entity).
+        for idx in 13..20 {
+            assert!(
+                body.joint(idx).is_none(),
+                "helper bone {idx} should be unspawned"
+            );
+        }
+        for idx in [0, 1, 3, 6, 7, 8, 9, 10, 11, 12, skel_len, skel_len + 1] {
+            assert!(
+                body.joint(idx).is_some(),
+                "required bone {idx} must be spawned"
+            );
+        }
+
+        // Every entity in SkinnedMesh.joints must be valid and possess GlobalTransform.
+        assert_eq!(body.pieces.len(), 1);
+        let skinned_mesh = world
+            .get::<bevy::mesh::skinning::SkinnedMesh>(body.pieces[0])
+            .expect("bind_skins must attach SkinnedMesh");
+        assert_eq!(skinned_mesh.joints.len(), skel_len + cloth_count);
+        for (idx, &joint_entity) in skinned_mesh.joints.iter().enumerate() {
+            assert_ne!(
+                joint_entity,
+                Entity::PLACEHOLDER,
+                "slot {idx} is placeholder"
+            );
+            assert!(
+                world.get::<GlobalTransform>(joint_entity).is_some(),
+                "slot {idx} missing GlobalTransform"
+            );
+        }
+    }
+
+    #[test]
+    fn pose_scratch_and_driven_apply_parity_and_zero_alloc() {
+        let skeleton = make_skeleton_20();
+        let set = make_animation_set(skeleton);
+        let weights = [0.6, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let phase = 0.37;
+        let aim = 0.28;
+        let look_at = Some((0.22, -0.1));
+        let face_keys = vec![fmt_swtor::facefx::SkeletonKey {
+            name: "fc_unused_0".into(),
+            turn: JQuat::from_axis_degrees(V3::X, 15.0),
+            place: V3::new(0.0, 0.01, 0.0),
+        }];
+
+        // Parity: pose_blended_local + finish_local_pose vs PoseScratch *_into.
+        let ref_local = pose_blended_local(&set, &weights, phase);
+        let (ref_places, ref_world) = finish_local_pose(
+            &set.skeleton,
+            ref_local,
+            aim,
+            look_at,
+            Some((&face_keys, 0.75)),
+        );
+        let mut scratch = viewer::model::PoseScratch::default();
+        pose_blended_local_into(&set, &weights, phase, &mut scratch);
+        finish_local_pose_into(
+            &set.compiled,
+            &set.skeleton,
+            &mut scratch,
+            aim,
+            look_at,
+            Some((&face_keys, 0.75)),
+        );
+        assert_eq!(scratch.places.len(), ref_places.len());
+        for (a, b) in scratch.places.iter().zip(&ref_places) {
+            assert!((a.translation - b.translation).length() < 1e-5);
+            let qa = Vec4::from(a.rotation);
+            let qb = Vec4::from(b.rotation);
+            assert!(2.0 * (qa - qb).length().min((qa + qb).length()) < 1e-5);
+        }
+        for (a, b) in scratch.world.iter().zip(&ref_world) {
+            for r in 0..4 {
+                for c in 0..4 {
+                    assert!((a[r][c] - b[r][c]).abs() < 1e-5);
+                }
+            }
+        }
+
+        // Driven::apply parity and zero-alloc check.
+        let tmp = std::env::temp_dir().join(format!("openhero-m3-alloc-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("Assets")).unwrap();
+        let install = tor_vfs::Install::open(&tmp).unwrap();
+
+        let attack_clip = make_clip(1.2, 25.0, -30.0);
+        let upper_clip = make_clip(0.9, -10.0, 15.0);
+        let attack_bones = viewer::model::match_bones(&set.skeleton, &attack_clip);
+        let upper_bones = viewer::model::match_bones(&set.skeleton, &upper_clip);
+        let mut bank = driven::ClipBank::default();
+        bank.insert_test_clip(
+            &set.folder,
+            "attack",
+            driven::Loaded {
+                clip: (*attack_clip).clone(),
+                bones: attack_bones.clone(),
+                strike: None,
+                fire: None,
+                events: vec![],
+            },
+        );
+        bank.insert_test_clip(
+            &set.folder,
+            "wave",
+            driven::Loaded {
+                clip: (*upper_clip).clone(),
+                bones: upper_bones.clone(),
+                strike: None,
+                fire: None,
+                events: vec![],
+            },
+        );
+
+        let mut d = driven::Driven::new_for_test(&set, swtor_world::clipset::Weapon::Saber, 1);
+        d.pose = Some(swtor_world::driver::Pose {
+            stance: swtor_world::clipset::Stance::Normal,
+            turn: None,
+            full_prev: None,
+            full: Some(swtor_world::driver::Play {
+                clip: "attack".into(),
+                time: 0.4,
+                looped: false,
+                weight: 0.65,
+            }),
+            upper: Some(swtor_world::driver::Play {
+                clip: "wave".into(),
+                time: 0.25,
+                looped: false,
+                weight: 0.5,
+            }),
+            locked: false,
+        });
+
+        let mut ref_driven = pose_blended_local(&set, &weights, phase);
+        let sampled_full =
+            viewer::model::sample_local(&set.skeleton, &attack_clip, &attack_bones, 0.4);
+        viewer::blend::blend_local_masked(&mut ref_driven, &sampled_full, 0.65, None);
+        let sampled_upper =
+            viewer::model::sample_local(&set.skeleton, &upper_clip, &upper_bones, 0.25);
+        let upper_mask = viewer::blend::BoneMask::UpperBody.resolve(&set.skeleton);
+        viewer::blend::blend_local_masked(
+            &mut ref_driven,
+            &sampled_upper,
+            0.5,
+            upper_mask.as_deref(),
+        );
+
+        let mut test_driven = pose_blended_local(&set, &weights, phase);
+        d.apply(&mut test_driven, &mut bank, &install, &set);
+        for (a, b) in test_driven.iter().zip(&ref_driven) {
+            assert!((a.translation - b.translation).length() < 1e-5);
+            let qa = Vec4::from(a.rotation);
+            let qb = Vec4::from(b.rotation);
+            assert!(2.0 * (qa - qb).length().min((qa + qb).length()) < 1e-5);
+        }
+
+        // Warm up scratch buffers on `d` and `scratch`.
+        pose_blended_local_into(&set, &weights, phase, &mut scratch);
+        d.apply(&mut scratch.local, &mut bank, &install, &set);
+        finish_local_pose_into(
+            &set.compiled,
+            &set.skeleton,
+            &mut scratch,
+            aim,
+            look_at,
+            Some((&face_keys, 0.75)),
+        );
+
+        #[cfg(unix)]
+        {
+            let scope = m3_alloc_guard::Scope::start();
+            for step in 0..10 {
+                let p = (phase + step as f32 * 0.05) % 1.0;
+                pose_blended_local_into(&set, &weights, p, &mut scratch);
+                d.apply(&mut scratch.local, &mut bank, &install, &set);
+                finish_local_pose_into(
+                    &set.compiled,
+                    &set.skeleton,
+                    &mut scratch,
+                    aim,
+                    look_at,
+                    Some((&face_keys, 0.75)),
+                );
+            }
+            let (allocs, reallocs) = scope.counts();
+            assert_eq!(
+                allocs, 0,
+                "expected zero allocs in pose+Driven::apply, got {allocs}"
+            );
+            assert_eq!(
+                reallocs, 0,
+                "expected zero reallocs in pose+Driven::apply, got {reallocs}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

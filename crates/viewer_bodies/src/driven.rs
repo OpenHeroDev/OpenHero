@@ -80,8 +80,8 @@ impl Loaded {
 #[derive(Resource, Default)]
 pub struct ClipBank {
     folders: HashMap<String, Arc<BTreeSet<String>>>,
-    clips: HashMap<(String, String), Option<Arc<Loaded>>>,
-    paths: HashMap<(String, String), String>,
+    clips: HashMap<String, HashMap<String, Option<Arc<Loaded>>>>,
+    paths: HashMap<String, HashMap<String, String>>,
 }
 
 impl ClipBank {
@@ -101,6 +101,7 @@ impl ClipBank {
 
         let needle = format!("/{folder}/");
         let mut clips = BTreeSet::new();
+        let folder_paths = self.paths.entry(folder.to_string()).or_default();
         for path in names.lines() {
             let Some(at) = path.find(&needle) else {
                 continue;
@@ -111,18 +112,14 @@ impl ClipBank {
             }
             if let Some(name) = rest.strip_suffix(".jba") {
                 clips.insert(name.to_string());
-                self.paths
-                    .insert((folder.to_string(), name.to_string()), path.to_string());
+                folder_paths.insert(name.to_string(), path.to_string());
             }
         }
         // The folder's own clip library names the clips the lists leave out.
         if let Some(library) = swtor_world::clips::body_folder(install, folder) {
             for name in swtor_world::clips::library_clip_names(install, &library) {
                 if clips.insert(name.clone()) {
-                    self.paths.insert(
-                        (folder.to_string(), name.clone()),
-                        format!("{library}/{name}.jba"),
-                    );
+                    folder_paths.insert(name.clone(), format!("{library}/{name}.jba"));
                 }
             }
         }
@@ -132,6 +129,14 @@ impl ClipBank {
     }
 
     /// One clip of `folder`, by bare name, matched to `skeleton`.
+    #[cfg(test)]
+    pub(crate) fn insert_test_clip(&mut self, folder: &str, name: &str, loaded: Loaded) {
+        self.clips
+            .entry(folder.to_string())
+            .or_default()
+            .insert(name.to_string(), Some(Arc::new(loaded)));
+    }
+
     pub fn clip(
         &mut self,
         install: &tor_vfs::Install,
@@ -139,20 +144,20 @@ impl ClipBank {
         skeleton: &fmt_swtor::gr2::Model,
         name: &str,
     ) -> Option<Arc<Loaded>> {
-        let key = (folder.to_string(), name.to_string());
-        if let Some(hit) = self.clips.get(&key) {
+        if let Some(hit) = self.clips.get(folder).and_then(|m| m.get(name)) {
             return hit.clone();
         }
         let started = std::time::Instant::now();
         self.folder_clips(install, folder);
-        let loaded = self.paths.get(&key).and_then(|path| {
-            let bytes = match install.read(path) {
+        let path = self.paths.get(folder).and_then(|m| m.get(name)).cloned();
+        let loaded = path.and_then(|path| {
+            let bytes = match install.read(&path) {
                 Some(Ok(bytes)) => bytes,
                 _ => return None,
             };
             let mut clip = fmt_swtor::jba::read(&bytes).ok()?;
             if !clip.bones.iter().all(|b| b.name.is_some()) {
-                let names = swtor_world::clips::network_names(install, path)?;
+                let names = swtor_world::clips::network_names(install, &path)?;
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                 clip.name_bones(&refs);
             }
@@ -199,7 +204,10 @@ impl ClipBank {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
-        self.clips.insert(key, loaded.clone());
+        self.clips
+            .entry(folder.to_string())
+            .or_default()
+            .insert(name.to_string(), loaded.clone());
         loaded
     }
 
@@ -852,6 +860,8 @@ pub struct Driven {
     prev_upper_event: Option<(String, f32)>,
     /// Previous locomotion phase time, for footstep clip-event dispatch.
     pub prev_loco_time: Option<(String, f32)>,
+    /// Reusable local-pose scratch buffer for [`Driven::apply`].
+    sample_scratch: Vec<viewer::model::LocalBone>,
 }
 
 impl Driven {
@@ -871,7 +881,9 @@ impl Driven {
         let upper_mask = if sets.creature {
             None
         } else {
-            viewer::blend::BoneMask::UpperBody.resolve(&set.skeleton)
+            viewer::blend::BoneMask::UpperBody
+                .resolve_compiled(&set.compiled)
+                .map(|mask| mask.to_vec())
         };
         Driven {
             driver: Driver::new(weapon, seed),
@@ -897,12 +909,65 @@ impl Driven {
             prev_full_event: None,
             prev_upper_event: None,
             prev_loco_time: None,
+            sample_scratch: Vec::with_capacity(set.compiled.bone_count),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(set: &AnimationSet, weapon: Weapon, seed: u32) -> Self {
+        let upper_mask = viewer::blend::BoneMask::UpperBody
+            .resolve_compiled(&set.compiled)
+            .map(|mask| mask.to_vec());
+        Driven {
+            driver: Driver::new(weapon, seed),
+            sets: Arc::new(Sets::from_clips(&BTreeSet::new(), weapon)),
+            stance_sets: HashMap::new(),
+            role_lengths: HashMap::new(),
+            stance: Stance::Normal,
+            fade: None,
+            last: None,
+            last_facing: None,
+            upper_mask,
+            pose: None,
+            seed,
+            id: seed,
+            last_variant: None,
+            logged: None,
+            strike: None,
+            fire: None,
+            ability_clip: None,
+            last_defence: None,
+            script_actions: Vec::new(),
+            activating: false,
+            prev_full_event: None,
+            prev_upper_event: None,
+            prev_loco_time: None,
+            sample_scratch: Vec::with_capacity(set.compiled.bone_count),
         }
     }
 
     /// Returns the body's resolved clip sets.
     pub fn sets(&self) -> &Sets {
         &self.sets
+    }
+
+    /// Updates `prev_loco_time` in place for `role` without allocating when the
+    /// clip name buffer already has capacity.
+    pub fn record_loco_time(&mut self, role: Role, cur_t: f32) {
+        let clip_name = self
+            .sets
+            .clip(self.driver.stance(), role)
+            .unwrap_or("mv_run_forward");
+        match &mut self.prev_loco_time {
+            Some((prev_name, prev_t)) => {
+                if prev_name != clip_name {
+                    prev_name.clear();
+                    prev_name.push_str(clip_name);
+                }
+                *prev_t = cur_t;
+            }
+            None => self.prev_loco_time = Some((clip_name.to_string(), cur_t)),
+        }
     }
 
     /// Hands the driver one ask from the fight.
@@ -1474,6 +1539,9 @@ impl Driven {
         if let Some(pose) = self.pose.as_ref() {
             let folder = set.folder.as_str();
             let skeleton = &set.skeleton;
+            let compiled = &set.compiled;
+            let scratch = &mut self.sample_scratch;
+            let upper_mask = self.upper_mask.as_deref();
             let mut layer = |local: &mut Vec<viewer::model::LocalBone>,
                              play: &swtor_world::driver::Play,
                              mask: Option<&[bool]>| {
@@ -1481,8 +1549,8 @@ impl Driven {
                     return;
                 };
                 let t = play.time.min(loaded.clip.length.max(0.0));
-                let sampled = viewer::model::sample_local(skeleton, &loaded.clip, &loaded.bones, t);
-                viewer::blend::blend_local_masked(local, &sampled, play.weight, mask);
+                viewer::model::sample_local_into(compiled, &loaded.clip, &loaded.bones, t, scratch);
+                viewer::blend::blend_local_masked(local, scratch, play.weight, mask);
             };
             if let Some(turn) = &pose.turn {
                 layer(local, turn, None);
@@ -1494,7 +1562,7 @@ impl Driven {
                 layer(local, full, None);
             }
             if let Some(upper) = &pose.upper {
-                layer(local, upper, self.upper_mask.as_deref());
+                layer(local, upper, upper_mask);
             }
         }
         match &mut self.last {
@@ -1524,6 +1592,7 @@ fn build_set(
     Some(AnimationSet {
         folder: base.folder.clone(),
         skeleton: base.skeleton.clone(),
+        compiled: base.compiled.clone(),
         idle: Arc::new(idle.clip.clone()),
         walk: Arc::new(walk.clip.clone()),
         run: Arc::new(run.clip.clone()),

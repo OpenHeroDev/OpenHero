@@ -44,16 +44,24 @@ pub struct ClothInstance {
     pub sim: ClothSim,
     /// Scratch combined animated pose buffer (`base_bone_count + attached_bones.len()`).
     scratch_pose: Vec<PoseTransform>,
+    /// Scratch posed cloth bone transforms (`attached_bones.len()`).
+    scratch_posed: Vec<PoseTransform>,
+    /// Scratch particle write-back buffer (`sim.def.particles.len()`).
+    scratch_bone_transforms: Vec<(usize, PoseTransform)>,
 }
 
 impl ClothInstance {
     pub fn new(bound: BoundCloth) -> Self {
         let total_bones = bound.base_bone_count + bound.attached_bones.len();
+        let cloth_n = bound.attached_bones.len();
+        let particle_n = bound.def.particles.len();
         let sim = ClothSim::new(bound.def.clone());
         Self {
             bound,
             sim,
             scratch_pose: vec![PoseTransform::IDENTITY; total_bones],
+            scratch_posed: Vec::with_capacity(cloth_n),
+            scratch_bone_transforms: Vec::with_capacity(particle_n),
         }
     }
 
@@ -112,31 +120,46 @@ impl ClothInstance {
             .update(&self.scratch_pose, sim_world, dt, cam_dist_sq_gr2);
     }
 
-    /// Returns one Bevy model-space joint matrix (in metres, with `HALF_TURN_Y`
+    /// Writes one Bevy model-space joint matrix (in metres, with `HALF_TURN_Y`
     /// applied to match `viewer::model::joint_transforms`) for each bone in
-    /// `self.bound.attached_bones`.
-    pub fn joint_matrices_metres(&mut self, skeleton_world_metres: &[Mat4]) -> Vec<Mat4> {
+    /// `self.bound.attached_bones` into `out`, reusing internal scratch buffers.
+    pub fn joint_matrices_metres_into(
+        &mut self,
+        skeleton_world_metres: &[Mat4],
+        out: &mut Vec<Mat4>,
+    ) {
         self.build_combined_pose(skeleton_world_metres);
         let base_n = self.bound.base_bone_count;
         let cloth_n = self.bound.attached_bones.len();
 
         // Start from animated cloth bone poses so bones without particles still follow their parent.
-        let mut posed: Vec<PoseTransform> = self.scratch_pose[base_n..base_n + cloth_n].to_vec();
+        self.scratch_posed.clear();
+        self.scratch_posed
+            .extend_from_slice(&self.scratch_pose[base_n..base_n + cloth_n]);
 
         // Write back simulated particle positions and shortest-arc bone orientations.
-        for (bone_idx, xform) in self.sim.bone_transforms(&self.scratch_pose) {
+        self.sim
+            .bone_transforms_into(&self.scratch_pose, &mut self.scratch_bone_transforms);
+        for &(bone_idx, xform) in &self.scratch_bone_transforms {
             if bone_idx >= base_n && bone_idx < base_n + cloth_n {
-                posed[bone_idx - base_n] = xform;
+                self.scratch_posed[bone_idx - base_n] = xform;
             }
         }
 
-        posed
-            .into_iter()
-            .map(|p| {
-                let m = pose_gr2_to_mat4_metres(p);
-                gr2::mul(&m, &gr2::HALF_TURN_Y)
-            })
-            .collect()
+        out.clear();
+        out.extend(self.scratch_posed.iter().map(|&p| {
+            let m = pose_gr2_to_mat4_metres(p);
+            gr2::mul(&m, &gr2::HALF_TURN_Y)
+        }));
+    }
+
+    /// Returns one Bevy model-space joint matrix (in metres, with `HALF_TURN_Y`
+    /// applied to match `viewer::model::joint_transforms`) for each bone in
+    /// `self.bound.attached_bones`.
+    pub fn joint_matrices_metres(&mut self, skeleton_world_metres: &[Mat4]) -> Vec<Mat4> {
+        let mut out = Vec::with_capacity(self.bound.attached_bones.len());
+        self.joint_matrices_metres_into(skeleton_world_metres, &mut out);
+        out
     }
 }
 
@@ -462,5 +485,110 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn joint_matrices_metres_into_matches_and_reuses_buffers() {
+        let skel = test_skeleton();
+        let file = clo::Cloth {
+            gravity: [0.0, -2.5, 0.0],
+            flags: 0,
+            lod_scale: 0.01,
+            lod_dist_sq: [-1.0; 4],
+            bone_names: vec!["Pelvis".into(), "cloth_0".into(), "cloth_1".into()],
+            bone_name_hashes: vec![
+                clo::fnv1a_lower("Pelvis"),
+                clo::fnv1a_lower("cloth_0"),
+                clo::fnv1a_lower("cloth_1"),
+            ],
+            cloth_bones: vec![
+                clo::ClothBone {
+                    bone_to_parent_rot: [0.0, 0.0, 0.0, 1.0],
+                    bone_to_parent_trans: [0.0, -0.02, 0.0],
+                    root_to_bone_rot: [0.0, 0.0, 0.0, 1.0],
+                    root_to_bone_trans: [0.0, -0.08, 0.0],
+                    rest_dir_local: [0.0, -1.0, 0.0],
+                    start_particle: 0,
+                    end_particle: 1,
+                    bone_name_idx: 1,
+                    parent_name_idx: 0,
+                },
+                clo::ClothBone {
+                    bone_to_parent_rot: [0.0, 0.0, 0.0, 1.0],
+                    bone_to_parent_trans: [0.0, -0.02, 0.0],
+                    root_to_bone_rot: [0.0, 0.0, 0.0, 1.0],
+                    root_to_bone_trans: [0.0, -0.06, 0.0],
+                    rest_dir_local: [0.0, -1.0, 0.0],
+                    start_particle: -1,
+                    end_particle: -1,
+                    bone_name_idx: 2,
+                    parent_name_idx: 1,
+                },
+            ],
+            particles: vec![
+                clo::Particle {
+                    damping: 0.2,
+                    movement_force_factor: 0.5,
+                    bone_name_idx: 1,
+                    inv_sim_weight: 1.0,
+                    is_pinned: true,
+                    is_fully_simulated: false,
+                    collider_mask: 0,
+                },
+                clo::Particle {
+                    damping: 0.2,
+                    movement_force_factor: 0.5,
+                    bone_name_idx: 2,
+                    inv_sim_weight: 0.0,
+                    is_pinned: false,
+                    is_fully_simulated: true,
+                    collider_mask: 0,
+                },
+            ],
+            init_positions: None,
+            collidable_particles: vec![],
+            edges: vec![clo::Edge {
+                node1: 0,
+                node2: 1,
+                rest_length: 0.02,
+                min_length: 0.015,
+                max_length: 0.025,
+                spring_strength: 4.0,
+                weight_mode: 0,
+            }],
+            colliders: vec![],
+            angle_constraints: vec![],
+            triangles: vec![],
+        };
+
+        let bound = bind(&file, &skel).expect("bind succeeds");
+        let rest = crate::skin::rest_world(&skel);
+        let mut inst = ClothInstance::new(bound);
+        inst.snap_to_pose(&rest, Quat::IDENTITY, Vec3::ZERO);
+
+        let mut out = Vec::with_capacity(2);
+        let ptr_before = out.as_ptr();
+        let cap_before = out.capacity();
+        for frame in 0..10 {
+            inst.step(
+                &rest,
+                Quat::IDENTITY,
+                Vec3::new(0.0, 0.0, -0.05 * frame as f32),
+                1.0 / 60.0,
+                None,
+            );
+            inst.joint_matrices_metres_into(&rest, &mut out);
+            let direct = inst.joint_matrices_metres(&rest);
+            assert_eq!(out.len(), direct.len());
+            for (a, b) in out.iter().zip(&direct) {
+                for r in 0..4 {
+                    for c in 0..4 {
+                        assert!((a[r][c] - b[r][c]).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+        assert_eq!(out.as_ptr(), ptr_before);
+        assert_eq!(out.capacity(), cap_before);
     }
 }

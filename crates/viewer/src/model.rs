@@ -18,49 +18,99 @@ pub use swtor_world::spawners::{
     EncounterSlot, GR2_TO_METRES, Spawner, SpawnerKind, area_spawners,
 };
 
-/// One Bevy mesh of a `.gr2` mesh's faces, in metres and wound for Bevy.
-fn bevy_mesh(m: &gr2::Mesh, indices: Vec<u16>, counter_clockwise: bool) -> Mesh {
-    let positions: Vec<[f32; 3]> = m
-        .vertices
+/// One Bevy mesh of a `.gr2` mesh's faces, in metres and wound for Bevy,
+/// compacted to only the vertices referenced by `indices`.
+fn bevy_submesh(
+    m: &gr2::Mesh,
+    indices: &[u16],
+    counter_clockwise: bool,
+    skin_joints: Option<&[[u16; 4]]>,
+    skin_weights: Option<&[[f32; 4]]>,
+) -> (Mesh, Vec<u16>) {
+    let mut used = vec![false; m.vertices.len()];
+    for &old_idx in indices {
+        if let Some(slot) = used.get_mut(old_idx as usize) {
+            *slot = true;
+        }
+    }
+    let mut remap = vec![u16::MAX; m.vertices.len()];
+    let mut used_vertices: Vec<usize> = Vec::new();
+    for (old, &is_used) in used.iter().enumerate() {
+        if is_used {
+            remap[old] = used_vertices.len() as u16;
+            used_vertices.push(old);
+        }
+    }
+    let mut remapped_indices: Vec<u16> = indices
         .iter()
-        .map(|v| v.position.map(|x| x * GR2_TO_METRES))
+        .filter_map(|&old| {
+            let old = old as usize;
+            (old < m.vertices.len()).then(|| remap[old])
+        })
         .collect();
-    let normals: Vec<[f32; 3]> = m.vertices.iter().map(|v| v.normal).collect();
-    let uvs: Vec<[f32; 2]> = m.vertices.iter().map(|v| v.uv[0]).collect();
-    let mut indices = indices;
     if !counter_clockwise {
-        for t in indices.as_chunks_mut::<3>().0 {
+        for t in remapped_indices.as_chunks_mut::<3>().0 {
             t.swap(1, 2);
         }
     }
+    let positions: Vec<[f32; 3]> = used_vertices
+        .iter()
+        .map(|&i| m.vertices[i].position.map(|x| x * GR2_TO_METRES))
+        .collect();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     if m.vertex_size >= 24 {
+        let normals: Vec<[f32; 3]> = used_vertices
+            .iter()
+            .map(|&i| m.vertices[i].normal)
+            .collect();
+        let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.vertices[i].uv[0]).collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
         // A second set where the model has its own: an effect's moving
         // layer tiles on it (`animated_uv`).
-        let second = m
-            .vertices
-            .iter()
-            .any(|v| v.uv[1] != v.uv[0] && v.uv[1] != [0.0, 0.0]);
+        let second = used_vertices.iter().any(|&i| {
+            m.vertices[i].uv[1] != m.vertices[i].uv[0] && m.vertices[i].uv[1] != [0.0, 0.0]
+        });
         if second {
-            let uvs: Vec<[f32; 2]> = m.vertices.iter().map(|v| v.uv[1]).collect();
+            let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.vertices[i].uv[1]).collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs);
         }
-        let third = m
-            .vertices
-            .iter()
-            .any(|v| v.uv[2] != v.uv[0] && v.uv[2] != [0.0, 0.0]);
+        let third = used_vertices.iter().any(|&i| {
+            m.vertices[i].uv[2] != m.vertices[i].uv[0] && m.vertices[i].uv[2] != [0.0, 0.0]
+        });
         if third {
-            let uvs: Vec<[f32; 2]> = m.vertices.iter().map(|v| v.uv[2]).collect();
+            let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.vertices[i].uv[2]).collect();
             mesh.insert_attribute(crate::animated_uv::ATTRIBUTE_UV_2, uvs);
         }
     }
-    mesh.insert_indices(Indices::U16(indices));
+    let mut used_bones: Vec<u16> = Vec::new();
+    if let (Some(joints), Some(weights)) = (skin_joints, skin_weights) {
+        let mut compacted_joints: Vec<[u16; 4]> = Vec::with_capacity(used_vertices.len());
+        let mut compacted_weights: Vec<[f32; 4]> = Vec::with_capacity(used_vertices.len());
+        for &i in &used_vertices {
+            let j = joints[i];
+            let w = weights[i];
+            compacted_joints.push(j);
+            compacted_weights.push(w);
+            for slot in 0..4 {
+                if w[slot] > 0.0 {
+                    used_bones.push(j[slot]);
+                }
+            }
+        }
+        used_bones.sort_unstable();
+        used_bones.dedup();
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            bevy::mesh::VertexAttributeValues::Uint16x4(compacted_joints),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, compacted_weights);
+    }
+    mesh.insert_indices(Indices::U16(remapped_indices));
     if m.vertex_size < 24 {
         // Bevy computes flat normals only on unshared vertices.
         mesh.duplicate_vertices();
@@ -70,7 +120,7 @@ fn bevy_mesh(m: &gr2::Mesh, indices: Vec<u16>, counter_clockwise: bool) -> Mesh 
         // maps on every prop and character mesh.
         let _ = mesh.generate_tangents();
     }
-    mesh
+    (mesh, used_bones)
 }
 
 /// One part of a model ready to draw: its name, the material the model
@@ -106,6 +156,8 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
                 continue;
             }
             let counter_clockwise = swtor_world::models::winds(m, &part.indices);
+            let bounds = part_bounds(m, &part.indices);
+            let (mesh, _) = bevy_submesh(m, &part.indices, counter_clockwise, None, None);
             out.push(ModelMesh {
                 name: if i == 0 {
                     m.name.clone()
@@ -116,8 +168,8 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
                     .material
                     .and_then(|at| model.materials.get(at as usize))
                     .cloned(),
-                bounds: part_bounds(m, &part.indices),
-                mesh: bevy_mesh(m, part.indices, counter_clockwise),
+                bounds,
+                mesh,
                 lod: lods[mi],
             });
         }
@@ -238,6 +290,405 @@ fn in_metres(mut m: gr2::Mat4) -> gr2::Mat4 {
     m
 }
 
+/// Spine and neck bones sharing the yaw turn, summing to 1.0.
+const COMPILED_YAW_CHAIN: &[(&str, f32)] = &[
+    ("LowerBack", 0.10),
+    ("Chest", 0.20),
+    ("Chest1", 0.20),
+    ("Chest2", 0.20),
+    ("Neck", 0.20),
+    ("Neck1", 0.10),
+];
+
+/// Upper spine and neck bones sharing the pitch turn, summing to 1.0.
+const COMPILED_PITCH_CHAIN: &[(&str, f32)] = &[("Chest2", 0.20), ("Neck", 0.40), ("Neck1", 0.40)];
+
+/// Neck and head bones sharing the cutscene look-at turn.
+const COMPILED_HEAD_LOOK_CHAIN: &[(&str, f32)] = &[("Neck", 0.25), ("Neck1", 0.25), ("Head", 0.50)];
+
+/// Precomputed skeleton lookup tables and Euler-tour ancestry intervals.
+///
+/// Built once per loaded rig so per-frame pose evaluation, mask resolution,
+/// aim chains, head look-at chains, and outfit attachment perform zero string
+/// scans and constant-time ancestry checks.
+#[derive(Debug, Clone)]
+pub struct CompiledSkeleton {
+    pub bone_count: usize,
+    pub bone_indices: HashMap<Box<str>, usize>,
+    pub tin: Vec<u32>,
+    pub tout: Vec<u32>,
+    pub root_spine: Option<usize>,
+    pub neck: Option<usize>,
+    pub head: Option<usize>,
+    pub right_weapon: Option<usize>,
+    pub left_weapon: Option<usize>,
+    pub bip01: Option<usize>,
+    pub yaw_chain: Vec<(usize, f32)>,
+    pub pitch_chain: Vec<(usize, f32)>,
+    pub head_look_chain: Vec<(usize, f32)>,
+    pub upper_body_mask: Option<Vec<bool>>,
+    pub head_only_mask: Option<Vec<bool>>,
+    pub keep_joint_bones: Vec<bool>,
+    pub rest_local: Vec<LocalBone>,
+}
+
+impl CompiledSkeleton {
+    /// Compiles `skeleton` once into index maps, Euler ancestry intervals,
+    /// pre-resolved bone masks, standard attachment indices, and rest local
+    /// bone poses.
+    pub fn new(skeleton: &gr2::Model) -> Self {
+        let n = skeleton.skeleton.len();
+        let mut bone_indices: HashMap<Box<str>, usize> = HashMap::with_capacity(n);
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut roots: Vec<usize> = Vec::new();
+        let mut rest_local: Vec<LocalBone> = Vec::with_capacity(n);
+        let mut keep_joint_bones = vec![false; n];
+
+        for (i, bone) in skeleton.skeleton.iter().enumerate() {
+            let lower: Box<str> = bone.name.to_ascii_lowercase().into_boxed_str();
+            let keep = i == 0
+                || matches!(
+                    lower.as_ref(),
+                    "head"
+                        | "rightweapon"
+                        | "leftweapon"
+                        | "bip01"
+                        | "root"
+                        | "pelvis"
+                        | "chest"
+                        | "chest1"
+                        | "chest2"
+                        | "lowerback"
+                        | "neck"
+                        | "neck1"
+                        | "leftwrist"
+                        | "rightwrist"
+                        | "lefthand"
+                        | "righthand"
+                        | "lefttoe"
+                        | "righttoe"
+                        | "leftankle"
+                        | "rightankle"
+                )
+                || lower.starts_with("bip01 ")
+                || lower.starts_with("fx_")
+                || lower.starts_with("vfx_")
+                || lower.starts_with("socket_");
+            keep_joint_bones[i] = keep;
+            bone_indices.entry(lower).or_insert(i);
+            rest_local.push(LocalBone::from_gr2_matrix(&bone.local));
+
+            match bone.parent {
+                Some(p) if (p as usize) < n && (p as usize) != i => {
+                    children[p as usize].push(i);
+                }
+                _ => roots.push(i),
+            }
+        }
+
+        let mut tin = vec![0u32; n];
+        let mut tout = vec![0u32; n];
+        let mut visited = vec![false; n];
+        let mut timer = 0u32;
+        let mut stack: Vec<(usize, bool)> = Vec::with_capacity(n);
+
+        for start in roots.into_iter().chain(0..n) {
+            if visited[start] {
+                continue;
+            }
+            stack.push((start, false));
+            while let Some((node, exiting)) = stack.pop() {
+                if exiting {
+                    tout[node] = timer;
+                    continue;
+                }
+                if visited[node] {
+                    continue;
+                }
+                visited[node] = true;
+                timer += 1;
+                tin[node] = timer;
+                stack.push((node, true));
+                for &child in children[node].iter().rev() {
+                    if !visited[child] {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
+
+        let lookup = |name: &str| -> Option<usize> {
+            let lower = name.to_ascii_lowercase();
+            bone_indices.get(lower.as_str()).copied()
+        };
+
+        let root_spine = lookup("RootSpine");
+        let neck = lookup("Neck");
+        let head = lookup("Head");
+        let right_weapon = lookup("RightWeapon");
+        let left_weapon = lookup("LeftWeapon");
+        let bip01 = lookup("Bip01");
+
+        let resolve_chain = |chain: &[(&str, f32)]| -> Vec<(usize, f32)> {
+            chain
+                .iter()
+                .filter_map(|(name, share)| lookup(name).map(|idx| (idx, *share)))
+                .collect()
+        };
+        let yaw_chain = resolve_chain(COMPILED_YAW_CHAIN);
+        let pitch_chain = resolve_chain(COMPILED_PITCH_CHAIN);
+        let head_look_chain = resolve_chain(COMPILED_HEAD_LOOK_CHAIN);
+
+        let build_mask = |anchor: Option<usize>| -> Option<Vec<bool>> {
+            let anchor = anchor?;
+            let tin_a = tin[anchor];
+            let tout_a = tout[anchor];
+            Some(
+                (0..n)
+                    .map(|j| tin[j] >= tin_a && tout[j] <= tout_a)
+                    .collect(),
+            )
+        };
+        let upper_body_mask = build_mask(root_spine);
+        let head_only_mask = build_mask(neck);
+
+        Self {
+            bone_count: n,
+            bone_indices,
+            tin,
+            tout,
+            root_spine,
+            neck,
+            head,
+            right_weapon,
+            left_weapon,
+            bip01,
+            yaw_chain,
+            pitch_chain,
+            head_look_chain,
+            upper_body_mask,
+            head_only_mask,
+            keep_joint_bones,
+            rest_local,
+        }
+    }
+
+    /// Looks up a bone index by ASCII case-insensitive name without allocating
+    /// heap memory in the common case.
+    #[inline]
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+            return self.bone_indices.get(name).copied();
+        }
+        let bytes = name.as_bytes();
+        if bytes.len() <= 128 {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            if let Ok(lower) = std::str::from_utf8(&buf[..bytes.len()]) {
+                return self.bone_indices.get(lower).copied();
+            }
+        }
+        let lower = name.to_ascii_lowercase();
+        self.bone_indices.get(lower.as_str()).copied()
+    }
+
+    /// Returns true when `child` is `parent` or a descendant of `parent`.
+    #[inline]
+    pub fn is_descendant(&self, parent: usize, child: usize) -> bool {
+        if parent >= self.bone_count || child >= self.bone_count {
+            return false;
+        }
+        self.tin[parent] <= self.tin[child] && self.tout[child] <= self.tout[parent]
+    }
+}
+
+/// Reusable scratch buffers for zero-allocation per-frame pose evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct PoseScratch {
+    pub local: Vec<LocalBone>,
+    pub layer_local: Vec<LocalBone>,
+    pub crossfade_local: Vec<LocalBone>,
+    pub world: Vec<gr2::Mat4>,
+    pub places: Vec<Transform>,
+}
+
+/// One drawn mesh of a model weighted to a skeleton for GPU skinning without
+/// retaining CPU [`Skin`] arrays.
+pub struct SkinnedGpuPart {
+    pub name: String,
+    pub group: Option<u32>,
+    pub mesh: Mesh,
+    pub has_skin: bool,
+    pub used_bones: Vec<u16>,
+}
+
+/// Assigns unweighted vertices the bone indices and weights of their nearest
+/// weighted vertex using a 3D spatial cell grid.
+fn fill_unweighted_nearest_spatial(
+    positions: &[[f32; 3]],
+    weighted_at: &[usize],
+    bones: &mut [[u16; 4]],
+    weights: &mut [[f32; 4]],
+) {
+    if weighted_at.is_empty() {
+        return;
+    }
+    let has_unweighted = weights.iter().any(|w| w.iter().sum::<f32>() <= 0.0);
+    if !has_unweighted {
+        return;
+    }
+
+    // Small meshes do not need grid construction overhead.
+    if weighted_at.len() <= 32 {
+        for i in 0..bones.len() {
+            if weights[i].iter().sum::<f32>() > 0.0 {
+                continue;
+            }
+            let at = Vec3::from_array(positions[i]);
+            let mut near = weighted_at[0];
+            let mut best = f32::INFINITY;
+            for &j in weighted_at {
+                let d = (Vec3::from_array(positions[j]) - at).length_squared();
+                if d < best {
+                    best = d;
+                    near = j;
+                }
+            }
+            bones[i] = bones[near];
+            weights[i] = weights[near];
+        }
+        return;
+    }
+
+    let mut min_p = Vec3::splat(f32::INFINITY);
+    let mut max_p = Vec3::splat(f32::NEG_INFINITY);
+    for &j in weighted_at {
+        let p = Vec3::from_array(positions[j]);
+        min_p = min_p.min(p);
+        max_p = max_p.max(p);
+    }
+    let diag = (max_p - min_p).length().max(1e-3);
+    let n_cbrt = (weighted_at.len() as f32).cbrt().max(1.0);
+    let cell = (diag / n_cbrt).clamp(0.01, 1.0);
+    let inv_cell = 1.0 / cell;
+    let cell_of = |p: Vec3| -> (i32, i32, i32) {
+        (
+            (p.x * inv_cell).floor() as i32,
+            (p.y * inv_cell).floor() as i32,
+            (p.z * inv_cell).floor() as i32,
+        )
+    };
+
+    let mut entries: Vec<((i32, i32, i32), usize)> = Vec::with_capacity(weighted_at.len());
+    for &j in weighted_at {
+        entries.push((cell_of(Vec3::from_array(positions[j])), j));
+    }
+    entries.sort_unstable_by_key(|&(c, j)| (c.0, c.1, c.2, j));
+
+    let mut cells: HashMap<(i32, i32, i32), (usize, usize)> = HashMap::new();
+    let mut start = 0usize;
+    while start < entries.len() {
+        let key = entries[start].0;
+        let mut end = start + 1;
+        while end < entries.len() && entries[end].0 == key {
+            end += 1;
+        }
+        cells.insert(key, (start, end));
+        start = end;
+    }
+
+    for i in 0..bones.len() {
+        if weights[i].iter().sum::<f32>() > 0.0 {
+            continue;
+        }
+        let at = Vec3::from_array(positions[i]);
+        let clamped = at.clamp(min_p, max_p);
+        let (cx, cy, cz) = cell_of(clamped);
+
+        let mut near = weighted_at[0];
+        let mut best = f32::INFINITY;
+        let mut visited_cells = 0usize;
+
+        let check_cell =
+            |nx: i32, ny: i32, nz: i32, near: &mut usize, best: &mut f32, visited: &mut usize| {
+                if let Some(&(s, e)) = cells.get(&(nx, ny, nz)) {
+                    *visited += 1;
+                    for &(_, j) in &entries[s..e] {
+                        let d = (Vec3::from_array(positions[j]) - at).length_squared();
+                        if d < *best || (d == *best && j < *near) {
+                            *best = d;
+                            *near = j;
+                        }
+                    }
+                }
+            };
+
+        check_cell(cx, cy, cz, &mut near, &mut best, &mut visited_cells);
+
+        let mut r = 1i32;
+        loop {
+            let min_x = (cx - (r - 1)) as f32 * cell;
+            let max_x = (cx + r) as f32 * cell;
+            let min_y = (cy - (r - 1)) as f32 * cell;
+            let max_y = (cy + r) as f32 * cell;
+            let min_z = (cz - (r - 1)) as f32 * cell;
+            let max_z = (cz + r) as f32 * cell;
+            let ox = if at.x < min_x || at.x > max_x {
+                0.0
+            } else {
+                (at.x - min_x).min(max_x - at.x)
+            };
+            let oy = if at.y < min_y || at.y > max_y {
+                0.0
+            } else {
+                (at.y - min_y).min(max_y - at.y)
+            };
+            let oz = if at.z < min_z || at.z > max_z {
+                0.0
+            } else {
+                (at.z - min_z).min(max_z - at.z)
+            };
+            let shell_min = (ox.min(oy).min(oz) - 1e-5).max(0.0);
+            if best < shell_min * shell_min {
+                break;
+            }
+            if r > 12 || visited_cells >= cells.len() {
+                for &j in weighted_at {
+                    let d = (Vec3::from_array(positions[j]) - at).length_squared();
+                    if d < best || (d == best && j < near) {
+                        best = d;
+                        near = j;
+                    }
+                }
+                break;
+            }
+            for dx in -r..=r {
+                for dy in -r..=r {
+                    for dz in -r..=r {
+                        if dx.abs() != r && dy.abs() != r && dz.abs() != r {
+                            continue;
+                        }
+                        check_cell(
+                            cx + dx,
+                            cy + dy,
+                            cz + dz,
+                            &mut near,
+                            &mut best,
+                            &mut visited_cells,
+                        );
+                    }
+                }
+            }
+            r += 1;
+        }
+
+        bones[i] = bones[near];
+        weights[i] = weights[near];
+    }
+}
+
 /// Every drawn mesh of `model` whose vertices hang from `skeleton`, weighted
 /// to it. A mesh no vertex of which is weighted is left out, so the caller
 /// draws it as the file has it.
@@ -311,30 +762,14 @@ pub fn skinned_with(
             skin.rest.push(v.position.map(|x| x * GR2_TO_METRES));
             skin.normals.push(v.normal);
         }
-        // A vertex the file weights to no bone would hang from the
-        // skeleton's root, which holds it still while the rest of the piece
-        // moves: a hair mesh can have a third of its strands written that
-        // way, and they part from the head as it turns. It takes the joints
-        // of the nearest weighted vertex instead.
-        if !weighted_at.is_empty() {
-            for i in 0..skin.bones.len() {
-                if skin.weights[i].iter().sum::<f32>() > 0.0 {
-                    continue;
-                }
-                let at = Vec3::from_array(skin.rest[i]);
-                let mut near = weighted_at[0];
-                let mut best = f32::INFINITY;
-                for &j in &weighted_at {
-                    let d = (Vec3::from_array(skin.rest[j]) - at).length_squared();
-                    if d < best {
-                        best = d;
-                        near = j;
-                    }
-                }
-                skin.bones[i] = skin.bones[near];
-                skin.weights[i] = skin.weights[near];
-            }
-        }
+        // A vertex the file weights to no bone takes the joints of the nearest
+        // weighted vertex instead.
+        fill_unweighted_nearest_spatial(
+            &skin.rest,
+            &weighted_at,
+            &mut skin.bones,
+            &mut skin.weights,
+        );
         if !weighted {
             continue;
         }
@@ -360,12 +795,13 @@ pub fn skinned_with(
                 continue;
             }
             let counter_clockwise = swtor_world::models::winds(m, &sub.indices);
-            let mut mesh = bevy_mesh(m, sub.indices, counter_clockwise)
-                .with_inserted_attribute(
-                    Mesh::ATTRIBUTE_JOINT_INDEX,
-                    bevy::mesh::VertexAttributeValues::Uint16x4(joints.clone()),
-                )
-                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights.clone());
+            let (mut mesh, _) = bevy_submesh(
+                m,
+                &sub.indices,
+                counter_clockwise,
+                Some(&joints),
+                Some(&weights),
+            );
             // Each joint's share of the mesh, so the piece's culling box can
             // follow its joints wherever a clip takes them (a cutscene's
             // actor walked or turned away from where it was placed).
@@ -377,6 +813,117 @@ pub fn skinned_with(
                 group: sub.material,
                 mesh,
                 skin: skin.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// GPU-only skinning preparation matching [`skinned_with`] without allocating
+/// CPU [`Skin`] vectors or inverse bind matrices.
+pub fn skinned_gpu_with(
+    model: &gr2::Model,
+    skeleton: &gr2::Model,
+    extra: &HashMap<String, usize>,
+) -> Vec<SkinnedGpuPart> {
+    let place: HashMap<&str, usize> = skeleton
+        .skeleton
+        .iter()
+        .enumerate()
+        .map(|(i, bone)| (bone.name.as_str(), i))
+        .collect();
+    skinned_gpu_inner(model, &|name| place.get(name).copied(), extra)
+}
+
+/// [`skinned_gpu_with`] using a precompiled skeleton bone index table.
+pub fn skinned_gpu_with_compiled(
+    model: &gr2::Model,
+    compiled: &CompiledSkeleton,
+    extra: &HashMap<String, usize>,
+) -> Vec<SkinnedGpuPart> {
+    skinned_gpu_inner(model, &|name| compiled.index_of(name), extra)
+}
+
+fn skinned_gpu_inner(
+    model: &gr2::Model,
+    lookup: &dyn Fn(&str) -> Option<usize>,
+    extra: &HashMap<String, usize>,
+) -> Vec<SkinnedGpuPart> {
+    let mut out = Vec::new();
+    for m in &model.meshes {
+        if !swtor_world::models::drawn(m) || m.indices.is_empty() {
+            continue;
+        }
+        let vcount = m.vertices.len();
+        let mut joints: Vec<[u16; 4]> = Vec::with_capacity(vcount);
+        let mut weights: Vec<[f32; 4]> = Vec::with_capacity(vcount);
+        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(vcount);
+        let mut weighted = false;
+        let mut weighted_at: Vec<usize> = Vec::new();
+
+        for v in &m.vertices {
+            let mut bones = [0u16; 4];
+            let mut w = [0f32; 4];
+            for (slot, (bone, weight)) in v.bones.iter().zip(v.weights).enumerate() {
+                if weight <= 0.0 {
+                    continue;
+                }
+                let Some(name) = m.bones.get(*bone as usize) else {
+                    continue;
+                };
+                let Some(at) = lookup(name.as_str()).or_else(|| extra.get(name.as_str()).copied())
+                else {
+                    continue;
+                };
+                bones[slot] = at as u16;
+                w[slot] = weight;
+            }
+            let total: f32 = w.iter().sum();
+            if total > 0.0 {
+                for weight in &mut w {
+                    *weight /= total;
+                }
+                weighted = true;
+                weighted_at.push(joints.len());
+            }
+            joints.push(bones);
+            weights.push(w);
+            positions.push(v.position.map(|x| x * GR2_TO_METRES));
+        }
+
+        if !weighted {
+            continue;
+        }
+
+        fill_unweighted_nearest_spatial(&positions, &weighted_at, &mut joints, &mut weights);
+        for (j, w) in joints.iter_mut().zip(&mut weights) {
+            if w.iter().sum::<f32>() <= 0.0 {
+                *j = [0; 4];
+                *w = [1.0, 0.0, 0.0, 0.0];
+            }
+        }
+
+        for sub in m.submeshes() {
+            if sub.indices.is_empty() {
+                continue;
+            }
+            let counter_clockwise = swtor_world::models::winds(m, &sub.indices);
+            let (mut mesh, used_bones) = bevy_submesh(
+                m,
+                &sub.indices,
+                counter_clockwise,
+                Some(&joints),
+                Some(&weights),
+            );
+            if let Err(error) = mesh.generate_skinned_mesh_bounds() {
+                bevy::log::warn!("{}: no skinned bounds ({error:?})", m.name);
+            }
+            out.push(SkinnedGpuPart {
+                name: m.name.clone(),
+                group: sub.material,
+                mesh,
+                has_skin: true,
+                used_bones,
             });
         }
     }
@@ -403,6 +950,67 @@ pub fn pose_world(
         .into_iter()
         .map(in_metres)
         .collect()
+}
+
+/// Evaluates [`pose_world`] into a reusable `out` buffer with zero heap
+/// allocations once `out` has capacity for `skeleton.skeleton.len()`.
+pub fn pose_world_into(
+    skeleton: &gr2::Model,
+    clip: &Jba,
+    clip_bone: &[Option<usize>],
+    seconds: f32,
+    out: &mut Vec<gr2::Mat4>,
+) {
+    use fmt_swtor::jba::SkeletonSpace;
+    use fmt_swtor::math::V3;
+
+    out.clear();
+    let n = skeleton.skeleton.len();
+    out.reserve(n);
+    let has_keys = clip.frames > 0 && !clip.bones.is_empty();
+    let (i_frame, j_frame, t_blend) = if has_keys {
+        let at = (seconds.max(0.0) * clip.fps).min((clip.frames.saturating_sub(1)) as f32);
+        let i = at.floor() as usize;
+        let j = (i + 1).min(clip.frames.saturating_sub(1));
+        (i, j, at - i as f32)
+    } else {
+        (0, 0, 0.0)
+    };
+    for (bone_idx, bone) in skeleton.skeleton.iter().enumerate() {
+        let local = match clip_bone.get(bone_idx).copied().flatten() {
+            Some(clip_idx) if has_keys => {
+                if let Some(cb) = clip.bones.get(clip_idx) {
+                    let q = SkeletonSpace::rotation(
+                        cb.rotations[i_frame].slerp(cb.rotations[j_frame], t_blend),
+                    );
+                    let t = SkeletonSpace::point(
+                        cb.translations[i_frame].lerp(cb.translations[j_frame], t_blend),
+                    );
+                    let row = |v: V3, w: f32| [v.x, v.y, v.z, w];
+                    [
+                        row(q.rotate(V3::X), 0.0),
+                        row(q.rotate(V3::Y), 0.0),
+                        row(q.rotate(V3::Z), 0.0),
+                        row(t, 1.0),
+                    ]
+                } else {
+                    bone.local
+                }
+            }
+            _ => bone.local,
+        };
+        let world = match bone.parent.and_then(|p| {
+            let p = p as usize;
+            (p < bone_idx).then(|| &out[p])
+        }) {
+            Some(parent) => gr2::mul(&local, parent),
+            None => local,
+        };
+        out.push(world);
+    }
+    for m in out.iter_mut() {
+        *m = in_metres(*m);
+    }
 }
 
 /// Each joint's inverse bind matrix for Bevy's skinning: the same matrices
@@ -440,13 +1048,22 @@ pub fn cloth_joint_transform(place: &gr2::Mat4) -> Transform {
 /// [`inverse_bindposes`] a vertex moves exactly as
 /// [`swtor_world::skin::joint_matrix`] moves it.
 pub fn joint_transforms(world: &[gr2::Mat4]) -> Vec<Transform> {
-    world
-        .iter()
-        .map(|place| {
-            let turned = gr2::mul(place, &gr2::HALF_TURN_Y);
-            Transform::from_matrix(bevy::math::Mat4::from_cols_array_2d(&turned))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(world.len());
+    joint_transforms_into(world, &mut out);
+    out
+}
+
+/// Writes [`joint_transforms`] into a reusable `out` buffer with zero
+/// allocations once `out` has sufficient capacity.
+pub fn joint_transforms_into(world: &[gr2::Mat4], out: &mut Vec<Transform>) {
+    out.clear();
+    out.reserve(world.len());
+    for place in world {
+        let turned = gr2::mul(place, &gr2::HALF_TURN_Y);
+        out.push(Transform::from_matrix(
+            bevy::math::Mat4::from_cols_array_2d(&turned),
+        ));
+    }
 }
 
 /// One bone's local-space rotation and translation in SWTOR's skeleton frame
@@ -513,6 +1130,49 @@ pub fn sample_local(
         .collect()
 }
 
+/// Samples a `.jba` clip into `out` using precomputed rest poses from
+/// `compiled`, performing zero heap allocations once `out` has capacity.
+pub fn sample_local_into(
+    compiled: &CompiledSkeleton,
+    clip: &Jba,
+    clip_bone: &[Option<usize>],
+    seconds: f32,
+    out: &mut Vec<LocalBone>,
+) {
+    out.clear();
+    out.reserve(compiled.bone_count);
+    if clip.frames == 0 || clip.bones.is_empty() {
+        out.extend_from_slice(&compiled.rest_local);
+        return;
+    }
+    let at = (seconds.max(0.0) * clip.fps).min((clip.frames.saturating_sub(1)) as f32);
+    let i = at.floor() as usize;
+    let j = (i + 1).min(clip.frames.saturating_sub(1));
+    let t = at - i as f32;
+    for (bone_idx, rest) in compiled.rest_local.iter().enumerate() {
+        let local = match clip_bone.get(bone_idx).copied().flatten() {
+            Some(clip_idx) => {
+                if let Some(cb) = clip.bones.get(clip_idx) {
+                    let q = fmt_swtor::jba::SkeletonSpace::rotation(
+                        cb.rotations[i].slerp(cb.rotations[j], t),
+                    );
+                    let p = fmt_swtor::jba::SkeletonSpace::point(
+                        cb.translations[i].lerp(cb.translations[j], t),
+                    );
+                    LocalBone {
+                        rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
+                        translation: Vec3::new(p.x, p.y, p.z),
+                    }
+                } else {
+                    *rest
+                }
+            }
+            None => *rest,
+        };
+        out.push(local);
+    }
+}
+
 /// Overwrites `fc_*` facial bones in `local` with FaceFX keys in skeleton
 /// space, leaving head and neck bones on the body's own blended pose.
 pub fn apply_face_local(
@@ -562,19 +1222,67 @@ pub fn apply_face_local_weighted(
     }
 }
 
+/// Applies FaceFX `fc_*` keys into `local` using `compiled` bone indices
+/// with zero heap allocations.
+pub fn apply_face_local_weighted_into(
+    compiled: &CompiledSkeleton,
+    local: &mut [LocalBone],
+    face: &[fmt_swtor::facefx::SkeletonKey],
+    weight: f32,
+) {
+    let w = weight.clamp(0.0, 1.0);
+    if face.is_empty() || w <= 0.0 {
+        return;
+    }
+    for key in face {
+        if !key.name.starts_with("fc_") {
+            continue;
+        }
+        let Some(idx) = compiled.index_of(&key.name) else {
+            continue;
+        };
+        let Some(out) = local.get_mut(idx) else {
+            continue;
+        };
+        let turn = Quat::from_xyzw(key.turn.x, key.turn.y, key.turn.z, key.turn.w);
+        let place = Vec3::new(key.place.x, key.place.y, key.place.z);
+        if w >= 1.0 {
+            out.rotation = turn;
+            out.translation = place;
+        } else {
+            out.rotation = out.rotation.slerp(turn, w).normalize();
+            out.translation = out.translation.lerp(place, w);
+        }
+    }
+}
+
 /// Runs forward kinematics over `local` (one [`LocalBone`] per joint in
 /// `skeleton`) and returns clip-frame world matrices in metres.
 pub fn world_from_local(skeleton: &gr2::Model, local: &[LocalBone]) -> Vec<gr2::Mat4> {
-    let mut out: Vec<gr2::Mat4> = Vec::with_capacity(skeleton.skeleton.len());
+    let mut out = Vec::with_capacity(skeleton.skeleton.len());
+    world_from_local_into(skeleton, local, &mut out);
+    out
+}
+
+/// Runs forward kinematics over `local` into `out` with zero allocations once
+/// `out` has capacity for `skeleton.skeleton.len()`.
+pub fn world_from_local_into(skeleton: &gr2::Model, local: &[LocalBone], out: &mut Vec<gr2::Mat4>) {
+    out.clear();
+    out.reserve(skeleton.skeleton.len());
     for (i, bone) in skeleton.skeleton.iter().enumerate() {
         let local_mat = local.get(i).map_or(bone.local, |b| b.to_gr2_matrix());
-        let world = match bone.parent.and_then(|p| out.get(p as usize)) {
+        let world = match bone.parent.and_then(|p| {
+            let p = p as usize;
+            (p < i).then(|| &out[p])
+        }) {
             Some(parent) => gr2::mul(&local_mat, parent),
             None => local_mat,
         };
         out.push(world);
     }
-    out.into_iter().map(in_metres).collect()
+    for m in out.iter_mut() {
+        *m = in_metres(*m);
+    }
 }
 
 /// [`pose_world`] with a face laid over the clip: each `fc_*` bone the face
@@ -1097,5 +1805,548 @@ mod tests {
             (facing - bevy::math::Vec3::NEG_Z).length() < 1e-5,
             "{facing}"
         );
+    }
+
+    #[cfg(unix)]
+    mod alloc_guard {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+        struct CountingAlloc;
+
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        static OWNER_TID: AtomicU64 = AtomicU64::new(0);
+        static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+        #[global_allocator]
+        static GLOBAL: CountingAlloc = CountingAlloc;
+
+        #[inline]
+        fn is_tracked() -> bool {
+            if !ACTIVE.load(Ordering::Relaxed) {
+                return false;
+            }
+            // SAFETY: `libc::pthread_self` reads the OS thread ID without TLS lazy init or allocation.
+            let tid = unsafe { libc::pthread_self() as u64 };
+            OWNER_TID.load(Ordering::Relaxed) == tid
+        }
+
+        unsafe impl GlobalAlloc for CountingAlloc {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                if is_tracked() {
+                    ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                if is_tracked() {
+                    ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+                unsafe { System.alloc_zeroed(layout) }
+            }
+
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+                if is_tracked() {
+                    REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+                unsafe { System.realloc(ptr, layout, new_size) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        pub struct Scope {
+            _guard: std::sync::MutexGuard<'static, ()>,
+        }
+
+        impl Scope {
+            pub fn start() -> Self {
+                let guard = TEST_LOCK.lock().unwrap();
+                ALLOC_COUNT.store(0, Ordering::SeqCst);
+                REALLOC_COUNT.store(0, Ordering::SeqCst);
+                let tid = unsafe { libc::pthread_self() as u64 };
+                OWNER_TID.store(tid, Ordering::SeqCst);
+                ACTIVE.store(true, Ordering::SeqCst);
+                Self { _guard: guard }
+            }
+
+            pub fn counts(&self) -> (usize, usize) {
+                (
+                    ALLOC_COUNT.load(Ordering::SeqCst),
+                    REALLOC_COUNT.load(Ordering::SeqCst),
+                )
+            }
+        }
+
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                ACTIVE.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn multi_bone_skeleton() -> gr2::Model {
+        let bone = |name: &str, parent: Option<u32>, y: f32| {
+            let mut local = IDENTITY;
+            local[3][1] = y;
+            gr2::Bone {
+                name: name.into(),
+                parent,
+                local,
+                inverse_bind: IDENTITY,
+            }
+        };
+        // Includes multiple roots, branching chains, and an out-of-order parent
+        // (index 10 has parent 11) to verify DFS intervals handle arbitrary order.
+        gr2::Model {
+            kind: gr2::Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None, 0.0),                 // 0
+                bone("Pelvis", Some(0), 0.1),            // 1
+                bone("LeftLeg", Some(1), -0.05),         // 2
+                bone("RootSpine", Some(0), 0.05),        // 3
+                bone("LowerBack", Some(3), 0.02),        // 4
+                bone("Chest", Some(4), 0.02),            // 5
+                bone("Chest2", Some(5), 0.02),           // 6
+                bone("Neck", Some(6), 0.02),             // 7
+                bone("Neck1", Some(7), 0.01),            // 8
+                bone("Head", Some(8), 0.02),             // 9
+                bone("fc_jaw", Some(11), 0.005),         // 10 (parent 11 > 10)
+                bone("fc_root", Some(9), 0.005),         // 11
+                bone("RightWeapon", Some(5), 0.03),      // 12
+                bone("LeftWeapon", Some(5), 0.03),       // 13
+                bone("socket_saber_left", Some(1), 0.0), // 14
+                bone("fx_hand", Some(12), 0.01),         // 15
+                bone("IndependentRoot", None, 0.2),      // 16
+                bone("IndependentChild", Some(16), 0.1), // 17
+            ],
+            attachments: vec![],
+        }
+    }
+
+    #[test]
+    fn compiled_skeleton_is_descendant_matches_legacy_parent_walk() {
+        let skeleton = multi_bone_skeleton();
+        let compiled = CompiledSkeleton::new(&skeleton);
+        let n = skeleton.skeleton.len();
+        for a in 0..n {
+            for b in 0..n {
+                let want = crate::blend::is_descendant(&skeleton, b, a);
+                let got = compiled.is_descendant(a, b);
+                assert_eq!(got, want, "mismatch for parent={a}, child={b}");
+            }
+        }
+        assert!(!compiled.is_descendant(n, 0));
+        assert!(!compiled.is_descendant(0, n));
+        assert_eq!(compiled.index_of("HEAD"), Some(9));
+        assert_eq!(compiled.index_of("socket_saber_left"), Some(14));
+        assert_eq!(compiled.head, Some(9));
+        assert_eq!(compiled.right_weapon, Some(12));
+        assert_eq!(compiled.left_weapon, Some(13));
+        assert_eq!(
+            crate::blend::BoneMask::UpperBody.resolve_compiled(&compiled),
+            crate::blend::BoneMask::UpperBody
+                .resolve(&skeleton)
+                .as_deref()
+        );
+        assert_eq!(
+            crate::blend::BoneMask::HeadOnly.resolve_compiled(&compiled),
+            crate::blend::BoneMask::HeadOnly
+                .resolve(&skeleton)
+                .as_deref()
+        );
+    }
+
+    #[test]
+    fn compiled_skeleton_keep_joint_bones_retains_fx_and_skips_helpers() {
+        let bone = |name: &str, parent: Option<u32>| gr2::Bone {
+            name: name.into(),
+            parent,
+            local: IDENTITY,
+            inverse_bind: IDENTITY,
+        };
+        let skeleton = gr2::Model {
+            kind: gr2::Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None),             // 0
+                bone("Bip01 R Hand", Some(0)),  // 1
+                bone("LeftWrist", Some(0)),     // 2
+                bone("RightWrist", Some(0)),    // 3
+                bone("LeftHand", Some(0)),      // 4
+                bone("RightHand", Some(0)),     // 5
+                bone("Neck", Some(0)),          // 6
+                bone("Neck1", Some(6)),         // 7
+                bone("Chest1", Some(0)),        // 8
+                bone("Chest2", Some(8)),        // 9
+                bone("LowerBack", Some(0)),     // 10
+                bone("fc_jaw", Some(0)),        // 11
+                bone("helper_unused", Some(0)), // 12
+            ],
+            attachments: vec![],
+        };
+        let compiled = CompiledSkeleton::new(&skeleton);
+        for idx in 0..=10 {
+            assert!(
+                compiled.keep_joint_bones[idx],
+                "expected bone {} ({}) to be retained",
+                idx, skeleton.skeleton[idx].name
+            );
+        }
+        assert!(!compiled.keep_joint_bones[11], "fc_jaw should be skipped");
+        assert!(
+            !compiled.keep_joint_bones[12],
+            "helper_unused should be skipped"
+        );
+    }
+
+    #[test]
+    fn pose_scratch_into_matches_legacy_with_zero_allocations() {
+        use fmt_swtor::jba::{BoneKeys, Jba, RootMotion};
+        use fmt_swtor::math::{Quat as JQuat, V3};
+
+        let skeleton = multi_bone_skeleton();
+        let compiled = CompiledSkeleton::new(&skeleton);
+        let mk_track = |name: &str, yaw0: f32, yaw1: f32| BoneKeys {
+            name: Some(name.into()),
+            decoding: Default::default(),
+            rotations: vec![
+                JQuat::from_axis_degrees(V3::Z, yaw0),
+                JQuat::from_axis_degrees(V3::Z, yaw1),
+            ],
+            translations: vec![V3::new(0.0, 0.0, 100.0), V3::new(10.0, 0.0, 120.0)],
+            moves: true,
+        };
+        let clip = std::sync::Arc::new(Jba {
+            length: 1.0,
+            fps: 1.0,
+            frames: 2,
+            bones: vec![
+                mk_track("Pelvis", 0.0, 25.0),
+                mk_track("Chest", 5.0, -20.0),
+                mk_track("Head", -10.0, 15.0),
+            ],
+            root_motion: RootMotion::default(),
+        });
+        let clip_bone = match_bones(&skeleton, &clip);
+        let face = vec![fmt_swtor::facefx::SkeletonKey {
+            name: "fc_jaw".into(),
+            turn: JQuat::from_axis_degrees(V3::X, 18.0),
+            place: V3::new(0.0, 0.02, 0.0),
+        }];
+
+        // Compare outputs at t = 0.35s against legacy allocating paths.
+        let t = 0.35;
+        let legacy_world = pose_world(&skeleton, &clip, &clip_bone, t);
+        let mut scratch = PoseScratch::default();
+        pose_world_into(&skeleton, &clip, &clip_bone, t, &mut scratch.world);
+        assert_eq!(scratch.world.len(), legacy_world.len());
+        for (a, b) in scratch.world.iter().zip(&legacy_world) {
+            for r in 0..4 {
+                for c in 0..4 {
+                    assert!((a[r][c] - b[r][c]).abs() < 1e-5, "{a:?} vs {b:?}");
+                }
+            }
+        }
+
+        let mut legacy_local = sample_local(&skeleton, &clip, &clip_bone, t);
+        sample_local_into(&compiled, &clip, &clip_bone, t, &mut scratch.local);
+        assert_eq!(scratch.local.len(), legacy_local.len());
+        for (a, b) in scratch.local.iter().zip(&legacy_local) {
+            assert!((a.translation - b.translation).length() < 1e-5);
+            assert!(a.rotation.angle_between(b.rotation) < 1e-5);
+        }
+
+        apply_face_local_weighted(&skeleton, &mut legacy_local, &face, 0.6);
+        apply_face_local_weighted_into(&compiled, &mut scratch.local, &face, 0.6);
+        for (a, b) in scratch.local.iter().zip(&legacy_local) {
+            assert!((a.translation - b.translation).length() < 1e-5);
+            assert!(a.rotation.angle_between(b.rotation) < 1e-5);
+        }
+
+        // Overlay stack parity check.
+        let mut stack = crate::blend::OverlayStack::default();
+        stack.play(
+            clip.clone(),
+            clip_bone.clone(),
+            crate::blend::PlaySpec {
+                looping: true,
+                fade_in: 0.0,
+                mask: crate::blend::BoneMask::UpperBody,
+                ..Default::default()
+            },
+        );
+        stack.step(0.2);
+        crate::blend::apply_overlays_local(&skeleton, &mut legacy_local, &stack);
+        crate::blend::apply_overlays_local_into(
+            &compiled,
+            &mut scratch.local,
+            &stack,
+            &mut scratch.layer_local,
+        );
+        for (a, b) in scratch.local.iter().zip(&legacy_local) {
+            assert!((a.translation - b.translation).length() < 1e-5);
+            assert!(a.rotation.angle_between(b.rotation) < 1e-5);
+        }
+
+        let legacy_fk = world_from_local(&skeleton, &legacy_local);
+        world_from_local_into(&skeleton, &scratch.local, &mut scratch.world);
+        for (a, b) in scratch.world.iter().zip(&legacy_fk) {
+            for r in 0..4 {
+                for c in 0..4 {
+                    assert!((a[r][c] - b[r][c]).abs() < 1e-5);
+                }
+            }
+        }
+
+        let mut legacy_places = joint_transforms(&legacy_fk);
+        joint_transforms_into(&scratch.world, &mut scratch.places);
+        let aim = crate::blend::AimLook {
+            yaw: 0.3,
+            pitch: -0.15,
+        };
+        crate::blend::apply_aim_look(&skeleton, &mut legacy_places, aim);
+        crate::blend::apply_aim_look_compiled(&compiled, &mut scratch.places, aim);
+        for (idx, (a, b)) in scratch.places.iter().zip(&legacy_places).enumerate() {
+            assert!(
+                (a.translation - b.translation).length() < 1e-5,
+                "bone {idx}: {:?} vs {:?}",
+                a.translation,
+                b.translation
+            );
+            let qa = bevy::math::Vec4::from(a.rotation);
+            let qb = bevy::math::Vec4::from(b.rotation);
+            let q_diff = 2.0 * (qa - qb).length().min((qa + qb).length());
+            assert!(
+                q_diff < 1e-5,
+                "bone {idx}: a={:?} b={:?} diff={q_diff}",
+                a.rotation,
+                b.rotation
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            // Warm up once, then verify zero heap allocations over 10 frames.
+            let scope = alloc_guard::Scope::start();
+            for step in 0..10 {
+                let st = (step as f32) * 0.08;
+                pose_world_into(&skeleton, &clip, &clip_bone, st, &mut scratch.world);
+                sample_local_into(&compiled, &clip, &clip_bone, st, &mut scratch.local);
+                apply_face_local_weighted_into(&compiled, &mut scratch.local, &face, 0.6);
+                crate::blend::apply_overlays_local_into(
+                    &compiled,
+                    &mut scratch.local,
+                    &stack,
+                    &mut scratch.layer_local,
+                );
+                world_from_local_into(&skeleton, &scratch.local, &mut scratch.world);
+                joint_transforms_into(&scratch.world, &mut scratch.places);
+                crate::blend::apply_aim_look_compiled(&compiled, &mut scratch.places, aim);
+                crate::blend::world_from_transforms_into(&scratch.places, &mut scratch.world);
+            }
+            let (allocs, reallocs) = scope.counts();
+            assert_eq!(allocs, 0, "expected zero allocs, got {allocs}");
+            assert_eq!(reallocs, 0, "expected zero reallocs, got {reallocs}");
+        }
+    }
+
+    #[test]
+    fn spatial_nearest_vertex_matches_bruteforce_and_compacts_submeshes() {
+        let mut vertices = Vec::with_capacity(200);
+        for i in 0..200 {
+            let fi = i as f32;
+            let weighted = i % 3 == 0 && i < 180;
+            let bone = if i < 100 { 0 } else { 1 };
+            vertices.push(Vertex {
+                position: [
+                    (fi * 0.13).sin() * 0.4 + (i / 100) as f32 * 0.2,
+                    fi * 0.01,
+                    (fi * 0.29).cos() * 0.4,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                uv: [[fi * 0.005, 1.0 - fi * 0.005]; 3],
+                bones: [bone, 0, 0, 0],
+                weights: if weighted {
+                    [1.0, 0.0, 0.0, 0.0]
+                } else {
+                    [0.0; 4]
+                },
+                ..Default::default()
+            });
+        }
+        // Build 2 submeshes: submesh 0 uses only vertices 0..100, submesh 1 uses 100..200.
+        let mut indices = Vec::new();
+        for base in 0..98u16 {
+            indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        let faces0 = (indices.len() / 3) as u32;
+        for base in 100..198u16 {
+            indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        let faces1 = (indices.len() / 3) as u32 - faces0;
+
+        let mesh = GMesh {
+            name: "split_hair".into(),
+            vertex_size: 24,
+            vertices,
+            indices,
+            pieces: vec![
+                Piece {
+                    first_face: 0,
+                    faces: faces0,
+                    material: Some(0),
+                    bounds: Default::default(),
+                },
+                Piece {
+                    first_face: faces0,
+                    faces: faces1,
+                    material: Some(1),
+                    bounds: Default::default(),
+                },
+            ],
+            bones: vec!["Root".into(), "Head".into()],
+        };
+        let model = gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![mesh.clone()],
+            materials: vec!["mat0".into(), "mat1".into()],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        let skeleton = multi_bone_skeleton();
+
+        // Explicit brute-force nearest-vertex reference.
+        let weighted_idx: Vec<usize> = mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.weights[0] > 0.0)
+            .map(|(i, _)| i)
+            .collect();
+        let mut expected_bone = vec![0u16; mesh.vertices.len()];
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            if v.weights[0] > 0.0 {
+                expected_bone[i] = if v.bones[0] == 0 { 0 } else { 9 }; // Head = 9
+            } else {
+                let at = Vec3::from_array(v.position.map(|x| x * GR2_TO_METRES));
+                let mut near = weighted_idx[0];
+                let mut best = f32::INFINITY;
+                for &j in &weighted_idx {
+                    let p = Vec3::from_array(mesh.vertices[j].position.map(|x| x * GR2_TO_METRES));
+                    let d = (p - at).length_squared();
+                    if d < best {
+                        best = d;
+                        near = j;
+                    }
+                }
+                expected_bone[i] = if mesh.vertices[near].bones[0] == 0 {
+                    0
+                } else {
+                    9
+                };
+            }
+        }
+
+        let cpu_parts = skinned_with(&model, &skeleton, &HashMap::new());
+        let gpu_parts = skinned_gpu_with(&model, &skeleton, &HashMap::new());
+        let static_parts = submeshes(&model);
+        assert_eq!(cpu_parts.len(), 2);
+        assert_eq!(gpu_parts.len(), 2);
+        assert_eq!(static_parts.len(), 2);
+
+        for (i, b) in cpu_parts[0].skin.bones.iter().enumerate() {
+            assert_eq!(b[0], expected_bone[i], "nearest mismatch at vertex {i}");
+        }
+
+        for (sub_idx, sub) in mesh.submeshes().iter().enumerate() {
+            let gpu_mesh = &gpu_parts[sub_idx].mesh;
+            let cpu_mesh = &cpu_parts[sub_idx].mesh;
+            let stat_mesh = &static_parts[sub_idx].mesh;
+            for compacted in [gpu_mesh, cpu_mesh, stat_mesh] {
+                let pos = compacted
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                assert_eq!(
+                    pos.len(),
+                    100,
+                    "submesh {sub_idx} must compact from 200 to 100 vertices"
+                );
+                let norm = compacted
+                    .attribute(Mesh::ATTRIBUTE_NORMAL)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                let uv = match compacted.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
+                    bevy::mesh::VertexAttributeValues::Float32x2(v) => v,
+                    _ => panic!(),
+                };
+                let Some(Indices::U16(comp_idx)) = compacted.indices() else {
+                    panic!()
+                };
+                let ccw = swtor_world::models::winds(&mesh, &sub.indices);
+                assert_eq!(comp_idx.len(), sub.indices.len());
+                for (tri_i, (orig_tri, comp_tri)) in sub
+                    .indices
+                    .chunks_exact(3)
+                    .zip(comp_idx.chunks_exact(3))
+                    .enumerate()
+                {
+                    let expected_orig = if ccw {
+                        [orig_tri[0], orig_tri[1], orig_tri[2]]
+                    } else {
+                        [orig_tri[0], orig_tri[2], orig_tri[1]]
+                    };
+                    for k in 0..3 {
+                        let ov = &mesh.vertices[expected_orig[k] as usize];
+                        let cv = comp_tri[k] as usize;
+                        assert_eq!(
+                            pos[cv],
+                            ov.position.map(|x| x * GR2_TO_METRES),
+                            "tri {tri_i}"
+                        );
+                        assert_eq!(norm[cv], ov.normal);
+                        assert_eq!(uv[cv], ov.uv[0]);
+                    }
+                }
+            }
+            let Some(bevy::mesh::VertexAttributeValues::Uint16x4(j_attr)) =
+                gpu_mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+            else {
+                panic!()
+            };
+            let Some(Indices::U16(comp_idx)) = gpu_mesh.indices() else {
+                panic!()
+            };
+            let ccw = swtor_world::models::winds(&mesh, &sub.indices);
+            for (orig_tri, comp_tri) in sub.indices.chunks_exact(3).zip(comp_idx.chunks_exact(3)) {
+                let expected_orig = if ccw {
+                    [orig_tri[0], orig_tri[1], orig_tri[2]]
+                } else {
+                    [orig_tri[0], orig_tri[2], orig_tri[1]]
+                };
+                for k in 0..3 {
+                    assert_eq!(
+                        j_attr[comp_tri[k] as usize][0],
+                        expected_bone[expected_orig[k] as usize]
+                    );
+                }
+            }
+            assert!(gpu_parts[sub_idx].has_skin);
+        }
     }
 }

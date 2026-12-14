@@ -4,8 +4,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
 use swtor_world::fx::{
-    EmitterShape, ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel,
-    TransformCurve,
+    EmitterShape, ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel, TransformCurve,
 };
 use viewer::state::SharedInstall;
 
@@ -75,7 +74,8 @@ pub(super) fn spawn_model_node(
 ) {
     // The model's scene node goes where the client puts it. Its meshes
     // hang from it, so a transformer that moves the node moves them too.
-    let node = super::place::spawn_placed(commands, inst, &m.name, &m.place, (), bodies, places).entity;
+    let node =
+        super::place::spawn_placed(commands, inst, &m.name, &m.place, (), bodies, places).entity;
     let parent_ent = Some(node);
     let tf = Transform::IDENTITY;
     if let Some(tr) = &m.transformer {
@@ -556,7 +556,8 @@ pub(super) fn spawn_model_node(
         }
         inst.owned.push(root);
         if burst_idx == 0 && !m.name.is_empty() {
-            inst.node_materials.insert(m.name.to_ascii_lowercase(), primary_mat.clone());
+            inst.node_materials
+                .insert(m.name.to_ascii_lowercase(), primary_mat.clone());
         }
     }
 }
@@ -574,6 +575,7 @@ pub(super) fn spawn_emitter_node(
     commands: &mut Commands,
     inst: &mut FxInstance,
     e: &ResolvedEmitter,
+    lifespan_override: Option<f32>,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
     meshes: &mut Assets<Mesh>,
@@ -619,6 +621,7 @@ pub(super) fn spawn_emitter_node(
         tree,
         placed.entity,
         weapon_color,
+        lifespan_override,
         install,
         cache,
         meshes,

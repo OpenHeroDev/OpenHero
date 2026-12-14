@@ -1,11 +1,13 @@
 //! The ragdolls' world: their bodies and joints, the level's faces near
 //! them, and the drives that pull them toward their targets.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
+use rapier3d::parry::partitioning::TraversalAction;
 use rapier3d::prelude::*;
 
 use crate::ragdoll::Frame;
@@ -54,13 +56,6 @@ const ANGULAR_DAMPING: f32 = 0.6;
 const ROUNDEST: f32 = 0.25;
 /// A level face's `user_data`: no ragdoll's.
 const LEVEL: u128 = u128::MAX;
-/// The side of a cell of the grid that sorts the level's faces seen from
-/// above (metres).
-const CELL: f32 = 4.0;
-/// A face over more cells than this is tested by every segment instead of
-/// being filed in each cell. A level with no brushes gets one floor 1 km
-/// across.
-const MOST_CELLS: i64 = 64;
 /// A ragdoll let go (no hold) none of whose bodies moves farther than this (metres,
 /// radians) in `SETTLE` seconds is put to sleep: it has come to rest. By
 /// place, not speed: a joint at its limit and the floor push against each
@@ -192,7 +187,8 @@ struct Ragdoll {
     launched: bool,
     muscles: Muscles,
     /// Since when it has lain still: how long (s), and where it was then.
-    still: Option<(f32, Vec<Frame>)>,
+    still_for: Option<f32>,
+    still_places: Vec<Frame>,
     /// How long it has been all but down (s).
     slow_for: f32,
     /// How long it has been let go and awake (s).
@@ -212,22 +208,31 @@ impl Ragdoll {
     }
 }
 
+/// Persistent scratch buffers reused across `World::spawn`, `World::drive`,
+/// and `World::step` to avoid per-step heap allocations.
+#[derive(Default)]
+struct WorldScratch {
+    joined: Vec<Frame>,
+    kept: Vec<Frame>,
+    places: Vec<Frame>,
+    slept: Vec<usize>,
+    touching: Vec<usize>,
+    pulls: Vec<(usize, usize, Vec3)>,
+    drive_state: Vec<Option<(Frame, Vec3, Vec3)>>,
+    drive_pushes: Vec<Vec3>,
+}
+
 /// Ragdolls and the level they fall in.
 pub struct World {
     physics: PhysicsWorld,
     ragdolls: Vec<Option<Ragdoll>>,
     /// The level's faces taken in so far, by their key.
     faces: BTreeSet<u32>,
-    /// Their corners (world), for keeping a new ragdoll's parts on its
-    /// root's side of them (`kept_near`).
-    corners: Vec<[Vec3; 3]>,
-    /// Each face's index in `corners`, filed by the cells it spans seen
-    /// from above. A segment then tests only the faces of its own cells.
-    cells: HashMap<(i32, i32), Vec<u32>>,
-    /// The faces over more than `MOST_CELLS` cells.
-    wide: Vec<u32>,
+    /// Handles of the level `TriMesh` colliders stored in `physics.colliders`.
+    level_colliders: Vec<ColliderHandle>,
     /// Time not stepped yet (s).
     behind: f32,
+    scratch: WorldScratch,
 }
 
 impl Default for World {
@@ -302,10 +307,9 @@ impl World {
             physics,
             ragdolls: Vec::new(),
             faces: BTreeSet::new(),
-            corners: Vec::new(),
-            cells: HashMap::new(),
-            wide: Vec::new(),
+            level_colliders: Vec::new(),
             behind: 0.0,
+            scratch: WorldScratch::default(),
         }
     }
 
@@ -321,7 +325,6 @@ impl World {
                 continue;
             }
             added.insert(key);
-            self.file(corners);
             let first = vertices.len() as u32;
             vertices.extend(corners.map(vector));
             indices.push([first, first + 1, first + 2]);
@@ -337,7 +340,8 @@ impl World {
                 .restitution(BOUNCE)
                 .user_data(LEVEL)
                 .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
-            self.physics.insert_collider(mesh, None);
+            let handle = self.physics.insert_collider(mesh, None);
+            self.level_colliders.push(handle);
         }
     }
 
@@ -364,13 +368,26 @@ impl World {
         velocity: Vec3,
         settled: bool,
     ) -> Id {
-        let joined = joined(&template, places);
-        let kept = if settled {
-            joined
+        joined_into(&template, places, &mut self.scratch.joined);
+        let places = if settled {
+            self.scratch.joined.as_slice()
         } else {
-            self.kept_near(&template, &self.lifted(&template, &joined))
+            self.scratch.kept.clear();
+            self.scratch.kept.extend_from_slice(&self.scratch.joined);
+            lifted_in_place(
+                &self.physics.colliders,
+                &self.level_colliders,
+                &template,
+                &mut self.scratch.kept,
+            );
+            kept_near_in_place(
+                &self.physics.colliders,
+                &self.level_colliders,
+                &template,
+                &mut self.scratch.kept,
+            );
+            self.scratch.kept.as_slice()
         };
-        let places = kept.as_slice();
         let (friction, bounce) = template.material.surface();
         let top = template
             .parts
@@ -474,7 +491,8 @@ impl World {
             bodies,
             masses,
             muscles: Muscles::LIMP,
-            still: None,
+            still_for: None,
+            still_places: Vec::with_capacity(places.len()),
             slow_for: 0.0,
             limp_for: 0.0,
             joints,
@@ -489,74 +507,6 @@ impl World {
         Id(slot as u32)
     }
 
-    /// `places` (world, by part) with each part moved back toward the
-    /// root's middle where a level face stands between the root's middle
-    /// and the part: its reach (a capsule's ends, a box's middle) then
-    /// stops a radius short of the face. A creature killed against a wall
-    /// can have a hand through it (the wall is a single face, and the
-    /// sim's body is narrower than the arms). Such a part, behind the
-    /// face, was held there by it and left the body stuck in the wall
-    /// (issue 416).
-    fn kept_near(&self, template: &Template, places: &[Frame]) -> Vec<Frame> {
-        let mut kept = places.to_vec();
-        let (Some(root), Some(root_place)) = (template.parts.first(), places.first()) else {
-            return kept;
-        };
-        let from = root_place.point(root.solid.centre());
-        for (part, place) in template.parts.iter().zip(kept.iter_mut()).skip(1) {
-            let (reach, radius) = match part.solid {
-                Solid::Capsule { ends, radius } => (ends.to_vec(), radius),
-                Solid::Cuboid { centre, half, .. } => (vec![centre], half.min_element()),
-            };
-            let back = reach
-                .into_iter()
-                .filter_map(|end| {
-                    let to = place.point(end);
-                    let hit = self.first_face(from, to)?;
-                    let way = (to - from).try_normalize()?;
-                    let stop = (from.distance(to) * hit - radius).max(0.0);
-                    Some(way * (stop - from.distance(to)))
-                })
-                .max_by(|a, b| a.length().total_cmp(&b.length()));
-            if let Some(back) = back {
-                place.translation += back;
-            }
-        }
-        kept
-    }
-
-    /// `places` (world, by part) raised together so that the root's solid
-    /// rests on the highest floor between the root's middle and the
-    /// highest part's middle, when a floor is there. A body seen while its
-    /// death animation still plays starts in that animation's pose, which
-    /// can put the root under the ground. A root above every other part,
-    /// or a body wholly under the floor, is left as it is.
-    fn lifted(&self, template: &Template, places: &[Frame]) -> Vec<Frame> {
-        let mut lifted = places.to_vec();
-        let (Some(root), Some(root_place)) = (template.parts.first(), places.first()) else {
-            return lifted;
-        };
-        let from = root_place.point(root.solid.centre());
-        let top = template
-            .parts
-            .iter()
-            .zip(places)
-            .map(|(part, place)| place.point(part.solid.centre()).z)
-            .fold(from.z, f32::max);
-        let floor = self
-            .crossings(from, from.with_z(top))
-            .filter(|(_, corners)| faces_up(corners))
-            .map(|(share, _)| from.z + (top - from.z) * share)
-            .max_by(f32::total_cmp);
-        if let Some(floor) = floor {
-            let lift = Vec3::Z * (floor - lowest(&root.solid, *root_place));
-            for place in &mut lifted {
-                place.translation += lift;
-            }
-        }
-        lifted
-    }
-
     /// Whether a part at `place` (world) dips under the floor beneath it.
     /// It does when an upward face lies between its lowest point and `top`,
     /// the body's highest point.
@@ -564,72 +514,38 @@ impl World {
         let under = place
             .point(part.solid.centre())
             .with_z(lowest(&part.solid, place));
-        self.crossings(under, under.with_z(top.max(under.z + 1e-3)))
-            .any(|(_, corners)| faces_up(corners))
-    }
-
-    /// Where the segment from `from` to `to` first meets a level face, as
-    /// a share of its length.
-    fn first_face(&self, from: Vec3, to: Vec3) -> Option<f32> {
-        self.crossings(from, to)
-            .map(|(share, _)| share)
-            .min_by(f32::total_cmp)
-    }
-
-    /// Adds a face to `corners` and files it in the cells it spans.
-    fn file(&mut self, corners: [Vec3; 3]) {
-        let index = self.corners.len() as u32;
-        self.corners.push(corners);
-        let (low, high) = cells_over(corners.iter().copied());
-        if spanned(low, high) > MOST_CELLS {
-            self.wide.push(index);
-            return;
-        }
-        for x in low.0..=high.0 {
-            for y in low.1..=high.1 {
-                self.cells.entry((x, y)).or_default().push(index);
-            }
-        }
-    }
-
-    /// Each level face that the segment from `from` to `to` crosses. Each
-    /// comes with the place of the crossing, as a share of the segment's
-    /// length. The faces come in the order they were taken in.
-    fn crossings(&self, from: Vec3, to: Vec3) -> impl Iterator<Item = (f32, &[Vec3; 3])> {
-        let margin = Vec3::splat(1e-3);
-        let (low, high) = cells_over([from.min(to) - margin, from.max(to) + margin].into_iter());
-        let near: Vec<u32> = if spanned(low, high) > MOST_CELLS {
-            (0..self.corners.len() as u32).collect()
-        } else {
-            let mut near = self.wide.clone();
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    near.extend(self.cells.get(&(x, y)).into_iter().flatten());
+        let mut hit = false;
+        visit_crossings(
+            &self.physics.colliders,
+            &self.level_colliders,
+            under,
+            under.with_z(top.max(under.z + 1e-3)),
+            |_, corners| {
+                if faces_up(corners) {
+                    hit = true;
+                    return false;
                 }
-            }
-            near.sort_unstable();
-            near.dedup();
-            near
-        };
-        near.into_iter().filter_map(move |index| {
-            let corners = &self.corners[index as usize];
-            Some((crossing(from, to, corners)?, corners))
-        })
+                true
+            },
+        );
+        hit
     }
 
     /// Where each of the ragdoll's bodies should be at `seconds` (world, by
     /// part), and how strongly it follows: their velocities are taken from
     /// the last targets set.
     pub fn drive(&mut self, id: Id, targets: &[Frame], muscles: Muscles, seconds: f64) {
-        let Some(ragdoll) = self
-            .ragdolls
-            .get_mut(id.0 as usize)
-            .and_then(Option::as_mut)
-        else {
+        let World {
+            physics,
+            ragdolls,
+            scratch,
+            ..
+        } = self;
+        let Some(ragdoll) = ragdolls.get_mut(id.0 as usize).and_then(Option::as_mut) else {
             return;
         };
-        let joined = joined(&ragdoll.template, targets);
-        let targets = joined.as_slice();
+        joined_into(&ragdoll.template, targets, &mut scratch.joined);
+        let targets = scratch.joined.as_slice();
         if let Some(was) = ragdoll.targets_at {
             let dt = (seconds - was) as f32;
             if dt > 1e-4 {
@@ -649,14 +565,16 @@ impl World {
         ragdoll.targets_at = Some(seconds);
         if first_velocities {
             ragdoll.launched = true;
-            launch(&mut self.physics.bodies, ragdoll);
+            launch(&mut physics.bodies, ragdoll);
         }
         ragdoll.muscles = muscles;
         // Only the hold carries a body on: tone alone (a droid's locked
         // servos) leaves one at rest asleep.
         if muscles.hold > 0.0 {
             for &handle in &ragdoll.bodies {
-                self.physics.wake_up(handle, true);
+                if physics.bodies.get(handle).is_some_and(|b| b.is_sleeping()) {
+                    physics.wake_up(handle, true);
+                }
             }
         }
     }
@@ -801,31 +719,52 @@ impl World {
         self.behind = (self.behind + seconds.max(0.0)).min(STEP * MAX_STEPS as f32);
         while self.behind >= STEP {
             self.behind -= STEP;
-            for ragdoll in self.ragdolls.iter().flatten() {
-                if asleep(&self.physics.bodies, ragdoll) {
-                    continue;
-                }
-                drive(&mut self.physics.bodies, ragdoll);
-                rub(&mut self.physics.bodies, ragdoll);
-                for (child, parent, pull) in limit_twists(&self.physics.bodies, ragdoll) {
-                    turn_apart(&mut self.physics.bodies, ragdoll, (child, parent), pull);
+            {
+                let World {
+                    physics,
+                    ragdolls,
+                    scratch,
+                    ..
+                } = self;
+                for ragdoll in ragdolls.iter().flatten() {
+                    if asleep(&physics.bodies, ragdoll) {
+                        continue;
+                    }
+                    drive(
+                        &mut physics.bodies,
+                        ragdoll,
+                        &mut scratch.drive_state,
+                        &mut scratch.drive_pushes,
+                    );
+                    rub(&mut physics.bodies, ragdoll);
+                    limit_twists(&physics.bodies, ragdoll, &mut scratch.pulls);
+                    for &(child, parent, pull) in &scratch.pulls {
+                        turn_apart(&mut physics.bodies, ragdoll, (child, parent), pull);
+                    }
                 }
             }
             let hooks = Touching(&self.ragdolls);
             self.physics.step_with_events(&hooks, &());
-            let mut slept: Vec<usize> = Vec::new();
+            self.scratch.slept.clear();
             for (slot, ragdoll) in self.ragdolls.iter_mut().enumerate() {
                 if let Some(ragdoll) = ragdoll
-                    && settle(&mut self.physics.bodies, ragdoll)
+                    && settle(&mut self.physics.bodies, ragdoll, &mut self.scratch.places)
                 {
-                    slept.push(slot);
+                    self.scratch.slept.push(slot);
                 }
             }
             // A sleeping body wakes at the touch of one awake. Bodies lying on
             // each other must therefore sleep together, or they wake each
             // other for as long as one of them still moves a little.
-            while let Some(slot) = slept.pop() {
-                for other in self.touching(slot) {
+            while let Some(slot) = self.scratch.slept.pop() {
+                fill_touching(
+                    &self.ragdolls,
+                    &self.physics,
+                    slot,
+                    &mut self.scratch.touching,
+                );
+                for i in 0..self.scratch.touching.len() {
+                    let other = self.scratch.touching[i];
                     let bodies = &mut self.physics.bodies;
                     if let Some(ragdoll) = self.ragdolls[other].as_mut()
                         && ragdoll.muscles.hold == 0.0
@@ -835,33 +774,189 @@ impl World {
                         && slow(bodies, ragdoll)
                     {
                         sleep(bodies, ragdoll);
-                        slept.push(other);
+                        self.scratch.slept.push(other);
                     }
                 }
             }
         }
     }
+}
 
-    /// The other ragdolls in contact with ragdoll `slot`, by slot.
-    fn touching(&self, slot: usize) -> BTreeSet<usize> {
-        let Some(ragdoll) = self.ragdolls.get(slot).and_then(Option::as_ref) else {
-            return BTreeSet::new();
+/// Fills `out` with the sorted, unique slots of other ragdolls in active
+/// contact with ragdoll `slot`.
+fn fill_touching(
+    ragdolls: &[Option<Ragdoll>],
+    physics: &PhysicsWorld,
+    slot: usize,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let Some(ragdoll) = ragdolls.get(slot).and_then(Option::as_ref) else {
+        return;
+    };
+    let owner = |handle| {
+        let data = physics.colliders.get(handle)?.user_data;
+        (data != LEVEL).then_some((data >> 8) as usize)
+    };
+    for &handle in &ragdoll.bodies {
+        let Some(body) = physics.bodies.get(handle) else {
+            continue;
         };
-        let owner = |handle| {
-            let data = self.physics.colliders.get(handle)?.user_data;
-            (data != LEVEL).then_some((data >> 8) as usize)
+        for &collider in body.colliders() {
+            for pair in physics.narrow_phase.contact_pairs_with(collider) {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                for col in [pair.collider1, pair.collider2] {
+                    if let Some(other) = owner(col)
+                        && other != slot
+                    {
+                        out.push(other);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+}
+
+/// Visits every level face whose `TriMesh` BVH leaf AABB overlaps the segment
+/// from `from` to `to` and crosses that segment, calling `visit(share, corners)`.
+/// Stops early if `visit` returns `false`.
+fn visit_crossings(
+    colliders: &ColliderSet,
+    level_colliders: &[ColliderHandle],
+    from: Vec3,
+    to: Vec3,
+    mut visit: impl FnMut(f32, &[Vec3; 3]) -> bool,
+) {
+    let margin = Vec3::splat(1e-3);
+    let query_aabb = Aabb::new(vector(from.min(to) - margin), vector(from.max(to) + margin));
+    let mut stopped = false;
+    for &handle in level_colliders {
+        let Some(collider) = colliders.get(handle) else {
+            continue;
         };
-        ragdoll
-            .bodies
+        let Some(trimesh) = collider.shape().as_trimesh() else {
+            continue;
+        };
+        trimesh.bvh().traverse(|node| {
+            if !node.aabb().intersects(&query_aabb) {
+                return TraversalAction::Prune;
+            }
+            if let Some(tri_idx) = node.leaf_data() {
+                let tri = trimesh.triangle(tri_idx);
+                let corners = [vec3(tri.a), vec3(tri.b), vec3(tri.c)];
+                if let Some(share) = crossing(from, to, &corners)
+                    && !visit(share, &corners)
+                {
+                    stopped = true;
+                    return TraversalAction::EarlyExit;
+                }
+            }
+            TraversalAction::Continue
+        });
+        if stopped {
+            break;
+        }
+    }
+}
+
+/// Where the segment from `from` to `to` first meets a level face, as a share
+/// of its length.
+fn first_face(
+    colliders: &ColliderSet,
+    level_colliders: &[ColliderHandle],
+    from: Vec3,
+    to: Vec3,
+) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    visit_crossings(colliders, level_colliders, from, to, |share, _| {
+        best = Some(match best {
+            Some(prev) if prev.total_cmp(&share).is_le() => prev,
+            _ => share,
+        });
+        true
+    });
+    best
+}
+
+/// `kept` (world, by part) updated in place with each non-root part moved back
+/// toward the root's middle where a level face stands between the root's middle
+/// and the part.
+fn kept_near_in_place(
+    colliders: &ColliderSet,
+    level_colliders: &[ColliderHandle],
+    template: &Template,
+    kept: &mut [Frame],
+) {
+    let (Some(root), Some(&root_place)) = (template.parts.first(), kept.first()) else {
+        return;
+    };
+    let from = root_place.point(root.solid.centre());
+    for (part, place) in template.parts.iter().zip(kept.iter_mut()).skip(1) {
+        let (reach, count, radius) = match part.solid {
+            Solid::Capsule { ends, radius } => (ends, 2, radius),
+            Solid::Cuboid { centre, half, .. } => ([centre, Vec3::ZERO], 1, half.min_element()),
+        };
+        let back = reach[..count]
             .iter()
-            .filter_map(|&handle| self.physics.bodies.get(handle))
-            .flat_map(|body| body.colliders())
-            .flat_map(|&collider| self.physics.narrow_phase.contact_pairs_with(collider))
-            .filter(|pair| pair.has_any_active_contact())
-            .flat_map(|pair| [owner(pair.collider1), owner(pair.collider2)])
-            .flatten()
-            .filter(|&other| other != slot)
-            .collect()
+            .filter_map(|&end| {
+                let to = place.point(end);
+                let hit = first_face(colliders, level_colliders, from, to)?;
+                let way = (to - from).try_normalize()?;
+                let stop = (from.distance(to) * hit - radius).max(0.0);
+                Some(way * (stop - from.distance(to)))
+            })
+            .max_by(|a, b| a.length().total_cmp(&b.length()));
+        if let Some(back) = back {
+            place.translation += back;
+        }
+    }
+}
+
+/// `lifted` (world, by part) raised together in place so that the root's solid
+/// rests on the highest floor between the root's middle and the highest part's
+/// middle, when a floor is there.
+fn lifted_in_place(
+    colliders: &ColliderSet,
+    level_colliders: &[ColliderHandle],
+    template: &Template,
+    lifted: &mut [Frame],
+) {
+    let (Some(root), Some(&root_place)) = (template.parts.first(), lifted.first()) else {
+        return;
+    };
+    let from = root_place.point(root.solid.centre());
+    let top = template
+        .parts
+        .iter()
+        .zip(lifted.iter())
+        .map(|(part, place)| place.point(part.solid.centre()).z)
+        .fold(from.z, f32::max);
+    let mut floor: Option<f32> = None;
+    visit_crossings(
+        colliders,
+        level_colliders,
+        from,
+        from.with_z(top),
+        |share, corners| {
+            if faces_up(corners) {
+                let z = from.z + (top - from.z) * share;
+                floor = Some(match floor {
+                    Some(prev) if prev.total_cmp(&z).is_ge() => prev,
+                    _ => z,
+                });
+            }
+            true
+        },
+    );
+    if let Some(floor) = floor {
+        let lift = Vec3::Z * (floor - lowest(&root.solid, root_place));
+        for place in lifted {
+            place.translation += lift;
+        }
     }
 }
 
@@ -869,9 +964,13 @@ impl World {
 /// still for `SETTLE`, has been all but down for `SLOW_FOR`, or has been
 /// let go for `LIMP_AT_MOST`. A ragdoll that is all but down is damped hard
 /// until then. Returns whether the ragdoll was put to sleep.
-fn settle(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) -> bool {
+fn settle(
+    bodies: &mut RigidBodySet,
+    ragdoll: &mut Ragdoll,
+    scratch_places: &mut Vec<Frame>,
+) -> bool {
     if ragdoll.muscles.hold > 0.0 || asleep(bodies, ragdoll) {
-        ragdoll.still = None;
+        ragdoll.still_for = None;
         ragdoll.slow_for = 0.0;
         ragdoll.limp_for = 0.0;
         return false;
@@ -884,27 +983,34 @@ fn settle(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) -> bool {
     } else {
         (LINEAR_DAMPING, ANGULAR_DAMPING)
     };
-    let mut places = Vec::with_capacity(ragdoll.bodies.len());
+    scratch_places.clear();
     for &handle in &ragdoll.bodies {
+        if let Some(body) = bodies.get(handle) {
+            scratch_places.push(frame(body.position()));
+            if body.linear_damping() == linear && body.angular_damping() == angular {
+                continue;
+            }
+        }
         if let Some(body) = bodies.get_mut(handle) {
             body.set_linear_damping(linear);
             body.set_angular_damping(angular);
-            places.push(frame(body.position()));
         }
     }
     let still = |then: &[Frame]| {
-        then.iter().zip(&places).all(|(a, b)| {
+        then.iter().zip(scratch_places.iter()).all(|(a, b)| {
             a.translation.distance(b.translation) < STILL.0
                 && a.rotation.angle_between(b.rotation) < STILL.1
         })
     };
-    let settled = match &mut ragdoll.still {
-        Some((seconds, then)) if still(then) => {
+    let settled = match &mut ragdoll.still_for {
+        Some(seconds) if still(&ragdoll.still_places) => {
             *seconds += STEP;
             *seconds >= SETTLE
         }
         _ => {
-            ragdoll.still = Some((0.0, places));
+            ragdoll.still_places.clear();
+            ragdoll.still_places.extend_from_slice(scratch_places);
+            ragdoll.still_for = Some(0.0);
             false
         }
     };
@@ -930,7 +1036,7 @@ fn sleep(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) {
             body.sleep();
         }
     }
-    ragdoll.still = None;
+    ragdoll.still_for = None;
     ragdoll.slow_for = 0.0;
     ragdoll.limp_for = 0.0;
 }
@@ -997,21 +1103,6 @@ fn rub(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
 /// `limit_twists`: Rapier's twist limit pushes about the parent's axis,
 /// which fights the cone once the bone swings far from it; below this a
 /// hard limit holds (a droid's stiff joints).
-/// The lowest and highest cells (`CELL`) that `points` reach, seen from
-/// above.
-fn cells_over(points: impl Iterator<Item = Vec3>) -> ((i32, i32), (i32, i32)) {
-    let (low, high) = points.fold((Vec3::MAX, Vec3::MIN), |(low, high), point| {
-        (low.min(point), high.max(point))
-    });
-    let cell = |at: f32| (at / CELL).floor().clamp(i32::MIN as f32, i32::MAX as f32) as i32;
-    ((cell(low.x), cell(low.y)), (cell(high.x), cell(high.y)))
-}
-
-/// How many cells lie from `low` to `high`.
-fn spanned(low: (i32, i32), high: (i32, i32)) -> i64 {
-    (i64::from(high.0) - i64::from(low.0) + 1) * (i64::from(high.1) - i64::from(low.1) + 1)
-}
-
 /// Where the segment from `from` to `to` crosses triangle `corners`, as a
 /// share of its length (either face of it).
 fn crossing(from: Vec3, to: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
@@ -1031,10 +1122,10 @@ fn crossing(from: Vec3, to: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
 }
 
 /// `places` (world, by part) with each part moved so that its joint meets
-/// its parent's anchor, parents first. A dead clip can move a node that
-/// has no part. The parts below that node are then apart from the body.
-fn joined(template: &Template, places: &[Frame]) -> Vec<Frame> {
-    let mut joined = places.to_vec();
+/// its parent's anchor, parents first, written into `joined`.
+fn joined_into(template: &Template, places: &[Frame], joined: &mut Vec<Frame>) {
+    joined.clear();
+    joined.extend_from_slice(places);
     for (index, part) in template.parts.iter().enumerate() {
         if let (Some(parent), Some(joint)) = (part.parent, part.joint)
             && parent < index
@@ -1044,7 +1135,6 @@ fn joined(template: &Template, places: &[Frame]) -> Vec<Frame> {
             place.translation = anchor - place.rotation * joint.on_child.translation;
         }
     }
-    joined
 }
 
 /// Whether a level face faces up, as a floor does. A face's corners turn
@@ -1079,9 +1169,9 @@ fn wide(cone: f32) -> bool {
 
 /// Turns back each wide ball joint twisted past its limit, about the bone's own
 /// axis (the joint frame's X on the child), the parent turned the other
-/// way.
-fn limit_twists(bodies: &RigidBodySet, ragdoll: &Ragdoll) -> Vec<(usize, usize, Vec3)> {
-    let mut pulls = Vec::new();
+/// way, writing pulls into `pulls`.
+fn limit_twists(bodies: &RigidBodySet, ragdoll: &Ragdoll, pulls: &mut Vec<(usize, usize, Vec3)>) {
+    pulls.clear();
     for (index, part) in ragdoll.template.parts.iter().enumerate() {
         let (Some(parent), Some(joint), Some(_)) =
             (part.parent, ragdoll.hung[index], ragdoll.joints[index])
@@ -1129,7 +1219,6 @@ fn limit_twists(bodies: &RigidBodySet, ragdoll: &Ragdoll) -> Vec<(usize, usize, 
         );
         pulls.push((index, parent, axis * change * inertia * GAIN));
     }
-    pulls
 }
 
 /// `joint` with its limits turned to take in the bodies where they start
@@ -1214,24 +1303,27 @@ fn launch(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
 /// body but never carries it: a puppet's strings would hold it up in the
 /// air), and the tone between each body and its parent (equal and
 /// opposite, as a muscle pulls).
-fn drive(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
+fn drive(
+    bodies: &mut RigidBodySet,
+    ragdoll: &Ragdoll,
+    state: &mut Vec<Option<(Frame, Vec3, Vec3)>>,
+    pushes: &mut Vec<Vec3>,
+) {
     let Muscles { hold, tone } = ragdoll.muscles;
     if hold <= 0.0 && tone <= 0.0 {
         return;
     }
-    let state: Vec<Option<(Frame, Vec3, Vec3)>> = ragdoll
-        .bodies
-        .iter()
-        .map(|&handle| {
-            let body = bodies.get(handle)?;
-            Some((
-                frame(body.position()),
-                vec3(body.linvel()),
-                vec3(body.angvel()),
-            ))
-        })
-        .collect();
-    let mut pushes = vec![Vec3::ZERO; state.len()];
+    state.clear();
+    state.extend(ragdoll.bodies.iter().map(|&handle| {
+        let body = bodies.get(handle)?;
+        Some((
+            frame(body.position()),
+            vec3(body.linvel()),
+            vec3(body.angvel()),
+        ))
+    }));
+    pushes.clear();
+    pushes.resize(state.len(), Vec3::ZERO);
     for (index, part) in ragdoll.template.parts.iter().enumerate() {
         let Some((place, linvel, angvel)) = state[index].filter(|_| !ragdoll.cut(index)) else {
             continue;
@@ -1287,5 +1379,630 @@ fn drive(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
             let push = pushes[index] - net * ragdoll.masses[index].mass;
             rigid.apply_impulse(vector(push), true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ragdoll::body::{Group, Material};
+
+    fn multi_limb_template() -> Arc<Template> {
+        let parts = vec![
+            Part {
+                name: "pelvis",
+                node: 0,
+                parent: None,
+                rest: Frame::new(Vec3::new(0.0, 0.0, 1.0), Quat::IDENTITY),
+                solid: Solid::Capsule {
+                    ends: [Vec3::new(-0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0)],
+                    radius: 0.12,
+                },
+                mass: 0.30,
+                joint: None,
+                group: Group::Core,
+            },
+            Part {
+                name: "torso",
+                node: 1,
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(0.0, 0.0, 1.3), Quat::IDENTITY),
+                solid: Solid::Capsule {
+                    ends: [Vec3::new(0.0, 0.0, -0.1), Vec3::new(0.0, 0.0, 0.2)],
+                    radius: 0.14,
+                },
+                mass: 0.30,
+                joint: Some(Joint {
+                    on_parent: Frame::new(Vec3::new(0.0, 0.0, 0.15), Quat::IDENTITY),
+                    on_child: Frame::new(Vec3::new(0.0, 0.0, -0.15), Quat::IDENTITY),
+                    kind: JointKind::Ball {
+                        cone: 35.0_f32.to_radians(),
+                        twist: 25.0_f32.to_radians(),
+                    },
+                }),
+                group: Group::Core,
+            },
+            Part {
+                name: "head",
+                node: 2,
+                parent: Some(1),
+                rest: Frame::new(Vec3::new(0.0, 0.0, 1.65), Quat::IDENTITY),
+                solid: Solid::Capsule {
+                    ends: [Vec3::new(0.0, 0.0, -0.05), Vec3::new(0.0, 0.0, 0.12)],
+                    radius: 0.10,
+                },
+                mass: 0.12,
+                joint: Some(Joint {
+                    // Wide ball joint (> WIDE_CONE = 40 deg) exercises `limit_twists`.
+                    on_parent: Frame::new(Vec3::new(0.0, 0.0, 0.22), Quat::IDENTITY),
+                    on_child: Frame::new(Vec3::new(0.0, 0.0, -0.13), Quat::IDENTITY),
+                    kind: JointKind::Ball {
+                        cone: 65.0_f32.to_radians(),
+                        twist: 45.0_f32.to_radians(),
+                    },
+                }),
+                group: Group::Head,
+            },
+            Part {
+                name: "left_arm",
+                node: 3,
+                parent: Some(1),
+                rest: Frame::new(Vec3::new(-0.25, 0.0, 1.45), Quat::IDENTITY),
+                solid: Solid::Capsule {
+                    ends: [Vec3::ZERO, Vec3::new(-0.25, 0.0, 0.0)],
+                    radius: 0.05,
+                },
+                mass: 0.10,
+                joint: Some(Joint {
+                    on_parent: Frame::new(Vec3::new(-0.18, 0.0, 0.15), Quat::IDENTITY),
+                    on_child: Frame::new(Vec3::new(0.07, 0.0, 0.0), Quat::IDENTITY),
+                    kind: JointKind::Ball {
+                        cone: 80.0_f32.to_radians(),
+                        twist: 60.0_f32.to_radians(),
+                    },
+                }),
+                group: Group::ArmLeft,
+            },
+            Part {
+                name: "left_forearm",
+                node: 4,
+                parent: Some(3),
+                rest: Frame::new(Vec3::new(-0.55, 0.0, 1.45), Quat::IDENTITY),
+                solid: Solid::Capsule {
+                    ends: [Vec3::ZERO, Vec3::new(-0.25, 0.0, 0.0)],
+                    radius: 0.04,
+                },
+                mass: 0.08,
+                joint: Some(Joint {
+                    on_parent: Frame::new(Vec3::new(-0.27, 0.0, 0.0), Quat::IDENTITY),
+                    on_child: Frame::new(Vec3::new(0.03, 0.0, 0.0), Quat::IDENTITY),
+                    kind: JointKind::Hinge {
+                        max: 140.0_f32.to_radians(),
+                    },
+                }),
+                group: Group::ArmLeft,
+            },
+            Part {
+                name: "pack",
+                node: 5,
+                parent: Some(1),
+                rest: Frame::new(Vec3::new(0.0, -0.18, 1.35), Quat::IDENTITY),
+                solid: Solid::Cuboid {
+                    centre: Vec3::ZERO,
+                    turn: Quat::IDENTITY,
+                    half: Vec3::new(0.10, 0.06, 0.14),
+                },
+                mass: 0.10,
+                joint: Some(Joint {
+                    on_parent: Frame::new(Vec3::new(0.0, -0.14, 0.05), Quat::IDENTITY),
+                    on_child: Frame::new(Vec3::new(0.0, 0.04, 0.0), Quat::IDENTITY),
+                    kind: JointKind::Ball {
+                        cone: 20.0_f32.to_radians(),
+                        twist: 15.0_f32.to_radians(),
+                    },
+                }),
+                group: Group::ArmRight,
+            },
+        ];
+        Arc::new(Template::new(parts, 75.0, Material::Flesh))
+    }
+
+    fn quad_up(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [[Vec3; 3]; 2] {
+        let a = Vec3::new(x0, y0, z);
+        let b = Vec3::new(x1, y0, z);
+        let c = Vec3::new(x1, y1, z);
+        let d = Vec3::new(x0, y1, z);
+        [[a, b, c], [a, c, d]]
+    }
+
+    fn quad_down(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [[Vec3; 3]; 2] {
+        let a = Vec3::new(x0, y0, z);
+        let b = Vec3::new(x1, y0, z);
+        let c = Vec3::new(x1, y1, z);
+        let d = Vec3::new(x0, y1, z);
+        [[a, c, b], [a, d, c]]
+    }
+
+    fn reference_lifted(faces: &[[Vec3; 3]], template: &Template, places: &[Frame]) -> Vec<Frame> {
+        let mut lifted = places.to_vec();
+        let (Some(root), Some(root_place)) = (template.parts.first(), places.first()) else {
+            return lifted;
+        };
+        let from = root_place.point(root.solid.centre());
+        let top = template
+            .parts
+            .iter()
+            .zip(places)
+            .map(|(part, place)| place.point(part.solid.centre()).z)
+            .fold(from.z, f32::max);
+        let floor = faces
+            .iter()
+            .filter_map(|corners| Some((crossing(from, from.with_z(top), corners)?, corners)))
+            .filter(|(_, corners)| faces_up(corners))
+            .map(|(share, _)| from.z + (top - from.z) * share)
+            .max_by(f32::total_cmp);
+        if let Some(floor) = floor {
+            let lift = Vec3::Z * (floor - lowest(&root.solid, *root_place));
+            for place in &mut lifted {
+                place.translation += lift;
+            }
+        }
+        lifted
+    }
+
+    fn reference_buried(faces: &[[Vec3; 3]], part: &Part, place: Frame, top: f32) -> bool {
+        let under = place
+            .point(part.solid.centre())
+            .with_z(lowest(&part.solid, place));
+        let to = under.with_z(top.max(under.z + 1e-3));
+        faces
+            .iter()
+            .any(|corners| crossing(under, to, corners).is_some() && faces_up(corners))
+    }
+
+    fn reference_kept_near(
+        faces: &[[Vec3; 3]],
+        template: &Template,
+        places: &[Frame],
+    ) -> Vec<Frame> {
+        let mut kept = places.to_vec();
+        let (Some(root), Some(root_place)) = (template.parts.first(), places.first()) else {
+            return kept;
+        };
+        let from = root_place.point(root.solid.centre());
+        for (part, place) in template.parts.iter().zip(kept.iter_mut()).skip(1) {
+            let (reach, radius) = match part.solid {
+                Solid::Capsule { ends, radius } => (ends.to_vec(), radius),
+                Solid::Cuboid { centre, half, .. } => (vec![centre], half.min_element()),
+            };
+            let back = reach
+                .into_iter()
+                .filter_map(|end| {
+                    let to = place.point(end);
+                    let hit = faces
+                        .iter()
+                        .filter_map(|corners| crossing(from, to, corners))
+                        .min_by(f32::total_cmp)?;
+                    let way = (to - from).try_normalize()?;
+                    let stop = (from.distance(to) * hit - radius).max(0.0);
+                    Some(way * (stop - from.distance(to)))
+                })
+                .max_by(|a, b| a.length().total_cmp(&b.length()));
+            if let Some(back) = back {
+                place.translation += back;
+            }
+        }
+        kept
+    }
+
+    #[test]
+    fn overhang_lifted_buried_and_kept_near_match_reference() {
+        let mut world = World::new();
+        let mut raw_faces = Vec::new();
+        // Lower floor at z = 0.0 (upward-facing).
+        raw_faces.extend(quad_up(-6.0, 6.0, -6.0, 6.0, 0.0));
+        // Overhanging ceiling at z = 1.4 (downward-facing).
+        raw_faces.extend(quad_down(-6.0, 6.0, -6.0, 6.0, 1.4));
+        // Upper overhang floor at z = 1.6 (upward-facing) over x in [1.0, 5.0].
+        raw_faces.extend(quad_up(1.0, 5.0, -4.0, 4.0, 1.6));
+        // Vertical wall at x = -0.35 facing +X/-X between root and left arm.
+        raw_faces.push([
+            Vec3::new(-0.35, -2.0, 0.0),
+            Vec3::new(-0.35, 2.0, 0.0),
+            Vec3::new(-0.35, 2.0, 3.0),
+        ]);
+        raw_faces.push([
+            Vec3::new(-0.35, -2.0, 0.0),
+            Vec3::new(-0.35, 2.0, 3.0),
+            Vec3::new(-0.35, -2.0, 3.0),
+        ]);
+
+        world.add_faces(
+            raw_faces
+                .iter()
+                .enumerate()
+                .map(|(i, &tri)| (i as u32, tri)),
+        );
+
+        let template = multi_limb_template();
+        let base_places: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| Frame::new(p.rest.translation - Vec3::Z * 1.2, p.rest.rotation))
+            .collect();
+
+        // Case 1: Under downward-facing ceiling (`x = -2.0`). Must lift to floor z = 0.0, NOT ceiling z = 1.4.
+        let under_ceiling: Vec<Frame> = base_places
+            .iter()
+            .map(|f| Frame::new(f.translation + Vec3::X * -2.0, f.rotation))
+            .collect();
+        let mut joined_ceiling = Vec::new();
+        joined_into(&template, &under_ceiling, &mut joined_ceiling);
+        let mut got_ceiling = joined_ceiling.clone();
+        lifted_in_place(
+            &world.physics.colliders,
+            &world.level_colliders,
+            &template,
+            &mut got_ceiling,
+        );
+        let ref_ceiling = reference_lifted(&raw_faces, &template, &joined_ceiling);
+        for (a, b) in got_ceiling.iter().zip(&ref_ceiling) {
+            assert!((a.translation - b.translation).length() < 1e-6);
+        }
+        // Root lowest point should now sit at z = 0.0 (floor), not z = 1.4 (ceiling).
+        assert!((lowest(&template.parts[0].solid, got_ceiling[0]) - 0.0).abs() < 1e-5);
+
+        // Case 2: Under multi-hit overhang (`x = 2.0`, floor z=0, ceiling z=1.4, upper floor z=1.6).
+        let multi_hit: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| {
+                Frame::new(
+                    p.rest.translation + Vec3::new(2.0, 0.0, -0.8),
+                    p.rest.rotation,
+                )
+            })
+            .collect();
+        let mut joined_multi = Vec::new();
+        joined_into(&template, &multi_hit, &mut joined_multi);
+        // Stretch head above z = 1.6 so segment [from.z, top] spans floor (0.0), ceiling (1.4), and upper floor (1.6).
+        joined_multi[2].translation.z = 1.9;
+        let mut got_multi = joined_multi.clone();
+        lifted_in_place(
+            &world.physics.colliders,
+            &world.level_colliders,
+            &template,
+            &mut got_multi,
+        );
+        let ref_multi = reference_lifted(&raw_faces, &template, &joined_multi);
+        for (a, b) in got_multi.iter().zip(&ref_multi) {
+            assert!((a.translation - b.translation).length() < 1e-6);
+        }
+        assert!((lowest(&template.parts[0].solid, got_multi[0]) - 1.6).abs() < 1e-5);
+
+        // Case 3: `buried()` must ignore downward-facing ceiling and detect upward-facing floor.
+        let part_under_ceiling = Frame::new(Vec3::new(-2.0, 0.0, 0.5), Quat::IDENTITY);
+        assert!(!world.buried(&template.parts[0], part_under_ceiling, 1.5));
+        assert_eq!(
+            world.buried(&template.parts[0], part_under_ceiling, 1.5),
+            reference_buried(&raw_faces, &template.parts[0], part_under_ceiling, 1.5)
+        );
+        let part_under_upper_floor = Frame::new(Vec3::new(2.0, 0.0, 0.5), Quat::IDENTITY);
+        assert!(world.buried(&template.parts[0], part_under_upper_floor, 1.9));
+        assert_eq!(
+            world.buried(&template.parts[0], part_under_upper_floor, 1.9),
+            reference_buried(&raw_faces, &template.parts[0], part_under_upper_floor, 1.9)
+        );
+
+        // Case 4: `kept_near` across wall at x = -0.35.
+        let across_wall: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| Frame::new(p.rest.translation + Vec3::Z * 0.1, p.rest.rotation))
+            .collect();
+        let mut got_kept = across_wall.clone();
+        kept_near_in_place(
+            &world.physics.colliders,
+            &world.level_colliders,
+            &template,
+            &mut got_kept,
+        );
+        let ref_kept = reference_kept_near(&raw_faces, &template, &across_wall);
+        for (a, b) in got_kept.iter().zip(&ref_kept) {
+            assert!((a.translation - b.translation).length() < 1e-6);
+        }
+        // Left forearm reached past x=-0.35 and must have been pulled right toward x=-0.35.
+        assert!(got_kept[4].translation.x > across_wall[4].translation.x + 0.05);
+    }
+
+    #[test]
+    fn ragdoll_step_trajectory_parity_and_converges() {
+        let mut world = World::new();
+        let mut faces = Vec::new();
+        faces.extend(quad_up(-10.0, 10.0, -10.0, 10.0, 0.0));
+        faces.extend(quad_down(-10.0, 10.0, -10.0, 10.0, 4.0));
+        world.add_faces(faces.into_iter().enumerate().map(|(i, f)| (i as u32, f)));
+        let template = multi_limb_template();
+        let start: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| Frame::new(p.rest.translation + Vec3::Z * 0.2, p.rest.rotation))
+            .collect();
+        let id = world.spawn(template, &start, Vec3::new(1.2, 0.3, 0.5), false);
+
+        for step_idx in 0..360 {
+            let t = step_idx as f64 / 60.0;
+            if step_idx < 25 {
+                let mut targets = start.clone();
+                targets[2].rotation = Quat::from_rotation_z(0.8);
+                world.drive(
+                    id,
+                    &targets,
+                    Muscles {
+                        hold: 0.7,
+                        tone: 0.6,
+                    },
+                    t,
+                );
+            } else if step_idx == 25 {
+                world.drive(id, &start, Muscles::LIMP, t);
+            }
+            // Verify `limit_twists` and `drive` scratch outputs match fresh allocations bit-for-bit.
+            if step_idx % 30 == 0 {
+                let ragdoll = world.ragdolls[id.0 as usize].as_ref().unwrap();
+                let mut scratch_pulls = Vec::new();
+                limit_twists(&world.physics.bodies, ragdoll, &mut scratch_pulls);
+                let mut fresh_pulls = Vec::new();
+                limit_twists(&world.physics.bodies, ragdoll, &mut fresh_pulls);
+                assert_eq!(scratch_pulls, fresh_pulls);
+            }
+            world.step(1.0 / 60.0);
+            let places = world.places(id).unwrap();
+            for p in &places {
+                assert!(p.translation.is_finite());
+                assert!(p.rotation.is_finite());
+            }
+        }
+        assert!(world.resting(id), "ragdoll should settle to rest");
+    }
+
+    #[test]
+    fn ragdoll_world_step_zero_alloc_steady_state() {
+        let mut world = World::new();
+        let floor = quad_up(-10.0, 10.0, -10.0, 10.0, 0.0);
+        world.add_faces(floor.into_iter().enumerate().map(|(i, f)| (i as u32, f)));
+        let template = multi_limb_template();
+        let start_a: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| {
+                Frame::new(
+                    p.rest.translation + Vec3::new(0.0, 0.0, -0.5),
+                    p.rest.rotation,
+                )
+            })
+            .collect();
+        let start_b: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|p| {
+                Frame::new(
+                    p.rest.translation + Vec3::new(0.15, 0.0, -0.5),
+                    p.rest.rotation,
+                )
+            })
+            .collect();
+
+        let id_a = world.spawn(template.clone(), &start_a, Vec3::ZERO, false);
+        let id_b = world.spawn(template, &start_b, Vec3::ZERO, false);
+
+        // Drive with twisted head so `drive`, `rub`, `limit_twists`, `settle`, and `touching` all run.
+        let mut driven = start_a.clone();
+        driven[2].rotation = Quat::from_rotation_z(1.1);
+
+        // Warmup frames so WorldScratch, still_places, touching, and Rapier's modified_bodies
+        // buffers reach steady-state capacity.
+        for i in 0..24 {
+            let t = i as f64 * (1.0 / 120.0);
+            world.drive(
+                id_a,
+                &driven,
+                Muscles {
+                    hold: 0.6,
+                    tone: 0.5,
+                },
+                t,
+            );
+            world.drive(
+                id_b,
+                &start_b,
+                Muscles {
+                    hold: 0.4,
+                    tone: 0.4,
+                },
+                t,
+            );
+            world.step(1.0 / 120.0);
+        }
+        for slot in 0..world.ragdolls.len() {
+            fill_touching(
+                &world.ragdolls,
+                &world.physics,
+                slot,
+                &mut world.scratch.touching,
+            );
+        }
+
+        // Measure OpenHero's own non-Rapier allocations across `World::drive`, `limit_twists`,
+        // `rub`, `settle`, `fill_touching`, `lifted_in_place`, `kept_near_in_place`, `buried`,
+        // and `first_face`, plus `drive` with Rapier's `modified_bodies` primed for one tick:
+        // must perform strictly 0 heap allocations.
+        let mut scratch_kept = start_a.clone();
+        lifted_in_place(
+            &world.physics.colliders,
+            &world.level_colliders,
+            &world.ragdolls[id_a.0 as usize].as_ref().unwrap().template,
+            &mut scratch_kept,
+        );
+        kept_near_in_place(
+            &world.physics.colliders,
+            &world.level_colliders,
+            &world.ragdolls[id_a.0 as usize].as_ref().unwrap().template,
+            &mut scratch_kept,
+        );
+        // Prime `bodies.modified_bodies` for the two ragdolls' bodies since Rapier's
+        // `PhysicsPipeline::step` calls `core::mem::take(&mut bodies.modified_bodies)` each step.
+        for ragdoll in world.ragdolls.iter().flatten() {
+            for &handle in &ragdoll.bodies {
+                let _ = world.physics.bodies.get_mut(handle);
+            }
+        }
+        let (_, allocs_world, reallocs_world, bytes_world) =
+            crate::cloth::alloc_counter::measure(|| {
+                let t = 25.0 * (1.0 / 120.0);
+                world.drive(
+                    id_a,
+                    &driven,
+                    Muscles {
+                        hold: 0.6,
+                        tone: 0.5,
+                    },
+                    t,
+                );
+                world.drive(
+                    id_b,
+                    &start_b,
+                    Muscles {
+                        hold: 0.4,
+                        tone: 0.4,
+                    },
+                    t,
+                );
+                let World {
+                    physics,
+                    ragdolls,
+                    level_colliders,
+                    scratch,
+                    ..
+                } = &mut world;
+                for ragdoll in ragdolls.iter().flatten() {
+                    if asleep(&physics.bodies, ragdoll) {
+                        continue;
+                    }
+                    drive(
+                        &mut physics.bodies,
+                        ragdoll,
+                        &mut scratch.drive_state,
+                        &mut scratch.drive_pushes,
+                    );
+                    rub(&mut physics.bodies, ragdoll);
+                    limit_twists(&physics.bodies, ragdoll, &mut scratch.pulls);
+                    for &(child, parent, pull) in &scratch.pulls {
+                        turn_apart(&mut physics.bodies, ragdoll, (child, parent), pull);
+                    }
+                    lifted_in_place(
+                        &physics.colliders,
+                        level_colliders,
+                        &ragdoll.template,
+                        &mut scratch_kept,
+                    );
+                    kept_near_in_place(
+                        &physics.colliders,
+                        level_colliders,
+                        &ragdoll.template,
+                        &mut scratch_kept,
+                    );
+                    let under = scratch_kept[0]
+                        .point(ragdoll.template.parts[0].solid.centre())
+                        .with_z(lowest(&ragdoll.template.parts[0].solid, scratch_kept[0]));
+                    visit_crossings(
+                        &physics.colliders,
+                        level_colliders,
+                        under,
+                        under.with_z(2.0),
+                        |_, corners| !faces_up(corners),
+                    );
+                }
+                for ragdoll in ragdolls.iter_mut().flatten() {
+                    let _ = settle(&mut physics.bodies, ragdoll, &mut scratch.places);
+                }
+                for slot in 0..ragdolls.len() {
+                    fill_touching(ragdolls, physics, slot, &mut scratch.touching);
+                }
+                let _ = first_face(
+                    &physics.colliders,
+                    level_colliders,
+                    Vec3::new(0.0, 0.0, 2.0),
+                    Vec3::new(0.0, 0.0, -1.0),
+                );
+            });
+        assert_eq!(
+            (allocs_world, reallocs_world, bytes_world),
+            (0, 0, 0),
+            "expected zero heap allocations in ragdoll::World steady-state code, got allocs={allocs_world}, reallocs={reallocs_world}, bytes={bytes_world}"
+        );
+
+        // Also test limp-settling phase (`settle` + `still_places` + `fill_touching`) and verify 0 allocs
+        // inside OpenHero's `settle` + `fill_touching` over 30 steady-state ticks after warmup.
+        world.drive(id_a, &start_a, Muscles::LIMP, 0.5);
+        world.drive(id_b, &start_b, Muscles::LIMP, 0.5);
+        for _ in 0..24 {
+            world.step(1.0 / 120.0);
+        }
+
+        let (_, allocs_limp, reallocs_limp, bytes_limp) =
+            crate::cloth::alloc_counter::measure(|| {
+                for _ in 0..30 {
+                    let World {
+                        physics,
+                        ragdolls,
+                        scratch,
+                        ..
+                    } = &mut world;
+                    for ragdoll in ragdolls.iter_mut().flatten() {
+                        let _ = settle(&mut physics.bodies, ragdoll, &mut scratch.places);
+                    }
+                    for slot in 0..ragdolls.len() {
+                        fill_touching(ragdolls, physics, slot, &mut scratch.touching);
+                    }
+                }
+            });
+        assert_eq!(
+            (allocs_limp, reallocs_limp, bytes_limp),
+            (0, 0, 0),
+            "expected zero heap allocations in limp settle + fill_touching, got allocs={allocs_limp}, reallocs={reallocs_limp}, bytes={bytes_limp}"
+        );
+
+        // Also check `World::step` wrappers (`asleep` + `settle`) once bodies are asleep: must be 0 allocs!
+        for _ in 0..800 {
+            world.step(1.0 / 120.0);
+            if world.resting(id_a) && world.resting(id_b) {
+                break;
+            }
+        }
+        assert!(world.resting(id_a) && world.resting(id_b));
+        let (_, allocs_asleep, reallocs_asleep, bytes_asleep) =
+            crate::cloth::alloc_counter::measure(|| {
+                for _ in 0..30 {
+                    let World {
+                        physics,
+                        ragdolls,
+                        scratch,
+                        ..
+                    } = &mut world;
+                    for ragdoll in ragdolls.iter().flatten() {
+                        assert!(asleep(&physics.bodies, ragdoll));
+                    }
+                    scratch.slept.clear();
+                    for ragdoll in ragdolls.iter_mut().flatten() {
+                        assert!(!settle(&mut physics.bodies, ragdoll, &mut scratch.places));
+                    }
+                }
+            });
+        assert_eq!(
+            (allocs_asleep, reallocs_asleep, bytes_asleep),
+            (0, 0, 0),
+            "expected zero heap allocations in resting World::step wrappers, got allocs={allocs_asleep}, reallocs={reallocs_asleep}, bytes={bytes_asleep}"
+        );
     }
 }

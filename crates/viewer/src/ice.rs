@@ -61,6 +61,12 @@ pub struct IceMesh;
 #[derive(Resource, Default)]
 struct UpgradedIce(HashMap<(AssetId<StandardMaterial>, AssetId<Image>), Handle<IceMaterial>>);
 
+impl crate::upgrades::ForgetMaterials for UpgradedIce {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|(id, _), _| !gone.contains(id));
+    }
+}
+
 pub struct IcePlugin;
 
 impl Plugin for IcePlugin {
@@ -68,7 +74,8 @@ impl Plugin for IcePlugin {
         embedded_asset!(app, "ice.wgsl");
         app.add_plugins(MaterialPlugin::<IceMaterial>::default())
             .init_resource::<UpgradedIce>()
-            .add_systems(PostUpdate, upgrade_ice_materials);
+            .add_systems(PostUpdate, upgrade_ice_materials)
+            .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedIce>);
     }
 }
 
@@ -113,5 +120,33 @@ fn upgrade_ice_materials(
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(handle));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::upgrades::ForgetMaterials;
+
+    #[test]
+    fn forget_materials_prunes_despawned_ice_entries() {
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs = Assets::<Image>::default();
+        let gone_mat = mats.add(StandardMaterial::default()).id();
+        let live_mat = mats.add(StandardMaterial::default()).id();
+        let ramp = imgs.add(Image::default()).id();
+
+        let mut cache = UpgradedIce::default();
+        cache.0.insert((gone_mat, ramp), Handle::default());
+        cache.0.insert((live_mat, ramp), Handle::default());
+
+        let mut gone = HashSet::new();
+        gone.insert(gone_mat);
+        cache.forget(&gone);
+
+        assert!(!cache.0.contains_key(&(gone_mat, ramp)));
+        assert!(cache.0.contains_key(&(live_mat, ramp)));
     }
 }

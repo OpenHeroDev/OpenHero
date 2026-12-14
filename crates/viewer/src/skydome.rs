@@ -64,6 +64,12 @@ pub struct SkydomeMesh;
 #[derive(Resource, Default)]
 struct UpgradedSkydomes(HashMap<AssetId<StandardMaterial>, Handle<SkydomeMaterial>>);
 
+impl crate::upgrades::ForgetMaterials for UpgradedSkydomes {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|id, _| !gone.contains(id));
+    }
+}
+
 pub struct SkydomePlugin;
 
 impl Plugin for SkydomePlugin {
@@ -71,7 +77,8 @@ impl Plugin for SkydomePlugin {
         embedded_asset!(app, "skydome.wgsl");
         app.add_plugins(MaterialPlugin::<SkydomeMaterial>::default())
             .init_resource::<UpgradedSkydomes>()
-            .add_systems(PostUpdate, upgrade_skydome_materials);
+            .add_systems(PostUpdate, upgrade_skydome_materials)
+            .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedSkydomes>);
     }
 }
 
@@ -102,5 +109,31 @@ fn upgrade_skydome_materials(
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(handle));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::upgrades::ForgetMaterials;
+
+    #[test]
+    fn forget_materials_prunes_despawned_skydome_entries() {
+        let mut mats = Assets::<StandardMaterial>::default();
+        let gone_mat = mats.add(StandardMaterial::default()).id();
+        let live_mat = mats.add(StandardMaterial::default()).id();
+
+        let mut cache = UpgradedSkydomes::default();
+        cache.0.insert(gone_mat, Handle::default());
+        cache.0.insert(live_mat, Handle::default());
+
+        let mut gone = HashSet::new();
+        gone.insert(gone_mat);
+        cache.forget(&gone);
+
+        assert!(!cache.0.contains_key(&gone_mat));
+        assert!(cache.0.contains_key(&live_mat));
     }
 }

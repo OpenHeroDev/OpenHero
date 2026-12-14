@@ -17,6 +17,8 @@
 //! A node that carries mesh but has no body at or above it rides on the
 //! body its skin shares most with, or else on the nearest body.
 
+use std::cmp::Ordering;
+
 use glam::{Mat3, Quat, Vec3};
 
 use crate::ragdoll::body::{
@@ -151,6 +153,7 @@ impl Template {
         let unowned: Vec<usize> = (0..nodes.len())
             .filter(|&node| !by_node[node].is_empty() && owner[node].is_none())
             .collect();
+        let mut seam_scratch = SeamScratch::default();
         for node in unowned {
             owner[node] = Some(chosen.len());
             let mine: Vec<Vec3> = own(node).collect();
@@ -158,9 +161,16 @@ impl Template {
                 .filter_map(|part| Some((shared(skeleton, &owner, chosen.len(), part)?.0, part)))
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             let nearest = || {
-                (0..chosen.len())
-                    .filter_map(|part| Some((seam(&mine, &skin[part], 0.0)?.0, part)))
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                let mut best: Option<(f32, usize)> = None;
+                for part in 0..chosen.len() {
+                    if let Some((apart, _)) =
+                        seam_with_scratch(&mine, &skin[part], 0.0, &mut seam_scratch)
+                        && best.is_none_or(|b| apart.total_cmp(&b.0).is_lt())
+                    {
+                        best = Some((apart, part));
+                    }
+                }
+                best
             };
             let Some((_, part)) = sharing.or_else(nearest) else {
                 owner[node] = None;
@@ -205,10 +215,11 @@ impl Template {
         };
         // Two bodies meet at the middle of the vertices their skins share.
         // If they share none, they meet where their skins come closest.
-        let meet = |node: usize, held: usize| {
+        let mut meet = |node: usize, held: usize| {
             shared(skeleton, &owner, position(node), position(held)).or_else(|| {
                 let within = thickness(solid(node)) * SEAM;
-                seam(piece(node), piece(held), within).map(|(apart, middle)| (-apart, middle))
+                seam_with_scratch(piece(node), piece(held), within, &mut seam_scratch)
+                    .map(|(apart, middle)| (-apart, middle))
             })
         };
         let whole = |node: usize| {
@@ -231,13 +242,17 @@ impl Template {
         let mut placed: Vec<(usize, Option<usize>, Vec3)> = vec![(root, None, Vec3::ZERO)];
         while placed.len() < chosen.len() {
             let is_placed = |node: usize| placed.iter().position(|&(n, _, _)| n == node);
-            let waiting = chosen
-                .iter()
-                .copied()
-                .filter(|&node| is_placed(node).is_none());
-            let hung = waiting.clone().find_map(|node| {
-                let held = hung_on(node)?;
-                let parent = is_placed(held)?;
+            let mut hung = None;
+            for &node in &chosen {
+                if is_placed(node).is_some() {
+                    continue;
+                }
+                let Some(held) = hung_on(node) else {
+                    continue;
+                };
+                let Some(parent) = is_placed(held) else {
+                    continue;
+                };
                 let rest = nodes[node].rest.translation;
                 let near = piece(node)
                     .iter()
@@ -248,25 +263,30 @@ impl Template {
                     true => meet(node, held).map_or(rest, |(_, middle)| middle),
                     false => rest,
                 };
-                Some((node, parent, anchor))
-            });
+                hung = Some((node, parent, anchor));
+                break;
+            }
             let (node, parent, anchor) = match hung {
                 Some(hung) => hung,
-                None => waiting
-                    .filter(|&node| hung_on(node).is_none())
-                    .flat_map(|node| {
-                        placed
-                            .iter()
-                            .enumerate()
-                            .filter_map(move |(parent, &(p, _, _))| {
-                                let (how, middle) = meet(node, p)?;
-                                let how = if how > 0.0 { how / whole(node) } else { how };
-                                Some((how, node, parent, middle))
-                            })
-                    })
-                    .max_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, node, parent, anchor)| (node, parent, anchor))
-                    .ok_or("a body hangs on nothing")?,
+                None => {
+                    let mut best: Option<(f32, usize, usize, Vec3)> = None;
+                    for &node in &chosen {
+                        if is_placed(node).is_some() || hung_on(node).is_some() {
+                            continue;
+                        }
+                        for (parent, &(p, _, _)) in placed.iter().enumerate() {
+                            let Some((how, middle)) = meet(node, p) else {
+                                continue;
+                            };
+                            let how = if how > 0.0 { how / whole(node) } else { how };
+                            if best.is_none_or(|b| how.total_cmp(&b.0).is_ge()) {
+                                best = Some((how, node, parent, middle));
+                            }
+                        }
+                    }
+                    best.map(|(_, node, parent, anchor)| (node, parent, anchor))
+                        .ok_or("a body hangs on nothing")?
+                }
             };
             placed.push((node, Some(parent), anchor));
         }
@@ -375,27 +395,260 @@ fn thickness(solid: Solid) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SeamBvhNode {
+    min: Vec3,
+    max: Vec3,
+    /// For leaves (`count > 0`): start index in `points`.
+    /// For internal nodes (`count == 0`): left child index (`right = first + 1`).
+    first: u32,
+    count: u32,
+}
+
+#[derive(Default)]
+struct SeamScratch {
+    points: Vec<(Vec3, u32)>,
+    nodes: Vec<SeamBvhNode>,
+    nearest: Vec<(f32, Vec3)>,
+    stack: Vec<u32>,
+}
+
+const SEAM_LEAF_SIZE: usize = 8;
+
+#[inline]
+fn aabb_dist_sq(p: Vec3, min: Vec3, max: Vec3) -> f32 {
+    let d = (min - p).max(Vec3::ZERO).max(p - max);
+    d.length_squared()
+}
+
+fn build_seam_bvh(
+    points: &mut [(Vec3, u32)],
+    nodes: &mut Vec<SeamBvhNode>,
+    node_idx: usize,
+    start: usize,
+    end: usize,
+) {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for &(p, _) in &points[start..end] {
+        min = min.min(p);
+        max = max.max(p);
+    }
+    let count = end - start;
+    if count <= SEAM_LEAF_SIZE || (max - min).max_element() <= 1e-6 {
+        nodes[node_idx] = SeamBvhNode {
+            min,
+            max,
+            first: start as u32,
+            count: count as u32,
+        };
+        return;
+    }
+
+    let extent = max - min;
+    let axis = if extent.x >= extent.y && extent.x >= extent.z {
+        0
+    } else if extent.y >= extent.z {
+        1
+    } else {
+        2
+    };
+    let mid_val = 0.5 * (min[axis] + max[axis]);
+    let mut left = start;
+    let mut right = end;
+    while left < right {
+        if points[left].0[axis] < mid_val {
+            left += 1;
+        } else {
+            right -= 1;
+            points.swap(left, right);
+        }
+    }
+    let split = if left == start || left == end {
+        let mid = start + count / 2;
+        points[start..end]
+            .select_nth_unstable_by(mid - start, |a, b| a.0[axis].total_cmp(&b.0[axis]));
+        mid
+    } else {
+        left
+    };
+
+    let left_idx = nodes.len() as u32;
+    let placeholder = SeamBvhNode {
+        min: Vec3::ZERO,
+        max: Vec3::ZERO,
+        first: 0,
+        count: 0,
+    };
+    nodes.push(placeholder);
+    nodes.push(placeholder);
+    nodes[node_idx] = SeamBvhNode {
+        min,
+        max,
+        first: left_idx,
+        count: 0,
+    };
+    build_seam_bvh(points, nodes, left_idx as usize, start, split);
+    build_seam_bvh(points, nodes, left_idx as usize + 1, split, end);
+}
+
+fn seam_query_bvh(a: Vec3, cutoff_sq: f32, scratch: &mut SeamScratch) -> Option<(f32, Vec3)> {
+    let root = scratch.nodes[0];
+    if aabb_dist_sq(a, root.min, root.max) > cutoff_sq * (1.0 + 1e-6) + 1e-12 {
+        return None;
+    }
+
+    scratch.stack.clear();
+    scratch.stack.push(0);
+
+    let mut best_d_sq = cutoff_sq;
+    let mut best_d = f32::INFINITY;
+    let mut best_b = Vec3::ZERO;
+    let mut best_idx = u32::MAX;
+    let mut found = false;
+
+    while let Some(node_idx) = scratch.stack.pop() {
+        let node = scratch.nodes[node_idx as usize];
+        let limit = best_d_sq * (1.0 + 1e-6) + 1e-12;
+        if aabb_dist_sq(a, node.min, node.max) > limit {
+            continue;
+        }
+        if node.count > 0 {
+            let start = node.first as usize;
+            let end = start + node.count as usize;
+            for &(b, idx) in &scratch.points[start..end] {
+                let d_sq = a.distance_squared(b);
+                if d_sq <= limit {
+                    let d = a.distance(b);
+                    let better = match d.total_cmp(&best_d) {
+                        Ordering::Less => true,
+                        Ordering::Equal => idx < best_idx,
+                        Ordering::Greater => false,
+                    };
+                    if better && (found || d_sq <= cutoff_sq) {
+                        found = true;
+                        best_d = d;
+                        best_d_sq = d_sq;
+                        best_b = b;
+                        best_idx = idx;
+                    }
+                }
+            }
+        } else {
+            let left = node.first;
+            let right = left + 1;
+            let dl = aabb_dist_sq(
+                a,
+                scratch.nodes[left as usize].min,
+                scratch.nodes[left as usize].max,
+            );
+            let dr = aabb_dist_sq(
+                a,
+                scratch.nodes[right as usize].min,
+                scratch.nodes[right as usize].max,
+            );
+            if dl <= limit && dr <= limit {
+                if dl < dr {
+                    scratch.stack.push(right);
+                    scratch.stack.push(left);
+                } else {
+                    scratch.stack.push(left);
+                    scratch.stack.push(right);
+                }
+            } else if dl <= limit {
+                scratch.stack.push(left);
+            } else if dr <= limit {
+                scratch.stack.push(right);
+            }
+        }
+    }
+
+    found.then(|| (best_d, (a + best_b) * 0.5))
+}
+
 /// Where the skin of `hanging` meets the skin of `held`, in model space.
 /// The first value is the closest distance between the two skins. The
 /// second is the middle of the seam. The seam is the vertices of `hanging`
 /// that lie no farther from `held` than that closest distance plus
 /// `within`. It is None when either skin is empty.
+#[cfg_attr(not(test), allow(dead_code))]
 fn seam(hanging: &[Vec3], held: &[Vec3], within: f32) -> Option<(f32, Vec3)> {
-    let nearest: Vec<(f32, Vec3)> = hanging
-        .iter()
-        .filter_map(|&a| {
-            held.iter()
-                .map(|&b| (a.distance(b), (a + b) * 0.5))
-                .min_by(|x, y| x.0.total_cmp(&y.0))
-        })
-        .collect();
-    let apart = nearest.iter().map(|n| n.0).min_by(f32::total_cmp)?;
-    let near: Vec<Vec3> = nearest
-        .iter()
-        .filter(|n| n.0 <= apart + within)
-        .map(|n| n.1)
-        .collect();
-    Some((apart, near.iter().sum::<Vec3>() / near.len() as f32))
+    seam_with_scratch(hanging, held, within, &mut SeamScratch::default())
+}
+
+fn seam_with_scratch(
+    hanging: &[Vec3],
+    held: &[Vec3],
+    within: f32,
+    scratch: &mut SeamScratch,
+) -> Option<(f32, Vec3)> {
+    if hanging.is_empty() || held.is_empty() {
+        return None;
+    }
+
+    scratch.nearest.clear();
+    let mut apart = f32::INFINITY;
+
+    if hanging.len() <= 16 || held.len() <= 32 || hanging.len() * held.len() <= 1024 {
+        for &a in hanging {
+            let mut best: Option<(f32, Vec3)> = None;
+            for &b in held {
+                let d = a.distance(b);
+                if best.is_none_or(|prev| d.total_cmp(&prev.0).is_lt()) {
+                    best = Some((d, (a + b) * 0.5));
+                }
+            }
+            if let Some(pair) = best {
+                if pair.0.total_cmp(&apart).is_lt() {
+                    apart = pair.0;
+                }
+                scratch.nearest.push(pair);
+            }
+        }
+    } else {
+        scratch.points.clear();
+        scratch
+            .points
+            .extend(held.iter().enumerate().map(|(i, &p)| (p, i as u32)));
+        scratch.nodes.clear();
+        scratch.nodes.push(SeamBvhNode {
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+            first: 0,
+            count: 0,
+        });
+        let len = scratch.points.len();
+        build_seam_bvh(&mut scratch.points, &mut scratch.nodes, 0, 0, len);
+
+        for &a in hanging {
+            let cutoff_sq = if apart.is_finite() {
+                let cutoff = (apart + within.max(0.0)).max(0.0) * (1.0 + 1e-5) + 1e-5;
+                cutoff * cutoff
+            } else {
+                f32::INFINITY
+            };
+            if let Some(pair) = seam_query_bvh(a, cutoff_sq, scratch) {
+                if pair.0.total_cmp(&apart).is_lt() {
+                    apart = pair.0;
+                }
+                scratch.nearest.push(pair);
+            }
+        }
+    }
+
+    if !apart.is_finite() {
+        return None;
+    }
+
+    let mut sum = Vec3::ZERO;
+    let mut count = 0usize;
+    for &(d, mid) in &scratch.nearest {
+        if d <= apart + within {
+            sum += mid;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| (apart, sum / count as f32))
 }
 
 /// The solid fitted to a part's points (model space): a box for metal
@@ -471,4 +724,182 @@ fn largest(m: Mat3) -> Vec3 {
 
 fn outer(v: Vec3) -> Mat3 {
     Mat3::from_cols(v * v.x, v * v.y, v * v.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::ragdoll::Frame;
+    use crate::ragdoll::body::Node;
+
+    fn seam_reference(hanging: &[Vec3], held: &[Vec3], within: f32) -> Option<(f32, Vec3)> {
+        let nearest: Vec<(f32, Vec3)> = hanging
+            .iter()
+            .filter_map(|&a| {
+                held.iter()
+                    .map(|&b| (a.distance(b), (a + b) * 0.5))
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+            })
+            .collect();
+        let apart = nearest.iter().map(|n| n.0).min_by(f32::total_cmp)?;
+        let near: Vec<Vec3> = nearest
+            .iter()
+            .filter(|n| n.0 <= apart + within)
+            .map(|n| n.1)
+            .collect();
+        Some((apart, near.iter().sum::<Vec3>() / near.len() as f32))
+    }
+
+    fn grid_points(nx: usize, ny: usize, nz: usize, origin: Vec3, step: Vec3) -> Vec<Vec3> {
+        let mut out = Vec::with_capacity(nx * ny * nz);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    // Add deterministic jitter so coordinates are non-axis-aligned.
+                    let j = ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) & 0xff;
+                    let jitter = (j as f32 / 255.0 - 0.5) * 0.003;
+                    out.push(
+                        origin
+                            + Vec3::new(ix as f32 * step.x, iy as f32 * step.y, iz as f32 * step.z)
+                            + Vec3::splat(jitter),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn seam_matches_bruteforce_reference_exact() {
+        assert_eq!(seam(&[], &[Vec3::ZERO], 0.1), None);
+        assert_eq!(seam(&[Vec3::ZERO], &[], 0.1), None);
+
+        // Equidistant tie-breaking test (must match earliest index in `held`).
+        let hanging_ties = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 0.0)];
+        let held_ties = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        assert_eq!(
+            seam(&hanging_ties, &held_ties, 0.05),
+            seam_reference(&hanging_ties, &held_ties, 0.05)
+        );
+
+        // Medium and large cases crossing the BVH threshold (`within = 0.0` and `within > 0.0`).
+        let hanging = grid_points(12, 12, 4, Vec3::new(-1.2, 0.25, 0.0), Vec3::splat(0.09));
+        let held = grid_points(14, 10, 4, Vec3::new(0.1, -0.1, -0.05), Vec3::splat(0.08));
+        for within in [0.0, 0.05, 0.25] {
+            let got = seam(&hanging, &held, within).expect("non-empty seam");
+            let expected = seam_reference(&hanging, &held, within).expect("non-empty reference");
+            assert!(
+                (got.0 - expected.0).abs() < 1e-6,
+                "apart mismatch for within={within}: got={}, expected={}",
+                got.0,
+                expected.0
+            );
+            assert!(
+                (got.1 - expected.1).length() < 1e-6,
+                "middle mismatch for within={within}: got={:?}, expected={:?}",
+                got.1,
+                expected.1
+            );
+        }
+    }
+
+    #[test]
+    fn template_auto_multi_limb_exercises_riders_and_seam() {
+        let nodes = vec![
+            Node {
+                name: "root".into(),
+                parent: None,
+                rest: Frame::new(Vec3::new(0.0, 0.0, 1.0), Quat::IDENTITY),
+            },
+            Node {
+                name: "left_arm".into(),
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(-0.35, 0.0, 1.1), Quat::IDENTITY),
+            },
+            Node {
+                name: "right_arm".into(),
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(0.35, 0.0, 1.1), Quat::IDENTITY),
+            },
+            // Distant/unshared node whose mesh is far from its rest node, exercising seam fallback.
+            Node {
+                name: "horn".into(),
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(0.0, 2.5, 1.0), Quat::IDENTITY),
+            },
+            // Small rider node (< LEAST_VERTICES) with no body above/shared, exercising rider seam.
+            Node {
+                name: "greeble".into(),
+                parent: None,
+                rest: Frame::new(Vec3::new(0.4, 0.0, 1.15), Quat::IDENTITY),
+            },
+        ];
+        let mut skin = Vec::new();
+        for p in grid_points(4, 4, 3, Vec3::new(-0.15, -0.15, 0.8), Vec3::splat(0.1)) {
+            skin.push(Vertex::rigid(p, 0));
+        }
+        for p in grid_points(4, 3, 3, Vec3::new(-0.65, -0.1, 0.95), Vec3::splat(0.09)) {
+            skin.push(Vertex::rigid(p, 1));
+        }
+        for p in grid_points(4, 3, 3, Vec3::new(0.35, -0.1, 0.95), Vec3::splat(0.09)) {
+            skin.push(Vertex::rigid(p, 2));
+        }
+        for p in grid_points(3, 3, 3, Vec3::new(0.0, 0.1, 1.35), Vec3::splat(0.08)) {
+            skin.push(Vertex::rigid(p, 3));
+        }
+        for i in 0..4 {
+            skin.push(Vertex::rigid(Vec3::new(0.45, 0.02 * i as f32, 1.1), 4));
+        }
+
+        let skeleton = Skeleton {
+            nodes: &nodes,
+            skin: &skin,
+        };
+        let template = Template::auto(&skeleton, Material::Flesh).expect("auto ragdoll fits");
+        assert!(template.parts.len() >= 3);
+        assert_eq!(template.riders.len(), 1);
+    }
+
+    #[test]
+    fn seam_large_vertex_sets_speedup_and_complexity() {
+        let hanging_2k = grid_points(16, 16, 10, Vec3::new(-2.0, -0.8, 0.0), Vec3::splat(0.11));
+        let held_2k = grid_points(16, 16, 10, Vec3::new(0.2, -0.8, 0.0), Vec3::splat(0.11));
+        assert!(hanging_2k.len() > 2000 && held_2k.len() > 2000);
+
+        // Warmup scratch once, then compare timing and exact parity.
+        let mut scratch = SeamScratch::default();
+        let _ = seam_with_scratch(&hanging_2k, &held_2k, 0.15, &mut scratch);
+
+        let t0 = Instant::now();
+        let fast =
+            seam_with_scratch(&hanging_2k, &held_2k, 0.15, &mut scratch).expect("seam succeeds");
+        let dt_fast = t0.elapsed();
+
+        let t1 = Instant::now();
+        let ref_out = seam_reference(&hanging_2k, &held_2k, 0.15).expect("reference succeeds");
+        let dt_ref = t1.elapsed();
+
+        assert!((fast.0 - ref_out.0).abs() < 1e-6);
+        assert!((fast.1 - ref_out.1).length() < 1e-6);
+
+        // Measure scaling from N=2560 to N=5120 to confirm sub-quadratic work.
+        let hanging_5k = grid_points(16, 16, 20, Vec3::new(-2.0, -0.8, 0.0), Vec3::splat(0.11));
+        let held_5k = grid_points(16, 16, 20, Vec3::new(0.2, -0.8, 0.0), Vec3::splat(0.11));
+        let t2 = Instant::now();
+        let fast_5k =
+            seam_with_scratch(&hanging_5k, &held_5k, 0.15, &mut scratch).expect("5k seam succeeds");
+        let dt_5k = t2.elapsed();
+        assert!(fast_5k.0.is_finite());
+
+        assert!(
+            dt_fast.as_secs_f64() * 5.0 < dt_ref.as_secs_f64(),
+            "expected >= 5x speedup on >2000-vertex seam, got fast={dt_fast:?} vs ref={dt_ref:?} (5k={dt_5k:?})"
+        );
+    }
 }

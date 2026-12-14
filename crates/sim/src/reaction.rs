@@ -37,16 +37,26 @@ impl World {
             return;
         }
         let now = self.now;
-        let ready: Vec<Aura> = self
+        if !self
             .auras
             .iter()
-            .filter(|a| {
-                a.target == who && a.ends > now && a.def.reactions.iter().any(|r| r.on == on)
-            })
-            .cloned()
-            .collect();
-        for a in ready {
-            self.react_aura(&a, on, ctx);
+            .any(|a| a.target == who && a.ends > now && a.def.reactions.iter().any(|r| r.on == on))
+        {
+            return;
+        }
+        let mut ready = std::mem::take(&mut self.scratch.reaction_auras);
+        ready.clear();
+        for a in &self.auras {
+            if a.target == who && a.ends > now && a.def.reactions.iter().any(|r| r.on == on) {
+                ready.push(a.clone());
+            }
+        }
+        for a in &ready {
+            self.react_aura(a, on, ctx);
+        }
+        ready.clear();
+        if ready.capacity() >= self.scratch.reaction_auras.capacity() {
+            self.scratch.reaction_auras = ready;
         }
     }
 
@@ -248,8 +258,53 @@ impl World {
     }
 
     fn perform(&mut self, a: &Aura, r: &Reaction, ctx: Ctx) {
-        for to in self.whoms(a, r.to, ctx) {
-            self.perform_on(a, r, ctx, to);
+        let alive = |id: EntityId| self.unit(id).is_some_and(|u| u.alive());
+        match r.to {
+            Whom::Wearer => self.perform_on(a, r, ctx, a.target),
+            Whom::Source => self.perform_on(a, r, ctx, a.source),
+            Whom::Other => {
+                if let Some(to) = ctx.other {
+                    self.perform_on(a, r, ctx, to);
+                }
+            }
+            Whom::Companion => {
+                if let Some(to) = self
+                    .unit(a.target)
+                    .and_then(|u| u.companion)
+                    .filter(|c| alive(*c))
+                {
+                    self.perform_on(a, r, ctx, to);
+                }
+            }
+            Whom::Master => {
+                if let Some(to) = self
+                    .unit(a.target)
+                    .and_then(|u| u.master)
+                    .filter(|m| alive(*m))
+                {
+                    self.perform_on(a, r, ctx, to);
+                }
+            }
+            Whom::Group => {
+                let mut targets = std::mem::take(&mut self.scratch.reaction_targets);
+                targets.clear();
+                targets.push(a.target);
+                let party = self.unit(a.target).map_or(0, |u| u.party);
+                if party != 0 {
+                    for u in &self.units {
+                        if u.id != a.target && u.party == party && u.alive() {
+                            targets.push(u.id);
+                        }
+                    }
+                }
+                for &to in &targets {
+                    self.perform_on(a, r, ctx, to);
+                }
+                targets.clear();
+                if targets.capacity() >= self.scratch.reaction_targets.capacity() {
+                    self.scratch.reaction_targets = targets;
+                }
+            }
         }
     }
 
@@ -377,7 +432,7 @@ impl World {
                 Deed::Execute(ability) => self.execute(a.source, to, *ability),
                 Deed::StartCooldown { ability, ms, paced } => {
                     let now = self.now;
-                    if let Some(idx) = self.abilities.iter().position(|d| d.id == *ability)
+                    if let Some(idx) = self.ability_idx_mut(*ability)
                         && let Some(u) = self.unit_mut(to)
                     {
                         let pace = if *paced { u.pace } else { 100 };
@@ -430,10 +485,12 @@ impl World {
     /// `by` uses `ability` on `on` at once, as an effect makes it
     /// (`ExecuteAbility`): no cost, no cooldown, no global cooldown.
     pub fn execute(&mut self, by: EntityId, on: EntityId, ability: AbilityId) {
-        let Some(def) = self.ability(ability).cloned() else {
+        let Some(idx) = self.ability_idx_mut(ability) else {
             return;
         };
+        let def = self.take_def_scratch(idx);
         self.land_with_ground(by, &def, Some(on), None);
+        self.restore_def_scratch(def);
     }
 
     /// `who`'s cast or channel stops (`AbilityCancel`).
@@ -457,7 +514,7 @@ impl World {
     /// Moves `who`'s cooldown on `ability` on by a share of what is left,
     /// per mille (-1000 finishes it).
     pub fn move_cooldown_share(&mut self, who: EntityId, ability: AbilityId, per_mille: i32) {
-        let Some(idx) = self.abilities.iter().position(|d| d.id == ability) else {
+        let Some(idx) = self.ability_idx_mut(ability) else {
             return;
         };
         let now = self.now;
@@ -517,7 +574,7 @@ impl World {
     /// Moves `who`'s cooldown on `ability` on by `by` ms (negative brings it
     /// nearer), or finishes it (`None`).
     pub fn move_cooldown(&mut self, who: EntityId, ability: AbilityId, by: Option<i64>) {
-        let Some(idx) = self.abilities.iter().position(|d| d.id == ability) else {
+        let Some(idx) = self.ability_idx_mut(ability) else {
             return;
         };
         // An ability holding several charges cools down by recharging them:

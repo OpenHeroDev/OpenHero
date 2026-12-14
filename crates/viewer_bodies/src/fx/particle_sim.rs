@@ -132,12 +132,22 @@ pub struct Frame {
 impl Frame {
     pub fn from_world(world: &GlobalTransform) -> Self {
         let (scale, rot, pos) = world.to_scale_rotation_translation();
-        Self { pos: pos / FX_TO_METRES, rot, scale }
+        Self {
+            pos: pos / FX_TO_METRES,
+            rot,
+            scale,
+        }
     }
 }
 
 impl EmitterSim {
-    pub fn new(tree: Arc<ParticleTree>, clock: f64, seed: u32, life_mod: f32, tint: [f32; 4]) -> Self {
+    pub fn new(
+        tree: Arc<ParticleTree>,
+        clock: f64,
+        seed: u32,
+        life_mod: f32,
+        tint: [f32; 4],
+    ) -> Self {
         Self {
             start: clock,
             acc: 0.0,
@@ -179,7 +189,10 @@ impl EmitterSim {
 
     /// Hands over the births and deaths since the last call.
     pub fn take_events(&mut self) -> (Vec<(u64, Vec3)>, Vec<u64>) {
-        (std::mem::take(&mut self.born), std::mem::take(&mut self.died))
+        (
+            std::mem::take(&mut self.born),
+            std::mem::take(&mut self.died),
+        )
     }
 
     fn emitter(&self) -> &ParticleSpec {
@@ -189,7 +202,10 @@ impl EmitterSim {
     /// The file that describes each particle. An emitter file with no
     /// `EmitSpec` describes its own particles.
     fn particle(&self) -> &ParticleSpec {
-        self.tree.child.as_ref().map_or(&self.tree.spec, |c| &c.spec)
+        self.tree
+            .child
+            .as_ref()
+            .map_or(&self.tree.spec, |c| &c.spec)
     }
 
     #[cfg(test)]
@@ -264,7 +280,11 @@ impl EmitterSim {
             let mut seed = self.seed;
             for part in &self.parts {
                 let state = ParticleState {
-                    pos: if link { frame.pos + frame.rot * part.pos } else { part.pos },
+                    pos: if link {
+                        frame.pos + frame.rot * part.pos
+                    } else {
+                        part.pos
+                    },
                     vel: if link { frame.rot * part.vel } else { part.vel },
                     age: (clock - part.birth) as f32,
                     life: part.life,
@@ -279,12 +299,23 @@ impl EmitterSim {
                     {
                         Some(i) => i,
                         None => {
-                            self.trails
-                                .push(Trail::new(part.id, secondary, p.do_secondary_trail, clock, part.life));
+                            self.trails.push(Trail::new(
+                                part.id,
+                                secondary,
+                                p.do_secondary_trail,
+                                clock,
+                                part.life,
+                            ));
                             self.trails.len() - 1
                         }
                     };
-                    self.trails[idx].update(p, Some(&state), self.trail_decay_mod, clock, &mut seed);
+                    self.trails[idx].update(
+                        p,
+                        Some(&state),
+                        self.trail_decay_mod,
+                        clock,
+                        &mut seed,
+                    );
                 }
             }
             self.seed = seed;
@@ -345,7 +376,10 @@ impl EmitterSim {
         let sub_frame = e.sub_frame;
         let mppm = e.min_particles_per_meter;
         let max_active = e.max_active_emissions;
-        let mut count = e.number_to_emit.min(MAX_PER_EMISSION).max(u32::from(!sub_frame));
+        let mut count = e
+            .number_to_emit
+            .min(MAX_PER_EMISSION)
+            .max(u32::from(!sub_frame));
         if mppm > 0.0 {
             let moved = (frame.pos - self.last_pos).length() * FX_TO_METRES;
             self.carry += (MAX_PER_EMISSION as f32 / mppm).min(moved);
@@ -381,17 +415,17 @@ impl EmitterSim {
         let tree = self.tree.clone();
         let e = &tree.spec;
         let read = |p: &Option<fmt_swtor::fxparam::ScalarParam>, default: f32, seed: &mut u32| {
-            p.as_ref().map_or(default, |p| p.read_ranged(age, 0.0, 0.0, seed, clk))
+            p.as_ref()
+                .map_or(default, |p| p.read_ranged(age, 0.0, 0.0, seed, clk))
         };
         let speed = read(&e.initial_particle_velocity, 0.0, &mut seed);
         let shell = read(&e.shell_thickness, 1.0, &mut seed).clamp(0.0, 1.0);
         self.seed = seed;
         let (off, vel) = match e.shape {
             Shape::Point => {
-                let r = e
-                    .emitter_radius
-                    .as_ref()
-                    .map_or([0.0; 3], |v| v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk));
+                let r = e.emitter_radius.as_ref().map_or([0.0; 3], |v| {
+                    v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk)
+                });
                 let off = Vec3::new(
                     (self.rand() - 0.5) * r[0],
                     (self.rand() - 0.5) * r[1],
@@ -410,10 +444,9 @@ impl EmitterSim {
                 (off, dir * speed)
             }
             Shape::Box => {
-                let s = e
-                    .box_size
-                    .as_ref()
-                    .map_or([1.0; 3], |v| v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk));
+                let s = e.box_size.as_ref().map_or([1.0; 3], |v| {
+                    v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk)
+                });
                 let mut u = Vec3::new(self.rand() - 0.5, self.rand() - 0.5, self.rand() - 0.5);
                 if shell < 1.0 {
                     // Push one axis into the outer band of the box.
@@ -425,10 +458,9 @@ impl EmitterSim {
                 (off, off.normalize_or_zero() * speed)
             }
             Shape::Ellipsoid => {
-                let r = e
-                    .ellipsoid_radii
-                    .as_ref()
-                    .map_or([1.0; 3], |v| v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk));
+                let r = e.ellipsoid_radii.as_ref().map_or([1.0; 3], |v| {
+                    v.read_ranged(age, 0.0, 0.0, &mut self.seed, clk)
+                });
                 let dir = self.unit_vector();
                 let k = 1.0 - self.rand() * shell;
                 (dir * k * Vec3::from_array(r), dir * speed)
@@ -450,7 +482,11 @@ impl EmitterSim {
                 self.seed = seed;
                 let theta = (1.0 - self.rand() * shell) * angle;
                 let phi = self.rand() * std::f32::consts::TAU;
-                let dir = Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin());
+                let dir = Vec3::new(
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    theta.sin() * phi.sin(),
+                );
                 (Vec3::ZERO, dir * speed)
             }
         };
@@ -476,12 +512,21 @@ impl EmitterSim {
             .trajectory
             .as_ref()
             .map_or(Vec3::ZERO, |v| Vec3::from_array(v.get(clk, &mut seed, clk)));
-        let life = p.life_span.as_ref().map_or(0.0, |s| s.get(0.0, &mut seed, clk)) * self.life_mod;
-        let life_for_rot = p.life_span.as_ref().map_or(0.0, |s| s.get(0.0, &mut seed, clk));
+        let life = p
+            .life_span
+            .as_ref()
+            .map_or(0.0, |s| s.get(0.0, &mut seed, clk))
+            * self.life_mod;
+        let life_for_rot = p
+            .life_span
+            .as_ref()
+            .map_or(0.0, |s| s.get(0.0, &mut seed, clk));
         let rot = p
             .initial_rotation_2d
             .as_ref()
-            .map_or(0.0, |s| s.read_ranged(age_e, 0.0, life_for_rot, &mut seed, clk))
+            .map_or(0.0, |s| {
+                s.read_ranged(age_e, 0.0, life_for_rot, &mut seed, clk)
+            })
             .to_radians();
         self.seed = seed;
         let (pos, vel) = if link {
@@ -493,7 +538,10 @@ impl EmitterSim {
             } else {
                 frame.pos
             };
-            (base + frame.rot * off, frame.rot * traj + frame.rot * shape_vel)
+            (
+                base + frame.rot * off,
+                frame.rot * traj + frame.rot * shape_vel,
+            )
         };
         let frames = p.row_size * p.column_size;
         let (frame_no, next) = if frames > 1 {
@@ -546,7 +594,9 @@ impl EmitterSim {
         let mut seed = self.seed;
         let clk = 0.0;
         let scale3 = match &p.scale_3d {
-            Some(v) if v.is_value() => Vec3::from_array(v.read_ranged(0.0, 0.0, 0.0, &mut seed, clk)),
+            Some(v) if v.is_value() => {
+                Vec3::from_array(v.read_ranged(0.0, 0.0, 0.0, &mut seed, clk))
+            }
             _ => Vec3::ONE,
         };
         let uscale = match &p.uniform_scale_3d {
@@ -557,11 +607,9 @@ impl EmitterSim {
         let mut rot = Vec3::ZERO;
         if !p.lie_flat {
             let mut seed = self.seed;
-            rot = p
-                .initial_rotation_3d
-                .as_ref()
-                .map_or(Vec3::ZERO, |v| Vec3::from_array(v.read_ranged(0.0, 0.0, 0.0, &mut seed, clk)))
-                * 0.017_453_3;
+            rot = p.initial_rotation_3d.as_ref().map_or(Vec3::ZERO, |v| {
+                Vec3::from_array(v.read_ranged(0.0, 0.0, 0.0, &mut seed, clk))
+            }) * 0.017_453_3;
             self.seed = seed;
             let tau = std::f32::consts::TAU;
             match p.orientation {
@@ -595,14 +643,20 @@ impl EmitterSim {
                 .diffuse_color
                 .as_ref()
                 .map_or([1.0; 4], |c| c.read_ranged(age, 0.0, part.life));
-            let world = if link { frame.pos + frame.rot * part.pos } else { part.pos };
+            let world = if link {
+                frame.pos + frame.rot * part.pos
+            } else {
+                part.pos
+            };
             let d = (world - cam).length();
             let alpha = alpha_falloff(p, d) * color[3];
             if alpha < 0.0 {
                 continue;
             }
             let s3 = match &p.scale_3d {
-                Some(v) if !v.is_value() => Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk)),
+                Some(v) if !v.is_value() => {
+                    Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk))
+                }
                 Some(_) => part.scale3,
                 None => Vec3::ONE,
             };
@@ -615,7 +669,11 @@ impl EmitterSim {
             let rotation = Quat::from_euler(EulerRot::YXZ, r.y, r.x, r.z);
             out.push(ModelDraw {
                 id: part.id,
-                transform: Transform { translation: world * FX_TO_METRES, rotation, scale },
+                transform: Transform {
+                    translation: world * FX_TO_METRES,
+                    rotation,
+                    scale,
+                },
                 color: [color[0], color[1], color[2], alpha],
             });
         }
@@ -660,17 +718,20 @@ impl EmitterSim {
             .attractor_strength
             .as_ref()
             .map_or(0.0, |s| s.read_ranged(age_e, 0.0, 0.0, &mut seed, clk));
-        let attractor_local = e
-            .attractor_position
-            .as_ref()
-            .map_or(Vec3::ZERO, |v| Vec3::from_array(v.read_ranged(age_e, 0.0, 0.0, &mut seed, clk)));
+        let attractor_local = e.attractor_position.as_ref().map_or(Vec3::ZERO, |v| {
+            Vec3::from_array(v.read_ranged(age_e, 0.0, 0.0, &mut seed, clk))
+        });
         for part in &mut self.parts {
             let age = (c - part.birth) as f32;
             if part.life > 0.0 && age > part.life {
                 part.dead = true;
                 continue;
             }
-            let world = if link { frame.pos + frame.rot * part.pos } else { part.pos };
+            let world = if link {
+                frame.pos + frame.rot * part.pos
+            } else {
+                part.pos
+            };
             let d2 = (world - cam).length_squared();
             if (d2 != 0.0 && d2 > max_d * max_d) || d2 < min_d * min_d {
                 part.dead = true;
@@ -678,9 +739,9 @@ impl EmitterSim {
             }
             if self.kind == ParticleKind::Model && !p.lie_flat {
                 let rate = match &p.delta_rotation_3d {
-                    Some(v) if v.is_value() => *part
-                        .drot3
-                        .get_or_insert_with(|| Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk))),
+                    Some(v) if v.is_value() => *part.drot3.get_or_insert_with(|| {
+                        Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk))
+                    }),
                     Some(v) => Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk)),
                     None => Vec3::ZERO,
                 };
@@ -690,37 +751,57 @@ impl EmitterSim {
                 && let Some(dr) = &p.delta_rotation_2d
             {
                 let rate = if dr.is_value() {
-                    *part.drot.get_or_insert_with(|| dr.read_ranged(0.0, 0.0, 0.0, &mut seed, clk))
+                    *part
+                        .drot
+                        .get_or_insert_with(|| dr.read_ranged(0.0, 0.0, 0.0, &mut seed, clk))
                 } else {
                     dr.read_ranged(age, 0.0, part.life, &mut seed, clk)
                 };
                 part.rot += dt * rate;
             }
-            let f = 1.0 - p.drag.as_ref().map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+            let f = 1.0
+                - p.drag
+                    .as_ref()
+                    .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
             if f == 0.0 {
                 continue;
             }
-            let bv = (1.0 - p.buoyancy.as_ref().map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk))) * -0.5;
+            let bv = (1.0
+                - p.buoyancy
+                    .as_ref()
+                    .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk)))
+                * -0.5;
             if bv != 0.0 {
                 part.vy += bv * dt;
             }
             if strength != 0.0 {
-                let a = if link { attractor_local } else { frame.pos + frame.rot * attractor_local };
+                let a = if link {
+                    attractor_local
+                } else {
+                    frame.pos + frame.rot * attractor_local
+                };
                 let diff = a - part.pos;
                 part.vel += strength / diff.length_squared().max(1e-5) * diff * dt;
             }
-            let motion = p
-                .motion
-                .as_ref()
-                .map_or(Vec3::ZERO, |v| Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk)));
+            let motion = p.motion.as_ref().map_or(Vec3::ZERO, |v| {
+                Vec3::from_array(v.read_ranged(age, 0.0, part.life, &mut seed, clk))
+            });
             let mut delta = (part.vel + motion) * dt * f;
             delta.y += part.vy * dt * f;
             let old = part.pos;
             part.pos += delta;
             if e.collide_with_attractor && strength != 0.0 {
-                let a = if link { attractor_local } else { frame.pos + frame.rot * attractor_local };
+                let a = if link {
+                    attractor_local
+                } else {
+                    frame.pos + frame.rot * attractor_local
+                };
                 let seg = part.pos - old;
-                let t = if seg.length_squared() > 0.0 { (a - old).dot(seg) / seg.length_squared() } else { -1.0 };
+                let t = if seg.length_squared() > 0.0 {
+                    (a - old).dot(seg) / seg.length_squared()
+                } else {
+                    -1.0
+                };
                 if (a - part.pos).length_squared() < 0.01 || (0.0..=0.1).contains(&t) {
                     part.dead = true;
                 }
@@ -730,7 +811,15 @@ impl EmitterSim {
     }
 
     /// Writes every live particle's quad into `out`, in world metres.
-    pub fn draw(&mut self, dt: f32, clock: f64, frame: Frame, cam_pos: Vec3, cam_rot: Quat, out: &mut Ribbon) {
+    pub fn draw(
+        &mut self,
+        dt: f32,
+        clock: f64,
+        frame: Frame,
+        cam_pos: Vec3,
+        cam_rot: Quat,
+        out: &mut Ribbon,
+    ) {
         out.clear();
         let tree = self.tree.clone();
         let p = tree.child.as_ref().map_or(&tree.spec, |c| &c.spec);
@@ -742,9 +831,14 @@ impl EmitterSim {
         let mut seed = self.seed;
         // A pair of constant scales is drawn once and shared.
         let scale_pair = match (&p.x_scale_2d, &p.y_scale_2d) {
-            (Some(x), Some(y)) if x.is_value() && y.is_value() => Some(*self.scale_cache.get_or_insert_with(|| {
-                (x.read_ranged(0.0, 0.0, 0.0, &mut seed, clk), y.read_ranged(0.0, 0.0, 0.0, &mut seed, clk))
-            })),
+            (Some(x), Some(y)) if x.is_value() && y.is_value() => {
+                Some(*self.scale_cache.get_or_insert_with(|| {
+                    (
+                        x.read_ranged(0.0, 0.0, 0.0, &mut seed, clk),
+                        y.read_ranged(0.0, 0.0, 0.0, &mut seed, clk),
+                    )
+                }))
+            }
             _ => None,
         };
         let frames = p.row_size * p.column_size;
@@ -752,12 +846,25 @@ impl EmitterSim {
         let mut next_frames: Vec<(usize, u32)> = Vec::new();
         for (idx, part) in self.parts.iter_mut().enumerate() {
             let age = (clock - part.birth) as f32;
-            let world = if link { frame.pos + frame.rot * part.pos } else { part.pos };
+            let world = if link {
+                frame.pos + frame.rot * part.pos
+            } else {
+                part.pos
+            };
             let d = (world - cam).length();
             // Size.
             let size = if p.resize_each_update || part.size.is_none() {
-                let s = p.size_2d.as_ref().map_or(0.01, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
-                let s = if s < 1e-5 { 0.0 } else if s > 1000.0 { 1.0 } else { s };
+                let s = p
+                    .size_2d
+                    .as_ref()
+                    .map_or(0.01, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+                let s = if s < 1e-5 {
+                    0.0
+                } else if s > 1000.0 {
+                    1.0
+                } else {
+                    s
+                };
                 part.size = Some(s);
                 s
             } else {
@@ -817,9 +924,17 @@ impl EmitterSim {
             let (pu, pv) = match part.pivot {
                 Some(pp) => pp,
                 None => {
-                    let u = p.u_pivot.as_ref().map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
-                    let v = p.v_pivot.as_ref().map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
-                    if p.u_pivot.as_ref().is_none_or(|s| s.is_value()) && p.v_pivot.as_ref().is_none_or(|s| s.is_value()) {
+                    let u = p
+                        .u_pivot
+                        .as_ref()
+                        .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+                    let v = p
+                        .v_pivot
+                        .as_ref()
+                        .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+                    if p.u_pivot.as_ref().is_none_or(|s| s.is_value())
+                        && p.v_pivot.as_ref().is_none_or(|s| s.is_value())
+                    {
                         part.pivot = Some((u, v));
                     }
                     (u, v)
@@ -858,7 +973,8 @@ impl EmitterSim {
                 let sx = v.dot(cam_right);
                 let sy = v.dot(cam_up);
                 if sx != 0.0 || sy != 0.0 {
-                    angle = sy.atan2(sx) + angle.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+                    angle = sy.atan2(sx)
+                        + angle.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
                 }
             }
             if angle != 0.0 {
@@ -888,7 +1004,8 @@ impl EmitterSim {
                 out.uvs.push(uv);
                 out.colors.push(col);
             }
-            out.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            out.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         self.seed = seed;
         for (idx, cur) in next_frames {
@@ -900,10 +1017,18 @@ impl EmitterSim {
     }
 }
 
-/// What a model particle system draws with: the model's meshes, one
-/// material per mesh, and the blend mode.
+/// One mesh slot of a model particle system, with a template material and a
+/// free-list pool of per-particle material handles leased while live and
+/// returned on particle death.
+struct ModelMeshSlot {
+    mesh: Handle<Mesh>,
+    template: Handle<StandardMaterial>,
+    free_materials: Vec<Handle<StandardMaterial>>,
+}
+
+/// What a model particle system draws with: one slot per model mesh.
 struct ModelParts {
-    meshes: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    slots: Vec<ModelMeshSlot>,
 }
 
 /// What a nested-effect particle system starts.
@@ -925,9 +1050,10 @@ pub struct FxParticleSystem {
     vert_count: usize,
     model: Option<ModelParts>,
     effect: Option<EffectParts>,
-    /// The entities of live model particles and the instances of live
-    /// nested effects, by particle number.
-    live: std::collections::HashMap<u64, (Entity, Vec<Handle<StandardMaterial>>)>,
+    /// The entities of live model particles (with `(slot_idx, material)` pairs
+    /// leased from `ModelParts`) and the instances of live nested effects, by
+    /// particle number.
+    live: std::collections::HashMap<u64, (Entity, Vec<(usize, Handle<StandardMaterial>)>)>,
     /// The particles' trails, drawn as one mesh on their own entity.
     trail: Option<TrailDraw>,
     /// A stopped emitter makes no new particles. It is removed once its
@@ -991,6 +1117,7 @@ pub(super) fn spawn_particle_system(
     tree: &Arc<ParticleTree>,
     node: Entity,
     weapon_color: Option<&str>,
+    lifespan_override: Option<f32>,
     install: Option<&viewer::state::SharedInstall>,
     cache: &mut super::FxTextureCache,
     meshes: &mut Assets<Mesh>,
@@ -1001,7 +1128,10 @@ pub(super) fn spawn_particle_system(
     let log = super::attach::fx_log_enabled();
     let Some(kind) = simulated_kind(tree) else {
         if log {
-            println!("fx[{}] emitter '{}' makes no particles", inst.spec.name, e.name);
+            println!(
+                "fx[{}] emitter '{}' makes no particles",
+                inst.spec.name, e.name
+            );
         }
         return;
     };
@@ -1015,14 +1145,20 @@ pub(super) fn spawn_particle_system(
     let mut billboard_material = None;
     match kind {
         ParticleKind::Billboard => {
-            let texture_path = by_weapon_color(&e.weapon_color_textures, weapon_color).or_else(|| {
-                p.texture
-                    .as_deref()
-                    .and_then(|t| fmt_swtor::fxspec::normalize_fx_path(t, "/resources/art/fx/texture"))
-            });
-            let Some(texture) = cache.texture_addressed(texture_path.as_deref(), false, install, images) else {
+            let texture_path =
+                by_weapon_color(&e.weapon_color_textures, weapon_color).or_else(|| {
+                    p.texture.as_deref().and_then(|t| {
+                        fmt_swtor::fxspec::normalize_fx_path(t, "/resources/art/fx/texture")
+                    })
+                });
+            let Some(texture) =
+                cache.texture_addressed(texture_path.as_deref(), false, install, images)
+            else {
                 if log {
-                    println!("fx[{}] emitter '{}' skipped: texture {texture_path:?} did not load", inst.spec.name, e.name);
+                    println!(
+                        "fx[{}] emitter '{}' skipped: texture {texture_path:?} did not load",
+                        inst.spec.name, e.name
+                    );
                 }
                 return;
             };
@@ -1045,12 +1181,15 @@ pub(super) fn spawn_particle_system(
             };
             let Some(list) = cache.model_meshes(&path, install, meshes) else {
                 if log {
-                    println!("fx[{}] emitter '{}' skipped: model {path} did not load", inst.spec.name, e.name);
+                    println!(
+                        "fx[{}] emitter '{}' skipped: model {path} did not load",
+                        inst.spec.name, e.name
+                    );
                 }
                 return;
             };
             let alpha_mode = model_alpha_mode(p.source_blend, p.dest_blend);
-            let mut parts = Vec::new();
+            let mut slots = Vec::new();
             for (slot, handle) in list {
                 let info = e
                     .particle_model_materials
@@ -1069,7 +1208,11 @@ pub(super) fn spawn_particle_system(
                     base_color_texture: tex,
                     unlit: !opaque,
                     alpha_mode,
-                    cull_mode: if opaque { Some(bevy::render::render_resource::Face::Back) } else { None },
+                    cull_mode: if opaque {
+                        Some(bevy::render::render_resource::Face::Back)
+                    } else {
+                        None
+                    },
                     ..default()
                 });
                 if let Some(slot) = info {
@@ -1082,9 +1225,13 @@ pub(super) fn spawn_particle_system(
                         images,
                     );
                 }
-                parts.push((handle, mat));
+                slots.push(ModelMeshSlot {
+                    mesh: handle,
+                    template: mat,
+                    free_materials: Vec::new(),
+                });
             }
-            model = Some(ModelParts { meshes: parts });
+            model = Some(ModelParts { slots });
         }
         ParticleKind::Effect => {
             let Some(fx) = e.particle_fx.clone() else {
@@ -1136,7 +1283,11 @@ pub(super) fn spawn_particle_system(
             ))
             .id();
         inst.owned.push(entity);
-        TrailDraw { entity, mesh, vert_count: 0 }
+        TrailDraw {
+            entity,
+            mesh,
+            vert_count: 0,
+        }
     });
     let mut ent = commands.spawn((
         Mesh3d(mesh.clone()),
@@ -1149,8 +1300,9 @@ pub(super) fn spawn_particle_system(
     if let Some(m) = billboard_material {
         ent.insert(MeshMaterial3d(m));
     }
+    let life_mod = lifespan_override.unwrap_or(e.lifespan_modifier);
     ent.insert(FxParticleSystem {
-        sim: EmitterSim::new(tree.clone(), f64::NAN, seed, e.lifespan_modifier, e.tint)
+        sim: EmitterSim::new(tree.clone(), f64::NAN, seed, life_mod, e.tint)
             .with_trail_decay_modifier(e.trail_decay_modifier)
             .with_facing(e.facing),
         node,
@@ -1164,7 +1316,10 @@ pub(super) fn spawn_particle_system(
     });
     let ent = ent.id();
     if log {
-        println!("fx[{}] emitter '{}' started a {kind:?} particle system {ent:?} on node {node:?}", inst.spec.name, e.name);
+        println!(
+            "fx[{}] emitter '{}' started a {kind:?} particle system {ent:?} on node {node:?}",
+            inst.spec.name, e.name
+        );
     }
     inst.owned.push(ent);
     if !e.name.is_empty() {
@@ -1176,7 +1331,9 @@ pub(super) fn spawn_particle_system(
 /// per colour and the caster has a weapon colour.
 fn by_weapon_color(list: &[(String, String)], color: Option<&str>) -> Option<String> {
     let color = color?;
-    list.iter().find(|(k, _)| k.eq_ignore_ascii_case(color)).map(|(_, p)| p.clone())
+    list.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(color))
+        .map(|(_, p)| p.clone())
 }
 
 /// `emitter_hue` is true when the emitter's `_fxUseHue` turns hueing on. The
@@ -1198,17 +1355,27 @@ fn billboard_material_for(
     };
     let mut seed = 1u32;
     let soft_depth = if p.use_soft_particles {
-        p.soft_max_depth.as_ref().map_or(0.0, |s| s.get(0.0, &mut seed, 0.0)) * FX_TO_METRES
+        p.soft_max_depth
+            .as_ref()
+            .map_or(0.0, |s| s.get(0.0, &mut seed, 0.0))
+            * FX_TO_METRES
     } else {
         0.0
     };
-    let sharpness = p.soft_sharpness.as_ref().map_or(0.0, |s| s.get(0.0, &mut seed, 0.0));
+    let sharpness = p
+        .soft_sharpness
+        .as_ref()
+        .map_or(0.0, |s| s.get(0.0, &mut seed, 0.0));
     soft_materials.add(super::SoftParticleMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(texture),
             unlit: true,
-            alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
+            alpha_mode: if additive {
+                AlphaMode::Add
+            } else {
+                AlphaMode::Blend
+            },
             cull_mode: None,
             double_sided: true,
             depth_bias: -(draw_order.clamp(-10, 10) as f32) * 0.005,
@@ -1268,7 +1435,11 @@ pub fn step_particle_systems(
             Ok(g) => Frame::from_world(g),
             Err(_) => {
                 sys.stopped = true;
-                Frame { pos: sys.sim.last_pos, rot: Quat::IDENTITY, scale: Vec3::ONE }
+                Frame {
+                    pos: sys.sim.last_pos,
+                    rot: Quat::IDENTITY,
+                    scale: Vec3::ONE,
+                }
             }
         };
         sys.sim.update(dt, clock, frame, cam_pos, sys.stopped);
@@ -1283,8 +1454,12 @@ pub fn step_particle_systems(
                 }
             } else {
                 commands.entity(e).try_despawn();
-                for m in mats {
-                    materials.remove(&m);
+                if let Some(model) = &mut sys.model {
+                    for (slot_idx, m) in mats {
+                        if let Some(slot) = model.slots.get_mut(slot_idx) {
+                            slot.free_materials.push(m);
+                        }
+                    }
                 }
             }
         }
@@ -1300,26 +1475,41 @@ pub fn step_particle_systems(
                     anchor,
                     f32::INFINITY,
                 );
-                commands.entity(e).insert(FxParticleEffect { system: entity, stop_sent: false });
+                commands.entity(e).insert(FxParticleEffect {
+                    system: entity,
+                    stop_sent: false,
+                });
                 sys.live.insert(id, (e, Vec::new()));
-            } else if let Some(model) = &sys.model {
-                let mut mats = Vec::new();
+            } else if let Some(model) = &mut sys.model {
+                let mut mats = Vec::with_capacity(model.slots.len());
                 let root = commands
-                    .spawn((Transform::IDENTITY, Visibility::Hidden, super::FxNode, ChildOf(entity)))
+                    .spawn((
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                        super::FxNode,
+                        ChildOf(entity),
+                    ))
                     .id();
-                for (mesh, template) in &model.meshes {
-                    let m = materials.get(template).cloned().map(|m| materials.add(m));
-                    let Some(m) = m else {
-                        continue;
+                for (slot_idx, slot) in model.slots.iter_mut().enumerate() {
+                    let m = if let Some(reused) = slot.free_materials.pop() {
+                        if let Some(mut mat) = materials.get_mut(&reused) {
+                            mat.base_color = Color::WHITE;
+                        }
+                        reused
+                    } else {
+                        let Some(cloned) = materials.get(&slot.template).cloned() else {
+                            continue;
+                        };
+                        materials.add(cloned)
                     };
                     commands.spawn((
-                        Mesh3d(mesh.clone()),
+                        Mesh3d(slot.mesh.clone()),
                         MeshMaterial3d(m.clone()),
                         Transform::IDENTITY,
                         bevy::light::NotShadowCaster,
                         ChildOf(root),
                     ));
-                    mats.push(m);
+                    mats.push((slot_idx, m));
                 }
                 sys.live.insert(id, (root, mats));
             }
@@ -1333,7 +1523,14 @@ pub fn step_particle_systems(
         }
         if let Some(t) = &mut sys.trail {
             sys.sim.draw_trails(clock, &mut scratch);
-            upload_ribbon(&mut commands, &mut meshes, t.entity, &mut t.mesh, &mut t.vert_count, &scratch);
+            upload_ribbon(
+                &mut commands,
+                &mut meshes,
+                t.entity,
+                &t.mesh,
+                &mut t.vert_count,
+                &scratch,
+            );
         }
         if sys.model.is_some() {
             sys.sim.models(clock, frame, cam_pos, &mut model_scratch);
@@ -1341,10 +1538,13 @@ pub fn step_particle_systems(
                 let Some((root, mats)) = sys.live.get(&d.id) else {
                     continue;
                 };
-                commands.entity(*root).try_insert((d.transform, Visibility::Visible));
-                for m in mats {
+                commands
+                    .entity(*root)
+                    .try_insert((d.transform, Visibility::Visible));
+                for (_, m) in mats {
                     if let Some(mut mat) = materials.get_mut(m) {
-                        mat.base_color = Color::srgba(d.color[0], d.color[1], d.color[2], d.color[3]);
+                        mat.base_color =
+                            Color::srgba(d.color[0], d.color[1], d.color[2], d.color[3]);
                     }
                 }
             }
@@ -1353,8 +1553,16 @@ pub fn step_particle_systems(
         if sys.effect.is_some() {
             continue;
         }
-        sys.sim.draw(dt, clock, frame, cam_pos, cam_rot, &mut scratch);
-        upload_ribbon(&mut commands, &mut meshes, entity, &mut sys.mesh, &mut sys.vert_count, &scratch);
+        sys.sim
+            .draw(dt, clock, frame, cam_pos, cam_rot, &mut scratch);
+        upload_ribbon(
+            &mut commands,
+            &mut meshes,
+            entity,
+            &sys.mesh,
+            &mut sys.vert_count,
+            &scratch,
+        );
     }
     // A nested effect whose system is gone stops, as the client stops it
     // when it destroys the particle.
@@ -1369,30 +1577,25 @@ pub fn step_particle_systems(
     }
 }
 
-/// Puts a ribbon on an entity's mesh, or hides the entity when the ribbon is
-/// empty. A mesh whose vertex count changes is replaced, since Bevy keeps a
-/// mesh's buffers at their first size.
+/// Updates an entity's pre-allocated ribbon mesh in place, or hides the
+/// entity when the ribbon is empty. The `Handle<Mesh>` `AssetId` stays
+/// persistent across vertex-count growth and shrinkage.
 fn upload_ribbon(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     entity: Entity,
-    handle: &mut Handle<Mesh>,
+    handle: &Handle<Mesh>,
     vert_count: &mut usize,
     ribbon: &Ribbon,
 ) {
     if ribbon.indices.is_empty() {
         commands.entity(entity).try_insert(Visibility::Hidden);
+        *vert_count = 0;
         return;
     }
-    let count = ribbon.positions.len();
-    if count != *vert_count {
-        let mut mesh = super::lightning::empty_ribbon_mesh();
-        super::lightning::fill_ribbon_mesh(&mut mesh, ribbon);
-        *handle = meshes.add(mesh);
-        *vert_count = count;
-        commands.entity(entity).try_insert((Mesh3d(handle.clone()), Visibility::Visible));
-    } else if let Some(mut mesh) = meshes.get_mut(&*handle) {
-        super::lightning::fill_ribbon_mesh(&mut mesh, ribbon);
+    *vert_count = ribbon.positions.len();
+    if let Some(mut mesh) = meshes.get_mut(handle) {
+        super::lightning::update_ribbon_mesh(&mut mesh, ribbon);
         commands.entity(entity).try_insert(Visibility::Visible);
     }
 }
@@ -1421,7 +1624,11 @@ fn distance_scale(p: &ParticleSpec, d: f32) -> f32 {
             scale = 1.0 + (p.distance_scale_adjustment - 1.0) * u * u;
         }
     }
-    if d < clamp { (d / clamp).min(scale) } else { scale }
+    if d < clamp {
+        (d / clamp).min(scale)
+    } else {
+        scale
+    }
 }
 
 /// The client's near and far alpha fade.
@@ -1472,19 +1679,31 @@ mod tests {
         Arc::new(ParticleTree {
             path: "e".into(),
             spec: ParticleSpec::read(&e),
-            child: Some(Arc::new(ParticleTree { path: "c".into(), spec: child, child: None })),
+            child: Some(Arc::new(ParticleTree {
+                path: "c".into(),
+                spec: child,
+                child: None,
+            })),
         })
     }
 
     fn frame() -> Frame {
-        Frame { pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: Vec3::ONE }
+        Frame {
+            pos: Vec3::ZERO,
+            rot: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }
     }
 
     #[test]
     fn emits_at_the_update_rate_and_expires_by_lifespan() {
         let t = tree(
             &[("NumberToEmit", "2"), ("EmitFrequency", "0.1")],
-            &[("ParticleType", "BILLBOARD_POINT"), ("LifeSpan", "0.25"), ("Size2D", "0.1")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "0.25"),
+                ("Size2D", "0.1"),
+            ],
         );
         let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
         let mut clock = 0.0;
@@ -1505,7 +1724,10 @@ mod tests {
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
+        let source = swtor_world::catalog::InstallSource {
+            install: &install,
+            catalog: &catalog,
+        };
         let table = swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut fxs: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for abl_name in [
@@ -1524,7 +1746,8 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields).with_effects(&source);
+            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+                .with_effects(&source);
             for p in swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
@@ -1535,12 +1758,15 @@ mod tests {
         fxs.dedup();
         let mut trailed = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params) else {
+            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params)
+            else {
                 continue;
             };
             for e in &resolved.emitters {
                 let Some(tree) = &e.tree else { continue };
-                let Some(c) = tree.child.as_ref().map(|c| &c.spec) else { continue };
+                let Some(c) = tree.child.as_ref().map(|c| &c.spec) else {
+                    continue;
+                };
                 if !c.do_trail || simulated_kind(tree).is_none() {
                     continue;
                 }
@@ -1566,8 +1792,16 @@ mod tests {
                 }
                 eprintln!(
                     "{fx} / {}: {} -> {} colour trail textures, trail tex {:?}, decay {:?}, add {} s, secondary {}, modifier {}: peak {peak} quads, longest {max_len:.2} m, alpha {max_a:.2}",
-                    e.name, c.name, e.weapon_color_trail_textures.len(), c.trail_texture, c.trail_decay.as_ref().map(|d| d.read_ranged(0.0, 0.0, 1.0, &mut 1, 0.0)),
-                    c.trail_add_rate, c.do_secondary_trail, e.trail_decay_modifier
+                    e.name,
+                    c.name,
+                    e.weapon_color_trail_textures.len(),
+                    c.trail_texture,
+                    c.trail_decay
+                        .as_ref()
+                        .map(|d| d.read_ranged(0.0, 0.0, 1.0, &mut 1, 0.0)),
+                    c.trail_add_rate,
+                    c.do_secondary_trail,
+                    e.trail_decay_modifier
                 );
                 trailed += usize::from(peak > 0);
             }
@@ -1578,7 +1812,11 @@ mod tests {
     #[test]
     fn trails_follow_the_particle_then_fade_after_it_dies() {
         let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "100"), ("LinkChildren", "true")],
+            &[
+                ("NumberToEmit", "1"),
+                ("EmitFrequency", "100"),
+                ("LinkChildren", "true"),
+            ],
             &[
                 ("ParticleType", "BILLBOARD_POINT"),
                 ("Buoyancy", "1"),
@@ -1615,7 +1853,10 @@ mod tests {
         let tail = r.colors[0];
         assert!(tail[0] > 0.5 && tail[3] < 0.5, "{tail:?}");
         let last = Vec3::from(r.positions[r.positions.len() - 2]);
-        assert!((last.z - f.pos.z * FX_TO_METRES).abs() < 1e-3 && (last.x - 0.1).abs() < 1e-3, "{last:?}");
+        assert!(
+            (last.z - f.pos.z * FX_TO_METRES).abs() < 1e-3 && (last.x - 0.1).abs() < 1e-3,
+            "{last:?}"
+        );
         // The particle dies at 1 s. Its trail stays behind, fading, until its
         // points expire (0.25 s) or 1.5 s pass, whichever is first.
         while clock < 1.08 {
@@ -1650,11 +1891,25 @@ mod tests {
 
     #[test]
     fn quads_are_twice_the_size_wide() {
-        let t = tree(&[], &[("ParticleType", "BILLBOARD_POINT"), ("Size2D", "0.1"), ("LifeSpan", "1")]);
+        let t = tree(
+            &[],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("Size2D", "0.1"),
+                ("LifeSpan", "1"),
+            ],
+        );
         let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
         sim.update(0.05, 0.05, frame(), Vec3::new(0.0, 0.0, 30.0), false);
         let mut r = Ribbon::default();
-        sim.draw(0.05, 0.05, frame(), Vec3::new(0.0, 0.0, 30.0), Quat::IDENTITY, &mut r);
+        sim.draw(
+            0.05,
+            0.05,
+            frame(),
+            Vec3::new(0.0, 0.0, 30.0),
+            Quat::IDENTITY,
+            &mut r,
+        );
         // The first step emits once on start and once in the step loop.
         assert_eq!(r.positions.len(), 8);
         let width = r.positions[1][0] - r.positions[0][0];
@@ -1671,10 +1926,15 @@ mod tests {
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
+        let source = swtor_world::catalog::InstallSource {
+            install: &install,
+            catalog: &catalog,
+        };
         let table = swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
-        let mut fxs: Vec<(String, Vec<(String, String)>)> =
-            vec![("abilities/sith_inquisitor/si_electrocute_target_01".into(), Vec::new())];
+        let mut fxs: Vec<(String, Vec<(String, String)>)> = vec![(
+            "abilities/sith_inquisitor/si_electrocute_target_01".into(),
+            Vec::new(),
+        )];
         for abl_name in [
             "abl.sith_inquisitor.force_storm",
             "abl.sith_inquisitor.force_barrier",
@@ -1686,7 +1946,8 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields).with_effects(&source);
+            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+                .with_effects(&source);
             for p in swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
@@ -1695,7 +1956,8 @@ mod tests {
         }
         let mut drawn = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params) else {
+            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params)
+            else {
                 eprintln!("{fx}: does not resolve");
                 continue;
             };
@@ -1704,36 +1966,66 @@ mod tests {
                     eprintln!("{fx} / {}: no particle file", e.name);
                     continue;
                 };
-                let kind = tree.child.as_ref().map(|c| format!("{:?}", c.spec.particle_type));
+                let kind = tree
+                    .child
+                    .as_ref()
+                    .map(|c| format!("{:?}", c.spec.particle_type));
                 match simulated_kind(tree) {
                     Some(ParticleKind::Billboard) => {}
                     Some(ParticleKind::Model) => {
-                        let mut sim = EmitterSim::new(tree.clone(), 0.0, 7, e.lifespan_modifier, e.tint);
+                        let mut sim =
+                            EmitterSim::new(tree.clone(), 0.0, 7, e.lifespan_modifier, e.tint);
                         let mut out = Vec::new();
                         let (mut peak, mut clock) = (0usize, 0.0);
                         for _ in 0..120 {
                             clock += 1.0 / 60.0;
-                            sim.update(1.0 / 60.0, clock, frame(), Vec3::new(0.0, 0.0, 30.0), false);
+                            sim.update(
+                                1.0 / 60.0,
+                                clock,
+                                frame(),
+                                Vec3::new(0.0, 0.0, 30.0),
+                                false,
+                            );
                             sim.models(clock, frame(), Vec3::new(0.0, 0.0, 30.0), &mut out);
                             peak = peak.max(out.len());
                         }
-                        eprintln!("{fx} / {}: {} -> model particles, peak {peak}, {} materials", e.name, tree.path, e.particle_model_materials.len());
+                        eprintln!(
+                            "{fx} / {}: {} -> model particles, peak {peak}, {} materials",
+                            e.name,
+                            tree.path,
+                            e.particle_model_materials.len()
+                        );
                         drawn += usize::from(peak > 0);
                         continue;
                     }
                     Some(ParticleKind::Effect) => {
-                        let mut sim = EmitterSim::new(tree.clone(), 0.0, 7, e.lifespan_modifier, e.tint);
+                        let mut sim =
+                            EmitterSim::new(tree.clone(), 0.0, 7, e.lifespan_modifier, e.tint);
                         let (mut born, mut clock) = (0usize, 0.0);
                         for _ in 0..120 {
                             clock += 1.0 / 60.0;
-                            sim.update(1.0 / 60.0, clock, frame(), Vec3::new(0.0, 0.0, 30.0), false);
+                            sim.update(
+                                1.0 / 60.0,
+                                clock,
+                                frame(),
+                                Vec3::new(0.0, 0.0, 30.0),
+                                false,
+                            );
                             born += sim.take_events().0.len();
                         }
-                        eprintln!("{fx} / {}: {} -> nested effect started {born} times, resolved {}", e.name, tree.path, e.particle_fx.is_some());
+                        eprintln!(
+                            "{fx} / {}: {} -> nested effect started {born} times, resolved {}",
+                            e.name,
+                            tree.path,
+                            e.particle_fx.is_some()
+                        );
                         continue;
                     }
                     None => {
-                        eprintln!("{fx} / {}: {} -> {kind:?}, not simulated", e.name, tree.path);
+                        eprintln!(
+                            "{fx} / {}: {} -> {kind:?}, not simulated",
+                            e.name, tree.path
+                        );
                         continue;
                     }
                 }
@@ -1744,7 +2036,14 @@ mod tests {
                 for _ in 0..120 {
                     clock += 1.0 / 60.0;
                     sim.update(1.0 / 60.0, clock, frame(), Vec3::new(0.0, 0.0, 30.0), false);
-                    sim.draw(1.0 / 60.0, clock, frame(), Vec3::new(0.0, 0.0, 30.0), Quat::IDENTITY, &mut r);
+                    sim.draw(
+                        1.0 / 60.0,
+                        clock,
+                        frame(),
+                        Vec3::new(0.0, 0.0, 30.0),
+                        Quat::IDENTITY,
+                        &mut r,
+                    );
                     peak = peak.max(r.positions.len() / 4);
                     for q in r.positions.chunks(4) {
                         max_w = max_w.max(Vec3::from(q[0]).distance(Vec3::from(q[1])));
@@ -1803,7 +2102,14 @@ mod tests {
         sim.update(0.1, 0.1, f, Vec3::new(0.0, 0.0, 5.0), false);
 
         let mut r1 = Ribbon::default();
-        sim.draw(0.1, 0.1, f, Vec3::new(0.0, 0.0, 5.0), Quat::IDENTITY, &mut r1);
+        sim.draw(
+            0.1,
+            0.1,
+            f,
+            Vec3::new(0.0, 0.0, 5.0),
+            Quat::IDENTITY,
+            &mut r1,
+        );
         let mut r2 = Ribbon::default();
         sim.draw(
             0.1,
@@ -1820,4 +2126,197 @@ mod tests {
         );
     }
 
+    fn make_test_ribbon(vertex_count: usize) -> Ribbon {
+        let mut r = Ribbon::default();
+        for i in 0..vertex_count {
+            r.positions.push([i as f32 * 0.1, 0.5, 0.0]);
+            r.normals.push([0.0, 1.0, 0.0]);
+            r.uvs.push([0.0, 1.0]);
+            r.colors.push([1.0, 0.5, 0.25, 1.0]);
+        }
+        let quads = vertex_count / 4;
+        for q in 0..quads {
+            let b = (q * 4) as u32;
+            r.indices
+                .extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+        r
+    }
+
+    #[test]
+    fn upload_ribbon_preserves_asset_id_across_growth_and_shrink() {
+        use bevy::ecs::system::SystemState;
+        use bevy::mesh::{Indices, VertexAttributeValues};
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        let handle = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(super::super::lightning::empty_ribbon_mesh());
+        let initial_id = handle.id();
+        let ent = world
+            .spawn((Mesh3d(handle.clone()), Visibility::Hidden))
+            .id();
+        let mut vert_count = 0usize;
+
+        let mut state: SystemState<(Commands, ResMut<Assets<Mesh>>)> = SystemState::new(&mut world);
+        for count in [0usize, 32, 16, 64] {
+            let ribbon = make_test_ribbon(count);
+            {
+                let (mut commands, mut meshes) = state.get_mut(&mut world).unwrap();
+                upload_ribbon(
+                    &mut commands,
+                    &mut meshes,
+                    ent,
+                    &handle,
+                    &mut vert_count,
+                    &ribbon,
+                );
+            }
+            state.apply(&mut world);
+
+            assert_eq!(handle.id(), initial_id);
+            let meshes = world.resource::<Assets<Mesh>>();
+            let mesh = meshes.get(&handle).expect("ribbon mesh exists");
+            let Some(VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("missing positions");
+            };
+            let Some(Indices::U32(idx)) = mesh.indices() else {
+                panic!("missing indices");
+            };
+            assert!(pos.len() >= count.max(3));
+            assert_eq!(idx.len() % 3, 0);
+            assert!(idx.iter().all(|&i| (i as usize) < pos.len()));
+        }
+    }
+
+    #[test]
+    fn model_particle_material_pool_bounds_assets_and_isolates_colors() {
+        use fmt_swtor::fxparticle::ParticleType;
+
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.06")],
+            &[
+                ("ParticleType", "GRANNY"),
+                ("LifeSpan", "0.16"),
+                ("DiffuseColor", "[0.0:#1,0,0,1:L][1.0:#0,0,1,0.2:L]O"),
+            ],
+        );
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+
+        let node_ent = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let mesh_handle = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(0.1, 0.1, 0.1)));
+        let sys_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(super::super::lightning::empty_ribbon_mesh());
+        let template = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+
+        assert_eq!(
+            ParticleKind::of(&t),
+            Some(ParticleKind::Model),
+            "test fixture must resolve to ParticleKind::Model"
+        );
+        assert_eq!(
+            t.child.as_ref().unwrap().spec.particle_type,
+            ParticleType::Granny
+        );
+
+        let sys_ent = world
+            .spawn((
+                Mesh3d(sys_mesh.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                FxParticleSystem {
+                    sim: EmitterSim::new(t, f64::NAN, 7, 1.0, [1.0; 4]),
+                    node: node_ent,
+                    mesh: sys_mesh,
+                    vert_count: 0,
+                    model: Some(ModelParts {
+                        slots: vec![ModelMeshSlot {
+                            mesh: mesh_handle,
+                            template,
+                            free_materials: Vec::new(),
+                        }],
+                    }),
+                    effect: None,
+                    live: std::collections::HashMap::new(),
+                    trail: None,
+                    stopped: false,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+
+        let mut peak_live = 0usize;
+        let mut total_born = 0usize;
+        let mut prev_ids = std::collections::HashSet::new();
+        let mut saw_distinct_concurrent_colors = false;
+
+        for _ in 0..150 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(&mut world);
+
+            let sys = world
+                .get::<FxParticleSystem>(sys_ent)
+                .expect("particle system alive");
+            for &id in sys.live.keys() {
+                if prev_ids.insert(id) {
+                    total_born += 1;
+                }
+            }
+            peak_live = peak_live.max(sys.live.len());
+
+            if sys.live.len() >= 2 {
+                let mats = world.resource::<Assets<StandardMaterial>>();
+                let colors: Vec<[f32; 4]> = sys
+                    .live
+                    .values()
+                    .filter_map(|(_, slot_mats)| slot_mats.first())
+                    .filter_map(|(_, h)| mats.get(h))
+                    .map(|m| m.base_color.to_srgba().to_f32_array())
+                    .collect();
+                if colors.len() >= 2
+                    && colors.windows(2).any(|w| {
+                        (w[0][0] - w[1][0]).abs() > 0.05 || (w[0][2] - w[1][2]).abs() > 0.05
+                    })
+                {
+                    saw_distinct_concurrent_colors = true;
+                }
+            }
+        }
+
+        let mat_count = world.resource::<Assets<StandardMaterial>>().len();
+        assert!(
+            total_born >= 25,
+            "expected >= 25 particles spawned over 2.5s, got {total_born}"
+        );
+        assert!(
+            peak_live >= 2 && peak_live <= 6,
+            "unexpected peak_live={peak_live}"
+        );
+        assert!(
+            mat_count <= 1 + peak_live,
+            "StandardMaterial pool leaked handles: mat_count={mat_count}, peak_live={peak_live}, total_born={total_born}"
+        );
+        assert!(
+            saw_distinct_concurrent_colors,
+            "concurrent live model particles did not preserve distinct base_color values"
+        );
+    }
 }

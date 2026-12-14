@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
-use swtor_world::fx::{NodeRef, 
-    AttachTarget, FxTimerType, FxTrigger, ResolvedArc, ResolvedFx, ResolvedModelFader,
+use swtor_world::fx::{
+    AttachTarget, FxTimerType, FxTrigger, NodeRef, ResolvedArc, ResolvedFx, ResolvedModelFader,
     ResolvedTransformer,
 };
 use viewer::state::{Game, SharedInstall, Walk};
@@ -59,7 +59,10 @@ pub(super) enum ActionKind {
 
 impl ActionKind {
     /// The start conditions of the node this action starts, if it starts one.
-    pub(super) fn gate<'a>(&self, spec: &'a ResolvedFx) -> Option<&'a fmt_swtor::fxspec::StartGate> {
+    pub(super) fn gate<'a>(
+        &self,
+        spec: &'a ResolvedFx,
+    ) -> Option<&'a fmt_swtor::fxspec::StartGate> {
         Some(match *self {
             ActionKind::StartGroup(i) => &spec.groups.get(i)?.gate,
             ActionKind::StartDummy(i) => &spec.dummies.get(i)?.gate,
@@ -128,14 +131,366 @@ fn next_fire(deadline: f32, now: f32, period: f32) -> f32 {
     deadline + late + (period - late % period)
 }
 
-pub(super) fn build_group_names(spec: &ResolvedFx) -> HashSet<String> {
-    spec.groups
-        .iter()
-        .filter(|g| !g.name.is_empty())
-        .map(|g| g.name.to_ascii_lowercase())
-        .collect()
+pub(super) fn build_group_names(spec: &ResolvedFx) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for g in &spec.groups {
+        if !g.name.is_empty()
+            && !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&g.name))
+        {
+            out.push(g.name.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
+/// Per-instance runtime overrides resolved from `ResolvedFx::implicit_bindings`
+/// so `FxInstance::spec` (`Arc<ResolvedFx>`) remains strictly immutable.
+#[derive(Default)]
+pub(super) struct FxInstanceOverrides {
+    pub(super) extra_conditions: Vec<(String, String)>,
+    pub(super) start_delays: HashMap<(u8, usize), f32>,
+    pub(super) stop_delays: HashMap<(u8, usize), f32>,
+    pub(super) group_fire_rates: HashMap<usize, f32>,
+    pub(super) group_timeouts: HashMap<usize, f32>,
+    pub(super) emitter_lifespans: HashMap<usize, f32>,
+    pub(super) emitter_tr: HashMap<usize, (Option<f32>, Option<f32>)>,
+    pub(super) model_tr: HashMap<usize, (Option<f32>, Option<f32>)>,
+    pub(super) projector_tr: HashMap<usize, (Option<f32>, Option<f32>)>,
+    pub(super) transformer_tr: HashMap<usize, (Option<f32>, Option<f32>)>,
+    pub(super) arc_tr: HashMap<usize, (Option<f32>, Option<f32>)>,
+}
+
+impl FxInstanceOverrides {
+    #[inline]
+    fn start_delay(&self, kind: u8, idx: usize, authored: f32) -> f32 {
+        if self.start_delays.is_empty() {
+            authored
+        } else {
+            self.start_delays
+                .get(&(kind, idx))
+                .copied()
+                .unwrap_or(authored)
+        }
+    }
+
+    #[inline]
+    fn stop_delay(&self, kind: u8, idx: usize, authored: f32) -> f32 {
+        if self.stop_delays.is_empty() {
+            authored
+        } else {
+            self.stop_delays
+                .get(&(kind, idx))
+                .copied()
+                .unwrap_or(authored)
+        }
+    }
+
+    #[inline]
+    fn group_fire_rate(&self, idx: usize, authored: f32) -> f32 {
+        if self.group_fire_rates.is_empty() {
+            authored
+        } else {
+            self.group_fire_rates.get(&idx).copied().unwrap_or(authored)
+        }
+    }
+
+    #[inline]
+    fn group_time_out(&self, idx: usize, authored: f32) -> f32 {
+        if self.group_timeouts.is_empty() {
+            authored
+        } else {
+            self.group_timeouts.get(&idx).copied().unwrap_or(authored)
+        }
+    }
+
+    #[inline]
+    fn emitter_lifespan(&self, idx: usize) -> Option<f32> {
+        if self.emitter_lifespans.is_empty() {
+            None
+        } else {
+            self.emitter_lifespans.get(&idx).copied()
+        }
+    }
+
+    fn apply_implicit_bindings(
+        &mut self,
+        spec: &ResolvedFx,
+        travel_time: Option<f32>,
+        target_range_he: Option<f32>,
+        weapon_color: Option<&str>,
+    ) {
+        use fmt_swtor::gom::epp::ImplicitVar;
+        for (name, var) in &spec.implicit_bindings {
+            let val: String = match var {
+                ImplicitVar::EffectCharges => "1".to_string(),
+                ImplicitVar::TargetRange => match target_range_he.filter(|&r| r > 0.01) {
+                    Some(r) => format!("{r:.3}"),
+                    None => continue,
+                },
+                ImplicitVar::WeaponSocketMelee => "rightweapon".to_string(),
+                ImplicitVar::WeaponSocketRanged => "fx_muzzle".to_string(),
+                ImplicitVar::ServerTravelTime => match travel_time.filter(|&t| t > 0.01) {
+                    Some(t) => format!("{t:.3}"),
+                    None => continue,
+                },
+                ImplicitVar::PrimaryMeleeData | ImplicitVar::SecondaryMeleeData => weapon_color
+                    .map(str::to_ascii_uppercase)
+                    .unwrap_or_default(),
+                ImplicitVar::PrimaryRangedData | ImplicitVar::SecondaryRangedData => String::new(),
+                ImplicitVar::ResultNumber => "1".to_string(),
+                ImplicitVar::TrooperAmmoType | ImplicitVar::SeekerDroidRangeScale => continue,
+            };
+            let key = name.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let v = val.trim();
+            if !key.starts_with('@') {
+                if !spec.condition_values.iter().any(|(ck, _)| ck == key)
+                    && !self.extra_conditions.iter().any(|(ck, _)| ck == key)
+                {
+                    self.extra_conditions.push((key.to_string(), v.to_string()));
+                }
+                continue;
+            }
+            let secs = fmt_swtor::fxspec::parse_duration(v).or_else(|| v.parse::<f32>().ok());
+            let record_delays =
+                |start_map: &mut HashMap<(u8, usize), f32>,
+                 stop_map: &mut HashMap<(u8, usize), f32>,
+                 kind: u8,
+                 idx: usize,
+                 gate: &fmt_swtor::fxspec::StartGate| {
+                    match gate.bound_field(key) {
+                        Some("_fxStartDelay") => {
+                            if let Some(d) = secs {
+                                start_map.insert((kind, idx), d);
+                            }
+                        }
+                        Some("_fxStopDelay") => {
+                            if let Some(d) = secs {
+                                stop_map.insert((kind, idx), d);
+                            }
+                        }
+                        _ => {}
+                    }
+                };
+            let record_tr = |map: &mut HashMap<usize, (Option<f32>, Option<f32>)>,
+                             idx: usize,
+                             tr: &ResolvedTransformer| {
+                match tr.gate.bound_field(key) {
+                    Some("_trDuration") | Some("_fxDuration") => {
+                        if let Some(d) = secs {
+                            map.entry(idx).or_default().0 = Some(d.max(0.0));
+                        }
+                    }
+                    Some("_fxStartDelay") => {
+                        if let Some(d) = secs {
+                            map.entry(idx).or_default().1 = Some(d);
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            for (i, g) in spec.groups.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_GRP,
+                    i,
+                    &g.gate,
+                );
+                match g.gate.bound_field(key) {
+                    Some("_fxFireRate") => {
+                        if let Some(d) = secs {
+                            self.group_fire_rates.insert(i, d);
+                        }
+                    }
+                    Some("_fxTimeOut") => {
+                        if let Some(d) = secs {
+                            self.group_timeouts.insert(i, d);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (i, e) in spec.emitters.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_EMT,
+                    i,
+                    &e.gate,
+                );
+                if e.gate.bound_field(key) == Some("_fxParticleLifeSpanModifier")
+                    && let Some(m) = v.parse::<f32>().ok().filter(|m| *m > 0.0)
+                {
+                    self.emitter_lifespans.insert(i, m);
+                }
+                if let Some(tr) = &e.transformer {
+                    record_tr(&mut self.emitter_tr, i, tr);
+                }
+            }
+            for (i, m) in spec.models.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_MOD,
+                    i,
+                    &m.gate,
+                );
+                if let Some(tr) = &m.transformer {
+                    record_tr(&mut self.model_tr, i, tr);
+                }
+            }
+            for (i, p) in spec.projectors.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_PRJ,
+                    i,
+                    &p.gate,
+                );
+                if let Some(tr) = &p.transformer {
+                    record_tr(&mut self.projector_tr, i, tr);
+                }
+            }
+            for (i, l) in spec.lights.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_LGT,
+                    i,
+                    &l.gate,
+                );
+            }
+            for (i, z) in spec.lightning.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_ZAP,
+                    i,
+                    &z.gate,
+                );
+            }
+            for (i, s) in spec.sounds.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_SND,
+                    i,
+                    &s.gate,
+                );
+            }
+            for (i, d) in spec.dummies.iter().enumerate() {
+                record_delays(
+                    &mut self.start_delays,
+                    &mut self.stop_delays,
+                    FIRED_DUM,
+                    i,
+                    &d.gate,
+                );
+            }
+            for (i, a) in spec.attachers.iter().enumerate() {
+                if a.gate.bound_field(key) == Some("_fxStartDelay")
+                    && let Some(d) = secs
+                {
+                    self.start_delays.insert((FIRED_ATT, i), d);
+                }
+            }
+            for (i, f) in spec.model_faders.iter().enumerate() {
+                if f.gate.bound_field(key) == Some("_fxStartDelay")
+                    && let Some(d) = secs
+                {
+                    self.start_delays.insert((FIRED_MF, i), d);
+                }
+            }
+            for (i, tr) in spec.transformers.iter().enumerate() {
+                record_tr(&mut self.transformer_tr, i, tr);
+                if let Some(&(_, Some(sd))) = self.transformer_tr.get(&i) {
+                    self.start_delays.insert((FIRED_TR, i), sd);
+                }
+            }
+            for (i, arc) in spec.arcs.iter().enumerate() {
+                match arc.gate.bound_field(key) {
+                    Some("_fxDuration") | Some("_trDuration") => {
+                        if let Some(d) = secs {
+                            self.arc_tr.entry(i).or_default().0 = Some(d.max(0.0));
+                        }
+                    }
+                    Some("_fxStartDelay") => {
+                        if let Some(d) = secs {
+                            self.arc_tr.entry(i).or_default().1 = Some(d);
+                            self.start_delays.insert((FIRED_ARC, i), d);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn gate_passes(
+    gate: &fmt_swtor::fxspec::StartGate,
+    spec_vals: &[(String, String)],
+    extra_vals: &[(String, String)],
+) -> bool {
+    if !gate.check_dyn_data {
+        return true;
+    }
+    gate.conditions.iter().all(|(k, want)| {
+        spec_vals
+            .iter()
+            .chain(extra_vals.iter())
+            .find(|(vk, _)| vk == k)
+            .is_some_and(|(_, v)| v == want)
+    })
+}
+
+fn apply_tr_override(
+    transformers: &mut [ActiveTransformer],
+    start_idx: usize,
+    ovr: Option<(Option<f32>, Option<f32>)>,
+) {
+    let Some((dur, sd)) = ovr else {
+        return;
+    };
+    for at in &mut transformers[start_idx..] {
+        if let Some(d) = dur {
+            at.tr.duration = d;
+        }
+        if let Some(s) = sd {
+            at.tr.start_delay = s;
+        }
+    }
+}
+
+#[inline]
+fn make_lower<'a>(buf: &'a mut String, s: &str) -> &'a str {
+    buf.clear();
+    buf.push_str(s);
+    buf.make_ascii_lowercase();
+    buf.as_str()
+}
+
+/// Reusable scratch buffers for [`step_fx_instances`] so steady-state ticks
+/// avoid per-frame temporary `Vec` and lowercase key `String` allocations.
+#[derive(Default)]
+pub struct FxStepScratch {
+    events: Vec<FxEvent>,
+    due: Vec<ActionKind>,
+    fired_groups: Vec<(String, Option<u32>)>,
+    timed_out: Vec<String>,
+    arrived: Vec<String>,
+    tr_ended: Vec<String>,
+    tr_events: Vec<FxEvent>,
+    arcs_ended: Vec<(String, String)>,
+    arc_apex_events: Vec<String>,
+    fader_events: Vec<FxEvent>,
+    key_buf: String,
+}
 
 pub(super) struct ActiveTransformer {
     pub(super) entity: Entity,
@@ -209,7 +564,10 @@ pub struct FxInstance {
     /// A projectile launch the script asked for, done on the effect's first
     /// step (see [`super::place::LaunchOrder`]).
     pub(super) launch: Option<super::place::LaunchOrder>,
-    pub(super) carrier_flight: Option<(crate::projectile_oracle::ProjectileTransactionId, Option<Entity>)>,
+    pub(super) carrier_flight: Option<(
+        crate::projectile_oracle::ProjectileTransactionId,
+        Option<Entity>,
+    )>,
     /// World transforms of nodes spawned this frame, whose
     /// `GlobalTransform` is not computed yet. Cleared every frame.
     pub(super) spawn_world: HashMap<Entity, GlobalTransform>,
@@ -218,7 +576,7 @@ pub struct FxInstance {
     pub(super) nodes: HashMap<String, Entity>,
     pub(super) node_materials: HashMap<String, Handle<StandardMaterial>>,
     pub(super) fired: HashSet<(u8, u16)>,
-    pub(super) group_names: HashSet<String>,
+    pub(super) group_names: Vec<String>,
     pub(super) events: Vec<FxEvent>,
     pub(super) group_timeouts: Vec<(String, f32)>,
     /// Running group fire-rate timers: name, next fire age, rate, timer type
@@ -244,7 +602,8 @@ pub struct FxInstance {
     pub(super) arcs: Vec<ActiveArc>,
     pub(super) faders: Vec<ActiveFader>,
     pub(super) owned: Vec<Entity>,
-    pub(super) debris_picks: HashMap<(String, String), usize>,
+    pub(super) debris_skip: Vec<bool>,
+    pub(super) overrides: FxInstanceOverrides,
 }
 
 impl FxInstance {
@@ -288,7 +647,7 @@ pub(super) fn trigger_matches(
     owner_name: &str,
     event: &FxEvent,
     master_name: &str,
-    group_names: &HashSet<String>,
+    group_names: &[String],
     want_tick: u32,
 ) -> bool {
     match (trigger, event) {
@@ -300,7 +659,9 @@ pub(super) fn trigger_matches(
                     || owner_name.eq_ignore_ascii_case("root")
                     || owner_name.eq_ignore_ascii_case("main")
                     || (!master_name.is_empty() && owner_name.eq_ignore_ascii_case(master_name))
-                    || !group_names.contains(&owner_name.to_ascii_lowercase())
+                    || !group_names
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(owner_name))
             } else {
                 (!master_name.is_empty() && t.eq_ignore_ascii_case(master_name))
                     || (master_name.is_empty()
@@ -376,9 +737,9 @@ pub(super) fn trigger_matches(
     }
 }
 
-/// Computes random-debris group picks so groups with >= 4 models stacked on the
-/// same attach node (e.g. `g_DebrisChunk`) pick one model per cast instead of all.
-pub(super) fn build_debris_picks(spec: &ResolvedFx, seed: u32) -> HashMap<(String, String), usize> {
+/// Computes random-debris group skip mask so groups with >= 4 models stacked on
+/// the same attach node (e.g. `g_DebrisChunk`) pick one model per cast instead of all.
+pub(super) fn build_debris_skip(spec: &ResolvedFx, seed: u32) -> Vec<bool> {
     let mut buckets: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (idx, m) in spec.models.iter().enumerate() {
         let Some(attach_node) = m.attach_to_node.as_deref().filter(|s| !s.is_empty()) else {
@@ -390,14 +751,21 @@ pub(super) fn build_debris_picks(spec: &ResolvedFx, seed: u32) -> HashMap<(Strin
         );
         buckets.entry(key).or_default().push(idx);
     }
-    let mut picks = HashMap::new();
-    for (key, indices) in buckets {
+    let mut skip = Vec::new();
+    for (_, indices) in buckets {
         if indices.len() >= 4 {
+            if skip.is_empty() {
+                skip.resize(spec.models.len(), false);
+            }
             let chosen = indices[(seed as usize) % indices.len()];
-            picks.insert(key, chosen);
+            for idx in indices {
+                if idx != chosen {
+                    skip[idx] = true;
+                }
+            }
         }
     }
-    picks
+    skip
 }
 
 /// Starts the script runs of this frame's ability cues, and ends the caster
@@ -499,10 +867,10 @@ pub(super) fn spawn_cue_effect(
     // hold it, so it is removed as soon as it has started: its sounds keep
     // playing, and its visual nodes go with it. These are the voice and
     // weapon carriers and the effects of a run's end steps.
-    let authored_timeout = spec.master_timeout_authored > 0.0
-        && spec.master_timeout == spec.master_timeout_authored;
+    let authored_timeout =
+        spec.master_timeout_authored > 0.0 && spec.master_timeout == spec.master_timeout_authored;
     let remove_once_started = appearance.is_none() && !authored_timeout;
-    let debris_picks = build_debris_picks(&spec, seed);
+    let debris_skip = build_debris_skip(&spec, seed);
     let mut initial_events = Vec::new();
     let started = start_delay <= 0.0;
     if started {
@@ -523,55 +891,56 @@ pub(super) fn spawn_cue_effect(
     let group_names = build_group_names(&spec);
     commands
         .spawn(FxInstance {
-        spec,
-        owner_caster: cue.caster,
-        caster: fx_caster,
-        target: fx_target,
-        ability: cue.ability,
-        appearance,
-        saw_arrival: false,
-        anchor_override: None,
-        ground_pos: cue.ground_pos,
-        age: 0.0,
-        master_next_fire: f32::NAN,
-        tick_count: 0,
-        oneshot_fired: false,
-        sounds_started: HashSet::new(),
-        start_delay,
-        started,
-        implicit_applied: false,
-        lost_target_fired: false,
-        max_age: f32::INFINITY,
-        target_bone_override,
-        target_entity: None,
-        nodes: HashMap::new(),
-        caster_bone_override: None,
-        carrier: None,
-        carrier_flight: None,
-        launch: None,
-        spawn_world: HashMap::new(),
-        node_emitters: HashMap::new(),
-        node_materials: HashMap::new(),
-        fired: HashSet::new(),
-        group_names,
-        events: initial_events,
-        group_timeouts: Vec::new(),
-        group_fire: Vec::new(),
-        groups_stopped: HashSet::new(),
-        master_stop_fired: false,
-        master_stopped: false,
-        master_destroy_at: None,
-        master_timed_out: false,
-        remove_once_started,
-        pending: Vec::new(),
-        movers: Vec::new(),
-        transformers: Vec::new(),
-        arcs: Vec::new(),
-        faders: Vec::new(),
-        owned: Vec::new(),
-        debris_picks,
-    })
-    .id()
+            spec,
+            owner_caster: cue.caster,
+            caster: fx_caster,
+            target: fx_target,
+            ability: cue.ability,
+            appearance,
+            saw_arrival: false,
+            anchor_override: None,
+            ground_pos: cue.ground_pos,
+            age: 0.0,
+            master_next_fire: f32::NAN,
+            tick_count: 0,
+            oneshot_fired: false,
+            sounds_started: HashSet::new(),
+            start_delay,
+            started,
+            implicit_applied: false,
+            lost_target_fired: false,
+            max_age: f32::INFINITY,
+            target_bone_override,
+            target_entity: None,
+            nodes: HashMap::new(),
+            caster_bone_override: None,
+            carrier: None,
+            carrier_flight: None,
+            launch: None,
+            spawn_world: HashMap::new(),
+            node_emitters: HashMap::new(),
+            node_materials: HashMap::new(),
+            fired: HashSet::new(),
+            group_names,
+            events: initial_events,
+            group_timeouts: Vec::new(),
+            group_fire: Vec::new(),
+            groups_stopped: HashSet::new(),
+            master_stop_fired: false,
+            master_stopped: false,
+            master_destroy_at: None,
+            master_timed_out: false,
+            remove_once_started,
+            pending: Vec::new(),
+            movers: Vec::new(),
+            transformers: Vec::new(),
+            arcs: Vec::new(),
+            faders: Vec::new(),
+            owned: Vec::new(),
+            debris_skip,
+            overrides: FxInstanceOverrides::default(),
+        })
+        .id()
 }
 
 /// Spawns a weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on an anchor
@@ -644,7 +1013,8 @@ pub fn spawn_weapon_fx(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
-            debris_picks: HashMap::new(),
+            debris_skip: Vec::new(),
+            overrides: FxInstanceOverrides::default(),
         })
         .id();
     Some(id)
@@ -691,8 +1061,11 @@ pub fn step_fx_instances(
     children: Query<&Children>,
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mut instances: Query<(Entity, &mut FxInstance, Has<FxStopNow>)>,
+    mut scratch: Local<FxStepScratch>,
 ) {
     let dt = time.delta_secs();
+    let scratch = &mut *scratch;
+    cache.drain_prewarm(install.as_deref(), &mut images, &mut meshes);
     let (cam_pos, cam_fov) =
         super::view_camera(cameras.iter().map(|(xf, proj, main)| ((xf, proj), main)))
             .map(|(xf, proj)| {
@@ -755,7 +1128,14 @@ pub fn step_fx_instances(
         // Nodes spawned last frame have their `GlobalTransform` now.
         inst.spawn_world.clear();
         if let Some(order) = inst.launch.take() {
-            super::place::launch_carrier(&mut commands, &mut inst, order, &bodies, &places, &mut oracle);
+            super::place::launch_carrier(
+                &mut commands,
+                &mut inst,
+                order,
+                &bodies,
+                &places,
+                &mut oracle,
+            );
         }
         inst.age += dt;
         // `stop_world_fx` stops the effect's master group, as the client's
@@ -862,13 +1242,9 @@ pub fn step_fx_instances(
                 .iter()
                 .find(|(_, b, _, _)| b.0 == inst.owner_caster)
                 .and_then(|(_, _, skinned, _)| skinned.and_then(|s| s.weapon_color.as_deref()));
-            let bindings = inst.spec.implicit_bindings.clone();
-            Arc::make_mut(&mut inst.spec).apply_implicit_bindings(
-                &bindings,
-                live_travel,
-                live_range_he,
-                live_color,
-            );
+            let spec = Arc::clone(&inst.spec);
+            inst.overrides
+                .apply_implicit_bindings(&spec, live_travel, live_range_he, live_color);
         }
         let was_started = inst.started;
         if !inst.started {
@@ -934,7 +1310,6 @@ pub fn step_fx_instances(
         // until it stops. A `ONESHOT` master stops itself when the timer
         // fires. A `TICKER` master raises a tick each time it fires. The
         // client ignores `_fxControlScript`, so it plays no part.
-        let master = inst.spec.master_name.clone();
         let rate = inst.spec.master_fire_rate;
         let armed = rate > 0.0
             && matches!(
@@ -950,17 +1325,18 @@ pub fn step_fx_instances(
             }
             if inst.age >= inst.master_next_fire {
                 inst.master_next_fire = next_fire(inst.master_next_fire, inst.age, rate);
+                let master = inst.spec.master_name.clone();
                 if inst.spec.master_timer_type == FxTimerType::OneShot {
                     inst.oneshot_fired = true;
                     let at = inst.age;
                     inst.pending.push(PendingAction {
                         fire_at: at,
-                        kind: ActionKind::StopGroup(master.clone()),
+                        kind: ActionKind::StopGroup(master),
                     });
                 } else {
                     inst.tick_count = inst.tick_count.saturating_add(1);
                     let tc = inst.tick_count;
-                    inst.events.push(FxEvent::Tick(master.clone(), tc));
+                    inst.events.push(FxEvent::Tick(master, tc));
                 }
             }
         }
@@ -969,20 +1345,20 @@ pub fn step_fx_instances(
         // timer fires; a `TICKER` group raises a tick each time, at most once
         // a frame.
         let now_age = inst.age;
-        let mut fired_groups = Vec::new();
+        scratch.fired_groups.clear();
         for (name, next, rate, kind, count) in inst.group_fire.iter_mut() {
             if now_age >= *next {
                 match kind {
                     FxTimerType::Ticker => {
                         *count = count.saturating_add(1);
                         *next = next_fire(*next, now_age, *rate);
-                        fired_groups.push((name.clone(), Some(*count)));
+                        scratch.fired_groups.push((name.clone(), Some(*count)));
                     }
-                    _ => fired_groups.push((name.clone(), None)),
+                    _ => scratch.fired_groups.push((name.clone(), None)),
                 }
             }
         }
-        for (name, tick) in fired_groups {
+        for (name, tick) in scratch.fired_groups.drain(..) {
             match tick {
                 Some(n) => inst.events.push(FxEvent::Tick(name, n)),
                 None => {
@@ -997,10 +1373,10 @@ pub fn step_fx_instances(
 
         // Check group timeouts.
         let now = inst.age;
-        let mut timed_out = Vec::new();
+        scratch.timed_out.clear();
         inst.group_timeouts.retain(|(gname, end_t)| {
             if now >= *end_t {
-                timed_out.push(gname.clone());
+                scratch.timed_out.push(gname.clone());
                 false
             } else {
                 true
@@ -1008,7 +1384,7 @@ pub fn step_fx_instances(
         });
         // The client: a group's timeout only raises its timeout event. It
         // does not stop the group.
-        for g in timed_out {
+        for g in scratch.timed_out.drain(..) {
             inst.events.push(FxEvent::TimedOut(g));
         }
 
@@ -1031,7 +1407,7 @@ pub fn step_fx_instances(
 
         // Step the movers: turn toward the destination and fly a free
         // node there (see `place::step_mover`).
-        let mut arrived = Vec::new();
+        scratch.arrived.clear();
         let mut movers = std::mem::take(&mut inst.movers);
         movers.retain_mut(|m| {
             let Ok(pos) = places.get(m.node).map(GlobalTransform::translation) else {
@@ -1041,7 +1417,7 @@ pub fn step_fx_instances(
             if let Ok(mut tf) = node_transforms.get_mut(m.node)
                 && super::place::step_mover(m, &mut tf, pos, dest_world, dt)
             {
-                arrived.push(m.name.clone());
+                scratch.arrived.push(m.name.clone());
             }
             true
         });
@@ -1049,15 +1425,15 @@ pub fn step_fx_instances(
         // An arrival raises the target-complete event (inferred: the client
         // reads `_fxTolerance` into the mover, but its arrival event was not
         // traced).
-        for name in arrived {
+        for name in scratch.arrived.drain(..) {
             if !name.is_empty() {
                 inst.events.push(FxEvent::TargetComplete(name));
             }
         }
 
         // Advance active `_fxTransformerList` animations on live node entities.
-        let mut tr_ended: Vec<String> = Vec::new();
-        let mut tr_events: Vec<FxEvent> = Vec::new();
+        scratch.tr_ended.clear();
+        scratch.tr_events.clear();
         inst.transformers.retain_mut(|at| {
             let Ok(mut tf) = node_transforms.get_mut(at.entity) else {
                 return false;
@@ -1105,9 +1481,13 @@ pub fn step_fx_instances(
             if res.repeated {
                 at.last_cycle = res.cycle_idx;
                 if !at.tr.name.is_empty() {
-                    tr_events.push(FxEvent::TransformRepeat(at.tr.name.clone()));
+                    scratch
+                        .tr_events
+                        .push(FxEvent::TransformRepeat(at.tr.name.clone()));
                     if res.reversed {
-                        tr_events.push(FxEvent::TransformReverse(at.tr.name.clone()));
+                        scratch
+                            .tr_events
+                            .push(FxEvent::TransformReverse(at.tr.name.clone()));
                     }
                 }
             }
@@ -1121,20 +1501,20 @@ pub fn step_fx_instances(
                 tf.scale = s;
             }
             if res.finished && !at.tr.name.is_empty() {
-                tr_ended.push(at.tr.name.clone());
+                scratch.tr_ended.push(at.tr.name.clone());
             }
             !res.finished
         });
-        inst.events.extend(tr_events);
-        for name in tr_ended {
+        inst.events.extend(scratch.tr_events.drain(..));
+        for name in scratch.tr_ended.drain(..) {
             inst.events.push(FxEvent::TransformStop(name.clone()));
             inst.events.push(FxEvent::TimedOut(name.clone()));
             inst.events.push(FxEvent::Stopped(name));
         }
 
         // Advance active `_fxTransformArcList` parabolic trajectories.
-        let mut arcs_ended: Vec<(String, String)> = Vec::new();
-        let mut arc_apex_events: Vec<String> = Vec::new();
+        scratch.arcs_ended.clear();
+        scratch.arc_apex_events.clear();
         inst.arcs.retain_mut(|aa| {
             let Ok(mut tf) = node_transforms.get_mut(aa.entity) else {
                 return false;
@@ -1148,12 +1528,12 @@ pub fn step_fx_instances(
             if !aa.apex_fired && u >= 0.5 {
                 aa.apex_fired = true;
                 if !aa.arc.name.is_empty() {
-                    arc_apex_events.push(aa.arc.name.clone());
+                    scratch.arc_apex_events.push(aa.arc.name.clone());
                 }
                 if !aa.arc.asset_name.is_empty()
                     && !aa.arc.asset_name.eq_ignore_ascii_case(&aa.arc.name)
                 {
-                    arc_apex_events.push(aa.arc.asset_name.clone());
+                    scratch.arc_apex_events.push(aa.arc.asset_name.clone());
                 }
             }
             let (arc_pos, tangent) =
@@ -1166,16 +1546,18 @@ pub fn step_fx_instances(
                 }
             }
             if u >= 1.0 {
-                arcs_ended.push((aa.arc.name.clone(), aa.arc.asset_name.clone()));
+                scratch
+                    .arcs_ended
+                    .push((aa.arc.name.clone(), aa.arc.asset_name.clone()));
                 false
             } else {
                 true
             }
         });
-        for name in arc_apex_events {
+        for name in scratch.arc_apex_events.drain(..) {
             inst.events.push(FxEvent::TransformArcApex(name));
         }
-        for (arc_name, asset_name) in arcs_ended {
+        for (arc_name, asset_name) in scratch.arcs_ended.drain(..) {
             if !asset_name.is_empty() {
                 inst.events.push(FxEvent::TargetComplete(asset_name));
             }
@@ -1186,7 +1568,7 @@ pub fn step_fx_instances(
         }
 
         // Advance active `_fxModelFaderList` alpha fades.
-        let mut fader_events: Vec<FxEvent> = Vec::new();
+        scratch.fader_events.clear();
         inst.faders.retain_mut(|af| {
             af.age += dt;
             let res = crate::fx_eval::eval_model_fader_step(
@@ -1203,9 +1585,13 @@ pub fn step_fx_instances(
             if res.repeated {
                 af.last_cycle = res.cycle_idx;
                 if !af.fader.name.is_empty() {
-                    fader_events.push(FxEvent::ModelFaderRepeat(af.fader.name.clone()));
+                    scratch
+                        .fader_events
+                        .push(FxEvent::ModelFaderRepeat(af.fader.name.clone()));
                     if res.reversed {
-                        fader_events.push(FxEvent::ModelFaderReverse(af.fader.name.clone()));
+                        scratch
+                            .fader_events
+                            .push(FxEvent::ModelFaderReverse(af.fader.name.clone()));
                     }
                 }
             }
@@ -1214,19 +1600,20 @@ pub fn step_fx_instances(
             }
             !res.finished
         });
-        inst.events.extend(fader_events);
+        inst.events.extend(scratch.fader_events.drain(..));
 
         // Drain events and schedule matching actions (bounded passes to handle chained starts).
         for _pass in 0..8 {
-            let events: Vec<FxEvent> = std::mem::take(&mut inst.events);
-            if events.is_empty() && inst.pending.iter().all(|p| p.fire_at > now) {
+            scratch.events.clear();
+            std::mem::swap(&mut scratch.events, &mut inst.events);
+            if scratch.events.is_empty() && inst.pending.iter().all(|p| p.fire_at > now) {
                 break;
             }
-            let spec = inst.spec.clone();
+            let spec = Arc::clone(&inst.spec);
             let master_name = spec.master_name.as_str();
             let inst_ref = &mut *inst;
             let group_names = &inst_ref.group_names;
-            for ev in &events {
+            for ev in &scratch.events {
                 if matches!(ev, FxEvent::TargetComplete(_) | FxEvent::ProjectileNear(_)) {
                     inst_ref.saw_arrival = true;
                 }
@@ -1263,8 +1650,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_GRP, i, g.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + g.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartGroup(i),
                         });
                     }
@@ -1282,8 +1670,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(stop_key);
+                        let sd = inst_ref.overrides.stop_delay(FIRED_GRP, i, g.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + g.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopGroup(g.name.clone()),
                         });
                     }
@@ -1302,8 +1691,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_DUM, i, d.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + d.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartDummy(i),
                         });
                     }
@@ -1318,26 +1708,16 @@ pub fn step_fx_instances(
                             d.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_DUM, i, d.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + d.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(d.name.clone()),
                         });
                     }
                 }
                 for (i, m) in spec.models.iter().enumerate() {
-                    if !inst_ref.debris_picks.is_empty() {
-                        let pick_key = (
-                            m.owner_name.to_ascii_lowercase(),
-                            m.attach_to_node
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_ascii_lowercase(),
-                        );
-                        if let Some(&chosen) = inst_ref.debris_picks.get(&pick_key)
-                            && chosen != i
-                        {
-                            continue;
-                        }
+                    if inst_ref.debris_skip.get(i).copied().unwrap_or(false) {
+                        continue;
                     }
                     let key = (FIRED_MOD, i as u16);
                     if !inst_ref.fired.contains(&key)
@@ -1352,8 +1732,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_MOD, i, m.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + m.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartModel(i),
                         });
                     }
@@ -1368,8 +1749,9 @@ pub fn step_fx_instances(
                             m.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_MOD, i, m.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + m.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(m.name.clone()),
                         });
                     }
@@ -1391,8 +1773,9 @@ pub fn step_fx_instances(
                         if !repeatable {
                             inst_ref.fired.insert(key);
                         }
+                        let sd = inst_ref.overrides.start_delay(FIRED_EMT, i, e.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + e.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartEmitter(i),
                         });
                     }
@@ -1408,8 +1791,9 @@ pub fn step_fx_instances(
                             e.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_EMT, i, e.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + e.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(e.name.clone()),
                         });
                     }
@@ -1428,8 +1812,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_PRJ, i, p.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + p.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartProjector(i),
                         });
                     }
@@ -1445,8 +1830,9 @@ pub fn step_fx_instances(
                             p.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_PRJ, i, p.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + p.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(p.name.clone()),
                         });
                     }
@@ -1465,8 +1851,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_LGT, i, l.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + l.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartLight(i),
                         });
                     }
@@ -1482,8 +1869,9 @@ pub fn step_fx_instances(
                             l.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_LGT, i, l.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + l.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(l.name.clone()),
                         });
                     }
@@ -1505,8 +1893,9 @@ pub fn step_fx_instances(
                         if !repeatable {
                             inst_ref.fired.insert(key);
                         }
+                        let sd = inst_ref.overrides.start_delay(FIRED_ZAP, i, z.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + z.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartLightning(i),
                         });
                     }
@@ -1522,8 +1911,9 @@ pub fn step_fx_instances(
                             z.stop_tick,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_ZAP, i, z.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + z.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopNode(z.name.clone()),
                         });
                     }
@@ -1542,8 +1932,10 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd =
+                            inst_ref.overrides.start_delay(FIRED_TR, i, t.start_delay) + t.tr_delay;
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + t.start_delay_total(),
+                            fire_at: now + sd,
                             kind: ActionKind::StartTransformer(i),
                         });
                     }
@@ -1562,8 +1954,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_ARC, i, a.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + a.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartArc(i),
                         });
                     }
@@ -1582,8 +1975,11 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref
+                            .overrides
+                            .start_delay(FIRED_ATT, i, att.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + att.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartAttacher(i),
                         });
                     }
@@ -1602,8 +1998,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_MF, i, mf.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + mf.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartModelFader(i),
                         });
                     }
@@ -1624,8 +2021,9 @@ pub fn step_fx_instances(
                         )
                     {
                         inst_ref.fired.insert(key);
+                        let sd = inst_ref.overrides.start_delay(FIRED_SND, i, s.start_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + s.start_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StartSound(i),
                         });
                     }
@@ -1644,8 +2042,9 @@ pub fn step_fx_instances(
                             0,
                         )
                     {
+                        let sd = inst_ref.overrides.stop_delay(FIRED_SND, i, s.stop_delay);
                         inst_ref.pending.push(PendingAction {
-                            fire_at: now + s.stop_delay,
+                            fire_at: now + sd,
                             kind: ActionKind::StopSound(i),
                         });
                     }
@@ -1653,46 +2052,62 @@ pub fn step_fx_instances(
             }
 
             // Execute due pending actions in dependency order (groups -> dummies -> visuals -> modifiers).
-            let mut due = Vec::new();
-            inst.pending.retain(|p| {
-                if p.fire_at <= now {
-                    due.push(p.kind.clone());
-                    false
+            scratch.due.clear();
+            let mut keep = 0;
+            for i in 0..inst.pending.len() {
+                if inst.pending[i].fire_at <= now {
+                    let p = std::mem::replace(
+                        &mut inst.pending[i],
+                        PendingAction {
+                            fire_at: f32::INFINITY,
+                            kind: ActionKind::StartGroup(usize::MAX),
+                        },
+                    );
+                    scratch.due.push(p.kind);
                 } else {
-                    true
+                    if keep != i {
+                        inst.pending.swap(keep, i);
+                    }
+                    keep += 1;
                 }
-            });
-            due.sort_by_key(ActionKind::priority);
+            }
+            inst.pending.truncate(keep);
+            scratch.due.sort_by_key(ActionKind::priority);
 
-            for action in due {
+            for action in scratch.due.drain(..) {
                 // A node whose `_fxStartIF` conditions fail does not start,
                 // and the nodes waiting on its start event never hear it.
-                if action
-                    .gate(&spec)
-                    .is_some_and(|g| !g.passes(&spec.condition_values))
-                {
+                if action.gate(&spec).is_some_and(|g| {
+                    !gate_passes(g, &spec.condition_values, &inst.overrides.extra_conditions)
+                }) {
                     continue;
                 }
                 match action {
                     ActionKind::StartGroup(i) => {
                         let g = &spec.groups[i];
                         if !g.name.is_empty() {
+                            let time_out = inst.overrides.group_time_out(i, g.time_out);
+                            let fire_rate = inst.overrides.group_fire_rate(i, g.fire_rate);
                             inst.events.push(FxEvent::Started(g.name.clone()));
-                            if g.time_out > 0.0 {
-                                inst.group_timeouts.push((g.name.clone(), now + g.time_out));
+                            if time_out > 0.0 {
+                                inst.group_timeouts.push((g.name.clone(), now + time_out));
                             }
                             // `ONESHOT` and `TICKER` groups arm their
                             // fire-rate timer. The client never arms a timer
                             // whose period is 0, so such a group neither
                             // ticks nor stops itself.
-                            if g.fire_rate > 0.0
-                                && matches!(g.timer_type, FxTimerType::OneShot | FxTimerType::Ticker)
+                            if fire_rate > 0.0
+                                && matches!(
+                                    g.timer_type,
+                                    FxTimerType::OneShot | FxTimerType::Ticker
+                                )
                             {
-                                inst.group_fire.retain(|f| !f.0.eq_ignore_ascii_case(&g.name));
+                                inst.group_fire
+                                    .retain(|f| !f.0.eq_ignore_ascii_case(&g.name));
                                 inst.group_fire.push((
                                     g.name.clone(),
-                                    now + g.fire_rate,
-                                    g.fire_rate,
+                                    now + fire_rate,
+                                    fire_rate,
                                     g.timer_type,
                                     0,
                                 ));
@@ -1708,9 +2123,11 @@ pub fn step_fx_instances(
                     }
                     ActionKind::StartModel(i) => {
                         let m = &spec.models[i];
-                        let model_pos = super::place::rough_position(&inst, &m.place, &bodies, &places);
+                        let model_pos =
+                            super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
                         if budget.passes(model_pos, est_radius) {
+                            let prev_tr_len = inst.transformers.len();
                             spawn_model_node(
                                 &mut commands,
                                 &mut inst,
@@ -1724,17 +2141,23 @@ pub fn step_fx_instances(
                                 &bodies,
                                 &places,
                             );
+                            let ovr = inst.overrides.model_tr.get(&i).copied();
+                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                     }
                     ActionKind::StartEmitter(i) => {
                         let e = &spec.emitters[i];
-                        let emitter_pos = super::place::rough_position(&inst, &e.place, &bodies, &places);
+                        let emitter_pos =
+                            super::place::rough_position(&inst, &e.place, &bodies, &places);
                         let est_radius = e.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
                         if budget.passes(emitter_pos, est_radius) {
+                            let prev_tr_len = inst.transformers.len();
+                            let life_ovr = inst.overrides.emitter_lifespan(i);
                             spawn_emitter_node(
                                 &mut commands,
                                 &mut inst,
                                 e,
+                                life_ovr,
                                 install.as_deref(),
                                 &mut cache,
                                 &mut meshes,
@@ -1744,6 +2167,8 @@ pub fn step_fx_instances(
                                 &bodies,
                                 &places,
                             );
+                            let ovr = inst.overrides.emitter_tr.get(&i).copied();
+                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                         // An effect that runs until it is stopped (an NPC's
                         // mission marker, a scene's) keeps its emitters
@@ -1753,9 +2178,11 @@ pub fn step_fx_instances(
                     }
                     ActionKind::StartProjector(i) => {
                         let p = &spec.projectors[i];
-                        let proj_pos = super::place::rough_position(&inst, &p.place, &bodies, &places);
+                        let proj_pos =
+                            super::place::rough_position(&inst, &p.place, &bodies, &places);
                         let est_radius = p.scale.iter().copied().fold(2.0f32, f32::max).max(2.0);
                         if budget.passes(proj_pos, est_radius) {
+                            let prev_tr_len = inst.transformers.len();
                             spawn_projector_node(
                                 &mut commands,
                                 &mut inst,
@@ -1773,11 +2200,14 @@ pub fn step_fx_instances(
                                 &places,
                                 &children,
                             );
+                            let ovr = inst.overrides.projector_tr.get(&i).copied();
+                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                     }
                     ActionKind::StartLight(i) => {
                         let l = &spec.lights[i];
-                        let light_pos = super::place::rough_position(&inst, &l.place, &bodies, &places);
+                        let light_pos =
+                            super::place::rough_position(&inst, &l.place, &bodies, &places);
                         if budget.passes(light_pos, l.range.max(3.0)) {
                             spawn_light_node(&mut commands, &mut inst, l, &bodies, &places);
                         }
@@ -1806,8 +2236,17 @@ pub fn step_fx_instances(
                         }
                     }
                     ActionKind::StartTransformer(i) => {
-                        let tr = spec.transformers[i].clone();
-                        if let Some(&entity) = inst.nodes.get(&tr.asset_name.to_ascii_lowercase()) {
+                        let mut tr = spec.transformers[i].clone();
+                        if let Some(&(dur, sd)) = inst.overrides.transformer_tr.get(&i) {
+                            if let Some(d) = dur {
+                                tr.duration = d;
+                            }
+                            if let Some(s) = sd {
+                                tr.start_delay = s;
+                            }
+                        }
+                        let key = make_lower(&mut scratch.key_buf, &tr.asset_name);
+                        if let Some(&entity) = inst.nodes.get(key) {
                             if !tr.name.is_empty() {
                                 inst.events.push(FxEvent::Started(tr.name.clone()));
                                 inst.events.push(FxEvent::TransformStart(tr.name.clone()));
@@ -1825,9 +2264,17 @@ pub fn step_fx_instances(
                         }
                     }
                     ActionKind::StartArc(i) => {
-                        let arc = spec.arcs[i].clone();
-                        if let Some(&entity) = inst.nodes.get(&arc.asset_name.to_ascii_lowercase())
-                        {
+                        let mut arc = spec.arcs[i].clone();
+                        if let Some(&(dur, sd)) = inst.overrides.arc_tr.get(&i) {
+                            if let Some(d) = dur {
+                                arc.duration = d;
+                            }
+                            if let Some(s) = sd {
+                                arc.start_delay = s;
+                            }
+                        }
+                        let key = make_lower(&mut scratch.key_buf, &arc.asset_name);
+                        if let Some(&entity) = inst.nodes.get(key) {
                             // The arc ends at its target node, or at the
                             // caster's or target's bone. An empty bone uses
                             // the character default, `Bip01`.
@@ -1837,7 +2284,9 @@ pub fn step_fx_instances(
                                 None => NodeRef::Target,
                             };
                             let bones = swtor_world::fx::bone_list(&arc.target_loc_bone);
-                            if let Some(w) = super::place::ref_world(&inst, &r, &bones, &bodies, &places) {
+                            if let Some(w) =
+                                super::place::ref_world(&inst, &r, &bones, &bodies, &places)
+                            {
                                 if !arc.name.is_empty() {
                                     inst.events.push(FxEvent::Started(arc.name.clone()));
                                     inst.events.push(FxEvent::TransformStart(arc.name.clone()));
@@ -1862,8 +2311,8 @@ pub fn step_fx_instances(
                         // the parent's space; with it, it keeps its world
                         // transform.
                         let att = &spec.attachers[i];
-                        let child_key = att.attach_this.to_ascii_lowercase();
-                        if let Some(&child_ent) = inst.nodes.get(&child_key) {
+                        let child_key = make_lower(&mut scratch.key_buf, &att.attach_this);
+                        if let Some(&child_ent) = inst.nodes.get(child_key) {
                             let child_world = super::place::world_of(&inst, child_ent, &places);
                             let r = NodeRef::parse(att.attach_to.trim());
                             let bones = swtor_world::fx::bone_list(&att.attach_bone);
@@ -1878,9 +2327,11 @@ pub fn step_fx_instances(
                                 Some(if att.attach_relative {
                                     child_world.reparented_to(&pw)
                                 } else {
-                                    Transform::from_translation(Vec3::from_array(att.attach_position))
-                                        .with_rotation(rot_deg_yxz(att.attach_rotation))
-                                        .with_scale(child_world.compute_transform().scale)
+                                    Transform::from_translation(Vec3::from_array(
+                                        att.attach_position,
+                                    ))
+                                    .with_rotation(rot_deg_yxz(att.attach_rotation))
+                                    .with_scale(child_world.compute_transform().scale)
                                 })
                             } else {
                                 None
@@ -1909,11 +2360,8 @@ pub fn step_fx_instances(
                     }
                     ActionKind::StartModelFader(i) => {
                         let mf = spec.model_faders[i].clone();
-                        if let Some(mat) = inst
-                            .node_materials
-                            .get(&mf.asset_name.to_ascii_lowercase())
-                            .cloned()
-                        {
+                        let key = make_lower(&mut scratch.key_buf, &mf.asset_name);
+                        if let Some(mat) = inst.node_materials.get(key).cloned() {
                             inst.faders.push(ActiveFader {
                                 material: mat,
                                 fader: mf,
@@ -2023,12 +2471,17 @@ pub fn step_fx_instances(
                         // A group stops once. Stopping cancels its fire-rate
                         // timer, but not its timeout, and does not stop its
                         // children.
-                        if !name.is_empty() && inst.groups_stopped.insert(name.to_ascii_lowercase()) {
+                        let key = make_lower(&mut scratch.key_buf, &name);
+                        if !name.is_empty() && !inst.groups_stopped.contains(key) {
+                            inst.groups_stopped.insert(key.to_string());
                             inst.group_fire.retain(|f| !f.0.eq_ignore_ascii_case(&name));
-                            if name.eq_ignore_ascii_case(&inst.spec.master_name) && !inst.master_stopped {
+                            if name.eq_ignore_ascii_case(&inst.spec.master_name)
+                                && !inst.master_stopped
+                            {
                                 inst.master_stopped = true;
                                 let timeout_pending = inst.spec.master_timeout_authored > 0.0
-                                    && inst.spec.master_timeout == inst.spec.master_timeout_authored
+                                    && inst.spec.master_timeout
+                                        == inst.spec.master_timeout_authored
                                     && !inst.master_timed_out;
                                 if !timeout_pending {
                                     inst.master_destroy_at = Some(now + 5.0);
@@ -2038,7 +2491,7 @@ pub fn step_fx_instances(
                         }
                     }
                     ActionKind::StopNode(name) => {
-                        let key = name.to_ascii_lowercase();
+                        let key = make_lower(&mut scratch.key_buf, &name);
                         let hide_on_stop = inst
                             .spec
                             .emitters
@@ -2046,8 +2499,8 @@ pub fn step_fx_instances(
                             .find(|e| e.name.eq_ignore_ascii_case(&name))
                             .map(|e| e.hide_on_stop)
                             .unwrap_or(true);
-                        let emitter = inst.node_emitters.remove(&key);
-                        if let Some(ent) = inst.nodes.remove(&key) {
+                        let emitter = inst.node_emitters.remove(key);
+                        if let Some(ent) = inst.nodes.remove(key) {
                             if hide_on_stop {
                                 commands.entity(ent).try_despawn();
                                 if let Some(ce) = emitter {
@@ -2076,7 +2529,7 @@ pub fn step_fx_instances(
                             // A stopped emitter is paused, and a paused
                             // particle system's mover does not run.
                             inst.movers.retain(|m| m.node != ent);
-                            inst.node_materials.remove(&key);
+                            inst.node_materials.remove(key);
                             inst.events.push(FxEvent::Stopped(name));
                         }
                     }
@@ -2212,7 +2665,10 @@ pub(super) fn request_stop(inst: &mut FxInstance) {
         return;
     }
     let name = inst.spec.master_name.clone();
-    inst.pending.push(PendingAction { fire_at: inst.age, kind: ActionKind::StopGroup(name) });
+    inst.pending.push(PendingAction {
+        fire_at: inst.age,
+        kind: ActionKind::StopGroup(name),
+    });
 }
 
 pub(super) fn spawn_fx_instance(
@@ -2225,7 +2681,7 @@ pub(super) fn spawn_fx_instance(
     run_time: f32,
 ) -> Entity {
     let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let debris_picks = build_debris_picks(&sub_fx, seed);
+    let debris_skip = build_debris_skip(&sub_fx, seed);
     let mut initial_events = vec![FxEvent::FxStart];
     if !sub_fx.master_name.is_empty() {
         initial_events.push(FxEvent::Started(sub_fx.master_name.clone()));
@@ -2279,14 +2735,15 @@ pub(super) fn spawn_fx_instance(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
-            debris_picks,
+            debris_skip,
+            overrides: FxInstanceOverrides::default(),
         })
         .id()
 }
 
 #[cfg(test)]
 mod timer_tests {
-    use super::next_fire;
+    use super::*;
 
     #[test]
     fn a_repeating_timer_moves_to_the_next_whole_period() {
@@ -2296,5 +2753,253 @@ mod timer_tests {
         assert!((next_fire(1.0, 1.2, 0.5) - 1.5).abs() < 1e-5);
         // A frame that skipped two whole periods fires once and drops them.
         assert!((next_fire(1.0, 2.1, 0.5) - 2.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn step_fx_instances_never_forks_shared_resolved_fx_arc() {
+        use fmt_swtor::fxspec::StartGate;
+        use fmt_swtor::gom::epp::ImplicitVar;
+        use swtor_world::fx::{Placement, ResolvedDummy, ResolvedGroup, ResolvedTransformer};
+
+        let mut fx = ResolvedFx {
+            name: "test_immutable_spec".into(),
+            master_name: "master".into(),
+            dynamic_travel_speed: Some(10.0),
+            implicit_bindings: vec![
+                ("@trDuration".into(), ImplicitVar::ServerTravelTime),
+                ("WEAPONCOLOR".into(), ImplicitVar::PrimaryMeleeData),
+            ],
+            groups: vec![ResolvedGroup {
+                name: "master".into(),
+                gate: StartGate::default(),
+                owner_name: String::new(),
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: String::new(),
+                start_delay: 0.0,
+                when_to_stop: FxTrigger::OnFxStop,
+                stop_fx_name: String::new(),
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+                time_out: 0.0,
+                fire_rate: 0.0,
+                timer_type: FxTimerType::NeverFire,
+            }],
+            dummies: vec![ResolvedDummy {
+                place: Placement::default(),
+                name: "dum1".into(),
+                gate: StartGate {
+                    check_dyn_data: true,
+                    conditions: vec![("WEAPONCOLOR".into(), String::new())],
+                    bindings: Vec::new(),
+                },
+                owner_name: "master".into(),
+                attach_target: AttachTarget::Caster,
+                attach_bone: String::new(),
+                attach_to_node: None,
+                start_loc: AttachTarget::Caster,
+                start_loc_node: None,
+                target_node: String::new(),
+                target_bone: String::new(),
+                speed: 0.0,
+                tolerance: 0.0,
+                move_speed: [0.0; 3],
+                move_mode_none: [false; 3],
+                move_modes: [swtor_world::fx::FollowAxisMode::VelocityFollow; 3],
+                max_drift_distance: [0.0; 3],
+                drift_min: [0.0; 3],
+                drift_max: [0.0; 3],
+                rotation_mode_none: false,
+                rot_modes: [swtor_world::fx::FollowAxisMode::VelocityFollow; 3],
+                velocity_curve: None,
+                velocity_curves: [None; 3],
+                velocity_curve_radius: 0.0,
+                velocity_curve_radii: [0.0; 3],
+                rotation_speed: 0.0,
+                offset: [0.0; 3],
+                rotation: [0.0; 3],
+                scale: [1.0; 3],
+                facing: false,
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: "master".into(),
+                start_delay: 0.0,
+                when_to_stop: FxTrigger::Never,
+                stop_fx_name: String::new(),
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+            }],
+            transformers: vec![ResolvedTransformer {
+                name: "tr1".into(),
+                gate: StartGate {
+                    check_dyn_data: true,
+                    conditions: Vec::new(),
+                    bindings: vec![("@trDuration".into(), "_trDuration".into())],
+                },
+                owner_name: "master".into(),
+                asset_name: "dum1".into(),
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: "dum1".into(),
+                start_delay: 0.0,
+                tr_delay: 0.0,
+                duration: 99.0,
+                repeat_count: 1,
+                reverse: false,
+                forward_curve: swtor_world::fx::TransformCurve::Linear,
+                reverse_curve: None,
+                pos_curves: None,
+                rot_curves: None,
+                scale_curves: None,
+                rev_pos_curves: None,
+                rev_rot_curves: None,
+                rev_scale_curves: None,
+                ignore_position: true,
+                use_offset_position: false,
+                start_position: [0.0; 3],
+                target_position: [0.0; 3],
+                offset_position: [0.0; 3],
+                ignore_rotation: true,
+                use_offset_rotation: false,
+                start_rotation: [0.0; 3],
+                target_rotation: [0.0; 3],
+                offset_rotation: [0.0; 3],
+                ignore_scale: true,
+                use_offset_scale: false,
+                start_scale: [1.0; 3],
+                target_scale: [1.0; 3],
+                offset_scale: [1.0; 3],
+                start_loc: String::new(),
+                start_loc_bone: String::new(),
+                target_loc: String::new(),
+                target_loc_bone: String::new(),
+            }],
+            ..Default::default()
+        };
+        fx.master_timeout = 10.0;
+        fx.master_timeout_authored = 10.0;
+
+        let shared_spec = Arc::new(fx);
+        let caller_ref = Arc::clone(&shared_spec);
+        let orig_ptr = Arc::as_ptr(&shared_spec);
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(Assets::<Image>::default());
+
+        // Caster and target placed 10 m apart -> live_travel = 10 / 10 = 1.0 s.
+        world.spawn((
+            FxId(EntityId(1)),
+            GlobalTransform::from_translation(Vec3::ZERO),
+        ));
+        world.spawn((
+            FxId(EntityId(2)),
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 10.0)),
+        ));
+
+        let inst_ent = world
+            .spawn(FxInstance {
+                spec: Arc::clone(&shared_spec),
+                owner_caster: EntityId(1),
+                caster: EntityId(1),
+                target: Some(EntityId(2)),
+                ability: AbilityId(1),
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: None,
+                ground_pos: None,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: false,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                target_bone_override: None,
+                target_entity: None,
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                nodes: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names: build_group_names(&shared_spec),
+                events: vec![FxEvent::FxStart, FxEvent::Started("master".into())],
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                debris_skip: Vec::new(),
+                overrides: FxInstanceOverrides::default(),
+            })
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_fx_instances);
+
+        for _ in 0..4 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(&mut world);
+
+            let inst = world.get::<FxInstance>(inst_ent).expect("instance alive");
+            assert_eq!(
+                Arc::as_ptr(&inst.spec),
+                orig_ptr,
+                "inst.spec pointer forked away from original Arc"
+            );
+            assert_eq!(
+                Arc::strong_count(&caller_ref),
+                3,
+                "Arc::strong_count changed across step_fx_instances"
+            );
+        }
+
+        let inst = world.get::<FxInstance>(inst_ent).expect("instance alive");
+        assert!(inst.implicit_applied);
+        assert!(
+            inst.nodes.contains_key("dum1"),
+            "gated dummy did not start with runtime WEAPONCOLOR condition"
+        );
+        assert_eq!(
+            inst.transformers.len(),
+            1,
+            "transformer tr1 did not start on dum1"
+        );
+        assert!(
+            (inst.transformers[0].tr.duration - 1.0).abs() < 1e-4,
+            "expected overridden transformer duration 1.0, got {}",
+            inst.transformers[0].tr.duration
+        );
+        assert!(
+            (shared_spec.transformers[0].duration - 99.0).abs() < 1e-4,
+            "shared ResolvedFx was mutated!"
+        );
     }
 }

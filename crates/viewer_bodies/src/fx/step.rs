@@ -10,20 +10,21 @@ pub fn step_fx(
     time: Res<Time>,
     cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
     places: Query<&GlobalTransform, Without<FxTimedMesh>>,
-    (mut model_batches, mut meshes): (ResMut<crate::fx_batches::FxModelBatches>, ResMut<Assets<Mesh>>),
+    (mut model_batches, mut meshes): (
+        ResMut<crate::fx_batches::FxModelBatches>,
+        ResMut<Assets<Mesh>>,
+    ),
     (mut materials, mut decal_materials): (
         ResMut<Assets<StandardMaterial>>,
         ResMut<Assets<ProjectorDecalMaterial>>,
     ),
-    mut timed_meshes: Query<
-        (
-            Entity,
-            &mut FxTimedMesh,
-            &mut Transform,
-            &mut Visibility,
-            Option<&FxProjectorLayer1Scroll>,
-        ),
-    >,
+    mut timed_meshes: Query<(
+        Entity,
+        &mut FxTimedMesh,
+        &mut Transform,
+        &mut Visibility,
+        Option<&FxProjectorLayer1Scroll>,
+    )>,
     mut lights: Query<(
         Entity,
         &mut FxPointLight,
@@ -31,6 +32,8 @@ pub fn step_fx(
         Option<&mut SpotLight>,
     )>,
     mut beams: Query<(Entity, &mut FxBeam)>,
+    mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
+    mut ribbon: Local<super::lightning::Ribbon>,
 ) {
     let dt = time.delta_secs();
     let cam_pos = super::view_camera(cameras.iter()).map(|xf| xf.translation());
@@ -204,7 +207,6 @@ pub fn step_fx(
     }
 
     let clock = time.elapsed_secs_f64();
-    let mut ribbon = super::lightning::Ribbon::default();
     for (entity, mut beam) in &mut beams {
         super::lightning::step_beam(
             &mut commands,
@@ -214,6 +216,7 @@ pub fn step_fx(
             clock,
             cam_pos,
             &places,
+            &mut node_transforms,
             &mut meshes,
             &mut ribbon,
         );

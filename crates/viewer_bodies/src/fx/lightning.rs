@@ -139,10 +139,14 @@ impl LightningSim {
         let mut spec = spec.clone();
         let c = clock as f32;
         // The node fills four missing curves with defaults.
-        spec.envelope_shape.get_or_insert_with(|| ScalarParam::parse("0").unwrap());
-        spec.lightning_shape.get_or_insert_with(|| ScalarParam::parse("1").unwrap());
-        spec.simulation_influence.get_or_insert_with(|| ScalarParam::parse("1").unwrap());
-        spec.length_color.get_or_insert_with(|| ColorParam::parse("<1,1,1>").unwrap());
+        spec.envelope_shape
+            .get_or_insert_with(|| ScalarParam::parse("0").unwrap());
+        spec.lightning_shape
+            .get_or_insert_with(|| ScalarParam::parse("1").unwrap());
+        spec.simulation_influence
+            .get_or_insert_with(|| ScalarParam::parse("1").unwrap());
+        spec.length_color
+            .get_or_insert_with(|| ColorParam::parse("<1,1,1>").unwrap());
         for p in [
             &mut spec.envelope_shape,
             &mut spec.lightning_shape,
@@ -216,7 +220,12 @@ impl LightningSim {
 
     /// Reads a time curve at `elapsed` seconds since the node started, or
     /// returns `missing` when the node has no such curve.
-    fn read(&mut self, pick: impl Fn(&LightningSpec) -> &Option<ScalarParam>, elapsed: f32, missing: f32) -> f32 {
+    fn read(
+        &mut self,
+        pick: impl Fn(&LightningSpec) -> &Option<ScalarParam>,
+        elapsed: f32,
+        missing: f32,
+    ) -> f32 {
         let clock = (self.start_clock + f64::from(elapsed)) as f32;
         match pick(&self.spec) {
             Some(p) => p.get(elapsed, &mut self.seed, clock),
@@ -296,7 +305,8 @@ impl LightningSim {
 
     fn envelope_radius(&mut self, t: f32, len: f32) -> f32 {
         let base = if self.envelope_length > len {
-            self.min_radius.max(len / self.envelope_length * self.max_radius)
+            self.min_radius
+                .max(len / self.envelope_length * self.max_radius)
         } else {
             self.max_radius
         };
@@ -309,7 +319,8 @@ impl LightningSim {
 
     fn lightning_width(&mut self, t: f32, len: f32) -> f32 {
         let base = if self.envelope_length > len {
-            self.min_width.max(len / self.envelope_length * self.max_width)
+            self.min_width
+                .max(len / self.envelope_length * self.max_width)
         } else {
             self.max_width
         };
@@ -340,12 +351,7 @@ impl LightningSim {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn point_world(
-        &mut self,
-        p: &CPoint,
-        f: &BoltFrame,
-        amounts: (f32, f32, f32),
-    ) -> Vec3 {
+    fn point_world(&mut self, p: &CPoint, f: &BoltFrame, amounts: (f32, f32, f32)) -> Vec3 {
         let r = self.envelope_radius(p.t, f.len);
         let (w_amt, h_amt, d_amt) = amounts;
         let x = r * p.u * w_amt;
@@ -474,7 +480,15 @@ impl LightningSim {
     /// Advances the node and builds its ribbon for this frame. `start`, `end`
     /// and `cam` are in metres, and so is the ribbon. The ribbon is empty when
     /// the bolt draws nothing.
-    pub(super) fn step(&mut self, dt: f32, clock: f64, start: Vec3, end: Vec3, cam: Vec3, out: &mut Ribbon) {
+    pub(super) fn step(
+        &mut self,
+        dt: f32,
+        clock: f64,
+        start: Vec3,
+        end: Vec3,
+        cam: Vec3,
+        out: &mut Ribbon,
+    ) {
         out.clear();
         let k = FX_TO_METRES;
         let Some(frame) = self.update(dt, clock, start / k, end / k) else {
@@ -488,14 +502,23 @@ impl LightningSim {
         }
         let counts: Vec<usize> = pts
             .windows(2)
-            .map(|w| (((w[1].0 - w[0].0).length() / self.tessellation + 0.25) as i32).max(2) as usize)
+            .map(|w| {
+                (((w[1].0 - w[0].0).length() / self.tessellation + 0.25) as i32).max(2) as usize
+            })
             .collect();
         let total = counts.iter().sum::<usize>().min(MAX_SEGMENTS);
         let max_verts = 3 * total + 2;
         let mut v_acc = self.uv_offset;
         let len = frame.len;
 
-        let emit = |sim: &mut Self, out: &mut Ribbon, v_acc: &mut f32, pp: Vec3, p: Vec3, side: Vec3, width: f32, col: [f32; 4]| {
+        let emit = |sim: &mut Self,
+                    out: &mut Ribbon,
+                    v_acc: &mut f32,
+                    pp: Vec3,
+                    p: Vec3,
+                    side: Vec3,
+                    width: f32,
+                    col: [f32; 4]| {
             *v_acc += (p - pp).length() / (sim.width_ratio * sim.tile);
             let count = out.positions.len();
             let need = if count >= 2 { 3 } else { 2 };
@@ -555,7 +578,20 @@ impl LightningSim {
         let pairs = (out.positions.len() + 1) / 3;
         for kk in 0..pairs.saturating_sub(1) as u32 {
             let b = kk * 3;
-            out.indices.extend_from_slice(&[b, b + 2, b + 1, b, b + 3, b + 2, b + 2, b + 4, b + 1, b + 2, b + 3, b + 4]);
+            out.indices.extend_from_slice(&[
+                b,
+                b + 2,
+                b + 1,
+                b,
+                b + 3,
+                b + 2,
+                b + 2,
+                b + 4,
+                b + 1,
+                b + 2,
+                b + 3,
+                b + 4,
+            ]);
         }
     }
 }
@@ -576,14 +612,18 @@ pub(super) fn spawn_lightning_node(
 ) {
     // The node sits where the client puts it, and its bolt starts there. The
     // bolt ends at the object `_fxTargetName` names.
-    let placed = super::place::spawn_placed(commands, inst, &zap.name, &zap.place, (), bodies, places);
+    let placed =
+        super::place::spawn_placed(commands, inst, &zap.name, &zap.place, (), bodies, places);
     let log = super::attach::fx_log_enabled();
     let (to_entity, to_pos) = match super::place::resolve_ref(inst, &zap.place.bolt_end, bodies) {
         Some(super::place::End::Point(p)) => (None, p),
         Some(super::place::End::Object(_)) => {
             let Some(e) = super::place::ref_entity(inst, &zap.place.bolt_end, &[], bodies) else {
                 if log {
-                    println!("fx[{}] lightning '{}' skipped: its end object {:?} has no entity", inst.spec.name, zap.name, zap.place.bolt_end);
+                    println!(
+                        "fx[{}] lightning '{}' skipped: its end object {:?} has no entity",
+                        inst.spec.name, zap.name, zap.place.bolt_end
+                    );
                 }
                 return;
             };
@@ -591,15 +631,29 @@ pub(super) fn spawn_lightning_node(
         }
         None => {
             if log {
-                println!("fx[{}] lightning '{}' skipped: its end {:?} resolves to nothing", inst.spec.name, zap.name, zap.place.bolt_end);
+                println!(
+                    "fx[{}] lightning '{}' skipped: its end {:?} resolves to nothing",
+                    inst.spec.name, zap.name, zap.place.bolt_end
+                );
             }
             return;
         }
     };
     // The client draws nothing for a lightning node without a texture.
-    let Some(texture) = cache.texture_addressed(zap.texture.as_deref(), zap.spec.tile_texture, install, images) else {
+    let Some(texture) = cache.texture_addressed(
+        zap.texture.as_deref(),
+        zap.spec.tile_texture,
+        install,
+        images,
+    ) else {
         if log {
-            println!("fx[{}] lightning '{}' skipped: texture {:?} did not load (install {})", inst.spec.name, zap.name, zap.texture, install.is_some());
+            println!(
+                "fx[{}] lightning '{}' skipped: texture {:?} did not load (install {})",
+                inst.spec.name,
+                zap.name,
+                zap.texture,
+                install.is_some()
+            );
         }
         return;
     };
@@ -659,7 +713,11 @@ pub(super) fn spawn_lightning_node(
     });
     let mesh = meshes.add(empty_ribbon_mesh());
     let linked_light = (!zap.spec.light_name.is_empty())
-        .then(|| inst.nodes.get(&zap.spec.light_name.to_ascii_lowercase()).copied())
+        .then(|| {
+            inst.nodes
+                .get(&zap.spec.light_name.to_ascii_lowercase())
+                .copied()
+        })
         .flatten();
     let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let beam_ent = commands
@@ -689,7 +747,8 @@ pub(super) fn spawn_lightning_node(
         // The node's name keeps pointing at its placed node, which the bolt
         // starts from and other nodes attach to. Stopping the node by name
         // removes its bolt too.
-        inst.node_emitters.insert(zap.name.to_ascii_lowercase(), beam_ent);
+        inst.node_emitters
+            .insert(zap.name.to_ascii_lowercase(), beam_ent);
         inst.events.push(FxEvent::Started(zap.name.clone()));
     }
 }
@@ -718,6 +777,7 @@ pub(super) fn step_beam(
     clock: f64,
     cam_pos: Option<Vec3>,
     places: &Query<&GlobalTransform, Without<FxTimedMesh>>,
+    node_transforms: &mut Query<&mut Transform, Without<FxTimedMesh>>,
     meshes: &mut Assets<Mesh>,
     scratch: &mut Ribbon,
 ) {
@@ -731,7 +791,10 @@ pub(super) fn step_beam(
     let sim = beam
         .sim
         .get_or_insert_with(|| LightningSim::start(&beam.spec, clock, beam.seed));
-    let from = places.get(beam.from_entity).ok().map(GlobalTransform::translation);
+    let from = places
+        .get(beam.from_entity)
+        .ok()
+        .map(GlobalTransform::translation);
     let to = match beam.to_entity {
         Some(e) => places.get(e).ok().map(GlobalTransform::translation),
         None => Some(beam.to_pos),
@@ -743,15 +806,10 @@ pub(super) fn step_beam(
         _ => (Vec3::ZERO, Vec3::ZERO),
     };
     sim.step(dt, clock, start, end, cam_pos.unwrap_or(start), scratch);
-    if let Some(light_ent) = beam.linked_light {
-        let mid = (start + end) * 0.5;
-        commands.queue(move |world: &mut World| {
-            if let Ok(mut e) = world.get_entity_mut(light_ent)
-                && let Some(mut tf) = e.get_mut::<Transform>()
-            {
-                tf.translation = mid;
-            }
-        });
+    if let Some(light_ent) = beam.linked_light
+        && let Ok(mut tf) = node_transforms.get_mut(light_ent)
+    {
+        tf.translation = (start + end) * 0.5;
     }
     if scratch.indices.is_empty() {
         commands.entity(entity).try_insert(Visibility::Hidden);
@@ -759,35 +817,124 @@ pub(super) fn step_beam(
     }
     let count = scratch.positions.len();
     if beam.vert_count == 0 && super::attach::fx_log_enabled() {
-        let peak = scratch.colors.iter().fold(0.0f32, |a, c| a.max(c[0].max(c[1]).max(c[2])));
+        let peak = scratch
+            .colors
+            .iter()
+            .fold(0.0f32, |a, c| a.max(c[0].max(c[1]).max(c[2])));
         println!(
             "fx lightning {entity:?} first drawn: {start:?} to {end:?} (from {}, to {}), {count} vertices, peak colour {peak:.2}",
             from.is_some(),
             to.is_some()
         );
     }
-    if count != beam.vert_count {
-        // A mesh whose size changes gets a new handle, so the renderer never
-        // reads the old buffer at the new size.
-        let mut mesh = empty_ribbon_mesh();
-        fill_ribbon_mesh(&mut mesh, scratch);
-        beam.mesh = meshes.add(mesh);
-        beam.vert_count = count;
-        commands
-            .entity(entity)
-            .try_insert((Mesh3d(beam.mesh.clone()), Visibility::Visible));
-    } else if let Some(mut mesh) = meshes.get_mut(&beam.mesh) {
-        fill_ribbon_mesh(&mut mesh, scratch);
+    beam.vert_count = count;
+    if let Some(mut mesh) = meshes.get_mut(&beam.mesh) {
+        update_ribbon_mesh(&mut mesh, scratch);
         commands.entity(entity).try_insert(Visibility::Visible);
     }
 }
 
-pub(super) fn fill_ribbon_mesh(mesh: &mut Mesh, r: &Ribbon) {
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, r.positions.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, r.normals.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, r.uvs.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, r.colors.clone());
-    mesh.insert_indices(bevy::mesh::Indices::U32(r.indices.clone()));
+/// Updates `mesh` in place from `r` using grow-only vertex and index buffers.
+///
+/// Capacity grows lazily by powers of two when `r` exceeds the current buffer
+/// size. When `r` shrinks or is empty, trailing vertices are zeroed and
+/// trailing triangle indices are set to `(0, 0, 0)` so the same `Handle<Mesh>`
+/// `AssetId` remains valid without reallocating the mesh asset.
+pub(super) fn update_ribbon_mesh(mesh: &mut Mesh, r: &Ribbon) {
+    use bevy::mesh::{Indices, VertexAttributeValues};
+
+    let v_count = r
+        .positions
+        .len()
+        .min(r.normals.len())
+        .min(r.uvs.len())
+        .min(r.colors.len());
+    let i_count = r.indices.len();
+
+    let cur_v_cap = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(v)) => v.len(),
+        _ => 0,
+    };
+    let target_v = v_count.max(3);
+    let v_cap = if cur_v_cap < target_v {
+        target_v.max(32).next_power_of_two()
+    } else {
+        cur_v_cap
+    };
+
+    if let Some(VertexAttributeValues::Float32x3(pos)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        if pos.len() < v_cap {
+            pos.resize(v_cap, [0.0; 3]);
+        }
+        pos[..v_count].copy_from_slice(&r.positions[..v_count]);
+        pos[v_count..].fill([0.0; 3]);
+    } else {
+        let mut pos = vec![[0.0f32; 3]; v_cap];
+        pos[..v_count].copy_from_slice(&r.positions[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    }
+
+    if let Some(VertexAttributeValues::Float32x3(norm)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    {
+        if norm.len() < v_cap {
+            norm.resize(v_cap, [0.0, 1.0, 0.0]);
+        }
+        norm[..v_count].copy_from_slice(&r.normals[..v_count]);
+        norm[v_count..].fill([0.0, 1.0, 0.0]);
+    } else {
+        let mut norm = vec![[0.0f32, 1.0, 0.0]; v_cap];
+        norm[..v_count].copy_from_slice(&r.normals[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm);
+    }
+
+    if let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        if uv.len() < v_cap {
+            uv.resize(v_cap, [0.0; 2]);
+        }
+        uv[..v_count].copy_from_slice(&r.uvs[..v_count]);
+        uv[v_count..].fill([0.0; 2]);
+    } else {
+        let mut uv = vec![[0.0f32; 2]; v_cap];
+        uv[..v_count].copy_from_slice(&r.uvs[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    }
+
+    if let Some(VertexAttributeValues::Float32x4(col)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        if col.len() < v_cap {
+            col.resize(v_cap, [0.0; 4]);
+        }
+        col[..v_count].copy_from_slice(&r.colors[..v_count]);
+        col[v_count..].fill([0.0; 4]);
+    } else {
+        let mut col = vec![[0.0f32; 4]; v_cap];
+        col[..v_count].copy_from_slice(&r.colors[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+    }
+
+    let cur_i_cap = match mesh.indices() {
+        Some(Indices::U32(idx)) => idx.len(),
+        _ => 0,
+    };
+    let target_i = i_count.max(3);
+    let i_cap = if cur_i_cap < target_i {
+        target_i.max(36).next_power_of_two().div_ceil(3) * 3
+    } else {
+        cur_i_cap
+    };
+
+    if let Some(Indices::U32(idx)) = mesh.indices_mut() {
+        if idx.len() < i_cap {
+            idx.resize(i_cap, 0);
+        }
+        idx[..i_count].copy_from_slice(&r.indices[..i_count]);
+        idx[i_count..].fill(0);
+    } else {
+        let mut idx = vec![0u32; i_cap];
+        idx[..i_count].copy_from_slice(&r.indices[..i_count]);
+        mesh.insert_indices(Indices::U32(idx));
+    }
 }
 
 /// Synchronizes combat stealth translucency (`StealthActor`) with `sim::World`
@@ -854,12 +1001,10 @@ pub fn sync_stealth_and_interact_vfx(
                 .iter()
                 .find_map(|name| {
                     s.set
-                        .skeleton
-                        .skeleton
-                        .iter()
-                        .position(|b| b.name.eq_ignore_ascii_case(name))
-                        .and_then(|idx| s.joints.get(idx))
-                        .and_then(|&j| places.get(j).ok())
+                        .compiled
+                        .index_of(name)
+                        .and_then(|idx| s.joint(idx))
+                        .and_then(|j| places.get(j).ok())
                         .map(|xf| xf.translation())
                 })
         })
@@ -909,11 +1054,10 @@ pub fn sync_stealth_and_interact_vfx(
     if ribbon.indices.is_empty() {
         commands.entity(*ent).try_insert(Visibility::Hidden);
     } else {
-        // A new mesh each frame, since the bolt's vertex count changes.
-        let mut m = empty_ribbon_mesh();
-        fill_ribbon_mesh(&mut m, &ribbon);
-        *mesh = meshes.add(m);
-        commands.entity(*ent).try_insert((Mesh3d(mesh.clone()), Visibility::Visible));
+        if let Some(mut m) = meshes.get_mut(&*mesh) {
+            update_ribbon_mesh(&mut m, &ribbon);
+        }
+        commands.entity(*ent).try_insert(Visibility::Visible);
     }
 }
 
@@ -923,7 +1067,10 @@ mod tests {
 
     fn force_lightning_spec() -> LightningSpec {
         let mut m = std::collections::BTreeMap::new();
-        m.insert("_fxEnvelopeShape", "[.0:.005:L][.134:.346:L][.419:.798:L][.77:.903:S][1.0:.7:L]P");
+        m.insert(
+            "_fxEnvelopeShape",
+            "[.0:.005:L][.134:.346:L][.419:.798:L][.77:.903:S][1.0:.7:L]P",
+        );
         m.insert("_fxEnvelopeMaxRadius", "0.25");
         m.insert("_fxEnvelopeMinRadius", "0.15");
         m.insert("_fxEnvelopeLength", "2");
@@ -939,8 +1086,14 @@ mod tests {
         m.insert("_fxTessellationDist", "0.075");
         m.insert("_fxTextureTileDist", "2");
         m.insert("_fxUVScrollRate", "<.5,1.5,.5,.0>");
-        m.insert("_fxLightningLengthColor", "[.0:#1,1,1,1:L][.7:#1,1,1,1:S][1.0:#1,1,1,0:L]O");
-        m.insert("_fxLightningLengthColorRampStart", "[.0:-1.0:I][1.0:1.0:S]L;.4");
+        m.insert(
+            "_fxLightningLengthColor",
+            "[.0:#1,1,1,1:L][.7:#1,1,1,1:S][1.0:#1,1,1,0:L]O",
+        );
+        m.insert(
+            "_fxLightningLengthColorRampStart",
+            "[.0:-1.0:I][1.0:1.0:S]L;.4",
+        );
         m.insert("_fxBloomMode", "LOW");
         LightningSpec::read(&m)
     }
@@ -989,54 +1142,81 @@ mod tests {
         assert!(r.indices.is_empty());
     }
 
-    fn trace_nodes(install: &tor_vfs::Install, abl_name: &str, fx: &str, resolved: &swtor_world::fx::ResolvedFx) -> usize {
-    let mut nodes = 0;
-    for z in &resolved.lightning {
-        nodes += 1;
-                        let tex_ok = z
-                            .texture
-                            .as_deref()
-                            .is_some_and(|t| install.read(t).is_some_and(|r| r.is_ok()));
-                        let mut sim = LightningSim::start(&z.spec, 50.0, 11);
-                        let mut r = Ribbon::default();
-                        let (start, end) = (Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.3, 1.1, 10.0));
-                        let mut clock = 50.0;
-                        let (mut drawn, mut max_verts, mut peak_a, mut max_w) = (0, 0, 0.0f32, 0.0f32);
-                        let mut peak_rgb = 0.0f32;
-                        for _ in 0..120 {
-                            clock += 1.0 / 60.0;
-                            sim.step(1.0 / 60.0, clock, start, end, Vec3::new(5.0, 3.0, 0.0), &mut r);
-                            if !r.indices.is_empty() {
-                                drawn += 1;
-                            }
-                            assert!(r.positions.iter().flatten().all(|v| v.is_finite()), "{abl_name} {}", z.name);
-                            max_verts = max_verts.max(r.positions.len());
-                            peak_a = r.colors.iter().fold(peak_a, |a, c| a.max(c[3]));
-                            peak_rgb = r.colors.iter().fold(peak_rgb, |a, c| a.max(c[0].max(c[1]).max(c[2])));
-                            for pair in r.positions.chunks(3) {
-                                if pair.len() == 3 {
-                                    let w = Vec3::from_array(pair[1]).distance(Vec3::from_array(pair[2]));
-                                    max_w = max_w.max(w);
-                                }
-                            }
-                        }
-                        eprintln!(
-                            "{abl_name} {} node {} start {:?} stop {:?}: texture {} {:?}, {drawn}/120 frames drawn, up to {max_verts} vertices, peak alpha {peak_a:.2}, peak rgb {peak_rgb:.2}, hue {}, widest {max_w:.2} m, blend {}, bloom {}",
-                            fx,
-                            z.name,
-                            z.when_to_start,
-                            z.when_to_stop,
-                            if tex_ok { "found" } else { "MISSING" },
-                            z.texture,
-                            z.spec.texture_hueing || z.spec.use_hue,
-                            if z.spec.alpha_blend { "alpha" } else { "additive" },
-                            z.spec.bloom_mode,
-                        );
-                        if tex_ok {
-                            assert_eq!(drawn, 120, "{abl_name} {} drew on only {drawn} of 120 frames", z.name);
-                        }
+    fn trace_nodes(
+        install: &tor_vfs::Install,
+        abl_name: &str,
+        fx: &str,
+        resolved: &swtor_world::fx::ResolvedFx,
+    ) -> usize {
+        let mut nodes = 0;
+        for z in &resolved.lightning {
+            nodes += 1;
+            let tex_ok = z
+                .texture
+                .as_deref()
+                .is_some_and(|t| install.read(t).is_some_and(|r| r.is_ok()));
+            let mut sim = LightningSim::start(&z.spec, 50.0, 11);
+            let mut r = Ribbon::default();
+            let (start, end) = (Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.3, 1.1, 10.0));
+            let mut clock = 50.0;
+            let (mut drawn, mut max_verts, mut peak_a, mut max_w) = (0, 0, 0.0f32, 0.0f32);
+            let mut peak_rgb = 0.0f32;
+            for _ in 0..120 {
+                clock += 1.0 / 60.0;
+                sim.step(
+                    1.0 / 60.0,
+                    clock,
+                    start,
+                    end,
+                    Vec3::new(5.0, 3.0, 0.0),
+                    &mut r,
+                );
+                if !r.indices.is_empty() {
+                    drawn += 1;
+                }
+                assert!(
+                    r.positions.iter().flatten().all(|v| v.is_finite()),
+                    "{abl_name} {}",
+                    z.name
+                );
+                max_verts = max_verts.max(r.positions.len());
+                peak_a = r.colors.iter().fold(peak_a, |a, c| a.max(c[3]));
+                peak_rgb = r
+                    .colors
+                    .iter()
+                    .fold(peak_rgb, |a, c| a.max(c[0].max(c[1]).max(c[2])));
+                for pair in r.positions.chunks(3) {
+                    if pair.len() == 3 {
+                        let w = Vec3::from_array(pair[1]).distance(Vec3::from_array(pair[2]));
+                        max_w = max_w.max(w);
                     }
-    nodes
+                }
+            }
+            eprintln!(
+                "{abl_name} {} node {} start {:?} stop {:?}: texture {} {:?}, {drawn}/120 frames drawn, up to {max_verts} vertices, peak alpha {peak_a:.2}, peak rgb {peak_rgb:.2}, hue {}, widest {max_w:.2} m, blend {}, bloom {}",
+                fx,
+                z.name,
+                z.when_to_start,
+                z.when_to_stop,
+                if tex_ok { "found" } else { "MISSING" },
+                z.texture,
+                z.spec.texture_hueing || z.spec.use_hue,
+                if z.spec.alpha_blend {
+                    "alpha"
+                } else {
+                    "additive"
+                },
+                z.spec.bloom_mode,
+            );
+            if tex_ok {
+                assert_eq!(
+                    drawn, 120,
+                    "{abl_name} {} drew on only {drawn} of 120 frames",
+                    z.name
+                );
+            }
+        }
+        nodes
     }
 
     /// Traces real lightning abilities from the live archives through the
@@ -1079,8 +1259,10 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields).with_effects(&source);
-            let scripts = swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None);
+            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+                .with_effects(&source);
+            let scripts =
+                swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None);
             let mut nodes = 0;
             for sc in &scripts {
                 for cmd in &sc.effects {
@@ -1092,17 +1274,202 @@ mod tests {
                     nodes += trace_nodes(&install, abl_name, &cmd.fx, &resolved);
                 }
             }
-            eprintln!("{abl_name}: {} scripts, {nodes} lightning nodes", scripts.len());
+            eprintln!(
+                "{abl_name}: {} scripts, {nodes} lightning nodes",
+                scripts.len()
+            );
             if nodes > 0 {
                 traced += 1;
             }
         }
         for fx in ["abilities/sith_inquisitor/si_electrocute_target_01"] {
-            let resolved = swtor_world::fx::resolve(&install, fx, true).expect("resolve the Electrocute hit effect");
+            let resolved = swtor_world::fx::resolve(&install, fx, true)
+                .expect("resolve the Electrocute hit effect");
             let n = trace_nodes(&install, "electrocute hit effect", fx, &resolved);
-            eprintln!("{fx}: {n} lightning nodes, {} emitters, {} models", resolved.emitters.len(), resolved.models.len());
+            eprintln!(
+                "{fx}: {n} lightning nodes, {} emitters, {} models",
+                resolved.emitters.len(),
+                resolved.models.len()
+            );
         }
         assert!(traced >= 3, "only {traced} abilities had lightning nodes");
     }
 
+    fn test_ribbon(vertex_count: usize) -> Ribbon {
+        let mut r = Ribbon::default();
+        for i in 0..vertex_count {
+            let x = (i as f32) * 0.25 + 1.0;
+            r.positions.push([x, 1.0, 2.0]);
+            r.normals.push([0.0, 1.0, 0.0]);
+            r.uvs.push([0.5, 0.25]);
+            r.colors.push([0.2, 0.6, 1.0, 0.9]);
+        }
+        let quads = vertex_count / 4;
+        for q in 0..quads {
+            let b = (q * 4) as u32;
+            r.indices
+                .extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+        r
+    }
+
+    #[test]
+    fn ribbon_mesh_preserves_asset_id_and_bounds_across_growth_and_shrink() {
+        use bevy::mesh::{Indices, VertexAttributeValues};
+
+        let mut meshes = Assets::<Mesh>::default();
+        let handle = meshes.add(empty_ribbon_mesh());
+        let initial_id = handle.id();
+
+        let mut prev_cap = 0usize;
+        for count in [0usize, 32, 16, 64] {
+            let ribbon = test_ribbon(count);
+            {
+                let mut mesh = meshes.get_mut(&handle).expect("mesh asset present");
+                update_ribbon_mesh(&mut mesh, &ribbon);
+            }
+            assert_eq!(
+                handle.id(),
+                initial_id,
+                "Handle<Mesh> AssetId changed at count={count}"
+            );
+
+            let mesh = meshes.get(&handle).expect("mesh asset present");
+            let Some(VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("missing position attribute");
+            };
+            let Some(VertexAttributeValues::Float32x3(norm)) =
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+            else {
+                panic!("missing normal attribute");
+            };
+            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("missing uv attribute");
+            };
+            let Some(VertexAttributeValues::Float32x4(col)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("missing color attribute");
+            };
+            let Some(Indices::U32(idx)) = mesh.indices() else {
+                panic!("missing u32 indices");
+            };
+
+            let v_cap = pos.len();
+            assert!(v_cap >= count.max(3));
+            assert!(
+                v_cap >= prev_cap,
+                "vertex buffer shrank from {prev_cap} to {v_cap}"
+            );
+            prev_cap = v_cap;
+
+            assert_eq!(norm.len(), v_cap);
+            assert_eq!(uv.len(), v_cap);
+            assert_eq!(col.len(), v_cap);
+            assert_eq!(idx.len() % 3, 0);
+            assert!(idx.len() >= ribbon.indices.len().max(3));
+            assert!(
+                idx.iter().all(|&i| (i as usize) < v_cap),
+                "index out of bounds for v_cap={v_cap}"
+            );
+
+            // Active vertices and indices match the submitted ribbon.
+            assert_eq!(&pos[..count], &ribbon.positions[..]);
+            assert_eq!(&col[..count], &ribbon.colors[..]);
+            assert_eq!(&idx[..ribbon.indices.len()], &ribbon.indices[..]);
+
+            // Trailing vertices are zeroed and trailing triangles are degenerate (0, 0, 0).
+            assert!(pos[count..].iter().all(|&p| p == [0.0, 0.0, 0.0]));
+            assert!(col[count..].iter().all(|&c| c == [0.0, 0.0, 0.0, 0.0]));
+            assert!(idx[ribbon.indices.len()..].iter().all(|&i| i == 0));
+        }
+    }
+
+    #[test]
+    fn step_beam_updates_linked_light_directly_and_keeps_mesh_handle() {
+        let mut world = World::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+        world.insert_resource(time);
+        world.insert_resource(Assets::<Mesh>::default());
+
+        let from_ent = world
+            .spawn((GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 0.0)),))
+            .id();
+        let to_ent = world
+            .spawn((GlobalTransform::from_translation(Vec3::new(4.0, 2.0, 6.0)),))
+            .id();
+        let light_ent = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY, FxNode))
+            .id();
+
+        let mesh_handle = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(empty_ribbon_mesh());
+        let initial_id = mesh_handle.id();
+
+        let beam_ent = world
+            .spawn((
+                Mesh3d(mesh_handle.clone()),
+                Visibility::Hidden,
+                FxBeam {
+                    spec: force_lightning_spec(),
+                    sim: None,
+                    seed: 7,
+                    from_entity: from_ent,
+                    to_entity: Some(to_ent),
+                    to_pos: Vec3::ZERO,
+                    linked_light: Some(light_ent),
+                    mesh: mesh_handle,
+                    vert_count: 0,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            |mut commands: Commands,
+             time: Res<Time>,
+             places: Query<&GlobalTransform, Without<FxTimedMesh>>,
+             mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
+             mut meshes: ResMut<Assets<Mesh>>,
+             mut beams: Query<(Entity, &mut FxBeam)>,
+             mut scratch: Local<Ribbon>| {
+                for (entity, mut beam) in &mut beams {
+                    step_beam(
+                        &mut commands,
+                        entity,
+                        &mut beam,
+                        time.delta_secs(),
+                        time.elapsed_secs_f64(),
+                        Some(Vec3::new(2.0, 3.0, -4.0)),
+                        &places,
+                        &mut node_transforms,
+                        &mut meshes,
+                        &mut scratch,
+                    );
+                }
+            },
+        );
+
+        for step_idx in 0..4 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(&mut world);
+            let light_tf = world
+                .get::<Transform>(light_ent)
+                .expect("light transform present");
+            let expected_mid = Vec3::new(2.0, 2.0, 3.0);
+            assert!(
+                light_tf.translation.distance(expected_mid) < 1e-4,
+                "step {step_idx}: expected midpoint {expected_mid:?}, got {:?}",
+                light_tf.translation
+            );
+            let beam = world.get::<FxBeam>(beam_ent).expect("beam present");
+            assert_eq!(beam.mesh.id(), initial_id);
+        }
+    }
 }
