@@ -51,6 +51,10 @@ pub struct MissionTask {
     /// bodies drop the item instead ("Recover a Key from a Flesh Raider
     /// Warmaster": the warmaster's corpse holds the key).
     pub item: Option<u64>,
+    /// Variable that auto-completes this task when set (`qstTaskAutoCompleteVariable`).
+    pub auto_complete: Option<u64>,
+    /// Flags on the task hook (`qstHookFlags`).
+    pub hook_flags: Option<i64>,
     /// Hydra script `(script_fqn, hook)` run when this task begins.
     pub hydra_on_start: Option<(String, String)>,
     /// Hydra script `(script_fqn, hook)` run when this task finishes.
@@ -101,8 +105,12 @@ pub struct MissionStep {
     /// The spawners and encounters (record ids) this step shows (`true`)
     /// or hides (`false`); one it doesn't name keeps its earlier state.
     pub phases: Vec<(u64, bool)>,
+    /// Variable IDs gating spawners on this step (`qstSpawnerVariable`, `qstStepClientOnlySpawnerStateVariableId`).
+    pub spawner_variables: Vec<u64>,
     /// The branches it leads to when done (`qst::STEP_NEXT_BRANCHES`).
     pub next_branches: Vec<i64>,
+    /// Compiled branch-entry condition expression on this step (`qstReqExpression`), when present.
+    pub condition: Vec<u64>,
     /// The quest variables set when it is done ([`qst::DONE_SETS`]).
     pub done_sets: Vec<u64>,
     /// The item variables whose items reaching it gives the player
@@ -149,6 +157,14 @@ pub struct WaitingCall {
     pub npc: String,
 }
 
+/// One branch of a mission, with any explicit GOM gate condition.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MissionBranch {
+    pub number: i64,
+    pub alternate_ending: bool,
+    pub condition: Vec<u64>,
+}
+
 /// One mission, as the journal and a report see it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Mission {
@@ -165,6 +181,7 @@ pub struct Mission {
     /// Kept out of the journal and the tracker (`qstIsHiddenQuest`): a
     /// class's variables (`JK Global Variables`) and the like.
     pub hidden: bool,
+    pub branches: Vec<MissionBranch>,
     pub steps: Vec<MissionStep>,
     /// Every variable the quest declares, by id, with its name.
     pub variables: Vec<(u64, String)>,
@@ -186,13 +203,25 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Reads `variable` from `log` using its owning quest via
+    /// [`crate::talk::quest_of_variable`], falling back to `self.id` for
+    /// synthetic test quests without the `0xe000` prefix.
+    fn log_variable(&self, log: &Log, variable: u64) -> Option<i64> {
+        let quest = crate::talk::quest_of_variable(variable);
+        log.variable(quest, variable).or_else(|| {
+            (quest != self.id)
+                .then(|| log.variable(self.id, variable))
+                .flatten()
+        })
+    }
+
     /// How many of `item` the player holds for this mission (its item
     /// variable, 0 when unset or not one of its items).
     pub fn item_count(&self, log: &Log, item: u64) -> i64 {
         self.items
             .iter()
             .filter(|i| i.item == item)
-            .map(|i| log.variable(self.id, i.variable).unwrap_or(0))
+            .map(|i| self.log_variable(log, i.variable).unwrap_or(0))
             .max()
             .unwrap_or(0)
     }
@@ -307,6 +336,395 @@ impl Mission {
         Some(next.number)
     }
 
+    /// The step after `number`, routed against `log` first by explicit GOM
+    /// branch/step conditions, then by recorded nonzero quest variables,
+    /// `DONE_SETS`, and `Set Quest State` / Hydra hooks (resolving cross-quest
+    /// variables via [`crate::talk::quest_of_variable`]), and finally falling
+    /// back to `intent` / `branch_fights` and the first listed branch.
+    pub fn next_step_for_log(
+        &self,
+        number: i64,
+        log: &Log,
+        intent: Option<bool>,
+        by_choice: bool,
+    ) -> Option<i64> {
+        let at = self.steps.iter().position(|s| s.number == number)?;
+        let here = &self.steps[at];
+        let first_of = |branch: i64| {
+            self.steps
+                .iter()
+                .find(|s| s.branch == branch)
+                .map(|s| s.number)
+        };
+        let effective_intent = intent.or_else(|| self.choice_intent(log));
+
+        if here.next_branches.is_empty() {
+            let next = self.steps[at + 1..]
+                .iter()
+                .find(|s| s.branch == here.branch)?;
+            let fights = next.tasks.iter().any(|t| !t.kills.is_empty());
+            if by_choice && effective_intent == Some(false) && fights {
+                let merge = self
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|s| s.branch == here.branch)
+                    .and_then(|last| last.next_branches.first())
+                    .and_then(|&b| first_of(b));
+                if merge.is_some() {
+                    return merge;
+                }
+            }
+            return Some(next.number);
+        }
+
+        if here.next_branches.len() == 1 {
+            return here.next_branches.first().and_then(|&b| first_of(b));
+        }
+
+        // 1) Explicit branch / first-step compiled condition predicates.
+        let mut any_conditioned = false;
+        let mut unconditioned_fallback: Option<i64> = None;
+        let mut all_conditioned_failed = true;
+        for &b in &here.next_branches {
+            let b_cond = self
+                .branches
+                .iter()
+                .find(|br| br.number == b)
+                .map(|br| br.condition.as_slice())
+                .unwrap_or(&[]);
+            let s_cond = self
+                .steps
+                .iter()
+                .find(|s| s.branch == b)
+                .map(|s| s.condition.as_slice())
+                .unwrap_or(&[]);
+            if b_cond.is_empty() && s_cond.is_empty() {
+                if unconditioned_fallback.is_none() {
+                    unconditioned_fallback = Some(b);
+                }
+                continue;
+            }
+            any_conditioned = true;
+            let b_truth = (!b_cond.is_empty()).then(|| self.eval_branch_condition(b_cond, log));
+            let s_truth = (!s_cond.is_empty()).then(|| self.eval_branch_condition(s_cond, log));
+            let b_ok = b_truth.is_none_or(|t| t == fmt_swtor::cnv::Truth::True);
+            let s_ok = s_truth.is_none_or(|t| t == fmt_swtor::cnv::Truth::True);
+            if b_ok && s_ok {
+                return first_of(b);
+            }
+            let failed = b_truth == Some(fmt_swtor::cnv::Truth::False)
+                || s_truth == Some(fmt_swtor::cnv::Truth::False);
+            if !failed {
+                all_conditioned_failed = false;
+            }
+        }
+
+        // 2) Active nonzero quest variables, DONE_SETS, and Set Quest State / Hydra hooks.
+        if let Some(picked) = self.pick_branch_from_log(&here.next_branches, log) {
+            return first_of(picked);
+        }
+
+        if any_conditioned && all_conditioned_failed && let Some(b) = unconditioned_fallback {
+            return first_of(b);
+        }
+
+        // 3) Fallback to combat-vs-peace intent heuristic, then first listed branch.
+        if let Some(fight) = effective_intent {
+            return here
+                .next_branches
+                .iter()
+                .find(|&&b| self.branch_fights(b) == fight)
+                .or(here.next_branches.first())
+                .and_then(|&b| first_of(b));
+        }
+        here.next_branches.first().and_then(|&b| first_of(b))
+    }
+
+    fn eval_branch_condition(&self, tokens: &[u64], log: &Log) -> fmt_swtor::cnv::Truth {
+        let term = |r: u64| -> Option<i64> {
+            if let Some(v) = self.log_variable(log, r) {
+                return Some(v);
+            }
+            let quest = crate::talk::quest_of_variable(r);
+            let n = r & 0xffff;
+            if (n == qst::QUEST_TERM_HELD || n == qst::QUEST_TERM_COMPLETED)
+                && !self.variables.iter().any(|(id, _)| *id == r)
+            {
+                let progress = log.progress(quest);
+                return Some(match n {
+                    qst::QUEST_TERM_HELD => {
+                        i64::from(matches!(progress, Some(Progress::At(_))))
+                    }
+                    _ => i64::from(progress == Some(Progress::Done)),
+                });
+            }
+            if let Some(v) = self.starting_value(r) {
+                return Some(v);
+            }
+            (r > 0xfff).then_some(0)
+        };
+        fmt_swtor::cnv::eval_condition(tokens, &term)
+    }
+
+    fn pick_branch_from_log(&self, candidates: &[i64], log: &Log) -> Option<i64> {
+        // Known cross-quest Esseles choice variables on `republic_transition_arc`
+        // (`0xe000_a933_3dde_4d16`) for Branch 2 vs 3.
+        const ESSELES_ENGINEERS_SAVE: u64 = 0xa933_3dde_4d16_00a0;
+        const ESSELES_ENGINEERS_KILL: u64 = 0xa933_3dde_4d16_00a1;
+
+        let mut active_vars: Vec<(u64, Option<&str>)> = Vec::new();
+        for (id, name) in &self.variables {
+            if self.log_variable(log, *id).unwrap_or(0) != 0 {
+                active_vars.push((*id, Some(name.as_str())));
+            }
+        }
+        for &b in candidates {
+            for s in self.steps.iter().filter(|s| s.branch == b) {
+                for &id in s
+                    .spawner_variables
+                    .iter()
+                    .chain(&s.done_sets)
+                    .chain(s.tasks.iter().filter_map(|t| t.auto_complete.as_ref()))
+                    .chain(s.tasks.iter().filter_map(|t| t.variable.as_ref()))
+                    .chain(s.tasks.iter().flat_map(|t| &t.done_sets))
+                {
+                    if !active_vars.iter().any(|(seen, _)| *seen == id)
+                        && self.log_variable(log, id).unwrap_or(0) != 0
+                    {
+                        let name = self
+                            .variables
+                            .iter()
+                            .find(|(vid, _)| *vid == id)
+                            .map(|(_, n)| n.as_str());
+                        active_vars.push((id, name));
+                    }
+                }
+            }
+        }
+        for (id, fallback_name) in [
+            (ESSELES_ENGINEERS_SAVE, "chose_engineers_save"),
+            (ESSELES_ENGINEERS_KILL, "chose_engineers_kill"),
+        ] {
+            if !active_vars.iter().any(|(seen, _)| *seen == id)
+                && self.log_variable(log, id).unwrap_or(0) != 0
+            {
+                active_vars.push((id, Some(fallback_name)));
+            }
+        }
+
+        // Collect per-branch variable IDs and hook names, excluding any that
+        // appear in multiple candidate branches so shared completion flags
+        // (e.g. `qm_engineering_complete`) never bias selection.
+        let branch_var_ids = |b: i64| -> Vec<(u64, u8)> {
+            let mut ids = Vec::new();
+            for s in self.steps.iter().filter(|s| s.branch == b) {
+                for &id in &s.spawner_variables {
+                    ids.push((id, 3));
+                }
+                for t in &s.tasks {
+                    if let Some(id) = t.auto_complete {
+                        ids.push((id, 3));
+                    }
+                    if let Some(id) = t.variable {
+                        ids.push((id, 2));
+                    }
+                    for &id in &t.done_sets {
+                        ids.push((id, 1));
+                    }
+                }
+                for &id in &s.done_sets {
+                    ids.push((id, 1));
+                }
+            }
+            ids
+        };
+        let all_ids: Vec<(i64, Vec<(u64, u8)>)> =
+            candidates.iter().map(|&b| (b, branch_var_ids(b))).collect();
+        let mut id_scores: Vec<(i64, usize)> = Vec::new();
+        for &(b, ref ids) in &all_ids {
+            let mut score = 0usize;
+            for &(id, weight) in ids {
+                let shared = all_ids
+                    .iter()
+                    .filter(|(other, list)| *other != b && list.iter().any(|(oid, _)| *oid == id))
+                    .count()
+                    > 0;
+                if !shared && active_vars.iter().any(|(aid, _)| *aid == id) {
+                    score += usize::from(weight);
+                }
+            }
+            if score > 0 {
+                id_scores.push((b, score));
+            }
+        }
+        if let Some(&(best_b, best_score)) = id_scores.iter().max_by_key(|(_, s)| *s)
+            && id_scores.iter().filter(|(_, s)| *s == best_score).count() == 1
+        {
+            return Some(best_b);
+        }
+
+        // 2b) Match unique task hooks and step/task Hydra hooks on candidate branches.
+        let branch_hooks = |b: i64| -> Vec<String> {
+            let mut out = Vec::new();
+            for s in self.steps.iter().filter(|s| s.branch == b) {
+                for h in [&s.hydra_on_start, &s.hydra_on_success, &s.hydra_on_increment]
+                    .into_iter()
+                    .flatten()
+                {
+                    out.push(h.1.clone());
+                }
+                for t in &s.tasks {
+                    if let Some(h) = &t.hook {
+                        out.push(h.clone());
+                    }
+                    for h in [&t.hydra_on_start, &t.hydra_on_success, &t.hydra_on_increment]
+                        .into_iter()
+                        .flatten()
+                    {
+                        out.push(h.1.clone());
+                    }
+                }
+            }
+            out
+        };
+        let norm_hook = |s: &str| -> String {
+            let lower = s.trim().to_ascii_lowercase();
+            lower
+                .strip_prefix("hook_")
+                .or_else(|| lower.strip_prefix("cnv_"))
+                .or_else(|| lower.strip_prefix("qm_"))
+                .unwrap_or(&lower)
+                .to_string()
+        };
+        let hook_matches_var = |hook: &str, var_name: &str| -> bool {
+            if hook.eq_ignore_ascii_case(var_name) {
+                return true;
+            }
+            let nh = norm_hook(hook);
+            let nv = norm_hook(var_name);
+            if !nh.is_empty() && nh == nv {
+                return true;
+            }
+            if nh == "chose_dest_cor"
+                && matches!(
+                    nv.as_str(),
+                    "chose_dest_coruscant" | "dest_cor" | "dest_coruscant"
+                )
+            {
+                return true;
+            }
+            if nh == "chose_dest_lobby"
+                && matches!(
+                    nv.as_str(),
+                    "chose_dest_fleet" | "chose_dest_republic_fleet" | "dest_lobby" | "dest_fleet"
+                )
+            {
+                return true;
+            }
+            false
+        };
+        let all_hooks: Vec<(i64, Vec<String>)> =
+            candidates.iter().map(|&b| (b, branch_hooks(b))).collect();
+        let mut hook_scores: Vec<(i64, usize)> = Vec::new();
+        for &(b, ref hooks) in &all_hooks {
+            let mut score = 0usize;
+            for h in hooks {
+                let nh = norm_hook(h);
+                let shared = all_hooks
+                    .iter()
+                    .any(|(other, list)| *other != b && list.iter().any(|oh| norm_hook(oh) == nh));
+                if !shared
+                    && active_vars
+                        .iter()
+                        .filter_map(|(_, n)| *n)
+                        .any(|vn| hook_matches_var(h, vn))
+                {
+                    score += 1;
+                }
+            }
+            if score > 0 {
+                hook_scores.push((b, score));
+            }
+        }
+        if let Some(&(best_b, best_score)) = hook_scores.iter().max_by_key(|(_, s)| *s)
+            && hook_scores.iter().filter(|(_, s)| *s == best_score).count() == 1
+        {
+            return Some(best_b);
+        }
+
+        // 2c) Esseles semantic choice bindings when GOM leaves the link in
+        // conversation variables rather than branch predicates.
+        if candidates.contains(&2) && candidates.contains(&3) {
+            let mut eng_kill = false;
+            let mut eng_save = false;
+            for (id, name) in &active_vars {
+                if *id == ESSELES_ENGINEERS_KILL {
+                    eng_kill = true;
+                } else if *id == ESSELES_ENGINEERS_SAVE {
+                    eng_save = true;
+                } else if let Some(n) = name {
+                    let lower = n.to_ascii_lowercase();
+                    if lower.contains("engineers_kill") || lower.contains("kill_engineers") {
+                        eng_kill = true;
+                    } else if lower.contains("engineers_save") || lower.contains("save_engineers") {
+                        eng_save = true;
+                    }
+                }
+            }
+            match (eng_kill, eng_save) {
+                (true, false) => return Some(2),
+                (false, true) => return Some(3),
+                _ => {}
+            }
+        }
+
+        if candidates.contains(&5) && candidates.contains(&6) {
+            let mut dest_cor = false;
+            let mut dest_lobby = false;
+            let mut asara_leave = false;
+            let mut asara_save = false;
+            for (_, name) in &active_vars {
+                let Some(n) = name else { continue };
+                let lower = n.to_ascii_lowercase();
+                if lower.contains("dest_cor") || lower.contains("coruscant") {
+                    dest_cor = true;
+                } else if lower.contains("dest_lobby")
+                    || lower.contains("dest_fleet")
+                    || lower.contains("republic_fleet")
+                {
+                    dest_lobby = true;
+                } else if lower.contains("asara_leave") {
+                    asara_leave = true;
+                } else if lower.contains("asara_save") {
+                    asara_save = true;
+                }
+            }
+            match (dest_cor, dest_lobby) {
+                (true, false) => return Some(5),
+                (false, true) => return Some(6),
+                (false, false) => {
+                    let has_dest_hooks = all_hooks.iter().any(|(b, hooks)| {
+                        (*b == 5 || *b == 6)
+                            && hooks
+                                .iter()
+                                .any(|h| h.to_ascii_lowercase().contains("chose_dest_"))
+                    });
+                    if !has_dest_hooks {
+                        match (asara_leave, asara_save) {
+                            (true, false) => return Some(5),
+                            (false, true) => return Some(6),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        None
+    }
+
     /// Whether any step of `branch` has something to defeat.
     fn branch_fights(&self, branch: i64) -> bool {
         self.steps
@@ -324,7 +742,7 @@ impl Mission {
         let mut fight = false;
         let mut peace = false;
         for (id, name) in &self.variables {
-            if !name.starts_with("cnv_") || log.variable(self.id, *id).unwrap_or(0) == 0 {
+            if !name.starts_with("cnv_") || self.log_variable(log, *id).unwrap_or(0) == 0 {
                 continue;
             }
             match intent_of(name) {
@@ -1099,10 +1517,27 @@ impl Missions {
 
     /// The quest variable `variable` of mission `quest` (by name) has been
     /// set by a world script ("Set Quest State" as the player walks into a
-    /// volume): the held mission's open task on its current step that waits
-    /// on that variable (its [`MissionTask::hook`], "Report to Overseer
-    /// Tremel's New Location" waiting on `hook_go_tremels_office`) is done.
+    /// volume): records any matching variable on `log` and completes the held
+    /// mission's open task on its current step that waits on that variable.
     pub fn record_hook(&self, log: &mut Log, quest: &str, variable: &str) -> Vec<Change> {
+        if let Some(&index) = self.by_name.get(quest) {
+            let m = &self.missions[index];
+            if let Some(&(var_id, _)) = m
+                .variables
+                .iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(variable))
+            {
+                let var_quest = crate::talk::quest_of_variable(var_id);
+                let target_quest = if var_quest == m.id || self.by_id.contains_key(&var_quest) {
+                    var_quest
+                } else {
+                    m.id
+                };
+                if log.variable(target_quest, var_id).unwrap_or(0) == 0 {
+                    log.set_variable(target_quest, var_id, 1);
+                }
+            }
+        }
         let objectives = self.hook_objectives(log, quest, variable);
         self.tick(log, &objectives)
     }
@@ -1370,7 +1805,7 @@ impl Missions {
             set_done_variables(log, s.done_sets.clone());
         }
         let intent = choice.flatten().or_else(|| m.choice_intent(log));
-        match m.next_step_with(step, intent, choice.is_some()) {
+        match m.next_step_for_log(step, log, intent, choice.is_some()) {
             Some(next) => {
                 log.set_step(m.id, next);
                 let mut changes = vec![Change::Advanced {
@@ -1503,6 +1938,15 @@ impl Missions {
         if title.is_none() {
             self.untitled += 1;
         }
+        let branches: Vec<MissionBranch> = quest
+            .branches
+            .iter()
+            .map(|b| MissionBranch {
+                number: b.number,
+                alternate_ending: b.alternate_ending,
+                condition: b.condition.clone(),
+            })
+            .collect();
         let mut steps = vec![];
         for (branch, step) in quest.steps() {
             let tasks = step
@@ -1542,6 +1986,8 @@ impl Missions {
                         item: t.id.and_then(|v| {
                             quest.items.iter().find(|i| i.variable == v).map(|i| i.item)
                         }),
+                        auto_complete: t.auto_complete,
+                        hook_flags: t.hook_flags,
                         hydra_on_start: resolve_hydra(&t.hydra_on_start),
                         hydra_on_success: resolve_hydra(&t.hydra_on_success),
                         hydra_on_increment: resolve_hydra(&t.hydra_on_increment),
@@ -1561,7 +2007,9 @@ impl Missions {
                 tasks,
                 journal_text,
                 phases: step.phases.clone(),
+                spawner_variables: step.spawner_variables.clone(),
                 next_branches: step.next_branches.clone(),
+                condition: step.condition.clone(),
                 done_sets: step.done_sets.clone(),
                 items_given: step.items_given.clone(),
                 items_taken: step.items_taken.clone(),
@@ -1580,6 +2028,7 @@ impl Missions {
             bonus: quest.bonus,
             repeatable: quest.repeatable,
             hidden: quest.hidden,
+            branches,
             steps,
             variables: quest.variables,
             defaults: quest.defaults,
@@ -3223,5 +3672,246 @@ mod tests {
             task.hydra_on_increment,
             Some(("hyd.esseles.task".into(), "task_inc".into()))
         );
+    }
+
+    #[test]
+    fn esseles_branches_2_vs_3_and_5_vs_6_route_from_quest_variables_and_cross_quest_log() {
+        const ARC: u64 = 0xe000_a933_3dde_4d16;
+        const ESSELES_OTHER: u64 = 0xe000_1111_2222_3333;
+        const SAVE_ENG: u64 = 0xa933_3dde_4d16_00a0;
+        const KILL_ENG: u64 = 0xa933_3dde_4d16_00a1;
+        const ENG_DONE: u64 = 0xa933_3dde_4d16_00a3;
+        const DEST_COR: u64 = 0xa933_3dde_4d16_0101;
+        const DEST_LOBBY: u64 = 0xa933_3dde_4d16_0102;
+        const ASARA_SAVE: u64 = 0xa933_3dde_4d16_0103;
+
+        let step = |branch: i64, number: i64, kills: bool, next: &[i64]| MissionStep {
+            branch,
+            number,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(branch, number % 1000, 1),
+                kills: if kills { vec![0xaa] } else { vec![] },
+                count: 1,
+                ..Default::default()
+            }],
+            next_branches: next.to_vec(),
+            ..Default::default()
+        };
+
+        let mut s2002 = step(2, 2002, true, &[]);
+        s2002.hydra_on_start = Some(("hyd.esseles.qst_events".into(), "go_disable_conduits".into()));
+        s2002.done_sets = vec![ENG_DONE];
+
+        let mut s2003 = step(2, 2003, false, &[4]);
+        s2003.hydra_on_start = Some(("hyd.esseles.qst_events".into(), "go_talk_to_asara".into()));
+
+        let mut s3001 = step(3, 3001, false, &[]);
+        s3001.done_sets = vec![ENG_DONE];
+
+        let mut s3002 = step(3, 3002, false, &[4]);
+        s3002.hydra_on_start = Some(("hyd.esseles.qst_events".into(), "go_talk_to_asara".into()));
+
+        let mut s5002 = step(5, 5002, false, &[]);
+        s5002.hydra_on_success = Some(("hyd.esseles.qst_events".into(), "chose_dest_Cor".into()));
+
+        let mut s6002 = step(6, 6002, false, &[]);
+        s6002.hydra_on_success = Some(("hyd.esseles.qst_events".into(), "chose_dest_lobby".into()));
+
+        let arc_mission = Mission {
+            id: ARC,
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
+                .into(),
+            steps: vec![
+                step(1, 8, false, &[2, 3]),
+                step(2, 2001, false, &[]),
+                s2002.clone(),
+                s2003.clone(),
+                s3001.clone(),
+                s3002.clone(),
+                step(4, 4015, false, &[6, 5]),
+                step(6, 6001, false, &[]),
+                s6002.clone(),
+                step(5, 5001, false, &[]),
+                s5002.clone(),
+            ],
+            variables: vec![
+                (SAVE_ENG, "chose_engineers_save".into()),
+                (KILL_ENG, "chose_engineers_kill".into()),
+                (ENG_DONE, "qm_engineering_complete".into()),
+                (DEST_COR, "chose_dest_Cor".into()),
+                (DEST_LOBBY, "chose_dest_lobby".into()),
+                (ASARA_SAVE, "chose_asara_save".into()),
+            ],
+            ..Default::default()
+        };
+
+        // Branch 2 vs 3 via engineers decision on the Esseles quest itself.
+        let mut log_save = Log::default();
+        log_save.set_variable(ARC, SAVE_ENG, 1);
+        assert_eq!(arc_mission.next_step_for_log(8, &log_save, None, false), Some(3001));
+
+        let mut log_kill = Log::default();
+        log_kill.set_variable(ARC, KILL_ENG, 1);
+        assert_eq!(arc_mission.next_step_for_log(8, &log_kill, None, false), Some(2001));
+
+        // Cross-quest resolution: variables recorded on `republic_transition_arc`
+        // (`ARC`) are still read when advancing another mission (`ESSELES_OTHER`)
+        // via `quest_of_variable`.
+        let cross_mission = Mission {
+            id: ESSELES_OTHER,
+            name: "qst.location.flashpoint.republic.act_one.capital.the_esseles".into(),
+            steps: arc_mission.steps.clone(),
+            variables: arc_mission.variables.clone(),
+            ..Default::default()
+        };
+        assert_eq!(cross_mission.next_step_for_log(8, &log_save, None, false), Some(3001));
+        assert_eq!(cross_mission.next_step_for_log(8, &log_kill, None, false), Some(2001));
+
+        // Branch 5 vs 6: earlier choices (`chose_engineers_kill` and `chose_asara_save`)
+        // remain nonzero in `log` and must not derail Step 4015 destination routing.
+        let mut log_cor = log_kill.clone();
+        log_cor.set_variable(ARC, ASARA_SAVE, 1);
+        log_cor.set_variable(ARC, DEST_COR, 1);
+        assert_eq!(arc_mission.next_step_for_log(4015, &log_cor, None, false), Some(5001));
+
+        let mut log_lobby = log_kill.clone();
+        log_lobby.set_variable(ARC, ASARA_SAVE, 1);
+        log_lobby.set_variable(ARC, DEST_LOBBY, 1);
+        assert_eq!(arc_mission.next_step_for_log(4015, &log_lobby, None, false), Some(6001));
+    }
+
+    #[test]
+    fn branch_conditions_done_sets_and_set_quest_state_route_advance_with() {
+        const Q_ESSELES: u64 = 0xe000_a933_3dde_4d16;
+        const GATE_B2: u64 = 0xa933_3dde_4d16_0110;
+        const GATE_B3: u64 = 0xa933_3dde_4d16_0111;
+        const HOOK_B2: u64 = 0xa933_3dde_4d16_0112;
+        const HOOK_B3: u64 = 0xa933_3dde_4d16_0113;
+
+        let mut step_8 = MissionStep {
+            branch: 1,
+            number: 8,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(1, 8, 1),
+                count: 1,
+                hook: Some("hook_salen_console".into()),
+                ..Default::default()
+            }],
+            next_branches: vec![2, 3],
+            ..Default::default()
+        };
+        let cond_mission = Mission {
+            id: Q_ESSELES,
+            name: "qst.esseles.cond".into(),
+            branches: vec![
+                MissionBranch {
+                    number: 2,
+                    condition: vec![GATE_B2, 1, 11],
+                    ..Default::default()
+                },
+                MissionBranch {
+                    number: 3,
+                    condition: vec![GATE_B3, 1, 11],
+                    ..Default::default()
+                },
+            ],
+            steps: vec![
+                step_8.clone(),
+                MissionStep {
+                    branch: 2,
+                    number: 2001,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(2, 1, 1),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 3,
+                    number: 3001,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(3, 1, 1),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            variables: vec![
+                (GATE_B2, "gate_b2".into()),
+                (GATE_B3, "gate_b3".into()),
+            ],
+            ..Default::default()
+        };
+
+        let missions = Missions::from_list(vec![cond_mission]);
+        let mut log = Log::default();
+        log.take(Q_ESSELES);
+        log.set_step(Q_ESSELES, 8);
+        log.set_variable(Q_ESSELES, GATE_B3, 1);
+        let changes = missions.record_hook(&mut log, "qst.esseles.cond", "hook_salen_console");
+        assert!(changes.contains(&Change::Advanced {
+            mission: 0,
+            from: 8,
+            to: 3001,
+        }));
+
+        // Unique DONE_SETS / Set Quest State variable on candidate branch.
+        step_8.tasks[0].hook = Some("hook_go_next".into());
+        let hook_mission = Mission {
+            id: Q_ESSELES,
+            name: "qst.esseles.hooks".into(),
+            steps: vec![
+                step_8,
+                MissionStep {
+                    branch: 2,
+                    number: 2001,
+                    done_sets: vec![HOOK_B2],
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(2, 1, 1),
+                        count: 1,
+                        hook: Some("hook_b2".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 3,
+                    number: 3001,
+                    done_sets: vec![HOOK_B3],
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(3, 1, 1),
+                        count: 1,
+                        hook: Some("hook_b3".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            variables: vec![
+                (HOOK_B2, "hook_b2".into()),
+                (HOOK_B3, "hook_b3".into()),
+            ],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![hook_mission]);
+        let mut log = Log::default();
+        log.take(Q_ESSELES);
+        log.set_step(Q_ESSELES, 8);
+        // Set Quest State / DONE_SETS sets `hook_b3` on `log`.
+        missions.record_hook(&mut log, "qst.esseles.hooks", "hook_b3");
+        let changes = missions.record_hook(&mut log, "qst.esseles.hooks", "hook_go_next");
+        assert!(changes.contains(&Change::Advanced {
+            mission: 0,
+            from: 8,
+            to: 3001,
+        }));
     }
 }

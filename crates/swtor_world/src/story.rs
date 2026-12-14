@@ -329,16 +329,39 @@ pub fn apply_node(missions: &Missions, log: &mut Log, node: &Node) -> Vec<Event>
         && let Some(variable) = expression.first().copied()
     {
         // Kept whether or not a task owns it: it is the choice's memory.
+        // Record under both the action quest and the variable's owning quest
+        // (via `quest_of_variable`) before advancing so `next_step_for_log`
+        // sees every choice variable flipped on this node.
+        let var_quest = crate::talk::quest_of_variable(variable);
         let before = log
             .variable(*q, variable)
+            .or_else(|| {
+                (var_quest != *q)
+                    .then(|| log.variable(var_quest, variable))
+                    .flatten()
+            })
             .or_else(|| missions.get(*q)?.starting_value(variable))
+            .or_else(|| {
+                (var_quest != *q)
+                    .then(|| missions.get(var_quest)?.starting_value(variable))
+                    .flatten()
+            })
             .unwrap_or(0);
         let after = expression_result_with(expression, before, &|v| {
             let quest = crate::talk::quest_of_variable(v);
             log.variable(quest, v)
+                .or_else(|| (quest != *q).then(|| log.variable(*q, v)).flatten())
                 .or_else(|| missions.get(quest)?.starting_value(v))
+                .or_else(|| {
+                    (quest != *q)
+                        .then(|| missions.get(*q)?.starting_value(v))
+                        .flatten()
+                })
         });
         log.set_variable(*q, variable, after);
+        if var_quest != *q && missions.get(var_quest).is_some() {
+            log.set_variable(var_quest, variable, after);
+        }
         if after != 0 {
             events.extend(set_variable(missions, log, *q, variable));
         }
@@ -416,6 +439,18 @@ fn set_variable(missions: &Missions, log: &mut Log, quest: u64, variable: u64) -
     let Some(m) = missions.by_index(index) else {
         return vec![];
     };
+    // Ensure the nonzero variable is present in `log` before advancing so
+    // `next_step_for_log` reads the newly chosen variable.
+    if log.variable(quest, variable).unwrap_or(0) == 0 {
+        log.set_variable(quest, variable, 1);
+    }
+    let var_quest = crate::talk::quest_of_variable(variable);
+    if var_quest != quest
+        && missions.get(var_quest).is_some()
+        && log.variable(var_quest, variable).unwrap_or(0) == 0
+    {
+        log.set_variable(var_quest, variable, 1);
+    }
     let name = || {
         m.variables
             .iter()
@@ -958,5 +993,55 @@ mod tests {
             ]
         );
         assert_eq!(log.progress(4), Some(Progress::Done));
+    }
+
+    #[test]
+    fn set_variable_updates_log_before_advancing_esseles_branches() {
+        use crate::quests::{Mission, MissionStep, MissionTask, Missions};
+        const ESSELES: u64 = 0xe000_a933_3dde_4d16;
+        const CHOSE_SAVE: u64 = 0xa933_3dde_4d16_00a0;
+        const CHOSE_KILL: u64 = 0xa933_3dde_4d16_00a1;
+
+        let step = |branch: i64, number: i64, kills: bool, next: &[i64]| MissionStep {
+            branch,
+            number,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(branch, number % 1000, 1),
+                kills: if kills { vec![0xbb] } else { vec![] },
+                count: 1,
+                ..Default::default()
+            }],
+            next_branches: next.to_vec(),
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![Mission {
+            id: ESSELES,
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
+                .into(),
+            steps: vec![
+                step(1, 8, false, &[2, 3]),
+                step(2, 2001, false, &[]),
+                step(2, 2002, true, &[]),
+                step(3, 3001, false, &[]),
+            ],
+            variables: vec![
+                (CHOSE_SAVE, "chose_engineers_save".into()),
+                (CHOSE_KILL, "chose_engineers_kill".into()),
+            ],
+            ..Default::default()
+        }]);
+
+        let mut log = Log::default();
+        log.take(ESSELES);
+        log.set_step(ESSELES, 8);
+        let events = set_variable(&missions, &mut log, ESSELES, CHOSE_SAVE);
+        assert_eq!(log.variable(ESSELES, CHOSE_SAVE), Some(1));
+        assert!(events.contains(&Event::Advanced {
+            quest: ESSELES,
+            from: 8,
+            to: 3001,
+        }));
+        assert_eq!(log.step(ESSELES), Some(3001));
     }
 }

@@ -3613,12 +3613,15 @@ mod tests {
             layer2: Some(one(90)),
             fresnel: Some(one(100)),
             params: mat::AnimLayers {
+                is_alpha_blend: false,
+                is_hueable: false,
                 layer1: "l1.dds".to_string(),
                 layer2: Some("l2.dds".to_string()),
                 fresnel: Some("fr.dds".to_string()),
                 tints: [[1.0; 4]; 3],
                 hues: [[0.0; 4]; 2],
                 scrolls: [[0.0; 2]; 3],
+                particle_hues: None,
                 bloom: [0.0; 2],
             },
         });

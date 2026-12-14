@@ -28,6 +28,10 @@ pub const BRANCHES: u64 = 0x4000_0005_05a2_a6d3;
 pub const BRANCH_NUMBER: u64 = 0x4000_0000_308a_97a4;
 /// A branch that ends the quest early (`qstBranchIsAlternateEnding`).
 pub const BRANCH_ALTERNATE_ENDING: u64 = 0x4000_0001_c755_bdc0;
+/// Branch-specific credit reward row (`qstBranchRewardsCredits`).
+pub const BRANCH_REWARDS_CREDITS: u64 = 0x4000_000b_8c27_9059;
+/// Mapping from internal branch IDs to branch numbers (`qstBranchIdToBranchNumber`).
+pub const BRANCH_ID_MAP: u64 = 0x4000_004e_6f67_7098;
 pub const STEPS: u64 = 0x4000_0005_05a2_a6d1;
 pub const STEP_NUMBER: u64 = 0x4000_0000_308a_9b02;
 /// Journal entry string IDs for a step (`qstStepJournalEntryStringIdList`).
@@ -50,6 +54,10 @@ pub const STEP_PHASES: u64 = 0x4000_000a_731c_d8be;
 pub const STEP_NEXT_BRANCHES: u64 = 0x4000_0001_5a78_fe7d;
 pub const PHASE_SHOWN: u64 = 0x4000_0000_5b20_eaaa;
 pub const PHASE_HIDDEN: u64 = 0x4000_0000_3aef_5105;
+/// Variable gating a spawner inside [`STEP_PHASES`] (`qstSpawnerVariable`).
+pub const STEP_SPAWNER_VARIABLE: u64 = 0x4000_0034_d36c_a501;
+/// Variable gating client-only spawner states on a step (`qstStepClientOnlySpawnerStateVariableId`).
+pub const STEP_CLIENT_SPAWNER_VAR: u64 = 0x4000_0034_d42a_9fc9;
 /// The quest's item variables: each counts one item record the player
 /// holds for the quest ([`ITEM_VARIABLE_ITEM`]), up to its most
 /// ([`TASK_MAX_COUNT`]). A task whose own variable ([`TASK_ID`]) is one of
@@ -100,6 +108,8 @@ pub const HIDDEN: u64 = 0x4000_0003_bdd6_f0f3;
 /// way a conversation's condition is ([`crate::cnv::eval_condition`]):
 /// A New Master asks for Slaying the Beast's [`QUEST_TERM_COMPLETED`].
 pub const PREREQUISITE: u64 = 0x4000_0034_bc12_6755;
+/// Conditional record reference (`qstReqCondition`).
+pub const REQ_CONDITION: u64 = 0x4000_004e_3b32_6b48;
 
 /// The quest terms the game works out rather than stores, named by their
 /// number in a quest's variable space (`quest id << 16 | n`, as a world
@@ -143,6 +153,17 @@ pub const VARIABLE_LISTS: [u64; 6] = [
     0x4000_0007_ad64_0054,
     0x4000_0007_ad64_005b,
 ];
+/// Additional variable lists (instance, map note, utility, complex, link, permanent).
+pub const EXTRA_VARIABLE_LISTS: [u64; 8] = [
+    0x4000_0007_ad64_0055,
+    0x4000_0007_ad64_0056,
+    0x4000_0007_ad64_0057,
+    0x4000_0007_ad64_0058,
+    0x4000_0007_ad64_0059,
+    0x4000_0007_ad64_005a,
+    0x4000_0018_af9d_c3a6,
+    0x4000_001b_6ad0_d201,
+];
 pub const VARIABLE_ID: u64 = 0x4000_0034_b21e_56a4;
 /// A variable's starting value, which it holds until something sets it
 /// (stored as an id-typed number). The Consular's hologram quest declares
@@ -165,6 +186,10 @@ pub const TASK_MAP_PAGE: u64 = 0x4000_001c_e455_7d04;
 /// Gnarls" names `hook_take_a_transport_to_the_gnarls`): one of the quest's
 /// own variables, by id.
 pub const TASK_HOOK: u64 = 0x4000_0034_d449_4960;
+/// Variable that auto-completes this task when set (`qstTaskAutoCompleteVariable`).
+pub const TASK_AUTO_COMPLETE_VAR: u64 = 0x4000_0034_d449_4961;
+/// Flags on a task's hook (`qstHookFlags`).
+pub const TASK_HOOK_FLAGS: u64 = 0x4000_004d_0336_6858;
 /// The NPC a holocom task's call comes from (an `npc.…` name: "Click On
 /// Your Holocom Button" in Attack of the Flesh Raiders names the holo
 /// Derrin Weller, whose record names his conversation).
@@ -240,6 +265,10 @@ pub struct Task {
     pub map_targets: Vec<String>,
     /// The quest variables it sets when done ([`DONE_SETS`]).
     pub done_sets: Vec<u64>,
+    /// Variable that auto-completes this task when set (`qstTaskAutoCompleteVariable`).
+    pub auto_complete: Option<u64>,
+    /// Flags on the task hook (`qstHookFlags`).
+    pub hook_flags: Option<i64>,
     /// Hydra hook run when this task begins (`qstHydraScriptOnStart`).
     pub hydra_on_start: Option<HydraScriptRef>,
     /// Hydra hook run when this task finishes (`qstHydraScriptOnSuccess`).
@@ -257,8 +286,14 @@ pub struct Step {
     /// The records this step shows (`true`) or hides (`false`), from
     /// [`STEP_PHASES`]; a named record with neither flag is left out.
     pub phases: Vec<(u64, bool)>,
+    /// Variable IDs gating spawners on this step (`qstSpawnerVariable`, `qstStepClientOnlySpawnerStateVariableId`).
+    pub spawner_variables: Vec<u64>,
     /// The branches it leads to ([`STEP_NEXT_BRANCHES`]).
     pub next_branches: Vec<i64>,
+    /// Compiled prerequisite condition expression on the step, when present (`qstReqExpression`).
+    pub condition: Vec<u64>,
+    /// Conditional record reference on the step, when present (`qstReqCondition`).
+    pub req_condition: Option<u64>,
     /// The quest variables it sets when done ([`DONE_SETS`]).
     pub done_sets: Vec<u64>,
     /// The item variables whose items it gives ([`STEP_ITEMS_GIVEN`]) and
@@ -289,6 +324,12 @@ pub struct Branch {
     pub number: i64,
     /// Whether reaching this branch ends the quest (`qstBranchIsAlternateEnding`).
     pub alternate_ending: bool,
+    /// Branch-specific credit reward row (`qstBranchRewardsCredits`).
+    pub credits: Option<i64>,
+    /// Compiled prerequisite condition expression on the branch, when present (`qstReqExpression`).
+    pub condition: Vec<u64>,
+    /// Conditional record reference on the branch, when present (`qstReqCondition`).
+    pub req_condition: Option<u64>,
     pub steps: Vec<Step>,
 }
 
@@ -310,6 +351,8 @@ pub struct Quest {
     pub icon: Option<String>,
     pub hidden: bool,
     pub branches: Vec<Branch>,
+    /// Internal branch ID to branch number mapping (`qstBranchIdToBranchNumber`).
+    pub branch_id_map: Vec<(i64, i64)>,
     /// Every variable the quest declares: its id and name.
     pub variables: Vec<(u64, String)>,
     /// The variables that start at a value ([`VARIABLE_DEFAULT`]): id and
@@ -319,6 +362,8 @@ pub struct Quest {
     pub areas: Vec<u64>,
     /// Its prerequisite ([`PREREQUISITE`]), as compiled tokens.
     pub prerequisite: Vec<u64>,
+    /// Conditional record reference (`qstReqCondition`).
+    pub req_condition: Option<u64>,
     /// Its item variables ([`ITEM_VARIABLES`]).
     pub items: Vec<QuestItem>,
 }
@@ -523,10 +568,47 @@ fn task(fields: &[Field]) -> Task {
             _ => vec![],
         },
         done_sets: ref_list(get(fields, DONE_SETS)),
+        auto_complete: ref_id(get(fields, TASK_AUTO_COMPLETE_VAR)),
+        hook_flags: int(get(fields, TASK_HOOK_FLAGS)),
         hydra_on_start: hydra_ref(get(fields, HYDRA_ON_START)),
         hydra_on_success: hydra_ref(get(fields, HYDRA_ON_SUCCESS)),
         hydra_on_increment: hydra_ref(get(fields, HYDRA_ON_INCREMENT)),
     }
+}
+
+/// Compiled expression tokens (`qstReqExpression`).
+fn condition_tokens(v: Option<&Value>) -> Vec<u64> {
+    match v {
+        Some(Value::List(items)) => items
+            .iter()
+            .filter_map(|i| match i {
+                Value::Ref(r) | Value::Ref2(r) => Some(*r),
+                Value::Int(n) => Some(*n as u64),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Variable IDs referenced inside a step's phasing map (`qstSpawnerVariable`)
+/// and client-only spawner variable (`qstStepClientOnlySpawnerStateVariableId`).
+fn step_spawner_variables(fields: &[Field]) -> Vec<u64> {
+    let mut vars = Vec::new();
+    if let Some(id) = ref_id(get(fields, STEP_CLIENT_SPAWNER_VAR)) {
+        vars.push(id);
+    }
+    if let Some(Value::Map(entries)) = get(fields, STEP_PHASES) {
+        for (_, v) in entries {
+            if let Value::Object(f) = v
+                && let Some(id) = ref_id(get(f, STEP_SPAWNER_VARIABLE))
+                && !vars.contains(&id)
+            {
+                vars.push(id);
+            }
+        }
+    }
+    vars
 }
 
 /// A list of record or variable ids.
@@ -551,6 +633,9 @@ pub fn read(fields: &Fields) -> Option<Quest> {
         .map(|b| Branch {
             number: int(get(b, BRANCH_NUMBER)).unwrap_or(0),
             alternate_ending: flag(get(b, BRANCH_ALTERNATE_ENDING)),
+            credits: int(get(b, BRANCH_REWARDS_CREDITS)),
+            condition: condition_tokens(get(b, PREREQUISITE)),
+            req_condition: ref_id(get(b, REQ_CONDITION)),
             steps: objects(get(b, STEPS))
                 .map(|s| {
                     let journal_entries = match get(s, STEP_JOURNAL_ENTRIES) {
@@ -569,12 +654,15 @@ pub fn read(fields: &Fields) -> Option<Quest> {
                         tasks: objects(get(s, TASKS)).map(|t| task(t)).collect(),
                         journal_entries,
                         phases: phases(get(s, STEP_PHASES)),
+                        spawner_variables: step_spawner_variables(s),
                         next_branches: match get(s, STEP_NEXT_BRANCHES) {
                             Some(Value::List(items)) => {
                                 items.iter().filter_map(|v| int(Some(v))).collect()
                             }
                             _ => Vec::new(),
                         },
+                        condition: condition_tokens(get(s, PREREQUISITE)),
+                        req_condition: ref_id(get(s, REQ_CONDITION)),
                         done_sets: ref_list(get(s, DONE_SETS)),
                         items_given: ref_list(get(s, STEP_ITEMS_GIVEN)),
                         items_taken: ref_list(get(s, STEP_ITEMS_TAKEN)),
@@ -586,6 +674,35 @@ pub fn read(fields: &Fields) -> Option<Quest> {
                 .collect(),
         })
         .collect();
+    let mut variables: Vec<(u64, String)> = Vec::new();
+    let mut defaults: Vec<(u64, i64)> = Vec::new();
+    for list in VARIABLE_LISTS.iter().chain(EXTRA_VARIABLE_LISTS.iter()) {
+        for v in objects(get(&fields.fields, *list)) {
+            let Some(id) = ref_id(get(v, VARIABLE_ID)) else {
+                continue;
+            };
+            if let Some(name) = text(get(v, TASK_VARIABLE))
+                && !variables.iter().any(|(existing, _)| *existing == id)
+            {
+                variables.push((id, name));
+            }
+            if let Some(val) = match get(v, VARIABLE_DEFAULT) {
+                Some(Value::Ref(n) | Value::Ref2(n)) => Some(*n as i64),
+                Some(Value::Int(n)) => Some(*n),
+                _ => None,
+            } && !defaults.iter().any(|(existing, _)| *existing == id)
+            {
+                defaults.push((id, val));
+            }
+        }
+    }
+    let branch_id_map = match get(&fields.fields, BRANCH_ID_MAP) {
+        Some(Value::Map(entries)) => entries
+            .iter()
+            .filter_map(|(k, v)| Some((int(Some(k))?, int(Some(v))?)))
+            .collect(),
+        _ => Vec::new(),
+    };
     Some(Quest {
         name: text(get(&fields.fields, NAME)),
         title: string_id(get(&fields.fields, TITLE)),
@@ -603,34 +720,11 @@ pub fn read(fields: &Fields) -> Option<Quest> {
         icon: text(get(&fields.fields, ICON)),
         hidden: flag(get(&fields.fields, HIDDEN)),
         branches,
-        variables: VARIABLE_LISTS
-            .iter()
-            .flat_map(|list| objects(get(&fields.fields, *list)))
-            .filter_map(|v| Some((ref_id(get(v, VARIABLE_ID))?, text(get(v, TASK_VARIABLE))?)))
-            .collect(),
-        defaults: VARIABLE_LISTS
-            .iter()
-            .flat_map(|list| objects(get(&fields.fields, *list)))
-            .filter_map(|v| {
-                let value = match get(v, VARIABLE_DEFAULT)? {
-                    Value::Ref(n) | Value::Ref2(n) => *n as i64,
-                    Value::Int(n) => *n,
-                    _ => return None,
-                };
-                Some((ref_id(get(v, VARIABLE_ID))?, value))
-            })
-            .collect(),
-        prerequisite: match get(&fields.fields, PREREQUISITE) {
-            Some(Value::List(items)) => items
-                .iter()
-                .filter_map(|i| match i {
-                    Value::Ref(r) | Value::Ref2(r) => Some(*r),
-                    Value::Int(n) => Some(*n as u64),
-                    _ => None,
-                })
-                .collect(),
-            _ => vec![],
-        },
+        branch_id_map,
+        variables,
+        defaults,
+        prerequisite: condition_tokens(get(&fields.fields, PREREQUISITE)),
+        req_condition: ref_id(get(&fields.fields, REQ_CONDITION)),
         items: objects(get(&fields.fields, ITEM_VARIABLES))
             .filter_map(|v| {
                 Some(QuestItem {
@@ -999,5 +1093,118 @@ mod tests {
                 run_once: true,
             })
         );
+    }
+
+    #[test]
+    fn reads_branch_and_step_gate_fields_and_esseles_variable_lists() {
+        let var_save = 0xa933_3dde_4d16_00a0;
+        let var_kill = 0xa933_3dde_4d16_00a1;
+        let var_done = 0xa933_3dde_4d16_00a3;
+        let var_perm = 0xa933_3dde_4d16_0199;
+        let var_auto = 0xa933_3dde_4d16_0250;
+        let fields = Fields {
+            header_ids: vec![],
+            class: 99,
+            fields: vec![
+                f(
+                    NAME,
+                    Value::Str(
+                        "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
+                            .into(),
+                    ),
+                ),
+                f(
+                    BRANCH_ID_MAP,
+                    Value::Map(vec![
+                        (Value::Int(2), Value::Int(2)),
+                        (Value::Int(5), Value::Int(6)),
+                        (Value::Int(6), Value::Int(5)),
+                    ]),
+                ),
+                f(
+                    VARIABLE_LISTS[1],
+                    Value::List(vec![
+                        Value::Object(vec![
+                            f(VARIABLE_ID, Value::Ref(var_save)),
+                            f(TASK_VARIABLE, Value::Str("chose_engineers_save".into())),
+                        ]),
+                        Value::Object(vec![
+                            f(VARIABLE_ID, Value::Ref(var_kill)),
+                            f(TASK_VARIABLE, Value::Str("chose_engineers_kill".into())),
+                        ]),
+                    ]),
+                ),
+                f(
+                    EXTRA_VARIABLE_LISTS[6],
+                    Value::List(vec![Value::Object(vec![
+                        f(VARIABLE_ID, Value::Ref(var_perm)),
+                        f(TASK_VARIABLE, Value::Str("perm_esseles_flag".into())),
+                    ])]),
+                ),
+                f(
+                    BRANCHES,
+                    Value::List(vec![Value::Object(vec![
+                        f(BRANCH_NUMBER, Value::Int(2)),
+                        f(BRANCH_REWARDS_CREDITS, Value::Int(55)),
+                        f(PREREQUISITE, Value::List(vec![Value::Ref(var_kill), Value::Int(1), Value::Int(11)])),
+                        f(REQ_CONDITION, Value::Ref(0xe000_0000_0000_0901)),
+                        f(
+                            STEPS,
+                            Value::List(vec![Value::Object(vec![
+                                f(STEP_NUMBER, Value::Int(1)),
+                                f(STEP_NEXT_BRANCHES, Value::List(vec![Value::Int(4)])),
+                                f(DONE_SETS, Value::List(vec![Value::Ref(var_done)])),
+                                f(STEP_CLIENT_SPAWNER_VAR, Value::Ref(var_save)),
+                                f(
+                                    STEP_PHASES,
+                                    Value::Map(vec![(
+                                        Value::Ref(0xe000_134d_fb0a_fb66),
+                                        Value::Object(vec![
+                                            f(PHASE_SHOWN, Value::Bool(true)),
+                                            f(STEP_SPAWNER_VARIABLE, Value::Ref(var_kill)),
+                                        ]),
+                                    )]),
+                                ),
+                                f(
+                                    PREREQUISITE,
+                                    Value::List(vec![Value::Ref(var_kill)]),
+                                ),
+                                f(REQ_CONDITION, Value::Ref(0xe000_0000_0000_0902)),
+                                f(
+                                    TASKS,
+                                    Value::List(vec![Value::Object(vec![
+                                        f(TASK_NUMBER, Value::Int(1)),
+                                        f(TASK_STATE, Value::Int(0x4091_efe4_4710_49c5)),
+                                        f(TASK_HOOK, Value::Ref(var_done)),
+                                        f(TASK_AUTO_COMPLETE_VAR, Value::Ref(var_auto)),
+                                        f(TASK_HOOK_FLAGS, Value::Int(1)),
+                                        f(DONE_SETS, Value::List(vec![Value::Ref(var_kill)])),
+                                    ])]),
+                                ),
+                            ])]),
+                        ),
+                    ])]),
+                ),
+            ],
+        };
+        let q = read(&fields).unwrap();
+        assert_eq!(q.branch_id_map, vec![(2, 2), (5, 6), (6, 5)]);
+        assert_eq!(q.variable_name(var_save), Some("chose_engineers_save"));
+        assert_eq!(q.variable_name(var_kill), Some("chose_engineers_kill"));
+        assert_eq!(q.variable_name(var_perm), Some("perm_esseles_flag"));
+        let br = &q.branches[0];
+        assert_eq!(br.credits, Some(55));
+        assert_eq!(br.condition, vec![var_kill, 1, 11]);
+        assert_eq!(br.req_condition, Some(0xe000_0000_0000_0901));
+        let st = &br.steps[0];
+        assert_eq!(st.done_sets, vec![var_done]);
+        assert_eq!(st.spawner_variables, vec![var_save, var_kill]);
+        assert_eq!(st.condition, vec![var_kill]);
+        assert_eq!(st.req_condition, Some(0xe000_0000_0000_0902));
+        let t = &st.tasks[0];
+        assert_eq!(t.hook, Some(var_done));
+        assert_eq!(t.auto_complete, Some(var_auto));
+        assert_eq!(t.hook_flags, Some(1));
+        assert_eq!(t.done_sets, vec![var_kill]);
     }
 }
