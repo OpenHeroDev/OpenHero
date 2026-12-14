@@ -32,6 +32,7 @@ pub mod elevators;
 pub mod encounter;
 pub mod face;
 pub mod fx;
+pub mod fx_hue;
 pub mod hydra;
 pub mod lighting;
 pub mod lights;

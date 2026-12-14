@@ -59,6 +59,9 @@ pub(super) fn end(inst: &FxInstance, target: bool, bodies: &Query<(Entity, &FxId
     if let Some(c) = inst.carrier {
         return Some(End::Object(c));
     }
+    if target && let Some(e) = inst.target_entity {
+        return Some(End::Object(e));
+    }
     let id = if target { inst.target } else { Some(inst.caster) };
     if let Some(e) = id.and_then(|id| body(id, bodies)) {
         return Some(End::Object(e));

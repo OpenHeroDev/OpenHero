@@ -2,6 +2,7 @@
 //! into `input`'s, sim space into Bevy's, the camera's place, the demo arena.
 
 pub mod animated_uv;
+pub mod animated_vfx;
 pub mod appearance;
 pub mod atlas_char;
 pub mod blend;
@@ -27,7 +28,6 @@ pub mod model;
 pub mod opacity_fade;
 pub mod options;
 pub mod run_env;
-pub mod saber;
 pub mod setup;
 pub mod skin;
 pub mod skydome;

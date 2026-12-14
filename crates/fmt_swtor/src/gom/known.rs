@@ -2278,9 +2278,13 @@ pub const ITM_SHIELD_SPEC: u64 = 0x4000_001c_f070_8c61;
 pub const ITM_ARMOR_SPEC: u64 = 0x4000_0048_a2f9_99a6;
 pub const ITM_EFFECTIVE_RATING: u64 = 0x4000_004f_191f_29c8;
 pub const CBT_WEAPON_APPEARANCE_SPEC: u64 = 0x4000_0003_82d7_cac6;
+pub const ITM_FX_SPEC: u64 = 0x4000_0005_de89_74c1;
+pub const ITM_BONE_NAME: u64 = 0x4000_0005_de89_74c2;
 pub const ITM_APPEARANCE_SPEC_BY_CLASS: u64 = 0x4000_0010_36f1_a231;
 pub const ITM_APPEARANCE_SPEC: u64 = 0x4000_0010_36f1_a232;
 pub const CBT_WEAPON_SPEC: u64 = 0x4000_0027_8630_6130;
+pub const ITM_MAINHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d27;
+pub const ITM_OFFHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d28;
 
 /// Equipment appearance, gear metadata, and weapon fields decoded from an `itm.*` record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2302,6 +2306,10 @@ pub struct ItemRecord {
     pub appearance_by_class: Vec<(u64, u64)>,
     pub weapon_spec: Option<u64>,
     pub weapon_appearance_spec: Option<String>,
+    pub fx_spec: Option<String>,
+    pub bone_name: Option<String>,
+    pub mainhand_equipped_fx_bone: Option<String>,
+    pub offhand_equipped_fx_bone: Option<String>,
     pub sound_type: Option<String>,
     /// How many make a full stack; none for an item that does not stack.
     pub stack_size: Option<i64>,
@@ -2336,6 +2344,14 @@ impl ItemRecord {
                 (CBT_WEAPON_SPEC, v) => out.weapon_spec = ref_id(v),
                 (CBT_WEAPON_APPEARANCE_SPEC, Value::Str(s)) => {
                     out.weapon_appearance_spec = Some(s.clone())
+                }
+                (ITM_FX_SPEC, Value::Str(s)) if !s.is_empty() => out.fx_spec = Some(s.clone()),
+                (ITM_BONE_NAME, Value::Str(s)) if !s.is_empty() => out.bone_name = Some(s.clone()),
+                (ITM_MAINHAND_EQUIPPED_FX_BONE_NAME, Value::Str(s)) if !s.is_empty() => {
+                    out.mainhand_equipped_fx_bone = Some(s.clone())
+                }
+                (ITM_OFFHAND_EQUIPPED_FX_BONE_NAME, Value::Str(s)) if !s.is_empty() => {
+                    out.offhand_equipped_fx_bone = Some(s.clone())
                 }
                 (ITM_SOUND_TYPE, Value::Str(s)) => out.sound_type = Some(s.clone()),
                 (ITM_STACK_SIZE, v) => out.stack_size = int_value(v),

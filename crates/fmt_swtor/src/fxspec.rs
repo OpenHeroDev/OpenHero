@@ -1254,6 +1254,7 @@ pub struct FxLight {
     pub falloff_map: String,
     pub illum_map: String,
     pub ramp_map: String,
+    pub use_hue: bool,
 }
 
 /// A lightning/arc entry in `_fxLightningList` inside an `_FxSpec` XML file.
@@ -2076,6 +2077,9 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                         falloff_map: str_field(&m, "_fxFalloff"),
                         illum_map: str_field(&m, "_fxIllumMap"),
                         ramp_map: str_field(&m, "_fxRampMap"),
+                        use_hue: m
+                            .get("_fxUseHue")
+                            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
                     });
                 }
             }

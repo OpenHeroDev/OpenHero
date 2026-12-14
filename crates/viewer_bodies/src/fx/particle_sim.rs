@@ -117,6 +117,8 @@ pub struct EmitterSim {
     trails: Vec<Trail>,
     /// The node's `_fxTrailDecayModifier`.
     trail_decay_mod: f32,
+    /// Whether `Orientation::None` billboards face the camera (`_fxFacing`).
+    facing: bool,
 }
 
 /// The emitter's frame in effect units.
@@ -154,8 +156,14 @@ impl EmitterSim {
             died: Vec::new(),
             trails: Vec::new(),
             trail_decay_mod: 1.0,
+            facing: true,
             tree,
         }
+    }
+
+    pub fn with_facing(mut self, facing: bool) -> Self {
+        self.facing = facing;
+        self
     }
 
     /// Sets the node's `_fxTrailDecayModifier`.
@@ -819,7 +827,13 @@ impl EmitterSim {
             };
             // Facing.
             let (mut r, mut u) = match p.orientation {
-                Orientation::None => (cam_right, cam_up),
+                Orientation::None => {
+                    if self.facing {
+                        (cam_right, cam_up)
+                    } else {
+                        (frame.rot * Vec3::X, frame.rot * Vec3::Y)
+                    }
+                }
                 Orientation::Xyz => {
                     if p.lie_flat {
                         (frame.rot * Vec3::X, frame.rot * Vec3::Z)
@@ -857,7 +871,11 @@ impl EmitterSim {
             let uh = u * h;
             let (u0, v0, u1, v1) = frame_rect(part.frame, p.row_size, p.column_size);
             let base = out.positions.len() as u32;
-            let normal = (cam - world).normalize_or(Vec3::Y).to_array();
+            let normal = if !self.facing && matches!(p.orientation, Orientation::None) {
+                (frame.rot * Vec3::Z).to_array()
+            } else {
+                (cam - world).normalize_or(Vec3::Y).to_array()
+            };
             for (cx, cy, uv) in [
                 (-1.0, -1.0, [u0, v1]),
                 (1.0, -1.0, [u1, v1]),
@@ -1008,7 +1026,14 @@ pub(super) fn spawn_particle_system(
                 }
                 return;
             };
-            billboard_material = Some(billboard_material_for(p, e.hue_ramp.is_some(), texture, soft_materials));
+            billboard_material = Some(billboard_material_for(
+                p,
+                e.hue_ramp.as_ref(),
+                e.particle_hues,
+                e.draw_order,
+                texture,
+                soft_materials,
+            ));
         }
         ParticleKind::Model => {
             let Some(path) = p
@@ -1047,6 +1072,16 @@ pub(super) fn spawn_particle_system(
                     cull_mode: if opaque { Some(bevy::render::render_resource::Face::Back) } else { None },
                     ..default()
                 });
+                if let Some(slot) = info {
+                    super::spawn_nodes::register_anim_vfx(
+                        mat.id(),
+                        slot,
+                        [1.0; 4],
+                        cache,
+                        install,
+                        images,
+                    );
+                }
                 parts.push((handle, mat));
             }
             model = Some(ModelParts { meshes: parts });
@@ -1073,7 +1108,16 @@ pub(super) fn spawn_particle_system(
         });
         cache
             .texture_addressed(path.as_deref(), false, install, images)
-            .map(|t| billboard_material_for(p, e.hue_ramp.is_some(), t, soft_materials))
+            .map(|t| {
+                billboard_material_for(
+                    p,
+                    e.hue_ramp.as_ref(),
+                    e.particle_hues,
+                    e.draw_order,
+                    t,
+                    soft_materials,
+                )
+            })
     } else {
         None
     };
@@ -1107,7 +1151,8 @@ pub(super) fn spawn_particle_system(
     }
     ent.insert(FxParticleSystem {
         sim: EmitterSim::new(tree.clone(), f64::NAN, seed, e.lifespan_modifier, e.tint)
-            .with_trail_decay_modifier(e.trail_decay_modifier),
+            .with_trail_decay_modifier(e.trail_decay_modifier)
+            .with_facing(e.facing),
         node,
         mesh,
         vert_count: 0,
@@ -1139,12 +1184,18 @@ fn by_weapon_color(list: &[(String, String)], color: Option<&str>) -> Option<Str
 /// says.
 fn billboard_material_for(
     p: &ParticleSpec,
-    emitter_hue: bool,
+    emitter_hue: Option<&fmt_swtor::fxspec::Curve<[f32; 4]>>,
+    emitter_hues: [[f32; 4]; 4],
+    draw_order: i32,
     texture: Handle<Image>,
     soft_materials: &mut Assets<super::SoftParticleMaterial>,
 ) -> Handle<super::SoftParticleMaterial> {
     let additive = p.dest_blend == 2;
-    let [h0, h1, h2, _] = super::client_hue_stops(p.particle_hue_colors.as_ref());
+    let [h0, h1, h2, h3] = if emitter_hue.is_some() {
+        emitter_hues.map(Vec4::from_array)
+    } else {
+        super::client_hue_stops(p.particle_hue_colors.as_ref())
+    };
     let mut seed = 1u32;
     let soft_depth = if p.use_soft_particles {
         p.soft_max_depth.as_ref().map_or(0.0, |s| s.get(0.0, &mut seed, 0.0)) * FX_TO_METRES
@@ -1160,6 +1211,7 @@ fn billboard_material_for(
             alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
             cull_mode: None,
             double_sided: true,
+            depth_bias: -(draw_order.clamp(-10, 10) as f32) * 0.005,
             ..default()
         },
         extension: super::SoftParticleExt {
@@ -1176,8 +1228,8 @@ fn billboard_material_for(
             hue0: h0,
             hue1: h1,
             hue2: h2,
-            hue3: Vec4::new(0.0, 0.0, 0.0, h2.w - 1.0),
-            use_hue_ramp: u32::from(p.use_particle_hueing || emitter_hue),
+            hue3: h3,
+            use_hue_ramp: u32::from(p.use_particle_hueing || emitter_hue.is_some()),
             bloom_gain: super::bloom_hdr_weight(p.bloom_mode, true),
             erode_threshold: 0.0,
             lit_intensity: 0.0,
@@ -1712,6 +1764,60 @@ mod tests {
             }
         }
         assert!(drawn > 0, "no emitter drew a particle");
+    }
+
+    #[test]
+    fn non_facing_orientation_none_draws_in_local_space() {
+        use fmt_swtor::fxparam::ScalarParam;
+        use fmt_swtor::fxparticle::ParticleType;
+        use fmt_swtor::fxspec::Range;
+
+        let mut child = ParticleSpec::default();
+        child.particle_type = ParticleType::BillboardPoint;
+        child.life_span = Some(ScalarParam::Value(Range::fixed(1.0)));
+        child.size_2d = Some(ScalarParam::Value(Range::fixed(0.1)));
+        child.orientation = Orientation::None;
+
+        let mut root = ParticleSpec::default();
+        root.particle_type = ParticleType::BasicEmitter;
+        root.emit_frequency = Some(ScalarParam::Value(Range::fixed(10.0)));
+        root.number_to_emit = 1;
+        root.link_children = true;
+
+        let tree = Arc::new(ParticleTree {
+            path: "test_non_facing".to_string(),
+            spec: root,
+            child: Some(Arc::new(ParticleTree {
+                path: "test_non_facing_p".to_string(),
+                spec: child,
+                child: None,
+            })),
+        });
+
+        let mut sim = EmitterSim::new(tree, 0.0, 1, 1.0, [1.0; 4]).with_facing(false);
+        let f = Frame {
+            pos: Vec3::ZERO,
+            rot: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::ONE,
+        };
+        sim.update(0.1, 0.1, f, Vec3::new(0.0, 0.0, 5.0), false);
+
+        let mut r1 = Ribbon::default();
+        sim.draw(0.1, 0.1, f, Vec3::new(0.0, 0.0, 5.0), Quat::IDENTITY, &mut r1);
+        let mut r2 = Ribbon::default();
+        sim.draw(
+            0.1,
+            0.1,
+            f,
+            Vec3::new(0.0, 5.0, 0.0),
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            &mut r2,
+        );
+        assert_eq!(r1.positions.len(), 4);
+        assert_eq!(
+            r1.positions, r2.positions,
+            "non-facing quads must stay in emitter local space regardless of camera rotation"
+        );
     }
 
 }

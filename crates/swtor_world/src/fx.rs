@@ -572,6 +572,7 @@ pub struct ResolvedEmitter {
     pub x_scale: Curve<f32>,
     pub y_scale: Curve<f32>,
     pub color: Curve<[f32; 4]>,
+    pub use_hue: bool,
     pub hue_ramp: Option<Curve<[f32; 4]>>,
     pub particle_hues: [[f32; 4]; 4],
     pub bloom_mode: u8,
@@ -793,6 +794,8 @@ pub struct ResolvedModelMaterial {
     pub tint: [f32; 4],
     pub uv_scroll: [f32; 2],
     pub blend: ModelBlend,
+    pub anim_vfx: Option<fmt_swtor::mat::AnimVfx>,
+    pub hue_stops: Option<[[f32; 4]; 4]>,
 }
 
 impl Default for ResolvedModelMaterial {
@@ -804,6 +807,8 @@ impl Default for ResolvedModelMaterial {
             tint: [1.0, 1.0, 1.0, 1.0],
             uv_scroll: [0.0, 0.0],
             blend: ModelBlend::Additive,
+            anim_vfx: None,
+            hue_stops: None,
         }
     }
 }
@@ -1008,6 +1013,7 @@ pub struct ResolvedLight {
     pub ramp_map: Option<String>,
     pub fade_in: Option<Curve<f32>>,
     pub fade_out: Option<Curve<f32>>,
+    pub use_hue: bool,
 }
 
 /// A resolved lightning arc from `_fxLightningList`.
@@ -1032,6 +1038,8 @@ pub struct ResolvedLightning {
     pub texture: Option<String>,
     /// The node's look and motion properties, in effect file units.
     pub spec: fxspec_lightning::LightningSpec,
+    /// Caller `fxhuecolors.tbl` stops when `_fxUseHue = true`.
+    pub hue_override: Option<[[f32; 4]; 4]>,
 }
 
 /// What the appearance (one run of an ability's appearance script) that
@@ -1193,6 +1201,41 @@ impl ResolvedFx {
             } else if !self.condition_values.iter().any(|(ck, _)| ck == key) {
                 self.condition_values
                     .push((key.to_string(), v.trim().to_string()));
+            }
+        }
+    }
+
+    /// Applies a `fxhuecolors.tbl` color gradient to every emitter, light, and
+    /// lightning node that has `_fxUseHue = true`.
+    pub fn apply_hue(&mut self, curve: &Curve<[f32; 4]>) {
+        let stops = crate::fx_hue::gradient_to_particle_hues(curve);
+        let light_rgb = crate::fx_hue::gradient_light_rgb(curve);
+        for e in &mut self.emitters {
+            if e.use_hue && e.hue_ramp.is_none() {
+                e.hue_ramp = Some(curve.clone());
+                e.particle_hues = stops;
+            }
+            for slot in &mut e.particle_model_materials {
+                if slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable) {
+                    slot.hue_stops = Some(stops);
+                }
+            }
+        }
+        for m in &mut self.models {
+            for slot in &mut m.materials {
+                if slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable) {
+                    slot.hue_stops = Some(stops);
+                }
+            }
+        }
+        for l in &mut self.lights {
+            if l.use_hue {
+                l.color = [light_rgb[0], light_rgb[1], light_rgb[2], l.color[3]];
+            }
+        }
+        for z in &mut self.lightning {
+            if z.spec.use_hue && z.spec.hue_ramp.is_none() {
+                z.hue_override = Some(stops);
             }
         }
     }
@@ -1748,6 +1791,7 @@ pub fn resolve_projectile_fallback(
         x_scale: Curve::constant(0.035),
         y_scale: Curve::constant(0.035),
         color: Curve::constant(tint),
+        use_hue: false,
         hue_ramp: None,
         particle_hues: [
             [0.0, 0.0, 0.0, 0.0],
@@ -1884,6 +1928,18 @@ pub fn resolve_with_params(
     on_hit: bool,
     params: &[(String, String)],
 ) -> Option<ResolvedFx> {
+    resolve_with_hue(install, fx_name, on_hit, params, None)
+}
+
+/// As [`resolve_with_params`], applying an optional `fxhuecolors.tbl` gradient
+/// to every emitter, light, and lightning node with `_fxUseHue = true`.
+pub fn resolve_with_hue(
+    install: &tor_vfs::Install,
+    fx_name: &str,
+    on_hit: bool,
+    params: &[(String, String)],
+    hue: Option<&Curve<[f32; 4]>>,
+) -> Option<ResolvedFx> {
     let base = fx_name.rsplit('/').next().unwrap_or(fx_name);
     if base.starts_with("audio_") {
         return None;
@@ -1901,6 +1957,9 @@ pub fn resolve_with_params(
     };
     let mut out = resolve_recursive(fx_name, default_target, 0, params, &mut read_file)?;
     out.apply_params(params);
+    if let Some(curve) = hue {
+        out.apply_hue(curve);
+    }
     Some(out)
 }
 
@@ -2347,7 +2406,13 @@ where
             && let Ok(text) = fmt_swtor::mat::decode_text(&mat_bytes)
             && let Ok(mat) = fmt_swtor::mat::Material::read(&text)
         {
-            let blend = if mat.additive() {
+            let anim_vfx = mat.anim_vfx();
+            let blend = if anim_vfx.as_ref().is_some_and(|v| v.is_alpha_blend) {
+                ModelBlend::AlphaBlend
+            } else if mat.additive()
+                || (anim_vfx.is_some()
+                    && !matches!(mat.alpha_mode, fmt_swtor::mat::AlphaMode::Blend))
+            {
                 ModelBlend::Additive
             } else if matches!(mat.alpha_mode, fmt_swtor::mat::AlphaMode::Blend)
                 || mat.is(&["AnimatedUV", "EmissiveOnly"])
@@ -2385,6 +2450,8 @@ where
                 tint,
                 uv_scroll,
                 blend,
+                anim_vfx,
+                hue_stops: None,
             });
         } else {
             out.push(ResolvedModelMaterial {
@@ -3560,6 +3627,7 @@ where
             x_scale,
             y_scale,
             color,
+            use_hue: e.use_hue.unwrap_or(false),
             hue_ramp,
             particle_hues,
             bloom_mode,
@@ -4001,6 +4069,16 @@ where
             default_target,
         );
         let mut intensity = l.intensity.as_ref().map(|c| c.sample(0.5)).unwrap_or(1.0);
+        if intensity <= 0.0 {
+            let fi_peak = l
+                .fade_in
+                .as_ref()
+                .map(|c| c.sample(1.0).max(c.sample(0.5)))
+                .unwrap_or(0.0);
+            if fi_peak > 0.0 {
+                intensity = fi_peak;
+            }
+        }
         let ramp_map = (!l.ramp_map.trim().is_empty()).then(|| l.ramp_map.clone());
         let falloff_map = (!l.falloff_map.trim().is_empty()).then(|| l.falloff_map.clone());
         let illum_map = (!l.illum_map.trim().is_empty()).then(|| l.illum_map.clone());
@@ -4053,10 +4131,13 @@ where
             .get(l.owner_name.as_str())
             .copied()
             .unwrap_or(xml.master_timeout);
+        let when_to_stop = parse_stop_trigger(&l.when_to_stop);
         let duration = if l.stop_delay > 0.0 {
             l.stop_delay
         } else if group_dur > 0.0 {
             group_dur.min(4.0)
+        } else if !matches!(when_to_stop, FxTrigger::Never) && !l.stop_fx_name.is_empty() {
+            f32::INFINITY
         } else {
             0.35
         };
@@ -4070,7 +4151,7 @@ where
             attach_to_node: internal_attach_node(&l.attach_to),
             when_to_start,
             start_fx_name: l.start_fx_name.clone(),
-            when_to_stop: parse_stop_trigger(&l.when_to_stop),
+            when_to_stop,
             stop_fx_name: l.stop_fx_name.clone(),
             start_delay: l.start_delay,
             stop_delay: l.stop_delay,
@@ -4098,6 +4179,7 @@ where
             ramp_map,
             fade_in: l.fade_in.clone(),
             fade_out: l.fade_out.clone(),
+            use_hue: l.use_hue,
         });
     }
 
@@ -4121,6 +4203,7 @@ where
             stop_tick: zap.stop_tick,
             texture: fxspec::normalize_fx_path(&zap.spec.texture, "/resources/art/fx/texture"),
             spec: zap.spec.clone(),
+            hue_override: None,
         });
     }
 
@@ -4799,5 +4882,84 @@ mod tests {
                 "expected AOT code in 0x{id:016x}"
             );
         }
+    }
+
+    #[test]
+    fn resolves_all_lightsaber_dynamic_with_amethyst_hue() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let hue_table = crate::fx_hue::FxHueTable::load(&install);
+        let amethyst = hue_table.get("AMETHYST").expect("AMETHYST in fxhuecolors.tbl");
+        let params = vec![
+            ("ON".to_string(), "TRUE".to_string()),
+            ("TRAILS".to_string(), "TRUE".to_string()),
+            ("WEAPONHAND".to_string(), "RIGHT".to_string()),
+        ];
+        let fx = resolve_with_hue(
+            &install,
+            "all_lightsaber_dynamic",
+            true,
+            &params,
+            Some(amethyst),
+        )
+        .expect("all_lightsaber_dynamic resolves");
+
+        assert!(fx.groups.iter().any(|g| g.name == "lightsaber_turn_on" && g.gate.passes(&fx.condition_values)));
+        assert!(fx.groups.iter().any(|g| g.name == "lightsaber_loop" && g.gate.passes(&fx.condition_values)));
+        assert!(!fx.groups.iter().any(|g| g.name == "lightsaber_turn_off" && g.gate.passes(&fx.condition_values)));
+
+        let core_emitters: Vec<_> = fx
+            .emitters
+            .iter()
+            .filter(|e| e.prt_name.contains("saber_core_alpha_blended"))
+            .collect();
+        assert!(!core_emitters.is_empty());
+        for e in core_emitters {
+            assert!(!e.facing, "saber blade planes must not camera-face");
+            assert!(e.use_hue, "saber blade emitter uses hue");
+            assert!(e.hue_ramp.is_some(), "hue_ramp populated from fxhuecolors.tbl");
+            assert!((e.particle_hues[0][0] - 0.222).abs() < 1e-3);
+        }
+
+        let saber_light = fx
+            .lights
+            .iter()
+            .find(|l| l.name == "lightsaber_light")
+            .expect("lightsaber_light in all_lightsaber_dynamic");
+        assert!(saber_light.intensity > 0.5, "lightsaber_light intensity must come from fade_in peak");
+        assert!(saber_light.duration.is_infinite(), "lightsaber_light must persist until stopped");
+        assert!(saber_light.color[0] > 0.1 || saber_light.color[2] > 0.1);
+    }
+
+    #[test]
+    fn live_animated_vfx_alpha_blend_model_material_parses() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let Some(Ok(bytes)) = install.read_hash(0x0f25c050dbde463e) else {
+            return;
+        };
+        let xml = fxspec::read_fxspec_xml(&bytes).expect("parse live AnimatedVFX fxspec");
+        assert!(!xml.models.is_empty(), "expected models in AnimatedVFX fxspec");
+        let mut found_anim_vfx = false;
+        for m in &xml.models {
+            let Some(gr2_path) = fxspec::normalize_fx_path(&m.resource, "/resources") else {
+                continue;
+            };
+            let mats = model_materials_info(&gr2_path, &mut |p| {
+                install.read(p).and_then(Result::ok).map(|b| b.into_owned())
+            });
+            for mat in mats {
+                if let Some(vfx) = &mat.anim_vfx {
+                    assert!(vfx.is_alpha_blend);
+                    assert_eq!(mat.blend, ModelBlend::AlphaBlend);
+                    found_anim_vfx = true;
+                }
+            }
+        }
+        assert!(found_anim_vfx, "expected at least one AnimatedVFXAlphaBlend material");
     }
 }

@@ -786,6 +786,8 @@ pub struct Resolved {
     pub reflection_spec: f32,
     /// An `AnimatedUV` effect's other layers, when it has them.
     pub layers: Option<Layers>,
+    /// An `AnimatedVFX*` effect's parameters and extra maps, when it has them.
+    pub vfx_layers: Option<VfxLayers>,
     /// Colour tint applied to `base_color` (from `animTexTint0` on `AnimatedUV`
     /// displays, white otherwise).
     pub tint: [f32; 4],
@@ -821,6 +823,16 @@ pub struct Resolved {
     /// the install has no `.tex` there, and the map then repeats and filters
     /// linearly on both axes the way every texture did before.
     pub sampler: Option<SamplerSpec>,
+}
+
+/// An `AnimatedVFX*` effect's parameters and extra maps (`RotationMap1`,
+/// `AnimatedTexture1`, `AnimatedTexture2`).
+#[derive(Debug)]
+pub struct VfxLayers {
+    pub rotation_map1: Option<Arc<Decoded>>,
+    pub layer2: Option<Arc<Decoded>>,
+    pub layer3: Option<Arc<Decoded>>,
+    pub params: mat::AnimVfx,
 }
 
 /// An `AnimatedUV` effect's layers beyond its diffuse, decoded
@@ -1369,7 +1381,22 @@ impl Library {
                 .and_then(|p| self.raw(files, p, max_side)),
             params,
         });
-        let (uv_scroll, uv_rotation) = if layers.is_some() {
+        let vfx_layers = material.anim_vfx().map(|params| VfxLayers {
+            rotation_map1: params
+                .rotation_map1
+                .as_deref()
+                .and_then(|p| self.raw(files, p, max_side)),
+            layer2: params
+                .animated_texture1
+                .as_deref()
+                .and_then(|p| self.raw(files, p, max_side)),
+            layer3: params
+                .animated_texture2
+                .as_deref()
+                .and_then(|p| self.raw(files, p, max_side)),
+            params,
+        });
+        let (uv_scroll, uv_rotation) = if layers.is_some() || vfx_layers.is_some() {
             (None, None)
         } else {
             (uv_scroll, uv_rotation)
@@ -1456,6 +1483,7 @@ impl Library {
             reflection_blur,
             reflection_contrast,
             reflection_spec,
+            vfx_layers,
             tint,
             uv_scroll,
             vegetation_params2,

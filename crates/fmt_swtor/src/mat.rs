@@ -593,7 +593,14 @@ impl Material {
     /// Whether the material blends additively (`AlphaMode = Add`), used for
     /// cockpit glass, glowing holograms and animated terminal screens.
     pub fn additive(&self) -> bool {
-        matches!(&self.alpha_mode, AlphaMode::Other(kind) if kind.eq_ignore_ascii_case("add"))
+        if self.is(&["AnimatedVFXAlphaBlend", "AnimatedVFXAlphaBlendHueable"]) {
+            return false;
+        }
+        if matches!(&self.alpha_mode, AlphaMode::Other(kind) if kind.eq_ignore_ascii_case("add")) {
+            return true;
+        }
+        self.is(&["AnimatedVFX", "AnimatedVFXHueable"])
+            && !matches!(self.alpha_mode, AlphaMode::Blend | AlphaMode::None)
     }
 
     /// Whether the material multiplies into what is behind it
@@ -602,6 +609,76 @@ impl Material {
     /// which darken it and never draw on their own.
     pub fn multiply(&self) -> bool {
         matches!(&self.alpha_mode, AlphaMode::Other(kind) if kind.eq_ignore_ascii_case("multiply"))
+    }
+
+    /// Three-layer `AnimatedVFX*` effect settings, or `None` for other shaders.
+    pub fn anim_vfx(&self) -> Option<AnimVfx> {
+        if !self.is(&[
+            "AnimatedVFX",
+            "AnimatedVFXAlphaBlend",
+            "AnimatedVFXHueable",
+            "AnimatedVFXAlphaBlendHueable",
+        ]) {
+            return None;
+        }
+        let layer = |idx: usize, enable: bool| AnimVfxLayer {
+            enable,
+            hsla: self
+                .vector::<4>(&format!("Layer{idx}HSLA"), 1.0)
+                .unwrap_or([0.0, 1.0, 1.0, 1.0]),
+            pan: self
+                .vector::<4>(&format!("Layer{idx}Pan"), 0.0)
+                .unwrap_or([0.0; 4]),
+            rot: self
+                .vector::<4>(&format!("Layer{idx}Rot"), 0.0)
+                .unwrap_or([0.5, 0.5, 0.0, 0.0]),
+            tint_dist: self
+                .vector::<4>(&format!("Layer{idx}TintDistortionStrength"), 0.0)
+                .unwrap_or([1.0, 1.0, 1.0, 0.0]),
+            tint_only: self.flag(&format!("Layer{idx}TintOnly")).unwrap_or(false),
+            alpha_invert: self.flag(&format!("Layer{idx}AlphaInvert")).unwrap_or(false),
+            ignore_alpha: self.flag(&format!("Layer{idx}IgnoreAlpha")).unwrap_or(false),
+        };
+        let mut bloom = self
+            .vector::<2>("BloomMaterialParams", 0.0)
+            .unwrap_or([1.0, 0.0]);
+        if bloom[0] == 0.0 && bloom[1] == 0.0 {
+            bloom = [1.0, 0.0];
+        }
+        Some(AnimVfx {
+            is_alpha_blend: self.is(&["AnimatedVFXAlphaBlend", "AnimatedVFXAlphaBlendHueable"]),
+            is_hueable: self.is(&["AnimatedVFXHueable", "AnimatedVFXAlphaBlendHueable"]),
+            diffuse_map: self.texture("DiffuseMap").map(full_path),
+            rotation_map1: self.texture("RotationMap1").map(full_path),
+            animated_texture1: self.texture("AnimatedTexture1").map(full_path),
+            animated_texture2: self.texture("AnimatedTexture2").map(full_path),
+            layers: [
+                layer(1, true),
+                layer(2, self.flag("Layer2Enable").unwrap_or(false)),
+                layer(3, self.flag("Layer3Enable").unwrap_or(false)),
+            ],
+            layer1_tile: self.vector::<4>("Layer1Tile", 1.0).unwrap_or([1.0; 4]),
+            layer3_tile: self.vector::<4>("Layer3Tile", 1.0).unwrap_or([1.0; 4]),
+            distortion_enable: self.flag("DistortionEnable").unwrap_or(false),
+            distortion_pan: self.vector::<4>("DistortionPan", 0.0).unwrap_or([0.0; 4]),
+            distortion_rot: self.vector::<4>("DistortionRot", 0.0).unwrap_or([0.5, 0.5, 0.0, 0.0]),
+            projection_modes: self
+                .vector::<4>("TextureProjectionModes", 1.0)
+                .unwrap_or([1.0; 4]),
+            layer_blend_modes: self
+                .vector::<4>("LayerBlendModes", 0.0)
+                .unwrap_or([1.0, 0.0, 1.0, 0.0]),
+            fresnel_enable: self.flag("FresnelEnable").unwrap_or(false),
+            fresnel_params: self
+                .vector::<4>("FresnelParams", 0.0)
+                .unwrap_or([0.0, 1.0, 1.0, 0.0]),
+            fresnel_blend_modes: self.vector::<4>("FresnelBlendModes", 0.0).unwrap_or([0.0; 4]),
+            fresnel_hue0: self.vector::<4>("animFresnelHue0", 1.0).unwrap_or([1.0; 4]),
+            fresnel_hue1: self.vector::<4>("animFresnelHue1", 1.0).unwrap_or([1.0; 4]),
+            diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
+            alpha_ref: self.float("AlphaRef").unwrap_or(0.0),
+            bloom,
+        })
     }
 
     /// The layers of an `AnimatedUV` effect (a light's fog, a god ray, a
@@ -792,7 +869,15 @@ impl Material {
             },
             blended: self.alpha_mode == AlphaMode::Blend,
             two_sided: self.two_sided,
-            glows: self.is(&["EmissiveOnly", "Skydome", "AnimatedUV"]),
+            glows: self.is(&[
+                "EmissiveOnly",
+                "Skydome",
+                "AnimatedUV",
+                "AnimatedVFX",
+                "AnimatedVFXAlphaBlend",
+                "AnimatedVFXHueable",
+                "AnimatedVFXAlphaBlendHueable",
+            ]),
             recoloured: self.is(&["Garment", "SkinB", "Eye", "HairC"]),
         }
     }
@@ -1026,6 +1111,46 @@ impl Default for SurfacePalette {
             env_map_adjust: [0.0, 1.0, 0.0, 1.0],
         }
     }
+}
+
+/// One layer's animation, HSLA, tint, and alpha settings in [`AnimVfx`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimVfxLayer {
+    pub enable: bool,
+    pub hsla: [f32; 4],
+    pub pan: [f32; 4],
+    pub rot: [f32; 4],
+    pub tint_dist: [f32; 4],
+    pub tint_only: bool,
+    pub alpha_invert: bool,
+    pub ignore_alpha: bool,
+}
+
+/// Three-layer `AnimatedVFX*` shader parameters ([`Material::anim_vfx`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimVfx {
+    pub is_alpha_blend: bool,
+    pub is_hueable: bool,
+    pub diffuse_map: Option<String>,
+    pub rotation_map1: Option<String>,
+    pub animated_texture1: Option<String>,
+    pub animated_texture2: Option<String>,
+    pub layers: [AnimVfxLayer; 3],
+    pub layer1_tile: [f32; 4],
+    pub layer3_tile: [f32; 4],
+    pub distortion_enable: bool,
+    pub distortion_pan: [f32; 4],
+    pub distortion_rot: [f32; 4],
+    pub projection_modes: [f32; 4],
+    pub layer_blend_modes: [f32; 4],
+    pub fresnel_enable: bool,
+    pub fresnel_params: [f32; 4],
+    pub fresnel_blend_modes: [f32; 4],
+    pub fresnel_hue0: [f32; 4],
+    pub fresnel_hue1: [f32; 4],
+    pub diffuse_alpha_max: f32,
+    pub alpha_ref: f32,
+    pub bloom: [f32; 2],
 }
 
 /// The layers of an `AnimatedUV` effect ([`Material::anim_layers`]).
@@ -1562,5 +1687,34 @@ mod tests {
         assert!(m.hidden);
         let plain = Material::read("<Material><Derived>Uber</Derived></Material>").unwrap();
         assert!(plain.poly_type.is_empty() && !plain.hidden);
+    }
+
+    #[test]
+    fn anim_vfx_parses_layers_and_modes() {
+        let src = r#"<Material>
+            <Derived>AnimatedVFXAlphaBlend</Derived>
+            <AlphaMode>Blend</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>art\fx\tex\a</value></input>
+            <input><semantic>RotationMap1</semantic><type>texture</type><value>art\fx\tex\rot</value></input>
+            <input><semantic>AnimatedTexture1</semantic><type>texture</type><value>art\fx\tex\b</value></input>
+            <input><semantic>Layer1Tile</semantic><type>vector4</type><value>1,2,3,4</value></input>
+            <input><semantic>Layer3Tile</semantic><type>vector4</type><value>5,6,7,8</value></input>
+            <input><semantic>LayerBlendModes</semantic><type>vector4</type><value>2,1,4,0</value></input>
+            <input><semantic>FresnelEnable</semantic><type>bool</type><value>true</value></input>
+            <input><semantic>FresnelParams</semantic><type>vector4</type><value>0,0.35,0.9,0.2</value></input>
+            <input><semantic>Layer2Enable</semantic><type>bool</type><value>true</value></input>
+        </Material>"#;
+        let m = Material::read(src).unwrap();
+        assert!(!m.additive());
+        let vfx = m.anim_vfx().expect("anim_vfx");
+        assert!(vfx.is_alpha_blend);
+        assert!(!vfx.is_hueable);
+        assert_eq!(vfx.rotation_map1.as_deref(), Some("resources/art/fx/tex/rot.dds"));
+        assert_eq!(vfx.layer1_tile, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(vfx.layer3_tile, [5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(vfx.layer_blend_modes, [2.0, 1.0, 4.0, 0.0]);
+        assert!(vfx.fresnel_enable);
+        assert_eq!(vfx.fresnel_params, [0.0, 0.35, 0.9, 0.2]);
+        assert!(vfx.layers[0].enable && vfx.layers[1].enable && !vfx.layers[2].enable);
     }
 }

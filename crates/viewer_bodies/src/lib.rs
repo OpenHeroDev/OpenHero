@@ -307,12 +307,21 @@ impl OutfitMeshCache {
     }
 }
 
-/// One mesh of a slot, ready to draw.
+/// Weapon `.fxspec` metadata attached to a hilt's `fx_saber` point.
+#[derive(Clone)]
+pub struct WeaponFxSpec {
+    pub fx_spec: String,
+    pub hue_name: Option<String>,
+    pub weapon_color: String,
+    pub hand: &'static str,
+}
+
+/// One mesh (or weapon FX anchor) of a slot, ready to draw.
 pub struct OutfitPiece {
-    /// For a lightsaber blade: the hilt's emitter and the way the blade
-    /// points, under the weapon joint, so the blade can grow out of the hilt.
-    pub blade: Option<(Vec3, Vec3, [f32; 3])>,
-    pub mesh: Handle<Mesh>,
+    /// For a weapon with an `.fxspec` (such as `all_lightsaber_dynamic`): the
+    /// effect spec, hue name, color bucket, and hand at the `fx_saber` anchor.
+    pub weapon_fx: Option<WeaponFxSpec>,
+    pub mesh: Option<Handle<Mesh>>,
     /// `None` for a piece no vertex of which is weighted. It is drawn as the
     /// file has it, on the joint its slot names.
     pub skin: Option<viewer::model::Skin>,
@@ -717,8 +726,8 @@ pub fn outfit_assets_cached(
             material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
             let shader = library.character_shader(&material);
             pieces.push(OutfitPiece {
-                blade: None,
-                mesh: shape.mesh,
+                weapon_fx: None,
+                mesh: Some(shape.mesh),
                 skin: shape.skin,
                 material,
                 is_eye,
@@ -770,7 +779,7 @@ pub fn weapon_assets(
     install: &tor_vfs::Install,
     path: &str,
     slot: &str,
-    blade: Option<[f32; 3]>,
+    weapon_fx: Option<(&str, Option<&str>, &str)>,
     library: &mut viewer::materials::Library,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -813,8 +822,8 @@ pub fn weapon_assets(
     let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(&model)
         .into_iter()
         .map(|(_, mesh)| OutfitPiece {
-            blade: None,
-            mesh: meshes.add(mesh),
+            weapon_fx: None,
+            mesh: Some(meshes.add(mesh)),
             skin: None,
             material: material.clone(),
             is_eye: false,
@@ -822,25 +831,14 @@ pub fn weapon_assets(
             transform: Transform::from_rotation(turn),
         })
         .collect();
-    // A lightsaber's blade is built by the game, not stored in the hilt. It
-    // grows from each `fx_saber` emitter along the emitter's local -Y.
-    // `SaberPlugin` upgrades this base material into `SaberMaterial`, which
-    // renders the core, plasma, and halo ramps on one additive capsule.
-    if let Some(colour) = blade {
-        let blade_mat = materials.add(StandardMaterial {
-            base_color: Color::srgb(colour[0], colour[1], colour[2]),
-            unlit: true,
-            alpha_mode: AlphaMode::Add,
-            ..default()
-        });
-        let blade_mesh = meshes.add(viewer::saber::blade_mesh());
+    // A lightsaber's blade is driven by the weapon's `.fxspec` (such as
+    // `all_lightsaber_dynamic`) anchored at each `fx_saber` attachment point.
+    if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
+        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
         for attachment in &model.attachments {
             if attachment.name != "fx_saber" && !attachment.name.starts_with("fx_saber_") {
                 continue;
             }
-            // The attachment matrix is flat and row-major. A saber's blade
-            // runs from its `fx_saber` emitter toward the matching `fx_clash`
-            // point, which settles the direction at both ends of a dualsaber.
             let matrix = attachment.matrix;
             let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
             let suffix = attachment.name.strip_prefix("fx_saber").unwrap_or("");
@@ -857,15 +855,20 @@ pub fn weapon_assets(
             }
             let at = turn * from * viewer::model::GR2_TO_METRES;
             pieces.push(OutfitPiece {
-                blade: Some((at, axis, colour)),
-                mesh: blade_mesh.clone(),
+                weapon_fx: Some(WeaponFxSpec {
+                    fx_spec: fx_spec.to_string(),
+                    hue_name: hue_name.map(str::to_string),
+                    weapon_color: weapon_color.to_string(),
+                    hand,
+                }),
+                mesh: None,
                 skin: None,
-                material: blade_mat.clone(),
+                material: material.clone(),
                 is_eye: false,
                 shader: None,
                 transform: Transform {
-                    translation: at + axis * 0.5,
-                    rotation: Quat::from_rotation_arc(Vec3::Y, axis),
+                    translation: at,
+                    rotation: Quat::from_rotation_arc(-Vec3::Y, axis),
                     scale: Vec3::ONE,
                 },
             });
@@ -1008,6 +1011,7 @@ pub fn attach_outfit(
     let mut melee_kind = None;
     let mut ranged_kind = None;
     let mut muzzle = None;
+    let mut body_weapon_color: Option<String> = None;
     for part in parts {
         let weapon = WEAPON_SLOTS.contains(&part.slot.as_str());
         // The muzzle is an empty point under the same joint as the gun, and
@@ -1048,13 +1052,18 @@ pub fn attach_outfit(
         for piece in part.pieces {
             // Characters cast shadows from directional lights and nearby lamps
             // so the player and NPCs ground cleanly on the terrain and decks.
-            let drawn = commands
-                .spawn((
-                    Mesh3d(piece.mesh),
-                    MeshMaterial3d(piece.material),
-                    piece.transform,
-                ))
-                .id();
+            let drawn = match piece.mesh {
+                Some(mesh) => commands
+                    .spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(piece.material),
+                        piece.transform,
+                    ))
+                    .id(),
+                None => commands
+                    .spawn((piece.transform, Visibility::Inherited))
+                    .id(),
+            };
             if let Some(viewer::materials::CharacterShader::Eye {
                 gloss_map,
                 rotation_map,
@@ -1226,10 +1235,15 @@ pub fn attach_outfit(
                         reflection_params,
                     });
             }
-            if let Some((hilt, axis, color)) = piece.blade {
-                commands.entity(drawn).insert((
-                    driven::SaberBlade::new(hilt, axis, color),
-                    viewer::saber::SaberMesh::new(color),
+            if let Some(wfx) = piece.weapon_fx {
+                if body_weapon_color.is_none() {
+                    body_weapon_color = Some(wfx.weapon_color.clone());
+                }
+                commands.entity(drawn).insert(driven::WeaponFxAnchor::new(
+                    wfx.fx_spec,
+                    wfx.hue_name,
+                    wfx.weapon_color,
+                    wfx.hand,
                 ));
             }
             if weapon {
@@ -1321,6 +1335,7 @@ pub fn attach_outfit(
         aim: 0.0,
         cutscene_anim: CutsceneAnim::default(),
         weapon: melee_kind.or(ranged_kind),
+        weapon_color: body_weapon_color,
         muzzle,
         weapon_homes,
         stowed: false,
@@ -1833,15 +1848,22 @@ pub fn dress_area_npc_cached(
     // Read with the look, on a worker when the area prefetched it.
     let weapons_at = std::time::Instant::now();
     let weapons = weapons.clone();
-    for (slot, path, blade) in [
-        ("mainhand", weapons.melee, weapons.blade),
-        ("ranged", weapons.ranged, None),
+    let main_wfx = weapons.melee_fx_spec.as_deref().map(|spec| {
+        (
+            spec,
+            weapons.melee_hue.as_deref(),
+            weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
+        )
+    });
+    for (slot, path, wfx) in [
+        ("mainhand", weapons.melee.as_deref(), main_wfx),
+        ("ranged", weapons.ranged.as_deref(), None),
     ] {
         let Some(path) = path else {
             continue;
         };
         if let Some(part) = weapon_assets(
-            install, &path, slot, blade, library, meshes, materials, images,
+            install, path, slot, wfx, library, meshes, materials, images,
         ) {
             game.log.push(format!(
                 "look {}: {slot} weapon {}",
@@ -2530,13 +2552,17 @@ pub fn dress_unit(
     let weapons = if weapon_record == "staff:red" {
         swtor_world::appearance::WeaponMeshes {
             melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-            blade: Some([1.0, 0.15, 0.12]),
+            melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+            melee_hue: Some("RED".into()),
+            melee_weapon_color: Some("red".into()),
             ..Default::default()
         }
     } else if weapon_record == "staff:blue" {
         swtor_world::appearance::WeaponMeshes {
             melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-            blade: Some([0.25, 0.45, 1.0]),
+            melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+            melee_hue: Some("BLUE".into()),
+            melee_weapon_color: Some("blue".into()),
             ..Default::default()
         }
     } else if weapon_record == "cannon" {
@@ -2563,30 +2589,37 @@ pub fn dress_unit(
         // weapons for a style.
         let mut w = if let Some(ids) = rec_name.strip_prefix("item:") {
             let mesh = |id: Option<u64>| {
-                let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, id?)?;
+                let item_id = id?;
+                let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                 let melee = name.contains("saber")
                     || name.contains("vibro")
                     || name.contains("electrostaff");
-                let blade = (melee && name.contains("saber")).then_some([0.25, 0.45, 1.0]);
-                Some((path, melee, blade))
+                let is_saber = melee && name.contains("saber");
+                let (fx_spec, hue, wc) =
+                    swtor_world::appearance::weapon_fx_from_item(install, catalog, item_id, is_saber);
+                Some((path, melee, fx_spec, hue, wc))
             };
             let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
             let main = mesh(main.parse().ok());
             let off = mesh(off.parse().ok());
             let mut w = swtor_world::appearance::WeaponMeshes::default();
-            if let Some((path, melee, blade)) = main {
+            if let Some((path, melee, fx_spec, hue, wc)) = main {
                 if melee {
                     w.melee = Some(path);
-                    w.blade = blade;
+                    w.melee_fx_spec = fx_spec;
+                    w.melee_hue = hue;
+                    w.melee_weapon_color = wc;
                 } else {
                     w.ranged = Some(path);
                 }
             }
-            if let Some((path, melee, blade)) = off {
+            if let Some((path, melee, fx_spec, hue, wc)) = off {
                 if melee {
                     w.melee_offhand = Some(path);
-                    w.blade_offhand = blade;
+                    w.melee_offhand_fx_spec = fx_spec;
+                    w.melee_offhand_hue = hue;
+                    w.melee_offhand_weapon_color = wc;
                 } else {
                     w.ranged_offhand = Some(path);
                 }
@@ -2609,7 +2642,9 @@ pub fn dress_unit(
         if dual {
             if w.melee.is_some() && w.melee_offhand.is_none() {
                 w.melee_offhand = w.melee.clone();
-                w.blade_offhand = w.blade;
+                w.melee_offhand_fx_spec = w.melee_fx_spec.clone();
+                w.melee_offhand_hue = w.melee_hue.clone();
+                w.melee_offhand_weapon_color = w.melee_weapon_color.clone();
             }
             if w.ranged.is_some() && w.ranged_offhand.is_none() {
                 w.ranged_offhand = w.ranged.clone();
@@ -2617,17 +2652,34 @@ pub fn dress_unit(
         }
         w
     };
-    for (slot, path, blade) in [
-        ("mainhand", weapons.melee, weapons.blade),
-        ("offhand", weapons.melee_offhand, weapons.blade_offhand),
-        ("ranged", weapons.ranged, None),
-        ("offhand", weapons.ranged_offhand, None),
+    let main_wfx = weapons.melee_fx_spec.as_deref().map(|spec| {
+        (
+            spec,
+            weapons.melee_hue.as_deref(),
+            weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
+        )
+    });
+    let off_wfx = weapons.melee_offhand_fx_spec.as_deref().map(|spec| {
+        (
+            spec,
+            weapons.melee_offhand_hue.as_deref(),
+            weapons
+                .melee_offhand_weapon_color
+                .as_deref()
+                .unwrap_or("blue"),
+        )
+    });
+    for (slot, path, wfx) in [
+        ("mainhand", weapons.melee.as_deref(), main_wfx),
+        ("offhand", weapons.melee_offhand.as_deref(), off_wfx),
+        ("ranged", weapons.ranged.as_deref(), None),
+        ("offhand", weapons.ranged_offhand.as_deref(), None),
     ] {
         let Some(path) = path else {
             continue;
         };
         if let Some(part) = weapon_assets(
-            install, &path, slot, blade, library, meshes, materials, images,
+            install, path, slot, wfx, library, meshes, materials, images,
         ) {
             say(
                 game,
@@ -3597,6 +3649,8 @@ pub struct SkinnedBody {
     /// The weapon the body fights with: its melee weapon if it has one, else
     /// its gun.
     pub weapon: Option<swtor_world::clipset::Weapon>,
+    /// The equipped weapon's `WeaponColor` bucket (`red`..`white`), if any.
+    pub weapon_color: Option<String>,
     /// The point at the tip of a gun's barrel, where its bolts start.
     pub muzzle: Option<Entity>,
     /// Each weapon piece with its hand joint and the socket joint it is
@@ -6444,68 +6498,77 @@ impl TestPlayers {
 /// and puts them out when it leaves it, growing each blade out of its hilt.
 /// Conversations keep their own weapon handling, so the blades are left
 /// alone while one plays.
+fn drive_weapon_fx(
+    commands: &mut Commands,
+    install: &tor_vfs::Install,
+    hue_table: &swtor_world::fx_hue::FxHueTable,
+    anchor_ent: Entity,
+    anchor: &mut driven::WeaponFxAnchor,
+    on: bool,
+    caster: EntityId,
+) {
+    if anchor.lit == on {
+        return;
+    }
+    anchor.lit = on;
+    if let Some(prev) = anchor.active_fx.take() {
+        commands.entity(prev).insert(fx::FxStopNow);
+    }
+    let params: Vec<(String, String)> = if on {
+        vec![
+            ("ON".to_string(), "TRUE".to_string()),
+            ("TRAILS".to_string(), "TRUE".to_string()),
+            ("WEAPONHAND".to_string(), anchor.hand.to_string()),
+        ]
+    } else {
+        vec![
+            ("OFF".to_string(), "TRUE".to_string()),
+            ("WEAPONHAND".to_string(), anchor.hand.to_string()),
+        ]
+    };
+    anchor.active_fx = fx::spawn_weapon_fx(
+        commands,
+        install,
+        hue_table,
+        &anchor.fx_spec,
+        anchor.hue_name.as_deref(),
+        &params,
+        caster,
+        anchor_ent,
+    );
+}
+
+/// Drives a body's weapon `.fxspec` (such as `all_lightsaber_dynamic`) on
+/// combat draw and stow. Conversations keep their own weapon handling.
 pub fn saber_blades(
-    time: Res<Time>,
+    mut commands: Commands,
     game: Res<Game>,
-    bodies: Query<(
-        Entity,
-        &SkinnedBody,
-        Option<&Body>,
-        &GlobalTransform,
-        &driven::Driven,
-    )>,
-    mut blades: Query<(&mut driven::SaberBlade, &mut Transform, &mut Visibility)>,
-    mut combat_sounds: ResMut<driven::CombatSoundQueue>,
-    mut was_lit: Local<std::collections::HashMap<Entity, bool>>,
+    install: Option<Res<SharedInstall>>,
+    bodies: Query<(&SkinnedBody, Option<&fx::FxId>, &driven::Driven)>,
+    mut anchors: Query<&mut driven::WeaponFxAnchor>,
 ) {
     if game.talk.is_some() {
         return;
     }
-    let dt = time.delta_secs();
-    for (ent, body, sim, xf, d) in &bodies {
+    let Some(install) = install else {
+        return;
+    };
+    let hue_table = fx::hue_table(&install.0);
+    for (body, fx_id, d) in &bodies {
         let on = matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
             && !d.driver.dead();
-        let mut has_blade = false;
+        let caster = fx_id.map_or(EntityId(0), |f| f.0);
         for piece in &body.melee_pieces {
-            if let Ok((mut blade, mut transform, mut visibility)) = blades.get_mut(*piece) {
-                has_blade = true;
-                let shows = blade.step(on, dt, &mut transform);
-                *visibility = if shows {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
-            }
-        }
-        if has_blade {
-            let prev = was_lit.insert(ent, on).unwrap_or(false);
-            if on != prev {
-                let pos = xf.translation();
-                let owner = sim.map_or(EntityId(0), |b| b.0);
-                if on {
-                    combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
-                        swtor_world::combat_audio::SABER_IGNITE,
-                        pos,
-                        0.75,
-                    ));
-                    combat_sounds.0.push(driven::CombatSoundEvent::start_loop(
-                        owner,
-                        driven::LoopKind::SaberHum,
-                        swtor_world::combat_audio::SABER_HUM_LOOP,
-                        pos,
-                        0.126,
-                    ));
-                } else {
-                    combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
-                        swtor_world::combat_audio::SABER_EXTINGUISH,
-                        pos,
-                        0.70,
-                    ));
-                    combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-                        owner,
-                        driven::LoopKind::SaberHum,
-                    ));
-                }
+            if let Ok(mut anchor) = anchors.get_mut(*piece) {
+                drive_weapon_fx(
+                    &mut commands,
+                    &install.0,
+                    hue_table,
+                    *piece,
+                    &mut anchor,
+                    on,
+                    caster,
+                );
             }
         }
     }
@@ -6610,22 +6673,20 @@ pub fn stow_weapons(
 /// lights only in hand. Derrin Weller greeted the Knight with a lit saber.
 pub fn holster_weapons(
     mut commands: Commands,
-    time: Res<Time>,
     game: Res<Game>,
+    install: Option<Res<SharedInstall>>,
     mut bodies: Query<(
         &mut SkinnedBody,
+        Option<&fx::FxId>,
         Has<driven::Driven>,
         &Visibility,
         Has<DrawnForShow>,
     )>,
-    mut blades: Query<
-        (&mut driven::SaberBlade, &mut Transform, &mut Visibility),
-        Without<SkinnedBody>,
-    >,
+    mut anchors: Query<&mut driven::WeaponFxAnchor, Without<SkinnedBody>>,
 ) {
     let talking = game.talk.is_some();
-    let dt = time.delta_secs();
-    for (mut body, fights, shown, for_show) in &mut bodies {
+    let hue_table = install.as_ref().map(|i| fx::hue_table(&i.0));
+    for (mut body, fx_id, fights, shown, for_show) in &mut bodies {
         if fights && !talking && !for_show {
             continue;
         }
@@ -6643,14 +6704,21 @@ pub fn holster_weapons(
         if matches!(shown, Visibility::Hidden) {
             continue;
         }
+        let (Some(install), Some(hue_table)) = (install.as_ref(), hue_table) else {
+            continue;
+        };
+        let caster = fx_id.map_or(EntityId(0), |f| f.0);
         for piece in &body.melee_pieces {
-            if let Ok((mut blade, mut transform, mut visibility)) = blades.get_mut(*piece) {
-                let lit = blade.step(in_hand, dt, &mut transform);
-                *visibility = if lit {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
+            if let Ok(mut anchor) = anchors.get_mut(*piece) {
+                drive_weapon_fx(
+                    &mut commands,
+                    &install.0,
+                    hue_table,
+                    *piece,
+                    &mut anchor,
+                    in_hand,
+                    caster,
+                );
             }
         }
     }

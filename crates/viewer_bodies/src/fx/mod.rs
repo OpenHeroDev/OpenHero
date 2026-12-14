@@ -22,7 +22,7 @@ mod step;
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, mirror_body_ids, spawn_actor_fx, spawn_actor_fx_at,
-    spawn_fx, spawn_world_fx, step_fx_instances, stop_world_fx,
+    spawn_fx, spawn_weapon_fx, spawn_world_fx, step_fx_instances, stop_world_fx,
 };
 pub use appearance::{
     FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,
@@ -44,6 +44,12 @@ pub use registry::{
 pub use script::{FxScripts, step_scripts};
 pub use step::step_fx;
 pub use particle_sim::{FxParticleSystem, step_particle_systems};
+
+/// Returns the cached `fxhuecolors.tbl` hue table loaded from `install`.
+pub fn hue_table(install: &tor_vfs::Install) -> &'static swtor_world::fx_hue::FxHueTable {
+    static TABLE: std::sync::OnceLock<swtor_world::fx_hue::FxHueTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| swtor_world::fx_hue::FxHueTable::load(install))
+}
 
 /// The camera the scene is drawn for: the one marked [`viewer::MainCamera`]
 /// when there is one (portraits and previews film with 3D cameras of their

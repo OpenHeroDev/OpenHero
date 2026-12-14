@@ -241,6 +241,18 @@ pub struct WeaponMeshes {
     pub blade: Option<[f32; 3]>,
     /// The blade colour for an offhand lightsaber, when carried.
     pub blade_offhand: Option<[f32; 3]>,
+    /// The weapon's `.fxspec` (such as `all_lightsaber_dynamic`).
+    pub melee_fx_spec: Option<String>,
+    /// The offhand weapon's `.fxspec`.
+    pub melee_offhand_fx_spec: Option<String>,
+    /// The hue name in `fxhuecolors.tbl` for the mainhand weapon.
+    pub melee_hue: Option<String>,
+    /// The hue name in `fxhuecolors.tbl` for the offhand weapon.
+    pub melee_offhand_hue: Option<String>,
+    /// One of the 7 `WeaponColor` texture buckets (`red`..`white`).
+    pub melee_weapon_color: Option<String>,
+    /// One of the 7 `WeaponColor` texture buckets for the offhand weapon.
+    pub melee_offhand_weapon_color: Option<String>,
 }
 
 /// The field a lightsaber item keeps its crystal colour in.
@@ -318,17 +330,29 @@ pub fn weapon_meshes_for_record(
     };
     let melee_item = item_ref(inner, EQUIP_MELEE);
     let melee = melee_item.and_then(|item| weapon_mesh_from_item(install, catalog, item));
-    let blade = melee
-        .as_deref()
-        .is_some_and(|path| path.contains("saber"))
+    let is_main_saber = melee.as_deref().is_some_and(|path| path.contains("saber"));
+    let (melee_fx_spec, melee_hue, melee_weapon_color) = melee_item
+        .map(|item| weapon_fx_from_item(install, catalog, item, is_main_saber))
+        .unwrap_or((None, None, None));
+    let blade = is_main_saber
         .then(|| melee_item.and_then(|item| saber_blade_colour(install, catalog, item)))
         .flatten();
     let melee_off_item = item_ref(inner, EQUIP_MELEE_OFFHAND);
     let melee_offhand =
         melee_off_item.and_then(|item| weapon_mesh_from_item(install, catalog, item));
-    let blade_offhand = melee_offhand
+    let is_off_saber = melee_offhand
         .as_deref()
-        .is_some_and(|path| path.contains("saber"))
+        .is_some_and(|path| path.contains("saber"));
+    let (melee_offhand_fx_spec, off_hue, off_wc) = melee_off_item
+        .map(|item| weapon_fx_from_item(install, catalog, item, is_off_saber))
+        .unwrap_or((None, None, None));
+    let melee_offhand_hue = off_hue.or_else(|| is_off_saber.then(|| melee_hue.clone()).flatten());
+    let melee_offhand_weapon_color = off_wc.or_else(|| {
+        is_off_saber
+            .then(|| melee_weapon_color.clone())
+            .flatten()
+    });
+    let blade_offhand = is_off_saber
         .then(|| {
             melee_off_item
                 .and_then(|item| saber_blade_colour(install, catalog, item))
@@ -344,6 +368,12 @@ pub fn weapon_meshes_for_record(
             .and_then(|item| weapon_mesh_from_item(install, catalog, item)),
         blade,
         blade_offhand,
+        melee_fx_spec,
+        melee_offhand_fx_spec,
+        melee_hue,
+        melee_offhand_hue,
+        melee_weapon_color,
+        melee_offhand_weapon_color,
     }
 }
 
@@ -415,6 +445,95 @@ fn saber_colour(id: i64) -> Option<[f32; 3]> {
         7 => [0.65, 0.3, 1.0],
         _ => return None,
     })
+}
+
+/// Maps a legacy `ITEM_COLOUR` id (`1..=7`) to its `fxhuecolors.tbl` hue name.
+fn legacy_hue_name(id: i64) -> Option<&'static str> {
+    Some(match id {
+        1 => "CYAN",
+        2 => "RED",
+        3 => "BLUE",
+        4 => "ORANGE",
+        5 => "YELLOW",
+        6 => "GREEN",
+        7 => "PURPLE",
+        _ => return None,
+    })
+}
+
+/// Maps an item's `itmAppColorDefWeaponColor` or `fxHueColor` name to one of
+/// SWTOR's seven `SpecifyTexturePerWeaponColor` / `SpecifyTrailTexturePerWeaponColor`
+/// texture buckets (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, `white`).
+pub fn weapon_color_bucket(name: &str) -> &'static str {
+    let key = name.trim().to_ascii_uppercase();
+    if key.contains("RED") || key.contains("CRIMSON") || key.contains("SCARLET") {
+        "red"
+    } else if key.contains("ORANGE") || key.contains("COPPER") || key.contains("FIRE") {
+        "orange"
+    } else if key.contains("YELLOW") || key.contains("GOLD") || key.contains("AMBER") {
+        "yellow"
+    } else if key.contains("GREEN") || key.contains("MINT") || key.contains("VIRIDIAN") {
+        "green"
+    } else if key.contains("PURPLE") || key.contains("VIOLET") || key.contains("AMETHYST") || key.contains("MAGENTA") || key.contains("PINK") {
+        "purple"
+    } else if key.contains("BLUE") || key.contains("CYAN") || key.contains("TEAL") || key.contains("INDIGO") {
+        "blue"
+    } else {
+        "white"
+    }
+}
+
+/// Resolves a weapon item's `.fxspec`, `fxhuecolors.tbl` hue name, and
+/// `WeaponColor` texture bucket from its `itm.*` and `ipp.*` records.
+pub fn weapon_fx_from_item(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    item: u64,
+    is_saber: bool,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Ok((_, fields)) = catalog.fields_and_name_by_id(install, item) else {
+        return (
+            is_saber.then(|| "all_lightsaber_dynamic".to_string()),
+            None,
+            None,
+        );
+    };
+    let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+    let ipp = rec
+        .appearance_for_class(None)
+        .and_then(|id| catalog.fields_and_name_by_id(install, id).ok())
+        .map(|(_, f)| fmt_swtor::gom::known::ItemAppearanceRecord::from_fields(&f));
+
+    let fx_spec = rec
+        .fx_spec
+        .or_else(|| ipp.as_ref().and_then(|i| i.fx_spec.clone()))
+        .or_else(|| is_saber.then(|| "all_lightsaber_dynamic".to_string()));
+
+    let hue_name = fields
+        .fields
+        .iter()
+        .find_map(|field| match (field.id, &field.value) {
+            (fmt_swtor::gom::known::ITM_APP_COLOR_DEF_WEAPON_COLOR, Value::Str(s))
+                if !s.is_empty() =>
+            {
+                Some(s.clone())
+            }
+            _ => None,
+        })
+        .or_else(|| {
+            fields
+                .fields
+                .iter()
+                .find(|field| field.id == ITEM_COLOUR)
+                .and_then(|field| match field.value {
+                    Value::Int(v) | Value::Enum(v) => legacy_hue_name(v).map(str::to_string),
+                    _ => None,
+                })
+        })
+        .or_else(|| ipp.and_then(|i| i.fx_default_color));
+
+    let bucket = hue_name.as_deref().map(|n| weapon_color_bucket(n).to_string());
+    (fx_spec, hue_name, bucket)
 }
 
 /// The mesh path of the ranged weapon `body_type` wears in `record`.

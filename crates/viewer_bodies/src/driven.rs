@@ -332,45 +332,33 @@ pub use swtor_world::driver::{HIT_DELAY, Wait};
 #[derive(Resource, Default)]
 pub struct Asks(pub Vec<(EntityId, Ask, Wait<EntityId>)>);
 
-/// How long a lightsaber blade takes to grow out of its hilt, or shrink back
-/// into it, in seconds.
-pub const IGNITE_SECS: f32 = 0.25;
-
-/// A lightsaber blade: the hilt's emitter and the way it points under the
-/// weapon joint, and how much of the blade is lit (0 to 1).
-#[derive(Component)]
-pub struct SaberBlade {
-    hilt: Vec3,
-    axis: Vec3,
-    lit: f32,
-    pub color: [f32; 3],
+/// An attachment anchor on a weapon hilt (such as `fx_saber`) that drives
+/// the weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on draw and stow.
+#[derive(Component, Clone)]
+pub struct WeaponFxAnchor {
+    pub fx_spec: String,
+    pub hue_name: Option<String>,
+    pub weapon_color: String,
+    pub hand: &'static str,
+    pub active_fx: Option<Entity>,
+    pub lit: bool,
 }
 
-impl SaberBlade {
-    pub fn new(hilt: Vec3, axis: Vec3, color: [f32; 3]) -> Self {
-        SaberBlade {
-            hilt,
-            axis,
-            lit: 1.0,
-            color,
+impl WeaponFxAnchor {
+    pub fn new(
+        fx_spec: String,
+        hue_name: Option<String>,
+        weapon_color: String,
+        hand: &'static str,
+    ) -> Self {
+        Self {
+            fx_spec,
+            hue_name,
+            weapon_color,
+            hand,
+            active_fx: None,
+            lit: false,
         }
-    }
-
-    /// Grows or shrinks the blade toward `on` over [`IGNITE_SECS`], and
-    /// places it. Returns whether any of it shows.
-    pub fn step(&mut self, on: bool, dt: f32, transform: &mut Transform) -> bool {
-        let rate = dt / IGNITE_SECS;
-        self.lit = if on {
-            (self.lit + rate).min(1.0)
-        } else {
-            (self.lit - rate).max(0.0)
-        };
-        // The cylinder is a metre long and centred on its own origin, so it
-        // sits half its lit length out from the emitter.
-        let length = self.lit.max(0.001);
-        transform.translation = self.hilt + self.axis * 0.5 * length;
-        transform.scale = Vec3::new(1.0, length, 1.0);
-        self.lit > 0.001
     }
 }
 

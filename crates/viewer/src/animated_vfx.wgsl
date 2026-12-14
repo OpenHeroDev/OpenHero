@@ -1,0 +1,295 @@
+// SWTOR's three-layer `AnimatedVFX` / `AnimatedVFXAlphaBlend` / `AnimatedVFXHueable`
+// / `AnimatedVFXAlphaBlendHueable` shaders.
+
+#import bevy_pbr::{
+    pbr_bindings::{base_color_texture, base_color_sampler},
+    forward_io::FragmentOutput,
+    pbr_functions::calculate_view,
+    mesh_view_bindings::{globals, view},
+    mesh_functions,
+    view_transformations::position_world_to_clip,
+}
+
+const PI: f32 = 3.14159265;
+const TAU: f32 = 6.28318530;
+const BLOOM_SHARE: f32 = 10.0;
+
+struct Vertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+#ifdef AVFX_NORMAL
+    @location(1) normal: vec3<f32>,
+#endif
+#ifdef AVFX_UV0
+    @location(2) uv0: vec2<f32>,
+#endif
+}
+
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv0: vec2<f32>,
+    @location(3) object_origin: vec3<f32>,
+}
+
+@vertex
+fn vertex(v: Vertex) -> Varyings {
+    var out: Varyings;
+    let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
+    out.object_origin = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(0.0, 0.0, 0.0, 1.0)).xyz;
+    out.position = position_world_to_clip(out.world_position.xyz);
+    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+#ifdef AVFX_NORMAL
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
+#endif
+    out.uv0 = vec2<f32>(0.5, 0.5);
+#ifdef AVFX_UV0
+    out.uv0 = v.uv0;
+#endif
+    return out;
+}
+
+struct AnimatedVfxUniform {
+    layer1_hsla: vec4<f32>,
+    layer1_pan: vec4<f32>,
+    layer1_rot: vec4<f32>,
+    layer1_tint_dist: vec4<f32>,
+    layer2_hsla: vec4<f32>,
+    layer2_pan: vec4<f32>,
+    layer2_rot: vec4<f32>,
+    layer2_tint_dist: vec4<f32>,
+    layer3_hsla: vec4<f32>,
+    layer3_pan: vec4<f32>,
+    layer3_rot: vec4<f32>,
+    layer3_tint_dist: vec4<f32>,
+    layer1_tile: vec4<f32>,
+    layer3_tile: vec4<f32>,
+    dist_pan: vec4<f32>,
+    dist_rot: vec4<f32>,
+    projection_modes: vec4<f32>,
+    layer_blend_modes: vec4<f32>,
+    fresnel_params: vec4<f32>,
+    fresnel_blend_modes: vec4<f32>,
+    fresnel_hue0: vec4<f32>,
+    fresnel_hue1: vec4<f32>,
+    flat_colour: vec4<f32>,
+    // x = bloom.x, y = bloom.y, z = diffuse_alpha_max, w = alpha_ref
+    bloom: vec4<f32>,
+    // x = layer2_enable, y = layer3_enable, z = distortion_enable, w = fresnel_enable
+    flags0: vec4<f32>,
+    // x = l1_tint_only, y = l1_alpha_invert, z = l1_ignore_alpha, w = is_alpha_blend
+    flags1: vec4<f32>,
+    // x = l2_tint_only, y = l2_alpha_invert, z = l2_ignore_alpha, w = is_hueable
+    flags2: vec4<f32>,
+    // x = l3_tint_only, y = l3_alpha_invert, z = l3_ignore_alpha, w = has_rotation_map
+    flags3: vec4<f32>,
+    hue0: vec4<f32>,
+    hue1: vec4<f32>,
+    hue2: vec4<f32>,
+    hue3: vec4<f32>,
+}
+
+@group(#{MATERIAL_BIND_GROUP}) @binding(100)
+var<uniform> vfx: AnimatedVfxUniform;
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var rotation_map1_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var rotation_map1_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var layer2_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var layer2_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var layer3_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var layer3_sampler: sampler;
+
+fn project_uv(
+    mode_raw: f32,
+    uv0: vec2<f32>,
+    world_pos: vec3<f32>,
+    object_origin: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+) -> vec2<f32> {
+    let mode = i32(floor(mode_raw));
+    if mode == 2 {
+        let q = uv0 - vec2<f32>(0.5, 0.5);
+        return vec2<f32>(length(q), fract(atan2(q.y, q.x) / TAU));
+    }
+    if mode == 3 {
+        let p = world_pos - object_origin;
+        return vec2<f32>(fract(atan2(p.z, p.x) / TAU), -10.0 * p.y);
+    }
+    if mode == 4 {
+        let r = normalize(reflect(-v, n));
+        return vec2<f32>((atan2(r.z, r.x) + PI) / TAU, asin(clamp(r.y, -1.0, 1.0)) / PI);
+    }
+    if mode == 5 {
+        let p = (world_pos - object_origin) * 10.0;
+        let an = abs(n);
+        let w = pow(an, vec3<f32>(64.0));
+        let wn = w / max(w.x + w.y + w.z, 1e-6);
+        let uv_x = vec2<f32>(p.z * sign(n.x), -p.y);
+        let uv_y = vec2<f32>(p.x, p.z * sign(n.y));
+        let uv_z = vec2<f32>(p.x * sign(n.z), -p.y);
+        return uv_x * wn.x + uv_y * wn.y + uv_z * wn.z;
+    }
+    return uv0;
+}
+
+fn animate_uv(base_uv: vec2<f32>, pan: vec4<f32>, rot: vec4<f32>, tile: vec2<f32>, t: f32) -> vec2<f32> {
+    let angle = fract(rot.w * t + rot.z / 360.0 + 0.5) * TAU - PI;
+    let c = cos(angle);
+    let s = sin(angle);
+    let d = base_uv - rot.xy;
+    let rotated = vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
+    return rotated * tile + rot.xy + vec2<f32>(pan.x + t * pan.z, -pan.y - t * pan.w);
+}
+
+fn apply_hsla(rgb_in: vec3<f32>, a_in: f32, hsla: vec4<f32>, alpha_invert: f32) -> vec4<f32> {
+    let luma = dot(rgb_in, vec3<f32>(0.299, 0.587, 0.114));
+    let sat = mix(vec3<f32>(luma), rgb_in, hsla.y);
+    let angle = fract(hsla.x + 0.5) * TAU - PI;
+    let c = cos(angle);
+    let s = sin(angle);
+    let k = (1.0 - c) / 3.0;
+    let row = vec3<f32>(c + k, s * 0.57735 + k, -s * 0.57735 + k);
+    let hrot = vec3<f32>(dot(sat, row), dot(sat.yzx, row), dot(sat.zxy, row));
+    let rgb = hrot * hsla.z;
+    let a = clamp(mix(a_in, 1.0 - a_in, alpha_invert) * hsla.w, 0.0, 1.0);
+    return vec4<f32>(rgb, a);
+}
+
+fn blend_row(idx_raw: f32) -> vec4<f32> {
+    let idx = i32(floor(idx_raw));
+    if idx == 0 { return vec4<f32>(1.0, 0.0, 0.0, 0.0); }
+    if idx == 1 { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
+    if idx == 2 { return vec4<f32>(1.0, 1.0, 0.0, 0.0); }
+    if idx == 3 { return vec4<f32>(1.0, -1.0, 0.0, 0.0); }
+    if idx == 4 { return vec4<f32>(0.0, 0.0, 1.0, 0.0); }
+    if idx == 5 { return vec4<f32>(0.0, 0.0, 2.0, 0.0); }
+    if idx == 6 { return vec4<f32>(0.0, 1.0, 0.0, 0.0); }
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+}
+
+fn blend_layer(dst: vec4<f32>, src: vec4<f32>, color_idx: f32, alpha_idx: f32) -> vec4<f32> {
+    let cr = blend_row(color_idx);
+    let ar = blend_row(alpha_idx);
+    let base_w = mix(cr.x, 1.0 - src.a, cr.w);
+    let lay_w = mix(cr.y, src.a, cr.w);
+    let rgb = clamp(base_w * dst.rgb + lay_w * src.rgb + cr.z * dst.rgb * src.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let a = clamp(dst.a * ar.x + src.a * ar.y + dst.a * src.a * ar.z, 0.0, 1.0);
+    return vec4<f32>(rgb, a);
+}
+
+fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+    let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
+    let span0 = max(vfx.hue1.w - vfx.hue0.w, 0.0001);
+    let span1 = max(vfx.hue2.w - vfx.hue1.w, 0.0001);
+    let span2 = max(vfx.hue3.w - vfx.hue2.w, 0.0001);
+    let t0 = clamp((lum - vfx.hue0.w) / span0, 0.0, 1.0);
+    let t1 = clamp((lum - vfx.hue1.w) / span1, 0.0, 1.0);
+    let t2 = clamp((lum - vfx.hue2.w) / span2, 0.0, 1.0);
+    let c01 = mix(vfx.hue0.rgb, vfx.hue1.rgb, t0);
+    let c02 = mix(c01, vfx.hue2.rgb, t1);
+    if vfx.hue3.w > vfx.hue2.w + 0.0001 {
+        return mix(c02, vfx.hue3.rgb, t2);
+    }
+    return c02;
+}
+
+@fragment
+fn fragment(in: Varyings) -> FragmentOutput {
+    let t = globals.time;
+    let n = normalize(in.world_normal);
+    let is_ortho = view.clip_from_view[3].w == 1.0;
+    let view_vec = calculate_view(in.world_position, is_ortho);
+
+    var dist = vec2<f32>(0.0, 0.0);
+    if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
+        let base_duv = project_uv(vfx.projection_modes.w, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+        let duv = animate_uv(base_duv, vfx.dist_pan, vfx.dist_rot, vfx.layer3_tile.zw, t);
+        let d_sample = textureSample(rotation_map1_texture, rotation_map1_sampler, duv);
+        dist = d_sample.wy * 2.0 - 1.0;
+    }
+
+    // Layer 1 (DiffuseMap)
+    let base_uv1 = project_uv(vfx.projection_modes.x, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+    var uv1 = animate_uv(base_uv1, vfx.layer1_pan, vfx.layer1_rot, vfx.layer1_tile.xy, t);
+    if vfx.flags0.z > 0.5 {
+        uv1 += dist * vfx.layer1_tint_dist.w;
+    }
+    let s1 = textureSample(base_color_texture, base_color_sampler, uv1);
+    let s1_gamma = vec4<f32>(pow(max(s1.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), s1.a);
+    let rgb1_raw = mix(s1_gamma.rgb * vfx.layer1_tint_dist.rgb, vfx.layer1_tint_dist.rgb, vfx.flags1.x);
+    let a1_raw = mix(s1_gamma.a, 1.0, vfx.flags1.z);
+    var acc = apply_hsla(rgb1_raw, a1_raw, vfx.layer1_hsla, vfx.flags1.y);
+
+    // Layer 2 (AnimatedTexture1)
+    if vfx.flags0.x > 0.5 {
+        let base_uv2 = project_uv(vfx.projection_modes.y, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+        var uv2 = animate_uv(base_uv2, vfx.layer2_pan, vfx.layer2_rot, vfx.layer1_tile.zw, t);
+        if vfx.flags0.z > 0.5 {
+            uv2 += dist * vfx.layer2_tint_dist.w;
+        }
+        let s2 = textureSample(layer2_texture, layer2_sampler, uv2);
+        let rgb2_raw = mix(s2.rgb * vfx.layer2_tint_dist.rgb, vfx.layer2_tint_dist.rgb, vfx.flags2.x);
+        let a2_raw = mix(s2.a, 1.0, vfx.flags2.z);
+        let l2 = apply_hsla(rgb2_raw, a2_raw, vfx.layer2_hsla, vfx.flags2.y);
+        acc = blend_layer(acc, l2, vfx.layer_blend_modes.x, vfx.layer_blend_modes.y);
+    }
+
+    // Layer 3 (AnimatedTexture2)
+    if vfx.flags0.y > 0.5 {
+        let base_uv3 = project_uv(vfx.projection_modes.z, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+        var uv3 = animate_uv(base_uv3, vfx.layer3_pan, vfx.layer3_rot, vfx.layer3_tile.xy, t);
+        if vfx.flags0.z > 0.5 {
+            uv3 += dist * vfx.layer3_tint_dist.w;
+        }
+        let s3 = textureSample(layer3_texture, layer3_sampler, uv3);
+        let rgb3_raw = mix(s3.rgb * vfx.layer3_tint_dist.rgb, vfx.layer3_tint_dist.rgb, vfx.flags3.x);
+        let a3_raw = mix(s3.a, 1.0, vfx.flags3.z);
+        let l3 = apply_hsla(rgb3_raw, a3_raw, vfx.layer3_hsla, vfx.flags3.y);
+        acc = blend_layer(acc, l3, vfx.layer_blend_modes.z, vfx.layer_blend_modes.w);
+    }
+
+    if acc.a < vfx.bloom.w {
+        discard;
+    }
+
+    var colour = acc.rgb * vfx.flat_colour.rgb;
+    var alpha = acc.a;
+
+    if vfx.flags0.w > 0.5 {
+        var fresnel_v = view_vec;
+        if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
+            fresnel_v = normalize(view_vec + vfx.fresnel_params.w * vec3<f32>(dist, 0.0));
+        }
+        let span = max(vfx.fresnel_params.z - vfx.fresnel_params.x, 1e-4);
+        let f_term = clamp((1.0 + vfx.fresnel_params.x - abs(dot(n, fresnel_v))) / span, 0.0, 1.0);
+        let f = pow(f_term, max(vfx.fresnel_params.y, 1e-4));
+        let fresnel_tint = mix(vfx.fresnel_hue0, vfx.fresnel_hue1, f);
+        let blended = blend_layer(vec4<f32>(colour, alpha), fresnel_tint, vfx.fresnel_blend_modes.x, vfx.fresnel_blend_modes.y);
+        colour = blended.rgb;
+        alpha = blended.a;
+    }
+
+    if vfx.flags2.w > 0.5 {
+        colour = eval_particle_hue(colour);
+    }
+
+    alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a, 0.0, 1.0);
+    let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
+    let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
+
+    var out: FragmentOutput;
+    if vfx.flags1.w > 0.5 {
+        out.color = vec4<f32>(linear_col, alpha);
+    } else {
+        out.color = vec4<f32>(linear_col * alpha, 0.0);
+    }
+    return out;
+}
