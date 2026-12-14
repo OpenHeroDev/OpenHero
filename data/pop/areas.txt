@@ -1,5 +1,5 @@
 # Simulated population area and sub-zone definitions.
-# Coordinates are in Bevy world metres, verified from Fleet map notes and collision.
+# Coordinates are in Bevy world metres, verified from Fleet map notes and edge-walk collision probes.
 
 area 4611686198204660000 Republic Fleet
   zone cantina
@@ -7,102 +7,91 @@ area 4611686198204660000 Republic Fleet
     archetype crowd
     pool republic_fleet_civilian
     weight 40
-    traversal random
+    traversal circuit
     speed 1.6
-    pause 3.0 12.0
+    pause 1.5 5.0
     center -4700.0 -4700.0
     room station_center
-    anchor -4700.2 701.8 -4699.7
-    anchor -4708.0 701.8 -4699.7
-    anchor -4692.0 701.8 -4699.7
-    anchor -4700.0 701.8 -4692.0
-    anchor -4700.0 701.8 -4708.0
-    anchor -4706.0 701.8 -4694.0
-    anchor -4694.0 701.8 -4706.0
-    anchor -4706.0 701.8 -4706.0
+    anchor -4680.0 702.0 -4700.0
+    anchor -4682.7 702.0 -4690.0
+    anchor -4690.0 702.0 -4682.7
+    anchor -4700.0 702.0 -4680.0
+    anchor -4710.0 702.0 -4682.7
+    anchor -4717.3 702.0 -4690.0
+    anchor -4720.0 702.0 -4700.0
+    anchor -4717.3 702.0 -4710.0
+    anchor -4710.0 702.0 -4717.3
+    anchor -4700.0 702.0 -4720.0
+    anchor -4690.0 702.0 -4717.3
+    anchor -4682.7 702.0 -4710.0
 
   zone supplies
     kind hub
     archetype crowd
     pool republic_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center -4597.2 -4607.6
+    pause 1.5 5.0
+    center -4598.0 -4598.0
     room station_southeast_quadrant
-    anchor -4597.2 698.0 -4607.6
-    anchor -4603.0 698.0 -4603.0
-    anchor -4591.0 698.0 -4612.0
-    anchor -4604.0 698.0 -4614.0
-    anchor -4590.0 698.0 -4601.0
+    anchor -4569.5 698.0 -4639.1
+    anchor -4579.2 698.0 -4621.6
+    anchor -4591.3 698.0 -4605.5
+    anchor -4605.5 698.0 -4591.3
+    anchor -4621.6 698.0 -4579.2
+    anchor -4639.1 698.0 -4569.5
 
   zone combat_training
     kind hub
     archetype crowd
     pool republic_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center -4800.3 -4608.6
+    pause 1.5 5.0
+    center -4802.0 -4598.0
     room station_southwest_quadrant
-    anchor -4800.3 698.0 -4608.6
-    anchor -4794.0 698.0 -4603.0
-    anchor -4806.0 698.0 -4614.0
-    anchor -4795.0 698.0 -4615.0
-    anchor -4805.0 698.0 -4602.0
+    anchor -4760.9 698.0 -4569.5
+    anchor -4778.4 698.0 -4579.2
+    anchor -4794.5 698.0 -4591.3
+    anchor -4808.7 698.0 -4605.5
+    anchor -4820.8 698.0 -4621.6
+    anchor -4830.5 698.0 -4639.1
 
   zone crew_skills
     kind hub
     archetype crowd
     pool republic_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center -4807.5 -4779.6
+    pause 1.5 5.0
+    center -4802.0 -4802.0
     room station_northwest_quadrant
-    anchor -4807.5 698.0 -4779.6
-    anchor -4801.0 698.0 -4774.0
-    anchor -4813.0 698.0 -4785.0
-    anchor -4802.0 698.0 -4786.0
-    anchor -4812.0 698.0 -4773.0
+    anchor -4830.5 698.0 -4760.9
+    anchor -4820.8 698.0 -4778.4
+    anchor -4808.7 698.0 -4794.5
+    anchor -4794.5 698.0 -4808.7
+    anchor -4778.4 698.0 -4820.8
+    anchor -4760.9 698.0 -4830.5
 
   zone galactic_trade_market
     kind hub
     archetype crowd
     pool republic_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center -4590.4 -4777.4
+    pause 1.5 5.0
+    center -4598.0 -4802.0
     room station_northeast_quadrant
-    anchor -4590.4 698.0 -4777.4
-    anchor -4596.0 698.0 -4772.0
-    anchor -4584.0 698.0 -4783.0
-    anchor -4597.0 698.0 -4784.0
-    anchor -4584.0 698.0 -4771.0
-
-  zone outer_ring_promenade
-    kind hub
-    archetype crowd
-    pool republic_fleet_civilian
-    weight 12
-    traversal circuit
-    speed 1.9
-    pause 2.0 5.0
-    center -4700.0 -4700.0
-    room quadrant
-    anchor -4597.2 698.0 -4607.6
-    anchor -4700.0 698.2 -4595.0
-    anchor -4800.3 698.0 -4608.6
-    anchor -4805.0 698.2 -4700.0
-    anchor -4807.5 698.0 -4779.6
-    anchor -4700.0 698.2 -4805.0
-    anchor -4590.4 698.0 -4777.4
-    anchor -4595.0 698.3 -4700.0
+    anchor -4639.1 698.0 -4830.5
+    anchor -4621.6 698.0 -4820.8
+    anchor -4605.5 698.0 -4808.7
+    anchor -4591.3 698.0 -4794.5
+    anchor -4579.2 698.0 -4778.4
+    anchor -4569.5 698.0 -4760.9
 
 area 4611686142106770000 Imperial Fleet
   zone cantina
@@ -110,96 +99,88 @@ area 4611686142106770000 Imperial Fleet
     archetype crowd
     pool imperial_fleet_civilian
     weight 40
-    traversal random
+    traversal circuit
     speed 1.6
-    pause 3.0 12.0
+    pause 1.5 5.0
     center 4700.0 4700.0
     room station_center
-    anchor 4706.3 701.8 4699.9
-    anchor 4692.0 701.8 4700.0
-    anchor 4700.0 701.8 4692.0
-    anchor 4700.0 701.8 4708.0
-    anchor 4706.0 701.8 4694.0
-    anchor 4694.0 701.8 4706.0
-    anchor 4694.0 701.8 4694.0
-    anchor 4706.0 701.8 4706.0
+    anchor 4720.0 702.0 4700.0
+    anchor 4717.3 702.0 4710.0
+    anchor 4710.0 702.0 4717.3
+    anchor 4700.0 702.0 4720.0
+    anchor 4690.0 702.0 4717.3
+    anchor 4682.7 702.0 4710.0
+    anchor 4680.0 702.0 4700.0
+    anchor 4682.7 702.0 4690.0
+    anchor 4690.0 702.0 4682.7
+    anchor 4700.0 702.0 4680.0
+    anchor 4710.0 702.0 4682.7
+    anchor 4717.3 702.0 4690.0
 
   zone supplies
     kind hub
     archetype crowd
     pool imperial_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center 4602.0 4602.0
+    pause 1.5 5.0
+    center 4598.0 4598.0
     room station_northwest_quadrant
-    anchor 4596.0 698.0 4595.0
-    anchor 4602.0 698.0 4602.0
-    anchor 4608.0 698.0 4596.0
-    anchor 4596.0 698.0 4608.0
-    anchor 4608.0 698.0 4608.0
+    anchor 4569.5 698.0 4639.1
+    anchor 4579.2 698.0 4621.6
+    anchor 4591.3 698.0 4605.5
+    anchor 4605.5 698.0 4591.3
+    anchor 4621.6 698.0 4579.2
+    anchor 4639.1 698.0 4569.5
 
   zone combat_training
     kind hub
     archetype crowd
     pool imperial_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center 4798.0 4602.0
+    pause 1.5 5.0
+    center 4802.0 4598.0
     room station_northeast_quadrant
-    anchor 4803.0 698.0 4598.0
-    anchor 4798.0 698.0 4602.0
-    anchor 4792.0 698.0 4596.0
-    anchor 4804.0 698.0 4608.0
-    anchor 4792.0 698.0 4608.0
+    anchor 4760.9 698.0 4569.5
+    anchor 4778.4 698.0 4579.2
+    anchor 4794.5 698.0 4591.3
+    anchor 4808.7 698.0 4605.5
+    anchor 4820.8 698.0 4621.6
+    anchor 4830.5 698.0 4639.1
 
   zone crew_skills
     kind hub
     archetype crowd
     pool imperial_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center 4798.0 4798.0
+    pause 1.5 5.0
+    center 4802.0 4802.0
     room station_southeast_quadrant
-    anchor 4803.0 698.0 4801.0
-    anchor 4798.0 698.0 4798.0
-    anchor 4792.0 698.0 4804.0
-    anchor 4804.0 698.0 4792.0
-    anchor 4792.0 698.0 4792.0
+    anchor 4830.5 698.0 4760.9
+    anchor 4820.8 698.0 4778.4
+    anchor 4808.7 698.0 4794.5
+    anchor 4794.5 698.0 4808.7
+    anchor 4778.4 698.0 4820.8
+    anchor 4760.9 698.0 4830.5
 
   zone galactic_trade_market
     kind hub
     archetype crowd
     pool imperial_fleet_civilian
-    weight 12
-    traversal random
+    weight 15
+    traversal patrol
     speed 1.8
-    pause 3.0 10.0
-    center 4602.0 4798.0
+    pause 1.5 5.0
+    center 4598.0 4802.0
     room station_southwest_quadrant
-    anchor 4596.0 698.0 4804.0
-    anchor 4602.0 698.0 4798.0
-    anchor 4608.0 698.0 4804.0
-    anchor 4596.0 698.0 4792.0
-    anchor 4608.0 698.0 4792.0
-
-  zone outer_ring_promenade
-    kind hub
-    archetype crowd
-    pool imperial_fleet_civilian
-    weight 12
-    traversal circuit
-    speed 1.9
-    pause 2.0 5.0
-    center 4700.0 4700.0
-    room quadrant
-    anchor 4602.0 698.0 4602.0
-    anchor 4798.0 698.0 4602.0
-    anchor 4798.0 698.0 4798.0
-    anchor 4700.0 698.0 4805.0
-    anchor 4602.0 698.0 4798.0
+    anchor 4639.1 698.0 4830.5
+    anchor 4621.6 698.0 4820.8
+    anchor 4605.5 698.0 4808.7
+    anchor 4591.3 698.0 4794.5
+    anchor 4579.2 698.0 4778.4
+    anchor 4569.5 698.0 4760.9

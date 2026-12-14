@@ -71,9 +71,9 @@ pub struct AreaPopDef {
 pub fn budget_for_density(density_level: usize) -> usize {
     match density_level {
         0 => 0,
-        1 => 12,
-        2 => 24,
-        _ => 40,
+        1 => 8,
+        2 => 16,
+        _ => 24,
     }
 }
 
@@ -507,7 +507,145 @@ mod tests {
                 assert!(!z.anchors.is_empty(), "zone {} has no anchors", z.name);
             }
             let dist = distribute_zone_budgets(&area.zones, budget_for_density(2));
-            assert_eq!(dist.iter().sum::<usize>(), 24);
+            assert_eq!(dist.iter().sum::<usize>(), 16);
+        }
+    }
+
+    fn probe_walk_edge(
+        collision: &crate::collision::Collision,
+        body: &crate::collision::Body,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> bool {
+        let dx = to[0] - from[0];
+        let dz = to[2] - from[2];
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist < 0.5 {
+            return true;
+        }
+        let dir = fmt_swtor::math::V3::new(dx / dist, 0.0, dz / dist);
+        let dt = 1.0 / 60.0;
+        let mut motion = crate::collision::Motion {
+            feet: fmt_swtor::math::V3::new(from[0], from[1] + 0.3, from[2]),
+            grounded: false,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            collision.step(body, &mut motion, fmt_swtor::math::V3::ZERO, dt);
+        }
+        if !motion.grounded {
+            return false;
+        }
+        let start = motion.feet;
+        let stride = 0.2f32;
+        let steps = (dist / stride).ceil() as usize;
+        let mut lowest_y = start.y;
+        for _ in 0..steps {
+            collision.step(
+                body,
+                &mut motion,
+                fmt_swtor::math::V3::new(dir.x * stride, 0.0, dir.z * stride),
+                dt,
+            );
+            lowest_y = lowest_y.min(motion.feet.y);
+        }
+        for _ in 0..15 {
+            collision.step(body, &mut motion, fmt_swtor::math::V3::ZERO, dt);
+        }
+        let end = motion.feet;
+        let walked = ((end.x - start.x).powi(2) + (end.z - start.z).powi(2)).sqrt();
+        let dropped = start.y.min(end.y) - lowest_y;
+        motion.grounded && walked >= dist * 0.90 && dropped <= body.step
+    }
+
+    #[test]
+    #[ignore]
+    fn discover_walkable_fleet_routes() {
+        let install_root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
+        let body = crate::collision::Body::default();
+
+        for (label, area_id, cx, cz) in [
+            ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
+            ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
+        ] {
+            println!("=== DISCOVER {label} ({area_id}) ===");
+            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let (_, placed_all, _) =
+                crate::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = crate::collision::Collision::from_placed(&placed_all);
+
+            // 1. Cantina ring around (cx, 701.8, cz)
+            println!("Cantina rings:");
+            for r in [10.0f32, 12.0, 14.0, 16.0, 18.0, 20.0] {
+                let n = 12usize;
+                let mut pts = Vec::new();
+                for i in 0..n {
+                    let a = (i as f32) * std::f32::consts::TAU / (n as f32);
+                    let x = cx + a.cos() * r;
+                    let z = cz + a.sin() * r;
+                    let mut motion = crate::collision::Motion {
+                        feet: fmt_swtor::math::V3::new(x, 702.5, z),
+                        grounded: false,
+                        ..Default::default()
+                    };
+                    for _ in 0..40 {
+                        collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
+                    }
+                    if motion.grounded && (motion.feet.y - 701.8).abs() < 1.5 {
+                        pts.push([motion.feet.x, motion.feet.y, motion.feet.z]);
+                    }
+                }
+                if pts.len() == n {
+                    let all_edges = (0..n).all(|i| probe_walk_edge(&collision, &body, pts[i], pts[(i + 1) % n]));
+                    println!("  r={r}: {}/{n} grounded, closed_loop_walkable={all_edges}", pts.len());
+                    if all_edges {
+                        for p in &pts {
+                            println!("    anchor {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+                        }
+                    }
+                } else {
+                    println!("  r={r}: only {}/{n} grounded", pts.len());
+                }
+            }
+
+            // 2. Outer ring shopping quadrant arcs around (cx, 698.0, cz)
+            // Quadrants are centered around angles 45, 135, 225, 315 deg
+            println!("Outer-ring quadrant arcs:");
+            for (q_name, base_deg) in [("Q_pp", 45.0f32), ("Q_np", 135.0), ("Q_nn", 225.0), ("Q_pn", 315.0)] {
+                for r in [125.0f32, 132.0, 138.0, 144.0, 150.0] {
+                    let mut pts = Vec::new();
+                    for offset_deg in [-20.0f32, -12.0, -4.0, 4.0, 12.0, 20.0] {
+                        let a = (base_deg + offset_deg).to_radians();
+                        let x = cx + a.cos() * r;
+                        let z = cz + a.sin() * r;
+                        let mut motion = crate::collision::Motion {
+                            feet: fmt_swtor::math::V3::new(x, 699.0, z),
+                            grounded: false,
+                            ..Default::default()
+                        };
+                        for _ in 0..40 {
+                            collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
+                        }
+                        if motion.grounded && (motion.feet.y - 698.0).abs() < 2.0 {
+                            pts.push([motion.feet.x, motion.feet.y, motion.feet.z]);
+                        }
+                    }
+                    if pts.len() >= 4 {
+                        let ok_edges = pts.windows(2).filter(|w| probe_walk_edge(&collision, &body, w[0], w[1])).count();
+                        if ok_edges + 1 == pts.len() {
+                            println!("  {q_name} r={r}: {} pts ALL WALKABLE:", pts.len());
+                            for p in &pts {
+                                println!("    anchor {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+                            }
+                        } else {
+                            println!("  {q_name} r={r}: {} pts, {ok_edges}/{} edges ok", pts.len(), pts.len() - 1);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -570,36 +708,37 @@ mod tests {
                     }
                     if !motion.grounded {
                         failures.push(format!(
-                            "{}/{} {anchor:?} -> y={:.2}",
+                            "ungrounded {}/{} {anchor:?} -> y={:.2}",
                             area.label, zone.name, motion.feet.y
                         ));
                     }
                 }
-            }
-            if !failures.is_empty() {
-                let (cx, cz) = if area.area_id == "4611686198204660000" {
-                    (-4700.0f32, -4700.0f32)
-                } else {
-                    (4700.0f32, 4700.0f32)
-                };
-                println!("Probing cardinal ring radii for {}:", area.label);
-                for r in [105.0f32, 115.0, 120.0, 125.0, 130.0, 135.0, 140.0, 145.0] {
-                    for (dx, dz, dir_name) in [(r, 0.0, "+X"), (-r, 0.0, "-X"), (0.0, r, "+Z"), (0.0, -r, "-Z")] {
-                        let mut motion = crate::collision::Motion {
-                            feet: fmt_swtor::math::V3::new(cx + dx, 698.5, cz + dz),
-                            grounded: false,
-                            ..Default::default()
-                        };
-                        for _ in 0..60 {
-                            collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
-                        }
-                        if motion.grounded {
-                            println!("  r={r} {dir_name}: grounded at y={:.2} ({:.1}, {:.1})", motion.feet.y, cx + dx, cz + dz);
-                        }
+                for i in 0..zone.anchors.len().saturating_sub(1) {
+                    if !probe_walk_edge(&collision, &body, zone.anchors[i], zone.anchors[i + 1]) {
+                        failures.push(format!(
+                            "blocked edge {}/{} [{} -> {}]",
+                            area.label,
+                            zone.name,
+                            i,
+                            i + 1
+                        ));
                     }
                 }
-                panic!("ungrounded anchors:\n{}", failures.join("\n"));
+                if zone.traversal == ZoneTraversal::Circuit && zone.anchors.len() >= 2 {
+                    let last = zone.anchors.len() - 1;
+                    if !probe_walk_edge(&collision, &body, zone.anchors[last], zone.anchors[0]) {
+                        failures.push(format!(
+                            "blocked circuit wrap {}/{} [{} -> 0]",
+                            area.label, zone.name, last
+                        ));
+                    }
+                }
             }
+            assert!(
+                failures.is_empty(),
+                "fleet route verification failed:\n{}",
+                failures.join("\n")
+            );
             println!(
                 "Verified {} ({}): all {} zones grounded cleanly",
                 area.label,

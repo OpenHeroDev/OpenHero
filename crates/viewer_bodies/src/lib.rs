@@ -5297,7 +5297,7 @@ pub fn animate_skinned_bodies(
                 1.0 + (ratio - 1.0).max(0.0) * viewer::tune::Movement::current().sprint_clip_speedup
             });
             body.phase = (body.phase + dt * pace / length) % 1.0;
-        } else if sim.is_some() || driven.is_some() {
+        } else if sim.is_some() || driven.is_some() || npc_loco.is_some() {
             // Combat units and driven NPCs blend between idle (~3 s) and run
             // (~0.7 s) clips; integrating phase incrementally avoids dividing
             // total elapsed `clock.phase` by a changing `length`.

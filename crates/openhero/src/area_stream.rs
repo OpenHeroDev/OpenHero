@@ -214,20 +214,23 @@ pub(crate) fn step_npc_patrols(
     camera: Query<&Transform, (With<MainCamera>, Without<NpcPatrol>)>,
     mut npcs: Query<
         (
+            Entity,
             &mut NpcPatrol,
             &mut Transform,
             &mut viewer_bodies::NpcLocomotion,
         ),
         Without<Body>,
     >,
+    mut positions: Local<Vec<(Entity, Vec3)>>,
 ) {
     const ACTIVE_RADIUS_SQ: f32 = 120.0 * 120.0;
+    const AVOID_RADIUS: f32 = 1.6;
     let dt = time.delta_secs().clamp(0.0, 0.1);
     if dt <= 0.0 {
         return;
     }
     if game.talk.is_some() {
-        for (_, _, mut loco) in &mut npcs {
+        for (_, _, _, mut loco) in &mut npcs {
             loco.moving = false;
         }
         return;
@@ -243,11 +246,19 @@ pub(crate) fn step_npc_patrols(
         return;
     };
 
+    positions.clear();
+    for (entity, patrol, _, _) in &npcs {
+        let pos = area_to_bevy(patrol.motion.feet);
+        if pos.distance_squared(origin) <= ACTIVE_RADIUS_SQ {
+            positions.push((entity, pos));
+        }
+    }
+
     let Walk {
         collision, body, ..
     } = walk;
 
-    for (mut patrol, mut transform, mut loco) in &mut npcs {
+    for (entity, mut patrol, mut transform, mut loco) in &mut npcs {
         if patrol.finished || patrol.waypoints.is_empty() {
             loco.moving = false;
             continue;
@@ -267,7 +278,12 @@ pub(crate) fn step_npc_patrols(
         let goal = Vec3::from(wp.position);
         let to_goal = Vec3::new(goal.x - current_pos.x, 0.0, goal.z - current_pos.z);
         let dist = to_goal.length();
-        if dist <= 0.8 {
+        let goal_occupied = positions.iter().any(|&(other, other_pos)| {
+            other != entity
+                && (other_pos.x - goal.x).powi(2) + (other_pos.z - goal.z).powi(2) < 1.2 * 1.2
+        });
+        let arrive_dist = if goal_occupied { 1.4 } else { 0.8 };
+        if dist <= arrive_dist {
             patrol.pause_remaining = wp.pause_secs;
             patrol.stuck_secs = 0.0;
             patrol.advance();
@@ -276,8 +292,38 @@ pub(crate) fn step_npc_patrols(
         }
 
         let dir = to_goal / dist;
+        let right = Vec3::new(-dir.z, 0.0, dir.x);
+        let mut avoid = Vec3::ZERO;
+        let check_avoid = |avoid: &mut Vec3, other_pos: Vec3| {
+            let diff = Vec3::new(current_pos.x - other_pos.x, 0.0, current_pos.z - other_pos.z);
+            let d = diff.length();
+            if d > 1e-4 && d < AVOID_RADIUS {
+                let strength = (AVOID_RADIUS - d) / AVOID_RADIUS;
+                *avoid += (diff / d) * strength;
+                // Right-hand passing bias when the obstacle is ahead.
+                let to_other = -diff;
+                if to_other.dot(dir) > 0.0 {
+                    *avoid += right * (0.5 * strength);
+                }
+            }
+        };
+        for &(other, other_pos) in positions.iter() {
+            if other != entity && (other_pos.y - current_pos.y).abs() < 2.0 {
+                check_avoid(&mut avoid, other_pos);
+            }
+        }
+        if (origin.y - current_pos.y).abs() < 2.0 {
+            check_avoid(&mut avoid, origin);
+        }
+        let steer_dir = (dir + avoid * 1.4).normalize_or_zero();
+        let steer_dir = if steer_dir.length_squared() > 1e-4 {
+            steer_dir
+        } else {
+            dir
+        };
+
         let step_dist = (patrol.speed_mps * dt).min(dist);
-        let delta = Vec3::new(dir.x * step_dist, 0.0, dir.z * step_dist);
+        let delta = Vec3::new(steer_dir.x * step_dist, 0.0, steer_dir.z * step_dist);
         let before = patrol.motion.feet;
         collision.step(body, &mut patrol.motion, bevy_to_area(delta), dt);
         let after = patrol.motion.feet;
@@ -296,7 +342,7 @@ pub(crate) fn step_npc_patrols(
         }
 
         transform.translation = area_to_bevy(patrol.motion.feet);
-        let target_rot = Quat::from_rotation_y(dir.x.atan2(dir.z));
+        let target_rot = Quat::from_rotation_y(steer_dir.x.atan2(steer_dir.z));
         let turn_k = 1.0 - (-dt * 10.0).exp();
         transform.rotation = transform.rotation.slerp(target_rot, turn_k);
         loco.moving = moved_xz > 0.005;

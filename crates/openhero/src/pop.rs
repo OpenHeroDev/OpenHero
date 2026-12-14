@@ -3,7 +3,7 @@
 //! Spawns wandering simulated civilian crowd NPCs on configured hub areas
 //! (currently Imperial Fleet and Republic Fleet) using randomized SWTOR
 //! character-creator heads/species and localized outfit pools, sharing
-//! `OutfitMeshCache` and `AnimationSet` caches with `PendingAreaNpcs`.
+//! `OutfitMeshCache`, `look_library`, and `AnimationSet` caches with `PendingAreaNpcs`.
 //! Has zero runtime cost when `sim_pop` is `Off`.
 
 use std::collections::{HashMap, HashSet};
@@ -30,15 +30,26 @@ use crate::area_stream::{AreaChoice, NpcPatrol, PendingAreaNpcs};
 
 /// Maximum number of concurrent worker tasks generating crowd NPC looks.
 const MAX_IN_FLIGHT_LOOKS: usize = 2;
+/// Number of distinct randomized character looks built per pool tag.
+/// Reusing 8 templates across the crowd keeps extra VRAM bounded while
+/// `OutfitMeshCache` and `look_library` deduplicate meshes and textures.
+const LOOK_POOL_SIZE: usize = 8;
+/// Zones with at least one anchor within this distance (metres) of the player are active.
+const ACTIVE_ZONE_RADIUS_SQ: f32 = 95.0 * 95.0;
+/// Crowd NPCs farther than this distance (metres) from the player are recycled.
+const DESPAWN_RADIUS_SQ: f32 = 125.0 * 125.0;
 
 /// Marker component for every simulated population NPC entity.
 #[derive(Component)]
 pub(crate) struct SimPopNpc {
+    #[allow(dead_code)]
     pub(crate) archetype: sim::PopArchetype,
     pub(crate) zone_index: usize,
+    pub(crate) slot: usize,
 }
 
-/// Resolved creator catalog and localized outfit pools, cached across area switches.
+/// Resolved creator catalog, localized outfit pools, and pre-randomized look templates,
+/// cached across area switches.
 #[derive(Resource, Default)]
 pub(crate) struct SimPopCatalogCache {
     task: Option<Task<Result<Arc<PopCatalogData>, String>>>,
@@ -47,38 +58,37 @@ pub(crate) struct SimPopCatalogCache {
 }
 
 struct PopCatalogData {
-    catalog: Catalog,
     pools: Vec<PoolDef>,
     areas: Vec<AreaPopDef>,
-    outfits_by_pool: HashMap<String, Vec<Outfit>>,
+    templates_by_pool: HashMap<String, Vec<AreaLook>>,
 }
 
-/// Per-area simulated population state, dropped on area switch in `area_switch::unload_area`.
+/// Per-area simulated population state, reset on area switch in `area_switch::unload_area`.
 #[derive(Resource, Default)]
 pub(crate) struct SimPopArea {
     area_id: String,
     rng: u64,
-    next_serial: u64,
+    absorbed_templates: HashSet<(String, usize)>,
+    pending_slots: HashSet<(usize, usize)>,
     pending: Vec<Task<Option<BuiltPopNpc>>>,
 }
 
 struct BuiltPopNpc {
     zone_index: usize,
+    slot: usize,
+    template_key: (String, usize),
     archetype: sim::PopArchetype,
     look: AreaLook,
     libraries: Vec<(swtor_world::materials::Library, usize)>,
     skins: Vec<viewer::materials::PreparedSkin>,
     images: Vec<((usize, bool), Image)>,
-    body: Option<(
-        String,
-        Result<Arc<AnimationSet>, String>,
-        Arc<String>,
-    )>,
+    body: Option<(String, Result<Arc<AnimationSet>, String>, Arc<String>)>,
     spawn_pos: [f32; 3],
     waypoints: Vec<PatrolWaypoint>,
     style: PathTraversalStyle,
     speed_mps: f32,
     start_index: usize,
+    initial_dir: i8,
     rng_seed: u32,
 }
 
@@ -109,6 +119,71 @@ fn rand_f32(state: &mut u64) -> f32 {
     ((next_rand(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }
 
+fn build_look_templates(
+    install: &tor_vfs::Install,
+    proto_catalog: &viewer::talk::PrototypeCatalog,
+    catalog: &Catalog,
+    pool: &PoolDef,
+    outfits: &[Outfit],
+) -> Vec<AreaLook> {
+    if outfits.is_empty() {
+        return Vec::new();
+    }
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64 ^ (pool.tag.len() as u64);
+    let mut templates = Vec::with_capacity(LOOK_POOL_SIZE);
+    for i in 0..LOOK_POOL_SIZE {
+        let mut creator = Creator::new(catalog.clone(), outfits.to_vec());
+        if !pool.body_types.is_empty() {
+            let code = &pool.body_types[i % pool.body_types.len()];
+            if let Some(body_idx) = BODY_TYPES.iter().position(|b| b.code == code) {
+                creator.set_body(body_idx);
+            }
+        }
+        if !pool.species.is_empty() {
+            let wanted = &pool.species[i % pool.species.len()];
+            if let Some(spec_idx) = SPECIES
+                .iter()
+                .position(|s| s.label.eq_ignore_ascii_case(wanted))
+            {
+                creator.set_species(spec_idx);
+            }
+        }
+        creator.reseed(next_rand(&mut rng));
+        creator.randomise();
+        creator.outfit = i % outfits.len();
+
+        let record = creator.record();
+        let Ok(appearance) = record.appearance() else {
+            continue;
+        };
+        let outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
+        if outfit.parts.is_empty() {
+            continue;
+        }
+        templates.push(AreaLook {
+            skin: viewer::appearance::skin_colour(install, &appearance),
+            skin_palette: viewer::appearance::skin_palette_with_catalog(
+                install,
+                proto_catalog,
+                &appearance,
+            ),
+            dyes: viewer::appearance::look_dyes_with_catalog(
+                install,
+                proto_catalog,
+                &appearance,
+            ),
+            face: viewer::appearance::face_layers(install, &appearance),
+            weapon_materials: vec![],
+            weapons: Default::default(),
+            outfit,
+            prefetched_models: Default::default(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        });
+    }
+    templates
+}
+
 fn load_catalog_data(
     install: Arc<tor_vfs::Install>,
     proto_catalog: Arc<viewer::talk::PrototypeCatalog>,
@@ -116,116 +191,78 @@ fn load_catalog_data(
     let (catalog, _problems) = Catalog::read(&install);
     let pools = load_pools()?;
     let areas = load_areas()?;
-    let mut outfits_by_pool: HashMap<String, Vec<Outfit>> = HashMap::new();
+    let mut templates_by_pool: HashMap<String, Vec<AreaLook>> = HashMap::new();
     for pool in &pools {
         let mut outfits = Vec::new();
         for rec in &pool.outfits {
-            if let Ok(app) = viewer::appearance::appearance_for_record(&install, &proto_catalog, rec) {
+            if let Ok(app) = viewer::appearance::appearance_for_record(&install, &proto_catalog, rec)
+            {
                 let outfit = Outfit::from_appearance(rec, &app.slots);
                 if !outfit.male.is_empty() {
                     outfits.push(outfit);
                 }
             }
         }
-        outfits_by_pool.insert(pool.tag.clone(), outfits);
+        let templates = build_look_templates(&install, &proto_catalog, &catalog, pool, &outfits);
+        templates_by_pool.insert(pool.tag.clone(), templates);
     }
     Ok(Arc::new(PopCatalogData {
-        catalog,
         pools,
         areas,
-        outfits_by_pool,
+        templates_by_pool,
     }))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_pop_npc_worker(
     install: Arc<tor_vfs::Install>,
-    proto_catalog: Arc<viewer::talk::PrototypeCatalog>,
     data: Arc<PopCatalogData>,
-    pool: PoolDef,
+    pool_tag: String,
     zone: ZoneDef,
     zone_index: usize,
+    slot: usize,
+    zone_target: usize,
     seed: u64,
+    need_decode: bool,
     known_bodies: HashSet<String>,
     shared_clip_names: Option<Arc<String>>,
 ) -> Option<BuiltPopNpc> {
     let mut rng = seed | 1;
-    let outfits = data.outfits_by_pool.get(&pool.tag)?;
-    if outfits.is_empty() || zone.anchors.is_empty() {
+    let templates = data.templates_by_pool.get(&pool_tag)?;
+    if templates.is_empty() || zone.anchors.is_empty() {
         return None;
     }
 
-    let mut creator = Creator::new(data.catalog.clone(), outfits.clone());
-    if !pool.body_types.is_empty() {
-        let pick = (next_rand(&mut rng) as usize) % pool.body_types.len();
-        let code = &pool.body_types[pick];
-        if let Some(body_idx) = BODY_TYPES.iter().position(|b| b.code == code) {
-            creator.set_body(body_idx);
-        }
-    }
-    if !pool.species.is_empty() {
-        let pick = (next_rand(&mut rng) as usize) % pool.species.len();
-        let wanted = &pool.species[pick];
-        if let Some(spec_idx) = SPECIES
-            .iter()
-            .position(|s| s.label.eq_ignore_ascii_case(wanted))
-        {
-            creator.set_species(spec_idx);
-        }
-    }
-    creator.reseed(next_rand(&mut rng));
-    creator.randomise();
-    creator.outfit = (next_rand(&mut rng) as usize) % outfits.len();
+    let template_idx = (zone_index * 7 + slot) % templates.len();
+    let look = templates[template_idx].clone();
 
-    let record = creator.record();
-    let appearance = record.appearance().ok()?;
-    let outfit = viewer::appearance::outfit_for_appearance(&install, &appearance);
-    if outfit.parts.is_empty() {
-        return None;
-    }
-
-    let look = AreaLook {
-        skin: viewer::appearance::skin_colour(&install, &appearance),
-        skin_palette: viewer::appearance::skin_palette_with_catalog(
-            &install,
-            &proto_catalog,
-            &appearance,
-        ),
-        dyes: viewer::appearance::look_dyes_with_catalog(&install, &proto_catalog, &appearance),
-        face: viewer::appearance::face_layers(&install, &appearance),
-        weapon_materials: vec![],
-        weapons: Default::default(),
-        outfit,
-        scale: 1.0,
-        placement: ([0.0; 3], [0.0; 3]),
+    let (libraries, skins, images) = if need_decode {
+        let jobs = look.material_jobs();
+        let libs = decode_look_materials(&install, &jobs);
+        let skins = prepare_look_skins(&install, &look);
+        let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
+        let images = viewer::materials::prebuild_images(&maps);
+        (libs, skins, images)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
     };
 
-    let jobs = look.material_jobs();
-    let libraries = decode_look_materials(&install, &jobs);
-    let skins = prepare_look_skins(&install, &look);
-    let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
-    let images = viewer::materials::prebuild_images(&maps);
     let body = (!known_bodies.contains(&look.outfit.body_type)).then(|| {
-        let names = shared_clip_names
-            .unwrap_or_else(|| Arc::new(cached_clip_names(&install).to_string()));
+        let names =
+            shared_clip_names.unwrap_or_else(|| Arc::new(cached_clip_names(&install).to_string()));
         let set = cached_body_set(&install, &look.outfit.body_type);
         (look.outfit.body_type.clone(), set, names)
     });
 
-    let start_index = (next_rand(&mut rng) as usize) % zone.anchors.len();
-    let base_pos = zone.anchors[start_index];
-    // Slight jitter within 1.5 m so multiple NPCs starting near the same anchor don't stack.
-    let angle = rand_f32(&mut rng) * std::f32::consts::TAU;
-    let dist = rand_f32(&mut rng) * 1.4;
-    let spawn_pos = [
-        base_pos[0] + angle.cos() * dist,
-        base_pos[1],
-        base_pos[2] + angle.sin() * dist,
-    ];
-
     let pause_span = (zone.pause_max_secs - zone.pause_min_secs).max(0.0);
-    let waypoints: Vec<PatrolWaypoint> = zone
-        .anchors
+    let mut anchors = zone.anchors.clone();
+    if zone.traversal == ZoneTraversal::Circuit && slot % 2 == 1 {
+        anchors.reverse();
+    }
+    let start_index = (slot * anchors.len()) / zone_target.max(1);
+    let spawn_pos = anchors[start_index];
+
+    let waypoints: Vec<PatrolWaypoint> = anchors
         .iter()
         .map(|&pos| {
             let pause_secs = zone.pause_min_secs + rand_f32(&mut rng) * pause_span;
@@ -242,7 +279,12 @@ fn build_pop_npc_worker(
         ZoneTraversal::Circuit => PathTraversalStyle::Circuit,
         ZoneTraversal::Patrol => PathTraversalStyle::Patrol,
     };
-    let speed_mps = (zone.speed_mps + (rand_f32(&mut rng) - 0.5) * 0.25).clamp(1.2, 2.4);
+    let initial_dir = if zone.traversal == ZoneTraversal::Patrol && slot % 2 == 1 {
+        -1
+    } else {
+        1
+    };
+    let speed_mps = (zone.speed_mps + (rand_f32(&mut rng) - 0.5) * 0.25).clamp(1.3, 2.2);
     let archetype = match zone.archetype {
         ZoneArchetype::Crowd => sim::PopArchetype::Crowd,
         ZoneArchetype::CombatSquad => sim::PopArchetype::CombatSquad,
@@ -252,6 +294,8 @@ fn build_pop_npc_worker(
 
     Some(BuiltPopNpc {
         zone_index,
+        slot,
+        template_key: (pool_tag, template_idx),
         archetype,
         look,
         libraries,
@@ -263,14 +307,12 @@ fn build_pop_npc_worker(
         style,
         speed_mps,
         start_index,
+        initial_dir,
         rng_seed: (next_rand(&mut rng) as u32) | 1,
     })
 }
 
-fn spawn_built_npc(
-    built: BuiltPopNpc,
-    world: &mut PopWorld,
-) {
+fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimPopArea) {
     let Some(pending) = world.pending_npcs.as_deref_mut() else {
         return;
     };
@@ -280,6 +322,8 @@ fn spawn_built_npc(
 
     let BuiltPopNpc {
         zone_index,
+        slot,
+        template_key,
         archetype,
         look,
         libraries,
@@ -291,12 +335,16 @@ fn spawn_built_npc(
         style,
         speed_mps,
         start_index,
+        initial_dir,
         rng_seed,
     } = built;
 
-    let libraries: Vec<_> = libraries.into_iter().map(|(lib, _)| lib).collect();
-    pending.look_library.absorb_with_images(libraries, images);
-    pending.look_library.add_prepared(skins);
+    if !libraries.is_empty() || !images.is_empty() || !skins.is_empty() {
+        let libraries: Vec<_> = libraries.into_iter().map(|(lib, _)| lib).collect();
+        pending.look_library.absorb_with_images(libraries, images);
+        pending.look_library.add_prepared(skins);
+        pop_area.absorbed_templates.insert(template_key);
+    }
     if let Some((body_type, set_res, names)) = body {
         if pending.clip_names.is_none() {
             pending.clip_names = Some((*names).clone());
@@ -334,25 +382,41 @@ fn spawn_built_npc(
     if assets.parts.is_empty() {
         return;
     }
-    // OPT-33: skip cloth simulation on Type 1 crowd NPCs.
+    // OPT-33: disable cloth simulation on Type 1 crowd NPCs while keeping
+    // `cloth_inverse_binds` intact so skinned vertex joint indices stay valid.
     if archetype == sim::PopArchetype::Crowd {
         assets.cloth.clear();
-        assets.cloth_inverse_binds.clear();
     }
 
     // Ground the spawn position on the area's collision geometry.
     let mut motion = viewer::collision::Motion {
-        feet: bevy_to_area(Vec3::new(spawn_pos[0], spawn_pos[1] + 0.5, spawn_pos[2])),
+        feet: bevy_to_area(Vec3::new(spawn_pos[0], spawn_pos[1] + 0.3, spawn_pos[2])),
         grounded: false,
         ..Default::default()
     };
-    for _ in 0..30 {
+    for _ in 0..20 {
         walk.collision
             .step(&walk.body, &mut motion, bevy_to_area(Vec3::ZERO), 1.0 / 60.0);
     }
     let grounded_pos = area_to_bevy(motion.feet);
 
-    let yaw = ((rng_seed % 360) as f32).to_radians();
+    let next_idx = if initial_dir >= 0 {
+        (start_index + 1) % waypoints.len().max(1)
+    } else {
+        start_index.saturating_sub(1)
+    };
+    let next_wp = Vec3::from(waypoints[next_idx].position);
+    let forward = Vec3::new(
+        next_wp.x - grounded_pos.x,
+        0.0,
+        next_wp.z - grounded_pos.z,
+    );
+    let yaw = if forward.length_squared() > 1e-4 {
+        forward.x.atan2(forward.z)
+    } else {
+        0.0
+    };
+
     let mut entity_cmds = world.commands.spawn((
         Transform::from_translation(grounded_pos).with_rotation(Quat::from_rotation_y(yaw)),
         Visibility::Inherited,
@@ -360,14 +424,15 @@ fn spawn_built_npc(
         SimPopNpc {
             archetype,
             zone_index,
+            slot,
         },
         NpcPatrol {
             waypoints,
             style,
             speed_mps,
             walking: true,
-            index: start_index,
-            dir: 1,
+            index: next_idx,
+            dir: initial_dir,
             pause_remaining: 0.0,
             finished: false,
             motion,
@@ -402,7 +467,7 @@ pub(crate) fn update_sim_pop(
     mut world: PopWorld,
     mut catalog_cache: ResMut<SimPopCatalogCache>,
     pop_area: Option<ResMut<SimPopArea>>,
-    pop_npcs: Query<(Entity, &SimPopNpc)>,
+    pop_npcs: Query<(Entity, &SimPopNpc, &Transform)>,
 ) {
     let Some(mut pop_area) = pop_area else {
         return;
@@ -410,12 +475,17 @@ pub(crate) fn update_sim_pop(
     let density = world.game.menu.gameplay.sim_pop;
     if density == 0 {
         if !pop_npcs.is_empty() {
-            for (entity, _) in &pop_npcs {
+            for (entity, _, _) in &pop_npcs {
                 world.commands.entity(entity).despawn();
             }
         }
-        if !pop_area.pending.is_empty() || !pop_area.area_id.is_empty() {
+        if !pop_area.pending.is_empty()
+            || !pop_area.area_id.is_empty()
+            || !pop_area.absorbed_templates.is_empty()
+        {
             pop_area.pending.clear();
+            pop_area.pending_slots.clear();
+            pop_area.absorbed_templates.clear();
             pop_area.area_id.clear();
         }
         return;
@@ -435,14 +505,15 @@ pub(crate) fn update_sim_pop(
     if pop_area.area_id != area_choice.id {
         pop_area.area_id = area_choice.id.clone();
         pop_area.rng = 0x517c_c1b7_2722_0a95 ^ (area_choice.id.len() as u64);
-        pop_area.next_serial = 0;
+        pop_area.absorbed_templates.clear();
+        pop_area.pending_slots.clear();
         pop_area.pending.clear();
-        for (entity, _) in &pop_npcs {
+        for (entity, _, _) in &pop_npcs {
             world.commands.entity(entity).despawn();
         }
     }
 
-    // Load catalog + pool outfits once off-thread when first enabled.
+    // Load catalog + pool look templates once off-thread when first enabled.
     if catalog_cache.ready.is_none() && !catalog_cache.failed {
         if let Some(task) = catalog_cache.task.as_mut() {
             if let Some(res) = block_on(poll_once(task)) {
@@ -470,17 +541,20 @@ pub(crate) fn update_sim_pop(
     let Some(area_def) = find_area(&data.areas, &area_choice.id) else {
         return;
     };
+    let player_pos = area_to_bevy(walk.motion.feet);
     let total_budget = budget_for_density(density);
     let zone_targets = distribute_zone_budgets(&area_def.zones, total_budget);
 
     // Poll at most one completed worker look per frame so spawning stays hitch-free.
     let mut spawned_this_frame = false;
-    let mut still_pending = Vec::with_capacity(pop_area.pending.len());
-    for mut task in pop_area.pending.drain(..) {
+    let pending_tasks = std::mem::take(&mut pop_area.pending);
+    let mut still_pending = Vec::with_capacity(pending_tasks.len());
+    for mut task in pending_tasks {
         if !spawned_this_frame {
             if let Some(built_opt) = block_on(poll_once(&mut task)) {
                 if let Some(built) = built_opt {
-                    spawn_built_npc(built, &mut world);
+                    pop_area.pending_slots.remove(&(built.zone_index, built.slot));
+                    spawn_built_npc(built, &mut world, &mut pop_area);
                     spawned_this_frame = true;
                 }
                 continue;
@@ -490,34 +564,25 @@ pub(crate) fn update_sim_pop(
     }
     pop_area.pending = still_pending;
 
-    // Count existing spawned NPCs per zone and despawn any excess if density dropped.
-    let mut zone_counts = vec![0usize; area_def.zones.len()];
-    let mut excess = Vec::new();
-    for (entity, npc) in &pop_npcs {
-        if let Some(target) = zone_targets.get(npc.zone_index).copied() {
-            if zone_counts[npc.zone_index] < target {
-                zone_counts[npc.zone_index] += 1;
-            } else {
-                excess.push(entity);
-            }
-        } else {
-            excess.push(entity);
+    // Track active slots per zone, despawn out-of-range NPCs, and despawn excess if density dropped.
+    let mut zone_active_slots: Vec<HashSet<usize>> = vec![HashSet::new(); area_def.zones.len()];
+    for (entity, npc, transform) in &pop_npcs {
+        let too_far = transform.translation.distance_squared(player_pos) > DESPAWN_RADIUS_SQ;
+        let target = zone_targets.get(npc.zone_index).copied().unwrap_or(0);
+        if too_far
+            || npc.slot >= target
+            || !zone_active_slots[npc.zone_index].insert(npc.slot)
+        {
+            world.commands.entity(entity).despawn();
         }
     }
-    for entity in excess {
-        world.commands.entity(entity).despawn();
-    }
 
-    // Queue new worker tasks up to MAX_IN_FLIGHT_LOOKS if any zone is below target.
+    // Queue new worker tasks up to MAX_IN_FLIGHT_LOOKS for nearby zones below target.
     let Some(pending_npcs) = world.pending_npcs.as_deref() else {
         return;
     };
     let in_flight = pop_area.pending.len();
     if in_flight >= MAX_IN_FLIGHT_LOOKS {
-        return;
-    }
-    let total_alive: usize = zone_counts.iter().sum();
-    if total_alive + in_flight >= total_budget {
         return;
     }
 
@@ -527,33 +592,52 @@ pub(crate) fn update_sim_pop(
         if queued >= slots_to_queue {
             break;
         }
-        if zone_counts[zone_idx] >= target {
+        let zone_near = zone_def.anchors.iter().any(|&a| {
+            Vec3::from(a).distance_squared(player_pos) <= ACTIVE_ZONE_RADIUS_SQ
+        });
+        if !zone_near {
             continue;
         }
-        let Some(pool) = find_pool(&data.pools, &zone_def.pool).cloned() else {
+        if find_pool(&data.pools, &zone_def.pool).is_none() {
             continue;
-        };
-        let install = Arc::clone(&pending_npcs.install);
-        let proto = Arc::clone(&pending_npcs.catalog);
-        let known_bodies: HashSet<String> = pending_npcs.sets.keys().cloned().collect();
-        let shared_clip_names = pending_npcs.shared_clip_names.clone();
-        pop_area.next_serial += 1;
-        let seed = next_rand(&mut pop_area.rng) ^ pop_area.next_serial;
-        let data_arc = Arc::clone(&data);
-        let zone_clone = zone_def.clone();
-        pop_area.pending.push(AsyncComputeTaskPool::get().spawn(async move {
-            build_pop_npc_worker(
-                install,
-                proto,
-                data_arc,
-                pool,
-                zone_clone,
-                zone_idx,
-                seed,
-                known_bodies,
-                shared_clip_names,
-            )
-        }));
-        queued += 1;
+        }
+        for slot in 0..target {
+            if queued >= slots_to_queue {
+                break;
+            }
+            if zone_active_slots[zone_idx].contains(&slot)
+                || pop_area.pending_slots.contains(&(zone_idx, slot))
+            {
+                continue;
+            }
+            let template_idx = (zone_idx * 7 + slot) % LOOK_POOL_SIZE;
+            let need_decode = !pop_area
+                .absorbed_templates
+                .contains(&(zone_def.pool.clone(), template_idx));
+            let install = Arc::clone(&pending_npcs.install);
+            let known_bodies: HashSet<String> = pending_npcs.sets.keys().cloned().collect();
+            let shared_clip_names = pending_npcs.shared_clip_names.clone();
+            let seed = next_rand(&mut pop_area.rng) ^ ((zone_idx as u64) << 16 | slot as u64);
+            let data_arc = Arc::clone(&data);
+            let zone_clone = zone_def.clone();
+            let pool_tag = zone_def.pool.clone();
+            pop_area.pending_slots.insert((zone_idx, slot));
+            pop_area.pending.push(AsyncComputeTaskPool::get().spawn(async move {
+                build_pop_npc_worker(
+                    install,
+                    data_arc,
+                    pool_tag,
+                    zone_clone,
+                    zone_idx,
+                    slot,
+                    target,
+                    seed,
+                    need_decode,
+                    known_bodies,
+                    shared_clip_names,
+                )
+            }));
+            queued += 1;
+        }
     }
 }
