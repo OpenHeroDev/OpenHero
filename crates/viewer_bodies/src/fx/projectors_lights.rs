@@ -87,7 +87,6 @@ pub(super) fn spawn_projector_node(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
     children: &Query<&Children>,
-    blades: &Query<&crate::driven::SaberBlade>,
 ) {
     if !p.name.is_empty() {
         inst.events.push(FxEvent::Started(p.name.clone()));
@@ -311,10 +310,10 @@ pub(super) fn spawn_projector_node(
         && let Some(rgb) = bodies
             .iter()
             .find(|(_, b, _, _)| b.0 == inst.owner_caster)
-            .and_then(|(body_ent, _, _, _)| {
-                children
-                    .iter_descendants(body_ent)
-                    .find_map(|c| blades.get(c).ok().map(|sb| sb.color))
+            .and_then(|(_, _, skinned, _)| {
+                skinned
+                    .and_then(|s| s.weapon_color.as_deref())
+                    .and_then(swtor_world::appearance::saber_colour_from_name)
             })
     {
         c0 = [c0[0] * rgb[0], c0[1] * rgb[1], c0[2] * rgb[2], c0[3]];
@@ -1031,7 +1030,7 @@ pub(super) fn spawn_light_node(
     let light_comp = FxPointLight {
         age: 0.0,
         delay: 0.0,
-        duration: l.duration.max(0.05),
+        duration: if l.duration.is_finite() { l.duration.max(0.05) } else { f32::INFINITY },
         base_intensity: lumens,
         fade_in: l.fade_in.clone(),
         fade_out: l.fade_out.clone(),

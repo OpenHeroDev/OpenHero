@@ -25,6 +25,40 @@ pub(super) fn spawn_dummy_node(
     }
 }
 
+pub(super) fn register_anim_vfx(
+    mat_id: AssetId<StandardMaterial>,
+    slot: &swtor_world::fx::ResolvedModelMaterial,
+    flat_colour: [f32; 4],
+    cache: &mut FxTextureCache,
+    install: Option<&SharedInstall>,
+    images: &mut Assets<Image>,
+) {
+    let Some(vfx) = &slot.anim_vfx else {
+        return;
+    };
+    let tex = |path: Option<&str>, cache: &mut FxTextureCache, images: &mut Assets<Image>| {
+        let p = path?;
+        let norm = fmt_swtor::fxspec::normalize_fx_path(p, "/resources")
+            .unwrap_or_else(|| format!("/{p}"));
+        cache.texture_addressed(Some(norm.as_str()), false, install, images)
+    };
+    let rotation_map1 = tex(vfx.rotation_map1.as_deref(), cache, images);
+    let layer2 = tex(vfx.animated_texture1.as_deref(), cache, images);
+    let layer3 = tex(vfx.animated_texture2.as_deref(), cache, images);
+    let ext = viewer::animated_vfx::AnimatedVfxExt {
+        uniform: viewer::animated_vfx::AnimatedVfxUniform::from_anim_vfx(
+            vfx,
+            flat_colour,
+            slot.hue_stops,
+            rotation_map1.is_some(),
+        ),
+        rotation_map1,
+        layer2,
+        layer3,
+    };
+    viewer::animated_vfx::register(mat_id, viewer::animated_vfx::LayeredVfx { ext });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_model_node(
     commands: &mut Commands,
@@ -240,6 +274,28 @@ pub(super) fn spawn_model_node(
     else {
         return;
     };
+    for (slot, (_, built)) in m.materials.iter().zip(&slot_mats) {
+        if let Some((h, tint, _, _, _)) = built {
+            let flat = [
+                c0[0] * tint[0],
+                c0[1] * tint[1],
+                c0[2] * tint[2],
+                c0[3] * tint[3],
+            ];
+            register_anim_vfx(h.id(), slot, flat, cache, install, images);
+        }
+    }
+    if fx_only_projector.is_none()
+        && let Some(first_slot) = m.materials.first()
+    {
+        let flat = [
+            c0[0] * m.tint[0],
+            c0[1] * m.tint[1],
+            c0[2] * m.tint[2],
+            c0[3] * m.tint[3],
+        ];
+        register_anim_vfx(primary_mat.id(), first_slot, flat, cache, install, images);
+    }
 
     if !m.name.is_empty() {
         inst.events.push(FxEvent::Started(m.name.clone()));
@@ -526,8 +582,6 @@ pub(super) fn spawn_emitter_node(
     images: &mut Assets<Image>,
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
-    children: &Query<&Children>,
-    blades: &Query<&crate::driven::SaberBlade>,
 ) {
     let placed = super::place::spawn_placed(commands, inst, &e.name, &e.place, (), bodies, places);
     if let Some(tr) = &e.transformer {
@@ -552,16 +606,12 @@ pub(super) fn spawn_emitter_node(
     if super::particle_sim::simulated_kind(tree).is_none() {
         return;
     }
-    // The crystal colour of the caster's lightsaber picks a texture when the
+    // The crystal colour of the caster's weapon picks a texture when the
     // particle file lists one per weapon colour.
     let weapon_color = bodies
         .iter()
         .find(|(_, b, _, _)| b.0 == inst.owner_caster)
-        .and_then(|(body, _, _, _)| {
-            children
-                .iter_descendants(body)
-                .find_map(|c| blades.get(c).ok().map(|sb| super::attach::classify_weapon_color(sb.color)))
-        });
+        .and_then(|(_, _, skinned, _)| skinned.and_then(|s| s.weapon_color.as_deref()));
     super::particle_sim::spawn_particle_system(
         commands,
         inst,

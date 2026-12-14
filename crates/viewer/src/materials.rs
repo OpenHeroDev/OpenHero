@@ -732,6 +732,35 @@ impl Library {
                 let ext = self.layered_ext(layers, images);
                 crate::animated_uv::register(handle.id(), crate::animated_uv::Layered { ext });
             }
+            if let Some(vfx) = &resolved.vfx_layers {
+                let rotation_map1 = vfx
+                    .rotation_map1
+                    .as_ref()
+                    .map(|d| self.image(d, images, true, None));
+                let layer2 = vfx
+                    .layer2
+                    .as_ref()
+                    .map(|d| self.image(d, images, true, None));
+                let layer3 = vfx
+                    .layer3
+                    .as_ref()
+                    .map(|d| self.image(d, images, true, None));
+                let ext = crate::animated_vfx::AnimatedVfxExt {
+                    uniform: crate::animated_vfx::AnimatedVfxUniform::from_anim_vfx(
+                        &vfx.params,
+                        [1.0; 4],
+                        None,
+                        rotation_map1.is_some(),
+                    ),
+                    rotation_map1,
+                    layer2,
+                    layer3,
+                };
+                crate::animated_vfx::register(
+                    handle.id(),
+                    crate::animated_vfx::LayeredVfx { ext },
+                );
+            }
             let refl_params = reflection_params(&resolved);
             if is_eye {
                 let gloss_map = resolved

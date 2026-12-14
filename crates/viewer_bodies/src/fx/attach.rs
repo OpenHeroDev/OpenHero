@@ -6,32 +6,6 @@ pub(super) fn rot_deg_yxz(deg: [f32; 3]) -> Quat {
     crate::fx_eval::rot_deg_yxz(deg)
 }
 
-/// Maps an RGB weapon crystal colour to the nearest SWTOR `.Texture_<Color>` bucket.
-pub(super) fn classify_weapon_color(rgb: [f32; 3]) -> &'static str {
-    const PALETTE: [(&str, [f32; 3]); 7] = [
-        ("red", [1.0, 0.1, 0.1]),
-        ("orange", [1.0, 0.5, 0.05]),
-        ("yellow", [1.0, 0.95, 0.1]),
-        ("green", [0.1, 1.0, 0.15]),
-        ("blue", [0.1, 0.4, 1.0]),
-        ("purple", [0.65, 0.15, 1.0]),
-        ("white", [0.95, 0.95, 0.95]),
-    ];
-    let mut best = "white";
-    let mut best_d2 = f32::MAX;
-    for (name, p) in PALETTE {
-        let dr = rgb[0] - p[0];
-        let dg = rgb[1] - p[1];
-        let db = rgb[2] - p[2];
-        let d2 = dr * dr + dg * dg + db * db;
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best = name;
-        }
-    }
-    best
-}
-
 /// How high above a character's feet the viewer draws its nameplate, in
 /// metres (the HUD's floating name and health bar).
 pub const NAMEPLATE_HEIGHT: f32 = 2.15;

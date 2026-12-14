@@ -196,6 +196,9 @@ pub struct FxInstance {
     pub(super) lost_target_fired: bool,
     pub(super) max_age: f32,
     pub(super) target_bone_override: Option<String>,
+    /// Optional target entity override (used for weapon `.fxspec` anchors so
+    /// `TARGET` binds to `fx_saber` while `CASTER` stays the character).
+    pub(super) target_entity: Option<Entity>,
     /// The script's caster bone override (the client's caster block bone).
     pub(super) caster_bone_override: Option<String>,
     /// The flying projectile this effect rides on. When set, it is both the
@@ -540,6 +543,7 @@ pub(super) fn spawn_cue_effect(
         lost_target_fired: false,
         max_age: f32::INFINITY,
         target_bone_override,
+        target_entity: None,
         nodes: HashMap::new(),
         caster_bone_override: None,
         carrier: None,
@@ -568,6 +572,82 @@ pub(super) fn spawn_cue_effect(
         debris_picks,
     })
     .id()
+}
+
+/// Spawns a weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on an anchor
+/// entity (`fx_saber`), resolving its `fxhuecolors.tbl` gradient and passing
+/// the weapon-script condition values (`ON`, `OFF`, `TRAILS`, `WEAPONHAND`).
+pub fn spawn_weapon_fx(
+    commands: &mut Commands,
+    install: &tor_vfs::Install,
+    hue_table: &swtor_world::fx_hue::FxHueTable,
+    fx_spec: &str,
+    hue_name: Option<&str>,
+    params: &[(String, String)],
+    caster: EntityId,
+    anchor: Entity,
+) -> Option<Entity> {
+    let hue = hue_name.and_then(|name| hue_table.get(name));
+    let spec = Arc::new(swtor_world::fx::resolve_with_hue(
+        install, fx_spec, true, params, hue,
+    )?);
+    let group_names = build_group_names(&spec);
+    let mut initial_events = vec![FxEvent::FxStart];
+    if !spec.master_name.is_empty() {
+        initial_events.push(FxEvent::Started(spec.master_name.clone()));
+    }
+    let id = commands
+        .spawn(FxInstance {
+            spec,
+            owner_caster: caster,
+            caster,
+            target: Some(caster),
+            ability: play::AbilityId(0),
+            appearance: None,
+            saw_arrival: false,
+            anchor_override: None,
+            ground_pos: None,
+            age: 0.0,
+            master_next_fire: f32::NAN,
+            tick_count: 0,
+            oneshot_fired: false,
+            sounds_started: HashSet::new(),
+            start_delay: 0.0,
+            started: true,
+            implicit_applied: true,
+            lost_target_fired: false,
+            max_age: f32::INFINITY,
+            target_bone_override: None,
+            target_entity: Some(anchor),
+            nodes: HashMap::new(),
+            caster_bone_override: None,
+            carrier: None,
+            carrier_flight: None,
+            launch: None,
+            spawn_world: HashMap::new(),
+            node_emitters: HashMap::new(),
+            node_materials: HashMap::new(),
+            fired: HashSet::new(),
+            group_names,
+            events: initial_events,
+            group_timeouts: Vec::new(),
+            group_fire: Vec::new(),
+            groups_stopped: HashSet::new(),
+            master_stop_fired: false,
+            master_stopped: false,
+            master_destroy_at: None,
+            master_timed_out: false,
+            remove_once_started: false,
+            pending: Vec::new(),
+            movers: Vec::new(),
+            transformers: Vec::new(),
+            arcs: Vec::new(),
+            faders: Vec::new(),
+            owned: Vec::new(),
+            debris_picks: HashMap::new(),
+        })
+        .id();
+    Some(id)
 }
 
 /// Steps all active [`FxInstance`] node graphs (events, dummies, movers,
@@ -609,7 +689,6 @@ pub fn step_fx_instances(
     bodies: Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: Query<&GlobalTransform>,
     children: Query<&Children>,
-    blades: Query<&crate::driven::SaberBlade>,
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mut instances: Query<(Entity, &mut FxInstance, Has<FxStopNow>)>,
 ) {
@@ -782,11 +861,7 @@ pub fn step_fx_instances(
             let live_color = bodies
                 .iter()
                 .find(|(_, b, _, _)| b.0 == inst.owner_caster)
-                .and_then(|(body_ent, _, _, _)| {
-                    children
-                        .iter_descendants(body_ent)
-                        .find_map(|c| blades.get(c).ok().map(|sb| classify_weapon_color(sb.color)))
-                });
+                .and_then(|(_, _, skinned, _)| skinned.and_then(|s| s.weapon_color.as_deref()));
             let bindings = inst.spec.implicit_bindings.clone();
             Arc::make_mut(&mut inst.spec).apply_implicit_bindings(
                 &bindings,
@@ -1668,8 +1743,6 @@ pub fn step_fx_instances(
                                 &mut images,
                                 &bodies,
                                 &places,
-                                &children,
-                                &blades,
                             );
                         }
                         // An effect that runs until it is stopped (an NPC's
@@ -1699,7 +1772,6 @@ pub fn step_fx_instances(
                                 &bodies,
                                 &places,
                                 &children,
-                                &blades,
                             );
                         }
                     }
@@ -2181,6 +2253,7 @@ pub(super) fn spawn_fx_instance(
             lost_target_fired: false,
             max_age: run_time,
             target_bone_override: None,
+            target_entity: None,
             nodes: HashMap::new(),
             caster_bone_override: None,
             carrier: None,

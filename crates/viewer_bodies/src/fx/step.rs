@@ -164,21 +164,37 @@ pub fn step_fx(
             continue;
         }
         let elapsed = l.age - l.delay;
-        let t = elapsed / l.duration.max(0.01);
-        if t >= 1.0 {
+        if l.duration.is_finite() && elapsed >= l.duration.max(0.01) {
             commands.entity(entity).try_despawn();
             continue;
         }
         let mut mult = 1.0f32;
         if let Some(fi) = &l.fade_in {
-            mult *= fi.sample_at(elapsed, l.duration).clamp(0.0, 2.0);
+            let fi_dur = fi.cycle_duration.unwrap_or(0.2).max(0.05);
+            let fi_val = if elapsed < fi_dur {
+                fi.sample_at(elapsed, fi_dur)
+            } else {
+                fi.sample(1.0)
+            };
+            mult *= fi_val.clamp(0.0, 2.0);
         }
-        if let Some(fo) = &l.fade_out {
-            mult *= fo.sample_at(elapsed, l.duration).clamp(0.0, 2.0);
+        if l.duration.is_finite()
+            && let Some(fo) = &l.fade_out
+        {
+            let fo_dur = fo.cycle_duration.unwrap_or(0.2).max(0.05);
+            let rem = l.duration - elapsed;
+            if rem < fo_dur {
+                mult *= fo.sample_at(fo_dur - rem, fo_dur).clamp(0.0, 2.0);
+            }
         }
         if l.fade_in.is_none() && l.fade_out.is_none() {
-            mult = 1.0 - t;
+            mult = if l.duration.is_finite() {
+                1.0 - (elapsed / l.duration.max(0.01))
+            } else {
+                1.0
+            };
         }
+        let mult = mult.clamp(0.0, 2.0);
         if let Some(mut p) = point {
             p.intensity = l.base_intensity * mult;
         }

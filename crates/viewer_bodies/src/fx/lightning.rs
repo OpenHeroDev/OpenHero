@@ -615,7 +615,10 @@ pub(super) fn spawn_lightning_node(
         );
     }
     let hue = zap.spec.texture_hueing || zap.spec.use_hue;
-    let [h0, h1, h2, _] = client_hue_stops(zap.spec.hue_ramp.as_ref());
+    let [h0, h1, h2, _] = match zap.hue_override {
+        Some(stops) => stops.map(Vec4::from_array),
+        None => client_hue_stops(zap.spec.hue_ramp.as_ref()),
+    };
     let material = soft_materials.add(SoftParticleMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
