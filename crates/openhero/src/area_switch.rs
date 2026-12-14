@@ -245,6 +245,7 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
         game.foe_toughness.clear();
         game.picked_npc = None;
     }
+    crate::hydra_runner::clear_area_state();
     world.insert_resource(base);
     gone
 }

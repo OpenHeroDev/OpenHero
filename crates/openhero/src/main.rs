@@ -122,6 +122,7 @@ mod area_stream;
 mod alloc_probe;
 mod area_switch;
 mod elevators;
+mod hydra_runner;
 mod armory;
 #[cfg(feature = "flash_hud")]
 mod ccs;

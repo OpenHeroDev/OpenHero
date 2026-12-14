@@ -13,24 +13,18 @@
 //! the HUD window and every inference made here.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
 use swtor_world::elevators::{self, Marker, Package};
-use swtor_world::hydra::{self, Action, Condition, Script};
+use swtor_world::hydra::{self, Action, Script};
 
 use crate::Game;
+use crate::hydra_runner;
 
 /// How far a floor's panel may stand from the panel used for that floor
 /// to be the one the player is on, in metres.
 const SAME_PANEL_M: f32 = 10.0;
-/// The longest a floor's sequence may run before it is stopped, in
-/// seconds. The game's own lifts take about 6.
-const LONGEST_RUN_S: f32 = 30.0;
-/// How long the screen takes to come back when a sequence ends while
-/// still black, in seconds.
-const RECOVER_FADE_S: f32 = 0.25;
 
 /// One floor's label and where its panel stands in this area.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,21 +50,15 @@ pub(crate) struct Panel {
 
 /// The loaded area's elevator panels.
 static PANELS: Mutex<Vec<Panel>> = Mutex::new(Vec::new());
-/// The loaded area's named markers, by lower-case name: where
-/// "Teleport To" puts the player.
-static MARKERS: OnceLock<Mutex<HashMap<String, Marker>>> = OnceLock::new();
 /// The panel the player used, by interactable id.
 static USED: Mutex<Option<u64>> = Mutex::new(None);
 /// The floor the player clicked in the window (from 1).
 static PICKED: Mutex<Option<u32>> = Mutex::new(None);
 /// The window was closed.
 static CLOSED: Mutex<bool> = Mutex::new(false);
-/// The screen's black, from 0 to 1, as `f32` bits: drawn by the HUD's
-/// cutscene fade.
-static FADE_ALPHA: AtomicU32 = AtomicU32::new(0);
 
 fn markers() -> &'static Mutex<HashMap<String, Marker>> {
-    MARKERS.get_or_init(|| Mutex::new(HashMap::new()))
+    hydra_runner::markers()
 }
 
 /// Every elevator package in the game, read once.
@@ -89,11 +77,7 @@ fn packages(
 
 /// How black the screen is for an elevator, from 0 to 1.
 pub(crate) fn fade_alpha() -> f32 {
-    f32::from_bits(FADE_ALPHA.load(Ordering::Relaxed))
-}
-
-fn set_fade_alpha(a: f32) {
-    FADE_ALPHA.store(a.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    hydra_runner::fade_alpha()
 }
 
 /// The player used interactable `id`. When it is an elevator panel, its
@@ -385,40 +369,9 @@ pub(crate) fn install_panels(
 }
 
 /// Whether the player is a Republic character, from character select.
-fn player_is_republic() -> Option<bool> {
+pub(crate) fn player_is_republic() -> Option<bool> {
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
     Some(crate::charselect::class_info(&class).republic)
-}
-
-/// The truth of a script condition for the player. Quest variables come
-/// from the quest log. "Has Tag" is false, because the player carries no
-/// tags here, and "Is Faction" compares the player's faction. Other named
-/// tests are unknown. A negated condition is turned round.
-fn test_for_player(
-    script: &Script,
-    c: &Condition,
-    log: &sim::quests::Log,
-    republic: Option<bool>,
-) -> Option<bool> {
-    let named = match c.op.trim().to_ascii_lowercase().as_str() {
-        "has tag" => Some(false),
-        "is faction" => {
-            let wants_republic = c.value.trim().eq_ignore_ascii_case("republic");
-            let wants_empire = c.value.trim().eq_ignore_ascii_case("empire")
-                || c.value.trim().eq_ignore_ascii_case("imperial");
-            match republic {
-                Some(r) if wants_republic => Some(r),
-                Some(r) if wants_empire => Some(!r),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    if let Some(holds) = named {
-        return Some(holds != c.negated);
-    }
-    let value = |t: &hydra::Term| hydra::quest_value(t, log);
-    hydra::test_condition(script, c, &value)
 }
 
 /// The first group of `script`'s event `event` whose conditions hold for
@@ -431,7 +384,7 @@ fn group_for(
     let republic = player_is_republic();
     script
         .event_named(event)?
-        .first_group(|c| test_for_player(script, c, log, republic))
+        .first_group(|c| hydra_runner::test_for_player(script, c, log, republic))
         .cloned()
 }
 
@@ -548,7 +501,7 @@ pub(crate) fn open(
     catalog: Option<Res<viewer::SharedCatalog>>,
     #[cfg(feature = "flash_hud")] overlay: Option<Res<crate::flash::Overlay>>,
     window: Option<Res<ElevatorWindow>>,
-    run: Option<Res<ElevatorRun>>,
+    run: Option<Res<hydra_runner::HydraRun>>,
 ) {
     let Some(id) = USED.lock().ok().and_then(|mut u| u.take()) else {
         return;
@@ -689,54 +642,9 @@ pub(crate) fn shut_window(overlay: &crate::flash::Overlay) {
     close();
 }
 
-/// One line of actions running: a group of a script's event, and the
-/// script it belongs to.
-#[derive(Debug, Clone)]
-struct Thread {
-    actions: Vec<Action>,
-    next: usize,
-    /// The run's clock when it may go on, after a "Wait".
-    wait_until: f32,
-}
-
-/// A fade under way: from one black to another over a time.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Fade {
-    from: f32,
-    to: f32,
-    start: f32,
-    seconds: f32,
-}
-
-impl Fade {
-    fn alpha(&self, now: f32) -> f32 {
-        if self.seconds <= 0.0 {
-            return self.to;
-        }
-        let k = ((now - self.start) / self.seconds).clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * k
-    }
-}
-
-/// A floor's sequence under way.
-#[derive(Resource)]
-pub(crate) struct ElevatorRun {
-    title: String,
-    threads: Vec<Thread>,
-    /// Seconds since the run started.
-    clock: f32,
-    fade: Fade,
-    /// The area it started in.
-    area: String,
-    /// The actions not run, logged once each.
-    skipped: HashSet<String>,
-    /// The run moved the player to another area.
-    left: bool,
-}
-
 /// Starts floor `n`'s event of `panel`'s script.
 fn start_floor(
-    commands: &mut Commands,
+    _commands: &mut Commands,
     panel: &Panel,
     n: usize,
     log: &sim::quests::Log,
@@ -746,293 +654,17 @@ fn start_floor(
         info!("elevators: {} floor {n}: no group holds", panel.record);
         return;
     };
-    commands.insert_resource(ElevatorRun {
-        title: panel.title.clone(),
-        threads: vec![Thread {
-            actions: group.actions,
-            next: 0,
-            wait_until: 0.0,
-        }],
-        clock: 0.0,
-        fade: Fade {
-            from: 0.0,
-            to: 0.0,
-            start: 0.0,
-            seconds: 0.0,
-        },
-        area: here.to_string(),
-        skipped: HashSet::new(),
-        left: false,
-    });
+    hydra_runner::enqueue(&panel.title, group.actions, here, true);
 }
 
-/// A script read from the install, cached by name.
-fn script_named(
-    install: &tor_vfs::Install,
-    catalog: &swtor_world::catalog::PrototypeCatalog,
-    name: &str,
-) -> Option<Arc<Script>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Script>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(found) = cache.lock().ok()?.get(name) {
-        return found.clone();
-    }
-    let read = catalog
-        .fields_by_name(install, name)
-        .ok()
-        .map(|f| Arc::new(hydra::read(name, &f.fields)));
-    cache.lock().ok()?.insert(name.to_string(), read.clone());
-    read
-}
-
-/// Moves the player to `marker`, standing on the floor nearest it and
-/// facing its way, with the camera behind them.
-fn teleport(world: &mut World, marker: &Marker) {
-    let placed = Vec3::from(marker.at);
-    let Some(mut walk) = world.get_resource_mut::<viewer::Walk>() else {
-        return;
-    };
-    let at = viewer::area_to_bevy(
-        walk.collision
-            .spawn_feet(&walk.body, viewer::bevy_to_area(placed)),
-    );
-    walk.motion = viewer::collision::Motion {
-        feet: viewer::bevy_to_area(at),
-        ..Default::default()
-    };
-    let Some(mut game) = world.get_resource_mut::<Game>() else {
-        return;
-    };
-    let nose = Vec3::from(marker.facing);
-    if nose.x.abs() + nose.z.abs() > 1e-3 {
-        let facing = nose.x.atan2(-nose.z).rem_euclid(std::f32::consts::TAU);
-        game.facing = facing;
-        game.body_yaw = facing;
-        game.rig.yaw = facing;
-    }
-    let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
-    if let Some(me) = game
-        .world
-        .units
-        .iter_mut()
-        .find(|u| u.id == sim::demo::PLAYER)
-    {
-        me.position = sim_at;
-    }
-    info!("elevators: teleported to {} at {at:?}", marker.name);
-}
-
-/// Sets a quest variable a floor's event sets, as a mission's own script
-/// would.
-fn set_quest_state(world: &mut World, arg: &str) {
-    let Some((quest, variable)) = hydra::split_variable(arg) else {
-        return;
-    };
-    world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
-        let Some(missions) = index.loaded() else {
-            return;
-        };
-        let Some(mut game) = world.get_resource_mut::<Game>() else {
-            return;
-        };
-        let g = &mut *game;
-        let changes = missions.record_hook(&mut g.world.quests, &quest, &variable);
-        if !changes.is_empty() {
-            crate::combat_input::report_mission_changes(g, missions, changes);
-            crate::story::save_quests(g);
-        }
-    });
-}
-
-/// Runs the floor's sequence: each line of actions in turn, waits and all,
-/// with the fades drawn over the screen. The player stands still while it
-/// runs.
+/// Runs the floor's sequence via the shared Hydra runner.
 pub(crate) fn run(world: &mut World) {
-    let Some(mut state) = world.remove_resource::<ElevatorRun>() else {
-        if fade_alpha() > 0.0 {
-            set_fade_alpha(0.0);
-        }
-        return;
-    };
-    let dt = world
-        .get_resource::<Time>()
-        .map_or(0.0, |t| t.delta_secs());
-    state.clock += dt;
-    let now = state.clock;
-    let here = world
-        .get_resource::<viewer::AreaPlay>()
-        .map(|a| a.id.clone())
-        .unwrap_or_default();
-    // An area change part way ends it.
-    if here != state.area || state.left {
-        set_fade_alpha(0.0);
-        return;
-    }
-    let (install, catalog) = match (
-        world.get_resource::<viewer::SharedInstall>(),
-        world.get_resource::<viewer::SharedCatalog>(),
-    ) {
-        (Some(i), Some(c)) => (i.0.clone(), c.0.clone()),
-        _ => {
-            set_fade_alpha(0.0);
-            return;
-        }
-    };
-    let republic = player_is_republic();
-    let mut started: Vec<Thread> = Vec::new();
-    let mut threads = std::mem::take(&mut state.threads);
-    for thread in &mut threads {
-        while thread.next < thread.actions.len() && now >= thread.wait_until {
-            let action = thread.actions[thread.next].clone();
-            thread.next += 1;
-            let name = action.name.trim().to_ascii_lowercase();
-            let seconds = || action.arg.trim().parse::<f32>().unwrap_or(0.0).max(0.0);
-            match name.as_str() {
-                "wait" => thread.wait_until = now + seconds(),
-                "fade to black" | "fade from black" => {
-                    state.fade = Fade {
-                        from: state.fade.alpha(now),
-                        to: if name == "fade to black" { 1.0 } else { 0.0 },
-                        start: now,
-                        seconds: seconds(),
-                    };
-                }
-                "teleport to" => {
-                    let marker = markers()
-                        .lock()
-                        .ok()
-                        .and_then(|m| m.get(&action.arg.trim().to_ascii_lowercase()).cloned());
-                    match marker {
-                        Some(marker) => teleport(world, &marker),
-                        None => info!(
-                            "elevators: no marker named {} in {here}",
-                            action.arg.trim()
-                        ),
-                    }
-                }
-                "travel to" | "travel to via path" => {
-                    if let Some(trip) = crate::area_exits::trip_of(&install, &catalog, &action.arg)
-                        && trip.area != here
-                        && crate::area_exits::area_exists(&install, &trip.area)
-                    {
-                        info!("elevators: {} travels to {}", state.title, trip.area);
-                        crate::area_exits::ask_trip(trip);
-                        state.left = true;
-                    }
-                }
-                "play sfx" | "play sfx from camera" => {
-                    let event = action.arg.trim().to_string();
-                    if !event.is_empty()
-                        && let Some(mut sounds) =
-                            world.get_resource_mut::<viewer_bodies::fx::FxSoundQueue>()
-                    {
-                        sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
-                            start_event: event,
-                            stop_event: String::new(),
-                            gain: 1.0,
-                            fade_in: 0.0,
-                            fade_out: 0.0,
-                            is_3d: false,
-                            world_pos: None,
-                            source_entity: None,
-                            min_distance: 8.0,
-                            max_distance: 45.0,
-                            cutoff_distance: 55.0,
-                            volume_outside_cones: 1.0,
-                            delay: 0.0,
-                            always_play: true,
-                        });
-                    }
-                }
-                "set quest state" => set_quest_state(world, &action.arg),
-                "execute hydra script" => {
-                    let Some((script, event)) = elevators::script_call(&action.arg) else {
-                        continue;
-                    };
-                    let Some(script) = script_named(&install, &catalog, &script) else {
-                        info!("elevators: no script {script}");
-                        continue;
-                    };
-                    let log = world
-                        .get_resource::<Game>()
-                        .map(|g| g.world.quests.clone())
-                        .unwrap_or_default();
-                    let group = script
-                        .event_named(&event)
-                        .and_then(|e| e.first_group(|c| test_for_player(&script, c, &log, republic)))
-                        .cloned();
-                    // A called event runs beside the caller: the shared
-                    // fade's 4 seconds are the floor event's own "Wait 4".
-                    if let Some(group) = group {
-                        started.push(Thread {
-                            actions: group.actions,
-                            next: 0,
-                            wait_until: now,
-                        });
-                    }
-                }
-                _ => {
-                    if state.skipped.insert(action.name.clone()) {
-                        info!(
-                            "elevators: {} does not run {} {}",
-                            state.title, action.name, action.arg
-                        );
-                    }
-                }
-            }
-            if state.left {
-                break;
-            }
-        }
-    }
-    threads.extend(started);
-    threads.retain(|t| t.next < t.actions.len() || now < t.wait_until);
-    set_fade_alpha(state.fade.alpha(now));
-    if state.left {
-        set_fade_alpha(0.0);
-        return;
-    }
-    let done = threads.is_empty() || now > LONGEST_RUN_S;
-    if done {
-        // A sequence that ends black comes back.
-        if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 {
-            state.fade = Fade {
-                from: state.fade.alpha(now),
-                to: 0.0,
-                start: now,
-                seconds: RECOVER_FADE_S,
-            };
-            state.threads = vec![Thread {
-                actions: vec![Action {
-                    name: "Wait".into(),
-                    arg: RECOVER_FADE_S.to_string(),
-                    subject: None,
-                }],
-                next: 0,
-                wait_until: 0.0,
-            }];
-            if now <= LONGEST_RUN_S + 1.0 {
-                world.insert_resource(state);
-            } else {
-                set_fade_alpha(0.0);
-            }
-            return;
-        }
-        if state.fade.alpha(now) <= 0.0 || now > LONGEST_RUN_S + 1.0 {
-            set_fade_alpha(0.0);
-            info!("elevators: {} done after {now:.1} s", state.title);
-            return;
-        }
-    }
-    state.threads = threads;
-    world.insert_resource(state);
+    hydra_runner::run(world);
 }
 
 /// Keeps the player still while a floor's sequence runs.
-pub(crate) fn hold_still(run: Option<Res<ElevatorRun>>, mut game: ResMut<Game>) {
-    if run.is_some() {
-        game.movement = (0.0, 0.0);
-    }
+pub(crate) fn hold_still(run: Option<Res<hydra_runner::HydraRun>>, game: ResMut<Game>) {
+    hydra_runner::hold_still(run, game);
 }
 
 #[cfg(test)]
@@ -1065,51 +697,5 @@ mod tests {
             "Raid Entrance"
         );
         assert_eq!(title_from_record("plc.x.wnk"), "Elevator");
-    }
-
-    #[test]
-    fn has_tag_is_false_for_the_player_and_not_turns_it() {
-        let script = Script {
-            name: "hyd.x".into(),
-            events: vec![],
-            toolbox: vec![],
-        };
-        let tag = |negated| Condition {
-            subject: None,
-            op: "Has Tag".into(),
-            value: "tag.x.is_polymorphed".into(),
-            negated,
-        };
-        let log = sim::quests::Log::default();
-        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(false));
-        assert_eq!(test_for_player(&script, &tag(true), &log, None), Some(true));
-        let faction = Condition {
-            subject: None,
-            op: "Is Faction".into(),
-            value: "republic".into(),
-            negated: false,
-        };
-        assert_eq!(
-            test_for_player(&script, &faction, &log, Some(true)),
-            Some(true)
-        );
-        assert_eq!(
-            test_for_player(&script, &faction, &log, Some(false)),
-            Some(false)
-        );
-        assert_eq!(test_for_player(&script, &faction, &log, None), None);
-    }
-
-    #[test]
-    fn fades_ease_between_their_ends() {
-        let f = Fade {
-            from: 0.0,
-            to: 1.0,
-            start: 1.0,
-            seconds: 0.5,
-        };
-        assert_eq!(f.alpha(0.5), 0.0);
-        assert!((f.alpha(1.25) - 0.5).abs() < 1e-6);
-        assert_eq!(f.alpha(2.0), 1.0);
     }
 }
