@@ -28,10 +28,13 @@ pub mod autopilot;
 pub mod combat_log;
 pub mod defeat;
 pub mod demo;
+pub mod pop;
 pub mod quests;
 pub mod reaction;
 pub mod resolve;
 pub mod tuning;
+
+pub use pop::{Alignment, PopArchetype, PopBehavior};
 
 use play::{AbilityId, Aim, EntityId, Intent};
 use resolve::{Attack, DamageType, Outcome, Rng, Stats, Strike};
@@ -445,6 +448,9 @@ pub struct Unit {
     pub pace: u32,
     pub gcd_until: Ms,
     pub hostile: bool,
+    pub alignment: Alignment,
+    pub engaged_by_player: bool,
+    pub quest_protected: bool,
     pub target: Option<EntityId>,
     /// Centimetres a tick at full speed (18 is 7.2 m/s).
     pub speed: i32,
@@ -523,6 +529,13 @@ impl Unit {
             max_hp,
             position,
             hostile,
+            alignment: if hostile {
+                Alignment::Mob
+            } else {
+                Alignment::Player
+            },
+            engaged_by_player: false,
+            quest_protected: false,
             target: None,
             speed: 18,
             blocking: false,
@@ -591,7 +604,7 @@ impl Unit {
     }
     /// Whether `other` is on the other side.
     pub fn opposes(&self, other: &Unit) -> bool {
-        self.hostile != other.hostile
+        self.alignment.opposes(other.alignment)
     }
 }
 
@@ -1213,7 +1226,7 @@ impl World {
                 entered.push(u.id);
             }
             u.in_combat = eng;
-            if eng || !u.alive() || u.brain.is_some() || u.hostile {
+            if eng || !u.alive() || u.brain.is_some() || u.hostile || u.alignment != Alignment::Player {
                 continue;
             }
             if now.saturating_sub(u.left_combat_at) < tuning::OUT_OF_COMBAT_DELAY_MS {
@@ -1251,7 +1264,7 @@ impl World {
         };
         self.units
             .iter()
-            .any(|u| u.alive() && u.hostile != me.hostile && u.target == Some(who))
+            .any(|u| u.alive() && me.opposes(u) && u.target == Some(who))
     }
 
     /// Toggles cover state on `who` (crouching in portable or world cover).
@@ -1371,9 +1384,22 @@ impl World {
             if amount > 0 {
                 self.break_on_damage(inst.target);
             }
+            let (attacker_alignment, floor_pct) = self
+                .unit(inst.source)
+                .map_or((Alignment::Mob, None), |u| {
+                    (u.alignment, u.brain.as_ref().and_then(|b| b.non_lethal_floor_pct))
+                });
             let tu = self.unit_mut(inst.target).unwrap();
+            if attacker_alignment == Alignment::Player && tu.alignment == Alignment::Mob {
+                tu.engaged_by_player = true;
+            }
             if !tu.god_mode {
-                tu.hp = (tu.hp - amount).max(0);
+                tu.hp = pop::clamp_non_lethal_hp(
+                    tu.hp - amount,
+                    tu.max_hp,
+                    floor_pct,
+                    tu.engaged_by_player,
+                );
             }
             let died = !tu.alive();
             if died {
@@ -1447,14 +1473,14 @@ impl World {
         if amount <= 0 {
             return;
         }
-        let by_hostile = self.unit(by).map(|u| u.hostile);
-        let Some(by_hostile) = by_hostile else { return };
+        let by_alignment = self.unit(by).map(|u| u.alignment);
+        let Some(by_alignment) = by_alignment else { return };
         // SWTOR: a heal makes half its healing in threat, shared evenly
         // between every enemy in combat, not given whole to each.
         let targets = &mut self.scratch.heal_threat_targets;
         targets.clear();
         for (idx, u) in self.units.iter().enumerate() {
-            if u.alive() && u.hostile != by_hostile && u.target.is_some() && u.brain.is_some() {
+            if u.alive() && u.alignment.opposes(by_alignment) && u.target.is_some() && u.brain.is_some() {
                 targets.push(idx);
             }
         }
@@ -2677,9 +2703,22 @@ impl World {
         if amount > 0 {
             self.break_on_damage(t);
         }
+        let (attacker_alignment, floor_pct) = self
+            .unit(by)
+            .map_or((Alignment::Mob, None), |u| {
+                (u.alignment, u.brain.as_ref().and_then(|b| b.non_lethal_floor_pct))
+            });
         let tu = self.unit_mut(t).unwrap();
+        if attacker_alignment == Alignment::Player && tu.alignment == Alignment::Mob {
+            tu.engaged_by_player = true;
+        }
         if !tu.god_mode {
-            tu.hp = (tu.hp - amount).max(0);
+            tu.hp = pop::clamp_non_lethal_hp(
+                tu.hp - amount,
+                tu.max_hp,
+                floor_pct,
+                tu.engaged_by_player,
+            );
         }
         let died = !tu.alive();
         if died {
@@ -3124,11 +3163,12 @@ impl play::rotation::View for View<'_> {
             .is_some_and(|t| self.world.has_debuff(t.id, d))
     }
     fn enemies_near_target(&self) -> u32 {
+        let Some(me) = self.me() else { return 0 };
         let Some(t) = self.target() else { return 0 };
         self.world
             .units
             .iter()
-            .filter(|u| u.alive() && u.hostile && dist2(u.position, t.position) <= 500 * 500)
+            .filter(|u| u.alive() && me.opposes(u) && dist2(u.position, t.position) <= 500 * 500)
             .count() as u32
     }
     fn busy(&self) -> bool {

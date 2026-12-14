@@ -1,0 +1,30 @@
+# Simulated population outfit, species, and body-type pools.
+# Every outfit record below is verified against the live SWTOR PrototypeCatalog.
+
+pool republic_fleet_civilian
+  species Human, Zabrak, Mirialan, Miraluka, Twi'lek, Cathar, Togruta, Nautolan
+  body_types bfn, bmn, bfs, bms, bfa, bma
+  outfit npp.cinematic_extras.republic.republic_citizen_a
+  outfit npp.cinematic_extras.republic.republic_citizen_b
+  outfit npp.cinematic_extras.republic.republic_citizen_c
+  outfit npp.alliance.date_night.koth.cine_extras.human_patron_bfn_african
+  outfit npp.alliance.date_night.koth.cine_extras.human_patron_bma_caucasian
+  outfit npp.alliance.date_night.koth.cine_extras.twilek_patron_bfa
+  outfit npp.alliance.date_night.koth.cine_extras.cathar_patron_bms
+  outfit npp.alliance.galactic_threads.hoth.shai_tenna_smuggler
+  outfit npp.alliance.nar_shaddaa.guss.force_master_rich_citizen
+  outfit npp.alliance.old_wounds.ambient.voss_vendor_bfn
+
+pool imperial_fleet_civilian
+  species Human, Zabrak, Chiss, Sith Pureblood, Rattataki, Twi'lek
+  body_types bfn, bmn, bfs, bms, bfa, bma
+  outfit npp.cinematic_extras.imperial.imperial_citizen_a
+  outfit npp.cinematic_extras.imperial.imperial_citizen_b
+  outfit npp.cinematic_extras.imperial.imperial_citizen_c
+  outfit npp.cinematic_extras.imperial.imperial_citizen_d
+  outfit npp.alliance.date_night.koth.cine_extras.alien_patron_bfn
+  outfit npp.alliance.date_night.koth.cine_extras.alien_patron_bmn
+  outfit npp.alliance.date_night.koth.cine_extras.human_patron_bmf_asian
+  outfit npp.alliance.date_night.koth.cine_extras.twilek_patron_bms
+  outfit npp.alliance.galactic_threads.hoth.pleasure_den_patron_1
+  outfit npp.alliance.galactic_threads.hoth.pleasure_den_patron_4

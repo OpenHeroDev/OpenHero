@@ -182,6 +182,7 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
         crate::area_stream::PropChunks,
         crate::area_stream::AreaNpcPatrols,
         crate::area_stream::PendingAreaNpcs,
+        crate::pop::SimPopArea,
         crate::armory::PendingAreaEnemies,
         crate::area_stream::PendingAreaBuild,
         crate::area_stream::RevealArea,
@@ -192,6 +193,7 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
     );
     world.insert_resource(viewer::Walk::default());
     world.insert_resource(crate::uploads::StagedUploads::default());
+    world.insert_resource(crate::pop::SimPopArea::default());
     // Resources every run keeps that the area filled: emptied, not taken.
     world.insert_resource(viewer::AreaStages(Vec::new()));
     // What the area added to the main camera (its fog, sky, depth of

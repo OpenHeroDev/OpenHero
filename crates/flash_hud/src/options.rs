@@ -19,6 +19,7 @@ pub struct OpenHeroOptions {
     pub god_mode: bool,
     pub autoplay: bool,
     pub cloth_physics: bool,
+    pub sim_pop: bool,
     pub bevy_char_sheet: bool,
     /// The prop detail level's name, such as "High".
     pub prop_detail: String,
@@ -54,6 +55,7 @@ impl Default for OpenHeroOptions {
             god_mode: false,
             autoplay: false,
             cloth_physics: true,
+            sim_pop: false,
             bevy_char_sheet: false,
             prop_detail: "High".to_string(),
             shadow_quality: "Medium".to_string(),
@@ -309,6 +311,16 @@ pub(crate) fn option_description_data_with_root(
         "Move hair, skirts, and robes with physics.",
         true,
         opts.cloth_physics,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "openhero_sim_pop",
+        "Simulated Population",
+        "Populate hub areas with wandering simulated civilian characters.",
+        false,
+        opts.sim_pop,
     );
     push_bool(
         &mut out,

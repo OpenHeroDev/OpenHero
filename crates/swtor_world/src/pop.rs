@@ -1,0 +1,706 @@
+//! Simulated population (`sim_pop`) pool and zone configuration.
+//!
+//! Reads `data/pop/pools.txt` and `data/pop/areas.txt` into structured
+//! definitions for crowd NPCs, combat squads, questing NPCs, and PvP
+//! stand-ins.
+
+use std::path::PathBuf;
+
+/// Localized outfit, species, body type, and class-kit pool for an area tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolDef {
+    pub tag: String,
+    pub species: Vec<String>,
+    pub body_types: Vec<String>,
+    pub outfits: Vec<String>,
+    pub class_kits: Vec<String>,
+}
+
+/// High-level zone category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneKind {
+    Hub,
+    Combat,
+    Pvp,
+}
+
+/// Simulated population archetype spawned in a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneArchetype {
+    Crowd,
+    CombatSquad,
+    Quester,
+    PvpStandin,
+}
+
+/// Waypoint traversal pattern for a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneTraversal {
+    Random,
+    Circuit,
+    Patrol,
+}
+
+/// One population sub-zone within an area (e.g., cantina, outer-ring market).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZoneDef {
+    pub name: String,
+    pub kind: ZoneKind,
+    pub archetype: ZoneArchetype,
+    pub pool: String,
+    pub weight: u32,
+    pub traversal: ZoneTraversal,
+    pub speed_mps: f32,
+    pub pause_min_secs: f32,
+    pub pause_max_secs: f32,
+    pub anchors: Vec<[f32; 3]>,
+    pub room_keywords: Vec<String>,
+    pub radius_range: Option<(f32, f32)>,
+    pub center_xz: [f32; 2],
+}
+
+/// All simulated population zones configured for a single area ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaPopDef {
+    pub area_id: String,
+    pub label: String,
+    pub zones: Vec<ZoneDef>,
+}
+
+/// Target simulated NPC count for a density level (`0=Off, 1=Low, 2=Medium, 3=High`).
+pub fn budget_for_density(density_level: usize) -> usize {
+    match density_level {
+        0 => 0,
+        1 => 12,
+        2 => 24,
+        _ => 40,
+    }
+}
+
+/// Splits `total` NPC slots across `zones` proportionally to `zone.weight`.
+pub fn distribute_zone_budgets(zones: &[ZoneDef], total: usize) -> Vec<usize> {
+    if zones.is_empty() || total == 0 {
+        return vec![0; zones.len()];
+    }
+    let total_weight: u64 = zones.iter().map(|z| u64::from(z.weight)).sum();
+    if total_weight == 0 {
+        return vec![0; zones.len()];
+    }
+    let mut counts: Vec<usize> = zones
+        .iter()
+        .map(|z| ((u64::from(z.weight) * total as u64) / total_weight) as usize)
+        .collect();
+    let assigned: usize = counts.iter().sum();
+    let mut rem = total.saturating_sub(assigned);
+    let mut order: Vec<usize> = (0..zones.len()).collect();
+    order.sort_by(|&a, &b| zones[b].weight.cmp(&zones[a].weight).then_with(|| a.cmp(&b)));
+    let mut cursor = 0;
+    while rem > 0 && !order.is_empty() {
+        let idx = order[cursor % order.len()];
+        if zones[idx].weight > 0 {
+            counts[idx] += 1;
+            rem -= 1;
+        }
+        cursor += 1;
+        if cursor > order.len() * 2 && assigned == 0 {
+            break;
+        }
+    }
+    counts
+}
+
+/// Looks up an area population config by its numeric area ID.
+pub fn find_area<'a>(areas: &'a [AreaPopDef], area_id: &str) -> Option<&'a AreaPopDef> {
+    areas.iter().find(|a| a.area_id == area_id)
+}
+
+/// Looks up a pool definition by its tag name.
+pub fn find_pool<'a>(pools: &'a [PoolDef], tag: &str) -> Option<&'a PoolDef> {
+    pools.iter().find(|p| p.tag == tag)
+}
+
+/// Reads `data/pop/pools.txt` from the working directory or beside the binary.
+pub fn load_pools() -> Result<Vec<PoolDef>, String> {
+    let path = crate::preset::beside_program(PathBuf::from("data/pop/pools.txt"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    parse_pools(&text)
+}
+
+/// Reads `data/pop/areas.txt` from the working directory or beside the binary.
+pub fn load_areas() -> Result<Vec<AreaPopDef>, String> {
+    let path = crate::preset::beside_program(PathBuf::from("data/pop/areas.txt"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    parse_areas(&text)
+}
+
+/// Parses `data/pop/pools.txt` content into [`PoolDef`] entries.
+pub fn parse_pools(text: &str) -> Result<Vec<PoolDef>, String> {
+    let mut pools = Vec::new();
+    let mut current: Option<PoolDef> = None;
+
+    for (line_idx, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or("");
+        let rest = line[key.len()..].trim();
+        if key == "pool" {
+            if let Some(prev) = current.take() {
+                pools.push(prev);
+            }
+            if rest.is_empty() {
+                return Err(format!("pools line {}: missing pool tag", line_idx + 1));
+            }
+            current = Some(PoolDef {
+                tag: rest.to_string(),
+                species: Vec::new(),
+                body_types: Vec::new(),
+                outfits: Vec::new(),
+                class_kits: Vec::new(),
+            });
+            continue;
+        }
+        let Some(pool) = current.as_mut() else {
+            return Err(format!(
+                "pools line {}: `{key}` appeared before any `pool <tag>`",
+                line_idx + 1
+            ));
+        };
+        match key {
+            "species" => {
+                for item in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    pool.species.push(item.to_string());
+                }
+            }
+            "body_types" => {
+                for item in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    pool.body_types.push(item.to_string());
+                }
+            }
+            "outfit" => {
+                if rest.is_empty() {
+                    return Err(format!("pools line {}: empty outfit", line_idx + 1));
+                }
+                pool.outfits.push(rest.to_string());
+            }
+            "class_kit" => {
+                if rest.is_empty() {
+                    return Err(format!("pools line {}: empty class_kit", line_idx + 1));
+                }
+                pool.class_kits.push(rest.to_string());
+            }
+            other => {
+                return Err(format!(
+                    "pools line {}: unknown key `{other}`",
+                    line_idx + 1
+                ));
+            }
+        }
+    }
+    if let Some(last) = current.take() {
+        pools.push(last);
+    }
+    Ok(pools)
+}
+
+/// Parses `data/pop/areas.txt` content into [`AreaPopDef`] entries.
+pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
+    let mut areas = Vec::new();
+    let mut current_area: Option<AreaPopDef> = None;
+    let mut current_zone: Option<ZoneDef> = None;
+
+    for (line_idx, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or("");
+        let rest = line[key.len()..].trim();
+
+        if key == "area" {
+            if let Some(zone) = current_zone.take() {
+                if let Some(area) = current_area.as_mut() {
+                    area.zones.push(zone);
+                }
+            }
+            if let Some(area) = current_area.take() {
+                areas.push(area);
+            }
+            let mut area_parts = rest.splitn(2, char::is_whitespace);
+            let area_id = area_parts.next().unwrap_or("").trim();
+            let label = area_parts.next().unwrap_or("").trim();
+            if area_id.is_empty() {
+                return Err(format!("areas line {}: missing area id", line_idx + 1));
+            }
+            current_area = Some(AreaPopDef {
+                area_id: area_id.to_string(),
+                label: if label.is_empty() {
+                    area_id.to_string()
+                } else {
+                    label.to_string()
+                },
+                zones: Vec::new(),
+            });
+            continue;
+        }
+
+        if key == "zone" {
+            let Some(area) = current_area.as_mut() else {
+                return Err(format!(
+                    "areas line {}: `zone` appeared before any `area`",
+                    line_idx + 1
+                ));
+            };
+            if let Some(zone) = current_zone.take() {
+                area.zones.push(zone);
+            }
+            if rest.is_empty() {
+                return Err(format!("areas line {}: missing zone name", line_idx + 1));
+            }
+            current_zone = Some(ZoneDef {
+                name: rest.to_string(),
+                kind: ZoneKind::Hub,
+                archetype: ZoneArchetype::Crowd,
+                pool: String::new(),
+                weight: 10,
+                traversal: ZoneTraversal::Random,
+                speed_mps: 1.8,
+                pause_min_secs: 3.0,
+                pause_max_secs: 12.0,
+                anchors: Vec::new(),
+                room_keywords: Vec::new(),
+                radius_range: None,
+                center_xz: [0.0, 0.0],
+            });
+            continue;
+        }
+
+        let Some(zone) = current_zone.as_mut() else {
+            return Err(format!(
+                "areas line {}: `{key}` appeared before any `zone`",
+                line_idx + 1
+            ));
+        };
+
+        match key {
+            "kind" => {
+                zone.kind = match rest.to_ascii_lowercase().as_str() {
+                    "hub" => ZoneKind::Hub,
+                    "combat" => ZoneKind::Combat,
+                    "pvp" => ZoneKind::Pvp,
+                    other => {
+                        return Err(format!(
+                            "areas line {}: invalid kind `{other}`",
+                            line_idx + 1
+                        ));
+                    }
+                };
+            }
+            "archetype" => {
+                zone.archetype = match rest.to_ascii_lowercase().as_str() {
+                    "crowd" => ZoneArchetype::Crowd,
+                    "combat_squad" => ZoneArchetype::CombatSquad,
+                    "quester" => ZoneArchetype::Quester,
+                    "pvp_standin" => ZoneArchetype::PvpStandin,
+                    other => {
+                        return Err(format!(
+                            "areas line {}: invalid archetype `{other}`",
+                            line_idx + 1
+                        ));
+                    }
+                };
+            }
+            "pool" => {
+                zone.pool = rest.to_string();
+            }
+            "weight" => {
+                zone.weight = rest
+                    .parse::<u32>()
+                    .map_err(|_| format!("areas line {}: invalid weight `{rest}`", line_idx + 1))?;
+            }
+            "traversal" => {
+                zone.traversal = match rest.to_ascii_lowercase().as_str() {
+                    "random" => ZoneTraversal::Random,
+                    "circuit" => ZoneTraversal::Circuit,
+                    "patrol" => ZoneTraversal::Patrol,
+                    other => {
+                        return Err(format!(
+                            "areas line {}: invalid traversal `{other}`",
+                            line_idx + 1
+                        ));
+                    }
+                };
+            }
+            "speed" => {
+                zone.speed_mps = rest
+                    .parse::<f32>()
+                    .map_err(|_| format!("areas line {}: invalid speed `{rest}`", line_idx + 1))?;
+            }
+            "pause" => {
+                let nums: Vec<f32> = rest
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() != 2 {
+                    return Err(format!(
+                        "areas line {}: expected `pause <min> <max>`",
+                        line_idx + 1
+                    ));
+                }
+                zone.pause_min_secs = nums[0];
+                zone.pause_max_secs = nums[1].max(nums[0]);
+            }
+            "center" => {
+                let nums: Vec<f32> = rest
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() != 2 {
+                    return Err(format!(
+                        "areas line {}: expected `center <x> <z>`",
+                        line_idx + 1
+                    ));
+                }
+                zone.center_xz = [nums[0], nums[1]];
+            }
+            "radius" => {
+                let nums: Vec<f32> = rest
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() != 2 {
+                    return Err(format!(
+                        "areas line {}: expected `radius <min> <max>`",
+                        line_idx + 1
+                    ));
+                }
+                zone.radius_range = Some((nums[0], nums[1]));
+            }
+            "room" => {
+                if !rest.is_empty() {
+                    zone.room_keywords.push(rest.to_string());
+                }
+            }
+            "anchor" => {
+                let nums: Vec<f32> = rest
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() != 3 {
+                    return Err(format!(
+                        "areas line {}: expected `anchor <x> <y> <z>`",
+                        line_idx + 1
+                    ));
+                }
+                zone.anchors.push([nums[0], nums[1], nums[2]]);
+            }
+            other => {
+                return Err(format!(
+                    "areas line {}: unknown key `{other}`",
+                    line_idx + 1
+                ));
+            }
+        }
+    }
+
+    if let Some(zone) = current_zone.take() {
+        if let Some(area) = current_area.as_mut() {
+            area.zones.push(zone);
+        }
+    }
+    if let Some(area) = current_area.take() {
+        areas.push(area);
+    }
+    Ok(areas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_budget_distribution_sums_to_total() {
+        let zones = vec![
+            ZoneDef {
+                name: "cantina".into(),
+                kind: ZoneKind::Hub,
+                archetype: ZoneArchetype::Crowd,
+                pool: "fleet".into(),
+                weight: 40,
+                traversal: ZoneTraversal::Random,
+                speed_mps: 1.8,
+                pause_min_secs: 3.0,
+                pause_max_secs: 12.0,
+                anchors: vec![],
+                room_keywords: vec![],
+                radius_range: None,
+                center_xz: [0.0, 0.0],
+            },
+            ZoneDef {
+                name: "market".into(),
+                kind: ZoneKind::Hub,
+                archetype: ZoneArchetype::Crowd,
+                pool: "fleet".into(),
+                weight: 15,
+                traversal: ZoneTraversal::Random,
+                speed_mps: 1.8,
+                pause_min_secs: 3.0,
+                pause_max_secs: 12.0,
+                anchors: vec![],
+                room_keywords: vec![],
+                radius_range: None,
+                center_xz: [0.0, 0.0],
+            },
+            ZoneDef {
+                name: "supplies".into(),
+                kind: ZoneKind::Hub,
+                archetype: ZoneArchetype::Crowd,
+                pool: "fleet".into(),
+                weight: 15,
+                traversal: ZoneTraversal::Random,
+                speed_mps: 1.8,
+                pause_min_secs: 3.0,
+                pause_max_secs: 12.0,
+                anchors: vec![],
+                room_keywords: vec![],
+                radius_range: None,
+                center_xz: [0.0, 0.0],
+            },
+        ];
+
+        for total in [0usize, 12, 24, 40] {
+            let dist = distribute_zone_budgets(&zones, total);
+            assert_eq!(dist.iter().sum::<usize>(), total);
+            if total == 24 {
+                assert!(dist[0] >= dist[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn repo_pop_configs_parse_and_cover_both_fleets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pools_text = std::fs::read_to_string(root.join("data/pop/pools.txt")).unwrap();
+        let areas_text = std::fs::read_to_string(root.join("data/pop/areas.txt")).unwrap();
+        let pools = parse_pools(&pools_text).expect("parse pools.txt");
+        let areas = parse_areas(&areas_text).expect("parse areas.txt");
+
+        assert!(find_pool(&pools, "republic_fleet_civilian").is_some());
+        assert!(find_pool(&pools, "imperial_fleet_civilian").is_some());
+
+        for area_id in ["4611686198204660000", "4611686142106770000"] {
+            let area = find_area(&areas, area_id).expect("fleet area configured");
+            assert!(area.zones.iter().any(|z| z.name == "cantina"));
+            assert!(area.zones.len() >= 5);
+            for z in &area.zones {
+                assert!(
+                    find_pool(&pools, &z.pool).is_some(),
+                    "missing pool {} for {area_id}/{}",
+                    z.pool,
+                    z.name
+                );
+                assert!(!z.anchors.is_empty(), "zone {} has no anchors", z.name);
+            }
+            let dist = distribute_zone_budgets(&area.zones, budget_for_density(2));
+            assert_eq!(dist.iter().sum::<usize>(), 24);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_live_fleet_pools_and_anchors() {
+        let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pools = parse_pools(
+            &std::fs::read_to_string(root_dir.join("data/pop/pools.txt")).unwrap(),
+        )
+        .unwrap();
+        let areas = parse_areas(
+            &std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap(),
+        )
+        .unwrap();
+
+        let install_root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
+        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+
+        for pool in &pools {
+            for rec in &pool.outfits {
+                let app = crate::appearance::appearance_for_record(&install, &catalog, rec)
+                    .unwrap_or_else(|e| panic!("pool {} outfit {rec}: {e}", pool.tag));
+                let outfit = crate::appearance::outfit_for_appearance(&install, &app);
+                assert!(
+                    outfit.parts.iter().any(|p| p.slot == "chest")
+                        && outfit.parts.iter().any(|p| p.slot == "leg"),
+                    "pool {} outfit {rec} missing chest or leg",
+                    pool.tag
+                );
+            }
+        }
+
+        for area in &areas {
+            let parsed = crate::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let (_, placed_all, _) =
+                crate::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = crate::collision::Collision::from_placed(&placed_all);
+            assert!(!collision.is_empty(), "empty collision for {}", area.area_id);
+            let body = crate::collision::Body::default();
+            let mut failures = Vec::new();
+            for zone in &area.zones {
+                for &anchor in &zone.anchors {
+                    let area_pt = fmt_swtor::math::V3::new(anchor[0], anchor[1] + 0.5, anchor[2]);
+                    let mut motion = crate::collision::Motion {
+                        feet: area_pt,
+                        grounded: false,
+                        ..Default::default()
+                    };
+                    for _ in 0..60 {
+                        collision.step(
+                            &body,
+                            &mut motion,
+                            fmt_swtor::math::V3::ZERO,
+                            1.0 / 60.0,
+                        );
+                    }
+                    if !motion.grounded {
+                        failures.push(format!(
+                            "{}/{} {anchor:?} -> y={:.2}",
+                            area.label, zone.name, motion.feet.y
+                        ));
+                    }
+                }
+            }
+            if !failures.is_empty() {
+                let (cx, cz) = if area.area_id == "4611686198204660000" {
+                    (-4700.0f32, -4700.0f32)
+                } else {
+                    (4700.0f32, 4700.0f32)
+                };
+                println!("Probing cardinal ring radii for {}:", area.label);
+                for r in [105.0f32, 115.0, 120.0, 125.0, 130.0, 135.0, 140.0, 145.0] {
+                    for (dx, dz, dir_name) in [(r, 0.0, "+X"), (-r, 0.0, "-X"), (0.0, r, "+Z"), (0.0, -r, "-Z")] {
+                        let mut motion = crate::collision::Motion {
+                            feet: fmt_swtor::math::V3::new(cx + dx, 698.5, cz + dz),
+                            grounded: false,
+                            ..Default::default()
+                        };
+                        for _ in 0..60 {
+                            collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
+                        }
+                        if motion.grounded {
+                            println!("  r={r} {dir_name}: grounded at y={:.2} ({:.1}, {:.1})", motion.feet.y, cx + dx, cz + dz);
+                        }
+                    }
+                }
+                panic!("ungrounded anchors:\n{}", failures.join("\n"));
+            }
+            println!(
+                "Verified {} ({}): all {} zones grounded cleanly",
+                area.label,
+                area.area_id,
+                area.zones.len()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn inspect_live_fleet_layout_and_pools() {
+        let root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(root).expect("open SWTOR install");
+        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+
+        for (label, area_id) in [
+            ("republic_fleet", "4611686198204660000"),
+            ("imperial_fleet", "4611686142106770000"),
+        ] {
+            println!("=== {label} ({area_id}) ===");
+            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
+            println!("rooms ({}):", parsed.rooms.len());
+            for (name, insts) in &parsed.rooms {
+                let count = insts.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len);
+                println!("  room: {name} ({count} instances)");
+            }
+            let notes = crate::map_notes::load(&install, &catalog, area_id);
+            println!("map_notes ({}):", notes.len());
+            for n in &notes {
+                if n.text.is_some()
+                    || n.icon.contains("Vendor")
+                    || n.icon.contains("Taxi")
+                    || n.icon.contains("Cantina")
+                    || n.record.contains("cantina")
+                    || n.record.contains("gtn")
+                    || n.record.contains("market")
+                    || n.record.contains("suppl")
+                    || n.record.contains("crew")
+                    || n.record.contains("combat")
+                    || n.record.contains("vendor")
+                {
+                    println!(
+                        "  note: at={:?} icon={} text={:?} rec={}",
+                        n.at, n.icon, n.text, n.record
+                    );
+                }
+            }
+            let (_, spawners, _) = crate::spawners::area_spawners_from(&parsed);
+            let creatures: Vec<_> = spawners
+                .iter()
+                .filter(|s| s.kind == crate::spawners::SpawnerKind::Creature)
+                .collect();
+            println!("creature spawners ({}):", creatures.len());
+            for s in creatures.iter().take(40) {
+                println!("  spn: pos={:?} name={}", s.position, s.name);
+            }
+        }
+
+        // Check candidate npp / npc records for civilian outfit pools.
+        let mut candidates = Vec::new();
+        for prefix in ["npp.", "npc."] {
+            for name in catalog.names_starting_with(prefix) {
+                let low = name.to_ascii_lowercase();
+                if (low.contains("civilian")
+                    || low.contains("cantina")
+                    || low.contains("patron")
+                    || low.contains("spacer")
+                    || low.contains("merchant")
+                    || low.contains("citizen")
+                    || low.contains("vendor")
+                    || low.contains("smuggler")
+                    || low.contains("noble"))
+                    && !low.contains("droid")
+                    && !low.contains("creature")
+                {
+                    candidates.push(name);
+                }
+            }
+        }
+        println!("candidate records ({}):", candidates.len());
+        let mut valid_count = 0;
+        for rec in candidates.iter().take(80) {
+            if let Ok(app) = crate::appearance::appearance_for_record(&install, &catalog, rec) {
+                let outfit = crate::appearance::outfit_for_appearance(&install, &app);
+                let has_chest = outfit.parts.iter().any(|p| p.slot == "chest");
+                let has_leg = outfit.parts.iter().any(|p| p.slot == "leg");
+                if has_chest && has_leg {
+                    println!(
+                        "  VALID body={} parts={} rec={rec}",
+                        outfit.body_type,
+                        outfit.parts.len()
+                    );
+                    valid_count += 1;
+                    if valid_count >= 30 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
