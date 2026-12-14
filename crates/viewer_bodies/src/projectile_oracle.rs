@@ -99,10 +99,18 @@ impl ProjectileOracle {
                 projectile_name: projectile_name.into(),
                 position: start_pos,
                 target_pos,
-                speed_m: speed_m.max(1.0),
+                speed_m: if speed_m.is_finite() && speed_m > 0.0 {
+                    speed_m
+                } else {
+                    0.01
+                },
                 near_distance_m: near_distance_m.max(0.0),
                 age: 0.0,
-                timeout_secs: timeout_secs.clamp(0.1, 15.0),
+                timeout_secs: if timeout_secs.is_finite() && timeout_secs > 0.0 {
+                    timeout_secs
+                } else {
+                    5.0
+                },
                 near_fired: false,
                 track_target: true,
             },
@@ -138,9 +146,56 @@ impl ProjectileOracle {
         );
         if let Some(p) = self.active.get_mut(&tx) {
             p.track_target = false;
-            p.speed_m = speed_m.max(0.01);
         }
         tx
+    }
+
+    /// Registers a projectile obeying client flight rules: non-constant-time
+    /// flights clamp travel distance to `speed * 5.0` (max `5.0 s`), while
+    /// constant-time flights expire at `time + 1.0 s`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_client_projectile(
+        &mut self,
+        caster: EntityId,
+        target: Option<EntityId>,
+        ability: AbilityId,
+        projectile_name: impl Into<String>,
+        start_pos: Vec3,
+        target_pos: Vec3,
+        speed_m: f32,
+        constant_time: Option<f32>,
+        near_distance_m: f32,
+    ) -> ProjectileTransactionId {
+        let delta = target_pos - start_pos;
+        let dist = delta.length();
+        let (clamped_start, eff_speed, timeout_secs) =
+            if let Some(t) = constant_time.filter(|t| t.is_finite() && *t > 0.0) {
+                ((start_pos), (dist / t).max(0.01), t + 1.0)
+            } else {
+                let s = if speed_m.is_finite() && speed_m > 0.0 {
+                    speed_m
+                } else {
+                    0.01
+                };
+                let max_dist = s * 5.0;
+                let s_pos = if dist > max_dist && dist > 1e-4 {
+                    target_pos - (delta / dist) * max_dist
+                } else {
+                    start_pos
+                };
+                (s_pos, s, 5.0)
+            };
+        self.register(
+            caster,
+            target,
+            ability,
+            projectile_name,
+            clamped_start,
+            target_pos,
+            eff_speed,
+            near_distance_m,
+            timeout_secs,
+        )
     }
 
     /// Moves a launched projectile's destination.
@@ -342,5 +397,56 @@ mod tests {
         assert_eq!(evs[0].kind, ProjectileTriggerKind::Timeout);
         assert_eq!(evs[0].target, Some(EntityId(3)));
         assert_eq!(oracle.active_count(), 0);
+    }
+
+    #[test]
+    fn client_projectile_rules_preserve_bounds_and_enforce_5s_and_t_plus_1s() {
+        let mut oracle = ProjectileOracle::default();
+        // Raw speed (< 1.0) and raw timeout (> 15.0 or < 0.1) are not clamped by register().
+        let tx_raw = oracle.register(
+            EntityId(1),
+            None,
+            AbilityId(1),
+            "slow",
+            Vec3::ZERO,
+            Vec3::new(100.0, 0.0, 0.0),
+            0.25,
+            0.0,
+            25.0,
+        );
+        let p_raw = oracle.active.get(&tx_raw).unwrap();
+        assert!((p_raw.speed_m - 0.25).abs() < 1e-5);
+        assert!((p_raw.timeout_secs - 25.0).abs() < 1e-5);
+
+        // Non-constant-time clamps start within speed * 5.0 and caps timeout at 5.0 s.
+        let tx_nct = oracle.register_client_projectile(
+            EntityId(1),
+            None,
+            AbilityId(2),
+            "bolt",
+            Vec3::ZERO,
+            Vec3::new(500.0, 0.0, 0.0),
+            40.0,
+            None,
+            0.0,
+        );
+        let p_nct = oracle.active.get(&tx_nct).unwrap();
+        assert!((p_nct.position.x - 300.0).abs() < 1e-3);
+        assert!((p_nct.timeout_secs - 5.0).abs() < 1e-5);
+
+        // Constant-time expires at time + 1.0 s.
+        let tx_ct = oracle.register_client_projectile(
+            EntityId(1),
+            None,
+            AbilityId(3),
+            "arc",
+            Vec3::ZERO,
+            Vec3::new(20.0, 0.0, 0.0),
+            10.0,
+            Some(1.5),
+            0.0,
+        );
+        let p_ct = oracle.active.get(&tx_ct).unwrap();
+        assert!((p_ct.timeout_secs - 2.5).abs() < 1e-5);
     }
 }

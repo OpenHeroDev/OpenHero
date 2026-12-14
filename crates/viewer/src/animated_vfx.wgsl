@@ -2,7 +2,7 @@
 // / `AnimatedVFXAlphaBlendHueable` shaders.
 
 #import bevy_pbr::{
-    pbr_bindings::{base_color_texture, base_color_sampler},
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::FragmentOutput,
     pbr_functions::calculate_view,
     mesh_view_bindings::{globals, view},
@@ -89,6 +89,10 @@ struct AnimatedVfxUniform {
     hue1: vec4<f32>,
     hue2: vec4<f32>,
     hue3: vec4<f32>,
+    clock_offset: f32,
+    _pad_clock0: f32,
+    _pad_clock1: f32,
+    _pad_clock2: f32,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -203,20 +207,21 @@ fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: Varyings) -> FragmentOutput {
-    let t = globals.time;
+    let t = globals.time + vfx.clock_offset;
     let n = normalize(in.world_normal);
     let is_ortho = view.clip_from_view[3].w == 1.0;
     let view_vec = calculate_view(in.world_position, is_ortho);
 
-    var dist = vec2<f32>(0.0, 0.0);
+    var dist_normal = vec3<f32>(0.0, 0.0, 0.0);
     if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
         let base_duv = project_uv(vfx.projection_modes.w, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
         let duv = animate_uv(base_duv, vfx.dist_pan, vfx.dist_rot, vfx.layer3_tile.zw, t);
         let d_sample = textureSample(rotation_map1_texture, rotation_map1_sampler, duv);
-        dist = d_sample.wy * 2.0 - 1.0;
+        dist_normal = vec3<f32>(d_sample.wy * 2.0 - 1.0, d_sample.z);
     }
+    let dist = dist_normal.xy;
 
-    // Layer 1 (DiffuseMap)
+    // Layer 1 (DiffuseMap: sRGB texture converted back to gamma; Layers 2/3 are linear Rgba8Unorm in gamma space)
     let base_uv1 = project_uv(vfx.projection_modes.x, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
     var uv1 = animate_uv(base_uv1, vfx.layer1_pan, vfx.layer1_rot, vfx.layer1_tile.xy, t);
     if vfx.flags0.z > 0.5 {
@@ -260,15 +265,21 @@ fn fragment(in: Varyings) -> FragmentOutput {
         discard;
     }
 
-    var colour = acc.rgb * vfx.flat_colour.rgb;
+    var base_rgb = acc.rgb;
+    if vfx.flags2.w > 0.5 {
+        base_rgb = eval_particle_hue(base_rgb);
+    }
+
+    var colour = base_rgb * vfx.flat_colour.rgb * material.base_color.rgb;
     var alpha = acc.a;
 
     if vfx.flags0.w > 0.5 {
-        var fresnel_v = view_vec;
+        var fresnel_v = normalize(view_vec);
         if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
-            fresnel_v = normalize(view_vec + vfx.fresnel_params.w * vec3<f32>(dist, 0.0));
+            fresnel_v = fresnel_v + vfx.fresnel_params.w * dist_normal;
         }
-        let span = max(vfx.fresnel_params.z - vfx.fresnel_params.x, 1e-4);
+        let raw_span = vfx.fresnel_params.z - vfx.fresnel_params.x;
+        let span = select(min(raw_span, -1e-4), max(raw_span, 1e-4), raw_span >= 0.0);
         let f_term = clamp((1.0 + vfx.fresnel_params.x - abs(dot(n, fresnel_v))) / span, 0.0, 1.0);
         let f = pow(f_term, max(vfx.fresnel_params.y, 1e-4));
         let fresnel_tint = mix(vfx.fresnel_hue0, vfx.fresnel_hue1, f);
@@ -277,19 +288,27 @@ fn fragment(in: Varyings) -> FragmentOutput {
         alpha = blended.a;
     }
 
-    if vfx.flags2.w > 0.5 {
-        colour = eval_particle_hue(colour);
-    }
-
-    alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a, 0.0, 1.0);
+    alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a * material.base_color.a, 0.0, 1.0);
     let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
     let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
 
     var out: FragmentOutput;
+#ifdef AVFX_ADDITIVE
+    out.color = vec4<f32>(linear_col * alpha, 0.0);
+#else
+#ifdef AVFX_ALPHA_BLEND
+    out.color = vec4<f32>(linear_col, alpha);
+#else
+#ifdef AVFX_OPAQUE
+    out.color = vec4<f32>(linear_col, alpha);
+#else
     if vfx.flags1.w > 0.5 {
         out.color = vec4<f32>(linear_col, alpha);
     } else {
         out.color = vec4<f32>(linear_col * alpha, 0.0);
     }
+#endif
+#endif
+#endif
     return out;
 }

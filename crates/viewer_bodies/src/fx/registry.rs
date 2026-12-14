@@ -258,3 +258,44 @@ pub fn push_body_notes(who: EntityId, notes: &[u32]) {
 pub(super) fn take_body_notes() -> Vec<(EntityId, u32)> {
     std::mem::take(&mut *BODY_NOTES.lock().unwrap())
 }
+
+/// Extracted `PlayProjectile` metadata for an ability script.
+#[derive(Debug, Clone, Default)]
+pub struct AbilityProjectileMeta {
+    pub name: Option<String>,
+    pub speed_m: Option<f32>,
+    pub hue: Option<String>,
+}
+
+/// Returns projectile metadata (`projectile_name`, `projectile_speed * 10.0`,
+/// and explicit hue override) from an ability's registered scripts, if any.
+pub fn ability_projectile_meta(id: AbilityId) -> Option<AbilityProjectileMeta> {
+    let guard = ABILITY_SCRIPTS.lock().unwrap();
+    let plans = guard.as_ref()?.get(&id)?;
+    for plan in plans {
+        for cmd in &plan.script.effects {
+            if cmd.projectile_speed.is_some() || cmd.projectile_name.is_some() {
+                let hue = cmd
+                    .params
+                    .iter()
+                    .find(|(k, _)| {
+                        k.eq_ignore_ascii_case("fxHueOverride")
+                            || k.eq_ignore_ascii_case("dynFxHueOverride")
+                            || k.eq_ignore_ascii_case("fxHueColor")
+                            || k.eq_ignore_ascii_case("HueColor")
+                            || k.eq_ignore_ascii_case("WEAPONCOLOR")
+                    })
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty() && !v.starts_with('$') && !v.starts_with('@'));
+                return Some(AbilityProjectileMeta {
+                    name: cmd.projectile_name.clone(),
+                    speed_m: cmd
+                        .projectile_speed
+                        .map(|s| s * swtor_world::fx::FX_TO_METRES),
+                    hue,
+                });
+            }
+        }
+    }
+    None
+}

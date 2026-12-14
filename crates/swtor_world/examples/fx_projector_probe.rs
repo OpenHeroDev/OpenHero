@@ -33,7 +33,11 @@ fn main() {
         println!("  world            {}", p.project_on_world);
         println!("  attach node      {:?}", p.attach_to_node);
         println!("  scale            {:?}", p.scale);
-        println!("  intensity        {:.3}", p.color_intensity);
+        println!(
+            "  intensity        {:.3} (curve: {:?})",
+            p.color_intensity.sample(0.5),
+            p.color_intensity
+        );
         println!(
             "  angle layer 0    {:.1} -> {:.1} deg",
             p.falloff_angle_start, p.falloff_angle_stop

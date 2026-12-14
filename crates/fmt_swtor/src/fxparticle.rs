@@ -41,13 +41,13 @@ pub enum Shape {
 /// How a billboard faces. The numbers are the client's stored values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Orientation {
-    /// Faces the camera.
-    None = 1,
+    /// Faces the camera (`OrientationAxis = XYZ`).
+    Xyz = 1,
     X = 2,
     Y = 3,
     Z = 4,
-    /// Uses the emitter's own rotation.
-    Xyz = 5,
+    /// Uses the emitter's own rotation (`OrientationAxis = NONE`).
+    None = 5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,10 +81,15 @@ pub struct ParticleSpec {
     pub sub_frame: bool,
     pub min_particles_per_meter: f32,
     pub run_up: bool,
+    pub run_up_cycles: u32,
     pub link_children: bool,
     pub link_to_camera: bool,
     pub lock_rotation: bool,
     pub children_inherit_momentum: bool,
+    pub number_to_plant: u32,
+    pub suppression: f32,
+    pub min_emit_alpha: f32,
+    pub max_emit_alpha: f32,
     pub shape: Shape,
     pub emitter_radius: Option<VectorParam>,
     pub within_radius: Option<ScalarParam>,
@@ -105,6 +110,7 @@ pub struct ParticleSpec {
     pub use_chase_target: bool,
     pub initial_rotation_3d: Option<VectorParam>,
     pub delta_rotation_3d: Option<VectorParam>,
+    pub delta_rotation_use_local_space: bool,
 
     // One particle's life and motion. These are read from the particle file.
     pub life_span: Option<ScalarParam>,
@@ -117,7 +123,15 @@ pub struct ParticleSpec {
     // One particle's look.
     pub texture: Option<String>,
     pub texture_number: u32,
+    pub specify_texture_per_weapon_color: bool,
+    pub weapon_textures: Vec<(String, String)>,
+    pub weapon_texture_numbers: Vec<(String, u32)>,
     pub texture2: Option<String>,
+    pub texture2_atlassed: bool,
+    pub texture2_anim_blend: bool,
+    pub alpha_test_reference: Option<ScalarParam>,
+    pub alpha_threshold_range: Option<ScalarParam>,
+    pub alpha_ref_uses_emitter_lifespan: bool,
     pub granny_file: Option<String>,
     pub scale_3d: Option<VectorParam>,
     pub uniform_scale_3d: Option<ScalarParam>,
@@ -125,9 +139,13 @@ pub struct ParticleSpec {
     pub dest_blend: u32,
     pub bloom_mode: u8,
     pub diffuse_color: Option<ColorParam>,
+    pub ambient_color: Option<ColorParam>,
     pub animated_tint: Option<ColorParam>,
+    pub color_influence: f32,
     pub use_particle_hueing: bool,
     pub particle_hue_colors: Option<ColorParam>,
+    /// Fixed 4-stop hue palette (`ParticleHue0..3`), defaulting to `(0, 0.25, 0.5, 0.75)` splats.
+    pub particle_hues: [[f32; 4]; 4],
     pub size_2d: Option<ScalarParam>,
     pub resize_each_update: bool,
     pub x_scale_2d: Option<ScalarParam>,
@@ -157,11 +175,23 @@ pub struct ParticleSpec {
     pub depth_bias: f32,
     pub back_face: bool,
     pub fast: bool,
+    pub fast_grass: bool,
+    pub sort: bool,
+    pub blur_factor: f32,
+    pub wind_multiplier: f32,
+    pub wind_color_variation: f32,
+    pub directional_shadow_casting_style: u32,
+    pub omni_shadow_casting_style: u32,
     pub use_soft_particles: bool,
     pub soft_max_depth: Option<ScalarParam>,
     pub soft_sharpness: Option<ScalarParam>,
     pub use_lighting: bool,
+    pub light_multiplier: f32,
+    pub normal_curvature: f32,
     pub ignore_fog: bool,
+    pub respect_fog: bool,
+    pub area_guid: String,
+    pub folder: String,
     /// Each particle draws a trail behind it.
     pub do_trail: bool,
     /// Each particle draws a second trail with its own two points. When set,
@@ -169,6 +199,8 @@ pub struct ParticleSpec {
     pub do_secondary_trail: bool,
     /// The trail's texture.
     pub trail_texture: Option<String>,
+    pub specify_trail_texture_per_weapon_color: bool,
+    pub weapon_trail_textures: Vec<(String, String)>,
     /// `TrailColor1` to `TrailColor4`. Colours 3 and 4 are the new end of
     /// the trail's two edges, and colours 1 and 2 the old end.
     pub trail_colors: [Option<ColorParam>; 4],
@@ -187,7 +219,7 @@ pub struct ParticleSpec {
 /// The step in seconds for each `UpdateRate` name. Any other name gets the
 /// `NORMAL` step.
 pub fn update_rate_seconds(name: &str) -> f32 {
-    match name.trim() {
+    match name.trim().to_ascii_uppercase().as_str() {
         "LOW" => 0.1,
         "LOWNORMAL" => 1.0 / 17.5,
         "HIGH" => 1.0 / 60.0,
@@ -197,7 +229,7 @@ pub fn update_rate_seconds(name: &str) -> f32 {
 
 /// The Direct3D blend factor for a `D3DBLEND_*` name.
 pub fn blend_factor(name: &str, default: u32) -> u32 {
-    match name.trim() {
+    match name.trim().to_ascii_uppercase().as_str() {
         "D3DBLEND_ZERO" => 1,
         "D3DBLEND_ONE" => 2,
         "D3DBLEND_SRCCOLOR" => 3,
@@ -224,12 +256,24 @@ fn flag(m: &BTreeMap<&str, &str>, key: &str, default: bool) -> bool {
 }
 
 fn num(m: &BTreeMap<&str, &str>, key: &str, default: f32) -> f32 {
-    m.get(key).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    m.get(key)
+        .and_then(|v| {
+            let t = v.trim();
+            t.parse::<f32>()
+                .ok()
+                .or_else(|| crate::fxspec::parse_range(t).map(|r| r.midpoint()))
+        })
+        .unwrap_or(default)
 }
 
 fn int(m: &BTreeMap<&str, &str>, key: &str, default: i32) -> i32 {
     m.get(key)
-        .and_then(|v| v.trim().parse::<f32>().ok())
+        .and_then(|v| {
+            let t = v.trim();
+            t.parse::<f32>()
+                .ok()
+                .or_else(|| crate::fxspec::parse_range(t).map(|r| r.midpoint()))
+        })
         .map_or(default, |v| v as i32)
 }
 
@@ -274,8 +318,8 @@ impl ParticleSpec {
             Some("X") => Orientation::X,
             Some("Y") => Orientation::Y,
             Some("Z") => Orientation::Z,
-            Some("XYZ") => Orientation::Xyz,
-            _ => Orientation::None,
+            Some("NONE") => Orientation::None,
+            _ => Orientation::Xyz,
         };
         let collision = match m.get("CollisionResponse").map(|v| v.trim()) {
             Some("COLLIDE_DIE") => Collision::Die,
@@ -288,6 +332,36 @@ impl ParticleSpec {
             .get("BloomMode")
             .and_then(|v| crate::fxlightning::bloom_mode_from_name(v))
             .unwrap_or(2);
+        let weapon_colors = [
+            ("red", "Red"),
+            ("orange", "Orange"),
+            ("yellow", "Yellow"),
+            ("green", "Green"),
+            ("blue", "Blue"),
+            ("purple", "Purple"),
+            ("white", "White"),
+        ];
+        let mut weapon_textures = Vec::new();
+        let mut weapon_texture_numbers = Vec::new();
+        let mut weapon_trail_textures = Vec::new();
+        for (lower, title) in weapon_colors {
+            if let Some(p) = path(m, &format!("Texture_{title}")) {
+                weapon_textures.push((lower.to_string(), p));
+            }
+            if let Some(v) = m.get(format!("TextureNum_{title}").as_str())
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                weapon_texture_numbers.push((lower.to_string(), v));
+            }
+            if let Some(p) = path(m, &format!("TrailTexture_{title}")) {
+                weapon_trail_textures.push((lower.to_string(), p));
+            }
+        }
+        let hue_stop = |key: &str, default: f32| -> [f32; 4] {
+            m.get(key)
+                .and_then(|v| crate::fxspec::parse_color(v))
+                .unwrap_or([default; 4])
+        };
         Self {
             name: m.get("Name").map(|v| v.trim().to_string()).unwrap_or_default(),
             particle_type,
@@ -302,10 +376,15 @@ impl ParticleSpec {
             sub_frame: flag(m, "SubFrameParticleDistribution", false),
             min_particles_per_meter: num(m, "MinParticlesPerMeter", 0.0),
             run_up: flag(m, "RunUp", false),
+            run_up_cycles: int(m, "RunUpCycles", 0).max(0) as u32,
             link_children: flag(m, "LinkChildren", false),
             link_to_camera: flag(m, "LinkToCamera", false),
             lock_rotation: flag(m, "LockRotation", false),
             children_inherit_momentum: flag(m, "ChildrenInheritMomentum", false),
+            number_to_plant: int(m, "NumberToPlant", 0).max(0) as u32,
+            suppression: num(m, "Suppression", 0.0),
+            min_emit_alpha: num(m, "MinEmitAlpha", 0.0),
+            max_emit_alpha: num(m, "MaxEmitAlpha", 1.0),
             shape,
             emitter_radius: vector(m, "EmitterRadius"),
             within_radius: scalar(m, "WithinRadius"),
@@ -326,6 +405,7 @@ impl ParticleSpec {
             use_chase_target: flag(m, "UseChaseTarget", false),
             initial_rotation_3d: vector(m, "InitialRotation3D"),
             delta_rotation_3d: vector(m, "DeltaRotation3D"),
+            delta_rotation_use_local_space: flag(m, "DeltaRotationUseLocalSpace", false),
             life_span: scalar(m, "LifeSpan"),
             trajectory: vector(m, "Trajectory"),
             motion: vector(m, "Motion"),
@@ -334,7 +414,15 @@ impl ParticleSpec {
             collision,
             texture: path(m, "TextureName"),
             texture_number: int(m, "TextureNumber", 0).max(0) as u32,
+            specify_texture_per_weapon_color: flag(m, "SpecifyTexturePerWeaponColor", false),
+            weapon_textures,
+            weapon_texture_numbers,
             texture2: path(m, "TextureName2"),
+            texture2_atlassed: flag(m, "Texture2Atlassed", false),
+            texture2_anim_blend: flag(m, "Texture2AnimBlend", false),
+            alpha_test_reference: scalar(m, "AlphaTestReference"),
+            alpha_threshold_range: scalar(m, "AlphaThresholdRange"),
+            alpha_ref_uses_emitter_lifespan: flag(m, "AlphaRefUsesEmitterLifeSpan", false),
             granny_file: path(m, "GrannyFileName"),
             scale_3d: vector(m, "Scale3D"),
             uniform_scale_3d: scalar(m, "UniformScale3D"),
@@ -342,9 +430,17 @@ impl ParticleSpec {
             dest_blend: m.get("DestBlend").map_or(2, |v| blend_factor(v, 2)),
             bloom_mode,
             diffuse_color: color(m, "DiffuseColor"),
+            ambient_color: color(m, "AmbientColor"),
             animated_tint: color(m, "AnimatedTintColor"),
+            color_influence: num(m, "ColorInfluence", 1.0),
             use_particle_hueing: flag(m, "UseParticleHueing", false),
             particle_hue_colors: color(m, "ParticleHueColors"),
+            particle_hues: [
+                hue_stop("ParticleHue0", 0.0),
+                hue_stop("ParticleHue1", 0.25),
+                hue_stop("ParticleHue2", 0.5),
+                hue_stop("ParticleHue3", 0.75),
+            ],
             size_2d: scalar(m, "Size2D"),
             resize_each_update: flag(m, "ResizeEachUpdate", true),
             x_scale_2d: scalar(m, "XScale2D"),
@@ -372,14 +468,28 @@ impl ParticleSpec {
             depth_bias: num(m, "DepthBias", 1.0),
             back_face: flag(m, "BackFace", true),
             fast: flag(m, "Fast", false),
+            fast_grass: flag(m, "FastGrass", false),
+            sort: flag(m, "Sort", true),
+            blur_factor: num(m, "BlurFactor", 0.0),
+            wind_multiplier: num(m, "WindMultiplier", 1.0),
+            wind_color_variation: num(m, "WindColorVariation", 80.0),
+            directional_shadow_casting_style: int(m, "DirectionalShadowCastingStyle", 3).max(0) as u32,
+            omni_shadow_casting_style: int(m, "OmniShadowCastingStyle", 3).max(0) as u32,
             use_soft_particles: flag(m, "UseSoftParticles", false),
             soft_max_depth: scalar(m, "SoftParticle_MaxDepth"),
             soft_sharpness: scalar(m, "SoftParticle_Sharpness"),
             use_lighting: flag(m, "UseLighting", false),
+            light_multiplier: num(m, "LightMultiplier", 1.0),
+            normal_curvature: num(m, "NormalCurvature", 0.0),
             ignore_fog: flag(m, "IgnoreFog", false),
+            respect_fog: flag(m, "RespectFog", true),
+            area_guid: m.get("AreaGUID").map(|v| v.trim().to_string()).unwrap_or_default(),
+            folder: m.get("Folder").map(|v| v.trim().to_string()).unwrap_or_default(),
             do_trail: flag(m, "DoTrail", false),
             do_secondary_trail: flag(m, "DoSecondaryTrail", false),
             trail_texture: path(m, "TrailTexture"),
+            specify_trail_texture_per_weapon_color: flag(m, "SpecifyTrailTexturePerWeaponColor", false),
+            weapon_trail_textures,
             trail_colors: [
                 color(m, "TrailColor1"),
                 color(m, "TrailColor2"),
@@ -429,9 +539,67 @@ mod tests {
         assert_eq!((s.source_blend, s.dest_blend), (5, 2));
         assert_eq!(s.bloom_mode, 2);
         assert!(s.resize_each_update && s.scale_each_update && s.back_face);
-        assert_eq!(s.orientation, Orientation::None);
+        assert_eq!(s.orientation, Orientation::Xyz);
         assert_eq!(s.collision, Collision::Ignore);
         assert_eq!(s.shape, Shape::Point);
+        assert!(s.buoyancy.is_none());
+        assert!(s.shell_thickness.is_none());
+        assert_eq!(s.trail_add_rate, 0.0);
+        assert_eq!(s.run_up_cycles, 0);
+        assert_eq!(s.light_multiplier, 1.0);
+        assert_eq!(s.normal_curvature, 0.0);
+        assert_eq!(s.wind_color_variation, 80.0);
+        assert_eq!(s.directional_shadow_casting_style, 3);
+        assert_eq!(s.omni_shadow_casting_style, 3);
+        assert_eq!(
+            s.particle_hues,
+            [[0.0; 4], [0.25; 4], [0.5; 4], [0.75; 4]]
+        );
+    }
+
+    #[test]
+    fn reads_secondary_texture_lighting_and_weapon_color_properties() {
+        let mut m = BTreeMap::new();
+        m.insert("RunUp", "true");
+        m.insert("RunUpCycles", "8");
+        m.insert("TextureName2", "\\art\\fx\\tex\\mask");
+        m.insert("Texture2Atlassed", "true");
+        m.insert("Texture2AnimBlend", "true");
+        m.insert("AlphaTestReference", "[0:0.1:L][1:0.9:L]O");
+        m.insert("AlphaThresholdRange", "0.25");
+        m.insert("AlphaRefUsesEmitterLifeSpan", "true");
+        m.insert("UseLighting", "true");
+        m.insert("LightMultiplier", "2.5");
+        m.insert("NormalCurvature", "0.6");
+        m.insert("DeltaRotationUseLocalSpace", "true");
+        m.insert("SpecifyTexturePerWeaponColor", "true");
+        m.insert("Texture_Red", "sabers/red_glow");
+        m.insert("TextureNum_Red", "4");
+        m.insert("SpecifyTrailTexturePerWeaponColor", "true");
+        m.insert("TrailTexture_Blue", "sabers/blue_trail");
+        m.insert("ParticleHue0", "#1,0,0,0");
+        let s = ParticleSpec::read(&m);
+        assert!(s.run_up);
+        assert_eq!(s.run_up_cycles, 8);
+        assert_eq!(s.texture2.as_deref(), Some("\\art\\fx\\tex\\mask"));
+        assert!(s.texture2_atlassed && s.texture2_anim_blend);
+        assert!(s.alpha_test_reference.is_some());
+        assert!(s.alpha_threshold_range.is_some());
+        assert!(s.alpha_ref_uses_emitter_lifespan);
+        assert!(s.use_lighting);
+        assert_eq!(s.light_multiplier, 2.5);
+        assert_eq!(s.normal_curvature, 0.6);
+        assert!(s.delta_rotation_use_local_space);
+        assert!(s.specify_texture_per_weapon_color);
+        assert_eq!(s.weapon_textures, vec![("red".into(), "sabers/red_glow".into())]);
+        assert_eq!(s.weapon_texture_numbers, vec![("red".into(), 4)]);
+        assert!(s.specify_trail_texture_per_weapon_color);
+        assert_eq!(
+            s.weapon_trail_textures,
+            vec![("blue".into(), "sabers/blue_trail".into())]
+        );
+        assert_eq!(s.particle_hues[0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(s.particle_hues[1], [0.25; 4]);
     }
 
     #[test]

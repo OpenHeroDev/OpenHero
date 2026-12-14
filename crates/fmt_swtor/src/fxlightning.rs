@@ -96,7 +96,7 @@ impl LightningSpec {
                 .unwrap_or(default)
         };
         let flag = |key: &str, default: bool| -> bool {
-            match m.get(key) {
+            match m.get(key).map(|s| s.trim()) {
                 Some(s) if s.eq_ignore_ascii_case("true") => true,
                 Some(s) if s.eq_ignore_ascii_case("false") => false,
                 _ => default,
@@ -171,5 +171,36 @@ mod tests {
         assert!(s.rotate.is_none());
         assert!(s.spacing.is_some());
         assert!(s.rotate_per_frame && s.random_initial_uv && !s.alpha_blend);
+    }
+
+    #[test]
+    fn reads_shapes_perlin_axes_additional_light_and_hue_flags() {
+        let mut m = BTreeMap::new();
+        m.insert("_fxEnvelopeShape", "[0:0.1:L][1:1.0:L]O");
+        m.insert("_fxLightningShape", "P(2)<0.2,0.8,T(1.0),X(0.5),Y(0.25),0.0>");
+        m.insert("_fxAdditionalLightLength", "1.5");
+        m.insert("_fxAdditionalLightWidth", "0.75");
+        m.insert("_fxAdditionalLightHeight", "0.5");
+        m.insert("_fxTileTexture", "false");
+        m.insert("_fxUseAlphaBlend", "true");
+        m.insert("_fxUseHue", "true");
+        m.insert("_fxUseTextureHueing", "true");
+        m.insert("_fxTextureHueRamp", "[0:#0,0,1,1:L][1:#1,1,1,1:L]O");
+        let s = LightningSpec::read(&m);
+        assert!(s.envelope_shape.is_some());
+        match &s.lightning_shape {
+            Some(ScalarParam::Perlin(p)) => {
+                assert_eq!(p.octaves, 2);
+                assert_eq!(p.use_time, [true, false, false]);
+                assert_eq!(p.scale, [1.0, 0.5, 0.25]);
+            }
+            other => panic!("expected Perlin lightning_shape, got {other:?}"),
+        }
+        assert_eq!(s.additional_light, [1.5, 0.75, 0.5]);
+        assert!(!s.tile_texture);
+        assert!(s.alpha_blend);
+        assert!(s.use_hue);
+        assert!(s.texture_hueing);
+        assert!(s.hue_ramp.is_some());
     }
 }

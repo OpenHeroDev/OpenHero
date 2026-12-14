@@ -78,6 +78,26 @@ fn fragment(
     var out: FragmentOutput;
     out.color = pbr_input.material.base_color;
 
+    // Optional GPU 4-stop hue ramp (`ParticleHue` / `ParticleSecondTexture` / `ParticleLitHue`).
+    // The ramp reads the texture alone and the particle's colour (its
+    // diffuse curve, tint and bloom boost) multiplies what it gives: read
+    // through that colour, a bright texture lands at the ramp's pale end.
+    if soft_ext.use_hue_ramp != 0u {
+#ifdef VERTEX_UVS_A
+        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        let texel = textureSample(base_color_texture, base_color_sampler, uv);
+        var ramped = eval_particle_hue(texel.rgb) * material.base_color.rgb;
+#ifdef VERTEX_COLORS
+        // SWTOR's hue shader multiplies the ramp by the vertex colour, which
+        // carries each simulated particle's colour and its node's tint.
+        ramped = ramped * vertex_output.color.rgb;
+#endif
+#else
+        let ramped = eval_particle_hue(out.color.rgb);
+#endif
+        out.color = vec4<f32>(ramped, out.color.a);
+    }
+
     // GPU second mask texture sampling (multiply mask or alpha-erosion dissolve).
     if soft_ext.has_mask != 0u {
         let is_atlassed = (soft_ext.tex2_atlassed & 1u) != 0u;
@@ -102,32 +122,12 @@ fn fragment(
             }
         } else {
             let mask_val = clamp(max(m.a, max(m.r, max(m.g, m.b))), 0.0, 1.0);
-            if soft_ext.is_additive != 0u {
+            if soft_ext.is_additive == 1u {
                 out.color = vec4<f32>(out.color.rgb * mask_val, out.color.a * mask_val);
             } else {
                 out.color.a *= mask_val;
             }
         }
-    }
-
-    // Optional GPU 3-stop hue ramp (`ParticleHue` / `ParticleSecondTexture` / `ParticleLitHue`).
-    // The ramp reads the texture alone and the particle's colour (its
-    // diffuse curve, tint and bloom boost) multiplies what it gives: read
-    // through that colour, a bright texture lands at the ramp's pale end.
-    if soft_ext.use_hue_ramp != 0u {
-#ifdef VERTEX_UVS_A
-        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
-        let texel = textureSample(base_color_texture, base_color_sampler, uv);
-        var ramped = eval_particle_hue(texel.rgb) * material.base_color.rgb;
-#ifdef VERTEX_COLORS
-        // SWTOR's hue shader multiplies the ramp by the vertex colour, which
-        // carries each simulated particle's colour and its node's tint.
-        ramped = ramped * vertex_output.color.rgb;
-#endif
-#else
-        let ramped = eval_particle_hue(out.color.rgb);
-#endif
-        out.color = vec4<f32>(ramped, out.color.a);
     }
 
     // Standard Particle alpha and luminance discard (1/128 = 0.0078125).
@@ -184,7 +184,7 @@ fn fragment(
         let d = length(vertex_output.uv - vec2<f32>(0.5, 0.5));
         let inner = max(0.5 - clamp(soft_ext.blur_factor * 0.06, 0.05, 0.44), 0.05);
         let blur_fade = 1.0 - smoothstep(inner, 0.5, d);
-        if soft_ext.is_additive != 0u {
+        if soft_ext.is_additive == 1u {
             out.color = vec4<f32>(out.color.rgb * blur_fade, out.color.a * blur_fade);
         } else {
             out.color.a *= blur_fade;
@@ -205,7 +205,7 @@ fn fragment(
         let view_dist = abs(frag_z);
         let far_relax = clamp((view_dist - 150.0) * 0.025, 0.0, 1.0);
         let fade = mix(soft_fade, 1.0, far_relax);
-        if soft_ext.is_additive != 0u {
+        if soft_ext.is_additive == 1u {
             out.color = vec4<f32>(out.color.rgb * fade, out.color.a * fade);
         } else {
             out.color.a *= fade;

@@ -34,6 +34,8 @@ pub struct FxTextureCache {
 
 const KEY_REPEAT: u64 = 0x5245_5045_4154u64;
 const KEY_CLAMP: u64 = 0x434c_414d_50u64;
+const KEY_REPEAT_LINEAR: u64 = 0x5245_5045_4154_4c4eu64;
+const KEY_CLAMP_LINEAR: u64 = 0x434c_414d_504c_4e00u64;
 
 enum PrewarmJob {
     TextureOpt {
@@ -43,6 +45,7 @@ enum PrewarmJob {
     TextureAddressed {
         path: String,
         repeat: bool,
+        linear: bool,
         key_hash: u64,
     },
     TextureMasked {
@@ -117,12 +120,13 @@ fn spawn_prewarm_worker_locked(inner: &mut PrewarmInner) {
                     PrewarmJob::TextureAddressed {
                         path,
                         repeat,
+                        linear,
                         key_hash,
                     } => {
                         let img = install
                             .read(&path)
                             .and_then(Result::ok)
-                            .and_then(|bytes| build_addressed_image(&bytes, repeat));
+                            .and_then(|bytes| build_addressed_image_fmt(&bytes, repeat, linear));
                         PrewarmedAsset::Texture((path, key_hash), img)
                     }
                     PrewarmJob::TextureMasked {
@@ -168,16 +172,26 @@ fn push_tex_opt(inner: &mut PrewarmInner, path: &str) {
     }
 }
 
-fn push_tex_addressed(inner: &mut PrewarmInner, path: &str, repeat: bool) {
+fn addressed_key_hash(repeat: bool, linear: bool) -> u64 {
+    match (repeat, linear) {
+        (true, false) => KEY_REPEAT,
+        (false, false) => KEY_CLAMP,
+        (true, true) => KEY_REPEAT_LINEAR,
+        (false, true) => KEY_CLAMP_LINEAR,
+    }
+}
+
+fn push_tex_addressed(inner: &mut PrewarmInner, path: &str, repeat: bool, linear: bool) {
     if path.is_empty() {
         return;
     }
-    let key_hash = if repeat { KEY_REPEAT } else { KEY_CLAMP };
+    let key_hash = addressed_key_hash(repeat, linear);
     let key = (path.to_string(), key_hash);
     if inner.seen_tex.insert(key.clone()) {
         inner.pending.push_back(PrewarmJob::TextureAddressed {
             path: key.0,
             repeat,
+            linear,
             key_hash,
         });
     }
@@ -227,7 +241,28 @@ fn push_anim_vfx_textures(inner: &mut PrewarmInner, vfx: Option<&fmt_swtor::mat:
     {
         let norm = fmt_swtor::fxspec::normalize_fx_path(p, "/resources")
             .unwrap_or_else(|| format!("/{p}"));
-        push_tex_addressed(inner, &norm, false);
+        push_tex_addressed(inner, &norm, true, true);
+    }
+}
+
+fn push_anim_layers_textures(
+    inner: &mut PrewarmInner,
+    layers: Option<&fmt_swtor::mat::AnimLayers>,
+) {
+    let Some(layers) = layers else {
+        return;
+    };
+    for p in [
+        Some(layers.layer1.as_str()),
+        layers.layer2.as_deref(),
+        layers.fresnel.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let norm = fmt_swtor::fxspec::normalize_fx_path(p, "/resources")
+            .unwrap_or_else(|| format!("/{p}"));
+        push_tex_addressed(inner, &norm, true, true);
     }
 }
 
@@ -244,20 +279,20 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
                 && let Some(norm) =
                     fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
             {
-                push_tex_addressed(inner, &norm, false);
+                push_tex_addressed(inner, &norm, false, false);
             }
             for (_, tex) in &e.weapon_color_textures {
-                push_tex_addressed(inner, tex, false);
+                push_tex_addressed(inner, tex, false, false);
             }
             if p.do_trail {
                 if let Some(tex) = p.trail_texture.as_deref()
                     && let Some(norm) =
                         fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
                 {
-                    push_tex_addressed(inner, &norm, false);
+                    push_tex_addressed(inner, &norm, false, false);
                 }
                 for (_, tex) in &e.weapon_color_trail_textures {
-                    push_tex_addressed(inner, tex, false);
+                    push_tex_addressed(inner, tex, false, false);
                 }
             }
             if let Some(gr2) = p.granny_file.as_deref()
@@ -272,6 +307,7 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
                     slot.mask_texture.as_deref(),
                 );
                 push_anim_vfx_textures(inner, slot.anim_vfx.as_ref());
+                push_anim_layers_textures(inner, slot.anim_layers.as_ref());
             }
         }
         if let Some(sub_fx) = &e.particle_fx {
@@ -297,6 +333,7 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
                 slot.mask_texture.as_deref(),
             );
             push_anim_vfx_textures(inner, slot.anim_vfx.as_ref());
+            push_anim_layers_textures(inner, slot.anim_layers.as_ref());
         }
     }
     for p in &fx.projectors {
@@ -311,7 +348,7 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
     }
     for z in &fx.lightning {
         if let Some(tex) = z.texture.as_deref() {
-            push_tex_addressed(inner, tex, z.spec.tile_texture);
+            push_tex_addressed(inner, tex, z.spec.tile_texture, false);
         }
     }
 }
@@ -344,13 +381,19 @@ pub(super) fn enqueue_prewarm_plans(plans: &[Arc<ScriptPlan>]) {
 /// `RenderAssetUsages::RENDER_WORLD`, while keeping `Bc5` and uncompressed
 /// textures on the RGBA8 CPU decode path.
 pub(super) fn decode_dds_to_image(bytes: &[u8]) -> Option<Image> {
+    decode_dds_to_image_linear(bytes, false)
+}
+
+/// Decodes a `.dds` texture with explicit sRGB (`linear = false`) or linear
+/// (`linear = true`) format selection.
+pub(super) fn decode_dds_to_image_linear(bytes: &[u8], linear: bool) -> Option<Image> {
     if let Ok(gpu) = fmt_swtor::dds::read_gpu(bytes, None)
         && matches!(
             gpu.format,
             fmt_swtor::dds::GpuFormat::Bc1 | fmt_swtor::dds::GpuFormat::Bc3
         )
     {
-        return Some(viewer::dds::compressed_image(&gpu, false));
+        return Some(viewer::dds::compressed_image(&gpu, linear));
     }
     let dds = fmt_swtor::dds::read(bytes).ok()?;
     Some(Image::new(
@@ -361,18 +404,22 @@ pub(super) fn decode_dds_to_image(bytes: &[u8]) -> Option<Image> {
         },
         TextureDimension::D2,
         dds.rgba,
-        TextureFormat::Rgba8UnormSrgb,
+        if linear {
+            TextureFormat::Rgba8Unorm
+        } else {
+            TextureFormat::Rgba8UnormSrgb
+        },
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     ))
 }
 
-fn build_addressed_image(bytes: &[u8], repeat: bool) -> Option<Image> {
+fn build_addressed_image_fmt(bytes: &[u8], repeat: bool, linear: bool) -> Option<Image> {
     let mode = if repeat {
         bevy::image::ImageAddressMode::Repeat
     } else {
         bevy::image::ImageAddressMode::ClampToEdge
     };
-    let mut image = decode_dds_to_image(bytes)?;
+    let mut image = decode_dds_to_image_linear(bytes, linear)?;
     image.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
         address_mode_u: mode,
         address_mode_v: mode,
@@ -599,9 +646,8 @@ impl FxTextureCache {
         decoded
     }
 
-    /// Loads an effect texture with no baked hue and the given address mode.
-    /// A lightning node's texture repeats when the node tiles its texture,
-    /// and clamps at its edges otherwise.
+    /// Loads an effect texture with no baked hue, the given address mode, and
+    /// sRGB color space.
     pub(super) fn texture_addressed(
         &mut self,
         path: Option<&str>,
@@ -609,11 +655,21 @@ impl FxTextureCache {
         install: Option<&SharedInstall>,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
+        self.texture_addressed_linear(path, repeat, false, install, images)
+    }
+
+    /// Loads an effect texture with no baked hue, the given address mode, and
+    /// explicit linear (`linear = true`) or sRGB (`linear = false`) sampling.
+    pub(super) fn texture_addressed_linear(
+        &mut self,
+        path: Option<&str>,
+        repeat: bool,
+        linear: bool,
+        install: Option<&SharedInstall>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
         let path = path?;
-        let key = (
-            path.to_string(),
-            if repeat { KEY_REPEAT } else { KEY_CLAMP },
-        );
+        let key = (path.to_string(), addressed_key_hash(repeat, linear));
         if let Some(cached) = self.by_key.get(&key) {
             return cached.clone();
         }
@@ -621,7 +677,7 @@ impl FxTextureCache {
         let decoded = install
             .and_then(|s| s.0.read(path))
             .and_then(Result::ok)
-            .and_then(|bytes| build_addressed_image(&bytes, repeat))
+            .and_then(|bytes| build_addressed_image_fmt(&bytes, repeat, linear))
             .map(|img| images.add(img));
         self.by_key.insert(key, decoded.clone());
         decoded
@@ -723,16 +779,8 @@ pub fn bloom_hdr_weight(bloom_mode: u8, bloom_enabled: bool) -> f32 {
     (base + bloom * 1.25).max(0.05)
 }
 
-/// Packs a hue ramp into the four `ParticleHue` shader stops the way the
-/// client does for a lightning node. Each stop is an RGB colour with its
-/// position along the brightness scale in `w`.
-///
-/// The client reads the ramp's first four keys, or keys two to five when the
-/// ramp has more than four. The first stop's position must be above -1, or it
-/// becomes -0.999. Each later position must be above the one before it, or it
-/// becomes the one before it plus 0.001. A missing key repeats the last colour.
-/// A ramp that is not a keyed colour curve gives the stops 0, 0.25, 0.5 and
-/// 0.75 in grey, each placed at its own value.
+/// Packs a hue ramp into the four `ParticleHue` shader stops using
+/// `swtor_world::fx_hue::gradient_to_particle_hues`.
 pub(super) fn client_hue_stops(ramp: Option<&fmt_swtor::fxparam::ColorParam>) -> [Vec4; 4] {
     let Some(fmt_swtor::fxparam::ColorParam::Tv(tv)) = ramp else {
         return [
@@ -742,54 +790,18 @@ pub(super) fn client_hue_stops(ramp: Option<&fmt_swtor::fxparam::ColorParam>) ->
             Vec4::splat(0.75),
         ];
     };
-    let skip = usize::from(tv.keys.len() > 4);
-    let mut keys = tv.keys.iter().skip(skip);
-    let mut rgb = [1.0f32; 3];
-    let mut out = [Vec4::ZERO; 4];
-    let mut w = match keys.next() {
-        Some(k) => {
-            rgb = [k.value[0], k.value[1], k.value[2]];
-            if -1.0 < k.t { k.t } else { -0.999 }
-        }
-        None => -0.999,
+    let curve = Curve {
+        keys: tv.keys.clone(),
+        loop_mode: tv.mode,
+        cycle_duration: (tv.cycle > 0.0).then_some(tv.cycle),
     };
-    out[0] = Vec4::new(rgb[0], rgb[1], rgb[2], w);
-    for stop in out.iter_mut().skip(1) {
-        let mut t = w;
-        if let Some(k) = keys.next() {
-            rgb = [k.value[0], k.value[1], k.value[2]];
-            t = k.t;
-        }
-        if w >= t {
-            t = (f64::from(w) + 0.001) as f32;
-        }
-        *stop = Vec4::new(rgb[0], rgb[1], rgb[2], t);
-        w = t;
-    }
-    out
+    swtor_world::fx_hue::gradient_to_particle_hues(&curve).map(Vec4::from_array)
 }
 
-/// Samples a four-component colour curve into three GPU hue-ramp stops
+/// Packs a four-component colour curve into four GPU hue-ramp stops
 /// (`xyz` = RGB colour, `w` = authored luminance stop position).
-pub(super) fn curve_to_three_hue_stops(ramp: &Curve<[f32; 4]>) -> (Vec4, Vec4, Vec4) {
-    if ramp.keys.len() >= 3 {
-        let first = ramp.keys[0];
-        let mid = ramp.keys[ramp.keys.len() / 2];
-        let last = ramp.keys[ramp.keys.len() - 1];
-        return (
-            Vec4::new(first.value[0], first.value[1], first.value[2], first.t),
-            Vec4::new(mid.value[0], mid.value[1], mid.value[2], mid.t),
-            Vec4::new(last.value[0], last.value[1], last.value[2], last.t),
-        );
-    }
-    let s0 = ramp.sample(0.0);
-    let s1 = ramp.sample(0.5);
-    let s2 = ramp.sample(1.0);
-    (
-        Vec4::new(s0[0], s0[1], s0[2], 0.0),
-        Vec4::new(s1[0], s1[1], s1[2], 0.5),
-        Vec4::new(s2[0], s2[1], s2[2], 1.0),
-    )
+pub(super) fn curve_to_four_hue_stops(ramp: &Curve<[f32; 4]>) -> [Vec4; 4] {
+    swtor_world::fx_hue::gradient_to_particle_hues(ramp).map(Vec4::from_array)
 }
 
 /// A `StandardMaterial` extended with per-pixel depth-buffer soft particle fading,
@@ -818,11 +830,31 @@ pub struct SoftParticleUniform {
     pub lit_intensity: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SoftParticleKey {
+    pub source_blend: u32,
+    pub dest_blend: u32,
+}
+
+impl From<&SoftParticleExt> for SoftParticleKey {
+    fn from(ext: &SoftParticleExt) -> Self {
+        Self {
+            source_blend: ext.source_blend,
+            dest_blend: ext.dest_blend,
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(SoftParticleKey)]
 #[uniform(100, SoftParticleUniform)]
 pub struct SoftParticleExt {
     pub max_depth: f32,
+    /// `0` = alpha blend / opaque / multiply, `1` = `(One, One)` additive,
+    /// `2` = `(SrcAlpha, One)` additive.
     pub is_additive: u32,
+    pub source_blend: u32,
+    pub dest_blend: u32,
     pub sharpness: f32,
     pub blur_factor: f32,
     pub normal_curvature: f32,
@@ -873,6 +905,90 @@ impl MaterialExtension for SoftParticleExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/soft_particle.wgsl".into()
     }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let src = key.bind_group_data.source_blend;
+        let dst = key.bind_group_data.dest_blend;
+        let (blend_state, depth_write, strip_premul) = match (src, dst) {
+            // (ONE, ZERO): opaque particle / beam.
+            (2, 1) => (None, true, false),
+            // (ONE, ONE): un-premultiplied additive.
+            (2, 2) => {
+                let add = BlendComponent {
+                    src_factor: BlendFactor::One,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                };
+                (
+                    Some(BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
+                    false,
+                    true,
+                )
+            }
+            // (SRCALPHA, ONE): alpha-weighted additive.
+            (5, 2) => (
+                Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::SrcAlpha,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
+                false,
+                true,
+            ),
+            // (DESTCOLOR, ZERO) / multiplicative modes.
+            (9, 1) | (9, 3) | (1, 3) => (
+                Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::Dst,
+                        dst_factor: BlendFactor::Zero,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
+                false,
+                true,
+            ),
+            // (SRCALPHA, INVSRCALPHA) and fallback standard alpha blend.
+            _ => (Some(BlendState::ALPHA_BLENDING), false, false),
+        };
+        if strip_premul {
+            descriptor
+                .vertex
+                .shader_defs
+                .retain(|def| !is_premultiply_def(def));
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.retain(|def| !is_premultiply_def(def));
+            }
+        }
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.depth_write_enabled = Some(depth_write);
+        }
+        if let Some(fragment) = descriptor.fragment.as_mut()
+            && let Some(Some(target)) = fragment.targets.first_mut()
+        {
+            target.blend = blend_state;
+        }
+        Ok(())
+    }
 }
 
 /// Fresnel-modulated character/UVSPACE, planar, and 3D volume projector decal material.
@@ -891,6 +1007,7 @@ pub struct ProjectorDecalUniform {
     pub hue0: Vec4,
     pub hue1: Vec4,
     pub hue2: Vec4,
+    pub hue3: Vec4,
     pub world_to_proj: Mat4,
     pub layer1_blend_mode: u32,
     pub layer1_use_hue_ramp: u32,
@@ -901,6 +1018,7 @@ pub struct ProjectorDecalUniform {
     pub layer1_hue0: Vec4,
     pub layer1_hue1: Vec4,
     pub layer1_hue2: Vec4,
+    pub layer1_hue3: Vec4,
     /// Layer 1 `(fresnel_edge, fresnel_facing, cos(start angle), cos(stop angle))`.
     pub fresnel1: Vec4,
     /// Layer 0 `(angle term on, cos(start), cos(stop), 0)`.
@@ -923,6 +1041,7 @@ pub struct ProjectorDecalExt {
     pub hue0: Vec4,
     pub hue1: Vec4,
     pub hue2: Vec4,
+    pub hue3: Vec4,
     pub world_to_proj: Mat4,
     pub layer1_blend_mode: u32,
     pub layer1_use_hue_ramp: u32,
@@ -932,6 +1051,7 @@ pub struct ProjectorDecalExt {
     pub layer1_hue0: Vec4,
     pub layer1_hue1: Vec4,
     pub layer1_hue2: Vec4,
+    pub layer1_hue3: Vec4,
     pub fresnel1: Vec4,
     pub angle0: Vec4,
     pub angle1: Vec4,
@@ -954,6 +1074,7 @@ impl From<&ProjectorDecalExt> for ProjectorDecalUniform {
             hue0: ext.hue0,
             hue1: ext.hue1,
             hue2: ext.hue2,
+            hue3: ext.hue3,
             world_to_proj: ext.world_to_proj,
             layer1_blend_mode: ext.layer1_blend_mode,
             layer1_use_hue_ramp: ext.layer1_use_hue_ramp,
@@ -964,6 +1085,7 @@ impl From<&ProjectorDecalExt> for ProjectorDecalUniform {
             layer1_hue0: ext.layer1_hue0,
             layer1_hue1: ext.layer1_hue1,
             layer1_hue2: ext.layer1_hue2,
+            layer1_hue3: ext.layer1_hue3,
             fresnel1: ext.fresnel1,
             angle0: ext.angle0,
             angle1: ext.angle1,
@@ -1042,9 +1164,18 @@ pub struct FxDecalShell {
     pub(super) v_scroll: f32,
     pub(super) u_tile: f32,
     pub(super) v_tile: f32,
-    pub(super) base_intensity: f32,
+    pub(super) l1_u_scroll: f32,
+    pub(super) l1_v_scroll: f32,
+    pub(super) l1_u_tile: f32,
+    pub(super) l1_v_tile: f32,
+    pub(super) has_layer1: bool,
+    pub(super) color0: Curve<[f32; 4]>,
     pub(super) fade_in: Option<Curve<f32>>,
     pub(super) fade_out: Option<Curve<f32>>,
+    pub(super) fade_out_secs: f32,
+    pub(super) how_to_stop: String,
+    pub(super) stopping: bool,
+    pub(super) stop_age: f32,
     pub(super) material: Handle<ProjectorDecalMaterial>,
     pub(super) overlays: Vec<Entity>,
 }
@@ -1089,23 +1220,48 @@ pub fn step_decal_shells(
     }
     for (entity, mut shell) in &mut decal_shells {
         shell.age += dt;
-        if shell.age >= shell.duration {
+        if shell.stopping {
+            shell.stop_age += dt;
+            if shell.stop_age >= shell.fade_out_secs.max(0.01) {
+                for ov in shell.overlays.drain(..) {
+                    commands.entity(ov).try_despawn();
+                }
+                commands.entity(entity).try_despawn();
+                continue;
+            }
+        } else if shell.duration.is_finite() && shell.age >= shell.duration {
             for ov in shell.overlays.drain(..) {
                 commands.entity(ov).try_despawn();
             }
             commands.entity(entity).try_despawn();
             continue;
         }
-        let t = (shell.age / shell.duration.max(0.05)).clamp(0.0, 1.0);
-        let mut fade = (1.0 - t).powf(0.7);
+        let mut fade = 1.0f32;
         if let Some(fi) = &shell.fade_in {
-            fade *= fi.sample_at(shell.age, shell.duration).clamp(0.0, 2.0);
+            let period = fi.cycle_duration.unwrap_or(shell.duration).max(0.01);
+            fade *= fi.sample_at(shell.age, period).clamp(0.0, 2.0);
         }
-        if let Some(fo) = &shell.fade_out {
+        if shell.stopping {
+            let fo_dur = shell.fade_out_secs.max(0.01);
+            let fo_val = shell
+                .fade_out
+                .as_ref()
+                .map(|fo| fo.sample_at(shell.stop_age, fo_dur).clamp(0.0, 2.0))
+                .unwrap_or_else(|| (1.0 - shell.stop_age / fo_dur).clamp(0.0, 1.0));
+            fade *= fo_val;
+        } else if shell.duration.is_finite()
+            && let Some(fo) = &shell.fade_out
+        {
             fade *= fo.sample_at(shell.age, shell.duration).clamp(0.0, 2.0);
         }
+        let c = shell.color0.sample_at(shell.age, shell.duration);
         if let Some(mut mat) = decal_materials.get_mut(&shell.material) {
-            mat.extension.intensity = (shell.base_intensity * fade).clamp(0.0, 4.0);
+            if mat.extension.is_additive != 0 {
+                let f = (c[3] * fade).clamp(0.0, 2.0);
+                mat.base.base_color = Color::srgba(c[0] * f, c[1] * f, c[2] * f, 1.0);
+            } else {
+                mat.base.base_color = Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0));
+            }
             if shell.u_scroll != 0.0
                 || shell.v_scroll != 0.0
                 || shell.u_tile != 1.0
@@ -1117,23 +1273,39 @@ pub fn step_decal_shells(
                     Vec2::new(shell.u_scroll * shell.age, shell.v_scroll * shell.age),
                 );
             }
+            if shell.has_layer1
+                && (shell.l1_u_scroll != 0.0
+                    || shell.l1_v_scroll != 0.0
+                    || shell.l1_u_tile != 1.0
+                    || shell.l1_v_tile != 1.0)
+            {
+                mat.extension.layer1_uv_scale_offset = Vec4::new(
+                    shell.l1_u_tile,
+                    shell.l1_v_tile,
+                    shell.l1_u_scroll * shell.age,
+                    shell.l1_v_scroll * shell.age,
+                );
+            }
         }
     }
 }
 
-/// The fresnel curves of a live projector, sampled every frame at its age.
+/// The fresnel and intensity curves of a live projector, sampled every frame at its age.
 ///
-/// The client evaluates `_fxFresnelFacing` and `_fxFresnelEdge` per frame with
-/// the same clock as every other curve, so a shield whose curves ramp up gets
-/// brighter over its life instead of keeping its first value.
+/// The client evaluates `_fxFresnelFacing`, `_fxFresnelEdge`, and `_fxColorIntensity`
+/// per frame with the same clock as every other curve, so shields and decals update
+/// smoothly over their life instead of keeping initial values.
 #[derive(Component)]
 pub struct FxProjectorFresnel {
     pub(super) age: f32,
     pub(super) duration: f32,
     pub(super) edge0: Option<Curve<f32>>,
     pub(super) facing0: Option<Curve<f32>>,
+    pub(super) intensity0: Option<Curve<f32>>,
     pub(super) edge1: Option<Curve<f32>>,
     pub(super) facing1: Option<Curve<f32>>,
+    pub(super) intensity1: Option<Curve<f32>>,
+    pub(super) color1: Option<Curve<[f32; 4]>>,
     pub(super) material: Handle<ProjectorDecalMaterial>,
 }
 
@@ -1141,7 +1313,7 @@ fn fresnel_at(c: Option<&Curve<f32>>, age: f32, duration: f32) -> f32 {
     c.map(|c| c.sample_at(age, duration)).unwrap_or(1.0)
 }
 
-/// Advances every projector's fresnel curves and writes them into its material.
+/// Advances every projector's fresnel and intensity curves and writes them into its material.
 pub fn step_projector_fresnel(
     time: Res<Time>,
     mut decal_materials: ResMut<Assets<ProjectorDecalMaterial>>,
@@ -1152,13 +1324,24 @@ pub fn step_projector_fresnel(
         f.age += dt;
         let edge0 = fresnel_at(f.edge0.as_ref(), f.age, f.duration);
         let face0 = fresnel_at(f.facing0.as_ref(), f.age, f.duration);
+        let int0 = fresnel_at(f.intensity0.as_ref(), f.age, f.duration);
         let edge1 = fresnel_at(f.edge1.as_ref(), f.age, f.duration);
         let face1 = fresnel_at(f.facing1.as_ref(), f.age, f.duration);
+        let int1 = fresnel_at(f.intensity1.as_ref(), f.age, f.duration);
+        let col1 = f
+            .color1
+            .as_ref()
+            .map(|c| Vec4::from_array(c.sample_at(f.age, f.duration)));
         if let Some(mut mat) = decal_materials.get_mut(&f.material) {
             mat.extension.fresnel_edge = edge0;
             mat.extension.fresnel_facing = face0;
+            mat.extension.intensity = int0;
             mat.extension.fresnel1.x = edge1;
             mat.extension.fresnel1.y = face1;
+            mat.extension.layer1_intensity = int1;
+            if let Some(c1) = col1 {
+                mat.extension.layer1_color = c1;
+            }
         }
     }
 }
@@ -1272,6 +1455,8 @@ mod tests {
             owner_name: String::new(),
             texture: Some("/resources/art/fx/prewarm_test_unique.dds".into()),
             hue_ramp: None,
+            hue_stops: None,
+            use_hue: false,
             use_hueing: false,
             use_external_hue: false,
             fresnel_edge: None,
@@ -1293,7 +1478,7 @@ mod tests {
             stop_delay: 0.0,
             start_tick: 0,
             stop_tick: 0,
-            duration: 1.0,
+            duration: f32::INFINITY,
             offset: [0.0; 3],
             local_offset: [0.0; 3],
             rotation: [0.0; 3],
@@ -1306,9 +1491,12 @@ mod tests {
             fade_in: None,
             fade_out: None,
             color: Curve::constant([1.0; 4]),
-            color_intensity: 1.0,
+            color_intensity: Curve::constant(1.0),
             additive: false,
             projection_shape: String::new(),
+            projection_type: String::new(),
+            how_to_start: String::new(),
+            how_to_stop: String::new(),
             u_scroll: 0.0,
             v_scroll: 0.0,
             u_tile: 1.0,

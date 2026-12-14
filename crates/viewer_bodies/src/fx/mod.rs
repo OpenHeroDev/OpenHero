@@ -38,8 +38,9 @@ pub use materials::{
 };
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
 pub use registry::{
-    ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue, FxCues, FxSoundQueue,
-    FxStops, apply_camera_shake, push_body_notes, set_ability_scripts,
+    AbilityProjectileMeta, ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue,
+    FxCues, FxSoundQueue, FxStops, ability_projectile_meta, apply_camera_shake, push_body_notes,
+    set_ability_scripts,
 };
 pub use script::{FxScripts, step_scripts};
 pub use step::step_fx;
@@ -69,7 +70,7 @@ pub(crate) fn view_camera<T>(cameras: impl IntoIterator<Item = (T, bool)>) -> Op
 use attach::*;
 use graph::{ActiveTransformer, FxEvent, spawn_cue_effect};
 use lightning::spawn_lightning_node;
-use materials::{client_hue_stops, curve_to_three_hue_stops};
+use materials::{client_hue_stops, curve_to_four_hue_stops};
 use projectors_lights::{spawn_light_node, spawn_projector_node};
 use registry::{
     CAST_COUNTER, ability_scripts,

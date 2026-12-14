@@ -514,7 +514,8 @@ pub(super) struct ActiveArc {
 }
 
 pub(super) struct ActiveFader {
-    pub(super) material: Handle<StandardMaterial>,
+    pub(super) material: Option<Handle<StandardMaterial>>,
+    pub(super) root_entity: Option<Entity>,
     pub(super) fader: ResolvedModelFader,
     pub(super) age: f32,
     pub(super) last_cycle: u32,
@@ -528,6 +529,7 @@ pub struct FxInstance {
     pub(super) owner_caster: EntityId,
     pub(super) caster: EntityId,
     pub(super) target: Option<EntityId>,
+    pub(super) extra_targets: Vec<EntityId>,
     pub(super) ability: AbilityId,
     /// The appearance that played this effect, when its script is known.
     /// Its end decides when this effect ends.
@@ -550,6 +552,7 @@ pub struct FxInstance {
     pub(super) implicit_applied: bool,
     pub(super) lost_target_fired: bool,
     pub(super) max_age: f32,
+    pub(super) effect_scale: Vec3,
     pub(super) target_bone_override: Option<String>,
     /// Optional target entity override (used for weapon `.fxspec` anchors so
     /// `TARGET` binds to `fx_saber` while `CASTER` stays the character).
@@ -602,7 +605,6 @@ pub struct FxInstance {
     pub(super) arcs: Vec<ActiveArc>,
     pub(super) faders: Vec<ActiveFader>,
     pub(super) owned: Vec<Entity>,
-    pub(super) debris_skip: Vec<bool>,
     pub(super) overrides: FxInstanceOverrides,
 }
 
@@ -737,37 +739,6 @@ pub(super) fn trigger_matches(
     }
 }
 
-/// Computes random-debris group skip mask so groups with >= 4 models stacked on
-/// the same attach node (e.g. `g_DebrisChunk`) pick one model per cast instead of all.
-pub(super) fn build_debris_skip(spec: &ResolvedFx, seed: u32) -> Vec<bool> {
-    let mut buckets: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for (idx, m) in spec.models.iter().enumerate() {
-        let Some(attach_node) = m.attach_to_node.as_deref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let key = (
-            m.owner_name.to_ascii_lowercase(),
-            attach_node.to_ascii_lowercase(),
-        );
-        buckets.entry(key).or_default().push(idx);
-    }
-    let mut skip = Vec::new();
-    for (_, indices) in buckets {
-        if indices.len() >= 4 {
-            if skip.is_empty() {
-                skip.resize(spec.models.len(), false);
-            }
-            let chosen = indices[(seed as usize) % indices.len()];
-            for idx in indices {
-                if idx != chosen {
-                    skip[idx] = true;
-                }
-            }
-        }
-    }
-    skip
-}
-
 /// Starts the script runs of this frame's ability cues, and ends the caster
 /// animation holds of a failed activation or a death (`FxStops`).
 #[allow(clippy::too_many_arguments)]
@@ -870,7 +841,6 @@ pub(super) fn spawn_cue_effect(
     let authored_timeout =
         spec.master_timeout_authored > 0.0 && spec.master_timeout == spec.master_timeout_authored;
     let remove_once_started = appearance.is_none() && !authored_timeout;
-    let debris_skip = build_debris_skip(&spec, seed);
     let mut initial_events = Vec::new();
     let started = start_delay <= 0.0;
     if started {
@@ -895,6 +865,7 @@ pub(super) fn spawn_cue_effect(
             owner_caster: cue.caster,
             caster: fx_caster,
             target: fx_target,
+            extra_targets: Vec::new(),
             ability: cue.ability,
             appearance,
             saw_arrival: false,
@@ -910,6 +881,7 @@ pub(super) fn spawn_cue_effect(
             implicit_applied: false,
             lost_target_fired: false,
             max_age: f32::INFINITY,
+            effect_scale: Vec3::ONE,
             target_bone_override,
             target_entity: None,
             nodes: HashMap::new(),
@@ -937,7 +909,6 @@ pub(super) fn spawn_cue_effect(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
-            debris_skip,
             overrides: FxInstanceOverrides::default(),
         })
         .id()
@@ -971,6 +942,7 @@ pub fn spawn_weapon_fx(
             owner_caster: caster,
             caster,
             target: Some(caster),
+            extra_targets: Vec::new(),
             ability: play::AbilityId(0),
             appearance: None,
             saw_arrival: false,
@@ -986,6 +958,7 @@ pub fn spawn_weapon_fx(
             implicit_applied: true,
             lost_target_fired: false,
             max_age: f32::INFINITY,
+            effect_scale: Vec3::ONE,
             target_bone_override: None,
             target_entity: Some(anchor),
             nodes: HashMap::new(),
@@ -1013,7 +986,6 @@ pub fn spawn_weapon_fx(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
-            debris_skip: Vec::new(),
             overrides: FxInstanceOverrides::default(),
         })
         .id();
@@ -1039,15 +1011,22 @@ pub fn step_fx_instances(
         ResMut<crate::projectile_oracle::ProjectileOracle>,
         ResMut<crate::blaster::BlasterBatchSystem>,
     ),
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut meshes, mut materials, mut images): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<StandardMaterial>>,
+        ResMut<Assets<Image>>,
+    ),
+    (mut anim_vfx_mats, mut anim_uv_mats, mut anim_fb_mats): (
+        Option<ResMut<Assets<viewer::animated_vfx::AnimatedVfxMaterial>>>,
+        Option<ResMut<Assets<viewer::animated_uv::AnimatedUvMaterial>>>,
+        Option<ResMut<Assets<viewer::animated_flipbook::AnimatedFlipbookMaterial>>>,
+    ),
     (mut soft_materials, mut decal_materials, mut distortion_materials): (
         ResMut<Assets<SoftParticleMaterial>>,
         ResMut<Assets<ProjectorDecalMaterial>>,
         ResMut<Assets<crate::distortion::DistortionMaterial>>,
     ),
     mut sound_queue: ResMut<FxSoundQueue>,
-    mut images: ResMut<Assets<Image>>,
     cameras: Query<
         (
             &GlobalTransform,
@@ -1060,6 +1039,12 @@ pub fn step_fx_instances(
     places: Query<&GlobalTransform>,
     children: Query<&Children>,
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
+    mesh_mats: Query<(
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&MeshMaterial3d<viewer::animated_vfx::AnimatedVfxMaterial>>,
+        Option<&MeshMaterial3d<viewer::animated_uv::AnimatedUvMaterial>>,
+        Option<&MeshMaterial3d<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
+    )>,
     mut instances: Query<(Entity, &mut FxInstance, Has<FxStopNow>)>,
     mut scratch: Local<FxStepScratch>,
 ) {
@@ -1414,8 +1399,15 @@ pub fn step_fx_instances(
                 return false;
             };
             let dest_world = m.dest.and_then(|e| places.get(e).ok().copied());
+            let parent_rot = if m.attached {
+                m.parent
+                    .and_then(|p| places.get(p).ok())
+                    .map(|xf| xf.compute_transform().rotation)
+            } else {
+                None
+            };
             if let Ok(mut tf) = node_transforms.get_mut(m.node)
-                && super::place::step_mover(m, &mut tf, pos, dest_world, dt)
+                && super::place::step_mover(m, &mut tf, pos, parent_rot, dest_world, dt)
             {
                 scratch.arrived.push(m.name.clone());
             }
@@ -1595,8 +1587,47 @@ pub fn step_fx_instances(
                     }
                 }
             }
-            if let Some(mut mat) = materials.get_mut(&af.material) {
-                mat.base_color.set_alpha(res.alpha);
+            let apply_fade_mat = |std_m: &mut StandardMaterial, alpha: f32| {
+                std_m.base_color.set_alpha(alpha);
+                if alpha < 0.999 && std_m.alpha_mode == AlphaMode::Opaque {
+                    std_m.alpha_mode = AlphaMode::Blend;
+                    viewer::materials::sync_double_sided_cull_mode(std_m);
+                }
+            };
+            if let Some(ref handle) = af.material
+                && let Some(mut mat) = materials.get_mut(handle)
+            {
+                apply_fade_mat(&mut mat, res.alpha);
+            }
+            if let Some(root) = af.root_entity {
+                for ent in std::iter::once(root).chain(children.iter_descendants(root)) {
+                    let Ok((m_std, m_vfx, m_uv, m_fb)) = mesh_mats.get(ent) else {
+                        continue;
+                    };
+                    if let Some(h) = m_std
+                        && let Some(mut mat) = materials.get_mut(&h.0)
+                    {
+                        apply_fade_mat(&mut mat, res.alpha);
+                    }
+                    if let Some(h) = m_vfx
+                        && let Some(vfx_assets) = anim_vfx_mats.as_deref_mut()
+                        && let Some(mut mat) = vfx_assets.get_mut(&h.0)
+                    {
+                        apply_fade_mat(&mut mat.base, res.alpha);
+                    }
+                    if let Some(h) = m_uv
+                        && let Some(uv_assets) = anim_uv_mats.as_deref_mut()
+                        && let Some(mut mat) = uv_assets.get_mut(&h.0)
+                    {
+                        apply_fade_mat(&mut mat.base, res.alpha);
+                    }
+                    if let Some(h) = m_fb
+                        && let Some(fb_assets) = anim_fb_mats.as_deref_mut()
+                        && let Some(mut mat) = fb_assets.get_mut(&h.0)
+                    {
+                        apply_fade_mat(&mut mat.base, res.alpha);
+                    }
+                }
             }
             !res.finished
         });
@@ -1716,9 +1747,6 @@ pub fn step_fx_instances(
                     }
                 }
                 for (i, m) in spec.models.iter().enumerate() {
-                    if inst_ref.debris_skip.get(i).copied().unwrap_or(false) {
-                        continue;
-                    }
                     let key = (FIRED_MOD, i as u16);
                     if !inst_ref.fired.contains(&key)
                         && trigger_matches(
@@ -2128,6 +2156,11 @@ pub fn step_fx_instances(
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
                         if budget.passes(model_pos, est_radius) {
                             let prev_tr_len = inst.transformers.len();
+                            let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
+                                vfx: anim_vfx_mats.as_deref_mut(),
+                                uv: anim_uv_mats.as_deref_mut(),
+                                flipbook: anim_fb_mats.as_deref_mut(),
+                            };
                             spawn_model_node(
                                 &mut commands,
                                 &mut inst,
@@ -2136,6 +2169,7 @@ pub fn step_fx_instances(
                                 &mut cache,
                                 &mut meshes,
                                 &mut materials,
+                                &mut custom_shaders,
                                 &mut distortion_materials,
                                 &mut images,
                                 &bodies,
@@ -2208,7 +2242,7 @@ pub fn step_fx_instances(
                         let l = &spec.lights[i];
                         let light_pos =
                             super::place::rough_position(&inst, &l.place, &bodies, &places);
-                        if budget.passes(light_pos, l.range.max(3.0)) {
+                        if budget.passes(light_pos, (l.range_he * 10.0).max(3.0)) {
                             spawn_light_node(&mut commands, &mut inst, l, &bodies, &places);
                         }
                     }
@@ -2327,16 +2361,30 @@ pub fn step_fx_instances(
                                 Some(if att.attach_relative {
                                     child_world.reparented_to(&pw)
                                 } else {
+                                    let parent_scale =
+                                        pw.to_scale_rotation_translation().0.abs().max(Vec3::splat(1e-4));
+                                    let child_scale = child_world.to_scale_rotation_translation().0;
                                     Transform::from_translation(Vec3::from_array(
                                         att.attach_position,
                                     ))
                                     .with_rotation(rot_deg_yxz(att.attach_rotation))
-                                    .with_scale(child_world.compute_transform().scale)
+                                    .with_scale(child_scale / parent_scale)
                                 })
                             } else {
                                 None
                             };
                             if let Some(t) = new_tf {
+                                let attached_parent = if r == NodeRef::None {
+                                    None
+                                } else {
+                                    super::place::ref_entity(&inst, &r, &bones, &bodies)
+                                };
+                                for m in &mut inst.movers {
+                                    if m.node == child_ent {
+                                        m.attached = r != NodeRef::None;
+                                        m.parent = attached_parent;
+                                    }
+                                }
                                 for at in &mut inst.transformers {
                                     if at.entity == child_ent {
                                         at.base_pos = t.translation;
@@ -2360,10 +2408,28 @@ pub fn step_fx_instances(
                     }
                     ActionKind::StartModelFader(i) => {
                         let mf = spec.model_faders[i].clone();
+                        let root_entity = if mf.asset_name.eq_ignore_ascii_case("CASTER") {
+                            bodies
+                                .iter()
+                                .find(|(_, b, _, _)| b.0 == inst.caster)
+                                .map(|(e, _, _, _)| e)
+                        } else if mf.asset_name.eq_ignore_ascii_case("TARGET") {
+                            inst.target.and_then(|tid| {
+                                bodies
+                                    .iter()
+                                    .find(|(_, b, _, _)| b.0 == tid)
+                                    .map(|(e, _, _, _)| e)
+                            })
+                        } else {
+                            let key = make_lower(&mut scratch.key_buf, &mf.asset_name);
+                            inst.nodes.get(key).copied()
+                        };
                         let key = make_lower(&mut scratch.key_buf, &mf.asset_name);
-                        if let Some(mat) = inst.node_materials.get(key).cloned() {
+                        let material = inst.node_materials.get(key).cloned();
+                        if material.is_some() || root_entity.is_some() {
                             inst.faders.push(ActiveFader {
-                                material: mat,
+                                material,
+                                root_entity,
                                 fader: mf,
                                 age: 0.0,
                                 last_cycle: 0,
@@ -2486,6 +2552,33 @@ pub fn step_fx_instances(
                                 if !timeout_pending {
                                     inst.master_destroy_at = Some(now + 5.0);
                                 }
+                                let owned_snapshot = inst.owned.clone();
+                                commands.queue(move |world: &mut World| {
+                                    let mut stack = owned_snapshot;
+                                    while let Some(e) = stack.pop() {
+                                        if let Ok(mut em) = world.get_entity_mut(e) {
+                                            if let Some(mut tm) = em.get_mut::<FxTimedMesh>()
+                                                && !tm.stopping
+                                                && tm.fade_out_on_fx_stop
+                                                && tm.fade_out_secs > 0.005
+                                            {
+                                                tm.stopping = true;
+                                                tm.stop_age = 0.0;
+                                            }
+                                            if let Some(mut l) = em.get_mut::<FxPointLight>()
+                                                && !l.stopping
+                                                && l.how_to_stop.eq_ignore_ascii_case("FADEOUT")
+                                                && l.fade_out_secs > 0.005
+                                            {
+                                                l.stopping = true;
+                                                l.stop_age = 0.0;
+                                            }
+                                            if let Some(ch) = em.get::<Children>() {
+                                                stack.extend(ch.iter());
+                                            }
+                                        }
+                                    }
+                                });
                             }
                             inst.events.push(FxEvent::Stopped(name));
                         }
@@ -2502,10 +2595,54 @@ pub fn step_fx_instances(
                         let emitter = inst.node_emitters.remove(key);
                         if let Some(ent) = inst.nodes.remove(key) {
                             if hide_on_stop {
-                                commands.entity(ent).try_despawn();
-                                if let Some(ce) = emitter {
-                                    commands.entity(ce).try_despawn();
-                                }
+                                commands.queue(move |world: &mut World| {
+                                    let mut any_fade = false;
+                                    let mut stack = vec![ent];
+                                    while let Some(e) = stack.pop() {
+                                        if let Ok(mut em) = world.get_entity_mut(e) {
+                                            let mut fades = false;
+                                            if let Some(mut tm) = em.get_mut::<FxTimedMesh>()
+                                                && (tm.fade_out_on_fx_stop
+                                                    || tm.how_to_stop.eq_ignore_ascii_case("FADEOUT"))
+                                                && tm.fade_out_secs > 0.005
+                                            {
+                                                tm.stopping = true;
+                                                tm.stop_age = 0.0;
+                                                fades = true;
+                                            }
+                                            if let Some(mut l) = em.get_mut::<FxPointLight>()
+                                                && l.how_to_stop.eq_ignore_ascii_case("FADEOUT")
+                                                && l.fade_out_secs > 0.005
+                                            {
+                                                l.stopping = true;
+                                                l.stop_age = 0.0;
+                                                fades = true;
+                                            }
+                                            if let Some(mut shell) = em.get_mut::<FxDecalShell>()
+                                                && shell.how_to_stop.eq_ignore_ascii_case("FADEOUT")
+                                                && shell.fade_out_secs > 0.005
+                                            {
+                                                shell.stopping = true;
+                                                shell.stop_age = 0.0;
+                                                fades = true;
+                                            }
+                                            any_fade |= fades;
+                                            if let Some(ch) = em.get::<Children>() {
+                                                stack.extend(ch.iter());
+                                            }
+                                        }
+                                    }
+                                    if !any_fade {
+                                        if let Ok(em) = world.get_entity_mut(ent) {
+                                            em.despawn();
+                                        }
+                                        if let Some(ce) = emitter
+                                            && let Ok(ce_em) = world.get_entity_mut(ce)
+                                        {
+                                            ce_em.despawn();
+                                        }
+                                    }
+                                });
                             } else if let Some(ce_ent) = emitter {
                                 // A `NORMAL` emitter stop pauses spawning. Live
                                 // particles finish their lifespan, and the node
@@ -2680,8 +2817,6 @@ pub(super) fn spawn_fx_instance(
     anchor: Vec3,
     run_time: f32,
 ) -> Entity {
-    let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let debris_skip = build_debris_skip(&sub_fx, seed);
     let mut initial_events = vec![FxEvent::FxStart];
     if !sub_fx.master_name.is_empty() {
         initial_events.push(FxEvent::Started(sub_fx.master_name.clone()));
@@ -2693,6 +2828,7 @@ pub(super) fn spawn_fx_instance(
             owner_caster: caster,
             caster,
             target,
+            extra_targets: Vec::new(),
             ability,
             appearance: None,
             saw_arrival: false,
@@ -2708,6 +2844,7 @@ pub(super) fn spawn_fx_instance(
             implicit_applied: true,
             lost_target_fired: false,
             max_age: run_time,
+            effect_scale: Vec3::ONE,
             target_bone_override: None,
             target_entity: None,
             nodes: HashMap::new(),
@@ -2735,7 +2872,6 @@ pub(super) fn spawn_fx_instance(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
-            debris_skip,
             overrides: FxInstanceOverrides::default(),
         })
         .id()
@@ -2784,6 +2920,7 @@ mod timer_tests {
                 time_out: 0.0,
                 fire_rate: 0.0,
                 timer_type: FxTimerType::NeverFire,
+                multi_target_mode: Default::default(),
             }],
             dummies: vec![ResolvedDummy {
                 place: Placement::default(),
@@ -2912,6 +3049,7 @@ mod timer_tests {
                 owner_caster: EntityId(1),
                 caster: EntityId(1),
                 target: Some(EntityId(2)),
+                extra_targets: Vec::new(),
                 ability: AbilityId(1),
                 appearance: None,
                 saw_arrival: false,
@@ -2927,6 +3065,7 @@ mod timer_tests {
                 implicit_applied: false,
                 lost_target_fired: false,
                 max_age: f32::INFINITY,
+            effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
                 caster_bone_override: None,
@@ -2954,7 +3093,6 @@ mod timer_tests {
                 arcs: Vec::new(),
                 faders: Vec::new(),
                 owned: Vec::new(),
-                debris_skip: Vec::new(),
                 overrides: FxInstanceOverrides::default(),
             })
             .id();

@@ -808,9 +808,15 @@ pub fn parse_vec3_curve(raw: &str) -> Option<Curve<[f32; 3]>> {
     Some(Curve::constant(v))
 }
 
-/// Parses a `#r,g,b,a` or `r,g,b,a` colour string.
+/// Parses a `#r,g,b,a`, `r,g,b,a`, or `<r,g,b,a>` colour string.
 pub fn parse_color(raw: &str) -> Option<[f32; 4]> {
-    let s = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    let s = raw.trim();
+    let s = s
+        .strip_prefix('<')
+        .and_then(|v| v.strip_suffix('>'))
+        .unwrap_or(s)
+        .trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
     let mut parts = s.split(',').map(|p| p.trim().parse::<f32>().ok());
     let r = parts.next()??;
     let g = parts.next()??;
@@ -986,35 +992,18 @@ pub fn parse_vec3_curve_2d(raw: &str) -> Option<Curve2D<[f32; 3]>> {
 
 /// Parses a HeroEngine 2D RGBA colour curve (`2[t_emit:[t_part:#r,g,b,a:interp]...]`) or 1D colour curve.
 pub fn parse_color_curve_2d(raw: &str) -> Option<Curve2D<[f32; 4]>> {
-    parse_curve_2d_with(raw, parse_color_curve)
+    parse_curve_2d_with(raw, parse_color_curve_1d)
 }
 
-/// Parses a HeroEngine RGBA colour curve (`[t:#r,g,b,a:interp]...`), nested
-/// timeline (`2[0:[0:#...]]`), or flat `#r,g,b,a` colour.
-pub fn parse_color_curve(raw: &str) -> Option<Curve<[f32; 4]>> {
+fn parse_color_curve_1d(raw: &str) -> Option<Curve<[f32; 4]>> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
     let (loop_mode, cycle_duration) = parse_curve_tail(s);
-    // Nested 2D particle timelines look like `2[0:[0:#...:O][1:#...:O]O:O]...`.
-    let flat = if let Some(body) = s.strip_prefix('2')
-        && body.trim_start().starts_with('[')
-    {
-        if let Some(first_tok) = split_curve_tokens(body).into_iter().next()
-            && let Some((_, rest)) = first_tok.split_once(':')
-        {
-            rest
-        } else {
-            body
-        }
-    } else {
-        s
-    };
-
-    if flat.contains('[') {
+    if s.contains('[') {
         let mut keys = Vec::new();
-        for tok in split_curve_tokens(flat) {
+        for tok in split_curve_tokens(s) {
             if tok.contains('[') {
                 continue;
             }
@@ -1038,6 +1027,46 @@ pub fn parse_color_curve(raw: &str) -> Option<Curve<[f32; 4]>> {
     }
     let c = parse_color(s)?;
     Some(Curve::constant(c))
+}
+
+/// Parses a HeroEngine RGBA colour curve (`[t:#r,g,b,a:interp]...`), two-stage
+/// timeline (`2[t_emit:[t_part:#...]]`), or flat `#r,g,b,a` colour.
+///
+/// For multi-slice `2[...]` timelines, each outer slice becomes a keyframe whose
+/// colour is its inner curve sampled at `t = 0.0`, preserving all outer slices.
+/// Use [`parse_color_curve_2d`] when both emitter-age and particle-age axes are needed.
+pub fn parse_color_curve(raw: &str) -> Option<Curve<[f32; 4]>> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(body) = s.strip_prefix('2')
+        && body.trim_start().starts_with('[')
+    {
+        let mut c2 = parse_color_curve_2d(s)?;
+        if c2.slices.len() == 1 {
+            let mut inner = c2.slices.pop()?.value;
+            if inner.cycle_duration.is_none() {
+                inner.cycle_duration = c2.cycle_duration;
+            }
+            return Some(inner);
+        }
+        let keys = c2
+            .slices
+            .iter()
+            .map(|sl| Keyframe {
+                t: sl.t,
+                value: sl.value.sample(0.0),
+                interp: sl.interp,
+            })
+            .collect();
+        return Some(Curve {
+            keys,
+            loop_mode: c2.loop_mode,
+            cycle_duration: c2.cycle_duration,
+        });
+    }
+    parse_color_curve_1d(s)
 }
 
 /// Normalises a `.prt` or texture path from HeroEngine specs (`\` -> `/`,
@@ -1194,6 +1223,7 @@ pub struct FxEmitter {
     pub attach_relative: bool,
     pub tint_color: Option<[f32; 4]>,
     pub use_hue: Option<bool>,
+    pub how_to_stop: String,
     pub hide_on_stop: bool,
     pub lifespan_modifier: f32,
     pub trail_decay_modifier: f32,
@@ -1311,6 +1341,7 @@ pub struct FxModel {
     pub fade_out_curve: String,
     pub how_to_start: String,
     pub how_to_stop: String,
+    pub fade_out_on_fx_stop: bool,
     pub offset: [f32; 3],
     pub attach_position: [f32; 3],
     pub start_loc_offset: [f32; 3],
@@ -1396,11 +1427,15 @@ pub struct FxProjector {
     pub hue_ramp: Option<Curve<[f32; 4]>>,
     pub use_hueing: bool,
     pub use_external_hue: bool,
+    pub use_hue: bool,
+    pub how_to_start: String,
+    pub how_to_stop: String,
     pub fresnel_edge: Option<Curve<f32>>,
     pub fresnel_facing: Option<Curve<f32>>,
     pub falloff_angle_start: f32,
     pub falloff_angle_stop: f32,
     pub additive: bool,
+    pub projection_type: String,
     pub projection_shape: String,
     pub u_scroll_rate: f32,
     pub v_scroll_rate: f32,
@@ -1639,6 +1674,39 @@ pub struct FxFollower {
     pub facing: bool,
 }
 
+/// How a group or effect clones nodes across multiple targets (`_fxMultiTargetBehavior`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MultiTargetBehavior {
+    #[default]
+    Normal,
+    Chained,
+    Sequence,
+    Spread,
+}
+
+impl MultiTargetBehavior {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "CHAINED" => Self::Chained,
+            "SEQUENCE" => Self::Sequence,
+            "SPREAD" => Self::Spread,
+            _ => Self::Normal,
+        }
+    }
+}
+
+impl FxGroup {
+    pub fn multi_target_mode(&self) -> MultiTargetBehavior {
+        MultiTargetBehavior::parse(&self.multi_target_behavior)
+    }
+}
+
+impl FxSpecXml {
+    pub fn multi_target_mode(&self) -> MultiTargetBehavior {
+        MultiTargetBehavior::parse(&self.master_multi_target_behavior)
+    }
+}
+
 /// A parsed HeroEngine `_FxSpec` XML file (`/resources/art/fx/fxspec/*.fxspec`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FxSpecXml {
@@ -1673,11 +1741,15 @@ pub struct FxSpecXml {
     pub followers: Vec<FxFollower>,
     pub groups: Vec<FxGroup>,
     pub sounds: Vec<FxSound>,
+    /// Retired legacy list; the client has no parser implementation for it and shipped files leave it empty.
     pub animation_cmds: Vec<FxGroup>,
     pub asset_list: Vec<String>,
     pub attach_names: Vec<String>,
+    /// Retired legacy list; the client has no parser implementation for it and shipped files leave it empty.
     pub flares: Vec<FxGroup>,
+    /// Retired legacy list; the client has no parser implementation for it and shipped files leave it empty.
     pub mirrors: Vec<FxGroup>,
+    /// Retired legacy list; the client has no parser implementation for it and shipped files leave it empty.
     pub zaps: Vec<FxGroup>,
 }
 
@@ -1896,7 +1968,11 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                             .unwrap_or(0),
                         speed: m
                             .get("_fxSpeed")
-                            .and_then(|s| s.parse::<f32>().ok())
+                            .and_then(|s| {
+                                s.parse::<f32>()
+                                    .ok()
+                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                            })
                             .unwrap_or(0.0),
                         offset: m
                             .get("_fxOffset")
@@ -1940,6 +2016,7 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                                 None
                             }
                         }),
+                        how_to_stop: str_field(&m, "_fxHowToStop"),
                         hide_on_stop: m
                             .get("_fxHowToStop")
                             .is_some_and(|s| s.eq_ignore_ascii_case("HIDE")),
@@ -2028,7 +2105,11 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                         intensity: m.get("_fxIntensity").and_then(|s| parse_scalar_curve(s)),
                         range: m
                             .get("_fxRange")
-                            .and_then(|s| s.parse::<f32>().ok())
+                            .and_then(|s| {
+                                s.parse::<f32>()
+                                    .ok()
+                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                            })
                             .unwrap_or(1.0),
                         color: m.get("_fxColor").and_then(|s| parse_color_curve(s)),
                         light_type: str_field(&m, "_fxLightType"),
@@ -2163,8 +2244,21 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                             .unwrap_or(0.0),
                         fade_in_curve: str_field(&m, "_fxFadeInCurve"),
                         fade_out_curve: str_field(&m, "_fxFadeOutCurve"),
-                        how_to_start: str_field(&m, "_fxHowToStartModel"),
-                        how_to_stop: str_field(&m, "_fxHowToStopModel"),
+                        how_to_start: m
+                            .get("_fxHowToStartModel")
+                            .or_else(|| m.get("_fxHowToStart"))
+                            .copied()
+                            .unwrap_or("")
+                            .to_string(),
+                        how_to_stop: m
+                            .get("_fxHowToStopModel")
+                            .or_else(|| m.get("_fxHowToStop"))
+                            .copied()
+                            .unwrap_or("")
+                            .to_string(),
+                        fade_out_on_fx_stop: m
+                            .get("_fxFadeOutOnFxStop")
+                            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
                         offset: m
                             .get("_fxOffset")
                             .and_then(|s| parse_vec3(s))
@@ -2373,23 +2467,37 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                         use_external_hue: m
                             .get("_fxUseExternalHue")
                             .is_some_and(|s| s.eq_ignore_ascii_case("true")),
+                        use_hue: m
+                            .get("_fxUseHue")
+                            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
+                        how_to_start: str_field(&m, "_fxHowToStart"),
+                        how_to_stop: str_field(&m, "_fxHowToStop"),
                         fresnel_edge: m.get("_fxFresnelEdge").and_then(|s| parse_scalar_curve(s)),
                         fresnel_facing: m
                             .get("_fxFresnelFacing")
                             .and_then(|s| parse_scalar_curve(s)),
                         falloff_angle_start: m
                             .get("_fxFalloffAngleStart")
-                            .and_then(|s| s.parse::<f32>().ok())
+                            .and_then(|s| {
+                                s.parse::<f32>()
+                                    .ok()
+                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                            })
                             .unwrap_or(90.0),
                         falloff_angle_stop: m
                             .get("_fxFalloffAngleStop")
-                            .and_then(|s| s.parse::<f32>().ok())
+                            .and_then(|s| {
+                                s.parse::<f32>()
+                                    .ok()
+                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                            })
                             .unwrap_or(90.0),
                         additive: m
                             .get("_fxProjectionType")
                             .is_some_and(|s| s.eq_ignore_ascii_case("ADDITIVE"))
                             || m.get("_fxDestBlend")
                                 .is_some_and(|s| s.eq_ignore_ascii_case("D3DBLEND_ONE")),
+                        projection_type: str_field(&m, "_fxProjectionType"),
                         projection_shape: str_field(&m, "_fxProjectionShape"),
                         u_scroll_rate: m
                             .get("_fxUScrollRate")
@@ -2487,11 +2595,19 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                                         .and_then(|s| parse_scalar_curve(s)),
                                     falloff_angle_start: m
                                         .get("_fxFalloffAngleStart_layer1")
-                                        .and_then(|s| s.parse::<f32>().ok())
+                                        .and_then(|s| {
+                                            s.parse::<f32>()
+                                                .ok()
+                                                .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                                        })
                                         .unwrap_or(20.0),
                                     falloff_angle_stop: m
                                         .get("_fxFalloffAngleStop_layer1")
-                                        .and_then(|s| s.parse::<f32>().ok())
+                                        .and_then(|s| {
+                                            s.parse::<f32>()
+                                                .ok()
+                                                .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
+                                        })
                                         .unwrap_or(60.0),
                                     additive: additive1,
                                     blend_mode: str_field(&m, "_fxBlendMode_layer1"),
@@ -2940,14 +3056,11 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                     });
                 }
             }
-            "_fxList" | "_fxAnimationCmdList" | "_fxFlareList" | "_fxMirrorList" | "_fxZapList" => {
-                let target_vec = match fname {
-                    "_fxAnimationCmdList" => &mut out.animation_cmds,
-                    "_fxFlareList" => &mut out.flares,
-                    "_fxMirrorList" => &mut out.mirrors,
-                    "_fxZapList" => &mut out.zaps,
-                    _ => &mut out.groups,
-                };
+            // Retired legacy lists: the client has no parser support for them and
+            // shipped files leave them empty.
+            "_fxAnimationCmdList" | "_fxFlareList" | "_fxMirrorList" | "_fxZapList" => {}
+            "_fxList" => {
+                let target_vec = &mut out.groups;
                 for e in &field.children {
                     let m = field_map(e);
                     target_vec.push(FxGroup {
@@ -3228,8 +3341,23 @@ EmitSpec=fx_smoke.prt
 
         let cc = parse_color_curve("2[0:[0:#0.5,0.6,0.8,1:L][1:#0,0,0,0:L]O:O][1:[0:#0,0,0,0:L]]O")
             .unwrap();
+        assert_eq!(cc.keys.len(), 2);
         let mid = cc.sample(0.5);
-        assert!((mid[0] - 0.25).abs() < 1e-5 && (mid[3] - 0.5).abs() < 1e-5);
+        // Outer slice 0 uses EaseOut (`:O`): `0.5 + (0.0 - 0.5) * 0.5^3 = 0.4375`.
+        assert!((mid[0] - 0.4375).abs() < 1e-5 && (mid[3] - 0.875).abs() < 1e-5);
+
+        let cc_multi = parse_color_curve(
+            "2[0:[0:#1,0,0,1:L]O:L][0.5:[0:#0,1,0,1:L]O:L][1:[0:#0,0,1,1:L]O:L]O",
+        )
+        .unwrap();
+        assert_eq!(cc_multi.keys.len(), 3);
+        assert!((cc_multi.sample(0.5)[1] - 1.0).abs() < 1e-5);
+        assert!((cc_multi.sample(1.0)[2] - 1.0).abs() < 1e-5);
+
+        let cc_single_slice =
+            parse_color_curve("2[0:[0:#1,0,0,1:L][1:#0,0,0,0:L]O:L]O").unwrap();
+        assert_eq!(cc_single_slice.keys.len(), 2);
+        assert!((cc_single_slice.sample(0.5)[0] - 0.5).abs() < 1e-5);
 
         assert_eq!(
             normalize_fx_path(r"\art\fx\particles\foo.prt", "/resources/art/fx/particles")
@@ -3357,5 +3485,65 @@ EmitSpec=fx_smoke.prt
         let hsb = HsbPerlinColorParameter::default();
         let rgba = hsb.get(0.5, Some([0.1, 0.2, 0.3]));
         assert!((rgba[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_model_fade_out_projector_fields_and_ignores_retired_lists() {
+        let xml = r#"<nodeWClasses><marshalData><node id='0'>
+            <f name='_fxMasterGroup'>
+                <f name='_fxMultiTargetBehavior'>CHAINED</f>
+            </f>
+            <f name='_fxModelList'><e>
+                <f name='_fxName'>m1</f>
+                <f name='_fxFadeOutOnFxStop'>true</f>
+                <f name='_fxAmbientType'>STAGE</f>
+                <f name='_fxHowToStartModel'>FADEIN</f>
+                <f name='_fxHowToStopModel'>FADEOUT</f>
+            </e></f>
+            <f name='_fxProjectorList'><e>
+                <f name='_fxName'>p1</f>
+                <f name='_fxProjectionShape'>STATICCUBE_PLANAR</f>
+                <f name='_fxProjectionType'>ALPHABLEND</f>
+                <f name='_fxHowToStart'>FADEIN</f>
+                <f name='_fxHowToStop'>FADEOUT</f>
+                <f name='_fxProjectOnModelsInFxOnly'>true</f>
+                <f name='_fxProjectionTexture_layer1'>\art\fx\tex\l1.dds</f>
+                <f name='_fxBlendMode_layer1'>MULT</f>
+            </e></f>
+            <f name='_fxList'>
+                <e><f name='_fxName'>g_seq</f><f name='_fxMultiTargetBehavior'>SEQUENCE</f></e>
+                <e><f name='_fxName'>g_spr</f><f name='_fxMultiTargetBehavior'>SPREAD</f></e>
+            </f>
+            <f name='_fxAnimationCmdList'><e><f name='_fxName'>retired</f></e></f>
+            <f name='_fxFlareList'><e><f name='_fxName'>retired</f></e></f>
+            <f name='_fxMirrorList'><e><f name='_fxName'>retired</f></e></f>
+            <f name='_fxZapList'><e><f name='_fxName'>retired</f></e></f>
+        </node></marshalData></nodeWClasses>"#;
+        let parsed = read_fxspec_xml(xml.as_bytes()).unwrap();
+        assert_eq!(parsed.multi_target_mode(), MultiTargetBehavior::Chained);
+        assert_eq!(parsed.models.len(), 1);
+        assert!(parsed.models[0].fade_out_on_fx_stop);
+        assert_eq!(parsed.models[0].ambient_type, "STAGE");
+        assert_eq!(parsed.models[0].how_to_start, "FADEIN");
+        assert_eq!(parsed.models[0].how_to_stop, "FADEOUT");
+
+        assert_eq!(parsed.projectors.len(), 1);
+        let p = &parsed.projectors[0];
+        assert_eq!(p.projection_shape, "STATICCUBE_PLANAR");
+        assert_eq!(p.projection_type, "ALPHABLEND");
+        assert!(!p.additive);
+        assert_eq!(p.how_to_start, "FADEIN");
+        assert_eq!(p.how_to_stop, "FADEOUT");
+        assert!(p.project_on_models_in_fx_only);
+        assert_eq!(p.layer1.as_ref().unwrap().blend_mode, "MULT");
+
+        assert_eq!(parsed.groups.len(), 2);
+        assert_eq!(parsed.groups[0].multi_target_mode(), MultiTargetBehavior::Sequence);
+        assert_eq!(parsed.groups[1].multi_target_mode(), MultiTargetBehavior::Spread);
+
+        assert!(parsed.animation_cmds.is_empty());
+        assert!(parsed.flares.is_empty());
+        assert!(parsed.mirrors.is_empty());
+        assert!(parsed.zaps.is_empty());
     }
 }

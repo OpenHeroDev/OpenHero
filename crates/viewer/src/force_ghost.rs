@@ -173,8 +173,26 @@ enum SavedGhostMat {
 #[derive(Resource, Default)]
 pub struct ForceGhostCache(HashMap<bevy::asset::UntypedAssetId, Handle<ForceGhostMaterial>>);
 
+impl crate::upgrades::ForgetMaterials for ForceGhostCache {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|id, _| {
+            id.try_typed::<StandardMaterial>()
+                .map_or(true, |id| !gone.contains(&id))
+        });
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct StealthCache(HashMap<bevy::asset::UntypedAssetId, Handle<ForceGhostMaterial>>);
+
+impl crate::upgrades::ForgetMaterials for StealthCache {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|id, _| {
+            id.try_typed::<StandardMaterial>()
+                .map_or(true, |id| !gone.contains(&id))
+        });
+    }
+}
 
 #[derive(Component)]
 struct ForceGhostCaptureCamera;
@@ -261,7 +279,9 @@ impl Plugin for ForceGhostPlugin {
                     sync_force_ghost_settings,
                     sync_force_ghost_capture_camera,
                 ),
-            );
+            )
+            .add_systems(PostUpdate, crate::upgrades::prune::<ForceGhostCache>)
+            .add_systems(PostUpdate, crate::upgrades::prune::<StealthCache>);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -314,7 +334,8 @@ fn extract_character_maps(
     if let Some(m) = std_m {
         let s = std_mats.get(&m.0);
         let tex = s.and_then(|s| s.base_color_texture.clone());
-        let gloss = s.and_then(|s| s.metallic_roughness_texture.clone());
+        let gloss = crate::uber::world_gloss(m.0.id())
+            .or_else(|| s.and_then(|s| s.metallic_roughness_texture.clone()));
         Some((
             SavedGhostMat::Standard(m.0.clone()),
             m.0.id().untyped(),

@@ -181,6 +181,16 @@ pub struct Context {
     /// Another run of the same script already played for the same use of
     /// the ability (another target of the same area attack).
     pub same_appearance_played: bool,
+    /// Effect hue override passed from the ability, mount, or debug settings (`fxHueOverride`).
+    pub fx_hue_override: Option<String>,
+    /// Caster's equipped primary melee weapon crystal hue name (slot 5).
+    pub caster_primary_melee_hue: Option<String>,
+    /// Caster's equipped secondary melee weapon crystal hue name (slot 3).
+    pub caster_secondary_melee_hue: Option<String>,
+    /// Caster's equipped primary ranged weapon crystal hue name (slot 2).
+    pub caster_primary_ranged_hue: Option<String>,
+    /// Caster's equipped secondary ranged weapon crystal hue name (slot 4).
+    pub caster_secondary_ranged_hue: Option<String>,
 }
 
 /// What a step asks the caller to do.
@@ -275,6 +285,159 @@ impl Run {
     /// Adds the combat result of one hit this appearance shows.
     pub fn add_result(&mut self, result: EffResult) {
         self.results.push(result);
+    }
+
+    /// Reads a script variable set by `SetVar` or `Roll` (case-insensitive).
+    pub fn var(&self, name: &str) -> Option<&str> {
+        self.vars
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Resolves the effect hue name for a `PlayFX` or `PlayProjectile` command.
+    ///
+    /// Checks static `PlayFx.params` (`fxHueOverride`, `dynFxHueOverride`,
+    /// `fxHueColor`, `HueColor`, `WEAPONCOLOR`), expands script `SetVar` / `Roll`
+    /// variable values, resolves `PlayFx.implicit_bindings` weapon crystal data
+    /// (`PrimaryMeleeData`, `SecondaryMeleeData`, `PrimaryRangedData`,
+    /// `SecondaryRangedData`), and falls back to `Context.fx_hue_override` or an
+    /// explicit weapon-slot `fx_caster_role`.
+    pub fn resolve_play_fx_hue(&self, cmd: &epp::PlayFx, ctx: &Context) -> Option<String> {
+        let expand_var = |raw: &str| -> String {
+            let trimmed = raw.trim();
+            if let Some(var_key) = trimmed.strip_prefix('$').or_else(|| trimmed.strip_prefix('@')) {
+                if let Some(v) = self.var(var_key) {
+                    return v.trim().to_string();
+                }
+            }
+            if let Some(v) = self.var(trimmed) {
+                return v.trim().to_string();
+            }
+            trimmed.to_string()
+        };
+
+        for key in [
+            "fxHueOverride",
+            "dynFxHueOverride",
+            "fxHueColor",
+            "HueColor",
+            "WEAPONCOLOR",
+        ] {
+            if let Some((_, raw)) = cmd
+                .params
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            {
+                let val = expand_var(raw);
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+
+        let implicit_hue = |var: epp::ImplicitVar| -> Option<&str> {
+            match var {
+                epp::ImplicitVar::PrimaryMeleeData => ctx.caster_primary_melee_hue.as_deref(),
+                epp::ImplicitVar::SecondaryMeleeData => ctx.caster_secondary_melee_hue.as_deref(),
+                epp::ImplicitVar::PrimaryRangedData => ctx.caster_primary_ranged_hue.as_deref(),
+                epp::ImplicitVar::SecondaryRangedData => ctx.caster_secondary_ranged_hue.as_deref(),
+                _ => None,
+            }
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        };
+
+        for (name, var) in &cmd.implicit_bindings {
+            let is_hue_key = name.eq_ignore_ascii_case("WEAPONCOLOR")
+                || name.eq_ignore_ascii_case("fxHueOverride")
+                || name.eq_ignore_ascii_case("dynFxHueOverride")
+                || name.eq_ignore_ascii_case("fxHueColor")
+                || name.eq_ignore_ascii_case("HueColor")
+                || matches!(
+                    var,
+                    epp::ImplicitVar::PrimaryMeleeData
+                        | epp::ImplicitVar::SecondaryMeleeData
+                        | epp::ImplicitVar::PrimaryRangedData
+                        | epp::ImplicitVar::SecondaryRangedData
+                );
+            if is_hue_key {
+                if let Some(h) = implicit_hue(*var) {
+                    return Some(h.to_string());
+                }
+            }
+        }
+
+        if let Some(h) = ctx
+            .fx_hue_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(h.to_string());
+        }
+
+        match cmd.fx_caster_role {
+            Some(epp::ActorRole::CasterPrimaryMelee) => ctx.caster_primary_melee_hue.clone(),
+            Some(epp::ActorRole::CasterSecondaryMelee) => ctx.caster_secondary_melee_hue.clone(),
+            Some(epp::ActorRole::CasterPrimaryRanged) => ctx.caster_primary_ranged_hue.clone(),
+            Some(epp::ActorRole::CasterSecondaryRanged) => ctx.caster_secondary_ranged_hue.clone(),
+            _ => None,
+        }
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    }
+
+    /// Resolves `PlayFx.params` and weapon crystal `implicit_bindings` into concrete
+    /// dynamic-data `(key, value)` pairs for `ResolvedFx::apply_params`.
+    pub fn resolve_play_fx_params(&self, cmd: &epp::PlayFx, ctx: &Context) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(cmd.params.len() + cmd.implicit_bindings.len() + 1);
+        for (k, v) in &cmd.params {
+            let trimmed = v.trim();
+            let resolved = if let Some(var_key) = trimmed
+                .strip_prefix('$')
+                .or_else(|| trimmed.strip_prefix('@'))
+            {
+                self.var(var_key)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.clone())
+            } else {
+                v.clone()
+            };
+            out.push((k.clone(), resolved));
+        }
+        for (name, var) in &cmd.implicit_bindings {
+            let color = match var {
+                epp::ImplicitVar::PrimaryMeleeData => ctx.caster_primary_melee_hue.as_deref(),
+                epp::ImplicitVar::SecondaryMeleeData => ctx.caster_secondary_melee_hue.as_deref(),
+                epp::ImplicitVar::PrimaryRangedData => ctx.caster_primary_ranged_hue.as_deref(),
+                epp::ImplicitVar::SecondaryRangedData => ctx.caster_secondary_ranged_hue.as_deref(),
+                _ => None,
+            };
+            if let Some(c) = color.map(str::trim).filter(|s| !s.is_empty()) {
+                out.push((name.clone(), c.to_ascii_uppercase()));
+            }
+        }
+        if let Some(h) = self.resolve_play_fx_hue(cmd, ctx) {
+            if !out
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("fxHueOverride"))
+            {
+                out.push(("fxHueOverride".to_string(), h));
+            }
+        }
+        out
+    }
+
+    /// Looks up the `fxhuecolors.tbl` hue curve for a `PlayFX` / `PlayProjectile` command.
+    pub fn play_fx_hue_curve<'a>(
+        &self,
+        cmd: &epp::PlayFx,
+        ctx: &Context,
+        table: &'a crate::fx_hue::FxHueTable,
+    ) -> Option<&'a fmt_swtor::fxspec::Curve<[f32; 4]>> {
+        let name = self.resolve_play_fx_hue(cmd, ctx)?;
+        table.get(&name)
     }
 
     /// The result the script is on. Until a result arrives, the script sees
@@ -821,5 +984,67 @@ mod tests {
         assert!(run.caster_note(&s, &Context::default(), 7).is_empty());
         // The untriggered step does not run again.
         assert!(run.executed(1));
+    }
+
+    #[test]
+    fn resolves_play_fx_and_projectile_hue_sources() {
+        let mut fx_override = fx(1);
+        fx_override
+            .params
+            .push(("fxHueOverride".into(), "$picked_hue".into()));
+
+        let mut fx_ranged = fx(2);
+        fx_ranged.projectile_speed = Some(4.0);
+        fx_ranged
+            .implicit_bindings
+            .push(("WEAPONCOLOR".into(), epp::ImplicitVar::PrimaryRangedData));
+
+        let mut fx_ctx_fallback = fx(3);
+        fx_ctx_fallback.fx_caster_role = Some(epp::ActorRole::CasterSecondaryMelee);
+
+        let s = Script {
+            steps: 3,
+            set_vars: vec![epp::SetVarCmd {
+                var_name: "picked_hue".into(),
+                value: "AMETHYST".into(),
+                step: 1,
+            }],
+            effects: vec![fx_override.clone(), fx_ranged.clone(), fx_ctx_fallback.clone()],
+            ..Default::default()
+        };
+        let mut run = Run::new(&s);
+        let ctx = Context {
+            caster_primary_ranged_hue: Some("red".into()),
+            caster_secondary_melee_hue: Some("green".into()),
+            fx_hue_override: Some("blue".into()),
+            ..Default::default()
+        };
+        run.start(&s, &ctx);
+
+        assert_eq!(
+            run.resolve_play_fx_hue(&fx_override, &ctx).as_deref(),
+            Some("AMETHYST")
+        );
+        assert_eq!(
+            run.resolve_play_fx_hue(&fx_ranged, &ctx).as_deref(),
+            Some("red")
+        );
+        let ranged_params = run.resolve_play_fx_params(&fx_ranged, &ctx);
+        assert!(ranged_params
+            .iter()
+            .any(|(k, v)| k == "WEAPONCOLOR" && v == "RED"));
+
+        // Context.fx_hue_override takes precedence over generic slot fallback.
+        assert_eq!(
+            run.resolve_play_fx_hue(&fx_ctx_fallback, &ctx).as_deref(),
+            Some("blue")
+        );
+        let mut ctx_no_override = ctx.clone();
+        ctx_no_override.fx_hue_override = None;
+        assert_eq!(
+            run.resolve_play_fx_hue(&fx_ctx_fallback, &ctx_no_override)
+                .as_deref(),
+            Some("green")
+        );
     }
 }

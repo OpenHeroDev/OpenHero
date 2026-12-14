@@ -6,6 +6,8 @@ The audit used three sources. The first is the clean-room specifications in this
 
 ## Status
 
+See [FX-COMBAT-PARITY-AUDIT-2026-12-14.md](FX-COMBAT-PARITY-AUDIT-2026-12-14.md) for the full 2026-12-14 combat visual effects parity audit, shader and Fresnel contracts, body and plane attachment fixes, and landed milestone repairs (`M1` through `M4`) on `fix/combat-fx-parity`.
+
 Items 1 and S1 to S8 were addressed after this audit. Abilities now play their effects through a live appearance script runner, and the server-side sub-effect conditions choose which scripts play. The fixed "use" and "hit" lists, the hand-written name tests and `epp_runtime.rs` are gone. `FX-SCRIPT-RUNNER-PLAN.md` gives the current state and the paths that remain. The rest of this audit describes the program as it was on 2026-12-09.
 
 ## Summary

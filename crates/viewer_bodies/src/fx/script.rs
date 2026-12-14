@@ -119,7 +119,9 @@ fn weapon_bone(role: Option<fmt_swtor::gom::epp::ActorRole>) -> Option<&'static 
     use fmt_swtor::gom::epp::ActorRole;
     match role? {
         ActorRole::CasterPrimaryMelee => Some("fx_saber"),
+        ActorRole::CasterSecondaryMelee => Some("fx_saber_offhand"),
         ActorRole::CasterPrimaryRanged => Some("fx_muzzle"),
+        ActorRole::CasterSecondaryRanged => Some("fx_muzzle_offhand"),
         _ => None,
     }
 }

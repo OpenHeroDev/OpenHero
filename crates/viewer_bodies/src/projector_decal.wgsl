@@ -39,7 +39,7 @@
 //   - `box_falloff == 1u`: 2D UV planar bounds
 //   - `box_falloff == 2u`: 3D inverse-projection box
 //   - `box_falloff == 3u`: 3D cylindrical volume
-// - Optional 3-stop GPU hue ramp
+// - Optional 4-stop GPU hue ramp
 // - Dual-layer compositing (`Projection_Dual_Planar_ADD`, `ALPHABLEND`, `MULT`)
 // - Luminance / alpha discard threshold (1/128)
 
@@ -62,6 +62,7 @@ struct ProjectorDecalUniform {
     hue0: vec4<f32>,
     hue1: vec4<f32>,
     hue2: vec4<f32>,
+    hue3: vec4<f32>,
     world_to_proj: mat4x4<f32>,
     layer1_blend_mode: u32,
     layer1_use_hue_ramp: u32,
@@ -72,6 +73,7 @@ struct ProjectorDecalUniform {
     layer1_hue0: vec4<f32>,
     layer1_hue1: vec4<f32>,
     layer1_hue2: vec4<f32>,
+    layer1_hue3: vec4<f32>,
     fresnel1: vec4<f32>,
     angle0: vec4<f32>,
     angle1: vec4<f32>,
@@ -86,14 +88,18 @@ var layer1_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(103)
 var layer1_sampler: sampler;
 
-fn eval_hue_3stop(rgb: vec3<f32>, h0: vec4<f32>, h1: vec4<f32>, h2: vec4<f32>) -> vec3<f32> {
+fn eval_hue_4stop(
+    rgb: vec3<f32>,
+    h0: vec4<f32>,
+    h1: vec4<f32>,
+    h2: vec4<f32>,
+    h3: vec4<f32>,
+) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
-    let span0 = max(h1.w - h0.w, 0.0001);
-    let span1 = max(h2.w - h1.w, 0.0001);
-    let t0 = clamp((lum - h0.w) / span0, 0.0, 1.0);
-    let t1 = clamp((lum - h1.w) / span1, 0.0, 1.0);
-    let low = mix(h0.rgb, h1.rgb, t0);
-    return mix(low, h2.rgb, t1);
+    let t0 = clamp((lum - h0.w) / max(h1.w - h0.w, 0.0001), 0.0, 1.0);
+    let t1 = clamp((lum - h1.w) / max(h2.w - h1.w, 0.0001), 0.0, 1.0);
+    let t2 = clamp((lum - h2.w) / max(h3.w - h2.w, 0.0001), 0.0, 1.0);
+    return mix(mix(h0.rgb, h1.rgb, t0), mix(h2.rgb, h3.rgb, t2), t1);
 }
 
 /// Feather over the outer quarter of the projector volume.
@@ -125,8 +131,11 @@ fn fragment(
     let v = normalize(view.world_position - vertex_output.world_position.xyz);
     let ndv = dot(n, v);
 
-    // Surface normal along the projector axis, absolute when two-sided.
-    let n_proj = (proj_ext.world_to_proj * vec4<f32>(n, 0.0)).xyz;
+    // Surface normal along the projector axis, normalized in projector space,
+    // absolute when two-sided.
+    let n_proj_raw = (proj_ext.world_to_proj * vec4<f32>(n, 0.0)).xyz;
+    let n_proj_len = length(n_proj_raw);
+    let n_proj = select(vec3<f32>(0.0, 0.0, 1.0), n_proj_raw / n_proj_len, n_proj_len > 1e-5);
     let nz = select(n_proj.z, abs(n_proj.z), proj_ext.project_two_sided != 0u);
 
     // Volume feather, and the planar form measured in sprite UVs.
@@ -150,10 +159,11 @@ fn fragment(
     let fres0 = clamp(ndv * (proj_ext.fresnel_facing - proj_ext.fresnel_edge) + proj_ext.fresnel_edge, 0.0, 1.0);
     var layer0 = out.color.rgb;
     if proj_ext.use_hue_ramp != 0u {
-        layer0 = eval_hue_3stop(layer0, proj_ext.hue0, proj_ext.hue1, proj_ext.hue2);
+        layer0 = eval_hue_4stop(layer0, proj_ext.hue0, proj_ext.hue1, proj_ext.hue2, proj_ext.hue3);
     }
-    let weight0 = fres0 * box * angle_term(proj_ext.angle0, nz) * proj_ext.intensity;
-    layer0 = layer0 * weight0;
+    let geom0 = fres0 * box * angle_term(proj_ext.angle0, nz);
+    layer0 = layer0 * geom0 * proj_ext.intensity;
+    let layer0_alpha = out.color.a * geom0;
 
     // Layer 1.
     var layer1 = vec3<f32>(0.0);
@@ -164,7 +174,13 @@ fn fragment(
         var s1 = textureSample(layer1_tex, layer1_sampler, uv1);
         if proj_ext.layer1_use_hue_ramp != 0u {
             s1 = vec4<f32>(
-                eval_hue_3stop(s1.rgb, proj_ext.layer1_hue0, proj_ext.layer1_hue1, proj_ext.layer1_hue2),
+                eval_hue_4stop(
+                    s1.rgb,
+                    proj_ext.layer1_hue0,
+                    proj_ext.layer1_hue1,
+                    proj_ext.layer1_hue2,
+                    proj_ext.layer1_hue3,
+                ),
                 s1.a,
             );
         }
@@ -181,22 +197,22 @@ fn fragment(
         if proj_ext.layer1_blend_mode == 0u {
             // ADD: the two weighted layers sum, and the output is clipped by
             // luminance rather than alpha.
-            out.color = vec4<f32>(layer0 + layer1, max(out.color.a, layer1_alpha));
+            out.color = vec4<f32>(layer0 + layer1, max(layer0_alpha, layer1_alpha));
             clip_on_luma = true;
         } else if proj_ext.layer1_blend_mode == 1u {
             // ALPHABLEND: layer 1 goes over the weighted layer 0 by its
             // weighted alpha, in colour and in alpha.
             out.color = vec4<f32>(
                 mix(layer0, layer1, layer1_alpha),
-                mix(out.color.a, 1.0, layer1_alpha),
+                mix(layer0_alpha, 1.0, layer1_alpha),
             );
         } else {
             // MULT: the two weighted layers multiply, alpha included, so the
             // layer stays where both of them are lit.
-            out.color = vec4<f32>(layer0 * layer1, out.color.a * layer1_alpha);
+            out.color = vec4<f32>(layer0 * layer1, layer0_alpha * layer1_alpha);
         }
     } else {
-        out.color = vec4<f32>(layer0, out.color.a);
+        out.color = vec4<f32>(layer0, layer0_alpha);
     }
 
     if clip_on_luma {
