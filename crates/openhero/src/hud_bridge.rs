@@ -267,6 +267,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     ends: a.ends as i64,
                     length: (a.ends - a.started) as i64,
                     channel: matches!(a.activation, swtor_prep::combat::Activation::Channel { .. }),
+                    interruptible: def.interruptible,
                 })
             })
             // Using an object fills the player's cast bar for its use time,
@@ -281,6 +282,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     ends: ch.ends_ms as i64,
                     length: (ch.ends_ms - ch.started_ms) as i64,
                     channel: false,
+                    interruptible: false,
                 })
             }),
             cast_end_outcome,

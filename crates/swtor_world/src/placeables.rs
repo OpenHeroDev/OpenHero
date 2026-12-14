@@ -28,6 +28,7 @@ use crate::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, placement_turn};
 /// them.
 const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
 const PLC_START_STATE: u64 = 0x4000_0004_ac42_18f0;
+const PLC_DISTURBED_STATE: u64 = 0x4000_000a_72fe_543f;
 const DYN_OBJECT_LIST: u64 = 0x4000_0004_950f_607a;
 const DYN_VISUAL: u64 = 0x4000_0004_961d_7511;
 const DYN_POSITION: u64 = 0x4000_0004_950f_6075;
@@ -36,6 +37,9 @@ const DYN_SCALE: u64 = 0x4000_0004_950f_6077;
 const DYN_OBJECT_STATES: u64 = 0x4000_0043_b5e2_c372;
 const DYN_STATE_NAMES: u64 = 0x4000_0004_950f_607c;
 const PLC_INTERACT_ABILITY: u64 = 0x4000_000a_1d6b_4924;
+const PLC_LOOT_ABILITY: u64 = 0x4000_000a_2d7b_8777;
+const PLC_LOOT_PACKAGE: u64 = 0x4000_0009_ae2f_555b;
+const PLC_LOOT_LEVEL: u64 = 0x4000_0005_8368_38f1;
 const PLC_CATEGORY: u64 = 0x4000_0011_81e3_0207;
 const PLC_LOCALIZED_NAME: u64 = 0x4000_0013_a787_ee87;
 const PLC_STR_ID: u64 = 0x4000_0011_5ce8_7488;
@@ -78,8 +82,34 @@ pub struct PlaceableInfo {
     pub elevator_package: Option<i64>,
 }
 
+/// Returns true when a placeable record name refers to a door, gate, or airlock.
+pub fn is_door_record(record_name: &str) -> bool {
+    let lower = record_name.to_ascii_lowercase();
+    lower.contains("door") || lower.contains("gate") || lower.contains("airlock")
+}
+
+/// Returns true when a placeable record name refers to an energy barrier or forcefield.
+pub fn is_barrier_record(record_name: &str) -> bool {
+    let lower = record_name.to_ascii_lowercase();
+    lower.contains("barrier")
+        || lower.contains("forcefield")
+        || lower.contains("phase_wall")
+        || lower.contains("story_gate")
+}
+
+/// Returns true when a `plc.` prototype carries loot container fields
+/// (`plcAbilitySpecOnLoot`, `plcdynLootPackage`, or `plcdynLootLevel`).
+pub fn has_loot_data(source: &dyn PrototypeSource, record_name: &str) -> bool {
+    let Ok(fields) = source.fields_by_name(record_name) else {
+        return false;
+    };
+    field(&fields, PLC_LOOT_ABILITY).is_some()
+        || field(&fields, PLC_LOOT_PACKAGE).is_some()
+        || field(&fields, PLC_LOOT_LEVEL).is_some()
+}
+
 /// Extracts interactive placeable metadata from area spawners and `plc.` GOM
-/// prototypes (doors, terminals, consoles, mission objects).
+/// prototypes (doors, barriers, terminals, consoles, loot chests, mission objects).
 pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Vec<PlaceableInfo> {
     let mut out = Vec::new();
     let mut scripts: HashMap<u64, Option<Arc<crate::hydra::Script>>> = HashMap::new();
@@ -92,14 +122,19 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
         };
         let model = field(fields, PLC_MODEL).and_then(as_text).unwrap_or("");
         let is_dynamic = model.starts_with("dyn.");
-        let lower = rec_name.to_ascii_lowercase();
-        let is_door = lower.contains("door") || lower.contains("gate") || lower.contains("airlock");
+        let is_door = is_door_record(rec_name);
+        let is_barrier = is_barrier_record(rec_name);
         let category = field(fields, PLC_CATEGORY).and_then(|v| match v {
             Value::Int(n) | Value::Enum(n) => Some(*n),
             _ => None,
         });
         let has_interact_ability = field(fields, PLC_INTERACT_ABILITY).is_some();
-        let ability_id = match field(fields, PLC_INTERACT_ABILITY) {
+        let has_loot_ability = field(fields, PLC_LOOT_ABILITY).is_some();
+        let has_loot_package =
+            field(fields, PLC_LOOT_PACKAGE).is_some() || field(fields, PLC_LOOT_LEVEL).is_some();
+        let ability_id = match field(fields, PLC_INTERACT_ABILITY)
+            .or_else(|| field(fields, PLC_LOOT_ABILITY))
+        {
             Some(Value::Ref(id)) => Some(*id),
             _ => None,
         };
@@ -127,6 +162,9 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
                 .clone(),
             _ => None,
         };
+        let has_on_loot = script
+            .as_ref()
+            .is_some_and(|s| s.event_named("On Loot").is_some());
         let string_id = field(fields, PLC_LOCALIZED_NAME).and_then(|v| {
             let Value::Map(entries) = v else {
                 return None;
@@ -148,14 +186,22 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
             })
         });
         let elevator_package = crate::elevators::package_of(fields);
-        if has_interact_ability || is_door || category.is_some() || elevator_package.is_some() {
+        if has_interact_ability
+            || has_loot_ability
+            || has_loot_package
+            || has_on_loot
+            || is_door
+            || is_barrier
+            || category.is_some()
+            || elevator_package.is_some()
+        {
             out.push(PlaceableInfo {
                 record: rec_name.clone(),
                 position: spawner.position,
                 is_dynamic,
-                is_door,
+                is_door: is_door || is_barrier,
                 category,
-                has_interact_ability,
+                has_interact_ability: has_interact_ability || has_loot_ability,
                 string_id,
                 use_ms,
                 destroys,
@@ -252,15 +298,110 @@ pub fn placeable_loops(
 /// through).
 pub const FIXED_PLACEABLE_ROOM: &str = "placeables_fixed";
 
+/// The room name of a toggleable door or barrier leaf (`dyn.` visual that
+/// shows while closed/blocking): included in walking collision and toggled via
+/// `Collision::set_instance_active`.
+pub const TOGGLEABLE_PLACEABLE_ROOM: &str = "placeables_toggleable";
+
+/// The room name of an alternate-state (`Open` / `Disturbed` / `FusionCut`)
+/// dynamic placeable visual: drawn when open, never blocks walking while closed.
+pub const ALT_PLACEABLE_ROOM: &str = "placeables_alt";
+
 /// Whether walking collides with a placed model. Everything a room file
-/// places collides, and so does a placeable with one fixed model. A
-/// placeable drawn from a `dyn.` record does not: doors are those, the game
-/// opens a door as the player comes to it, and the viewer does not read
-/// door states yet, so a closed door would wall the player in. [verify]
-/// which `dyn.` placeables block the player in the game, once door states
-/// are read.
+/// places collides, a placeable with one fixed model collides, and
+/// toggleable door/barrier leaves collide (so `Collision::set_instance_active`
+/// can enable/disable them as doors open and close). Non-blocking dynamic
+/// props, moving path placeables, and open-state alternate meshes do not.
 pub fn blocks_walking(placed: &Placed) -> bool {
-    placed.room != PLACEABLE_ROOM && placed.room != MOVING_PLACEABLE_ROOM
+    !matches!(
+        placed.room.as_str(),
+        PLACEABLE_ROOM | MOVING_PLACEABLE_ROOM | ALT_PLACEABLE_ROOM
+    )
+}
+
+/// Dynamic state metadata decoded from a `plc.` record and its `dyn.` model.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynamicPlaceableSpec {
+    pub start_state: Option<String>,
+    pub disturbed_state: Option<String>,
+    pub states: Vec<String>,
+}
+
+impl DynamicPlaceableSpec {
+    /// Initial state name for a newly placed dynamic placeable: `plcdynStartState`,
+    /// falling back to `plcdynDisturbedState`, then the first state in `DYN_STATE_NAMES`.
+    pub fn initial_state(&self) -> Option<&str> {
+        self.start_state
+            .as_deref()
+            .or(self.disturbed_state.as_deref())
+            .or_else(|| self.states.first().map(String::as_str))
+    }
+}
+
+/// Maps a dynamic placeable state name to whether a door/barrier blocks walking.
+/// Returns `Some(false)` for open/non-blocking states, `Some(true)` for closed/locked/active
+/// states, and `None` when the state name does not specify door blocking.
+pub fn state_is_closed_for(record_name: &str, state: &str) -> Option<bool> {
+    let lower = state.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "open" | "opened" | "disturbed" | "destroyed" | "inactive" | "hidden" | "fusioncut" => {
+            Some(false)
+        }
+        "closed" | "locked" | "active" => Some(true),
+        "off" if is_barrier_record(record_name) => Some(false),
+        "on" if is_barrier_record(record_name) => Some(true),
+        _ => None,
+    }
+}
+
+fn non_empty_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(as_text)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn dyn_state_names(dynamic: &Fields) -> Vec<String> {
+    let Some(Value::Map(entries)) = field(dynamic, DYN_STATE_NAMES) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, _) in entries {
+        if let Some(name) = non_empty_text(Some(key))
+            && !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Reads `plcdynStartState`, `plcdynDisturbedState`, and any state names from
+/// the referenced `dyn.` record onto [`DynamicPlaceableSpec`].
+pub fn dynamic_placeable_spec(
+    source: &dyn PrototypeSource,
+    record: &Fields,
+) -> DynamicPlaceableSpec {
+    let start_state = non_empty_text(field(record, PLC_START_STATE));
+    let disturbed_state = non_empty_text(field(record, PLC_DISTURBED_STATE));
+    let mut states = Vec::new();
+    if let Some(model) = non_empty_text(field(record, PLC_MODEL))
+        && model.starts_with("dyn.")
+        && let Ok(dynamic) = source.fields_by_name(&model)
+    {
+        states = dyn_state_names(&dynamic);
+    }
+    for extra in [&start_state, &disturbed_state].into_iter().flatten() {
+        if !states.iter().any(|s| s.eq_ignore_ascii_case(extra)) {
+            states.push(extra.clone());
+        }
+    }
+    DynamicPlaceableSpec {
+        start_state,
+        disturbed_state,
+        states,
+    }
 }
 
 /// One model a placeable shows: its path, and its offset, turn and scale
@@ -276,14 +417,48 @@ pub struct Visual {
     pub scale: [f32; 3],
 }
 
-/// The models a `plc.` record shows when it first appears. A record whose
-/// `plcModel` is a model path gives that one model. A record whose
-/// `plcModel` names a `dyn.` record gives the `.gr2` visuals of that record
-/// which show in the start state. Lights, effects and sounds in a `dyn.`
-/// record are left out, because only models are drawn here.
-pub fn placeable_visuals(
+/// Role of one placed visual mesh belonging to a placeable spawner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualRole {
+    /// Fixed static model or permanent doorframe shown in both closed and open states.
+    Permanent,
+    /// Closed-state door leaf or barrier shown only while closed/blocking.
+    ClosedOnly,
+    /// Alternate-state mesh shown only while open/disturbed.
+    OpenOnly,
+    /// Non-toggleable `dyn.` visual (terminals, tables, props).
+    DynamicProp,
+}
+
+/// Metadata linking one `Placed` entry produced by [`placeable_models_with_placements`]
+/// back to its spawner, record, role, and initial closed state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceablePlacement {
+    pub record: String,
+    pub spawner_position: [f32; 3],
+    pub role: VisualRole,
+    pub initial_closed: bool,
+    pub initial_locked: bool,
+}
+
+fn visual_from_object(object: &Value) -> Option<Visual> {
+    let path = object_field(object, DYN_VISUAL).and_then(as_text)?;
+    path.to_ascii_lowercase().ends_with(".gr2").then_some(())?;
+    Some(Visual {
+        path: path.to_string(),
+        offset: vec3(object, DYN_POSITION).unwrap_or([0.0; 3]),
+        rotation: vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]),
+        scale: vec3(object, DYN_SCALE).unwrap_or([1.0; 3]),
+    })
+}
+
+/// The `.gr2` models a `plc.` record shows in `state_name` (or its initial state
+/// when `state_name` is `None`: `plcdynStartState`, then `plcdynDisturbedState`,
+/// then the `dyn.` record's first state).
+pub fn placeable_visuals_for_state(
     source: &dyn PrototypeSource,
     record: &Fields,
+    state_name: Option<&str>,
 ) -> Result<Vec<Visual>, String> {
     let model = field(record, PLC_MODEL)
         .and_then(as_text)
@@ -298,37 +473,220 @@ pub fn placeable_visuals(
         }]);
     }
     let dynamic = source.fields_by_name(model)?;
-    let start = field(record, PLC_START_STATE)
-        .and_then(as_text)
+    let target_state = state_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| non_empty_text(field(record, PLC_START_STATE)))
+        .or_else(|| non_empty_text(field(record, PLC_DISTURBED_STATE)))
         .or_else(|| first_state(&dynamic));
     let list =
         field(&dynamic, DYN_OBJECT_LIST).ok_or_else(|| format!("{model} lists no visuals"))?;
     Ok(rows(list)
         .into_iter()
-        .filter(|object| shows_in(object, start.as_deref()))
-        .filter_map(|object| {
-            let path = object_field(object, DYN_VISUAL).and_then(as_text)?;
-            path.to_ascii_lowercase().ends_with(".gr2").then_some(())?;
-            Some(Visual {
-                path: path.to_string(),
-                offset: vec3(object, DYN_POSITION).unwrap_or([0.0; 3]),
-                rotation: vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]),
-                scale: vec3(object, DYN_SCALE).unwrap_or([1.0; 3]),
-            })
-        })
+        .filter(|object| shows_in(object, target_state.as_deref()))
+        .filter_map(visual_from_object)
         .collect())
 }
 
-/// Every model the area's placeable spawners show, placed in the area. A
-/// spawner whose record or model cannot be had is named in the second list.
-pub fn placeable_models(
+/// The models a `plc.` record shows when it first appears. A record whose
+/// `plcModel` is a model path gives that one model. A record whose
+/// `plcModel` names a `dyn.` record gives the `.gr2` visuals of that record
+/// which show in the start state. Lights, effects and sounds in a `dyn.`
+/// record are left out, because only models are drawn here.
+pub fn placeable_visuals(
+    source: &dyn PrototypeSource,
+    record: &Fields,
+) -> Result<Vec<Visual>, String> {
+    placeable_visuals_for_state(source, record, None)
+}
+
+fn is_toggleable_door_or_barrier(record_name: &str, spec: &DynamicPlaceableSpec) -> bool {
+    if is_door_record(record_name) || is_barrier_record(record_name) {
+        return true;
+    }
+    spec.states
+        .iter()
+        .chain(spec.start_state.iter())
+        .chain(spec.disturbed_state.iter())
+        .any(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "open" | "opened" | "closed" | "locked" | "fusioncut"
+            )
+        })
+}
+
+fn pick_state_matching(
+    record_name: &str,
+    spec: &DynamicPlaceableSpec,
+    want_closed: bool,
+) -> Option<String> {
+    let candidates = [spec.start_state.as_deref(), spec.disturbed_state.as_deref()]
+        .into_iter()
+        .flatten()
+        .chain(spec.states.iter().map(String::as_str));
+    let preferred: &[&str] = if want_closed {
+        &["closed", "locked", "active", "on"]
+    } else {
+        &[
+            "open",
+            "opened",
+            "disturbed",
+            "fusioncut",
+            "destroyed",
+            "inactive",
+            "hidden",
+            "off",
+        ]
+    };
+    for pref in preferred {
+        for cand in candidates.clone() {
+            if cand.trim().eq_ignore_ascii_case(pref)
+                && state_is_closed_for(record_name, cand) == Some(want_closed)
+            {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|cand| state_is_closed_for(record_name, cand) == Some(want_closed))
+        .map(str::to_string)
+}
+
+fn role_visuals_for_placeable(
+    source: &dyn PrototypeSource,
+    record_name: &str,
+    record: &Fields,
+) -> Result<(Vec<(Visual, VisualRole)>, bool, bool), String> {
+    let model = field(record, PLC_MODEL)
+        .and_then(as_text)
+        .filter(|text| !text.is_empty())
+        .ok_or("the record names no model")?;
+    let spec = dynamic_placeable_spec(source, record);
+    let initial_state = spec.initial_state().map(str::to_string);
+    let initial_locked = initial_state
+        .as_deref()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("locked"));
+    let is_toggleable = is_toggleable_door_or_barrier(record_name, &spec);
+    let initial_closed = initial_state
+        .as_deref()
+        .and_then(|s| state_is_closed_for(record_name, s))
+        .unwrap_or(is_toggleable);
+
+    if !model.starts_with("dyn.") {
+        let role = if is_toggleable {
+            VisualRole::ClosedOnly
+        } else {
+            VisualRole::Permanent
+        };
+        return Ok((
+            vec![(
+                Visual {
+                    path: model_path(model),
+                    offset: [0.0; 3],
+                    rotation: [0.0; 3],
+                    scale: [1.0; 3],
+                },
+                role,
+            )],
+            initial_closed,
+            initial_locked,
+        ));
+    }
+
+    let dynamic = source.fields_by_name(model)?;
+    let list =
+        field(&dynamic, DYN_OBJECT_LIST).ok_or_else(|| format!("{model} lists no visuals"))?;
+    if !is_toggleable {
+        let visuals = rows(list)
+            .into_iter()
+            .filter(|object| shows_in(object, initial_state.as_deref()))
+            .filter_map(visual_from_object)
+            .map(|v| (v, VisualRole::DynamicProp))
+            .collect();
+        return Ok((visuals, false, false));
+    }
+
+    let closed_state = pick_state_matching(record_name, &spec, true)
+        .or_else(|| initial_closed.then(|| initial_state.clone()).flatten());
+    let open_state = pick_state_matching(record_name, &spec, false)
+        .or_else(|| (!initial_closed).then(|| initial_state.clone()).flatten());
+
+    let objects: Vec<&Value> = rows(list)
+        .into_iter()
+        .filter(|object| {
+            object_field(object, DYN_VISUAL)
+                .and_then(as_text)
+                .is_some_and(|p| p.to_ascii_lowercase().ends_with(".gr2"))
+        })
+        .collect();
+
+    let mut classified = Vec::with_capacity(objects.len());
+    let mut has_closed_only = false;
+    let mut has_open_only = false;
+    for &object in &objects {
+        let in_closed = closed_state
+            .as_deref()
+            .is_some_and(|s| shows_in(object, Some(s)));
+        let in_open = open_state
+            .as_deref()
+            .is_some_and(|s| shows_in(object, Some(s)));
+        let role = match (in_closed, in_open) {
+            (true, true) => VisualRole::Permanent,
+            (true, false) => {
+                has_closed_only = true;
+                VisualRole::ClosedOnly
+            }
+            (false, true) => {
+                has_open_only = true;
+                VisualRole::OpenOnly
+            }
+            (false, false) => continue,
+        };
+        if let Some(v) = visual_from_object(object) {
+            classified.push((v, role));
+        }
+    }
+
+    // If a door/barrier has no per-state visibility split (for instance an
+    // animated door whose leaf stays flagged visible in both states, or a
+    // `dyn.` lacking state maps), treat its visuals as ClosedOnly so opening
+    // disables both collision and mesh visibility cleanly.
+    if !has_closed_only && !has_open_only {
+        for (_, role) in &mut classified {
+            *role = VisualRole::ClosedOnly;
+        }
+    }
+
+    if classified.is_empty() {
+        let fallback = placeable_visuals_for_state(source, record, initial_state.as_deref())?;
+        let role = if initial_closed {
+            VisualRole::ClosedOnly
+        } else {
+            VisualRole::OpenOnly
+        };
+        return Ok((
+            fallback.into_iter().map(|v| (v, role)).collect(),
+            initial_closed,
+            initial_locked,
+        ));
+    }
+
+    Ok((classified, initial_closed, initial_locked))
+}
+
+/// Every model the area's placeable spawners show, placed in the area, paired
+/// 1:1 with [`PlaceablePlacement`] metadata for toggleable doors, barriers, and
+/// alternate-state visuals.
+pub fn placeable_models_with_placements(
     install: &tor_vfs::Install,
     source: &dyn PrototypeSource,
     spawners: &[Spawner],
-) -> (Vec<Placed>, Vec<String>) {
+) -> (Vec<Placed>, Vec<PlaceablePlacement>, Vec<String>) {
     let mut cache: HashMap<String, Result<Arc<gr2::Model>, String>> = HashMap::new();
-    let (mut placed, mut problems) = (vec![], vec![]);
+    let (mut placed, mut placements, mut problems) = (vec![], vec![], vec![]);
     for spawner in spawners.iter().filter(|s| s.kind == SpawnerKind::Placeable) {
         let records = match spawned_records_from(source, spawner) {
             Ok(records) => records,
@@ -342,23 +700,22 @@ pub fn placeable_models(
         let Some((record_name, record)) = records.first() else {
             continue;
         };
-        let visuals = match placeable_visuals(source, record) {
-            Ok(visuals) => visuals,
-            Err(problem) => {
-                problems.push(format!("{} ({record_name}): {problem}", spawner.name));
-                continue;
-            }
-        };
-        let fixed = field(record, PLC_MODEL)
-            .and_then(as_text)
-            .is_some_and(|model| !model.starts_with("dyn."));
-        let room = if fixed {
-            FIXED_PLACEABLE_ROOM
-        } else {
-            PLACEABLE_ROOM
-        };
+        let (visuals, initial_closed, initial_locked) =
+            match role_visuals_for_placeable(source, record_name, record) {
+                Ok(res) => res,
+                Err(problem) => {
+                    problems.push(format!("{} ({record_name}): {problem}", spawner.name));
+                    continue;
+                }
+            };
         let at = V3::from_array(spawner.position);
-        for visual in visuals {
+        for (visual, role) in visuals {
+            let room = match role {
+                VisualRole::Permanent => FIXED_PLACEABLE_ROOM,
+                VisualRole::ClosedOnly => TOGGLEABLE_PLACEABLE_ROOM,
+                VisualRole::OpenOnly => ALT_PLACEABLE_ROOM,
+                VisualRole::DynamicProp => PLACEABLE_ROOM,
+            };
             let model = match cache
                 .entry(visual.path.to_ascii_lowercase())
                 .or_insert_with(|| read_model(install, &visual.path))
@@ -383,10 +740,28 @@ pub fn placeable_models(
                 model,
                 tint: None,
             });
+            placements.push(PlaceablePlacement {
+                record: record_name.clone(),
+                spawner_position: spawner.position,
+                role,
+                initial_closed,
+                initial_locked,
+            });
         }
     }
     problems.sort();
     problems.dedup();
+    (placed, placements, problems)
+}
+
+/// Every model the area's placeable spawners show, placed in the area. A
+/// spawner whose record or model cannot be had is named in the second list.
+pub fn placeable_models(
+    install: &tor_vfs::Install,
+    source: &dyn PrototypeSource,
+    spawners: &[Spawner],
+) -> (Vec<Placed>, Vec<String>) {
+    let (placed, _, problems) = placeable_models_with_placements(install, source, spawners);
     (placed, problems)
 }
 
@@ -595,5 +970,153 @@ mod tests {
         assert!(!shows_in(&states(true), Some("upgrade")));
         assert!(shows_in(&states(false), Some("Upgrade")));
         assert!(shows_in(&object(vec![]), Some("normal")));
+    }
+
+    struct MapSource(HashMap<String, Fields>);
+
+    impl PrototypeSource for MapSource {
+        fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
+            self.0
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .ok_or_else(|| format!("missing {name}"))
+        }
+
+        fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+            Err(format!("missing id {id:#x}"))
+        }
+    }
+
+    fn fields_from(pairs: Vec<(u64, Value)>) -> Fields {
+        Fields {
+            header_ids: Vec::new(),
+            class: 0,
+            fields: pairs
+                .into_iter()
+                .map(|(id, value)| Field { id, kind: 0, value })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn disturbed_state_and_per_state_visuals_resolve_door_frame_leaf_and_open_mesh() {
+        let dyn_obj = |path: &str, closed: bool, open: bool| {
+            let entry = |active: bool| {
+                object(if active {
+                    vec![(0x4000_0004_950f_6072, Value::Int(1))]
+                } else {
+                    vec![]
+                })
+            };
+            object(vec![
+                (DYN_VISUAL, Value::Str(path.into())),
+                (
+                    DYN_OBJECT_STATES,
+                    Value::Map(vec![
+                        (Value::Str("Closed".into()), entry(closed)),
+                        (Value::Str("Open".into()), entry(open)),
+                    ]),
+                ),
+            ])
+        };
+
+        let dyn_fields = fields_from(vec![
+            (
+                DYN_STATE_NAMES,
+                Value::Map(vec![
+                    (Value::Str("Closed".into()), Value::Int(1)),
+                    (Value::Str("Open".into()), Value::Int(2)),
+                ]),
+            ),
+            (
+                DYN_OBJECT_LIST,
+                Value::List(vec![
+                    dyn_obj("/art/doors/frame.gr2", true, true),
+                    dyn_obj("/art/doors/leaf_closed.gr2", true, false),
+                    dyn_obj("/art/doors/leaf_open.gr2", false, true),
+                ]),
+            ),
+        ]);
+
+        let plc_fields = fields_from(vec![
+            (PLC_MODEL, Value::Str("dyn.test.airlock".into())),
+            (PLC_START_STATE, Value::Str("Closed".into())),
+            (PLC_DISTURBED_STATE, Value::Str("Open".into())),
+        ]);
+
+        let mut map = HashMap::new();
+        map.insert("dyn.test.airlock".into(), dyn_fields);
+        let source = MapSource(map);
+
+        let spec = dynamic_placeable_spec(&source, &plc_fields);
+        assert_eq!(spec.start_state.as_deref(), Some("Closed"));
+        assert_eq!(spec.disturbed_state.as_deref(), Some("Open"));
+        assert_eq!(spec.initial_state(), Some("Closed"));
+
+        let closed_vis = placeable_visuals_for_state(&source, &plc_fields, None).unwrap();
+        assert_eq!(
+            closed_vis.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(),
+            vec!["/art/doors/frame.gr2", "/art/doors/leaf_closed.gr2"]
+        );
+
+        let open_vis = placeable_visuals_for_state(&source, &plc_fields, Some("Open")).unwrap();
+        assert_eq!(
+            open_vis.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(),
+            vec!["/art/doors/frame.gr2", "/art/doors/leaf_open.gr2"]
+        );
+
+        let (roles, initial_closed, initial_locked) =
+            role_visuals_for_placeable(&source, "plc.generic.door.airlock", &plc_fields).unwrap();
+        assert!(initial_closed);
+        assert!(!initial_locked);
+        assert_eq!(
+            roles
+                .iter()
+                .map(|(v, r)| (v.path.as_str(), *r))
+                .collect::<Vec<_>>(),
+            vec![
+                ("/art/doors/frame.gr2", VisualRole::Permanent),
+                ("/art/doors/leaf_closed.gr2", VisualRole::ClosedOnly),
+                ("/art/doors/leaf_open.gr2", VisualRole::OpenOnly),
+            ]
+        );
+    }
+
+    #[test]
+    fn blocks_walking_and_state_is_closed_cover_toggleable_doors_and_barriers() {
+        let model = Arc::new(gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: gr2::Bounds::default(),
+            meshes: Vec::new(),
+            materials: Vec::new(),
+            skeleton: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let placed_in = |room: &str| Placed {
+            room: room.into(),
+            path: "/art/doors/leaf.gr2".into(),
+            position: [0.0; 3],
+            scale: [1.0; 3],
+            rotation: [0.0; 3],
+            model: model.clone(),
+            tint: None,
+        };
+        assert!(blocks_walking(&placed_in(FIXED_PLACEABLE_ROOM)));
+        assert!(blocks_walking(&placed_in(TOGGLEABLE_PLACEABLE_ROOM)));
+        assert!(!blocks_walking(&placed_in(PLACEABLE_ROOM)));
+        assert!(!blocks_walking(&placed_in(MOVING_PLACEABLE_ROOM)));
+        assert!(!blocks_walking(&placed_in(ALT_PLACEABLE_ROOM)));
+
+        assert_eq!(state_is_closed_for("plc.door.x", "Open"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "Disturbed"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "Destroyed"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "Inactive"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "Hidden"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "FusionCut"), Some(false));
+        assert_eq!(state_is_closed_for("plc.door.x", "Closed"), Some(true));
+        assert_eq!(state_is_closed_for("plc.door.x", "Locked"), Some(true));
+        assert_eq!(state_is_closed_for("plc.door.x", "Active"), Some(true));
+        assert_eq!(state_is_closed_for("plc.barrier.x", "On"), Some(true));
+        assert_eq!(state_is_closed_for("plc.barrier.x", "Off"), Some(false));
     }
 }

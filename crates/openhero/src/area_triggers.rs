@@ -812,6 +812,12 @@ mod tests {
 
     #[test]
     fn phase_controller_prefers_explicit_some_true_over_unknown_none_eq_3() {
+        let cond_eq = |val: &str| Condition {
+            subject: None,
+            op: "==".into(),
+            value: val.into(),
+            negated: false,
+        };
         let script = Script {
             name: "hyd.location.flashpoint.republic.act_one.capital.phase.phase_controller".into(),
             events: vec![Event {
@@ -819,27 +825,17 @@ mod tests {
                 actions: vec![],
                 groups: vec![
                     Group {
-                        conditions: vec![Condition {
-                            subject: None,
-                            op: "==".into(),
-                            value: "3".into(),
-                            negated: false,
-                        }],
+                        conditions: vec![cond_eq("3")],
                         actions: vec![act("Area Cast", "abl.flashpoint.bolster.buff_for_support_droid")],
                         any: false,
                     },
                     Group {
-                        conditions: vec![Condition {
-                            subject: None,
-                            op: "Is Faction".into(),
-                            value: "republic".into(),
-                            negated: false,
-                        }],
+                        conditions: vec![cond_eq("2"), cond_eq("1")],
                         actions: vec![act(
                             "Execute Hydra Script",
                             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles",
                         )],
-                        any: false,
+                        any: true,
                     },
                 ],
             }],

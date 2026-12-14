@@ -45,6 +45,14 @@ pub(super) fn send(
         commands.remove_resource::<ScaleRequest>();
         overlay.thread.set_scale(f64::from(req.0));
     }
+    for msg in crate::hydra_runner::take_system_messages() {
+        if let Some(g) = game.as_deref_mut() {
+            g.log.push(msg.clone());
+        }
+        for (method, args) in system_message_invokes(&msg) {
+            overlay.thread.invoke(method, args);
+        }
+    }
     // A key press is an event, not a state: the same press on two frames
     // in a row is two presses, so keys skip the comparison below.
     if feed.is_changed() {
@@ -380,18 +388,8 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
                     duration: c.length as f64 / 1000.0,
                 }),
             );
-            thread.invoke(
-                "setCharacterCast",
-                vec![
-                    n(id),
-                    n(f64::from(c.ability)),
-                    Value::String(c.name.clone()),
-                    Value::String(c.icon.clone()),
-                    n(c.length as f64 / 1000.0),
-                    n(shown_ms as f64 / 1000.0),
-                    Value::Bool(c.channel),
-                ],
-            );
+            thread.invoke("setCharacterCast", character_cast_args(id, c, shown_ms));
+            thread.set_cast_interruptible(id as u32, c.interruptible);
         }
     }
     if old.is_none_or(|o| o.effects != unit.effects) {
@@ -777,4 +775,100 @@ fn set_plate(
         changed = true;
     }
     changed
+}
+
+/// System message yellow used for `Broadcast String` HUD chat alerts.
+const SYSTEM_MESSAGE_COLOR: u32 = 0xff_d7_00;
+
+/// Builds the exact seven arguments for `CharacterDataManager.setCharacterCast`:
+/// `(casterID, abilityID, abilityName, abilityIcon, castTime, timeRemaining, channelled)`.
+///
+/// Interruptibility tinting is dispatched separately via
+/// `HudThread::set_cast_interruptible`.
+fn character_cast_args(id: f64, c: &super::Cast, shown_ms: u64) -> Vec<Value> {
+    vec![
+        Value::Number(id),
+        Value::Number(f64::from(c.ability)),
+        Value::String(c.name.clone()),
+        Value::String(c.icon.clone()),
+        Value::Number(c.length as f64 / 1000.0),
+        Value::Number(shown_ms as f64 / 1000.0),
+        Value::Bool(c.channel),
+    ]
+}
+
+/// Builds the Flash HUD invokes for a Hydra `Broadcast String` alert:
+/// one `addChatMessage` line in the default chat tab and one centered
+/// `systemMessage` banner via `as.SystemMessage`.
+fn system_message_invokes(text: &str) -> [(&'static str, Vec<Value>); 2] {
+    [
+        (
+            "addChatMessage",
+            vec![
+                Value::Number(0.0),
+                Value::Number(f64::from(SYSTEM_MESSAGE_COLOR)),
+                Value::String(text.to_string()),
+            ],
+        ),
+        ("systemMessage", vec![Value::String(text.to_string())]),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn character_cast_args_match_seven_arg_as2_signature_and_tint_maps() {
+        let interruptible = super::super::Cast {
+            ability: 42,
+            name: "Force Lightning".into(),
+            icon: "abl_si_force_lightning".into(),
+            ends: 3000,
+            length: 3000,
+            channel: true,
+            interruptible: true,
+        };
+        let args = character_cast_args(1.0, &interruptible, 1500);
+        assert_eq!(args.len(), 7);
+        assert_eq!(args[0], Value::Number(1.0));
+        assert_eq!(args[1], Value::Number(42.0));
+        assert_eq!(args[2], Value::String("Force Lightning".into()));
+        assert_eq!(args[3], Value::String("abl_si_force_lightning".into()));
+        assert_eq!(args[4], Value::Number(3.0));
+        assert_eq!(args[5], Value::Number(1.5));
+        assert_eq!(args[6], Value::Bool(true));
+
+        assert_eq!(
+            flash_hud::cast_bar_color(interruptible.interruptible),
+            flash_hud::CAST_BAR_INTERRUPTIBLE_COLOR
+        );
+        let uninterruptible = super::super::Cast {
+            interruptible: false,
+            ..interruptible
+        };
+        assert_eq!(
+            flash_hud::cast_bar_color(uninterruptible.interruptible),
+            flash_hud::CAST_BAR_UNINTERRUPTIBLE_COLOR
+        );
+    }
+
+    #[test]
+    fn system_message_invokes_emit_chat_and_banner_alerts() {
+        let invokes = system_message_invokes("Shield generator offline!");
+        assert_eq!(invokes[0].0, "addChatMessage");
+        assert_eq!(
+            invokes[0].1,
+            vec![
+                Value::Number(0.0),
+                Value::Number(f64::from(SYSTEM_MESSAGE_COLOR)),
+                Value::String("Shield generator offline!".into()),
+            ]
+        );
+        assert_eq!(invokes[1].0, "systemMessage");
+        assert_eq!(
+            invokes[1].1,
+            vec![Value::String("Shield generator offline!".into())]
+        );
+    }
 }

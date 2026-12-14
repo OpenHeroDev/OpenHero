@@ -29,7 +29,36 @@ const PAD_REACH: f32 = 15.0;
 /// How fast a taxi flies, in metres a second.
 const SPEED: f32 = 22.0;
 /// The credits a character starts with: the HUD shows the same.
-const START_CREDITS: i64 = 10_000;
+pub(crate) const START_CREDITS: i64 = 10_000;
+
+/// Credits earned from missions and loot before `taxi::track` drains them.
+static PENDING_CREDITS: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
+
+/// Queues earned credits to be added to [`Taxis`] on the next update tick.
+pub(crate) fn queue_credits(amount: i64) {
+    if amount <= 0 {
+        return;
+    }
+    if let Ok(mut pending) = PENDING_CREDITS.lock() {
+        *pending = pending.saturating_add(amount);
+    }
+}
+
+fn take_pending_credits() -> i64 {
+    let Ok(mut pending) = PENDING_CREDITS.lock() else {
+        return 0;
+    };
+    std::mem::take(&mut *pending)
+}
+
+fn drain_pending_credits(taxis: &mut Taxis) -> i64 {
+    let earned = take_pending_credits();
+    if earned > 0 {
+        let total = taxis.credits().saturating_add(earned);
+        taxis.set_credits(total);
+    }
+    earned
+}
 
 /// A pad the player used, by its place (metres): set by the interaction,
 /// taken by [`open`].
@@ -250,6 +279,7 @@ pub(crate) fn track(
             taxis.generation = taxis.generation.wrapping_add(1);
         }
     }
+    drain_pending_credits(&mut taxis);
     let (Some(area), Some(install), Some(catalog)) = (area, install, catalog) else {
         return;
     };
@@ -854,7 +884,7 @@ pub(crate) fn choose(
 }
 
 /// `10000` as the HUD writes credits: `10,000`.
-fn credits_text(n: i64) -> String {
+pub(crate) fn credits_text(n: i64) -> String {
     let digits = n.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -1331,5 +1361,33 @@ pub(crate) fn leave(
         game.zoom_target = ride.zoom_before;
         commands.remove_resource::<TaxiRide>();
         info!("taxis: ride left behind, speeder gone");
+    }
+}
+
+#[cfg(test)]
+mod credit_tests {
+    use super::*;
+
+    static CREDIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn queue_credits_accumulates_positive_amounts_and_drains_cleanly() {
+        let _guard = CREDIT_TEST_LOCK.lock().unwrap();
+        let _ = take_pending_credits();
+
+        queue_credits(0);
+        queue_credits(-50);
+        assert_eq!(take_pending_credits(), 0);
+
+        queue_credits(250);
+        queue_credits(175);
+        assert_eq!(take_pending_credits(), 425);
+        assert_eq!(take_pending_credits(), 0);
+    }
+
+    #[test]
+    fn credits_text_formats_thousands() {
+        assert_eq!(credits_text(10_000), "10,000");
+        assert_eq!(credits_text(12_345), "12,345");
     }
 }

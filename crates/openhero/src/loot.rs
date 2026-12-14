@@ -120,22 +120,38 @@ pub(crate) enum Held {
 /// `[1, 2, 31, 37, 67]` (inventory, bank, loot, buyback, any).
 pub(crate) const CON_SLOT_QUEST: i64 = 51;
 
-/// What a corpse holds.
+/// Bit-prefix distinguishing placeable loot chest synthetic `EntityId`s from sim unit ids.
+pub(crate) const CHEST_ENTITY_BASE: u32 = 0x1000_0000;
+
+/// Maps a `LootChest` interactable's `id: u64` into a synthetic `EntityId`.
+pub(crate) fn chest_entity_id(interactable_id: u64) -> EntityId {
+    EntityId(CHEST_ENTITY_BASE | (interactable_id as u32 & 0x0fff_ffff))
+}
+
+/// What a corpse or loot chest holds.
 #[derive(Resource, Default)]
 pub(crate) struct CorpseLoot {
-    /// Each corpse holding items, with what it still holds.
+    /// Each corpse or chest holding items, with what it still holds.
     pub(crate) corpses: HashMap<EntityId, Vec<Held>>,
-    /// Each corpse's credits, until its loot window opens.
+    /// Each corpse's or chest's credits, until its loot window opens.
     pub(crate) credits: HashMap<EntityId, u32>,
+    /// Synthetic `EntityId -> interactable.id` mapping for placeable loot chests.
+    pub(crate) chests: HashMap<EntityId, u64>,
+    /// World-space (Bevy metres) positions for chest sparkle FX placement.
+    pub(crate) chest_positions: HashMap<EntityId, Vec3>,
+    /// Chest interactable IDs that have already been emptied so they stay consumed.
+    pub(crate) consumed_chests: HashSet<u64>,
+    /// Last seen area switch generation so switching areas resets chest loot state.
+    area_gen: u32,
     /// The estimated tables, read once.
     tables: Option<LootTables>,
     /// Each foe record's kind and junk category, read once.
     kinds: HashMap<String, (FoeKind, &'static str)>,
     /// Varies the rolls between runs.
     seed: u64,
-    /// The dead whose drops were worked out (once, at death).
+    /// The dead and chests whose drops were worked out (once).
     seen: HashSet<EntityId>,
-    /// Each corpse's loot effect, and which.
+    /// Each corpse's or chest's loot effect, and which.
     sparkles: HashMap<EntityId, (Entity, &'static str)>,
     /// Bodies whose materials were copied for their dissolve.
     fading: HashSet<Entity>,
@@ -251,21 +267,110 @@ fn foe_record(g: &Game, missions: &Missions, id: EntityId) -> Option<String> {
     })
 }
 
-/// Works out what each newly dead foe's body holds, and forgets the loot of
-/// one that came back.
+/// Rolls drops once for any unrolled `LootChest` interactables in `g.interactables`.
+pub(crate) fn roll_chest_drops(
+    g: &Game,
+    missions: &Missions,
+    loot: &mut CorpseLoot,
+    tables: &LootTables,
+    player: &PlayerGear,
+) {
+    if loot.seed == 0 {
+        loot.seed = 1;
+    }
+    let level = u32::from(g.player_level.max(1));
+    let typical = missions.rewards.typical_credits(i64::from(level));
+    for item in &g.interactables {
+        if item.kind != play::interact::InteractableKind::LootChest
+            || item.restricted
+            || loot.consumed_chests.contains(&item.id)
+        {
+            continue;
+        }
+        let id = chest_entity_id(item.id);
+        if !loot.seen.insert(id) {
+            continue;
+        }
+        loot.chests.insert(id, item.id);
+        loot.chest_positions.insert(id, Vec3::from(item.position));
+        let mut held: Vec<Held> = missions
+            .loot_for(&g.world.quests, &item.record)
+            .into_iter()
+            .map(Held::Mission)
+            .collect();
+        let lower = item.record.to_ascii_lowercase();
+        let toughness = if lower.contains("champion")
+            || lower.contains("boss")
+            || lower.contains("treasure")
+            || lower.contains("security")
+        {
+            6
+        } else {
+            5
+        };
+        let foe = Foe {
+            level,
+            toughness,
+            kind: FoeKind::Humanoid,
+            junk: "npchumanoid",
+        };
+        let mut rng = Rng::new(loot.seed ^ item.id.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let rolled = tables.roll(&foe, player, typical, true, &mut rng);
+        held.extend(rolled.items.iter().cloned().map(Held::Item));
+        if held.is_empty() && rolled.credits == 0 {
+            continue;
+        }
+        info!(
+            "loot chest: {} ({}) holds {} credits, {}",
+            item.name,
+            item.record,
+            rolled.credits,
+            held.iter()
+                .map(|h| match h {
+                    Held::Mission(d) => format!("{:016x}", d.item),
+                    Held::Item(r) => r.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if rolled.credits > 0 {
+            loot.credits.insert(id, rolled.credits);
+        }
+        if !held.is_empty() {
+            loot.corpses.insert(id, held);
+        }
+    }
+}
+
+/// Works out what each newly dead foe's body and loot chest holds, and forgets
+/// the loot of a foe that came back or chests from a previous area.
 fn find_drops(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    area_gen: Option<Res<crate::area_switch::AreaGeneration>>,
 ) {
+    let gen_now = area_gen.as_deref().map_or(0, |a| a.0);
+    if gen_now != loot.area_gen {
+        loot.area_gen = gen_now;
+        let old_chests: Vec<EntityId> = loot.chests.keys().copied().collect();
+        for id in old_chests {
+            loot.seen.remove(&id);
+            loot.corpses.remove(&id);
+            loot.credits.remove(&id);
+        }
+        loot.chests.clear();
+        loot.chest_positions.clear();
+        loot.consumed_chests.clear();
+    }
     let g = &mut *game;
     let revived: Vec<EntityId> = loot
         .seen
         .iter()
         .copied()
-        .filter(|id| g.world.unit(*id).is_none_or(|u| u.alive()))
+        .filter(|id| !loot.chests.contains_key(id) && g.world.unit(*id).is_none_or(|u| u.alive()))
         .collect();
     for id in revived {
         loot.seen.remove(&id);
@@ -280,7 +385,13 @@ fn find_drops(
         .filter(|u| u.id != PLAYER && !u.alive() && !loot.seen.contains(&u.id))
         .map(|u| u.id)
         .collect();
-    if dead.is_empty() {
+    let has_new_chests = g.interactables.iter().any(|item| {
+        item.kind == play::interact::InteractableKind::LootChest
+            && !item.restricted
+            && !loot.consumed_chests.contains(&item.id)
+            && !loot.seen.contains(&chest_entity_id(item.id))
+    });
+    if dead.is_empty() && !has_new_chests {
         return;
     }
     let Some(missions) = index.loaded() else {
@@ -290,19 +401,22 @@ fn find_drops(
         return;
     };
     let loot = &mut *loot;
-    let tables = loot.tables.get_or_insert_with(|| {
-        let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
-            .iter()
-            .flat_map(|p| catalog.0.names_starting_with(p))
-            .collect();
-        let t = LootTables::from_names(names.iter().map(String::as_str));
-        info!(
-            "loot: estimated tables: {} gear, {} junk items",
-            t.gear.len(),
-            t.junk.len()
-        );
-        t
-    });
+    let tables = loot
+        .tables
+        .get_or_insert_with(|| {
+            let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
+                .iter()
+                .flat_map(|p| catalog.0.names_starting_with(p))
+                .collect();
+            let t = LootTables::from_names(names.iter().map(String::as_str));
+            info!(
+                "loot: estimated tables: {} gear, {} junk items",
+                t.gear.len(),
+                t.junk.len()
+            );
+            t
+        })
+        .clone();
     if loot.seed == 0 {
         loot.seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -311,6 +425,9 @@ fn find_drops(
     let player = PlayerGear::of_class(
         &viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".into()),
     );
+    if has_new_chests {
+        roll_chest_drops(g, missions, loot, &tables, &player);
+    }
     for id in dead {
         loot.seen.insert(id);
         let Some(own) = g.foe_records.get(&id).cloned() else {
@@ -405,11 +522,21 @@ pub(crate) fn holds_anything(loot: &CorpseLoot, corpse: EntityId) -> bool {
     loot.corpses.get(&corpse).is_some_and(|h| !h.is_empty()) || loot.credits.contains_key(&corpse)
 }
 
-/// Marks a corpse emptied once it holds nothing: it starts to fade.
+/// Marks a corpse or chest emptied once it holds nothing: corpses start to
+/// fade, and chests are marked consumed/restricted so they cannot be re-looted.
 pub(crate) fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
-    if !holds_anything(loot, corpse) && g.corpse_loot.get(&corpse) == Some(&None) {
-        loot.corpses.remove(&corpse);
-        g.corpse_loot.insert(corpse, Some(g.world.now));
+    if !holds_anything(loot, corpse) {
+        if g.corpse_loot.get(&corpse) == Some(&None) {
+            loot.corpses.remove(&corpse);
+            g.corpse_loot.insert(corpse, Some(g.world.now));
+        }
+        if let Some(&interactable_id) = loot.chests.get(&corpse) {
+            loot.corpses.remove(&corpse);
+            loot.consumed_chests.insert(interactable_id);
+            if let Some(item) = g.interactables.iter_mut().find(|i| i.id == interactable_id) {
+                item.restricted = true;
+            }
+        }
     }
 }
 
@@ -552,9 +679,13 @@ fn sparkle(
         let Some(resolved) = resolved.as_ref() else {
             continue;
         };
-        // The effect's nodes start at its target's `bip01` (`_fxStartLoc
-        // TARGET`): the body is both its owner and its target.
-        let effect = viewer_bodies::fx::spawn_actor_fx_at(&mut commands, resolved.clone(), id, id);
+        // Corpse effects attach to the unit's `bip01`; chest effects spawn at
+        // the chest's world position.
+        let effect = if let Some(pos) = loot.chest_positions.get(&id).copied() {
+            viewer_bodies::fx::spawn_world_fx(&mut commands, resolved.clone(), pos)
+        } else {
+            viewer_bodies::fx::spawn_actor_fx_at(&mut commands, resolved.clone(), id, id)
+        };
         loot.sparkles.insert(id, (effect, fx));
     }
 }
@@ -749,5 +880,65 @@ mod tests {
     fn the_quest_slot_is_the_game_s_container_slot_number() {
         // conSlotInventory is 1, conSlotLoot 31, conSlotQuest 51.
         assert_eq!(CON_SLOT_QUEST, 51);
+    }
+
+    #[test]
+    fn loot_chest_rolls_once_marks_consumed_and_prevents_duplicate_looting() {
+        let tables = LootTables::from_names([
+            "itm.eq.random.chest.light.premium.level_004",
+            "itm.eq.random.chest.light.prototype.level_004",
+            "itm.loot.global.junk.npchumanoid.level_004",
+        ]);
+        let mut g = crate::new_game(false);
+        g.player_level = 4;
+        g.interactables.push(play::interact::Interactable {
+            id: 1_000_005,
+            name: "Security Chest".into(),
+            record: "plc.esseles.security_chest".into(),
+            kind: play::interact::InteractableKind::LootChest,
+            position: [4.0, 0.0, -2.0],
+            reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+
+        let missions = Missions::from_list(vec![]);
+        let player = PlayerGear::of_class("jedi_knight");
+        let mut loot = CorpseLoot::default();
+        roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
+
+        let cid = chest_entity_id(1_000_005);
+        assert!(holds_anything(&loot, cid));
+        assert_eq!(loot.chests.get(&cid), Some(&1_000_005));
+        assert_eq!(loot.chest_positions.get(&cid), Some(&Vec3::new(4.0, 0.0, -2.0)));
+
+        let initial_credits = *loot.credits.get(&cid).unwrap_or(&0);
+        let initial_items = loot.corpses.get(&cid).cloned().unwrap_or_default();
+        assert!(initial_credits > 0);
+        assert!(!initial_items.is_empty());
+
+        // Rolling again does not duplicate or re-roll chest contents.
+        roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
+        assert_eq!(loot.credits.get(&cid).copied().unwrap_or(0), initial_credits);
+        assert_eq!(loot.corpses.get(&cid).cloned().unwrap_or_default(), initial_items);
+
+        // Taking credits and all items consumes and restricts the chest.
+        assert_eq!(take_credits(&mut g, &mut loot, cid), initial_credits);
+        assert_eq!(take_credits(&mut g, &mut loot, cid), 0);
+        for held in &initial_items {
+            assert!(take(&mut g, &missions, &mut loot, cid, held, "Item"));
+        }
+        assert!(!holds_anything(&loot, cid));
+        assert!(loot.consumed_chests.contains(&1_000_005));
+        assert!(g.interactables[0].restricted);
+
+        // Even if restricted is cleared manually, consumed_chests blocks re-rolling.
+        g.interactables[0].restricted = false;
+        roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
+        assert!(!holds_anything(&loot, cid));
     }
 }

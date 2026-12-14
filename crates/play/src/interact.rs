@@ -41,6 +41,7 @@ pub enum InteractableKind {
     HostileUnit,
     FriendlyNpc,
     LootCorpse,
+    LootChest,
     Door,
     Terminal,
     MissionObject,
@@ -59,7 +60,7 @@ impl InteractableKind {
         match self {
             InteractableKind::HostileUnit => CursorAction::Attack,
             InteractableKind::FriendlyNpc => CursorAction::Talk,
-            InteractableKind::LootCorpse => CursorAction::Loot,
+            InteractableKind::LootCorpse | InteractableKind::LootChest => CursorAction::Loot,
             InteractableKind::Door => CursorAction::Open,
             InteractableKind::Terminal
             | InteractableKind::MissionObject
@@ -215,5 +216,27 @@ mod tests {
         assert!(ch.finished(3_000));
         assert!(!ch.broken_by_move([0.3, 0.0, 0.0]));
         assert!(ch.broken_by_move([0.6, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn loot_chest_maps_to_loot_cursor_action() {
+        let chest = Interactable {
+            id: 9,
+            name: "Security Chest".into(),
+            record: "plc.location.esseles.chest_01".into(),
+            kind: InteractableKind::LootChest,
+            position: [2.0, 0.0, 0.0],
+            reach_m: DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        };
+        assert_eq!(chest.kind.cursor_action(), CursorAction::Loot);
+        let hover = resolve_hover([0.0, 0.0, 0.0], &chest);
+        assert_eq!(hover.action, CursorAction::Loot);
+        assert_eq!(hover.state, CursorState::Valid);
     }
 }

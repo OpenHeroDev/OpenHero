@@ -2428,16 +2428,127 @@ pub(crate) fn reveal_area(
     }
 }
 
+/// Mesh entity of a toggleable dynamic door or barrier part (`ClosedOnly` or `OpenOnly`).
+/// [`crate::combat_input::sync`] updates its `Visibility` from `Interactable::closed`.
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct DynamicPlaceableVisual {
+    pub(crate) interactable_id: u64,
+    pub(crate) show_when_closed: bool,
+}
+
+/// All `Collision::instance_map` collider indices belonging to each toggleable door
+/// or barrier (`interactable.id -> Vec<usize>`), covering multi-leaf doors.
+#[derive(Resource, Default)]
+pub(crate) struct DynamicDoorColliders(pub(crate) std::collections::HashMap<u64, Vec<usize>>);
+
+/// Normalized door/barrier targets that have an unlock/open Hydra script action
+/// (`Set Dynamic Placeable State` / `Transition to State` -> Open/FusionCut/etc.)
+/// anywhere in the loaded area.
+#[derive(Resource, Default)]
+pub(crate) struct AreaDoorUnlockScripts(pub(crate) std::collections::HashSet<String>);
+
+pub(crate) fn door_has_unlock_script(
+    unlock_targets: &std::collections::HashSet<String>,
+    record: &str,
+    name: &str,
+) -> bool {
+    let rec = record.trim().to_ascii_lowercase();
+    let tail = rec.rsplit('.').next().unwrap_or(&rec);
+    let nm = name.trim().to_ascii_lowercase();
+    unlock_targets.contains(&rec)
+        || unlock_targets.contains(tail)
+        || (!nm.is_empty() && unlock_targets.contains(&nm))
+}
+
+fn collect_unlock_targets_from_script(
+    script: &swtor_world::hydra::Script,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for ev in &script.events {
+        for a in &ev.actions {
+            let name = a.name.trim().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "set dynamic placeable state" | "transition to state"
+            ) {
+                let state = a.arg.trim().to_ascii_lowercase();
+                let is_unlock = matches!(
+                    state.as_str(),
+                    "open"
+                        | "opened"
+                        | "disturbed"
+                        | "destroyed"
+                        | "inactive"
+                        | "hidden"
+                        | "fusioncut"
+                        | "usable"
+                        | "off"
+                );
+                if is_unlock
+                    && let Some(subj) = a.subject.as_ref().map(|t| t.name.trim())
+                    && !subj.is_empty()
+                {
+                    let lower = subj.to_ascii_lowercase();
+                    if let Some(tail) = lower.rsplit('.').next() {
+                        out.insert(tail.to_string());
+                    }
+                    out.insert(lower);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn classify_placeable_kind(
+    record: &str,
+    is_door: bool,
+    destroys: bool,
+    has_on_loot: bool,
+    has_loot_data: bool,
+    has_on_use_script: bool,
+) -> play::interact::InteractableKind {
+    let lower = record.to_ascii_lowercase();
+    if is_door {
+        play::interact::InteractableKind::Door
+    } else if lower.contains("mail") {
+        play::interact::InteractableKind::Mailbox
+    } else if lower.contains("bank") || lower.contains("cargo") || lower.contains("vault") {
+        play::interact::InteractableKind::CargoHold
+    } else if lower.contains("taxi") || lower.contains("speeder") {
+        play::interact::InteractableKind::Taxi
+    } else if lower.contains("vendor") || lower.contains("merchant") {
+        play::interact::InteractableKind::Vendor
+    } else if lower.contains("terminal") || lower.contains("console") || lower.contains("holo") {
+        play::interact::InteractableKind::Terminal
+    } else if !destroys
+        && (has_on_loot
+            || has_loot_data
+            || ((lower.contains("chest")
+                || lower.contains("treasure")
+                || lower.contains("strongbox")
+                || lower.contains("lockbox")
+                || lower.contains("footlocker")
+                || lower.contains("crate"))
+                && !has_on_use_script))
+    {
+        play::interact::InteractableKind::LootChest
+    } else {
+        play::interact::InteractableKind::MissionObject
+    }
+}
+
 /// What the area's placements and parts let the player walk on: every
 /// placement but skybox rooms (`is_sky` takes a lower-case room name),
 /// non-blocking placeables, design helpers, phase barriers, and purely
-/// translucent meshes.
+/// translucent meshes (except toggleable door/barrier leaves in
+/// `TOGGLEABLE_PLACEABLE_ROOM`), returning both the `Collision` and the
+/// `placed_index -> Option<walkable_collider_index>` map.
 pub(crate) fn walk_collision(
     files: &dyn swtor_world::materials::Files,
     placed: &[viewer::model::Placed],
     parts: &[swtor_world::areas::PlacedPart],
     is_sky: &dyn Fn(&str) -> bool,
-) -> viewer::collision::Collision {
+) -> (viewer::collision::Collision, Vec<Option<usize>>) {
     let mut has_any_part = vec![false; placed.len()];
     let mut has_solid_part = vec![false; placed.len()];
     for part in parts {
@@ -2446,12 +2557,17 @@ pub(crate) fn walk_collision(
             has_solid_part[part.placement] = true;
         }
     }
-    let walkable: Vec<&viewer::model::Placed> = placed
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !is_sky(&p.room.to_ascii_lowercase()))
-        .filter(|(_, p)| swtor_world::placeables::blocks_walking(p))
-        .filter(|(idx, p)| {
+    let mut walkable: Vec<&viewer::model::Placed> = Vec::new();
+    let mut walkable_placed_indices: Vec<usize> = Vec::new();
+    for (idx, p) in placed.iter().enumerate() {
+        if is_sky(&p.room.to_ascii_lowercase()) {
+            continue;
+        }
+        if !swtor_world::placeables::blocks_walking(p) {
+            continue;
+        }
+        let is_toggleable = p.room == swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM;
+        if !is_toggleable {
             // Exclude level-designer blocking volumes (such as story
             // phase doorway blockers under `art/static/designblockout`)
             // and phase/barrier meshes so the player can freely explore
@@ -2459,7 +2575,7 @@ pub(crate) fn walk_collision(
             if swtor_world::areas::design_helper(&p.path)
                 || swtor_world::areas::fade_portal(&p.path)
             {
-                return false;
+                continue;
             }
             let lower = p.path.to_ascii_lowercase();
             if lower.contains("phase")
@@ -2468,20 +2584,29 @@ pub(crate) fn walk_collision(
                 || lower.contains("blocker")
                 || lower.contains("story_gate")
             {
-                return false;
+                continue;
             }
             // Let players walk through purely translucent meshes such
             // as energy curtains and phase walls.
-            !has_any_part[*idx] || has_solid_part[*idx]
-        })
-        .map(|(_, p)| p)
-        .collect();
+            if has_any_part[idx] && !has_solid_part[idx] {
+                continue;
+            }
+        }
+        if p.scale.iter().any(|s| s.abs() < 1e-6) {
+            continue;
+        }
+        walkable.push(p);
+        walkable_placed_indices.push(idx);
+    }
     // Surfaces whose material is `PolyType` Ignore (door portal cards,
     // leaves, no-collision prop shells) are walked through, as the game does.
     let mut passable: std::collections::HashSet<String> = Default::default();
     let mut seen: std::collections::HashSet<*const fmt_swtor::gr2::Model> = Default::default();
     let mut known: std::collections::HashMap<&str, bool> = Default::default();
     for p in &walkable {
+        if p.room == swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM {
+            continue;
+        }
         if !seen.insert(std::sync::Arc::as_ptr(&p.model)) {
             continue;
         }
@@ -2494,7 +2619,22 @@ pub(crate) fn walk_collision(
             }
         }
     }
-    viewer::collision::Collision::from_placed_refs_skipping(&walkable, &passable)
+    let mut model_has_tris: std::collections::HashMap<*const fmt_swtor::gr2::Model, bool> =
+        Default::default();
+    let mut collider_map = vec![None; placed.len()];
+    let mut source_idx = 0usize;
+    for (&placed_idx, &p) in walkable_placed_indices.iter().zip(walkable.iter()) {
+        let ptr = std::sync::Arc::as_ptr(&p.model);
+        let has_tris = *model_has_tris.entry(ptr).or_insert_with(|| {
+            !swtor_world::collision::from_model_skipping(&p.model, &passable).is_empty()
+        });
+        if has_tris {
+            collider_map[placed_idx] = Some(source_idx);
+            source_idx += 1;
+        }
+    }
+    let collision = viewer::collision::Collision::from_placed_refs_skipping(&walkable, &passable);
+    (collision, collider_map)
 }
 
 /// and placed as the game places them, with each placement's rotation.
@@ -2582,6 +2722,10 @@ pub(crate) fn show_area(
             // take them out of the scene.
             let mut destroyable_spots: Vec<Vec3> = vec![];
             let mut first_placeable = usize::MAX;
+            let mut placeable_placements: Vec<swtor_world::placeables::PlaceablePlacement> =
+                Vec::new();
+            let mut unlock_targets: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             // The medical centers and flashpoint respawn markers a defeated
             // player can return to: each planet's `spn.location.<planet>.medcenter.*`
             // spawners (excluding `_medic_droid` vendor NPCs), flashpoint
@@ -2606,20 +2750,61 @@ pub(crate) fn show_area(
                     catalog: &catalog,
                     install: &install,
                 };
-                let (mut models, missing) = match prepared
-                    .as_mut()
-                    .and_then(|g| g.placeables.take())
-                {
-                    Some(made) => made,
-                    None => swtor_world::placeables::placeable_models(&install, &source, spawners),
+                let (mut models, placements_made, missing) = match (
+                    prepared.as_mut().and_then(|g| g.placeables.take()),
+                    prepared.as_mut().and_then(|g| g.placeable_placements.take()),
+                ) {
+                    (Some((m, miss)), Some(p)) => (m, p, miss),
+                    _ => swtor_world::placeables::placeable_models_with_placements(
+                        &install, &source, spawners,
+                    ),
                 };
+                placeable_placements = placements_made;
                 let infos = match prepared.as_mut().and_then(|g| g.infos.take()) {
                     Some(infos) => infos,
                     None => swtor_world::placeables::placeable_infos(&source, spawners),
                 };
+                for info in &infos {
+                    if let Some(script) = info.script.as_deref() {
+                        collect_unlock_targets_from_script(script, &mut unlock_targets);
+                    }
+                }
+                if id == "4611686033507370314" {
+                    for script_name in catalog
+                        .names_starting_with("hyd.location.flashpoint.republic.act_one.capital.")
+                    {
+                        if let Some(script) =
+                            crate::hydra_runner::script_named(&install, &catalog, &script_name)
+                        {
+                            collect_unlock_targets_from_script(&script, &mut unlock_targets);
+                        }
+                    }
+                }
+                if let Some(parsed) = parsed_area.as_deref()
+                    && parsed.0.area_id == id
+                {
+                    for (_, insts) in &parsed.0.rooms {
+                        if let Some(Ok(insts)) = insts {
+                            for inst in insts {
+                                if let Some(fmt_swtor::area::Prop::Str(script_name)) =
+                                    inst.props.iter().find_map(|(k, v)| {
+                                        (*k == swtor_world::hydra::TRIGGER_SCRIPT).then_some(v)
+                                    })
+                                    && let Some(script) = crate::hydra_runner::script_named(
+                                        &install,
+                                        &catalog,
+                                        script_name.trim(),
+                                    )
+                                {
+                                    collect_unlock_targets_from_script(&script, &mut unlock_targets);
+                                }
+                            }
+                        }
+                    }
+                }
                 destroyable_spots = infos
                     .iter()
-                    .filter(|i| i.destroys)
+                    .filter(|i| i.destroys && !i.is_door)
                     .map(|i| Vec3::from(i.position))
                     .collect();
                 let class = viewer::run_env::var("OPENHERO_CLASS").ok();
@@ -2647,34 +2832,49 @@ pub(crate) fn show_area(
                     .into_iter()
                     .enumerate()
                     .map(|(idx, info)| {
-                        let lower = info.record.to_ascii_lowercase();
-                        let kind = if info.is_door {
-                            play::interact::InteractableKind::Door
-                        } else if lower.contains("mail") {
-                            play::interact::InteractableKind::Mailbox
-                        } else if lower.contains("bank")
-                            || lower.contains("cargo")
-                            || lower.contains("vault")
-                        {
-                            play::interact::InteractableKind::CargoHold
-                        } else if lower.contains("taxi") || lower.contains("speeder") {
-                            play::interact::InteractableKind::Taxi
-                        } else if lower.contains("vendor") || lower.contains("merchant") {
-                            play::interact::InteractableKind::Vendor
-                        } else if lower.contains("terminal")
-                            || lower.contains("console")
-                            || lower.contains("holo")
-                        {
-                            play::interact::InteractableKind::Terminal
-                        } else {
-                            play::interact::InteractableKind::MissionObject
-                        };
+                        let has_on_loot = info
+                            .script
+                            .as_ref()
+                            .is_some_and(|s| s.event_named("On Loot").is_some());
+                        let has_on_use_script = info.script.as_ref().is_some_and(|s| {
+                            s.event_named("On Use").is_some()
+                                || s.event_named("On Party Gathered").is_some()
+                        });
+                        let has_loot =
+                            swtor_world::placeables::has_loot_data(&source, &info.record);
+                        let kind = classify_placeable_kind(
+                            &info.record,
+                            info.is_door,
+                            info.destroys,
+                            has_on_loot,
+                            has_loot,
+                            has_on_use_script,
+                        );
                         let short = info
                             .record
                             .rsplit('.')
                             .next()
                             .unwrap_or(&info.record)
                             .replace('_', " ");
+                        let placement_match = placeable_placements.iter().find(|p| {
+                            p.record == info.record
+                                && Vec3::from(p.spawner_position)
+                                    .distance_squared(Vec3::from(info.position))
+                                    < 1e-4
+                        });
+                        let closed = if kind == play::interact::InteractableKind::Door {
+                            placement_match.map_or(info.is_door, |p| p.initial_closed)
+                        } else {
+                            false
+                        };
+                        let restricted = if kind == play::interact::InteractableKind::Door {
+                            let initial_locked =
+                                placement_match.is_some_and(|p| p.initial_locked);
+                            initial_locked
+                                && door_has_unlock_script(&unlock_targets, &info.record, &short)
+                        } else {
+                            false
+                        };
                         play::interact::Interactable {
                             id: FIRST_PLACEABLE_ID + idx as u64,
                             name: short,
@@ -2694,8 +2894,8 @@ pub(crate) fn show_area(
                             ),
                             destroys: info.destroys,
                             use_ability: info.use_ability_id.zip(info.use_ability),
-                            restricted: false,
-                            closed: info.is_door,
+                            restricted,
+                            closed,
                             collider_index: None,
                         }
                     })
@@ -2792,23 +2992,67 @@ pub(crate) fn show_area(
                     && w.sky.iter().all(|room| sky_anchors.contains_key(room))
             });
             let (parts, made_collision) = match worker_walk {
-                Some(made) => (made.parts, Some((made.collision, made.with_terrain))),
+                Some(made) => (
+                    made.parts,
+                    Some((made.collision, made.collider_map, made.with_terrain)),
+                ),
                 None => (viewer::model::placed_parts(&*install, &placed), None),
             };
             marks.mark("area models and parts");
             let parts_ms = parts_started.elapsed().as_secs_f64() * 1000.0;
             let coll_started = std::time::Instant::now();
-            let (collision, terrain_collided) = match made_collision {
+            let (collision, collider_map, terrain_collided) = match made_collision {
                 Some(made) => made,
-                None => (
-                    walk_collision(&*install, &placed, &parts, &|room| sky_anchors.contains_key(room)),
-                    false,
-                ),
+                None => {
+                    let (c, map) = walk_collision(&*install, &placed, &parts, &|room| {
+                        sky_anchors.contains_key(room)
+                    });
+                    (c, map, false)
+                }
             };
             let mut walk = Walk {
                 collision,
                 ..Default::default()
             };
+            let mut door_colliders_map: std::collections::HashMap<u64, Vec<usize>> =
+                Default::default();
+            let mut placement_visuals: std::collections::HashMap<usize, (u64, bool, bool)> =
+                Default::default();
+            if first_placeable != usize::MAX {
+                for (i, p) in placeable_placements.iter().enumerate() {
+                    let placed_idx = first_placeable + i;
+                    let Some(item) = game.interactables.iter_mut().find(|item| {
+                        item.record == p.record
+                            && Vec3::from(item.position)
+                                .distance_squared(Vec3::from(p.spawner_position))
+                                < 1e-4
+                    }) else {
+                        continue;
+                    };
+                    if item.kind != play::interact::InteractableKind::Door {
+                        continue;
+                    }
+                    match p.role {
+                        swtor_world::placeables::VisualRole::ClosedOnly => {
+                            if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
+                                item.collider_index.get_or_insert(col_idx);
+                                door_colliders_map
+                                    .entry(item.id)
+                                    .or_default()
+                                    .push(col_idx);
+                                walk.collision.set_instance_active(col_idx, item.closed);
+                            }
+                            placement_visuals.insert(placed_idx, (item.id, true, item.closed));
+                        }
+                        swtor_world::placeables::VisualRole::OpenOnly => {
+                            placement_visuals.insert(placed_idx, (item.id, false, !item.closed));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            commands.insert_resource(DynamicDoorColliders(door_colliders_map));
+            commands.insert_resource(AreaDoorUnlockScripts(unlock_targets));
             marks.mark("collision");
             // Decode and spawn `.hms` terrain tiles (for outdoor planets such
             // as Tython) and add them as O(1) heightfield colliders.
@@ -3119,6 +3363,37 @@ pub(crate) fn show_area(
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    continue;
+                }
+                if let Some(&(interactable_id, show_when_closed, visible)) =
+                    placement_visuals.get(&part.placement)
+                {
+                    let material = part
+                        .material
+                        .as_deref()
+                        .and_then(|name| library.named(&install, name, &mut materials, &mut images))
+                        .unwrap_or_else(|| grey.clone());
+                    let mut ent = commands.spawn((
+                        Mesh3d(mesh_handle.clone()),
+                        MeshMaterial3d(material),
+                        transform,
+                        if visible {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        DynamicPlaceableVisual {
+                            interactable_id,
+                            show_when_closed,
+                        },
+                        viewer::uber::RoomLighting(room_ramp.clone()),
+                    ));
+                    if let Some(aabb) = *mesh_aabb {
+                        ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    if let Some(range) = lod_range {
+                        ent.insert(range.clone());
                     }
                     continue;
                 }
@@ -7638,5 +7913,178 @@ mod med_center_tests {
 
         // Empty spawners and paths return empty so Game::return_to remains the fallback.
         assert!(collect_med_centers(None, &[]).is_empty());
+    }
+
+    #[test]
+    fn walk_collision_maps_toggleable_door_and_barrier_indices_accurately() {
+        use fmt_swtor::gr2::{Bounds, Kind, Mesh as GMesh, Model, Vertex};
+        use swtor_world::materials::Files;
+
+        struct NoFiles;
+        impl Files for NoFiles {
+            fn read(&self, _: &str) -> Option<Result<Vec<u8>, String>> {
+                None
+            }
+        }
+
+        let box_model = |mat_name: &str| {
+            // Simple quad wall blocking Z=0 (x in [-1..1], y in [0..2], 0.1m in GR2 units).
+            let v = |x: f32, y: f32| Vertex {
+                position: [x * 0.1, y * 0.1, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [[0.0, 0.0]; 3],
+                tangent: [0.0; 4],
+                bones: [0; 4],
+                weights: [0.0; 4],
+            };
+            std::sync::Arc::new(Model {
+                kind: Kind::Model,
+                bounds: Bounds::default(),
+                meshes: vec![GMesh {
+                    name: "wall".into(),
+                    vertices: vec![v(-1.0, 0.0), v(1.0, 0.0), v(1.0, 2.0), v(-1.0, 2.0)],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    vertex_size: 24,
+                    pieces: Vec::new(),
+                    bones: Vec::new(),
+                }],
+                materials: vec![mat_name.into()],
+                skeleton: Vec::new(),
+                attachments: Vec::new(),
+            })
+        };
+
+        let empty_model = std::sync::Arc::new(Model {
+            kind: Kind::Model,
+            bounds: Bounds::default(),
+            meshes: Vec::new(),
+            materials: Vec::new(),
+            skeleton: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let wall_model = box_model("solid_wall");
+        let door_model = box_model("door_leaf");
+        let barrier_model = box_model("energy_barrier");
+
+        let placed = vec![
+            // 0: skybox (excluded)
+            viewer::model::Placed {
+                room: "sky_room".into(),
+                path: "/art/sky.gr2".into(),
+                position: [0.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model.clone(),
+                tint: None,
+            },
+            // 1: empty room mesh (in walkable filter, but skipped by ModelBvh::build because 0 tris)
+            viewer::model::Placed {
+                room: "room_a".into(),
+                path: "/art/empty.gr2".into(),
+                position: [0.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: empty_model,
+                tint: None,
+            },
+            // 2: non-toggleable dyn prop (excluded by blocks_walking)
+            viewer::model::Placed {
+                room: swtor_world::placeables::PLACEABLE_ROOM.into(),
+                path: "/art/chair.gr2".into(),
+                position: [0.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model.clone(),
+                tint: None,
+            },
+            // 3: toggleable door leaf (even with path containing "phase"/"door") -> walkable collider 0
+            viewer::model::Placed {
+                room: swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
+                path: "/art/doors/phase_door_leaf.gr2".into(),
+                position: [0.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: door_model,
+                tint: None,
+            },
+            // 4: translucent toggleable barrier (has PlacedPart with occluder: None, path contains "barrier") -> walkable collider 1
+            viewer::model::Placed {
+                room: swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
+                path: "/art/fx/energy_barrier.gr2".into(),
+                position: [10.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: barrier_model,
+                tint: None,
+            },
+        ];
+
+        let parts = vec![swtor_world::areas::PlacedPart {
+            placement: 4,
+            index: 0,
+            material: Some("energy_barrier".into()),
+            bounds: swtor_world::occlusion::Box3::new([9.0, 0.0, -0.1], [11.0, 2.0, 0.1]),
+            occluder: None,
+        }];
+
+        let (mut collision, map) =
+            super::walk_collision(&NoFiles, &placed, &parts, &|r| r == "sky_room");
+        assert_eq!(map, vec![None, None, None, Some(0), Some(1)]);
+
+        // Walking through Z=0 at x=0 is blocked by door (index 0) until set_instance_active(0, false).
+        let body = viewer::collision::Body::default();
+        let step_through = |col: &viewer::collision::Collision, start_x: f32| {
+            let mut m = viewer::collision::Motion {
+                feet: fmt_swtor::math::V3::new(start_x, 0.0, 0.5),
+                grounded: true,
+                ..Default::default()
+            };
+            for _ in 0..10 {
+                m.grounded = true;
+                m.feet.y = 0.0;
+                col.step(&body, &mut m, fmt_swtor::math::V3::new(0.0, 0.0, -0.1), 0.016);
+            }
+            m
+        };
+
+        let m = step_through(&collision, 0.0);
+        assert!(m.feet.z > 0.0, "closed door must block walking at z={}", m.feet.z);
+
+        collision.set_instance_active(0, false);
+        let m_open = step_through(&collision, 0.0);
+        assert!(m_open.feet.z < 0.0, "opened door must allow walking through z={}", m_open.feet.z);
+
+        // Barrier at x=10 (index 1) blocks until toggled off.
+        let mb = step_through(&collision, 10.0);
+        assert!(mb.feet.z > 0.0, "active barrier must block walking at z={}", mb.feet.z);
+        collision.set_instance_active(1, false);
+        let mb_open = step_through(&collision, 10.0);
+        assert!(mb_open.feet.z < 0.0, "deactivated barrier must allow walking through z={}", mb_open.feet.z);
+    }
+
+    #[test]
+    fn classify_placeable_kind_distinguishes_loot_chests_from_doors_terminals_and_quest_crates() {
+        use play::interact::InteractableKind;
+
+        assert_eq!(
+            super::classify_placeable_kind("plc.esseles.treasure_chest", false, false, false, false, false),
+            InteractableKind::LootChest
+        );
+        assert_eq!(
+            super::classify_placeable_kind("plc.esseles.security_container", false, false, true, false, false),
+            InteractableKind::LootChest
+        );
+        assert_eq!(
+            super::classify_placeable_kind("plc.esseles.chest_door", true, false, true, false, false),
+            InteractableKind::Door
+        );
+        assert_eq!(
+            super::classify_placeable_kind("plc.tython.supply_crate", false, false, false, false, true),
+            InteractableKind::MissionObject
+        );
+        assert_eq!(
+            super::classify_placeable_kind("plc.esseles.destroyable_crate", false, true, false, false, false),
+            InteractableKind::MissionObject
+        );
     }
 }

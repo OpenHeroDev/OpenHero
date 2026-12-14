@@ -43,6 +43,56 @@ const ABL_DESCRIPTION_TOKEN_TYPE: u64 = 0x4000_000a_384b_7939;
 const ABL_DESCRIPTION_TOKEN_MULTIPLIER: u64 = 0x4000_000a_384b_793c;
 const ABL_DESCRIPTION_TOKEN_EFFECT: u64 = 0x4000_000b_a38c_a337;
 const ABL_DESCRIPTION_TOKEN_SUB_EFFECT: u64 = 0x4000_000b_a38c_a338;
+const EFF_IS_INTERRUPTIBLE: u64 = 0x4000_000c_c675_361f;
+const INIT_SET_INTERRUPTIBLE: i64 = 25;
+
+/// True when a record or its sub-effect initializers explicitly mark a cast
+/// uninterruptible (`effIsInterruptible = false` or `SetInterruptible(false)`).
+fn has_uninterruptible_flag(fields: &[fmt_swtor::gom::fields::Field]) -> bool {
+    use fmt_swtor::gom::effect::{INITIALIZER_NAME, INITIALIZERS, SUB_EFFECTS};
+    use fmt_swtor::gom::fields::Value;
+    if fields
+        .iter()
+        .any(|f| f.id == EFF_IS_INTERRUPTIBLE && f.value == Value::Bool(false))
+    {
+        return true;
+    }
+    let Some(Value::List(subs)) = fields
+        .iter()
+        .find(|f| f.id == SUB_EFFECTS)
+        .map(|f| &f.value)
+    else {
+        return false;
+    };
+    subs.iter().any(|sub| {
+        let Value::Object(sub_fields) = sub else {
+            return false;
+        };
+        let Some(Value::List(inits)) = sub_fields
+            .iter()
+            .find(|f| f.id == INITIALIZERS)
+            .map(|f| &f.value)
+        else {
+            return false;
+        };
+        inits.iter().any(|init| {
+            let Value::Object(init_fields) = init else {
+                return false;
+            };
+            let is_set_interruptible = init_fields.iter().any(|f| {
+                f.id == INITIALIZER_NAME
+                    && matches!(f.value, Value::Enum(INIT_SET_INTERRUPTIBLE) | Value::Int(INIT_SET_INTERRUPTIBLE))
+            });
+            if !is_set_interruptible {
+                return false;
+            }
+            init_fields.iter().any(|f| {
+                f.id == fmt_swtor::gom::effect::BOOL_PARAMS
+                    && matches!(&f.value, Value::Map(entries) if entries.iter().any(|(_, v)| *v == Value::Bool(false)))
+            })
+        })
+    })
+}
 
 fn parse_description_tokens(fields: &Fields) -> Vec<DescriptionToken> {
     use fmt_swtor::gom::fields::Value;
@@ -214,6 +264,9 @@ pub struct Ability {
     pub controls: Controls,
     /// Description placeholder token descriptors from `ablDescriptionTokens`.
     pub description_tokens: Vec<DescriptionToken>,
+    /// True when the ability or one of its effects explicitly disables
+    /// interrupting (`effIsInterruptible = false`).
+    pub uninterruptible: bool,
     /// Its effect records read whole (`fmt_swtor::gom::effect`): each
     /// one's number (`/<level>/<n>`), name and record, in the order its
     /// record lists them. [`crate::auras`] reads its buffs and debuffs here.
@@ -454,6 +507,7 @@ impl Ability {
             appearances: appearance_sources(&fields.fields, AppearanceOrigin::Activation),
             controls: Controls::default(),
             description_tokens: parse_description_tokens(fields),
+            uninterruptible: has_uninterruptible_flag(&fields.fields),
             effect_records: vec![],
             known_abilities: Default::default(),
             ability_ids: Default::default(),
@@ -474,6 +528,7 @@ impl Ability {
             let Ok((name, fields)) = source.fields_and_name_by_id(id) else {
                 continue;
             };
+            self.uninterruptible |= has_uninterruptible_flag(&fields.fields);
             if let Some(n) = fmt_swtor::gom::effect::number_of(&name) {
                 let record = fmt_swtor::gom::effect::record(&fields.fields);
                 self.effect_records.push((n, name.clone(), record));
@@ -579,7 +634,7 @@ impl Ability {
         crate::combat::Shape {
             on_gcd,
             activation,
-            interruptible: activation.is_some(),
+            interruptible: activation.is_some() && !self.uninterruptible,
         }
     }
 
@@ -1223,5 +1278,56 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derived_shape_respects_eff_is_interruptible_flag() {
+        use fmt_swtor::gom::fields::{Field, Value};
+        const ABL_CASTING_TIME: u64 = 0x4000_0000_3d2e_4219;
+
+        let cast_fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: ABL_CASTING_TIME,
+                kind: 0,
+                value: Value::Float(2.0),
+            }],
+        };
+        let interruptible = Ability::from_record("abl.test.cast/1/0", &cast_fields);
+        assert!(!interruptible.uninterruptible);
+        assert!(interruptible.derived_shape().interruptible);
+
+        let uninterruptible_fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                Field {
+                    id: ABL_CASTING_TIME,
+                    kind: 0,
+                    value: Value::Float(2.0),
+                },
+                Field {
+                    id: EFF_IS_INTERRUPTIBLE,
+                    kind: 0,
+                    value: Value::Bool(false),
+                },
+            ],
+        };
+        let uninterruptible = Ability::from_record("abl.test.boss_cast/1/0", &uninterruptible_fields);
+        assert!(uninterruptible.uninterruptible);
+        assert!(!uninterruptible.derived_shape().interruptible);
+
+        let instant_fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: EFF_IS_INTERRUPTIBLE,
+                kind: 0,
+                value: Value::Bool(true),
+            }],
+        };
+        let instant = Ability::from_record("abl.test.instant/1/0", &instant_fields);
+        assert!(!instant.derived_shape().interruptible);
     }
 }

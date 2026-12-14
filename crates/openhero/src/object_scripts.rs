@@ -202,7 +202,14 @@ fn run_script_on_use(
     let (remaining, enqueued_cnv, hold_player) =
         filter_enqueued_actions(&group.actions, talk_was_open);
     if !remaining.is_empty() {
-        crate::hydra_runner::enqueue(&script.name, remaining, area_id, hold_player);
+        let talk_obj = enqueued_cnv.then(|| record.to_string());
+        crate::hydra_runner::enqueue_for_object(
+            &script.name,
+            remaining,
+            area_id,
+            hold_player,
+            talk_obj,
+        );
     }
     opened_now || enqueued_cnv
 }

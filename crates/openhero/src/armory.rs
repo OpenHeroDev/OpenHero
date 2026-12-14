@@ -1037,6 +1037,7 @@ pub(crate) struct AreaGeometry {
     pub(crate) area_id: String,
     pub(crate) models: Option<Result<AreaModels, String>>,
     pub(crate) placeables: Option<(Vec<viewer::model::Placed>, Vec<String>)>,
+    pub(crate) placeable_placements: Option<Vec<swtor_world::placeables::PlaceablePlacement>>,
     /// Each unique model's meshes, by the model's address.
     pub(crate) submeshes: std::collections::HashMap<usize, Vec<viewer::model::ModelMesh>>,
     /// The area's spawners and its placeables' records, read here so the
@@ -1073,6 +1074,9 @@ pub(crate) struct WalkMade {
     pub(crate) sky: Vec<String>,
     pub(crate) parts: Vec<swtor_world::areas::PlacedPart>,
     pub(crate) collision: viewer::collision::Collision,
+    /// Exact `walkable` collider index in `collision.instance_map` for each
+    /// placement index `0..placed`, or `None` if excluded/empty.
+    pub(crate) collider_map: Vec<Option<usize>>,
     /// Whether the terrain's tiles are in the collision too.
     pub(crate) with_terrain: bool,
 }
@@ -1100,7 +1104,9 @@ fn build_area_geometry(
     let mut models = swtor_world::areas::area_models_from(install, parsed);
     let spawners = swtor_world::spawners::area_spawners_from(parsed).1;
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let mut placeables = swtor_world::placeables::placeable_models(install, &source, &spawners);
+    let (placeable_models, placeable_placements, placeable_problems) =
+        swtor_world::placeables::placeable_models_with_placements(install, &source, &spawners);
+    let mut placeables = (placeable_models, placeable_problems);
     let infos = swtor_world::placeables::placeable_infos(&source, &spawners);
     // Each placeable's record is read to find a looping path (0.1-0.2 s of
     // the arrival's frame on Tython).
@@ -1175,9 +1181,10 @@ fn build_area_geometry(
         let own = all.len();
         all.append(&mut placeables.0);
         let parts = viewer::model::placed_parts(install, &all);
-        let mut collision = crate::area_stream::walk_collision(install, &all, &parts, &|room| {
-            sky.iter().any(|s| s.as_str() == room)
-        });
+        let (mut collision, collider_map) =
+            crate::area_stream::walk_collision(install, &all, &parts, &|room| {
+                sky.iter().any(|s| s.as_str() == room)
+            });
         let mut with_terrain = false;
         if let Ok((_, tiles, _)) = &terrain
             && !tiles.is_empty()
@@ -1192,6 +1199,7 @@ fn build_area_geometry(
             sky: sky.clone(),
             parts,
             collision,
+            collider_map,
             with_terrain,
         }
     });
@@ -1205,6 +1213,7 @@ fn build_area_geometry(
         area_id: parsed.area_id.clone(),
         models: Some(models),
         placeables: Some(placeables),
+        placeable_placements: Some(placeable_placements),
         submeshes,
         spawners: Some(spawners),
         infos: Some(infos),

@@ -31,6 +31,7 @@ pub(crate) struct Thread {
     pub wait_until: f32,
     pub script_name: Option<String>,
     pub target: Option<String>,
+    pub talk_object: Option<String>,
 }
 
 /// A fade under way: from one black to another over a time.
@@ -66,6 +67,7 @@ struct QueuedRun {
     payload: QueuedPayload,
     area: String,
     hold_player: bool,
+    talk_object: Option<String>,
 }
 
 /// Active Hydra runner state.
@@ -177,6 +179,18 @@ pub(crate) fn take_ability_requests() -> Vec<(String, Option<String>)> {
 
 /// Enqueues a Hydra action list to run in `area`.
 pub(crate) fn enqueue(title: &str, actions: Vec<Action>, area: &str, hold_player: bool) {
+    enqueue_for_object(title, actions, area, hold_player, None);
+}
+
+/// Enqueues a Hydra action list to run in `area`, associating `talk_object`
+/// (`plc.` record) with any delayed conversation opened by the sequence.
+pub(crate) fn enqueue_for_object(
+    title: &str,
+    actions: Vec<Action>,
+    area: &str,
+    hold_player: bool,
+    talk_object: Option<String>,
+) {
     if actions.is_empty() {
         return;
     }
@@ -186,6 +200,7 @@ pub(crate) fn enqueue(title: &str, actions: Vec<Action>, area: &str, hold_player
             payload: QueuedPayload::Actions(actions),
             area: area.to_string(),
             hold_player,
+            talk_object,
         });
     }
 }
@@ -213,6 +228,7 @@ pub(crate) fn enqueue_custom(
             },
             area: area.to_string(),
             hold_player,
+            talk_object: None,
         });
     }
 }
@@ -401,6 +417,23 @@ pub(crate) fn test_for_player(
     };
     if let Some(holds) = named {
         return Some(holds != c.negated);
+    }
+    if c.subject.is_none()
+        && let Ok(mode) = c.value.trim().parse::<i64>()
+        && matches!(mode, 1..=3)
+    {
+        let holds = match c.op.trim() {
+            "==" => Some(mode == 1),
+            "!=" => Some(mode != 1),
+            "<" => Some(1 < mode),
+            ">" => Some(1 > mode),
+            "<=" => Some(1 <= mode),
+            ">=" => Some(1 >= mode),
+            _ => None,
+        };
+        if let Some(holds) = holds {
+            return Some(holds != c.negated);
+        }
     }
     let value = |t: &hydra::Term| {
         hydra::quest_value(t, log).or_else(|| {
@@ -618,6 +651,7 @@ fn play_conversation_action(
     world: &mut World,
     cnv: &str,
     subject: Option<&str>,
+    talk_object: Option<&str>,
 ) {
     if !cnv.starts_with("cnv.") {
         return;
@@ -658,6 +692,11 @@ fn play_conversation_action(
             Some(&catalog),
         ),
     }
+    if game.talk.is_some()
+        && let Some(record) = talk_object
+    {
+        game.talk_object = Some(record.to_string());
+    }
 }
 
 /// Runs queued and active Hydra sequences.
@@ -688,6 +727,7 @@ pub(crate) fn run(world: &mut World) {
         }
         let title = q.title.clone();
         let hold_player = q.hold_player;
+        let talk_object = q.talk_object.clone();
         let (actions, script_name) = match q.payload {
             QueuedPayload::Actions(actions) => (actions, None),
             QueuedPayload::ScriptEvent {
@@ -727,6 +767,7 @@ pub(crate) fn run(world: &mut World) {
                     wait_until: active.clock,
                     script_name,
                     target: None,
+                    talk_object,
                 });
             }
             _ => {
@@ -738,6 +779,7 @@ pub(crate) fn run(world: &mut World) {
                         wait_until: 0.0,
                         script_name,
                         target: None,
+                        talk_object,
                     }],
                     clock: 0.0,
                     fade: Fade {
@@ -872,12 +914,18 @@ pub(crate) fn run(world: &mut World) {
                             wait_until: now,
                             script_name: Some(script.name.clone()),
                             target: thread.target.clone(),
+                            talk_object: thread.talk_object.clone(),
                         });
                     }
                 }
                 "play conversation" | "play ambush conversation" | "play transmission" => {
                     let subj = action.subject.as_ref().map(|t| t.name.as_str());
-                    play_conversation_action(world, action.arg.trim(), subj);
+                    play_conversation_action(
+                        world,
+                        action.arg.trim(),
+                        subj,
+                        thread.talk_object.as_deref(),
+                    );
                 }
                 "set active" | "activate" | "spawn" => {
                     let target = action
@@ -970,6 +1018,7 @@ pub(crate) fn run(world: &mut World) {
                 wait_until: 0.0,
                 script_name: None,
                 target: None,
+                talk_object: None,
             }];
             if now <= LONGEST_RUN_S + 1.0 {
                 world.insert_resource(state);
@@ -1189,7 +1238,7 @@ mod tests {
     fn select_group_prefers_explicit_some_true_over_unknown_conditions() {
         let log = sim::quests::Log::default();
         let script = Script {
-            name: "hyd.phase.phase_controller".into(),
+            name: "hyd.test.unknown_vs_known".into(),
             events: vec![hydra::Event {
                 name: "On Enter".into(),
                 actions: vec![],
@@ -1197,8 +1246,8 @@ mod tests {
                     hydra::Group {
                         conditions: vec![Condition {
                             subject: None,
-                            op: "==".into(),
-                            value: "3".into(),
+                            op: "Is Phase Owner".into(),
+                            value: "true".into(),
                             negated: false,
                         }],
                         actions: vec![Action {
@@ -1228,5 +1277,106 @@ mod tests {
         };
         let picked = select_group(&script, &script.events[0], &log, Some(true)).unwrap();
         assert_eq!(picked.actions[0].arg, "hyd.bolster:Esseles");
+    }
+
+    #[test]
+    fn phase_controller_and_inst_vokk_select_story_mode_group() {
+        let log = sim::quests::Log::default();
+        let cond_eq = |val: &str| Condition {
+            subject: None,
+            op: "==".into(),
+            value: val.into(),
+            negated: false,
+        };
+        let phase_controller = Script {
+            name: "hyd.location.flashpoint.republic.act_one.capital.phase.phase_controller".into(),
+            events: vec![hydra::Event {
+                name: "On Enter".into(),
+                actions: vec![],
+                groups: vec![
+                    hydra::Group {
+                        conditions: vec![cond_eq("3")],
+                        actions: vec![Action {
+                            name: "Area Cast".into(),
+                            arg: "abl.flashpoint.bolster.buff_for_support_droid".into(),
+                            subject: None,
+                        }],
+                        any: false,
+                    },
+                    hydra::Group {
+                        conditions: vec![cond_eq("2"), cond_eq("1")],
+                        actions: vec![Action {
+                            name: "Execute Hydra Script".into(),
+                            arg: "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
+                                .into(),
+                            subject: None,
+                        }],
+                        any: true,
+                    },
+                ],
+            }],
+            toolbox: vec![],
+        };
+        let picked = select_group(&phase_controller, &phase_controller.events[0], &log, None)
+            .unwrap();
+        assert_eq!(
+            picked.actions[0].arg,
+            "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
+        );
+
+        let inst_vokk = Script {
+            name: "hyd.location.flashpoint.republic.act_one.capital.enemy.inst_vokk".into(),
+            events: vec![hydra::Event {
+                name: "On Custom:lightning_storm".into(),
+                actions: vec![],
+                groups: vec![
+                    hydra::Group {
+                        conditions: vec![cond_eq("1"), cond_eq("3")],
+                        actions: vec![Action {
+                            name: "Use Ability".into(),
+                            arg: "abl.npc.ability.custom.boss.vokk.lightning_storm".into(),
+                            subject: None,
+                        }],
+                        any: true,
+                    },
+                    hydra::Group {
+                        conditions: vec![cond_eq("2")],
+                        actions: vec![Action {
+                            name: "Use Ability".into(),
+                            arg: "abl.npc.ability.custom.boss.vokk.hard.lightning_storm".into(),
+                            subject: None,
+                        }],
+                        any: false,
+                    },
+                ],
+            }],
+            toolbox: vec![],
+        };
+        let vokk_picked = select_group(&inst_vokk, &inst_vokk.events[0], &log, None).unwrap();
+        assert_eq!(
+            vokk_picked.actions[0].arg,
+            "abl.npc.ability.custom.boss.vokk.lightning_storm"
+        );
+    }
+
+    #[test]
+    fn enqueue_for_object_preserves_talk_object_record() {
+        let _guard = test_guard();
+        clear_area_state();
+        enqueue_for_object(
+            "hyd.test.obj",
+            vec![Action {
+                name: "Play Conversation".into(),
+                arg: "cnv.test.delayed".into(),
+                subject: None,
+            }],
+            "4611686033507370314",
+            true,
+            Some("plc.test.console".into()),
+        );
+        let q = pending().lock().unwrap().drain(..).collect::<Vec<_>>();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].talk_object.as_deref(), Some("plc.test.console"));
+        clear_area_state();
     }
 }

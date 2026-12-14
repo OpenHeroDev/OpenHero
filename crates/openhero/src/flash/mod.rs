@@ -146,6 +146,8 @@ pub struct Cast {
     /// Its whole length, in ms.
     pub length: i64,
     pub channel: bool,
+    /// False for casts and channels that cannot be interrupted.
+    pub interruptible: bool,
 }
 
 /// The HUD's cast outcome for a cast that stopped (`CBT_OUTCOME_STOP_CAST`).

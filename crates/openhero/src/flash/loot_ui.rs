@@ -92,6 +92,40 @@ pub(super) struct State {
     inventory_was_open: bool,
 }
 
+fn loot_target_name(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> String {
+    g.foe_names
+        .get(&id)
+        .cloned()
+        .or_else(|| {
+            loot.chests
+                .get(&id)
+                .and_then(|interactable_id| g.interactables.iter().find(|i| i.id == *interactable_id))
+                .map(|i| i.name.clone())
+        })
+        .unwrap_or_else(|| format!("#{}", id.0))
+}
+
+fn loot_target_position(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> Option<Vec3> {
+    g.world
+        .unit(id)
+        .map(|c| crate::to_bevy(c.position))
+        .or_else(|| {
+            loot.chests
+                .get(&id)
+                .and_then(|interactable_id| g.interactables.iter().find(|i| i.id == *interactable_id))
+                .map(|i| Vec3::from(i.position))
+        })
+}
+
+fn is_loot_target_far(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> bool {
+    match (loot_target_position(g, loot, id), g.world.unit(crate::PLAYER)) {
+        (Some(target_pos), Some(p)) => {
+            target_pos.distance(crate::to_bevy(p.position)) > KEEP_OPEN_M
+        }
+        _ => true,
+    }
+}
+
 fn chat(o: &Overlay, text: String) {
     o.thread.invoke(
         "addChatMessage",
@@ -236,11 +270,7 @@ pub(super) fn sync(
             t.set_credits(t.credits() + i64::from(credits));
         }
         if !held.is_empty() || credits > 0 {
-            let name = g
-                .foe_names
-                .get(&corpse)
-                .cloned()
-                .unwrap_or_else(|| format!("#{}", corpse.0));
+            let name = loot_target_name(g, &loot, corpse);
             let before = window.slots.len();
             o.thread
                 .invoke("setLootName", vec![Value::String(name.clone())]);
@@ -282,13 +312,7 @@ pub(super) fn sync(
 
     // Walking away closes it.
     if let Some(corpse) = window.corpse {
-        let far = match (g.world.unit(corpse), g.world.unit(crate::PLAYER)) {
-            (Some(c), Some(p)) => {
-                crate::to_bevy(c.position).distance(crate::to_bevy(p.position)) > KEEP_OPEN_M
-            }
-            _ => true,
-        };
-        if far {
+        if is_loot_target_far(g, &loot, corpse) {
             o.thread.invoke(
                 "showLootWindow",
                 vec![Value::Bool(false), Value::Bool(false)],
@@ -379,5 +403,46 @@ mod tests {
             Value::String("Flesh Raider Lieutenant's Key".into())
         );
         assert_eq!(args[4], Value::String("bonekey".into()));
+    }
+
+    #[test]
+    fn placeable_chest_resolves_name_and_position_from_interactables_and_stays_open_in_range() {
+        let mut g = crate::new_game(false);
+        if let Some(p) = g.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
+            p.position = [0, 0, 0];
+        }
+        g.interactables.push(play::interact::Interactable {
+            id: 1_000_042,
+            name: "Security Chest".into(),
+            record: "plc.esseles.security_chest".into(),
+            kind: play::interact::InteractableKind::LootChest,
+            position: [2.0, 0.0, 0.0],
+            reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+
+        let mut loot = CorpseLoot::default();
+        let chest_id = crate::loot::chest_entity_id(1_000_042);
+        loot.chests.insert(chest_id, 1_000_042);
+
+        assert_eq!(loot_target_name(&g, &loot, chest_id), "Security Chest");
+        assert_eq!(
+            loot_target_position(&g, &loot, chest_id),
+            Some(Vec3::new(2.0, 0.0, 0.0))
+        );
+        assert!(
+            !is_loot_target_far(&g, &loot, chest_id),
+            "chest within KEEP_OPEN_M must not immediately close"
+        );
+
+        if let Some(p) = g.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
+            p.position = [1_000, 0, 0]; // 10 m away > KEEP_OPEN_M
+        }
+        assert!(is_loot_target_far(&g, &loot, chest_id));
     }
 }

@@ -742,7 +742,7 @@ impl FlashHud {
             if wait == 0 {
                 let empty = dialog::DialogState {
                     active: true,
-                    cnv_type: state.cnv_type,
+                    cnv_type: effective_conversation_type(&state),
                     ..dialog::DialogState::default()
                 };
                 self.apply_dialog(&empty, &state);
@@ -776,13 +776,16 @@ impl FlashHud {
     /// `ConversationSubtitles`, and `ConversationResponse` movies.
     pub fn apply_dialog(&mut self, prev: &dialog::DialogState, next: &dialog::DialogState) {
         self.bridge.borrow_mut().in_conversation = next.active;
-        if next.active && (!prev.active || prev.cnv_type != next.cnv_type) {
+        let prev_type = effective_conversation_type(prev);
+        let next_type = effective_conversation_type(next);
+        if next.active && (!prev.active || prev_type != next_type) {
             self.invoke(
                 "onConversationStart",
-                vec![Value::Number(f64::from(next.cnv_type as u8))],
+                vec![Value::Number(f64::from(next_type as u8))],
             );
-            // ConversationSubtitles / ConversationResponse load their SWFs on
-            // ConversationState.onEnterState; replay once they are awake.
+            // ConversationSubtitles / ConversationResponse /
+            // ExpandedConversationResponses load their SWFs on state entry;
+            // replay once they are awake.
             self.pending_dialog = Some((next.clone(), 4));
             return;
         } else if !next.active && prev.active {
@@ -855,7 +858,9 @@ impl FlashHud {
             if let Some(args) =
                 dialog::build_choices_args(next.node_id, &next.choices, next.send_immediately)
             {
-                if let Ok(mut player) = self.player.lock() {
+                let count = next.choices.len().max(2);
+                let (show_wheel, wheels_to_hide) = conversation_wheel_plan(count, next.cnv_type);
+                if show_wheel && let Ok(mut player) = self.player.lock() {
                     player.mutate_with_update_context(|ctx| {
                         ruffle_core::external::set_conversation_response_visible(ctx, true);
                     });
@@ -863,12 +868,19 @@ impl FlashHud {
                 self.invoke("onConversationChoicesShow", args);
                 // The movie keeps a two-reply and a three-reply wheel, and a
                 // wheel only hides itself when its own button is released:
-                // after a reply picked by key the last wheel would linger
-                // under this one.
-                let count = next.choices.len().max(2);
+                // after a reply picked by key, or when switching to the
+                // expanded response list (> 3 choices), hide unused wheels.
+                // Hiding the outer ConversationResponse clip *after*
+                // onConversationChoicesShow guarantees it cannot re-show over
+                // ExpandedConversationResponses.
                 if let Ok(mut player) = self.player.lock() {
                     player.mutate_with_update_context(|ctx| {
-                        ruffle_core::external::hide_unused_conversation_wheel(ctx, count);
+                        if !show_wheel {
+                            ruffle_core::external::set_conversation_response_visible(ctx, false);
+                        }
+                        for &wheel_count in wheels_to_hide {
+                            ruffle_core::external::hide_unused_conversation_wheel(ctx, wheel_count);
+                        }
                     });
                 }
                 if next.timer_seconds > 0.0 {
@@ -1664,6 +1676,18 @@ impl FlashHud {
         })
     }
 
+    /// Tints a unit's Flash castbar (`BarWithTail.setColor`) to distinguish
+    /// uninterruptible casts (`0x788898`) from interruptible casts (`0xffffff`).
+    pub fn set_cast_interruptible(&mut self, unit_id: u32, interruptible: bool) {
+        let color = cast_bar_color(interruptible);
+        let args = vec![Value::Number(f64::from(color))];
+        for path in cast_bar_paths(unit_id) {
+            if self.call(&path, "setColor", args.clone()).is_some() {
+                break;
+            }
+        }
+    }
+
     /// Set a variable the HUD watches, such as one of `api.vars`.
     pub fn set(&mut self, path: &str, name: &str, value: Value) -> bool {
         let Ok(mut player) = self.player.lock() else {
@@ -1923,5 +1947,137 @@ fn hud_quality() -> ruffle_render::quality::StageQuality {
         Ok("high") => StageQuality::High,
         Ok("best") => StageQuality::Best,
         _ => StageQuality::High,
+    }
+}
+
+/// Identity white tint for interruptible castbars (`BarWithTail.setColor`).
+pub const CAST_BAR_INTERRUPTIBLE_COLOR: u32 = 0xff_ff_ff;
+
+/// Steel-blue/grey tint for uninterruptible castbars (`BarWithTail.setColor`).
+pub const CAST_BAR_UNINTERRUPTIBLE_COLOR: u32 = 0x78_88_98;
+
+/// Returns the 24-bit RGB `BarWithTail.setColor` tint for an interruptible
+/// (`0xffffff`) or uninterruptible (`0x788898`) castbar.
+pub fn cast_bar_color(interruptible: bool) -> u32 {
+    if interruptible {
+        CAST_BAR_INTERRUPTIBLE_COLOR
+    } else {
+        CAST_BAR_UNINTERRUPTIBLE_COLOR
+    }
+}
+
+/// Returns candidate AVM1 dot paths to `BarWithTail` for `unit_id`'s castbar.
+pub fn cast_bar_paths(unit_id: u32) -> Vec<String> {
+    let mut paths = vec![format!(
+        "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.{unit_id}.m_castBar.m_castBar"
+    )];
+    match unit_id {
+        1 => paths.push(
+            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar".to_string(),
+        ),
+        2 => paths.push(
+            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar".to_string(),
+        ),
+        _ => {}
+    }
+    paths
+}
+
+/// Switches conversations with more than three choices to SWTOR's expanded
+/// scrolling response list (`CNVTYPE_SWTORSTYLE`) so choices beyond three are
+/// shown instead of clamped to the three-slice wheel.
+fn effective_conversation_type(state: &dialog::DialogState) -> dialog::ConversationType {
+    if state.choices.len() > 3 && state.cnv_type == dialog::ConversationType::Standard {
+        dialog::ConversationType::Expanded
+    } else {
+        state.cnv_type
+    }
+}
+
+/// Returns `(show_wheel, wheel_counts_to_hide)` for `ConversationResponse`.
+///
+/// When a dialog uses the expanded response list or has more than three
+/// choices, both the two-choice and three-choice wheels are hidden so neither
+/// lingers over `ExpandedConversationResponses`.
+fn conversation_wheel_plan(
+    choice_count: usize,
+    cnv_type: dialog::ConversationType,
+) -> (bool, &'static [usize]) {
+    if choice_count > 3 || cnv_type == dialog::ConversationType::Expanded {
+        (false, &[2, 3])
+    } else if choice_count >= 3 {
+        (true, &[3])
+    } else {
+        (true, &[2])
+    }
+}
+
+#[cfg(test)]
+mod dialog_routing_tests {
+    use super::*;
+
+    fn make_choices(n: usize) -> Vec<dialog::DialogChoice> {
+        (1..=n as i32)
+            .map(|i| dialog::DialogChoice {
+                node_id: i64::from(i),
+                text: format!("Choice {i}"),
+                index: i,
+                force_reward: dialog::ForceRewardType::None,
+                disabled: false,
+                transaction: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn four_or_more_choices_use_expanded_state_and_hide_both_wheels() {
+        for n in [4usize, 5, 6] {
+            let state = dialog::DialogState {
+                active: true,
+                cnv_type: dialog::ConversationType::Standard,
+                choices: make_choices(n),
+                ..Default::default()
+            };
+            assert_eq!(
+                effective_conversation_type(&state),
+                dialog::ConversationType::Expanded
+            );
+            assert_eq!(
+                conversation_wheel_plan(n, dialog::ConversationType::Standard),
+                (false, &[2, 3][..])
+            );
+            assert_eq!(
+                conversation_wheel_plan(n, dialog::ConversationType::Expanded),
+                (false, &[2, 3][..])
+            );
+        }
+        assert_eq!(
+            conversation_wheel_plan(2, dialog::ConversationType::Standard),
+            (true, &[2][..])
+        );
+        assert_eq!(
+            conversation_wheel_plan(3, dialog::ConversationType::Standard),
+            (true, &[3][..])
+        );
+    }
+
+    #[test]
+    fn cast_bar_color_and_paths_distinguish_uninterruptible_casts() {
+        assert_eq!(cast_bar_color(true), CAST_BAR_INTERRUPTIBLE_COLOR);
+        assert_eq!(cast_bar_color(false), CAST_BAR_UNINTERRUPTIBLE_COLOR);
+        assert_eq!(
+            cast_bar_paths(1),
+            vec![
+                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.1.m_castBar.m_castBar",
+                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar",
+            ]
+        );
+        assert_eq!(
+            cast_bar_paths(2),
+            vec![
+                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.2.m_castBar.m_castBar",
+                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar",
+            ]
+        );
     }
 }

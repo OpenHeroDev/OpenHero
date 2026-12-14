@@ -724,9 +724,15 @@ pub(super) fn sync_panels(
                 "setInventoryMaxCapacity",
                 vec![Value::Number(inventory.bag_capacity as f64)],
             );
+        let credits = taxis
+            .as_deref()
+            .map_or(crate::taxi::START_CREDITS, |t| t.credits());
         overlay.thread.invoke(
             "setPlayerMoney",
-            vec![Value::String("10,000".into()), Value::Number(10_000.0)],
+            vec![
+                Value::String(crate::taxi::credits_text(credits)),
+                Value::Number(credits as f64),
+            ],
         );
         overlay.thread.set_currencies(vec![
             flash_hud::panels::CurrencyEntry {

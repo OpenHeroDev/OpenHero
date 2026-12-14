@@ -185,6 +185,10 @@ pub struct Mission {
     pub steps: Vec<MissionStep>,
     /// Every variable the quest declares, by id, with its name.
     pub variables: Vec<(u64, String)>,
+    /// Choice variables from sibling quests in the same arc (for example
+    /// `republic_transition_arc`), resolved cross-quest via
+    /// [`crate::talk::quest_of_variable`].
+    pub related_variables: Vec<(u64, String)>,
     /// The variables that start at a value, by id, with the value
     /// ([`fmt_swtor::qst::Quest::defaults`]): its constants.
     pub defaults: Vec<(u64, i64)>,
@@ -474,8 +478,10 @@ impl Mission {
         const ESSELES_ENGINEERS_KILL: u64 = 0xa933_3dde_4d16_00a1;
 
         let mut active_vars: Vec<(u64, Option<&str>)> = Vec::new();
-        for (id, name) in &self.variables {
-            if self.log_variable(log, *id).unwrap_or(0) != 0 {
+        for (id, name) in self.variables.iter().chain(&self.related_variables) {
+            if !active_vars.iter().any(|(seen, _)| *seen == *id)
+                && self.log_variable(log, *id).unwrap_or(0) != 0
+            {
                 active_vars.push((*id, Some(name.as_str())));
             }
         }
@@ -495,6 +501,7 @@ impl Mission {
                         let name = self
                             .variables
                             .iter()
+                            .chain(&self.related_variables)
                             .find(|(vid, _)| *vid == id)
                             .map(|(_, n)| n.as_str());
                         active_vars.push((id, name));
@@ -906,12 +913,57 @@ impl Missions {
             .enumerate()
             .map(|(i, m)| (m.id, i))
             .collect();
-        Missions {
+        let mut out = Missions {
             missions,
             by_name,
             by_name_lower,
             by_id,
             ..Default::default()
+        };
+        out.link_related_variables();
+        out
+    }
+
+    /// Shares choice variables (`chose_*`) across sibling missions in the same
+    /// quest folder (for example `republic_transition_arc` into `the_esseles`)
+    /// so `next_step_for_log` reads cross-quest variables via
+    /// [`crate::talk::quest_of_variable`] even when a mission lacks them in
+    /// its own `variables` list.
+    fn link_related_variables(&mut self) {
+        let mut sources: Vec<(String, u64, Vec<(u64, String)>)> = Vec::new();
+        for m in &self.missions {
+            let Some((folder, _)) = m.name.rsplit_once('.') else {
+                continue;
+            };
+            let choices: Vec<(u64, String)> = m
+                .variables
+                .iter()
+                .filter(|(_, n)| n.starts_with("chose_"))
+                .cloned()
+                .collect();
+            if !choices.is_empty() {
+                sources.push((folder.to_string(), m.id, choices));
+            }
+        }
+        if sources.is_empty() {
+            return;
+        }
+        for m in &mut self.missions {
+            let Some((folder, _)) = m.name.rsplit_once('.') else {
+                continue;
+            };
+            for (src_folder, src_id, choices) in &sources {
+                if *src_id == m.id || src_folder != folder {
+                    continue;
+                }
+                for (id, name) in choices {
+                    if !m.variables.iter().any(|(vid, _)| *vid == *id)
+                        && !m.related_variables.iter().any(|(vid, _)| *vid == *id)
+                    {
+                        m.related_variables.push((*id, name.clone()));
+                    }
+                }
+            }
         }
     }
 
@@ -1917,6 +1969,7 @@ impl Missions {
             out.by_id.insert(m.id, i);
         }
         out.reindex(install, catalog);
+        out.link_related_variables();
         out.rewards = crate::quest_rewards::RewardTables::load(install, catalog);
         out
     }
@@ -2031,6 +2084,7 @@ impl Missions {
             branches,
             steps,
             variables: quest.variables,
+            related_variables: Vec::new(),
             defaults: quest.defaults,
             areas: quest.areas,
             difficulty: quest.difficulty,
@@ -3756,17 +3810,20 @@ mod tests {
         assert_eq!(arc_mission.next_step_for_log(8, &log_kill, None, false), Some(2001));
 
         // Cross-quest resolution: variables recorded on `republic_transition_arc`
-        // (`ARC`) are still read when advancing another mission (`ESSELES_OTHER`)
-        // via `quest_of_variable`.
+        // (`ARC`) are still read when advancing a separate quest (`ESSELES_OTHER`)
+        // that lacks those variables in its own `variables` list, via
+        // `quest_of_variable` and `Missions::link_related_variables`.
         let cross_mission = Mission {
             id: ESSELES_OTHER,
             name: "qst.location.flashpoint.republic.act_one.capital.the_esseles".into(),
             steps: arc_mission.steps.clone(),
-            variables: arc_mission.variables.clone(),
             ..Default::default()
         };
-        assert_eq!(cross_mission.next_step_for_log(8, &log_save, None, false), Some(3001));
-        assert_eq!(cross_mission.next_step_for_log(8, &log_kill, None, false), Some(2001));
+        let linked = Missions::from_list(vec![arc_mission.clone(), cross_mission]);
+        let cross = linked.get(ESSELES_OTHER).unwrap();
+        assert!(cross.variables.is_empty());
+        assert_eq!(cross.next_step_for_log(8, &log_save, None, false), Some(3001));
+        assert_eq!(cross.next_step_for_log(8, &log_kill, None, false), Some(2001));
 
         // Branch 5 vs 6: earlier choices (`chose_engineers_kill` and `chose_asara_save`)
         // remain nonzero in `log` and must not derail Step 4015 destination routing.
@@ -3774,11 +3831,42 @@ mod tests {
         log_cor.set_variable(ARC, ASARA_SAVE, 1);
         log_cor.set_variable(ARC, DEST_COR, 1);
         assert_eq!(arc_mission.next_step_for_log(4015, &log_cor, None, false), Some(5001));
+        assert_eq!(cross.next_step_for_log(4015, &log_cor, None, false), Some(5001));
 
         let mut log_lobby = log_kill.clone();
         log_lobby.set_variable(ARC, ASARA_SAVE, 1);
         log_lobby.set_variable(ARC, DEST_LOBBY, 1);
         assert_eq!(arc_mission.next_step_for_log(4015, &log_lobby, None, false), Some(6001));
+        assert_eq!(cross.next_step_for_log(4015, &log_lobby, None, false), Some(6001));
+
+        // Cross-quest Asara fallback when candidate branches 5/6 carry no `chose_dest_*` hooks.
+        const ASARA_LEAVE: u64 = 0xa933_3dde_4d16_0104;
+        let mut arc_asara = arc_mission.clone();
+        arc_asara.variables.push((ASARA_LEAVE, "chose_asara_leave".into()));
+        let cross_asara_only = Mission {
+            id: ESSELES_OTHER,
+            name: "qst.location.flashpoint.republic.act_one.capital.the_esseles".into(),
+            steps: vec![
+                step(4, 4015, false, &[5, 6]),
+                step(5, 5001, false, &[]),
+                step(6, 6001, false, &[]),
+            ],
+            ..Default::default()
+        };
+        let linked_asara = Missions::from_list(vec![arc_asara, cross_asara_only]);
+        let cross_asara = linked_asara.get(ESSELES_OTHER).unwrap();
+        let mut log_asara_leave = Log::default();
+        log_asara_leave.set_variable(ARC, ASARA_LEAVE, 1);
+        assert_eq!(
+            cross_asara.next_step_for_log(4015, &log_asara_leave, None, false),
+            Some(5001)
+        );
+        let mut log_asara_save = Log::default();
+        log_asara_save.set_variable(ARC, ASARA_SAVE, 1);
+        assert_eq!(
+            cross_asara.next_step_for_log(4015, &log_asara_save, None, false),
+            Some(6001)
+        );
     }
 
     #[test]

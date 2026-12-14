@@ -91,7 +91,7 @@ pub fn build_choices_args(
     if choices.is_empty() {
         return None;
     }
-    let count = if choices.len() <= 2 { 2usize } else { 3usize };
+    let count = choices.len().max(2);
     let mut args = Vec::with_capacity(3 + count * 5);
     args.push(Value::Number(node_id as f64));
     args.push(Value::Number(count as f64));
@@ -112,4 +112,62 @@ pub fn build_choices_args(
     }
     args.push(Value::Bool(send_immediately));
     Some(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(index: i32, text: &str) -> DialogChoice {
+        DialogChoice {
+            node_id: 100 + i64::from(index),
+            text: text.to_string(),
+            index,
+            force_reward: ForceRewardType::None,
+            disabled: false,
+            transaction: false,
+        }
+    }
+
+    #[test]
+    fn build_choices_args_pads_single_choice_to_two_wheel_slots() {
+        let args = build_choices_args(7, &[choice(1, "Only option")], false).unwrap();
+        assert_eq!(args[0], Value::Number(7.0));
+        assert_eq!(args[1], Value::Number(2.0));
+        assert_eq!(args.len(), 3 + 2 * 5);
+        assert_eq!(args[2], Value::String("Only option".into()));
+        assert_eq!(args[7], Value::String(String::new()));
+        assert_eq!(args[8], Value::Number(-1.0));
+        assert_eq!(args[10], Value::Bool(true));
+        assert_eq!(args[12], Value::Bool(false));
+    }
+
+    #[test]
+    fn build_choices_args_preserves_all_expanded_choices_above_three() {
+        for total in [4usize, 5, 6] {
+            let mut choices: Vec<DialogChoice> = (1..=total as i32)
+                .map(|i| choice(i, &format!("Reply {i}")))
+                .collect();
+            choices[2].force_reward = ForceRewardType::LightSide;
+            choices[3].disabled = true;
+            choices[3].transaction = true;
+
+            let args = build_choices_args(42, &choices, true).unwrap();
+            assert_eq!(args[0], Value::Number(42.0));
+            assert_eq!(args[1], Value::Number(total as f64));
+            assert_eq!(args.len(), 3 + total * 5);
+            for i in 0..total {
+                let base = 2 + i * 5;
+                assert_eq!(args[base], Value::String(format!("Reply {}", i + 1)));
+                assert_eq!(args[base + 1], Value::Number((i + 1) as f64));
+            }
+            assert_eq!(
+                args[2 + 2 * 5 + 2],
+                Value::Number(f64::from(ForceRewardType::LightSide as u8))
+            );
+            assert_eq!(args[2 + 3 * 5 + 3], Value::Bool(true));
+            assert_eq!(args[2 + 3 * 5 + 4], Value::Bool(true));
+            assert_eq!(args.last(), Some(&Value::Bool(true)));
+        }
+    }
 }

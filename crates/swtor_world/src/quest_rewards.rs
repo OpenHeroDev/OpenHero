@@ -105,6 +105,20 @@ impl RewardTables {
         out
     }
 
+    /// Adds a synthetic credit row and difficulty scale for unit tests in
+    /// downstream crates.
+    pub fn insert_test_credit_row(
+        &mut self,
+        row: i64,
+        level: i64,
+        amount: f64,
+        difficulty: i64,
+        factor: f64,
+    ) {
+        self.credits.entry(row).or_default().insert(level, amount);
+        self.credits_factor.insert(difficulty, factor);
+    }
+
     /// The highest level the experience table reaches: the level cap.
     pub fn max_level(&self) -> i64 {
         self.experience.keys().copied().max().unwrap_or(1)

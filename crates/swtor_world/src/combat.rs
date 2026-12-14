@@ -1674,4 +1674,38 @@ mod tests {
         assert_eq!(def.ground_duration_ms, 6_000);
         assert_eq!(def.ground_interval_ms, 1_000);
     }
+
+    #[test]
+    fn definition_propagates_interruptible_from_shape_and_ability_record() {
+        let (tables, _) = Tables::read(&fixture());
+        let a = record("abl.fixture.cast/2/1", known::ACTION_DAMAGE, &[(RANGE, Value::Float(10.0))]);
+
+        let interruptible = definition(
+            &a,
+            &tables,
+            &keyed(),
+            player(),
+            Shape {
+                on_gcd: true,
+                activation: Some(Activation::Cast { ms: 2_000 }),
+                interruptible: true,
+            },
+        )
+        .unwrap();
+        assert!(interruptible.interruptible);
+
+        let uninterruptible = definition(
+            &a,
+            &tables,
+            &keyed(),
+            player(),
+            Shape {
+                on_gcd: true,
+                activation: Some(Activation::Cast { ms: 2_000 }),
+                interruptible: false,
+            },
+        )
+        .unwrap();
+        assert!(!uninterruptible.interruptible);
+    }
 }

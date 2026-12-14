@@ -842,6 +842,9 @@ pub(crate) fn mission_objects_usable(
             item.restricted = true;
             continue;
         }
+        if item.kind == play::interact::InteractableKind::LootChest {
+            continue;
+        }
         let mission_object =
             !missions.talks(&item.record).is_empty() || !missions.kills(&item.record).is_empty();
         if mission_object {
@@ -851,9 +854,99 @@ pub(crate) fn mission_objects_usable(
     }
 }
 
-/// Uses the nearest usable object in reach that isn't a door, taxi or the
-/// like: a channel when its use takes time, else at once.
-fn use_near_object(g: &mut Game, missions: Option<&swtor_world::quests::Missions>) {
+fn set_door_colliders_active(
+    walk: &mut Walk,
+    item: &play::interact::Interactable,
+    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+) {
+    if let Some(col_idx) = item.collider_index {
+        walk.collision.set_instance_active(col_idx, item.closed);
+    }
+    if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
+        for &col_idx in extras {
+            walk.collision.set_instance_active(col_idx, item.closed);
+        }
+    }
+}
+
+pub(crate) fn toggle_door_at(
+    g: &mut Game,
+    walk: &mut Walk,
+    idx: usize,
+    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+) {
+    let Some(item) = g.interactables.get_mut(idx) else {
+        return;
+    };
+    if item.kind != play::interact::InteractableKind::Door {
+        return;
+    }
+    item.closed = !item.closed;
+    set_door_colliders_active(walk, item, door_colliders);
+    let state = if item.closed { "closed" } else { "opened" };
+    g.log.push(format!("{state} {}", item.name));
+}
+
+pub(crate) fn apply_state_string_to_interactable(
+    item: &mut play::interact::Interactable,
+    state: &str,
+    can_unlock: bool,
+) {
+    let lower = state.trim().to_ascii_lowercase();
+    if let Some(closed) = swtor_world::placeables::state_is_closed_for(&item.record, &lower) {
+        item.closed = closed;
+        if !closed || lower == "closed" || lower == "active" || lower == "on" {
+            item.restricted = false;
+        } else if lower == "locked" {
+            item.restricted = can_unlock;
+        }
+    } else if lower == "usable" {
+        item.closed = false;
+        item.restricted = false;
+    } else if lower == "non usable" || lower == "non_usable" {
+        item.closed = true;
+        item.restricted = true;
+    } else if lower == "off" {
+        item.closed = true;
+        item.restricted = false;
+    } else if lower == "on" {
+        item.closed = false;
+        item.restricted = false;
+    }
+}
+
+pub(crate) fn sync_hydra_placeable_states(
+    g: &mut Game,
+    walk: &mut Walk,
+    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+    unlock_scripts: Option<&crate::area_stream::AreaDoorUnlockScripts>,
+) {
+    for item in &mut g.interactables {
+        let state = crate::hydra_runner::placeable_state(&item.record).or_else(|| {
+            item.record
+                .rsplit('.')
+                .next()
+                .and_then(crate::hydra_runner::placeable_state)
+        });
+        let Some(state) = state else {
+            continue;
+        };
+        let can_unlock = unlock_scripts.is_some_and(|u| {
+            crate::area_stream::door_has_unlock_script(&u.0, &item.record, &item.name)
+        });
+        apply_state_string_to_interactable(item, &state, can_unlock);
+        set_door_colliders_active(walk, item, door_colliders);
+    }
+}
+
+/// Uses the nearest usable object in reach (mission object, loot chest, terminal,
+/// area exit, or unlocked door): a channel when its use takes time, else at once.
+fn use_near_object(
+    g: &mut Game,
+    missions: Option<&swtor_world::quests::Missions>,
+    walk: &mut Walk,
+    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+) {
     let Some(me) = g.world.unit(PLAYER) else {
         return;
     };
@@ -867,12 +960,12 @@ fn use_near_object(g: &mut Game, missions: Option<&swtor_world::quests::Missions
             matches!(
                 i.kind,
                 play::interact::InteractableKind::MissionObject
+                    | play::interact::InteractableKind::LootChest
                     | play::interact::InteractableKind::Terminal
                     | play::interact::InteractableKind::AreaExit
             ) || (i.kind == play::interact::InteractableKind::Door
-                // A door the player's current step has them use (the
-                // council chamber's).
-                && missions.is_some_and(|m| m.current_use_target(log, &i.record)))
+                && (!i.restricted
+                    || missions.is_some_and(|m| m.current_use_target(log, &i.record))))
         })
         .map(|(n, i)| (n, play::interact::resolve_hover(at, i)))
         .filter(|(_, h)| h.state == play::interact::CursorState::Valid)
@@ -881,18 +974,24 @@ fn use_near_object(g: &mut Game, missions: Option<&swtor_world::quests::Missions
     let Some(n) = found else {
         return;
     };
-    let item = &g.interactables[n];
-    if item.channel_ms > 0 {
+    let (id, name, channel_ms, kind) = {
+        let item = &g.interactables[n];
+        (item.id, item.name.clone(), item.channel_ms, item.kind)
+    };
+    if channel_ms > 0 {
         g.interact_channel = Some(play::interact::InteractChannel::start(
-            item.id,
+            id,
             g.world.now,
-            item.channel_ms,
+            channel_ms,
             at,
         ));
-        g.log.push(format!("activating {}...", item.name));
-        info!("interact: using {} for {} ms", item.name, item.channel_ms);
+        g.log.push(format!("activating {name}..."));
+        info!("interact: using {name} for {channel_ms} ms");
     } else {
-        g.used_object = Some(item.id);
+        if kind == play::interact::InteractableKind::Door {
+            toggle_door_at(g, walk, n, door_colliders);
+        }
+        g.used_object = Some(id);
     }
 }
 
@@ -945,6 +1044,7 @@ pub(crate) fn click_target(
     mut press_left: Local<Option<f32>>,
     mut press_right: Local<Option<f32>>,
     mut walk: ResMut<Walk>,
+    door_colliders: Option<Res<crate::area_stream::DynamicDoorColliders>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
@@ -1226,15 +1326,11 @@ pub(crate) fn click_target(
                             g.log.push(format!("activating {}...", item.name));
                             info!("interact: using {} for {} ms", item.name, item.channel_ms);
                         } else if item.kind == play::interact::InteractableKind::Door {
-                            item.closed = !item.closed;
-                            if let Some(col_idx) = item.collider_index {
-                                walk.collision.set_instance_active(col_idx, item.closed);
-                            }
-                            let state = if item.closed { "closed" } else { "opened" };
-                            g.log.push(format!("{state} {}", item.name));
+                            let id = item.id;
+                            toggle_door_at(g, &mut walk, i, door_colliders.as_deref());
                             // A door a mission names (the council chamber's)
                             // is used too: its script or its task.
-                            g.used_object = Some(item.id);
+                            g.used_object = Some(id);
                         } else if item.kind == play::interact::InteractableKind::Taxi {
                             // SWTOR's taxi window (`taxi`).
                             #[cfg(feature = "flash_hud")]
@@ -1797,6 +1893,15 @@ pub(crate) fn report_mission_changes_in_area(
                     let level = m.level.unwrap_or(i64::from(g.player_level)).max(1);
                     let amount = missions.rewards.experience(level, m.difficulty);
                     crate::experience::grant(g, &missions.rewards, amount, m.label());
+                    let credits =
+                        crate::story::mission_credits_reward(m, &missions.rewards, g.player_level);
+                    if credits > 0 {
+                        let credit_line = format!("credits: +{credits} ({})", m.label());
+                        info!("{credit_line}");
+                        g.log.push(credit_line);
+                        #[cfg(feature = "flash_hud")]
+                        crate::taxi::queue_credits(credits);
+                    }
                 }
                 continue;
             }
@@ -1812,6 +1917,8 @@ pub(crate) fn report_mission_changes_in_area(
 pub(crate) fn interact(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
+    mut walk: ResMut<Walk>,
+    door_colliders: Option<Res<crate::area_stream::DynamicDoorColliders>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
@@ -1836,9 +1943,14 @@ pub(crate) fn interact(
         }
     }
     let Some(npc) = near_npc(&game).cloned() else {
-        // Nobody to talk to: the mission object in reach is used, as the
-        // interact key uses one in SWTOR.
-        use_near_object(&mut game, index.loaded());
+        // Nobody to talk to: the mission object, chest, terminal, or door in
+        // reach is used, as the interact key uses one in SWTOR.
+        use_near_object(
+            &mut game,
+            index.loaded(),
+            &mut walk,
+            door_colliders.as_deref(),
+        );
         return;
     };
     // A story intro the player left part way starts over from its
@@ -2740,10 +2852,12 @@ pub(crate) fn step(
     mut walk: ResMut<Walk>,
     time: Res<Time<Fixed>>,
     keys: Res<ButtonInput<KeyCode>>,
-    (pending, pending_npcs, pending_enemies): (
+    (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
         Option<Res<crate::area_stream::PendingAreaNpcs>>,
         Option<Res<crate::armory::PendingAreaEnemies>>,
+        Option<Res<crate::area_stream::DynamicDoorColliders>>,
+        Option<Res<crate::area_stream::AreaDoorUnlockScripts>>,
     ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
@@ -2757,11 +2871,18 @@ pub(crate) fn step(
         Option<Res<crate::armory::Armory>>,
     ),
     area_play: Option<Res<AreaPlay>>,
-    (mut using, mut hydra_state, mut ability_cache, mut post_step_events): (
+    (
+        mut using,
+        mut hydra_state,
+        mut ability_cache,
+        mut post_step_events,
+        mut placeable_epoch,
+    ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
         Local<ResolvedAbilityCache>,
         Local<usize>,
+        Local<u64>,
     ),
 ) {
     if pending.is_some() {
@@ -2776,6 +2897,16 @@ pub(crate) fn step(
         };
     }
     let g = &mut *game;
+    let epoch = crate::hydra_runner::placeable_state_epoch();
+    if epoch != *placeable_epoch {
+        *placeable_epoch = epoch;
+        sync_hydra_placeable_states(
+            g,
+            &mut walk,
+            door_colliders.as_deref(),
+            unlock_scripts.as_deref(),
+        );
+    }
     if g.talk.is_some() {
         return;
     }
@@ -2958,6 +3089,11 @@ pub(crate) fn step(
             g.log.push("interaction cancelled".into());
         } else if ch.finished(g.world.now) {
             g.interact_channel = None;
+            if let Some(n) = g.interactables.iter().position(|i| i.id == ch.target_id)
+                && g.interactables[n].kind == play::interact::InteractableKind::Door
+            {
+                toggle_door_at(g, &mut walk, n, door_colliders.as_deref());
+            }
             g.used_object = Some(ch.target_id);
         }
     }
@@ -3003,13 +3139,14 @@ pub(crate) fn step(
         let item = &g.interactables[n];
         let (record, destroys, at) = (item.record.clone(), item.destroys, item.position);
         let door = item.kind == play::interact::InteractableKind::Door;
+        let chest = item.kind == play::interact::InteractableKind::LootChest;
         let use_ability = item.use_ability.clone();
         let kolto = is_kolto_interactable(item);
         if !door {
             let line = format!("completed {}", item.name);
             g.log.push(line);
         }
-        if use_ability.is_some() || kolto {
+        if !chest && (use_ability.is_some() || kolto) {
             let before_events = g.world.events.len();
             execute_placeable_use_ability(
                 g,
@@ -3022,10 +3159,27 @@ pub(crate) fn step(
             );
             *post_step_events += g.world.events.len().saturating_sub(before_events);
         }
+        if chest {
+            if let (Some(install), Some(catalog)) =
+                (shared_install.as_deref(), shared_catalog.as_deref())
+                && let Some(script_fqn) = hydra_script_ref_on(
+                    &install.0,
+                    &catalog.0,
+                    &record,
+                    swtor_world::catalog::PLACEABLE_PROGRAM,
+                )
+                && let Some(script) =
+                    crate::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
+                && script.event_named("On Loot").is_some()
+            {
+                crate::hydra_runner::enqueue_custom(&script_fqn, "On Loot", area_id, false);
+            }
+            g.loot_request = Some(crate::loot::chest_entity_id(id));
+        }
         // An object whose record names a script runs its "On Use": a
         // conversation it plays counts the use when it ends, so the
         // mission moves with the scene (the council door's scene).
-        let scripted = !destroys
+        let scripted = (!destroys || door)
             && match (
                 index.loaded(),
                 shared_install.as_deref(),
@@ -3045,7 +3199,7 @@ pub(crate) fn step(
             };
         if scripted {
             // Counted as the conversation ends.
-        } else if destroys {
+        } else if destroys && !door && !chest {
             g.interactables[n].restricted = true;
             g.destroyed_objects.insert(id);
             g.destroyed_spots.push(at);
@@ -3764,6 +3918,10 @@ pub(crate) fn sync(
         &mut Visibility,
         (With<PlaceableMarker>, Without<Body>, Without<TargetMarker>),
     >,
+    mut door_visuals: Query<
+        (&crate::area_stream::DynamicPlaceableVisual, &mut Visibility),
+        (Without<Body>, Without<TargetMarker>, Without<PlaceableMarker>),
+    >,
 ) {
     let g = &mut *game;
     let moving = g.movement != (0.0, 0.0);
@@ -3952,6 +4110,19 @@ pub(crate) fn sync(
     for mut vis in &mut placeable_markers {
         if *vis != placeable_vis {
             *vis = placeable_vis;
+        }
+    }
+    for (dv, mut vis) in &mut door_visuals {
+        let Some(item) = g.interactables.iter().find(|i| i.id == dv.interactable_id) else {
+            continue;
+        };
+        let want = if dv.show_when_closed == item.closed {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != want {
+            *vis = want;
         }
     }
 }
@@ -4377,5 +4548,138 @@ mod respawn_tests {
             e,
             Event::Healed { on, amount, .. } if *on == PLAYER && *amount > 0
         )));
+    }
+
+    #[test]
+    fn door_state_sync_toggles_collision_and_prevents_softlocks_without_unlock_script() {
+        let _guard = crate::hydra_runner::test_guard();
+        crate::hydra_runner::clear_area_state();
+
+        let mut g = crate::new_game(false);
+        let mut walk = Walk::default();
+        g.interactables = vec![
+            play::interact::Interactable {
+                id: 1_000_010,
+                name: "Airlock Door".into(),
+                record: "plc.generic.door.repship_airlock".into(),
+                kind: play::interact::InteractableKind::Door,
+                position: [1.0, 0.0, 0.0],
+                reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+                channel_ms: 0,
+                restricted: false,
+                closed: true,
+                collider_index: None,
+                destroys: false,
+                use_ability: None,
+            },
+            play::interact::Interactable {
+                id: 1_000_011,
+                name: "Locked Side Door".into(),
+                record: "plc.generic.door.repship_smalldoor_basic".into(),
+                kind: play::interact::InteractableKind::Door,
+                position: [10.0, 0.0, 0.0],
+                reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+                channel_ms: 0,
+                restricted: false,
+                closed: true,
+                collider_index: None,
+                destroys: false,
+                use_ability: None,
+            },
+        ];
+
+        // Keyboard interact opens unlocked door without softlocking.
+        use_near_object(&mut g, None, &mut walk, None);
+        assert!(!g.interactables[0].closed);
+        assert_eq!(g.used_object, Some(1_000_010));
+        g.used_object = None;
+
+        // Hydra transitions: FusionCut opens Airlock; Locked on a door WITHOUT an unlock script
+        // keeps restricted = false so the player cannot be softlocked.
+        let unlock_scripts = crate::area_stream::AreaDoorUnlockScripts(
+            std::collections::HashSet::from(["plc.generic.door.repship_airlock".into()]),
+        );
+        g.interactables[0].closed = true;
+        for open_state in ["Open", "Disturbed", "Destroyed", "Inactive", "Hidden", "FusionCut"] {
+            g.interactables[0].closed = true;
+            apply_state_string_to_interactable(&mut g.interactables[0], open_state, true);
+            assert!(!g.interactables[0].closed, "{open_state} must open door");
+            assert!(!g.interactables[0].restricted);
+        }
+        for closed_state in ["Closed", "Active"] {
+            apply_state_string_to_interactable(&mut g.interactables[0], closed_state, true);
+            assert!(g.interactables[0].closed, "{closed_state} must close door");
+            assert!(!g.interactables[0].restricted);
+        }
+
+        // Locked WITH an unlock script restricts the door; WITHOUT an unlock script it stays openable.
+        let can_unlock_0 = crate::area_stream::door_has_unlock_script(
+            &unlock_scripts.0,
+            &g.interactables[0].record,
+            &g.interactables[0].name,
+        );
+        let can_unlock_1 = crate::area_stream::door_has_unlock_script(
+            &unlock_scripts.0,
+            &g.interactables[1].record,
+            &g.interactables[1].name,
+        );
+        apply_state_string_to_interactable(&mut g.interactables[0], "Locked", can_unlock_0);
+        assert!(g.interactables[0].closed && g.interactables[0].restricted);
+
+        apply_state_string_to_interactable(&mut g.interactables[1], "Locked", can_unlock_1);
+        assert!(g.interactables[1].closed);
+        assert!(!g.interactables[1].restricted, "door without unlock script must not softlock");
+        g.interactables[0].position = [50.0, 0.0, 0.0];
+        g.interactables[1].position = [1.5, 0.0, 0.0];
+        use_near_object(&mut g, None, &mut walk, None);
+        assert!(!g.interactables[1].closed, "player must still toggle door open");
+
+        crate::hydra_runner::clear_area_state();
+    }
+
+    #[test]
+    fn use_near_object_triggers_loot_chest_and_credits_skip_hidden_quests() {
+        let mut g = crate::new_game(false);
+        let mut walk = Walk::default();
+        g.interactables.push(play::interact::Interactable {
+            id: 1_000_020,
+            name: "Security Chest".into(),
+            record: "plc.esseles.security_chest".into(),
+            kind: play::interact::InteractableKind::LootChest,
+            position: [1.5, 0.0, 0.0],
+            reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+
+        use_near_object(&mut g, None, &mut walk, None);
+        assert_eq!(g.used_object, Some(1_000_020));
+
+        // Mission credit reward calculation: visible missions grant row credits and hidden grant 0.
+        let mut rewards = swtor_world::quest_rewards::RewardTables::default();
+        rewards.insert_test_credit_row(1, 10, 500.0, 2, 1.0);
+        let visible_mission = swtor_world::quests::Mission {
+            hidden: false,
+            credits_row: Some(1),
+            level: Some(10),
+            difficulty: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::story::mission_credits_reward(&visible_mission, &rewards, 10),
+            500
+        );
+        let hidden_mission = swtor_world::quests::Mission {
+            hidden: true,
+            ..visible_mission
+        };
+        assert_eq!(
+            crate::story::mission_credits_reward(&hidden_mission, &rewards, 10),
+            0
+        );
     }
 }

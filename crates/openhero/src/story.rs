@@ -882,6 +882,7 @@ pub(crate) fn follow_conversations(
             install.as_ref(),
             catalog.as_ref(),
             area_id,
+            Some(&mut pending_end),
         );
     }
     let Some(talk) = game.talk.as_mut() else {
@@ -1069,11 +1070,39 @@ pub(crate) fn follow_conversations(
         install.as_ref(),
         catalog.as_ref(),
         area_id,
+        Some(&mut pending_end),
     );
+}
+
+/// Returns true when a quest lifecycle hook triggers travel (such as
+/// `chose_dest_*`) and should wait until the active conversation ends.
+fn is_travel_quest_hook_name(hook: &str) -> bool {
+    hook.trim().to_ascii_lowercase().starts_with("chose_dest_")
+}
+
+/// Routes quest lifecycle hooks either immediately or (for travel hooks during
+/// an open conversation) onto `PendingConversationEnd`.
+fn route_quest_lifecycle_hooks(
+    hooks: Vec<(String, String)>,
+    pending_end: Option<&mut PendingConversationEnd>,
+    is_travel: &dyn Fn(&str, &str) -> bool,
+    enqueue_now: &mut dyn FnMut(String, String),
+) {
+    let mut deferred = pending_end;
+    for (script, hook) in hooks {
+        if is_travel(&script, &hook)
+            && let Some(end) = deferred.as_deref_mut()
+        {
+            end.hooks.push((script, hook));
+        } else {
+            enqueue_now(script, hook);
+        }
+    }
 }
 
 /// Applies what conversation nodes do to the quest log, and says so in
 /// the log.
+#[allow(clippy::too_many_arguments)]
 fn apply_nodes(
     game: &mut Game,
     nodes: &[fmt_swtor::cnv::Node],
@@ -1082,6 +1111,7 @@ fn apply_nodes(
     install: Option<&Arc<tor_vfs::Install>>,
     catalog: Option<&Arc<swtor_world::catalog::PrototypeCatalog>>,
     area_id: &str,
+    mut pending_end: Option<&mut PendingConversationEnd>,
 ) {
     if nodes.is_empty() {
         return;
@@ -1129,9 +1159,23 @@ fn apply_nodes(
                 Event::Completed { quest } => active_steps.get(&quest).copied(),
                 _ => None,
             };
-            for (script, hook) in collect_quest_lifecycle_hooks(missions, &event, completed_step) {
-                crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
-            }
+            let hooks = collect_quest_lifecycle_hooks(missions, &event, completed_step);
+            let pending_for_travel = if game.talk.is_some() {
+                pending_end.as_deref_mut()
+            } else {
+                None
+            };
+            route_quest_lifecycle_hooks(
+                hooks,
+                pending_for_travel,
+                &|script, hook| {
+                    is_travel_quest_hook_name(hook)
+                        || script_event_travels(install, catalog, script, hook)
+                },
+                &mut |script, hook| {
+                    crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+                },
+            );
             // A hidden mission (a class's global variables) is never
             // announced, as it never shows in the log or the tracker.
             if let Event::Granted { quest, .. } = &event
@@ -1189,13 +1233,18 @@ fn apply_nodes(
             ));
         }
     }
-    // A mission turned in gives its experience (the game's table, by its
-    // level and difficulty); a hidden bookkeeping one gives none.
+    // A mission turned in gives its experience and credits (the game's table,
+    // by its level and difficulty); a hidden bookkeeping one gives none.
     for &quest in &done {
         if let Some(m) = missions.get(quest).filter(|m| !m.hidden) {
             let level = m.level.unwrap_or(i64::from(game.player_level)).max(1);
             let amount = missions.rewards.experience(level, m.difficulty);
             crate::experience::grant(game, &missions.rewards, amount, m.label());
+            let credits = mission_credits_reward(m, &missions.rewards, game.player_level);
+            if credits > 0 {
+                #[cfg(feature = "flash_hud")]
+                crate::taxi::queue_credits(credits);
+            }
         }
     }
     if !done.is_empty() {
@@ -1337,6 +1386,19 @@ pub(crate) fn start_in_process(
     commands.queue(move |world: &mut World| {
         crate::area_switch::switch_to_story(world, class.to_string());
     });
+}
+
+/// Credits rewarded for turning in `mission`, or `0` for hidden bookkeeping quests.
+pub(crate) fn mission_credits_reward(
+    mission: &swtor_world::quests::Mission,
+    rewards: &swtor_world::quest_rewards::RewardTables,
+    player_level: u8,
+) -> i64 {
+    if mission.hidden {
+        return 0;
+    }
+    let level = mission.level.unwrap_or(i64::from(player_level)).max(1);
+    i64::from(rewards.credits(mission.credits_row, level, mission.difficulty))
 }
 
 #[cfg(test)]
@@ -1538,6 +1600,55 @@ mod tests {
                 Some(3)
             ),
             vec![("hyd.q".into(), "step3_success".into())]
+        );
+    }
+
+    #[test]
+    fn mission_credits_reward_skips_hidden_and_uses_level_fallback() {
+        use swtor_world::quest_rewards::RewardTables;
+        use swtor_world::quests::Mission;
+
+        let mut rewards = RewardTables::default();
+        rewards.insert_test_credit_row(12, 10, 400.0, 4, 1.0);
+        rewards.insert_test_credit_row(12, 14, 700.0, 3, 0.5);
+
+        let mut mission = Mission {
+            id: 1,
+            name: "qst.esseles".into(),
+            title: Some("The Esseles".into()),
+            hidden: false,
+            difficulty: Some(4),
+            level: Some(10),
+            credits_row: Some(12),
+            ..Mission::default()
+        };
+        assert_eq!(mission_credits_reward(&mission, &rewards, 14), 400);
+
+        mission.level = None;
+        mission.difficulty = Some(3);
+        assert_eq!(mission_credits_reward(&mission, &rewards, 14), 350);
+
+        mission.hidden = true;
+        assert_eq!(mission_credits_reward(&mission, &rewards, 14), 0);
+    }
+
+    #[test]
+    fn travel_quest_lifecycle_hooks_defer_during_open_conversation() {
+        let mut pending = PendingConversationEnd::default();
+        let mut immediate = Vec::new();
+        route_quest_lifecycle_hooks(
+            vec![
+                ("hyd.esseles".into(), "step_started".into()),
+                ("hyd.esseles".into(), "chose_dest_Coruscant".into()),
+            ],
+            Some(&mut pending),
+            &|_, hook| is_travel_quest_hook_name(hook),
+            &mut |s, h| immediate.push((s, h)),
+        );
+        assert_eq!(immediate, vec![("hyd.esseles".into(), "step_started".into())]);
+        assert_eq!(
+            pending.hooks,
+            vec![("hyd.esseles".into(), "chose_dest_Coruscant".into())]
         );
     }
 }
