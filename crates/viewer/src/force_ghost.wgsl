@@ -1,8 +1,9 @@
 // Force Ghost & Stealth 3D character shader for OpenHero.
 //
 // In Force Ghost capture mode (`render_mode == 0`), renders the actor's
-// diffuse color into `.rgb` and raw `glossMap.a` mask into `.a` for the
-// screen-space separable Gaussian blur + alpha-blended post-composite pass.
+// diffuse color into `.rgb` and `min(transparency, glossMap.a)` mask into `.a`
+// for the screen-space separable Gaussian blur + alpha-blended post-composite
+// pass (falling back to diffuse when `glossMap.a <= 0`).
 // In Stealth mode (`render_mode == 1`), renders translucent stealth directly.
 
 #import bevy_pbr::{
@@ -44,31 +45,40 @@ fn fragment(
     let base = alpha_discard(pbr_input.material, pbr_input.material.base_color);
     var out: FragmentOutput;
 
-    var gloss_alpha = base.a;
+    var gloss_alpha = ghost_ext.transparency * base.a;
+    var has_gloss_alpha = true;
 #ifdef VERTEX_UVS
     if ghost_ext.has_gloss_map != 0u {
         let g = textureSample(gloss_map_tex, gloss_map_sampler, vertex_output.uv);
-        // `glossMap.a` masking: preserve a subtle floor so matte cloth does not vanish completely.
-        gloss_alpha = clamp(mix(0.35, 1.0, g.a) * base.a, 0.0, 1.0);
+        has_gloss_alpha = g.a > 0.0;
+        gloss_alpha = min(ghost_ext.transparency, g.a) * base.a;
     }
 #endif
 
     if ghost_ext.render_mode == 0u {
-        // Offscreen Force Ghost capture target: diffuse RGB + `glossMap.a` mask in alpha.
-        out.color = vec4<f32>(base.rgb, gloss_alpha);
+        // Offscreen Force Ghost capture target: diffuse RGB + `min(transparency, glossMap.a)` mask.
+        out.color = vec4<f32>(base.rgb, clamp(gloss_alpha, 0.0, 1.0));
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
         return out;
     }
 
-    // Direct stealth translucency on main camera layer.
+    // Direct stealth translucency on main camera layer, falling back to diffuse when `gloss.a <= 0`.
     let n = normalize(vertex_output.world_normal);
     let v = normalize(view.world_position - vertex_output.world_position.xyz);
     let ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
     let rim = pow(1.0 - ndv, 1.8);
     let lum = dot(base.rgb, vec3<f32>(0.33, 0.34, 0.33));
     let spectral = ghost_ext.hue.rgb * (0.45 + 0.85 * lum + 0.9 * rim) * ghost_ext.hue.w;
-    let blended = mix(base.rgb, spectral, clamp(ghost_ext.blend_control, 0.0, 1.0));
-    let alpha = clamp(ghost_ext.transparency * (0.35 + 0.65 * rim), 0.05, 0.95) * gloss_alpha;
+    let blended = select(
+        base.rgb,
+        mix(base.rgb, spectral, clamp(ghost_ext.blend_control, 0.0, 1.0)),
+        has_gloss_alpha,
+    );
+    let alpha = select(
+        clamp(ghost_ext.transparency * (0.35 + 0.65 * rim), 0.05, 0.95) * base.a,
+        clamp(gloss_alpha * (0.35 + 0.65 * rim), 0.0, 0.95),
+        has_gloss_alpha,
+    );
 
     out.color = vec4<f32>(blended, alpha);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

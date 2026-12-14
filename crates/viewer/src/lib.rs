@@ -1,6 +1,7 @@
 //! What the viewer needs that can be tested without a window: device names
 //! into `input`'s, sim space into Bevy's, the camera's place, the demo arena.
 
+pub mod animated_flipbook;
 pub mod animated_uv;
 pub mod animated_vfx;
 pub mod appearance;

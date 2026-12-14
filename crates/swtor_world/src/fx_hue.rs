@@ -89,11 +89,11 @@ pub fn gradient_to_particle_hues(curve: &Curve<[f32; 4]>) -> [[f32; 4]; 4] {
         last = kf;
         let mut t = kf.t;
         if i == 0 {
-            if t < 0.0 {
-                t = 0.0;
+            if t <= -1.0 {
+                t = -0.999;
             }
         } else if t <= prev_t {
-            t = prev_t + 0.0001;
+            t = (f64::from(prev_t) + 0.001) as f32;
         }
         prev_t = t;
         *slot = [kf.value[0], kf.value[1], kf.value[2], t];
@@ -159,6 +159,21 @@ mod tests {
         // More than 4 keyframes skips the first keyframe (.0) and starts at .2.
         assert!((five_stops[0][3] - 0.2).abs() < 1e-4);
         assert!((five_stops[3][3] - 1.0).abs() < 1e-4);
+
+        // Negative stop-0 values stay negative (clamped only above -1.0) and duplicate times step by +0.001.
+        let neg_curve = fmt_swtor::fxspec::parse_color_curve(
+            "[-1.0:#0.1,0.2,0.3,1.0:L][-0.5:#0.4,0.5,0.6,1.0:L][-0.5:#0.7,0.8,0.9,1.0:L][1.0:#1.0,1.0,1.0,1.0:L]O",
+        )
+        .expect("parse negative-stop curve");
+        let neg_stops = gradient_to_particle_hues(&neg_curve);
+        assert!((neg_stops[0][3] - (-0.999)).abs() < 1e-5, "got {}", neg_stops[0][3]);
+        assert!((neg_stops[1][3] - (-0.5)).abs() < 1e-5, "got {}", neg_stops[1][3]);
+        assert!(
+            (neg_stops[2][3] - (-0.499)).abs() < 1e-5,
+            "expected -0.499, got {}",
+            neg_stops[2][3]
+        );
+        assert!((neg_stops[3][3] - 1.0).abs() < 1e-5);
     }
 
     #[test]

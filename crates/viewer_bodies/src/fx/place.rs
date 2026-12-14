@@ -43,8 +43,9 @@ pub(super) struct PlacedMover {
     pub(super) offset: Vec3,
     pub(super) speed: f32,
     pub(super) facing: bool,
-    /// The node has a parent, so it turns but does not move.
+    /// The node has a parent, so it turns in local space without moving.
     pub(super) attached: bool,
+    pub(super) parent: Option<Entity>,
     pub(super) arrived: bool,
 }
 
@@ -109,9 +110,15 @@ pub(super) fn bone_on(
         if let Some(j) = find(b) {
             return j;
         }
-        // Weapon bones live on the weapon model, which OpenHero keeps as
-        // the body's muzzle entity (inferred: the client's character attach
-        // searches attached weapon models).
+        // Weapon attachments (`fx_muzzle`, `fx_muzzle_offhand`, `fx_scope`,
+        // `fx_saber`, `fx_saber_02`, `fx_clash`, etc.) are tracked on `SkinnedBody`.
+        if let Some((_, ent)) = skinned
+            .weapon_attachments
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(b))
+        {
+            return *ent;
+        }
         let lower = b.to_ascii_lowercase();
         if (lower.starts_with("fx_muzzle") || lower.starts_with("fx_scope"))
             && let Some(m) = skinned.muzzle
@@ -246,11 +253,25 @@ pub(super) fn rough_position(
     }
 }
 
+fn body_scale_of(
+    inst: &FxInstance,
+    target: bool,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Vec3 {
+    match end(inst, target, bodies) {
+        Some(End::Object(e)) => world_of(inst, e, places).compute_transform().scale,
+        _ => Vec3::ONE,
+    }
+}
+
 /// The place a free node starts at: its expired position, or its start
-/// object's bone plus `_fxStartLocOffset` (world space, not turned).
-fn start_point(
+/// object's bone plus `_fxStartLocOffset` (world space, not turned, scaled by
+/// body type when requested and by `effect_scale`).
+fn start_point_scaled(
     inst: &FxInstance,
     place: &Placement,
+    use_body_type_scale: bool,
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) -> Vec3 {
@@ -285,7 +306,13 @@ fn start_point(
             .map(|&e| world_of(inst, e, places).translation())
             .unwrap_or(Vec3::ZERO),
     };
-    base + Vec3::from_array(place.start_offset)
+    let start_body_scale = if use_body_type_scale {
+        let target = matches!(&place.start, NodeRef::Target);
+        body_scale_of(inst, target, bodies, places)
+    } else {
+        Vec3::ONE
+    };
+    base + Vec3::from_array(place.start_offset) * (inst.effect_scale * start_body_scale)
 }
 
 /// The rotation of degrees `(pitch x, yaw y, roll z)` as Direct3D's
@@ -328,10 +355,21 @@ pub(super) fn spawn_placed(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) -> Placed {
+    spawn_placed_scaled(commands, inst, name, place, false, extra, bodies, places)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_placed_scaled(
+    commands: &mut Commands,
+    inst: &mut FxInstance,
+    name: &str,
+    place: &Placement,
+    use_body_type_scale: bool,
+    extra: impl Bundle,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Placed {
     let scale = Vec3::from_array(place.scale);
-    let local = Transform::from_translation(Vec3::from_array(place.attach_position))
-        .with_rotation(rot_deg(place.attach_rotation))
-        .with_scale(scale);
     // Find the parent, if the node is attached.
     // SWTOR's `NamePlate` bone hangs from the hips, so a pose swings it
     // aside and down. A node on it stays upright over the character, above
@@ -361,16 +399,27 @@ pub(super) fn spawn_placed(
     };
     let (tf, world) = match parent {
         Some(p) => {
-            // The client's attach works in the bone's unscaled space. A
-            // joint or body entity may carry a scale (the body's size), so
-            // the local transform divides it back out.
             let pw = world_of(inst, p, places);
             let ps = pw.compute_transform().scale;
             let ps = Vec3::new(nz(ps.x), nz(ps.y), nz(ps.z));
+            let is_named_node = matches!(&place.attach, NodeRef::Node(_));
+            let body_scale = if use_body_type_scale && !is_named_node {
+                let target = matches!(&place.attach, NodeRef::Target);
+                body_scale_of(inst, target, bodies, places)
+            } else {
+                Vec3::ONE
+            };
+            let att_effect_scale = if is_named_node {
+                Vec3::ONE
+            } else {
+                inst.effect_scale
+            };
+            let scaled_attach_pos =
+                Vec3::from_array(place.attach_position) * body_scale * att_effect_scale;
             let mut local = Transform {
-                translation: local.translation / ps,
-                rotation: local.rotation,
-                scale: local.scale / ps,
+                translation: scaled_attach_pos / ps,
+                rotation: rot_deg(place.attach_rotation),
+                scale: scale / ps,
             };
             if on_nameplate {
                 // The body's scale carries the height, as it does the name.
@@ -383,10 +432,12 @@ pub(super) fn spawn_placed(
             // A node whose attach object is missing goes to the target's
             // spot (the client's fallback for an attach that finds nothing).
             let pos = match (&place.attach, end(inst, true, bodies)) {
-                (NodeRef::None, _) => start_point(inst, place, bodies, places),
+                (NodeRef::None, _) => {
+                    start_point_scaled(inst, place, use_body_type_scale, bodies, places)
+                }
                 (_, Some(End::Point(p))) => p,
                 (_, Some(End::Object(e))) => world_of(inst, e, places).translation(),
-                (_, None) => start_point(inst, place, bodies, places),
+                (_, None) => start_point_scaled(inst, place, use_body_type_scale, bodies, places),
             };
             let t = Transform::from_translation(pos)
                 .with_rotation(rot_deg(place.rotation))
@@ -438,6 +489,7 @@ pub(super) fn spawn_placed(
             node: ent,
             name: name.to_string(),
             attached: parent.is_some(),
+            parent,
             ..m
         });
     }
@@ -504,6 +556,7 @@ fn resolve_mover(
             speed: m.speed,
             facing: m.facing,
             attached: false,
+            parent: None,
             arrived: false,
         },
         now,
@@ -516,6 +569,7 @@ pub(super) fn step_mover(
     m: &mut PlacedMover,
     tf: &mut Transform,
     pos: Vec3,
+    parent_world_rot: Option<Quat>,
     dest_world: Option<GlobalTransform>,
     dt: f32,
 ) -> bool {
@@ -530,7 +584,15 @@ pub(super) fn step_mover(
         return false;
     }
     if m.facing {
-        tf.rotation = facing(d);
+        let wr = facing(d);
+        tf.rotation = if m.attached {
+            match parent_world_rot {
+                Some(pr) => pr.inverse() * wr,
+                None => wr,
+            }
+        } else {
+            wr
+        };
     }
     if m.attached || m.arrived {
         return false;
@@ -608,6 +670,10 @@ pub(super) fn launch_carrier(
     );
     let speed = vel.length().max(0.01);
     let flight = (dest - start).length() / speed;
+    let timeout = match order.constant_time {
+        Some(t) if t.is_finite() && t > 0.0 => t + 1.0,
+        _ => 5.0,
+    };
     let tx = oracle.launch(
         inst.owner_caster,
         inst.target,
@@ -617,7 +683,7 @@ pub(super) fn launch_carrier(
         dest,
         speed,
         order.near_distance,
-        flight + 1.0,
+        timeout,
     );
     let tf = Transform::from_translation(start).with_rotation(projectile_rotation(vel));
     let c = commands.spawn((tf, Visibility::Visible, FxNode)).id();
@@ -717,6 +783,7 @@ mod tests {
             node: Entity::PLACEHOLDER,
             name: "m".into(),
             dest: None,
+            parent: None,
             dest_point: Vec3::new(10.0, 0.0, 0.0),
             offset: Vec3::ZERO,
             speed: 4.0,
@@ -725,12 +792,12 @@ mod tests {
             arrived: false,
         };
         let mut tf = Transform::default();
-        assert!(!step_mover(&mut m, &mut tf, Vec3::ZERO, None, 1.0));
+        assert!(!step_mover(&mut m, &mut tf, Vec3::ZERO, None, None, 1.0));
         assert!((tf.translation.x - 4.0).abs() < 1e-4);
         assert!(((tf.rotation * Vec3::Z) - Vec3::X).length() < 1e-4);
         m.attached = true;
         let mut tf2 = Transform::default();
-        step_mover(&mut m, &mut tf2, Vec3::ZERO, None, 1.0);
+        step_mover(&mut m, &mut tf2, Vec3::ZERO, None, None, 1.0);
         assert_eq!(tf2.translation, Vec3::ZERO);
         assert!(((tf2.rotation * Vec3::Z) - Vec3::X).length() < 1e-4);
     }
@@ -824,6 +891,8 @@ mod tests {
             weapon: None,
             weapon_color: None,
             muzzle: None,
+            next_offhand_muzzle: false,
+            weapon_attachments: Vec::new(),
             weapon_homes: Vec::new(),
             stowed: true,
             stow_wait: 0.0,
@@ -913,6 +982,95 @@ mod tests {
         assert_eq!(
             bone_on(fallback_obj, &["fc_jaw".into()], &bodies),
             fallback_obj
+        );
+    }
+
+    #[test]
+    fn fx_saber_axis_matches_live_lightsaber_spec() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let Ok(bytes) = install
+            .read("/resources/art/dynamic/weapon/model/saber_high01_a01_v01.gr2")
+            .expect("read saber gr2")
+        else {
+            return;
+        };
+        let model = fmt_swtor::gr2::read(&bytes).expect("parse saber gr2");
+        let saber = model
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("fx_saber"))
+            .expect("fx_saber attachment");
+        let clash = model
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("fx_clash"))
+            .expect("fx_clash attachment");
+        let from = Vec3::new(saber.matrix[12], saber.matrix[13], saber.matrix[14]);
+        let to = Vec3::new(clash.matrix[12], clash.matrix[13], clash.matrix[14]);
+        let axis = (to - from).normalize();
+        let col_y = Vec3::new(saber.matrix[4], saber.matrix[5], saber.matrix[6]).normalize();
+        assert!(axis.dot(col_y) > 0.999, "colY={col_y:?} vs axis={axis:?}");
+
+        let rot = Quat::from_rotation_arc(-Vec3::Y, axis);
+        // `saber_blade_alpha_blended.prt` uses `VPivotOffset = -0.82`, so `(pv - 1) = -1.82` along Y.
+        let blade_tip_dir = (rot * Vec3::new(0.0, -1.82, 0.0)).normalize();
+        assert!(
+            blade_tip_dir.dot(axis) > 0.999,
+            "blade_tip_dir={blade_tip_dir:?} must point along fx_saber->fx_clash axis={axis:?}"
+        );
+    }
+
+    #[test]
+    fn bone_on_resolves_weapon_attachments_case_insensitively() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let set = test_animation_set(&["Root", "Bip01", "RightWeapon"]);
+        let root_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let bip01_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let rw_ent = world.spawn(GlobalTransform::IDENTITY).id();
+        let muzzle_off = world.spawn(GlobalTransform::IDENTITY).id();
+        let mut skinned = test_skinned_body(set, vec![root_ent, bip01_ent, rw_ent], None);
+        skinned
+            .weapon_attachments
+            .push(("fx_muzzle_offhand".into(), muzzle_off));
+        world
+            .entity_mut(root_ent)
+            .insert((FxId(EntityId(7)), skinned));
+
+        let mut state: SystemState<Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>> =
+            SystemState::new(&mut world);
+        let bodies = state.get(&world).unwrap();
+        assert_eq!(
+            bone_on(root_ent, &["FX_MUZZLE_OFFHAND".into()], &bodies),
+            muzzle_off
+        );
+    }
+
+    #[test]
+    fn step_mover_attached_converts_world_rotation_to_parent_local() {
+        let mut m = PlacedMover {
+            node: Entity::PLACEHOLDER,
+            name: "m".into(),
+            dest: None,
+            parent: Some(Entity::PLACEHOLDER),
+            dest_point: Vec3::new(0.0, 0.0, -10.0),
+            offset: Vec3::ZERO,
+            speed: 4.0,
+            facing: true,
+            attached: true,
+            arrived: false,
+        };
+        let parent_rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let mut tf = Transform::default();
+        step_mover(&mut m, &mut tf, Vec3::ZERO, Some(parent_rot), None, 0.1);
+        let world_z = (parent_rot * tf.rotation) * Vec3::Z;
+        assert!(
+            (world_z - Vec3::NEG_Z).length() < 1e-4,
+            "world Z={world_z:?}"
         );
     }
 }

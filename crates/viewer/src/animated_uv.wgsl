@@ -18,7 +18,7 @@
 // Its distance fog and alpha test are left out.
 
 #import bevy_pbr::{
-    pbr_bindings::{base_color_texture, base_color_sampler},
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::FragmentOutput,
     pbr_functions::calculate_view,
     mesh_view_bindings::{globals, view},
@@ -90,6 +90,10 @@ struct AnimatedUvUniform {
     scroll01: vec4<f32>,
     scroll2: vec4<f32>,
     bloom: vec4<f32>,
+    flags: vec4<f32>,
+    particle_hue0: vec4<f32>,
+    particle_hue1: vec4<f32>,
+    particle_hue2: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -116,6 +120,16 @@ const ALPHA_WEIGHT: f32 = 1.0;
 // over three patches (ratios 1.12, 1.04, 0.79).
 const BLOOM_SHARE: f32 = 10.0;
 
+fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+    let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
+    let span0 = max(layers.particle_hue1.w - layers.particle_hue0.w, 0.0001);
+    let span1 = max(layers.particle_hue2.w - layers.particle_hue1.w, 0.0001);
+    let t0 = clamp((lum - layers.particle_hue0.w) / span0, 0.0, 1.0);
+    let t1 = clamp((lum - layers.particle_hue1.w) / span1, 0.0, 1.0);
+    let c01 = mix(layers.particle_hue0.rgb, layers.particle_hue1.rgb, t0);
+    return mix(c01, layers.particle_hue2.rgb, t1);
+}
+
 @fragment
 fn fragment(
     in: Varyings,
@@ -123,14 +137,27 @@ fn fragment(
 ) -> FragmentOutput {
     let t = globals.time;
     // The diffuse map is an sRGB image, decoded as it is sampled: back to
-    // the stored values.
+    // the stored values. Layer 1, layer 2, and fresnel upload linearly.
     let d = textureSample(base_color_texture, base_color_sampler, in.uv0 + fract(layers.scroll01.xy * t));
     let one = textureSample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
     let two = textureSample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
 
-    let c = vec4<f32>(pow(d.rgb, vec3<f32>(1.0 / 2.2)), d.a) * layers.tint0;
-    var rgb = c.rgb * layers.flat_colour.rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
-    rgb = mix(rgb, layers.tint2.rgb * two.rgb, two.a * layers.tint2.a);
+    var d_rgb = pow(max(d.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if layers.flags.y > 0.5 {
+        d_rgb = eval_particle_hue(d_rgb);
+    }
+    let c = vec4<f32>(d_rgb, d.a) * layers.tint0;
+    var rgb = c.rgb * layers.flat_colour.rgb * material.base_color.rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
+    var layer2_a = 1.0;
+    if layers.flags.z > 0.5 {
+        if layers.flags.x > 0.5 {
+            let l2 = two * layers.tint2;
+            rgb = rgb * l2.rgb;
+            layer2_a = l2.a;
+        } else {
+            rgb = mix(rgb, layers.tint2.rgb * two.rgb, two.a * layers.tint2.a);
+        }
+    }
 
     let is_ortho = view.clip_from_view[3].w == 1.0;
     let v = calculate_view(in.world_position, is_ortho);
@@ -140,11 +167,27 @@ fn fragment(
     let hue = mix(layers.hue0, layers.hue1, ramp);
 
     let colour = max(rgb * hue.rgb, vec3<f32>(0.0));
-    let alpha = clamp(c.a * hue.a, 0.0, 1.0);
+    let alpha = clamp(c.a * hue.a * layer2_a * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);
     let weight = layers.bloom.x + layers.bloom.y * BLOOM_SHARE;
+    let linear_col = pow(colour, vec3<f32>(2.2)) * weight;
 
     var out: FragmentOutput;
-    // Added to what is behind, by its alpha.
-    out.color = vec4<f32>(pow(colour, vec3<f32>(2.2)) * mix(1.0, alpha, ALPHA_WEIGHT) * weight, 0.0);
+#ifdef AUV_ALPHA_BLEND
+    out.color = vec4<f32>(linear_col, alpha);
+#else
+#ifdef AUV_OPAQUE
+    out.color = vec4<f32>(linear_col, alpha);
+#else
+#ifdef AUV_ADDITIVE
+    out.color = vec4<f32>(linear_col * alpha, 0.0);
+#else
+    if layers.flags.x > 0.5 {
+        out.color = vec4<f32>(linear_col, alpha);
+    } else {
+        out.color = vec4<f32>(linear_col * alpha, 0.0);
+    }
+#endif
+#endif
+#endif
     return out;
 }

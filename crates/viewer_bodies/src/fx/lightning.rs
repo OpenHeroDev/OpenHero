@@ -219,18 +219,30 @@ impl LightningSim {
     }
 
     /// Reads a time curve at `elapsed` seconds since the node started, or
-    /// returns `missing` when the node has no such curve.
+    /// returns `missing` when the node has no such curve. When the curve is a
+    /// Perlin noise parameter, passes `pos` for spatial `X/Y/Z` axes.
+    fn read_pos(
+        &mut self,
+        pick: impl Fn(&LightningSpec) -> &Option<ScalarParam>,
+        elapsed: f32,
+        missing: f32,
+        pos: Vec3,
+    ) -> f32 {
+        let clock = (self.start_clock + f64::from(elapsed)) as f32;
+        match pick(&self.spec) {
+            Some(ScalarParam::Perlin(p)) => p.get(clock, Some(pos.to_array())),
+            Some(p) => p.get(elapsed, &mut self.seed, clock),
+            None => missing,
+        }
+    }
+
     fn read(
         &mut self,
         pick: impl Fn(&LightningSpec) -> &Option<ScalarParam>,
         elapsed: f32,
         missing: f32,
     ) -> f32 {
-        let clock = (self.start_clock + f64::from(elapsed)) as f32;
-        match pick(&self.spec) {
-            Some(p) => p.get(elapsed, &mut self.seed, clock),
-            None => missing,
-        }
+        self.read_pos(pick, elapsed, missing, Vec3::ZERO)
     }
 
     fn random_width_factor(&mut self, elapsed: f32) -> f32 {
@@ -303,21 +315,21 @@ impl LightningSim {
         self.points.push(p);
     }
 
-    fn envelope_radius(&mut self, t: f32, len: f32) -> f32 {
+    fn envelope_radius(&mut self, t: f32, len: f32, clock: f32, pos: Vec3) -> f32 {
         let base = if self.envelope_length > len {
             self.min_radius
                 .max(len / self.envelope_length * self.max_radius)
         } else {
             self.max_radius
         };
-        let clock = self.start_clock as f32;
         match &self.spec.envelope_shape {
+            Some(ScalarParam::Perlin(p)) => p.get(clock, Some(pos.to_array())).abs() * base,
             Some(p) => p.get(t, &mut self.seed, clock).abs() * base,
             None => 0.0,
         }
     }
 
-    fn lightning_width(&mut self, t: f32, len: f32) -> f32 {
+    fn lightning_width(&mut self, t: f32, len: f32, clock: f32, pos: Vec3) -> f32 {
         let base = if self.envelope_length > len {
             self.min_width
                 .max(len / self.envelope_length * self.max_width)
@@ -326,8 +338,8 @@ impl LightningSim {
         };
         let ratio = base / self.max_width;
         self.width_ratio = if ratio.is_finite() { ratio } else { 1.0 };
-        let clock = self.start_clock as f32;
         let shape = match &self.spec.lightning_shape {
+            Some(ScalarParam::Perlin(p)) => p.get(clock, Some(pos.to_array())).abs(),
             Some(p) => p.get(t, &mut self.seed, clock).abs(),
             None => 1.0,
         };
@@ -351,8 +363,15 @@ impl LightningSim {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn point_world(&mut self, p: &CPoint, f: &BoltFrame, amounts: (f32, f32, f32)) -> Vec3 {
-        let r = self.envelope_radius(p.t, f.len);
+    fn point_world(
+        &mut self,
+        p: &CPoint,
+        f: &BoltFrame,
+        amounts: (f32, f32, f32),
+        clock: f32,
+    ) -> Vec3 {
+        let approx = f.start + f.dir * (f.len * p.t);
+        let r = self.envelope_radius(p.t, f.len, clock, approx);
         let (w_amt, h_amt, d_amt) = amounts;
         let x = r * p.u * w_amt;
         let y = r * (-d_amt + (h_amt + d_amt) * ((p.v + 1.0) * 0.5));
@@ -435,15 +454,14 @@ impl LightningSim {
             let born = self.new_point(0.0);
             // The client stores the new point's position on the old second
             // point, not on the new point.
-            let born_pos = self.point_world(&born, &frame, amounts);
+            let born_pos = self.point_world(&born, &frame, amounts, clock as f32);
             self.points[1].pos = born_pos;
             self.points.insert(0, born);
             self.spacing = self.spacing_at(e);
         }
 
-        let rise_step = self.read(|s| &s.rise, e, 0.0) * dt;
+        let clock_f = clock as f32;
         let (sin_r, cos_r) = (dt * self.rotate_rate).sin_cos();
-        let clock_f = self.start_clock as f32;
         for i in 0..self.points.len() {
             let mut p = self.points[i];
             if i != 0 {
@@ -456,9 +474,13 @@ impl LightningSim {
             p.u = u * cos_r - v * sin_r;
             p.v = u * sin_r + v * cos_r;
             let prev = p.pos;
-            let mut world = self.point_world(&p, &frame, amounts);
+            let mut world = self.point_world(&p, &frame, amounts, clock_f);
+            let rise_step = self.read_pos(|s| &s.rise, e, 0.0, world) * dt;
             p.rise += rise_step;
             let w = match &self.spec.simulation_influence {
+                Some(ScalarParam::Perlin(perlin)) => {
+                    perlin.get(clock_f, Some(world.to_array())).max(0.0)
+                }
                 Some(s) => s.get(p.t, &mut self.seed, clock_f).max(0.0),
                 None => 0.0,
             };
@@ -564,14 +586,14 @@ impl LightningSim {
                 let col = self.color(tt, clock);
                 fresh = catmull_rom(p0, p1, p2, p3, (j + 1) as f32 / n as f32);
                 let side = side_of(p, fresh - pp);
-                let width = self.lightning_width(tt, len);
+                let width = self.lightning_width(tt, len, clock as f32, p);
                 emit(self, out, &mut v_acc, pp, p, side, width, col);
                 pp = p;
                 p = fresh;
             }
         }
         let side = side_of(p, fresh - pp);
-        let width = self.lightning_width(1.0, len);
+        let width = self.lightning_width(1.0, len, clock as f32, p);
         let col = self.color(1.0, clock);
         emit(self, out, &mut v_acc, pp, p, side, width, col);
 
@@ -668,10 +690,15 @@ pub(super) fn spawn_lightning_node(
             zap.spec.texture_hueing || zap.spec.use_hue
         );
     }
-    let hue = zap.spec.texture_hueing || zap.spec.use_hue;
-    let [h0, h1, h2, _] = match zap.hue_override {
+    let hue = zap.spec.texture_hueing || zap.use_hue || zap.spec.use_hue;
+    let [h0, h1, h2, h3] = match zap.hue_stops {
         Some(stops) => stops.map(Vec4::from_array),
         None => client_hue_stops(zap.spec.hue_ramp.as_ref()),
+    };
+    let (src_blend, dst_blend, is_additive) = if zap.spec.alpha_blend {
+        (5u32, 6u32, 0u32)
+    } else {
+        (2u32, 2u32, 1u32)
     };
     let material = soft_materials.add(SoftParticleMaterial {
         base: StandardMaterial {
@@ -689,7 +716,9 @@ pub(super) fn spawn_lightning_node(
         },
         extension: SoftParticleExt {
             max_depth: 0.0,
-            is_additive: u32::from(!zap.spec.alpha_blend),
+            is_additive,
+            source_blend: src_blend,
+            dest_blend: dst_blend,
             sharpness: 1.0,
             blur_factor: 0.0,
             normal_curvature: 0.0,
@@ -701,9 +730,7 @@ pub(super) fn spawn_lightning_node(
             hue0: h0,
             hue1: h1,
             hue2: h2,
-            // The client's hue shader reads three stops. This places the
-            // fourth below the third so the shader ignores it.
-            hue3: Vec4::new(0.0, 0.0, 0.0, h2.w - 1.0),
+            hue3: h3,
             use_hue_ramp: u32::from(hue),
             bloom_gain: bloom_hdr_weight(zap.spec.bloom_mode, true),
             erode_threshold: 0.0,
@@ -711,7 +738,6 @@ pub(super) fn spawn_lightning_node(
             mask_texture: None,
         },
     });
-    let mesh = meshes.add(empty_ribbon_mesh());
     let linked_light = (!zap.spec.light_name.is_empty())
         .then(|| {
             inst.nodes
@@ -719,37 +745,58 @@ pub(super) fn spawn_lightning_node(
                 .copied()
         })
         .flatten();
-    let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let beam_ent = commands
-        .spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            Visibility::Hidden,
-            NotShadowCaster,
-            bevy::camera::visibility::NoFrustumCulling,
-            FxNode,
-            FxBeam {
-                spec: zap.spec.clone(),
-                sim: None,
-                seed,
-                from_entity: placed.entity,
-                to_entity,
-                to_pos,
-                linked_light,
-                mesh,
-                vert_count: 0,
-            },
-        ))
-        .id();
-    inst.owned.push(beam_ent);
-    if !zap.name.is_empty() {
-        // The node's name keeps pointing at its placed node, which the bolt
-        // starts from and other nodes attach to. Stopping the node by name
-        // removes its bolt too.
-        inst.node_emitters
-            .insert(zap.name.to_ascii_lowercase(), beam_ent);
-        inst.events.push(FxEvent::Started(zap.name.clone()));
+    let mut links: Vec<(Entity, Option<Entity>, Vec3, Option<Entity>)> =
+        vec![(placed.entity, to_entity, to_pos, linked_light)];
+    if zap.multi_target_mode != fmt_swtor::fxspec::MultiTargetBehavior::Normal
+        && !inst.extra_targets.is_empty()
+    {
+        let mut prev_ent = to_entity.unwrap_or(placed.entity);
+        for &tid in &inst.extra_targets {
+            if let Some((t_ent, _, _, _)) = bodies.iter().find(|(_, b, _, _)| b.0 == tid) {
+                let target_ent = super::place::bone_on(t_ent, &zap.place.start_bones, bodies);
+                let from_ent = match zap.multi_target_mode {
+                    fmt_swtor::fxspec::MultiTargetBehavior::Spread => placed.entity,
+                    _ => prev_ent,
+                };
+                links.push((from_ent, Some(target_ent), Vec3::ZERO, None));
+                prev_ent = target_ent;
+            }
+        }
+    }
+    for (hop_idx, (hop_from, hop_to_ent, hop_to_pos, hop_light)) in links.into_iter().enumerate() {
+        let mesh = meshes.add(empty_ribbon_mesh());
+        let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let beam_ent = commands
+            .spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NotShadowCaster,
+                bevy::camera::visibility::NoFrustumCulling,
+                FxNode,
+                FxBeam {
+                    spec: zap.spec.clone(),
+                    sim: None,
+                    seed,
+                    from_entity: hop_from,
+                    to_entity: hop_to_ent,
+                    to_pos: hop_to_pos,
+                    linked_light: hop_light,
+                    mesh,
+                    vert_count: 0,
+                },
+            ))
+            .id();
+        inst.owned.push(beam_ent);
+        if hop_idx == 0 && !zap.name.is_empty() {
+            // The node's name keeps pointing at its placed node, which the bolt
+            // starts from and other nodes attach to. Stopping the node by name
+            // removes its bolt too.
+            inst.node_emitters
+                .insert(zap.name.to_ascii_lowercase(), beam_ent);
+            inst.events.push(FxEvent::Started(zap.name.clone()));
+        }
     }
 }
 
@@ -768,6 +815,8 @@ pub(super) fn empty_ribbon_mesh() -> Mesh {
 }
 
 /// Advances one lightning node and uploads its ribbon.
+/// Returns `(linked_light_entity, computed_range_m)` when the bolt has a
+/// linked light with `_fxAdditionalLight*` bounds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_beam(
     commands: &mut Commands,
@@ -780,13 +829,13 @@ pub(super) fn step_beam(
     node_transforms: &mut Query<&mut Transform, Without<FxTimedMesh>>,
     meshes: &mut Assets<Mesh>,
     scratch: &mut Ribbon,
-) {
+) -> Option<(Entity, f32)> {
     // A node spawned this frame has not been placed in the world yet, and
     // its transform still reads as the world origin. The bolt waits for it
     // rather than drawing one frame from the origin.
     let unplaced = |e: Entity| places.get(e).is_ok_and(|g| *g == GlobalTransform::IDENTITY);
     if beam.sim.is_none() && (unplaced(beam.from_entity) || beam.to_entity.is_some_and(unplaced)) {
-        return;
+        return None;
     }
     let sim = beam
         .sim
@@ -806,14 +855,28 @@ pub(super) fn step_beam(
         _ => (Vec3::ZERO, Vec3::ZERO),
     };
     sim.step(dt, clock, start, end, cam_pos.unwrap_or(start), scratch);
-    if let Some(light_ent) = beam.linked_light
-        && let Ok(mut tf) = node_transforms.get_mut(light_ent)
-    {
-        tf.translation = (start + end) * 0.5;
+    let mut linked_range = None;
+    if let Some(light_ent) = beam.linked_light {
+        if let Ok(mut tf) = node_transforms.get_mut(light_ent) {
+            tf.translation = (start + end) * 0.5;
+        }
+        let extra = beam.spec.additional_light;
+        if extra[0] != 0.0 || extra[1] != 0.0 || extra[2] != 0.0 {
+            let span_m = start.distance(end);
+            let env_m = beam.spec.max_radius.abs() * 2.0 * FX_TO_METRES;
+            let len_m = (span_m + extra[0] * FX_TO_METRES).max(0.5);
+            let wid_m = (env_m + extra[1] * FX_TO_METRES).max(0.5);
+            let hgt_m = (env_m + extra[2] * FX_TO_METRES).max(0.5);
+            let half_diag = (len_m * 0.5)
+                .hypot(wid_m * 0.5)
+                .hypot(hgt_m * 0.5)
+                .clamp(0.5, 40.0);
+            linked_range = Some((light_ent, half_diag));
+        }
     }
     if scratch.indices.is_empty() {
         commands.entity(entity).try_insert(Visibility::Hidden);
-        return;
+        return linked_range;
     }
     let count = scratch.positions.len();
     if beam.vert_count == 0 && super::attach::fx_log_enabled() {
@@ -832,6 +895,7 @@ pub(super) fn step_beam(
         update_ribbon_mesh(&mut mesh, scratch);
         commands.entity(entity).try_insert(Visibility::Visible);
     }
+    linked_range
 }
 
 /// Updates `mesh` in place from `r` using grow-only vertex and index buffers.

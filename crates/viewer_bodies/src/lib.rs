@@ -283,6 +283,10 @@ pub struct OutfitPart {
     pub on_back: bool,
     /// For a gun: its `fx_muzzle` point under the hand bone, in metres.
     pub muzzle: Option<Vec3>,
+    /// Named weapon attachment points (`fx_saber`, `fx_clash`, `fx_muzzle`, etc.).
+    pub weapon_attachments: Vec<(String, Transform)>,
+    /// Equipped weapon crystal hue or color bucket, when known.
+    pub weapon_color: Option<String>,
 }
 
 /// One mesh of a slot before its material is chosen: the Bevy mesh, whether
@@ -988,6 +992,8 @@ fn dress_part_shapes(
         weapon: None,
         on_back: false,
         muzzle: None,
+        weapon_attachments: Vec::new(),
+        weapon_color: None,
         slot: part.slot.clone(),
         pieces,
     }
@@ -1197,9 +1203,9 @@ fn weapon_assets_with_model(
             let axis = model
                 .attachments
                 .iter()
-                .find(|other| other.name == clash)
+                .find(|other| other.name.eq_ignore_ascii_case(&clash))
                 .map(|other| Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from)
-                .unwrap_or_else(|| -Vec3::new(matrix[1], matrix[5], matrix[9]));
+                .unwrap_or_else(|| Vec3::new(matrix[4], matrix[5], matrix[6]));
             let axis = (turn * axis).normalize_or_zero();
             if axis.length_squared() < 0.5 {
                 continue;
@@ -1239,12 +1245,67 @@ fn weapon_assets_with_model(
             turn * Vec3::new(a.matrix[12], a.matrix[13], a.matrix[14])
                 * viewer::model::GR2_TO_METRES
         });
+    let weapon_attachments = model
+        .attachments
+        .iter()
+        .filter(|a| !a.name.trim().is_empty())
+        .map(|a| {
+            let m = a.matrix;
+            let pos = turn * Vec3::new(m[12], m[13], m[14]) * viewer::model::GR2_TO_METRES;
+            let rot = if a.name.eq_ignore_ascii_case("fx_saber")
+                || a.name.to_ascii_lowercase().starts_with("fx_saber_")
+            {
+                let from = Vec3::new(m[12], m[13], m[14]);
+                let suffix = a
+                    .name
+                    .get("fx_saber".len()..)
+                    .unwrap_or("");
+                let clash = format!("fx_clash{suffix}");
+                let axis = model
+                    .attachments
+                    .iter()
+                    .find(|other| other.name.eq_ignore_ascii_case(&clash))
+                    .map(|other| {
+                        Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from
+                    })
+                    .unwrap_or_else(|| Vec3::new(m[4], m[5], m[6]));
+                let axis = (turn * axis).normalize_or_zero();
+                if axis.length_squared() >= 0.5 {
+                    Quat::from_rotation_arc(-Vec3::Y, axis)
+                } else {
+                    turn
+                }
+            } else {
+                let basis = Mat3::from_cols(
+                    Vec3::new(m[0], m[1], m[2]).normalize_or(Vec3::X),
+                    Vec3::new(m[4], m[5], m[6]).normalize_or(Vec3::Y),
+                    Vec3::new(m[8], m[9], m[10]).normalize_or(Vec3::Z),
+                );
+                let q = Quat::from_mat3(&basis);
+                if q.is_finite() {
+                    turn * q
+                } else {
+                    turn
+                }
+            };
+            (
+                a.name.trim().to_ascii_lowercase(),
+                Transform {
+                    translation: pos,
+                    rotation: rot,
+                    scale: Vec3::ONE,
+                },
+            )
+        })
+        .collect();
     Some(OutfitPart {
         slot: slot.into(),
         pieces,
         weapon: Some(driven::weapon_from_model(path, slot)),
         on_back: driven::holstered_on_back(path, slot),
         muzzle,
+        weapon_attachments,
+        weapon_color: weapon_fx.map(|(_, hue, wc)| hue.unwrap_or(wc).to_string()),
     })
 }
 
@@ -1276,6 +1337,54 @@ pub fn prepared_piece_meshes(
             used_bones: part.used_bones,
         })
         .collect()
+}
+
+fn ranged_color_from_record(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    record: &fmt_swtor::gom::fields::Fields,
+    body_type: &str,
+) -> Option<String> {
+    const NPC_EQUIPMENT: u64 = 0x4000_0008_4f77_70b5;
+    const EQUIP_BODY: u64 = 0x4000_0009_f512_9c78;
+    const EQUIP_RANGED: u64 = 0x4000_0009_f512_9c79;
+    const EQUIP_RANGED_OFFHAND: u64 = 0x4000_0009_f512_9c7a;
+    let list = record.fields.iter().find(|f| f.id == NPC_EQUIPMENT)?;
+    let fmt_swtor::gom::fields::Value::List(entries) = &list.value else {
+        return None;
+    };
+    let mut fallback = None;
+    let mut chosen = None;
+    for entry in entries {
+        let fmt_swtor::gom::fields::Value::Object(inner) = entry else {
+            continue;
+        };
+        let has_ranged = inner.iter().any(|f| f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND);
+        if !has_ranged {
+            continue;
+        }
+        let body = inner.iter().find(|f| f.id == EQUIP_BODY).and_then(|f| match &f.value {
+            fmt_swtor::gom::fields::Value::Str(s) => Some(s.as_str()),
+            _ => None,
+        });
+        if body.is_some_and(|n| n.eq_ignore_ascii_case(body_type)) {
+            chosen = Some(inner);
+            break;
+        }
+        fallback.get_or_insert(inner);
+    }
+    let inner = chosen.or(fallback)?;
+    let item = inner.iter().find_map(|f| {
+        (f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND)
+            .then_some(&f.value)
+            .and_then(|v| match v {
+                fmt_swtor::gom::fields::Value::Ref(id)
+                | fmt_swtor::gom::fields::Value::Ref2(id) => Some(*id),
+                _ => None,
+            })
+    })?;
+    let (_, hue, wc) = swtor_world::appearance::weapon_fx_from_item(install, catalog, item, false);
+    hue.or(wc)
 }
 
 /// A model's pieces, skinned where its vertices hang from the skeleton and
@@ -1672,12 +1781,53 @@ fn attach_outfit_inner(
     let mut melee_kind = None;
     let mut ranged_kind = None;
     let mut muzzle = None;
+    let mut weapon_attachments: Vec<(String, Entity)> = Vec::new();
     let mut body_weapon_color: Option<String> = None;
     for part in parts {
+        if body_weapon_color.is_none()
+            && let Some(wc) = part.weapon_color.as_ref()
+        {
+            body_weapon_color = Some(wc.clone());
+        }
         let weapon = WEAPON_SLOTS.contains(&part.slot.as_str());
-        // The muzzle is an empty point under the same joint as the gun, and
-        // it moves with the gun between hand and socket.
-        if let Some(at) = part.muzzle
+        // Spawn tracked attachment entities (`fx_saber`, `fx_clash`, `fx_muzzle`,
+        // `fx_muzzle_offhand`, etc.) under the weapon's hand bone and register
+        // them in `weapon_homes` so they follow stow/draw transitions.
+        if !part.weapon_attachments.is_empty() {
+            let hand = match part.slot.as_str() {
+                "offhand" => left_weapon,
+                _ => right_weapon,
+            }
+            .map(|i| joints[i]);
+            if let Some(hand) = hand {
+                let offhand = part.slot == "offhand";
+                for (att_name, att_tf) in &part.weapon_attachments {
+                    let point = commands.spawn((*att_tf, Visibility::Inherited)).id();
+                    commands.entity(hand).add_child(point);
+                    if let Some(kind) = part.weapon
+                        && let Some(socket) = if part.on_back {
+                            Some(driven::back_socket(offhand))
+                        } else {
+                            driven::stow_socket(kind, offhand)
+                        }
+                        && let Some(i) = set.compiled.index_of(socket)
+                    {
+                        weapon_homes.push((point, hand, joints[i]));
+                    }
+                    let key = if offhand {
+                        format!("{att_name}_offhand")
+                    } else {
+                        att_name.clone()
+                    };
+                    if !weapon_attachments.iter().any(|(n, _)| n == &key) {
+                        weapon_attachments.push((key, point));
+                    }
+                    if att_name == "fx_muzzle" && !offhand && muzzle.is_none() {
+                        muzzle = Some(point);
+                    }
+                }
+            }
+        } else if let Some(at) = part.muzzle
             && muzzle.is_none()
         {
             let hand = match part.slot.as_str() {
@@ -1699,6 +1849,12 @@ fn attach_outfit_inner(
                 {
                     weapon_homes.push((point, hand, joints[i]));
                 }
+                let key = if part.slot == "offhand" {
+                    "fx_muzzle_offhand".to_string()
+                } else {
+                    "fx_muzzle".to_string()
+                };
+                weapon_attachments.push((key, point));
                 muzzle = Some(point);
             }
         }
@@ -1963,6 +2119,12 @@ fn attach_outfit_inner(
             commands.entity(*piece).insert(Visibility::Hidden);
         }
     }
+    if muzzle.is_none() {
+        muzzle = weapon_attachments
+            .iter()
+            .find(|(n, _)| n == "fx_muzzle_offhand")
+            .map(|(_, e)| *e);
+    }
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
         joints,
@@ -1979,6 +2141,8 @@ fn attach_outfit_inner(
         weapon: melee_kind.or(ranged_kind),
         weapon_color: body_weapon_color,
         muzzle,
+        next_offhand_muzzle: false,
+        weapon_attachments,
         weapon_homes,
         stowed: false,
         stow_wait: 0.0,
@@ -2954,6 +3118,8 @@ pub fn dress_area_npc_prepared(
                 weapon: prep_part.weapon,
                 on_back: prep_part.on_back,
                 muzzle: prep_part.muzzle,
+                weapon_attachments: Vec::new(),
+                weapon_color: None,
             });
         }
     }
@@ -3626,36 +3792,48 @@ pub fn dress_unit(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let weapons = if weapon_record == "staff:red" {
-        swtor_world::appearance::WeaponMeshes {
-            melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-            melee_fx_spec: Some("all_lightsaber_dynamic".into()),
-            melee_hue: Some("RED".into()),
-            melee_weapon_color: Some("red".into()),
-            ..Default::default()
-        }
+    let (weapons, ranged_color) = if weapon_record == "staff:red" {
+        (
+            swtor_world::appearance::WeaponMeshes {
+                melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
+                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+                melee_hue: Some("RED".into()),
+                melee_weapon_color: Some("red".into()),
+                ..Default::default()
+            },
+            None,
+        )
     } else if weapon_record == "staff:blue" {
-        swtor_world::appearance::WeaponMeshes {
-            melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-            melee_fx_spec: Some("all_lightsaber_dynamic".into()),
-            melee_hue: Some("BLUE".into()),
-            melee_weapon_color: Some("blue".into()),
-            ..Default::default()
-        }
+        (
+            swtor_world::appearance::WeaponMeshes {
+                melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
+                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+                melee_hue: Some("BLUE".into()),
+                melee_weapon_color: Some("blue".into()),
+                ..Default::default()
+            },
+            None,
+        )
     } else if weapon_record == "cannon" {
-        swtor_world::appearance::WeaponMeshes {
-            ranged: Some(
-                "/resources/art/dynamic/weapon/model/assaultcannon_high01_a01_v01.gr2".into(),
-            ),
-            ..Default::default()
-        }
+        (
+            swtor_world::appearance::WeaponMeshes {
+                ranged: Some(
+                    "/resources/art/dynamic/weapon/model/assaultcannon_high01_a01_v01.gr2".into(),
+                ),
+                ..Default::default()
+            },
+            None,
+        )
     } else if weapon_record == "sniper" {
-        swtor_world::appearance::WeaponMeshes {
-            ranged: Some(
-                "/resources/art/dynamic/weapon/model/rifle_sniperhigh01_a01_v01.gr2".into(),
-            ),
-            ..Default::default()
-        }
+        (
+            swtor_world::appearance::WeaponMeshes {
+                ranged: Some(
+                    "/resources/art/dynamic/weapon/model/rifle_sniperhigh01_a01_v01.gr2".into(),
+                ),
+                ..Default::default()
+            },
+            None,
+        )
     } else {
         let (dual, rec_name) = match weapon_record.strip_prefix("dual:") {
             Some(r) => (true, r),
@@ -3664,6 +3842,7 @@ pub fn dress_unit(
         // `item:<id>[+<id>]`: `itm.` records' own weapons, a main-hand one
         // and an off-hand one, such as the character creator's preview
         // weapons for a style.
+        let mut r_color: Option<String> = None;
         let mut w = if let Some(ids) = rec_name.strip_prefix("item:") {
             let mesh = |id: Option<u64>| {
                 let item_id = id?;
@@ -3691,6 +3870,7 @@ pub fn dress_unit(
                     w.melee_weapon_color = wc;
                 } else {
                     w.ranged = Some(path);
+                    r_color = hue.or(wc);
                 }
             }
             if let Some((path, melee, fx_spec, hue, wc)) = off {
@@ -3701,6 +3881,9 @@ pub fn dress_unit(
                     w.melee_offhand_weapon_color = wc;
                 } else {
                     w.ranged_offhand = Some(path);
+                    if r_color.is_none() {
+                        r_color = hue.or(wc);
+                    }
                 }
             }
             w
@@ -3709,6 +3892,7 @@ pub fn dress_unit(
                 .fields_by_name(install, rec_name)
                 .ok()
                 .map(|record| {
+                    r_color = ranged_color_from_record(install, catalog, &record, &outfit.body_type);
                     viewer::appearance::weapon_meshes_for_record(
                         install,
                         catalog,
@@ -3729,7 +3913,7 @@ pub fn dress_unit(
                 w.ranged_offhand = w.ranged.clone();
             }
         }
-        w
+        (w, r_color)
     };
     let main_wfx = weapons.melee_fx_spec.as_deref().map(|spec| {
         (
@@ -3757,9 +3941,12 @@ pub fn dress_unit(
         let Some(path) = path else {
             continue;
         };
-        if let Some(part) =
+        if let Some(mut part) =
             weapon_assets(install, path, slot, wfx, library, meshes, materials, images)
         {
+            if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
+                part.weapon_color = ranged_color.clone();
+            }
             say(
                 game,
                 format!("{who} {name}: {slot} weapon {}", file_name(&path)),
@@ -4757,8 +4944,14 @@ pub struct SkinnedBody {
     pub weapon: Option<swtor_world::clipset::Weapon>,
     /// The equipped weapon's `WeaponColor` bucket (`red`..`white`), if any.
     pub weapon_color: Option<String>,
-    /// The point at the tip of a gun's barrel, where its bolts start.
+    /// Compatibility alias for primary weapon's `fx_muzzle` point.
     pub muzzle: Option<Entity>,
+    /// Alternates mainhand and offhand muzzles when firing `Weapon::DualPistol`.
+    pub next_offhand_muzzle: bool,
+    /// Named weapon attachment entities (`fx_saber`, `fx_saber_02`, `fx_clash`,
+    /// `fx_muzzle`, `fx_muzzle_offhand`, `fx_scope`, etc.) parented under the
+    /// hand joint and tracked across [`Self::weapon_homes`] stow transitions.
+    pub weapon_attachments: Vec<(String, Entity)>,
     /// Each weapon piece with its hand joint and the socket joint it is
     /// stowed on out of combat.
     pub weapon_homes: Vec<(Entity, Entity, Entity)>,
@@ -5892,6 +6085,9 @@ pub fn animate_skinned_bodies(
                                 to: from_blade + ricochet_dir * 16.0,
                                 wait_secs: lands_in,
                                 config_id: blaster::DEFAULT_BLASTER_CONFIG_ID,
+                                speed_m: None,
+                                crystal_color: None,
+                                projectile_name: None,
                                 caster: None,
                                 target: None,
                                 ability: None,
@@ -5984,7 +6180,7 @@ pub fn animate_skinned_bodies(
                     }
                     // A gun's shot draws a bolt from the shooter's muzzle to
                     // the target, or 15 m forward when firing untargeted.
-                    if matches!(ask, driven::Ask::Ability(_))
+                    if let driven::Ask::Ability(ability_id) = ask
                         && driven::shoots(d.driver.weapon)
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
@@ -6006,25 +6202,49 @@ pub fn animate_skinned_bodies(
                         };
                         let start = from + (to - from).normalize_or_zero() * 0.6;
                         let fire = d.fire.unwrap_or(0.0);
-                        let config_id = if *who == PLAYER {
-                            blaster::BLUE_BLASTER_CONFIG_ID
+                        let proj_meta = fx::ability_projectile_meta(*ability_id);
+                        let speed_m = proj_meta
+                            .as_ref()
+                            .and_then(|m| m.speed_m)
+                            .filter(|s| s.is_finite() && *s > 0.0);
+                        let crystal_color = proj_meta
+                            .as_ref()
+                            .and_then(|m| m.hue.clone())
+                            .or_else(|| body.weapon_color.clone());
+                        let projectile_name = proj_meta.and_then(|m| m.name);
+                        let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
+                            let key = if body.next_offhand_muzzle {
+                                "fx_muzzle_offhand"
+                            } else {
+                                "fx_muzzle"
+                            };
+                            body.next_offhand_muzzle = !body.next_offhand_muzzle;
+                            body.weapon_attachments
+                                .iter()
+                                .find(|(n, _)| n.eq_ignore_ascii_case(key))
+                                .map(|(_, e)| *e)
+                                .or(body.muzzle)
                         } else {
-                            blaster::DEFAULT_BLASTER_CONFIG_ID
+                            body.muzzle
                         };
                         bolts.0.push(driven::BoltRequest {
-                            muzzle: body.muzzle,
+                            muzzle,
                             fallback_from: start,
                             to,
                             wait_secs: fire,
-                            config_id,
+                            config_id: blaster::DEFAULT_BLASTER_CONFIG_ID,
+                            speed_m,
+                            crystal_color,
+                            projectile_name,
                             caster: Some(*who),
                             target: me.target,
-                            ability: None,
+                            ability: Some(*ability_id),
                         });
                         // A shot's blow lands when its bolt arrives, unless
                         // its clip marks a blow of its own.
                         if d.strike.is_none() {
-                            let arrives = fire + start.distance(to) / driven::BOLT_SPEED;
+                            let eff_speed = speed_m.unwrap_or(driven::BOLT_SPEED);
+                            let arrives = fire + start.distance(to) / eff_speed;
                             pending.strike(*who, Some(arrives));
                             if driven::driver_log_enabled() {
                                 eprintln!(
@@ -7899,11 +8119,23 @@ pub fn fly_bolts(
     mut bolts: ResMut<driven::Bolts>,
     mut blaster_sys: ResMut<blaster::BlasterBatchSystem>,
     mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
+    install: Option<Res<SharedInstall>>,
     places: Query<&GlobalTransform>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<blaster::BlasterBoltMaterial>>,
 ) {
+    let hue_table = install.as_deref().map(|i| fx::hue_table(&i.0));
     for req in bolts.0.drain(..) {
+        let config_id = if req.crystal_color.is_some() || req.projectile_name.is_some() {
+            blaster_sys.config_for_crystal(
+                req.crystal_color.as_deref(),
+                req.projectile_name.as_deref(),
+                req.speed_m,
+                hue_table,
+            )
+        } else {
+            req.config_id
+        };
         let oracle_meta = req.caster.map(|c| {
             (
                 c,
@@ -7913,12 +8145,12 @@ pub fn fly_bolts(
             )
         });
         blaster_sys.fire_bolt(
-            req.config_id,
+            config_id,
             req.muzzle,
             req.fallback_from,
             req.to,
             req.wait_secs,
-            Some(driven::BOLT_SPEED),
+            Some(req.speed_m.unwrap_or(driven::BOLT_SPEED)),
             oracle_meta,
             Some(&mut oracle),
         );
@@ -8356,6 +8588,8 @@ mod m3_tests {
                 weapon: None,
                 on_back: false,
                 muzzle: None,
+                weapon_attachments: Vec::new(),
+                weapon_color: None,
             }],
             notes: vec![],
             cloth: vec![],
@@ -9193,6 +9427,8 @@ mod m1_tests {
                 weapon: None,
                 weapon_color: None,
                 muzzle: None,
+                next_offhand_muzzle: false,
+                weapon_attachments: vec![],
                 weapon_homes: vec![],
                 stowed: false,
                 stow_wait: 0.0,
@@ -9208,6 +9444,7 @@ mod m1_tests {
                 look_at_pitch: 0.0,
                 inverse_bind: set.base_inverse_binds.clone(),
                 cloth: vec![],
+                snap_cloth_only: false,
                 scratch: Default::default(),
             });
             piece
@@ -10612,6 +10849,8 @@ mod m1_tests {
                 weapon: None,
                 weapon_color: None,
                 muzzle: None,
+                next_offhand_muzzle: false,
+                weapon_attachments: vec![],
                 weapon_homes: vec![],
                 stowed: false,
                 stow_wait: 0.0,
@@ -10627,6 +10866,7 @@ mod m1_tests {
                 look_at_pitch: 0.0,
                 inverse_bind,
                 cloth: vec![],
+                snap_cloth_only: false,
                 scratch: Default::default(),
             });
             piece

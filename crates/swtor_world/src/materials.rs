@@ -668,6 +668,8 @@ pub enum ShaderKind {
     /// `OpacityFade`: a card whose opacity follows its distance from the
     /// camera (the dark cards over interior entrances).
     OpacityFade,
+    /// `AnimatedFlipbook*`: sprite-sheet flipbook shader variants.
+    AnimatedFlipbook,
     #[default]
     Other,
 }
@@ -803,10 +805,12 @@ pub struct Resolved {
     pub reflection_contrast: f32,
     /// `ReflectionSpecInfluence` scalar from `.mat` (1.0 default).
     pub reflection_spec: f32,
-    /// An `AnimatedUV` effect's other layers, when it has them.
+    /// An `AnimatedUV*` effect's other layers, when it has them.
     pub layers: Option<Layers>,
     /// An `AnimatedVFX*` effect's parameters and extra maps, when it has them.
     pub vfx_layers: Option<VfxLayers>,
+    /// An `AnimatedFlipbook*` effect's parameters, when it uses one.
+    pub anim_flipbook: Option<mat::AnimFlipbook>,
     /// Colour tint applied to `base_color` (from `animTexTint0` on `AnimatedUV`
     /// displays, white otherwise).
     pub tint: [f32; 4],
@@ -1251,6 +1255,13 @@ impl Library {
             ShaderKind::Skydome
         } else if material.is(&["OpacityFade"]) {
             ShaderKind::OpacityFade
+        } else if material.is(&[
+            "AnimatedFlipbook",
+            "AnimatedFlipbookAlphaBlend",
+            "AnimatedFlipbookHueable",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]) {
+            ShaderKind::AnimatedFlipbook
         } else {
             ShaderKind::Other
         };
@@ -1424,10 +1435,21 @@ impl Library {
         } else {
             1.0
         };
+        let anim_flipbook = material.anim_flipbook();
+        let is_fx_alpha_blend = material.is(&[
+            "AnimatedVFXAlphaBlend",
+            "AnimatedVFXAlphaBlendHueable",
+            "AnimatedUVAlphaBlend",
+            "AnimatedUVAlphaBlendHueable",
+            "AnimatedFlipbookAlphaBlend",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]);
         let alpha_mode = if material.additive() {
             Alpha::Add
         } else if material.multiply() {
             Alpha::Multiply
+        } else if is_fx_alpha_blend {
+            Alpha::Blend
         } else {
             alpha(&look)
         };
@@ -1506,11 +1528,12 @@ impl Library {
                 .and_then(|p| self.raw(files, p, max_side)),
             params,
         });
-        let (uv_scroll, uv_rotation) = if layers.is_some() || vfx_layers.is_some() {
-            (None, None)
-        } else {
-            (uv_scroll, uv_rotation)
-        };
+        let (uv_scroll, uv_rotation) =
+            if layers.is_some() || vfx_layers.is_some() || anim_flipbook.is_some() {
+                (None, None)
+            } else {
+                (uv_scroll, uv_rotation)
+            };
         let age_map = if shader == ShaderKind::Skin {
             material
                 .texture("AgeMap")
@@ -1594,6 +1617,7 @@ impl Library {
             reflection_contrast,
             reflection_spec,
             vfx_layers,
+            anim_flipbook,
             tint,
             uv_scroll,
             vegetation_params2,
@@ -3552,9 +3576,11 @@ mod tests {
                         diffuse_alpha_max: 1.0,
                         alpha_ref: 0.5,
                         bloom: [0.0; 2],
+                        clock_random_offset: [0.0; 4],
                     }
                 },
             }),
+            anim_flipbook: None,
             tint: [1.0; 4],
             uv_scroll: None,
             vegetation_params2: [1.0; 4],
@@ -3604,5 +3630,63 @@ mod tests {
             layered_maps[1..].iter().all(|(_, linear)| *linear),
             "AnimatedUV layers and other non-diffuse maps must emit linear=true"
         );
+    }
+
+    #[test]
+    fn resolves_animated_flipbook_and_expanded_anim_uv_vfx_fields() {
+        let fb_add = r#"<Material><Name>fb_add</Name><Derived>AnimatedFlipbookHueable</Derived><AlphaMode>Add</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\fb_d</value></input>
+            <input><semantic>AnimatedFlipbookParams</semantic><type>vector4</type><value>4,4,24,16</value></input>
+            <input><semantic>ParticleHue0</semantic><type>vector4</type><value>1,0,0,0</value></input>
+            <input><semantic>ParticleHue1</semantic><type>vector4</type><value>0,1,0,0.5</value></input>
+            <input><semantic>ParticleHue2</semantic><type>vector4</type><value>0,0,1,1</value></input>
+        </Material>"#;
+        let fb_blend = r#"<Material><Name>fb_blend</Name><Derived>AnimatedFlipbookAlphaBlendHueable</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\fb_d</value></input>
+        </Material>"#;
+        let uv_blend = r#"<Material><Name>uv_blend</Name><Derived>AnimatedUVAlphaBlendHueable</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>AnimatedTexture1</semantic><type>texture</type><value>\art\uv_d</value></input>
+            <input><semantic>ParticleHue0</semantic><type>vector4</type><value>0.2,0.3,0.4,0</value></input>
+        </Material>"#;
+        let vfx_clock = r#"<Material><Name>vfx_clock</Name><Derived>AnimatedVFXAlphaBlendHueable</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\fb_d</value></input>
+            <input><semantic>ClockRandomOffset</semantic><type>vector4</type><value>0.42,0,0,0</value></input>
+        </Material>"#;
+        let files = Map::new()
+            .file("resources/art/fb_add.mat", fb_add)
+            .file("resources/art/fb_blend.mat", fb_blend)
+            .file("resources/art/uv_blend.mat", uv_blend)
+            .file("resources/art/vfx_clock.mat", vfx_clock)
+            .file("resources/art/fb_d.dds", dds(2, 2, [255, 255, 255, 255]))
+            .file("resources/art/uv_d.dds", dds(2, 2, [200, 200, 200, 255]));
+        let mut library = Library::default();
+
+        let r_add = library.named(&files, r"\art\fb_add").unwrap();
+        assert_eq!(r_add.shader, ShaderKind::AnimatedFlipbook);
+        assert_eq!(r_add.alpha, Alpha::Add);
+        assert!(r_add.unlit);
+        let fb = r_add.anim_flipbook.as_ref().expect("anim_flipbook");
+        assert!(!fb.is_alpha_blend);
+        assert!(fb.is_hueable);
+        assert!(fb.particle_hues.is_some());
+
+        let r_blend = library.named(&files, r"\art\fb_blend").unwrap();
+        assert_eq!(r_blend.shader, ShaderKind::AnimatedFlipbook);
+        assert_eq!(r_blend.alpha, Alpha::Blend);
+        assert!(r_blend.anim_flipbook.as_ref().unwrap().is_alpha_blend);
+
+        let r_uv = library.named(&files, r"\art\uv_blend").unwrap();
+        assert_eq!(r_uv.alpha, Alpha::Blend);
+        let layers = r_uv.layers.as_ref().expect("anim_layers");
+        assert!(layers.params.is_alpha_blend);
+        assert!(layers.params.is_hueable);
+        assert!(layers.params.particle_hues.is_some());
+
+        let r_vfx = library.named(&files, r"\art\vfx_clock").unwrap();
+        assert_eq!(r_vfx.alpha, Alpha::Blend);
+        let vfx = r_vfx.vfx_layers.as_ref().expect("vfx_layers");
+        assert!(vfx.params.is_alpha_blend);
+        assert!(vfx.params.is_hueable);
+        assert!((vfx.params.clock_random_offset[0] - 0.42).abs() < 1e-4);
     }
 }

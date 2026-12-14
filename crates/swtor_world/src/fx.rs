@@ -391,6 +391,8 @@ pub struct ResolvedGroup {
     /// `_fxTimerType`: what the fire rate does. A `ONESHOT` group stops
     /// itself when its fire-rate timer fires, and a `TICKER` group ticks.
     pub timer_type: FxTimerType,
+    /// `_fxMultiTargetBehavior`: how the group replicates across multiple targets.
+    pub multi_target_mode: fxspec::MultiTargetBehavior,
 }
 
 /// Per-axis follow mode for `FxFollowerFaderWorker` (`0 = off`, `1 = snap/copy`,
@@ -521,6 +523,7 @@ pub struct ResolvedEmitter {
     pub start_fx_name: String,
     pub when_to_stop: FxTrigger,
     pub stop_fx_name: String,
+    pub how_to_stop: String,
     pub start_delay: f32,
     pub stop_delay: f32,
     pub start_tick: u32,
@@ -571,8 +574,13 @@ pub struct ResolvedEmitter {
     pub base_scale: [f32; 2],
     pub x_scale: Curve<f32>,
     pub y_scale: Curve<f32>,
+    pub has_x_scale: bool,
+    pub has_y_scale: bool,
     pub color: Curve<[f32; 4]>,
-    pub use_hue: bool,
+    /// Emitter-level `_fxUseHue`: allows `fxhuecolors.tbl` overrides in `apply_hue`.
+    pub emitter_use_hue: bool,
+    /// Particle-level `.UseParticleHueing`: enables `.ParticleHueColors` / `.ParticleHue0..3`.
+    pub use_particle_hueing: bool,
     pub hue_ramp: Option<Curve<[f32; 4]>>,
     pub particle_hues: [[f32; 4]; 4],
     pub bloom_mode: u8,
@@ -605,11 +613,10 @@ pub struct ResolvedEmitter {
     pub min_emit_alpha: f32,
     pub max_emit_alpha: f32,
     pub suppression: f32,
-    pub death_burst_texture: Option<String>,
-    pub death_burst_additive: bool,
-    pub death_burst_lifespan: f32,
-    pub death_burst_scale: [f32; 2],
-    pub death_burst_color: [f32; 4],
+    /// Full `.EmitAtDeathSpec` particle tree spawned when a particle dies.
+    pub emit_at_death_tree: Option<std::sync::Arc<ParticleTree>>,
+    /// `.DoChildEmitter`: attaches child emitter to each living particle until death.
+    pub do_child_emitter: bool,
     pub shape: EmitterShape,
     pub emitter_radius: [f32; 3],
     pub within_radius: bool,
@@ -706,8 +713,8 @@ impl ResolvedEmitter {
         self.lifespan_modifier = modifier;
         self.lifespan_range = self
             .lifespan_range_unmodified
-            .map(|v| (v * modifier).clamp(0.04, 12.0));
-        self.lifespan = (self.lifespan_unmodified * modifier).clamp(0.04, 12.0);
+            .map(|v| (v * modifier).max(0.0));
+        self.lifespan = (self.lifespan_unmodified * modifier).max(0.0);
     }
 }
 
@@ -795,6 +802,8 @@ pub struct ResolvedModelMaterial {
     pub uv_scroll: [f32; 2],
     pub blend: ModelBlend,
     pub anim_vfx: Option<fmt_swtor::mat::AnimVfx>,
+    pub anim_layers: Option<fmt_swtor::mat::AnimLayers>,
+    pub anim_flipbook: Option<fmt_swtor::mat::AnimFlipbook>,
     pub hue_stops: Option<[[f32; 4]; 4]>,
 }
 
@@ -808,6 +817,8 @@ impl Default for ResolvedModelMaterial {
             uv_scroll: [0.0, 0.0],
             blend: ModelBlend::Additive,
             anim_vfx: None,
+            anim_layers: None,
+            anim_flipbook: None,
             hue_stops: None,
         }
     }
@@ -843,6 +854,9 @@ pub struct ResolvedModel {
     pub stop_tick: u32,
     pub fade_in: f32,
     pub fade_out: f32,
+    pub fade_out_on_fx_stop: bool,
+    pub how_to_start: String,
+    pub how_to_stop: String,
     pub fade_in_curve: TransformCurve,
     pub fade_out_curve: TransformCurve,
     pub duration: f32,
@@ -855,28 +869,13 @@ pub struct ResolvedModel {
     pub uniform_offset_scale: bool,
     pub use_body_type_scale: bool,
     pub use_group_scale: bool,
+    pub use_hue: bool,
     pub ignore_external_projectors: bool,
     pub facing: bool,
     pub cast_shadows: bool,
     pub color: Option<Curve<[f32; 4]>>,
     pub transformer: Option<ResolvedTransformer>,
     pub arc: Option<ResolvedArc>,
-    /// Number of 3D mesh particles to emit (1 for `_fxModelList`, `NumberToEmit` for `GRANNY` `.prt`).
-    pub burst_count: u32,
-    /// Outward speed in metres/sec for `GRANNY` `.prt` bursts.
-    pub initial_speed: f32,
-    /// Emission radius in HeroEngine units for `GRANNY` `.prt` bursts.
-    pub emitter_radius: [f32; 3],
-    /// Starting 3D Euler rotation ranges (degrees) for `GRANNY` `.prt` bursts.
-    pub initial_rot_3d: [Range; 3],
-    /// Angular spin velocity in radians/sec for `GRANNY` `.prt` bursts.
-    pub delta_rot_3d: [f32; 3],
-    /// Whether `.DeltaRotation3D` applies in local space (`.DeltaRotationUseLocalSpace`).
-    pub delta_rot_local: bool,
-    /// Vertical buoyancy acceleration for `GRANNY` `.prt` bursts.
-    pub buoyancy: f32,
-    /// Linear drag for `GRANNY` `.prt` bursts.
-    pub drag: f32,
 }
 
 /// A resolved second decal layer (`_layer1`) on a projector.
@@ -884,6 +883,7 @@ pub struct ResolvedModel {
 pub struct ResolvedProjectorLayer {
     pub texture: Option<String>,
     pub hue_ramp: Option<Curve<[f32; 4]>>,
+    pub hue_stops: Option<[[f32; 4]; 4]>,
     pub use_hueing: bool,
     pub use_external_hue: bool,
     /// `_fxFresnelEdge_layer1`, the value at grazing angles.
@@ -897,7 +897,7 @@ pub struct ResolvedProjectorLayer {
     pub animated_rotation: Option<Curve<f32>>,
     pub animated_full_rotation_deg: Option<Curve<[f32; 3]>>,
     pub color: Curve<[f32; 4]>,
-    pub color_intensity: f32,
+    pub color_intensity: Curve<f32>,
     pub additive: bool,
     /// Layer 1 blend mode (`0 = ADD`, `1 = ALPHABLEND`, `2 = MULT`).
     pub blend_mode: u32,
@@ -918,6 +918,8 @@ pub struct ResolvedProjector {
     pub owner_name: String,
     pub texture: Option<String>,
     pub hue_ramp: Option<Curve<[f32; 4]>>,
+    pub hue_stops: Option<[[f32; 4]; 4]>,
+    pub use_hue: bool,
     pub use_hueing: bool,
     pub use_external_hue: bool,
     /// `_fxFresnelEdge`, the layer 0 value at grazing angles.
@@ -956,9 +958,12 @@ pub struct ResolvedProjector {
     pub fade_in: Option<Curve<f32>>,
     pub fade_out: Option<Curve<f32>>,
     pub color: Curve<[f32; 4]>,
-    pub color_intensity: f32,
+    pub color_intensity: Curve<f32>,
     pub additive: bool,
     pub projection_shape: String,
+    pub projection_type: String,
+    pub how_to_start: String,
+    pub how_to_stop: String,
     pub u_scroll: f32,
     pub v_scroll: f32,
     pub u_tile: f32,
@@ -987,14 +992,17 @@ pub struct ResolvedLight {
     pub start_fx_name: String,
     pub when_to_stop: FxTrigger,
     pub stop_fx_name: String,
+    pub how_to_start: String,
+    pub how_to_stop: String,
     pub start_delay: f32,
     pub stop_delay: f32,
     pub start_tick: u32,
     pub stop_tick: u32,
     pub duration: f32,
-    pub intensity: f32,
-    pub range: f32,
-    pub color: [f32; 4],
+    pub intensity: Curve<f32>,
+    /// Light attenuation range in HeroEngine units (`_fxRange`, converted in `fx_eval::eval_light_params`).
+    pub range_he: f32,
+    pub color: Curve<[f32; 4]>,
     pub is_spot: bool,
     pub inner_angle: f32,
     pub outer_angle: f32,
@@ -1038,8 +1046,10 @@ pub struct ResolvedLightning {
     pub texture: Option<String>,
     /// The node's look and motion properties, in effect file units.
     pub spec: fxspec_lightning::LightningSpec,
+    pub multi_target_mode: fxspec::MultiTargetBehavior,
+    pub use_hue: bool,
     /// Caller `fxhuecolors.tbl` stops when `_fxUseHue = true`.
-    pub hue_override: Option<[[f32; 4]; 4]>,
+    pub hue_stops: Option<[[f32; 4]; 4]>,
 }
 
 /// What the appearance (one run of an ability's appearance script) that
@@ -1138,6 +1148,7 @@ pub struct ResolvedFx {
     pub master_clone_start_delay: f32,
     pub master_clone_start_method: String,
     pub chained_multi_target: bool,
+    pub multi_target_mode: fxspec::MultiTargetBehavior,
     pub is_looping: bool,
     /// Forward launch offset in metres (from `epp` `projectileStartOffset`).
     pub projectile_start_offset: f32,
@@ -1205,37 +1216,64 @@ impl ResolvedFx {
         }
     }
 
-    /// Applies a `fxhuecolors.tbl` color gradient to every emitter, light, and
-    /// lightning node that has `_fxUseHue = true`.
+    /// Applies a `fxhuecolors.tbl` color gradient to every emitter, model,
+    /// projector, light, and lightning node that requests hueing.
     pub fn apply_hue(&mut self, curve: &Curve<[f32; 4]>) {
         let stops = crate::fx_hue::gradient_to_particle_hues(curve);
         let light_rgb = crate::fx_hue::gradient_light_rgb(curve);
         for e in &mut self.emitters {
-            if e.use_hue && e.hue_ramp.is_none() {
+            if e.emitter_use_hue && e.hue_ramp.is_none() {
                 e.hue_ramp = Some(curve.clone());
                 e.particle_hues = stops;
             }
             for slot in &mut e.particle_model_materials {
-                if slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable) {
+                let hueable = slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable)
+                    || slot.anim_layers.as_ref().is_some_and(|l| l.is_hueable)
+                    || slot.anim_flipbook.as_ref().is_some_and(|f| f.is_hueable);
+                if hueable {
                     slot.hue_stops = Some(stops);
                 }
             }
         }
         for m in &mut self.models {
+            if !m.use_hue {
+                continue;
+            }
             for slot in &mut m.materials {
-                if slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable) {
+                let hueable = slot.anim_vfx.as_ref().is_some_and(|v| v.is_hueable)
+                    || slot.anim_layers.as_ref().is_some_and(|l| l.is_hueable)
+                    || slot.anim_flipbook.as_ref().is_some_and(|f| f.is_hueable);
+                if hueable {
                     slot.hue_stops = Some(stops);
                 }
             }
         }
+        for p in &mut self.projectors {
+            if p.use_external_hue || p.use_hue {
+                p.hue_ramp = Some(curve.clone());
+                p.hue_stops = Some(stops);
+            }
+            if let Some(l1) = &mut p.layer1
+                && (l1.use_external_hue || p.use_hue)
+            {
+                l1.hue_ramp = Some(curve.clone());
+                l1.hue_stops = Some(stops);
+            }
+        }
         for l in &mut self.lights {
             if l.use_hue {
-                l.color = [light_rgb[0], light_rgb[1], light_rgb[2], l.color[3]];
+                if l.color.keys.is_empty() {
+                    l.color = Curve::constant([light_rgb[0], light_rgb[1], light_rgb[2], 1.0]);
+                } else {
+                    for k in &mut l.color.keys {
+                        k.value = [light_rgb[0], light_rgb[1], light_rgb[2], k.value[3]];
+                    }
+                }
             }
         }
         for z in &mut self.lightning {
-            if z.spec.use_hue && z.spec.hue_ramp.is_none() {
-                z.hue_override = Some(stops);
+            if z.use_hue && z.spec.hue_ramp.is_none() {
+                z.hue_stops = Some(stops);
             }
         }
     }
@@ -1422,14 +1460,13 @@ impl ResolvedFx {
                 // The weapon's color name, in the upper case the effects
                 // test (`WEAPONCOLOR=RED`). Effects also hold a variant for a
                 // weapon with no color, which tests for an empty value, so a
-                // value is always passed. OpenHero knows only the lightsaber
-                // blade's color, so a ranged weapon passes the empty value.
-                ImplicitVar::PrimaryMeleeData | ImplicitVar::SecondaryMeleeData => {
+                // value is always passed.
+                ImplicitVar::PrimaryMeleeData
+                | ImplicitVar::SecondaryMeleeData
+                | ImplicitVar::PrimaryRangedData
+                | ImplicitVar::SecondaryRangedData => {
                     let col = weapon_color.map(str::to_ascii_uppercase).unwrap_or_default();
                     resolved_params.push((name.clone(), col));
-                }
-                ImplicitVar::PrimaryRangedData | ImplicitVar::SecondaryRangedData => {
-                    resolved_params.push((name.clone(), String::new()));
                 }
                 ImplicitVar::ResultNumber => {
                     if let Some(rn) = result_number {
@@ -1729,6 +1766,7 @@ pub fn resolve_projectile_fallback(
         start_fx_name: "epp_proj".to_string(),
         when_to_stop: FxTrigger::OnTargetComplete,
         stop_fx_name: "epp_proj".to_string(),
+        how_to_stop: String::new(),
         start_delay: 0.0,
         stop_delay: 0.0,
         start_tick: 0,
@@ -1765,7 +1803,7 @@ pub fn resolve_projectile_fallback(
         additive: true,
         src_one: true,
         lie_flat: false,
-        orientation: OrientationAxis::None,
+        orientation: OrientationAxis::Xyz,
         align_to_trajectory: false,
         initial_rot_2d: 0.0,
         initial_rot_2d_range: Range::fixed(0.0),
@@ -1787,11 +1825,14 @@ pub fn resolve_projectile_fallback(
             loop_mode: fxspec::CurveLoopMode::Once,
             cycle_duration: None,
         },
-        base_scale: [0.035, 0.035],
+        base_scale: [1.0, 1.0],
         x_scale: Curve::constant(0.035),
         y_scale: Curve::constant(0.035),
+        has_x_scale: true,
+        has_y_scale: true,
         color: Curve::constant(tint),
-        use_hue: false,
+        emitter_use_hue: false,
+        use_particle_hueing: false,
         hue_ramp: None,
         particle_hues: [
             [0.0, 0.0, 0.0, 0.0],
@@ -1827,11 +1868,8 @@ pub fn resolve_projectile_fallback(
         min_emit_alpha: 0.0,
         max_emit_alpha: 1.0,
         suppression: 0.0,
-        death_burst_texture: None,
-        death_burst_additive: true,
-        death_burst_lifespan: 0.2,
-        death_burst_scale: [0.1, 0.1],
-        death_burst_color: tint,
+        emit_at_death_tree: None,
+        do_child_emitter: false,
         shape: EmitterShape::Point,
         emitter_radius: [0.0; 3],
         within_radius: false,
@@ -2237,8 +2275,8 @@ fn parse_orientation_axis(raw: Option<&str>) -> OrientationAxis {
         Some(s) if s.eq_ignore_ascii_case("X") || s == "2" => OrientationAxis::X,
         Some(s) if s.eq_ignore_ascii_case("Y") || s == "3" => OrientationAxis::Y,
         Some(s) if s.eq_ignore_ascii_case("Z") || s == "4" => OrientationAxis::Z,
-        Some(s) if s.eq_ignore_ascii_case("XYZ") || s == "5" => OrientationAxis::Xyz,
-        _ => OrientationAxis::None,
+        Some(s) if s.eq_ignore_ascii_case("NONE") || s == "5" => OrientationAxis::None,
+        _ => OrientationAxis::Xyz,
     }
 }
 
@@ -2407,15 +2445,17 @@ where
             && let Ok(mat) = fmt_swtor::mat::Material::read(&text)
         {
             let anim_vfx = mat.anim_vfx();
-            let blend = if anim_vfx.as_ref().is_some_and(|v| v.is_alpha_blend) {
+            let anim_layers = mat.anim_layers();
+            let anim_flipbook = mat.anim_flipbook();
+            let is_fx_alpha_blend = anim_vfx.as_ref().is_some_and(|v| v.is_alpha_blend)
+                || anim_layers.as_ref().is_some_and(|l| l.is_alpha_blend)
+                || anim_flipbook.as_ref().is_some_and(|f| f.is_alpha_blend);
+            let blend = if is_fx_alpha_blend {
                 ModelBlend::AlphaBlend
-            } else if mat.additive()
-                || (anim_vfx.is_some()
-                    && !matches!(mat.alpha_mode, fmt_swtor::mat::AlphaMode::Blend))
-            {
+            } else if mat.additive() {
                 ModelBlend::Additive
             } else if matches!(mat.alpha_mode, fmt_swtor::mat::AlphaMode::Blend)
-                || mat.is(&["AnimatedUV", "EmissiveOnly"])
+                || mat.is(&["EmissiveOnly"])
             {
                 ModelBlend::AlphaBlend
             } else {
@@ -2451,6 +2491,8 @@ where
                 uv_scroll,
                 blend,
                 anim_vfx,
+                anim_layers,
+                anim_flipbook,
                 hue_stops: None,
             });
         } else {
@@ -2598,6 +2640,12 @@ where
         }
     }
 
+    let group_modes: HashMap<&str, fxspec::MultiTargetBehavior> = xml
+        .groups
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| (g.name.as_str(), g.multi_target_mode()))
+        .collect();
     let group_timeouts: HashMap<&str, f32> = xml
         .groups
         .iter()
@@ -2634,6 +2682,7 @@ where
         master_clone_start_delay: xml.master_clone_start_delay,
         master_clone_start_method: xml.master_clone_start_method.clone(),
         chained_multi_target: xml.master_multi_target_chained,
+        multi_target_mode: xml.multi_target_mode(),
         ..Default::default()
     };
 
@@ -2653,6 +2702,7 @@ where
             time_out: g.time_out,
             fire_rate: g.fire_rate,
             timer_type: parse_timer_type(&g.timer_type),
+            multi_target_mode: g.multi_target_mode(),
         });
     }
 
@@ -2901,8 +2951,8 @@ where
             .unwrap_or(-1.0);
         let lifespan_range_raw = prop(particle, ".LifeSpan")
             .and_then(fxspec::parse_range)
-            .map(|r| r.map(|v| v.clamp(0.05, 5.0)))
-            .unwrap_or(Range::fixed(0.25));
+            .map(|r| r.map(|v| v.max(0.0)))
+            .unwrap_or(Range::fixed(0.0));
         let lifespan = lifespan_range_raw.midpoint();
 
         let specify_weapon_tex = prop(particle, ".SpecifyTexturePerWeaponColor")
@@ -2973,22 +3023,19 @@ where
         let size = prop(particle, ".Size2D")
             .and_then(fxspec::parse_scalar_curve)
             .unwrap_or_else(|| Curve::constant(1.0));
-        let x_scale = prop(particle, ".XScale2D")
-            .and_then(fxspec::parse_scalar_curve)
-            .unwrap_or_else(|| Curve::constant(1.0));
-        let y_scale = prop(particle, ".YScale2D")
-            .and_then(fxspec::parse_scalar_curve)
-            .unwrap_or_else(|| Curve::constant(1.0));
-        let sx = x_scale.sample(0.25).max(0.01);
-        let sy = y_scale.sample(0.25).max(0.01);
+        let x_scale_opt = prop(particle, ".XScale2D").and_then(fxspec::parse_scalar_curve);
+        let y_scale_opt = prop(particle, ".YScale2D").and_then(fxspec::parse_scalar_curve);
+        let has_x_scale = x_scale_opt.is_some();
+        let has_y_scale = y_scale_opt.is_some();
+        let (x_scale, y_scale) = match (x_scale_opt, y_scale_opt) {
+            (Some(x), Some(y)) => (x, y),
+            _ => (Curve::constant(1.0), Curve::constant(1.0)),
+        };
 
-        // The particle's own `.UseParticleHueing` stands whatever the
-        // emitter's `_fxUseHue` says: SWTOR's overhead mission markers set
-        // `_fxUseHue=false` on every layer and still draw their gold
-        // triangle purple through the particle's hue ramp.
-        let use_hueing = e.use_hue.unwrap_or(false)
-            || prop(particle, ".UseParticleHueing").is_some_and(|s| s.eq_ignore_ascii_case("true"));
-        let hue_ramp = if use_hueing {
+        let emitter_use_hue = e.use_hue.unwrap_or(false);
+        let use_particle_hueing =
+            prop(particle, ".UseParticleHueing").is_some_and(|s| s.eq_ignore_ascii_case("true"));
+        let hue_ramp = if use_particle_hueing {
             prop(particle, ".ParticleHueColors").and_then(fxspec::parse_color_curve)
         } else {
             None
@@ -3137,48 +3184,12 @@ where
         let collide_with_attractor = prop(particle, ".CollideWithAttractor")
             .or_else(|| prop(&emitter_prt, ".CollideWithAttractor"))
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
-        let death_prt = prop(particle, ".EmitAtDeathSpec")
+        let emit_at_death_tree = prop(particle, ".EmitAtDeathSpec")
             .or_else(|| prop(&emitter_prt, ".EmitAtDeathSpec"))
-            .and_then(|p| read_prt(p, read_file))
-            .and_then(|ep| {
-                prop(&ep, ".EmitSpec")
-                    .and_then(|cp| read_prt(cp, read_file))
-                    .or(Some(ep))
-            });
-        let death_burst_texture = death_prt
-            .as_ref()
-            .and_then(|dp| prop(dp, ".TextureName"))
-            .and_then(|s| fxspec::normalize_fx_path(s, "/resources/art/fx/texture"));
-        let death_burst_additive = death_prt
-            .as_ref()
-            .and_then(|dp| prop(dp, ".DestBlend"))
-            .is_some_and(|s| s.eq_ignore_ascii_case("D3DBLEND_ONE"));
-        let death_burst_lifespan = death_prt
-            .as_ref()
-            .and_then(|dp| prop(dp, ".LifeSpan"))
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(0.08, 1.5))
-            .unwrap_or(0.3);
-        let death_burst_scale = death_prt
-            .as_ref()
-            .map(|dp| {
-                let dx = prop(dp, ".XScale2D")
-                    .and_then(fxspec::parse_scalar_curve)
-                    .map(|c| c.sample(0.25).max(0.02))
-                    .unwrap_or(0.15);
-                let dy = prop(dp, ".YScale2D")
-                    .and_then(fxspec::parse_scalar_curve)
-                    .map(|c| c.sample(0.25).max(0.02))
-                    .unwrap_or(dx);
-                [dx, dy]
-            })
-            .unwrap_or([0.15, 0.15]);
-        let death_burst_color = death_prt
-            .as_ref()
-            .and_then(|dp| prop(dp, ".DiffuseColor"))
-            .and_then(fxspec::parse_color_curve)
-            .map(|c| c.sample(0.25))
-            .unwrap_or([1.0, 0.85, 0.5, 1.0]);
+            .and_then(|p| read_particle_tree(p, read_file));
+        let do_child_emitter = prop(&emitter_prt, ".DoChildEmitter")
+            .or_else(|| prop(particle, ".DoChildEmitter"))
+            .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let shape = parse_emitter_shape(prop(&emitter_prt, ".EmitterShape"));
         let raw_radius = parse_radius_vec(&emitter_prt, shape);
         let within_radius = prop(&emitter_prt, ".WithinRadius")
@@ -3288,32 +3299,14 @@ where
             .unwrap_or(Range::fixed(0.0));
         let initial_speed = initial_speed_range.midpoint();
 
-        let mut rows = prop(particle, ".RowSize")
+        let rows = prop(particle, ".RowSize")
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(1)
             .max(1);
-        let mut cols = prop(particle, ".ColumnSize")
+        let cols = prop(particle, ".ColumnSize")
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(1)
             .max(1);
-        if rows == 1
-            && cols == 1
-            && let Some(tex) = texture.as_deref()
-        {
-            let file = tex.rsplit('/').next().unwrap_or(tex).to_ascii_lowercase();
-            for token in file.split(['_', '-', '.']) {
-                if let Some((a, b)) = token.split_once('x')
-                    && let (Ok(c), Ok(r)) = (a.parse::<u32>(), b.parse::<u32>())
-                    && (1..=8).contains(&c)
-                    && (1..=8).contains(&r)
-                    && (c > 1 || r > 1)
-                {
-                    cols = c;
-                    rows = r;
-                    break;
-                }
-            }
-        }
         let light_multiplier = prop(particle, ".LightMultiplier")
             .and_then(fxspec::parse_range)
             .map(|r| r.midpoint().clamp(0.1, 20.0))
@@ -3367,9 +3360,8 @@ where
         let lifespan_range_unmodified = lifespan_range_raw;
         let lifespan_unmodified = lifespan;
         let lifespan_modifier = e.lifespan_modifier;
-        let lifespan_range =
-            lifespan_range_raw.map(|v| (v * e.lifespan_modifier).clamp(0.04, 12.0));
-        let lifespan = (lifespan * e.lifespan_modifier).clamp(0.04, 12.0);
+        let lifespan_range = lifespan_range_raw.map(|v| (v * e.lifespan_modifier).max(0.0));
+        let lifespan = (lifespan * e.lifespan_modifier).max(0.0);
 
         let do_trail = prop(particle, ".DoTrail").is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let do_secondary_trail = do_trail
@@ -3580,6 +3572,7 @@ where
             start_fx_name: e.start_fx_name.clone(),
             when_to_stop,
             stop_fx_name: e.stop_fx_name.clone(),
+            how_to_stop: e.how_to_stop.clone(),
             start_delay: e.start_delay,
             stop_delay: e.stop_delay,
             start_tick: e.start_tick,
@@ -3623,11 +3616,14 @@ where
             delta_rot_2d,
             delta_rot_2d_range,
             size,
-            base_scale: [sx, sy],
+            base_scale: [1.0, 1.0],
             x_scale,
             y_scale,
+            has_x_scale,
+            has_y_scale,
             color,
-            use_hue: e.use_hue.unwrap_or(false),
+            emitter_use_hue,
+            use_particle_hueing,
             hue_ramp,
             particle_hues,
             bloom_mode,
@@ -3658,11 +3654,8 @@ where
             min_emit_alpha,
             max_emit_alpha,
             suppression,
-            death_burst_texture,
-            death_burst_additive,
-            death_burst_lifespan,
-            death_burst_scale,
-            death_burst_color,
+            emit_at_death_tree,
+            do_child_emitter,
             shape,
             emitter_radius,
             within_radius,
@@ -3779,24 +3772,18 @@ where
             &anchors,
             default_target,
         );
-        let group_dur = group_timeouts
-            .get(m.owner_name.as_str())
-            .copied()
-            .unwrap_or(xml.master_timeout);
-        let duration = if group_dur > 0.0 {
-            group_dur.min(4.0)
-        } else if m.fade_in + m.fade_out > 0.0 {
-            (m.fade_in + m.fade_out).min(3.0)
-        } else {
-            0.8
-        };
+        let duration = f32::INFINITY;
         let materials = model_materials_info(&resource, read_file);
         let mut primary = materials
             .iter()
             .find(|mm| mm.diffuse_texture.is_some())
             .cloned()
             .unwrap_or_default();
-        if let Some(amb) = m.ambient_color {
+        let use_ambient_color = matches!(
+            m.ambient_type.trim().to_ascii_uppercase().as_str(),
+            "CUSTOM" | "COLOR" | "VALUE" | "SPECIFIED" | "STATIC" | "CONSTANT"
+        );
+        if use_ambient_color && let Some(amb) = m.ambient_color {
             primary.tint = [
                 primary.tint[0] * amb[0],
                 primary.tint[1] * amb[1],
@@ -3845,6 +3832,9 @@ where
             } else {
                 0.0
             },
+            fade_out_on_fx_stop: m.fade_out_on_fx_stop,
+            how_to_start: m.how_to_start.clone(),
+            how_to_stop: m.how_to_stop.clone(),
             fade_in_curve: parse_transform_curve(&m.fade_in_curve),
             fade_out_curve: parse_transform_curve(&m.fade_out_curve),
             duration,
@@ -3857,20 +3847,13 @@ where
             uniform_offset_scale: m.uniform_offset_scale,
             use_body_type_scale: m.use_body_type_scale,
             use_group_scale: m.use_group_scale,
+            use_hue: m.use_hue.unwrap_or(false),
             ignore_external_projectors: m.ignore_external_projectors,
             facing: m.facing,
             cast_shadows: m.cast_shadows,
             color: m.color.clone(),
             transformer,
             arc,
-            burst_count: 1,
-            initial_speed: 0.0,
-            emitter_radius: [0.0; 3],
-            initial_rot_3d: [Range::fixed(0.0); 3],
-            delta_rot_3d: [0.0; 3],
-            delta_rot_local: true,
-            buoyancy: 0.0,
-            drag: 0.0,
         });
     }
 
@@ -3890,17 +3873,7 @@ where
             &anchors,
             default_target,
         );
-        let group_dur = group_timeouts
-            .get(p.owner_name.as_str())
-            .copied()
-            .unwrap_or(xml.master_timeout);
-        let duration = if group_dur > 0.0 {
-            group_dur.min(4.0)
-        } else if p.stop_delay > 0.0 {
-            p.stop_delay
-        } else {
-            0.8
-        };
+        let duration = f32::INFINITY;
         let texture = fxspec::normalize_fx_path(&p.texture, "/resources/art/fx/texture");
         let color = p
             .color
@@ -3908,9 +3881,13 @@ where
             .unwrap_or_else(|| Curve::constant([1.0, 1.0, 1.0, 1.0]));
         let color_intensity = p
             .color_intensity
+            .clone()
+            .unwrap_or_else(|| Curve::constant(1.0));
+        let hue_stops = p
+            .hue_ramp
             .as_ref()
-            .map(|c| c.sample(0.5).clamp(0.1, 8.0))
-            .unwrap_or(1.0);
+            .filter(|_| p.use_hueing)
+            .map(crate::fx_hue::gradient_to_particle_hues);
         let transformer = find_transformer(&p.name, &p.attach_to, &anchors, &transformers_by_asset);
         out.projectors.push(ResolvedProjector {
             place: Placement::from_node(&p.placement, false),
@@ -3919,6 +3896,8 @@ where
             owner_name: p.owner_name.clone(),
             texture,
             hue_ramp: p.hue_ramp.clone(),
+            hue_stops,
+            use_hue: p.use_hue,
             use_hueing: p.use_hueing,
             use_external_hue: p.use_external_hue,
             fresnel_edge: p.fresnel_edge.clone(),
@@ -3968,6 +3947,9 @@ where
             color_intensity,
             additive: p.additive,
             projection_shape: p.projection_shape.clone(),
+            projection_type: p.projection_type.clone(),
+            how_to_start: p.how_to_start.clone(),
+            how_to_stop: p.how_to_stop.clone(),
             u_scroll: p.u_scroll_rate,
             v_scroll: p.v_scroll_rate,
             u_tile: p.u_tile_rate.max(0.01),
@@ -3992,12 +3974,17 @@ where
                     .unwrap_or_else(|| Curve::constant([1.0, 1.0, 1.0, 1.0]));
                 let int1 = l1
                     .color_intensity
+                    .clone()
+                    .unwrap_or_else(|| Curve::constant(1.0));
+                let hue_stops1 = l1
+                    .hue_ramp
                     .as_ref()
-                    .map(|c| c.sample(0.5).clamp(0.1, 8.0))
-                    .unwrap_or(1.0);
+                    .filter(|_| l1.use_hueing)
+                    .map(crate::fx_hue::gradient_to_particle_hues);
                 ResolvedProjectorLayer {
                     texture: tex1,
                     hue_ramp: l1.hue_ramp.clone(),
+                    hue_stops: hue_stops1,
                     use_hueing: l1.use_hueing,
                     use_external_hue: l1.use_external_hue,
                     fresnel_edge: l1.fresnel_edge.clone(),
@@ -4068,79 +4055,17 @@ where
             &anchors,
             default_target,
         );
-        let mut intensity = l.intensity.as_ref().map(|c| c.sample(0.5)).unwrap_or(1.0);
-        if intensity <= 0.0 {
-            let fi_peak = l
-                .fade_in
-                .as_ref()
-                .map(|c| c.sample(1.0).max(c.sample(0.5)))
-                .unwrap_or(0.0);
-            if fi_peak > 0.0 {
-                intensity = fi_peak;
-            }
-        }
+        let intensity = l.intensity.clone().unwrap_or_else(|| Curve::constant(1.0));
         let ramp_map = (!l.ramp_map.trim().is_empty()).then(|| l.ramp_map.clone());
         let falloff_map = (!l.falloff_map.trim().is_empty()).then(|| l.falloff_map.clone());
         let illum_map = (!l.illum_map.trim().is_empty()).then(|| l.illum_map.clone());
-        let mut range = l.range.max(0.25);
-        // Sample real DDS lookup textures when present to modulate light intensity & falloff range.
-        for (lut_opt, is_range) in [
-            (ramp_map.as_deref(), false),
-            (illum_map.as_deref(), false),
-            (falloff_map.as_deref(), true),
-        ] {
-            if let Some(raw_lut) = lut_opt
-                && let Some(norm) = fxspec::normalize_fx_path(raw_lut, "/resources")
-                && let Some(bytes) = read_file(&norm)
-                && let Ok(img) = fmt_swtor::dds::read(&bytes)
-                && !img.rgba.is_empty()
-            {
-                let mut sum = 0.0f32;
-                let mut count = 0u32;
-                for px in img.rgba.as_chunks::<4>().0.iter().step_by(4) {
-                    let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32)
-                        / 255.0;
-                    sum += lum;
-                    count += 1;
-                }
-                if count > 0 {
-                    let avg = (sum / count as f32).clamp(0.15, 1.5);
-                    if is_range {
-                        range = (range * (0.65 + avg * 0.7)).clamp(0.25, 30.0);
-                    } else {
-                        intensity *= (0.7 + avg * 0.6).clamp(0.4, 1.8);
-                    }
-                }
-            }
-        }
-        if ramp_map
-            .as_deref()
-            .is_some_and(|r| r.to_ascii_lowercase().contains("edge"))
-        {
-            intensity *= 1.15;
-        }
-        if (l.do_characters || l.do_caster || l.do_target) && !l.do_granny && !l.do_heightmaps {
-            range = range.min(4.5);
-        }
+        let range_he = l.range.max(0.0);
         let color = l
             .color
-            .as_ref()
-            .map(|c| c.sample(0.5))
-            .unwrap_or([1.0, 0.85, 0.6, 1.0]);
-        let group_dur = group_timeouts
-            .get(l.owner_name.as_str())
-            .copied()
-            .unwrap_or(xml.master_timeout);
+            .clone()
+            .unwrap_or_else(|| Curve::constant([1.0, 0.85, 0.6, 1.0]));
         let when_to_stop = parse_stop_trigger(&l.when_to_stop);
-        let duration = if l.stop_delay > 0.0 {
-            l.stop_delay
-        } else if group_dur > 0.0 {
-            group_dur.min(4.0)
-        } else if !matches!(when_to_stop, FxTrigger::Never) && !l.stop_fx_name.is_empty() {
-            f32::INFINITY
-        } else {
-            0.35
-        };
+        let duration = f32::INFINITY;
         out.lights.push(ResolvedLight {
             place: Placement::from_node(&l.placement, false),
             gate: l.gate.clone(),
@@ -4153,13 +4078,15 @@ where
             start_fx_name: l.start_fx_name.clone(),
             when_to_stop,
             stop_fx_name: l.stop_fx_name.clone(),
+            how_to_start: l.how_to_start.clone(),
+            how_to_stop: l.how_to_stop.clone(),
             start_delay: l.start_delay,
             stop_delay: l.stop_delay,
             start_tick: l.start_tick,
             stop_tick: l.stop_tick,
             duration,
             intensity,
-            range,
+            range_he,
             color,
             is_spot: l.light_type.eq_ignore_ascii_case("SPOT"),
             inner_angle: l.inner_angle,
@@ -4188,6 +4115,10 @@ where
         if when_to_start == FxTrigger::Never {
             continue;
         }
+        let multi_target_mode = group_modes
+            .get(zap.owner_name.as_str())
+            .copied()
+            .unwrap_or_else(|| xml.multi_target_mode());
         out.lightning.push(ResolvedLightning {
             place: Placement::from_node(&zap.placement, false),
             gate: zap.gate.clone(),
@@ -4203,7 +4134,9 @@ where
             stop_tick: zap.stop_tick,
             texture: fxspec::normalize_fx_path(&zap.spec.texture, "/resources/art/fx/texture"),
             spec: zap.spec.clone(),
-            hue_override: None,
+            multi_target_mode,
+            use_hue: zap.spec.use_hue,
+            hue_stops: None,
         });
     }
 
@@ -4476,7 +4409,7 @@ mod tests {
         );
         assert_eq!(resolved.lights.len(), 1);
         assert_eq!(resolved.lights[0].attach_target, AttachTarget::Target);
-        assert!((resolved.lights[0].intensity - 2.0).abs() < 1e-6);
+        assert!((resolved.lights[0].intensity.sample(0.5) - 2.0).abs() < 1e-6);
     }
 
     #[test]
@@ -4683,8 +4616,10 @@ mod tests {
         assert_eq!(e.collision_response, CollisionResponse::Stop);
         // `.UseSoftParticles=false` gates off `.SoftParticle_MaxDepth`.
         assert!((e.soft_particle_depth - 0.0).abs() < 1e-6);
-        // `_fxUseHue=true` enables `.ParticleHueColors` even without `.UseParticleHueing=true`.
-        assert!(e.hue_ramp.is_some());
+        // `_fxUseHue=true` sets `emitter_use_hue` separately from `.UseParticleHueing`.
+        assert!(e.emitter_use_hue);
+        assert!(!e.use_particle_hueing);
+        assert!(e.hue_ramp.is_none());
         // Ranges preserve full min/max instead of collapsing symmetric ranges to 0.
         assert!((e.initial_rot_2d_range.min - (-180.0f32).to_radians()).abs() < 1e-4);
         assert!((e.initial_rot_2d_range.max - 180.0f32.to_radians()).abs() < 1e-4);
@@ -4783,7 +4718,7 @@ mod tests {
                             assert!(z.spec.spacing.is_some());
                         }
                         for l in &resolved.lights {
-                            assert!(l.range.is_finite() && l.intensity.is_finite());
+                            assert!(l.range_he.is_finite() && l.intensity.sample(0.5).is_finite());
                         }
                         for s in &resolved.sounds {
                             assert!(!s.audio_start_event.is_empty());
@@ -4918,7 +4853,7 @@ mod tests {
         assert!(!core_emitters.is_empty());
         for e in core_emitters {
             assert!(!e.facing, "saber blade planes must not camera-face");
-            assert!(e.use_hue, "saber blade emitter uses hue");
+            assert!(e.emitter_use_hue, "saber blade emitter uses hue");
             assert!(e.hue_ramp.is_some(), "hue_ramp populated from fxhuecolors.tbl");
             assert!((e.particle_hues[0][0] - 0.222).abs() < 1e-3);
         }
@@ -4928,9 +4863,17 @@ mod tests {
             .iter()
             .find(|l| l.name == "lightsaber_light")
             .expect("lightsaber_light in all_lightsaber_dynamic");
-        assert!(saber_light.intensity > 0.5, "lightsaber_light intensity must come from fade_in peak");
+        let peak_intensity = saber_light.fade_in.as_ref().map_or_else(
+            || saber_light.intensity.sample(0.5),
+            |fi| saber_light.intensity.sample(0.5).max(fi.sample(1.0)),
+        );
+        assert!(
+            peak_intensity > 0.5,
+            "lightsaber_light intensity or fade_in must exceed 0.5"
+        );
         assert!(saber_light.duration.is_infinite(), "lightsaber_light must persist until stopped");
-        assert!(saber_light.color[0] > 0.1 || saber_light.color[2] > 0.1);
+        let light_col = saber_light.color.sample(0.5);
+        assert!(light_col[0] > 0.1 || light_col[2] > 0.1);
     }
 
     #[test]
@@ -4961,5 +4904,160 @@ mod tests {
             }
         }
         assert!(found_anim_vfx, "expected at least one AnimatedVFXAlphaBlend material");
+    }
+
+    #[test]
+    fn preserves_unclamped_lifetimes_curves_ambient_and_hue_across_all_nodes() {
+        let fxspec_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+            <f name='_fxMasterGroup'>
+                <f name='_fxTimeOut'>0:00:02.0</f>
+                <f name='_fxMultiTargetBehavior'>CHAINED</f>
+            </f>
+            <f name='_fxEmitterList'>
+                <e>
+                    <f name='_fxName'>e_zero</f>
+                    <f name='_fxResourceName'>\art\fx\particles\zero.prt</f>
+                    <f name='_fxUseHue'>false</f>
+                    <f name='_fxHowToStop'>HIDE</f>
+                </e>
+                <e>
+                    <f name='_fxName'>e_long</f>
+                    <f name='_fxResourceName'>\art\fx\particles\long.prt</f>
+                    <f name='_fxUseHue'>true</f>
+                </e>
+            </f>
+            <f name='_fxModelList'>
+                <e>
+                    <f name='_fxName'>m_stage</f>
+                    <f name='_fxResourceName'>\art\fx\models\orb.gr2</f>
+                    <f name='_fxAmbientType'>STAGE</f>
+                    <f name='_fxAmbientColor'>#0,0,0,1</f>
+                    <f name='_fxFadeOutOnFxStop'>true</f>
+                    <f name='_fxHowToStartModel'>FADE_IN</f>
+                    <f name='_fxHowToStopModel'>FADE_OUT</f>
+                    <f name='_fxUseHue'>true</f>
+                </e>
+                <e>
+                    <f name='_fxName'>m_custom</f>
+                    <f name='_fxResourceName'>\art\fx\models\orb.gr2</f>
+                    <f name='_fxAmbientType'>CUSTOM</f>
+                    <f name='_fxAmbientColor'>#0.25,0.5,0.75,1</f>
+                </e>
+            </f>
+            <f name='_fxProjectorList'>
+                <e>
+                    <f name='_fxName'>p1</f>
+                    <f name='_fxProjectionTexture'>\art\fx\texture\decal.dds</f>
+                    <f name='_fxProjectionColorIntensity'>[0:0.5:L][1:3.5:L]O</f>
+                    <f name='_fxUseExternalHue'>true</f>
+                    <f name='_fxHowToStart'>FADE_IN</f>
+                    <f name='_fxHowToStop'>FADE_OUT</f>
+                    <f name='_fxProjectionType'>PLANAR</f>
+                    <f name='_fxProjectionTexture_layer1'>\art\fx\texture\decal1.dds</f>
+                    <f name='_fxProjectorUseHueing_layer1'>true</f>
+                    <f name='_fxUseExternalHue_layer1'>true</f>
+                    <f name='_fxProjectionColorIntensity_layer1'>[0:2.0:L][1:6.0:L]O</f>
+                </e>
+            </f>
+            <f name='_fxLightList'>
+                <e>
+                    <f name='_fxName'>l_char</f>
+                    <f name='_fxWhenToStop'>ONFXSTOP</f>
+                    <f name='_fxHowToStart'>FADE_IN</f>
+                    <f name='_fxHowToStop'>FADE_OUT</f>
+                    <f name='_fxDoCharacters'>true</f>
+                    <f name='_fxRange'>9.0</f>
+                    <f name='_fxIntensity'>[0:0.2:L][1:5.0:L]O</f>
+                    <f name='_fxColor'>[0:#0.1,0.2,0.3,1:L][1:#0.9,0.8,0.7,1:L]O</f>
+                    <f name='_fxUseHue'>true</f>
+                </e>
+            </f>
+            <f name='_fxLightningList'>
+                <e>
+                    <f name='_fxName'>z1</f>
+                    <f name='_fxUseHue'>true</f>
+                </e>
+            </f>
+        </node></marshalData></nodeWClasses>"#;
+        let zero_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=0\n.DoChildEmitter=true\n.EmitAtDeathSpec=\\art\\fx\\particles\\burst.prt\n.XScale2D=[0:4.0:L][1:8.0:L]O\n.UseParticleHueing=true\n.ParticleHueColors=[0:#1,0,0,1:L][1:#0,1,0,1:L]O\n.RowSize=1\n.ColumnSize=1\n.TextureName=\\art\\fx\\texture\\flare_4x4.dds\n";
+        let long_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=20.0\n";
+        let burst_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=0.6\n.NumberToEmit=8\n";
+
+        let mut fx = resolve_with("abilities/test/m2_parity", |path| match path {
+            "/resources/art/fx/fxspec/abilities/test/m2_parity.fxspec" => Some(fxspec_xml.to_vec()),
+            "/resources/art/fx/particles/zero.prt" => Some(zero_prt.to_vec()),
+            "/resources/art/fx/particles/long.prt" => Some(long_prt.to_vec()),
+            "/resources/art/fx/particles/burst.prt" => Some(burst_prt.to_vec()),
+            _ => None,
+        })
+        .expect("m2 parity resolves");
+
+        // Emitters: unclamped lifespans, EmitAtDeath tree, DoChildEmitter, single-axis scale rule, grid 1x1, separated hueing.
+        let e0 = &fx.emitters[0];
+        assert_eq!(e0.lifespan, 0.0);
+        assert!(e0.do_child_emitter);
+        assert_eq!(e0.how_to_stop, "HIDE");
+        assert!(e0.emit_at_death_tree.is_some());
+        assert!(e0.has_x_scale && !e0.has_y_scale);
+        assert!((e0.x_scale.sample(0.5) - 1.0).abs() < 1e-6);
+        assert!((e0.y_scale.sample(0.5) - 1.0).abs() < 1e-6);
+        assert_eq!(e0.grid, [1, 1]);
+        assert!(!e0.emitter_use_hue && e0.use_particle_hueing);
+        assert!(e0.hue_ramp.is_some());
+
+        let e1 = &mut fx.emitters[1];
+        assert!((e1.lifespan - 20.0).abs() < 1e-5);
+        e1.set_lifespan_modifier(2.0);
+        assert!((e1.lifespan - 40.0).abs() < 1e-5);
+
+        // Models: infinite duration, fade_out_on_fx_stop, ambient_type gating.
+        assert!(fx.models[0].duration.is_infinite());
+        assert!(fx.models[0].fade_out_on_fx_stop);
+        assert_eq!(fx.models[0].how_to_start, "FADE_IN");
+        assert_eq!(fx.models[0].how_to_stop, "FADE_OUT");
+        assert!((fx.models[0].tint[0] - 1.0).abs() < 1e-6, "STAGE must not multiply _fxAmbientColor");
+        assert!((fx.models[1].tint[0] - 0.25).abs() < 1e-6, "CUSTOM must apply _fxAmbientColor");
+
+        // Projectors: infinite duration, Curve color_intensity, hue_stops after apply_hue.
+        assert!(fx.projectors[0].duration.is_infinite());
+        assert!((fx.projectors[0].color_intensity.sample(0.0) - 0.5).abs() < 1e-5);
+        assert!((fx.projectors[0].color_intensity.sample(1.0) - 3.5).abs() < 1e-5);
+        assert_eq!(fx.projectors[0].projection_type, "PLANAR");
+        assert_eq!(fx.projectors[0].how_to_start, "FADE_IN");
+        assert_eq!(fx.projectors[0].how_to_stop, "FADE_OUT");
+        let l1 = fx.projectors[0].layer1.as_ref().expect("layer1");
+        assert!((l1.color_intensity.sample(1.0) - 6.0).abs() < 1e-5);
+
+        // Lights: infinite duration even with empty stop_fx_name, raw range_he > 4.5, Curve intensity & color.
+        assert!(fx.lights[0].duration.is_infinite());
+        assert!((fx.lights[0].range_he - 9.0).abs() < 1e-5);
+        assert!((fx.lights[0].intensity.sample(1.0) - 5.0).abs() < 1e-5);
+        assert!((fx.lights[0].color.sample(0.0)[0] - 0.1).abs() < 1e-5);
+        assert_eq!(fx.lights[0].how_to_start, "FADE_IN");
+        assert_eq!(fx.lights[0].how_to_stop, "FADE_OUT");
+
+        // Lightning: multi_target_mode preserved.
+        assert_eq!(fx.lightning[0].multi_target_mode, fxspec::MultiTargetBehavior::Chained);
+
+        // apply_hue updates projectors, lights, lightning, and hueable emitters.
+        let hue_curve = fxspec::parse_color_curve(
+            "[-1.0:#0.1,0.2,0.8,1.0:L][0.5:#0.3,0.4,0.9,1.0:L][1.0:#1.0,1.0,1.0,1.0:L]O",
+        )
+        .unwrap();
+        fx.apply_hue(&hue_curve);
+        let p0_stops = fx.projectors[0].hue_stops.expect("projector hue_stops");
+        assert!((p0_stops[0][3] - (-0.999)).abs() < 1e-5);
+        assert!(fx.projectors[0].layer1.as_ref().unwrap().hue_stops.is_some());
+        assert!(fx.lightning[0].hue_stops.is_some());
+        assert!((fx.lights[0].color.sample(0.5)[2] - 0.9).abs() < 0.05);
+
+        // Ranged implicit bindings forward weapon_color.
+        fx.apply_implicit_bindings(
+            &[("WEAPONCOLOR".into(), fmt_swtor::gom::epp::ImplicitVar::PrimaryRangedData)],
+            None,
+            None,
+            Some("purple"),
+        );
+        assert!(fx.condition_values.iter().any(|(k, v)| k == "WEAPONCOLOR" && v == "PURPLE"));
     }
 }

@@ -124,10 +124,11 @@ fn reflection_params(resolved: &swtor_world::materials::Resolved) -> Vec4 {
     }
 }
 
-/// Disables backface culling whenever a material is double-sided so hair and
-/// cloth back faces are not culled by Bevy's default `Some(Face::Back)`.
+/// Disables backface culling whenever a material is double-sided or uses
+/// alpha/additive transparency (`Blend` or `Add`) so hair, cloth, and FX
+/// planes are not culled by Bevy's default `Some(Face::Back)`.
 pub fn sync_double_sided_cull_mode(mat: &mut StandardMaterial) {
-    if mat.double_sided {
+    if mat.double_sided || matches!(mat.alpha_mode, AlphaMode::Blend | AlphaMode::Add) {
         mat.cull_mode = None;
     }
 }
@@ -402,7 +403,7 @@ impl Library {
         Some(handle)
     }
 
-    /// The extension that draws a layered `AnimatedUV` effect. Its layers
+    /// The extension that draws a layered `AnimatedUV*` effect. Its layers
     /// are read as stored, not decoded from sRGB, because the layered blend
     /// works on the raw values (layer 1 is centred on a mid grey).
     fn layered_ext(
@@ -412,6 +413,12 @@ impl Library {
     ) -> crate::animated_uv::AnimatedUvExt {
         let p = &layers.params;
         let v = |a: [f32; 4]| Vec4::from_array(a);
+        let f = |b: bool| if b { 1.0 } else { 0.0 };
+        let [ph0, ph1, ph2] = p.particle_hues.unwrap_or([
+            [0.0, 0.0, 0.0, 0.0],
+            [0.3, 0.3, 0.3, 0.3],
+            [0.6, 0.6, 0.6, 0.6],
+        ]);
         crate::animated_uv::AnimatedUvExt {
             uniform: crate::animated_uv::AnimatedUvUniform {
                 tint0: v(p.tints[0]),
@@ -433,6 +440,15 @@ impl Library {
                     0.0,
                 ),
                 bloom: Vec4::new(p.bloom[0], p.bloom[1], 0.0, 0.0),
+                flags: Vec4::new(
+                    f(p.is_alpha_blend),
+                    f(p.is_hueable && p.particle_hues.is_some()),
+                    f(layers.layer2.is_some()),
+                    0.0,
+                ),
+                particle_hue0: v(ph0),
+                particle_hue1: v(ph1),
+                particle_hue2: v(ph2),
             },
             layer1: layers
                 .layer1
@@ -548,8 +564,15 @@ impl Library {
         let shared_ms = shared_at.elapsed().as_secs_f64() * 1000.0;
         let viewer_at = std::time::Instant::now();
         let made = resolved.map(|resolved| {
-            let [tr, tg, tb, ta] = resolved.tint;
-            let gain = if resolved.unlit {
+            let has_custom_fx_shader = resolved.vfx_layers.is_some()
+                || resolved.layers.is_some()
+                || resolved.anim_flipbook.is_some();
+            let [tr, tg, tb, ta] = if has_custom_fx_shader {
+                [1.0; 4]
+            } else {
+                resolved.tint
+            };
+            let gain = if resolved.unlit && !has_custom_fx_shader {
                 resolved.hdr_gain
             } else {
                 1.0
@@ -693,7 +716,7 @@ impl Library {
                 pair.base_1x = Some(handle.clone());
                 out.base_color_texture = Some(handle);
             }
-            if out.base_color_texture.is_none() {
+            if out.base_color_texture.is_none() && !has_custom_fx_shader {
                 out.base_color = Color::srgb(0.7, 0.7, 0.72);
             }
             if is_hair {
@@ -861,6 +884,20 @@ impl Library {
                 crate::animated_vfx::register(
                     handle.id(),
                     crate::animated_vfx::LayeredVfx { ext },
+                );
+            }
+            if let Some(fb) = &resolved.anim_flipbook {
+                let ext = crate::animated_flipbook::AnimatedFlipbookExt {
+                    uniform: crate::animated_flipbook::AnimatedFlipbookUniform::from_anim_flipbook(
+                        fb,
+                        fb.flat_color,
+                        None,
+                        0.0,
+                    ),
+                };
+                crate::animated_flipbook::register(
+                    handle.id(),
+                    crate::animated_flipbook::LayeredFlipbook { ext },
                 );
             }
             let refl_params = reflection_params(&resolved);
@@ -1844,6 +1881,20 @@ mod tests {
         let mut single_sided = StandardMaterial::default();
         sync_double_sided_cull_mode(&mut single_sided);
         assert!(single_sided.cull_mode.is_some());
+
+        let mut alpha_blend = StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        };
+        sync_double_sided_cull_mode(&mut alpha_blend);
+        assert_eq!(alpha_blend.cull_mode, None);
+
+        let mut additive = StandardMaterial {
+            alpha_mode: AlphaMode::Add,
+            ..default()
+        };
+        sync_double_sided_cull_mode(&mut additive);
+        assert_eq!(additive.cull_mode, None);
     }
 
     #[test]

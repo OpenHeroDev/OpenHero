@@ -524,6 +524,7 @@ fn apply_hologram_mode(
                     let mut base = base_mat;
                     base.unlit = true;
                     base.alpha_mode = AlphaMode::Blend;
+                    crate::materials::sync_double_sided_cull_mode(&mut base);
                     holograms.add(HologramMaterial {
                         base,
                         extension: HologramMaterialExt {

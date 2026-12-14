@@ -590,17 +590,30 @@ impl Material {
             .max(0.0)
     }
 
-    /// Whether the material blends additively (`AlphaMode = Add`), used for
-    /// cockpit glass, glowing holograms and animated terminal screens.
+    /// Whether the material blends additively (`AlphaMode = Add` or additive
+    /// effect shader without `AlphaMode = Blend` / `None`).
     pub fn additive(&self) -> bool {
-        if self.is(&["AnimatedVFXAlphaBlend", "AnimatedVFXAlphaBlendHueable"]) {
+        if self.is(&[
+            "AnimatedVFXAlphaBlend",
+            "AnimatedVFXAlphaBlendHueable",
+            "AnimatedUVAlphaBlend",
+            "AnimatedUVAlphaBlendHueable",
+            "AnimatedFlipbookAlphaBlend",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]) {
             return false;
         }
         if matches!(&self.alpha_mode, AlphaMode::Other(kind) if kind.eq_ignore_ascii_case("add")) {
             return true;
         }
-        self.is(&["AnimatedVFX", "AnimatedVFXHueable"])
-            && !matches!(self.alpha_mode, AlphaMode::Blend | AlphaMode::None)
+        self.is(&[
+            "AnimatedVFX",
+            "AnimatedVFXHueable",
+            "AnimatedUV",
+            "AnimatedUVHueable",
+            "AnimatedFlipbook",
+            "AnimatedFlipbookHueable",
+        ]) && !matches!(self.alpha_mode, AlphaMode::Blend | AlphaMode::None)
     }
 
     /// Whether the material multiplies into what is behind it
@@ -678,18 +691,97 @@ impl Material {
             diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
             alpha_ref: self.float("AlphaRef").unwrap_or(0.0),
             bloom,
+            clock_random_offset: self
+                .vector::<4>("ClockRandomOffset", 0.0)
+                .unwrap_or([0.0; 4]),
         })
     }
 
-    /// The layers of an `AnimatedUV` effect (a light's fog, a god ray, a
+    fn particle_hues_3(&self, is_hueable: bool) -> Option<[[f32; 4]; 3]> {
+        let h0 = self.vector::<4>("ParticleHue0", 0.0);
+        let h1 = self.vector::<4>("ParticleHue1", 0.0);
+        let h2 = self.vector::<4>("ParticleHue2", 0.0);
+        if is_hueable || h0.is_some() || h1.is_some() || h2.is_some() {
+            Some([
+                h0.unwrap_or([0.0, 0.0, 0.0, 0.0]),
+                h1.unwrap_or([0.3, 0.3, 0.3, 0.3]),
+                h2.unwrap_or([0.6, 0.6, 0.6, 0.6]),
+            ])
+        } else {
+            None
+        }
+    }
+
+    /// Flipbook shader settings for `AnimatedFlipbook*` materials, or `None`
+    /// for other shaders.
+    pub fn anim_flipbook(&self) -> Option<AnimFlipbook> {
+        if !self.is(&[
+            "AnimatedFlipbook",
+            "AnimatedFlipbookAlphaBlend",
+            "AnimatedFlipbookHueable",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]) {
+            return None;
+        }
+        let is_alpha_blend = self.is(&[
+            "AnimatedFlipbookAlphaBlend",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]);
+        let is_hueable = self.is(&[
+            "AnimatedFlipbookHueable",
+            "AnimatedFlipbookAlphaBlendHueable",
+        ]);
+        let mut bloom = self
+            .vector::<2>("BloomMaterialParams", 0.0)
+            .unwrap_or([1.0, 0.0]);
+        if bloom[0] == 0.0 && bloom[1] == 0.0 {
+            bloom = [1.0, 0.0];
+        }
+        Some(AnimFlipbook {
+            is_alpha_blend,
+            is_hueable,
+            diffuse_map: self.texture("DiffuseMap").map(full_path),
+            params: self
+                .vector::<4>("AnimatedFlipbookParams", 0.0)
+                .unwrap_or([1.0, 1.0, 0.0, 0.0]),
+            cross_fade_blend: self.flag("CrossFadeBlend").unwrap_or(false),
+            start_frame: self.float("FlipbookStartFrame").unwrap_or(0.0),
+            random_start_frame: self.flag("FlipbookUsingRandomStartFrame").unwrap_or(false),
+            enable_looping: self.flag("FlipbookEnableLooping").unwrap_or(false),
+            using_range_filter: self.flag("FlipbookUsingRangeFilter").unwrap_or(false),
+            filter_range_begin: self.float("FlipbookFilterRangeBegin").unwrap_or(0.0),
+            filter_range_end: self.float("FlipbookFilterRangeEnd").unwrap_or(0.0),
+            render_start_time: self.float("FlipbookRenderStartTime").unwrap_or(0.0),
+            tint_color: self
+                .vector::<4>("FlipbookTintColor", 1.0)
+                .unwrap_or([1.0; 4]),
+            flat_color: self
+                .vector::<4>("diffuseFlatColorProp", 1.0)
+                .unwrap_or([1.0; 4]),
+            alpha_ref: self.float("AlphaRef").unwrap_or(0.0),
+            diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
+            bloom,
+            particle_hues: self.particle_hues_3(is_hueable),
+        })
+    }
+
+    /// The layers of an `AnimatedUV*` effect (a light's fog, a god ray, a
     /// starry sky) that draws more than its diffuse: `AnimatedTexture1`
     /// and `AnimatedTexture2`, each with its own tint and scroll, and the
     /// `FresnelGradient` between `animFresnelHue0` and `animFresnelHue1`.
     /// `None` for one that names no `AnimatedTexture1` (a plain screen).
     pub fn anim_layers(&self) -> Option<AnimLayers> {
-        if !self.is(&["AnimatedUV"]) {
+        if !self.is(&[
+            "AnimatedUV",
+            "AnimatedUVAlphaBlend",
+            "AnimatedUVHueable",
+            "AnimatedUVAlphaBlendHueable",
+        ]) {
             return None;
         }
+        let is_alpha_blend =
+            self.is(&["AnimatedUVAlphaBlend", "AnimatedUVAlphaBlendHueable"]);
+        let is_hueable = self.is(&["AnimatedUVHueable", "AnimatedUVAlphaBlendHueable"]);
         let layer1 = full_path(self.texture("AnimatedTexture1")?);
         let scroll = |n: usize| {
             self.uv_pair(&format!("animTexUVScrollSpeed{n}"))
@@ -706,6 +798,8 @@ impl Material {
             )
             .unwrap_or([1.0; 4]);
         Some(AnimLayers {
+            is_alpha_blend,
+            is_hueable,
             layer1,
             layer2: self.texture("AnimatedTexture2").map(full_path),
             fresnel: self.texture("FresnelGradient").map(full_path),
@@ -720,16 +814,22 @@ impl Material {
                 self.vector::<4>("animFresnelHue0", 1.0).unwrap_or([1.0; 4]),
                 self.vector::<4>("animFresnelHue1", 1.0).unwrap_or([1.0; 4]),
             ],
+            particle_hues: self.particle_hues_3(is_hueable),
             bloom: self
                 .vector::<2>("BloomMaterialParams", 0.0)
                 .unwrap_or([1.0, 0.0]),
         })
     }
 
-    /// Animated-screen settings for `AnimatedUV` materials: tint colour, UV
+    /// Animated-screen settings for `AnimatedUV*` materials: tint colour, UV
     /// scroll velocity (cycles per second), and bloom gain.
     pub fn anim_uv(&self) -> Option<AnimUv> {
-        if !self.is(&["AnimatedUV"]) {
+        if !self.is(&[
+            "AnimatedUV",
+            "AnimatedUVAlphaBlend",
+            "AnimatedUVHueable",
+            "AnimatedUVAlphaBlendHueable",
+        ]) {
             return None;
         }
         let tint = self.vector::<4>("animTexTint0", 1.0).unwrap_or([1.0; 4]);
@@ -873,10 +973,17 @@ impl Material {
                 "EmissiveOnly",
                 "Skydome",
                 "AnimatedUV",
+                "AnimatedUVAlphaBlend",
+                "AnimatedUVHueable",
+                "AnimatedUVAlphaBlendHueable",
                 "AnimatedVFX",
                 "AnimatedVFXAlphaBlend",
                 "AnimatedVFXHueable",
                 "AnimatedVFXAlphaBlendHueable",
+                "AnimatedFlipbook",
+                "AnimatedFlipbookAlphaBlend",
+                "AnimatedFlipbookHueable",
+                "AnimatedFlipbookAlphaBlendHueable",
             ]),
             recoloured: self.is(&["Garment", "SkinB", "Eye", "HairC"]),
         }
@@ -1151,11 +1258,39 @@ pub struct AnimVfx {
     pub diffuse_alpha_max: f32,
     pub alpha_ref: f32,
     pub bloom: [f32; 2],
+    pub clock_random_offset: [f32; 4],
 }
 
-/// The layers of an `AnimatedUV` effect ([`Material::anim_layers`]).
+/// Flipbook parameters for `AnimatedFlipbook*` shaders ([`Material::anim_flipbook`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimFlipbook {
+    pub is_alpha_blend: bool,
+    pub is_hueable: bool,
+    pub diffuse_map: Option<String>,
+    /// `AnimatedFlipbookParams`: `[columns, rows, variable_fps_mode, fps]`.
+    pub params: [f32; 4],
+    pub cross_fade_blend: bool,
+    pub start_frame: f32,
+    pub random_start_frame: bool,
+    pub enable_looping: bool,
+    pub using_range_filter: bool,
+    pub filter_range_begin: f32,
+    pub filter_range_end: f32,
+    pub render_start_time: f32,
+    pub tint_color: [f32; 4],
+    pub flat_color: [f32; 4],
+    pub alpha_ref: f32,
+    pub diffuse_alpha_max: f32,
+    pub bloom: [f32; 2],
+    /// Optional 3-stop hue ramp (`ParticleHue0..2`) for `*Hueable` variants.
+    pub particle_hues: Option<[[f32; 4]; 3]>,
+}
+
+/// The layers of an `AnimatedUV*` effect ([`Material::anim_layers`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimLayers {
+    pub is_alpha_blend: bool,
+    pub is_hueable: bool,
     /// `AnimatedTexture1`'s install path.
     pub layer1: String,
     pub layer2: Option<String>,
@@ -1165,8 +1300,10 @@ pub struct AnimLayers {
     pub tints: [[f32; 4]; 3],
     /// Each texture's scroll, in repeats a second.
     pub scrolls: [[f32; 2]; 3],
-    /// The colours the fresnel gradient runs between.
+    /// The colours the fresnel gradient runs between (`animFresnelHue0`, `animFresnelHue1`).
     pub hues: [[f32; 4]; 2],
+    /// Optional 3-stop hue ramp (`ParticleHue0..2`) for `*Hueable` variants.
+    pub particle_hues: Option<[[f32; 4]; 3]>,
     /// `BloomMaterialParams`' first two numbers: how much of its colour the
     /// game draws on screen and how much into the bloom it blurs and adds
     /// (`0, 2` on a light's fog, which shows only as glow; `0.35, 0` on a
@@ -1716,5 +1853,76 @@ mod tests {
         assert!(vfx.fresnel_enable);
         assert_eq!(vfx.fresnel_params, [0.0, 0.35, 0.9, 0.2]);
         assert!(vfx.layers[0].enable && vfx.layers[1].enable && !vfx.layers[2].enable);
+        assert_eq!(vfx.clock_random_offset, [0.0; 4]);
+    }
+
+    #[test]
+    fn anim_flipbook_and_expanded_anim_uv_variants() {
+        let fb_src = r#"<Material>
+            <Derived>AnimatedFlipbookHueable</Derived>
+            <AlphaMode>Add</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>art\fx\tex\atlas</value></input>
+            <input><semantic>AnimatedFlipbookParams</semantic><type>vector4</type><value>4,4,0,12</value></input>
+            <input><semantic>CrossFadeBlend</semantic><type>bool</type><value>true</value></input>
+            <input><semantic>FlipbookStartFrame</semantic><type>float</type><value>2</value></input>
+            <input><semantic>FlipbookUsingRandomStartFrame</semantic><type>bool</type><value>true</value></input>
+            <input><semantic>FlipbookEnableLooping</semantic><type>bool</type><value>true</value></input>
+            <input><semantic>FlipbookTintColor</semantic><type>vector4</type><value>0.8,0.9,1.0,0.75</value></input>
+            <input><semantic>AlphaRef</semantic><type>float</type><value>0.1</value></input>
+            <input><semantic>DiffuseTextureAlphaMax</semantic><type>float</type><value>0.9</value></input>
+            <input><semantic>BloomMaterialParams</semantic><type>vector2</type><value>0.5,1.2</value></input>
+            <input><semantic>diffuseFlatColorProp</semantic><type>vector4</type><value>0.5,0.6,0.7,0.8</value></input>
+            <input><semantic>ParticleHue0</semantic><type>vector4</type><value>0,0,0,0</value></input>
+            <input><semantic>ParticleHue1</semantic><type>vector4</type><value>0.5,0.2,0.1,0.5</value></input>
+            <input><semantic>ParticleHue2</semantic><type>vector4</type><value>1,1,1,1</value></input>
+        </Material>"#;
+        let fb_mat = Material::read(fb_src).unwrap();
+        assert!(fb_mat.additive());
+        assert!(fb_mat.look().glows);
+        let fb = fb_mat.anim_flipbook().expect("anim_flipbook");
+        assert!(!fb.is_alpha_blend);
+        assert!(fb.is_hueable);
+        assert_eq!(fb.diffuse_map.as_deref(), Some("resources/art/fx/tex/atlas.dds"));
+        assert_eq!(fb.params, [4.0, 4.0, 0.0, 12.0]);
+        assert!(fb.cross_fade_blend);
+        assert_eq!(fb.start_frame, 2.0);
+        assert!(fb.random_start_frame);
+        assert!(fb.enable_looping);
+        assert_eq!(fb.tint_color, [0.8, 0.9, 1.0, 0.75]);
+        assert_eq!(fb.flat_color, [0.5, 0.6, 0.7, 0.8]);
+        assert_eq!(fb.alpha_ref, 0.1);
+        assert_eq!(fb.diffuse_alpha_max, 0.9);
+        assert_eq!(fb.bloom, [0.5, 1.2]);
+        assert!(fb.particle_hues.is_some());
+
+        let fb_ab = Material::read(
+            "<Material><Derived>AnimatedFlipbookAlphaBlendHueable</Derived><AlphaMode>Add</AlphaMode></Material>",
+        )
+        .unwrap();
+        assert!(!fb_ab.additive());
+        assert!(fb_ab.anim_flipbook().unwrap().is_alpha_blend);
+
+        let uv_ab_hue = Material::read(r#"<Material>
+            <Derived>AnimatedUVAlphaBlendHueable</Derived>
+            <AlphaMode>Add</AlphaMode>
+            <input><semantic>AnimatedTexture1</semantic><type>texture</type><value>art\fx\tex\scroll</value></input>
+            <input><semantic>animFresnelHue0</semantic><type>vector4</type><value>0.1,0.2,0.3,1</value></input>
+            <input><semantic>animFresnelHue1</semantic><type>vector4</type><value>0.4,0.5,0.6,1</value></input>
+            <input><semantic>ParticleHue1</semantic><type>vector4</type><value>0.2,0.4,0.8,0.5</value></input>
+        </Material>"#).unwrap();
+        assert!(!uv_ab_hue.additive());
+        assert!(uv_ab_hue.look().glows);
+        let layers = uv_ab_hue.anim_layers().expect("anim_layers");
+        assert!(layers.is_alpha_blend);
+        assert!(layers.is_hueable);
+        assert_eq!(layers.hues[0], [0.1, 0.2, 0.3, 1.0]);
+        assert_eq!(layers.hues[1], [0.4, 0.5, 0.6, 1.0]);
+        let hues = layers.particle_hues.expect("particle_hues");
+        assert_eq!(hues[1], [0.2, 0.4, 0.8, 0.5]);
+
+        let uv_hue = Material::read("<Material><Derived>AnimatedUVHueable</Derived><AlphaMode>Test</AlphaMode></Material>").unwrap();
+        assert!(uv_hue.additive());
+        let uv_none = Material::read("<Material><Derived>AnimatedUV</Derived><AlphaMode>None</AlphaMode></Material>").unwrap();
+        assert!(!uv_none.additive());
     }
 }

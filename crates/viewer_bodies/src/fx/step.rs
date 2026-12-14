@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use fmt_swtor::fxspec::Curve;
 
 use super::*;
 
@@ -17,6 +16,11 @@ pub fn step_fx(
     (mut materials, mut decal_materials): (
         ResMut<Assets<StandardMaterial>>,
         ResMut<Assets<ProjectorDecalMaterial>>,
+    ),
+    (mut anim_vfx_mats, mut anim_uv_mats, mut anim_fb_mats): (
+        Option<ResMut<Assets<viewer::animated_vfx::AnimatedVfxMaterial>>>,
+        Option<ResMut<Assets<viewer::animated_uv::AnimatedUvMaterial>>>,
+        Option<ResMut<Assets<viewer::animated_flipbook::AnimatedFlipbookMaterial>>>,
     ),
     mut timed_meshes: Query<(
         Entity,
@@ -46,45 +50,20 @@ pub fn step_fx(
         }
         *vis = Visibility::Visible;
         let elapsed = tm.age - tm.delay;
-        let t = elapsed / tm.duration.max(0.01);
-        if t >= 1.0 {
-            commands.entity(entity).try_despawn();
-            continue;
-        }
-        if tm.velocity.length_squared() > 1e-6 || tm.buoyancy.abs() > 1e-4 {
-            let drag_curve = Curve::constant(tm.drag);
-            let buoy_val = 1.0 - (tm.buoyancy / -5.0);
-            let buoy_curve = Curve::constant(buoy_val);
-            let mut vel_tmp = tm.velocity;
-            let mut buoy_vel = 0.0f32;
-            let res = crate::fx_eval::step_particle_motion(
-                tf.translation,
-                &mut vel_tmp,
-                &mut buoy_vel,
-                elapsed,
-                tm.duration,
-                dt,
-                &drag_curve,
-                &buoy_curve,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                0.0,
-                false,
-            );
-            vel_tmp.y += buoy_vel;
-            tm.velocity = vel_tmp;
-            tf.translation += res.delta_pos;
-        }
-        if tm.delta_rot_3d.length_squared() > 1e-6 {
-            let dr = tm.delta_rot_3d * dt;
-            let dq = Quat::from_euler(EulerRot::YXZ, dr.y, dr.x, dr.z);
-            if tm.delta_rot_local {
-                tf.rotation *= dq;
-            } else {
-                tf.rotation = dq * tf.rotation;
+        if tm.stopping {
+            tm.stop_age += dt;
+            if tm.stop_age >= tm.fade_out_secs.max(0.01) {
+                commands.entity(entity).try_despawn();
+                continue;
+            }
+        } else if tm.duration.is_finite() {
+            let t = elapsed / tm.duration.max(0.01);
+            if t >= 1.0 {
+                commands.entity(entity).try_despawn();
+                continue;
             }
         }
+
         if let Some(anim_p) = &tm.animated_position {
             let pv = anim_p.sample_at(elapsed, tm.duration);
             tf.translation = tm.base_pos + tm.base_rot * Vec3::from_array(pv);
@@ -100,8 +79,33 @@ pub fn step_fx(
             let angle = anim_r.sample_at(elapsed, tm.duration);
             tf.rotation = tm.base_rot * Quat::from_rotation_z(angle);
         }
+        let fade_in_alpha = tm
+            .fade_in
+            .as_ref()
+            .map(|c| {
+                let period = c.cycle_duration.unwrap_or(tm.duration).max(0.01);
+                c.sample_at(elapsed, period).clamp(0.0, 1.0)
+            })
+            .unwrap_or(1.0);
+        let fade_out_alpha = if tm.stopping {
+            tm.fade_out
+                .as_ref()
+                .map(|c| {
+                    c.sample_at(tm.stop_age, tm.fade_out_secs.max(0.01))
+                        .clamp(0.0, 1.0)
+                })
+                .unwrap_or_else(|| (1.0 - tm.stop_age / tm.fade_out_secs.max(0.01)).clamp(0.0, 1.0))
+        } else if tm.duration.is_finite() {
+            tm.fade_out
+                .as_ref()
+                .map(|c| c.sample_at(elapsed, tm.duration).clamp(0.0, 1.0))
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let fade_alpha = fade_in_alpha * fade_out_alpha;
         let update_tm_mat = |mat: &mut StandardMaterial| {
-            if !tm.is_opaque {
+            if !tm.is_opaque || fade_alpha < 0.999 {
                 let mut c = tm
                     .color
                     .as_ref()
@@ -110,19 +114,15 @@ pub fn step_fx(
                 c[0] *= tm.tint[0];
                 c[1] *= tm.tint[1];
                 c[2] *= tm.tint[2];
-                c[3] *= tm.tint[3];
-                if let Some(fade_in_curve) = &tm.fade_in {
-                    c[3] *= fade_in_curve
-                        .sample_at(elapsed, tm.duration)
-                        .clamp(0.0, 1.0);
-                }
-                if let Some(fade_curve) = &tm.fade_out {
-                    c[3] *= fade_curve.sample_at(elapsed, tm.duration).clamp(0.0, 1.0);
-                }
+                c[3] *= tm.tint[3] * fade_alpha;
                 if tm.additive {
                     let fade = c[3].clamp(0.0, 1.0);
                     mat.base_color = Color::srgba(c[0] * fade, c[1] * fade, c[2] * fade, 1.0);
                 } else {
+                    if tm.is_opaque && c[3] < 0.999 && mat.alpha_mode == AlphaMode::Opaque {
+                        mat.alpha_mode = AlphaMode::Blend;
+                        viewer::materials::sync_double_sided_cull_mode(mat);
+                    }
                     mat.base_color = Color::srgba(c[0], c[1], c[2], c[3]);
                 }
             }
@@ -138,6 +138,24 @@ pub fn step_fx(
             && let Some(mut mat) = materials.get_mut(handle)
         {
             update_tm_mat(&mut mat);
+        }
+        if let Some(ref handle) = tm.anim_vfx_material
+            && let Some(vfx_assets) = anim_vfx_mats.as_deref_mut()
+            && let Some(mut mat) = vfx_assets.get_mut(handle)
+        {
+            update_tm_mat(&mut mat.base);
+        }
+        if let Some(ref handle) = tm.anim_uv_material
+            && let Some(uv_assets) = anim_uv_mats.as_deref_mut()
+            && let Some(mut mat) = uv_assets.get_mut(handle)
+        {
+            update_tm_mat(&mut mat.base);
+        }
+        if let Some(ref handle) = tm.anim_flipbook_material
+            && let Some(fb_assets) = anim_fb_mats.as_deref_mut()
+            && let Some(mut mat) = fb_assets.get_mut(handle)
+        {
+            update_tm_mat(&mut mat.base);
         }
         if let Some(ref handle) = tm.decal_material
             && let Some(mut mat) = decal_materials.get_mut(handle)
@@ -167,7 +185,13 @@ pub fn step_fx(
             continue;
         }
         let elapsed = l.age - l.delay;
-        if l.duration.is_finite() && elapsed >= l.duration.max(0.01) {
+        if l.stopping {
+            l.stop_age += dt;
+            if l.stop_age >= l.fade_out_secs.max(0.01) {
+                commands.entity(entity).try_despawn();
+                continue;
+            }
+        } else if l.duration.is_finite() && elapsed >= l.duration.max(0.01) {
             commands.entity(entity).try_despawn();
             continue;
         }
@@ -181,7 +205,15 @@ pub fn step_fx(
             };
             mult *= fi_val.clamp(0.0, 2.0);
         }
-        if l.duration.is_finite()
+        if l.stopping {
+            let fo_dur = l.fade_out_secs.max(0.01);
+            let fo_val = l
+                .fade_out
+                .as_ref()
+                .map(|fo| fo.sample_at(l.stop_age, fo_dur).clamp(0.0, 2.0))
+                .unwrap_or_else(|| (1.0 - l.stop_age / fo_dur).clamp(0.0, 1.0));
+            mult *= fo_val;
+        } else if l.duration.is_finite()
             && let Some(fo) = &l.fade_out
         {
             let fo_dur = fo.cycle_duration.unwrap_or(0.2).max(0.05);
@@ -190,25 +222,29 @@ pub fn step_fx(
                 mult *= fo.sample_at(fo_dur - rem, fo_dur).clamp(0.0, 2.0);
             }
         }
-        if l.fade_in.is_none() && l.fade_out.is_none() {
-            mult = if l.duration.is_finite() {
-                1.0 - (elapsed / l.duration.max(0.01))
-            } else {
-                1.0
-            };
-        }
+        let curve_intensity = l.intensity_curve.sample_at(elapsed, l.duration).max(0.0);
+        let curve_lumens = (curve_intensity * 600.0).clamp(0.0, 4000.0);
+        let base_lumens = if l.intensity_curve.keys.is_empty() {
+            l.base_intensity
+        } else {
+            curve_lumens.max(0.0)
+        };
         let mult = mult.clamp(0.0, 2.0);
+        let rgba = l.color_curve.sample_at(elapsed, l.duration);
+        let color = Color::srgb(rgba[0], rgba[1], rgba[2]);
         if let Some(mut p) = point {
-            p.intensity = l.base_intensity * mult;
+            p.intensity = base_lumens * mult;
+            p.color = color;
         }
         if let Some(mut s) = spot {
-            s.intensity = l.base_intensity * mult;
+            s.intensity = base_lumens * mult;
+            s.color = color;
         }
     }
 
     let clock = time.elapsed_secs_f64();
     for (entity, mut beam) in &mut beams {
-        super::lightning::step_beam(
+        if let Some((light_ent, range_m)) = super::lightning::step_beam(
             &mut commands,
             entity,
             &mut beam,
@@ -219,7 +255,10 @@ pub fn step_fx(
             &mut node_transforms,
             &mut meshes,
             &mut ribbon,
-        );
+        ) && let Ok((_, _, Some(mut pl), _)) = lights.get_mut(light_ent)
+        {
+            pl.range = pl.range.max(range_m);
+        }
     }
 
     model_batches.flush(&mut commands);

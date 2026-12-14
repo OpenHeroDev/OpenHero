@@ -6,12 +6,20 @@
 //! batch rendered with the `blaster_bolt.wgsl` three-stop hue-ramp shader.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use bevy::light::NotShadowCaster;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MeshPipelineKey,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
+use bevy::render::render_resource::{
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, RenderPipelineDescriptor,
+    ShaderType, SpecializedMeshPipelineError,
+};
+use bevy::shader::{ShaderDefVal, ShaderRef};
 use play::{AbilityId, EntityId};
 
 use crate::projectile_oracle::{ProjectileOracle, ProjectileTransactionId};
@@ -69,6 +77,49 @@ impl MaterialExtension for BlasterBoltExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/blaster_bolt.wgsl".into()
     }
+
+    /// Replaces Bevy's additive blend state and strips premultiply defs so
+    /// `(One, One)` additive bolts do not square `base.a`.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if !key
+            .mesh_key
+            .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
+        {
+            return Ok(());
+        }
+        let add = BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        };
+        descriptor
+            .vertex
+            .shader_defs
+            .retain(|def| !is_premultiply_def(def));
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.retain(|def| !is_premultiply_def(def));
+            if let Some(Some(target)) = fragment.targets.first_mut() {
+                target.blend = Some(BlendState {
+                    color: add,
+                    alpha: add,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_premultiply_def(def: &ShaderDefVal) -> bool {
+    matches!(
+        def,
+        ShaderDefVal::Bool(name, true)
+            if name == "PREMULTIPLY_ALPHA" || name == "BLEND_PREMULTIPLIED_ALPHA"
+    )
 }
 
 /// Selects a built-in blaster visual configuration ID from an ability or
@@ -172,6 +223,86 @@ impl BlasterVisualConfig {
             texture: None,
         }
     }
+
+    /// Builds a blaster bolt configuration from an `fxhuecolors.tbl` entry or
+    /// weapon crystal name (`saber_colour_from_name` / color bucket).
+    pub fn from_crystal_or_hue(
+        name: &str,
+        hue_table: Option<&swtor_world::fx_hue::FxHueTable>,
+        speed_m: Option<f32>,
+    ) -> Self {
+        let mut cfg = if let Some(curve) = hue_table.and_then(|t| t.get(name)) {
+            let stops = swtor_world::fx_hue::gradient_to_particle_hues(curve);
+            Self {
+                hue0: Vec4::from_array(stops[0]),
+                hue1: Vec4::from_array(stops[1]),
+                hue2: Vec4::from_array(stops[2]),
+                bloom_gain: 4.5,
+                length_m: 1.85,
+                width_m: 0.18,
+                speed_m: 40.0,
+                texture: None,
+            }
+        } else if let Some([r, g, b]) = swtor_world::appearance::saber_colour_from_name(name) {
+            Self {
+                hue0: Vec4::new(r * 0.78, g * 0.78, b * 0.78, 0.0),
+                hue1: Vec4::new(
+                    (r * 0.85 + 0.15).min(1.0),
+                    (g * 0.85 + 0.15).min(1.0),
+                    (b * 0.85 + 0.15).min(1.0),
+                    0.55,
+                ),
+                hue2: Vec4::new(
+                    1.0 - (1.0 - r) * 0.12,
+                    1.0 - (1.0 - g) * 0.12,
+                    1.0 - (1.0 - b) * 0.12,
+                    0.95,
+                ),
+                bloom_gain: 4.5,
+                length_m: 1.85,
+                width_m: 0.18,
+                speed_m: 40.0,
+                texture: None,
+            }
+        } else {
+            let lower = name.trim().to_ascii_lowercase();
+            if lower.contains("blue") || lower.contains("ion") || lower.contains("cyan") {
+                Self::blue_ion()
+            } else if lower.contains("green") || lower.contains("viridian") || lower.contains("mint") {
+                Self::green()
+            } else if lower.contains("yellow")
+                || lower.contains("gold")
+                || lower.contains("orange")
+                || lower.contains("amber")
+            {
+                Self::yellow()
+            } else if lower.contains("purple")
+                || lower.contains("violet")
+                || lower.contains("magenta")
+                || lower.contains("pink")
+            {
+                Self {
+                    hue0: Vec4::new(0.55, 0.12, 0.90, 0.0),
+                    hue1: Vec4::new(0.80, 0.35, 1.00, 0.55),
+                    hue2: Vec4::new(0.98, 0.90, 1.00, 0.95),
+                    ..Self::red_default()
+                }
+            } else if lower.contains("white") || lower.contains("silver") {
+                Self {
+                    hue0: Vec4::new(0.75, 0.82, 0.92, 0.0),
+                    hue1: Vec4::new(0.92, 0.95, 1.00, 0.55),
+                    hue2: Vec4::new(1.00, 1.00, 1.00, 0.95),
+                    ..Self::red_default()
+                }
+            } else {
+                Self::red_default()
+            }
+        };
+        if let Some(spd) = speed_m.filter(|s| s.is_finite() && *s > 0.0) {
+            cfg.speed_m = spd;
+        }
+        cfg
+    }
 }
 
 /// One blaster bolt waiting to leave a weapon muzzle or actively flying.
@@ -226,6 +357,52 @@ pub struct BlasterBatchSystem {
 }
 
 impl BlasterBatchSystem {
+    /// Resolves and caches a configuration ID from an optional crystal/hue name,
+    /// projectile name, and optional speed override (`PlayProjectile`).
+    pub fn config_for_crystal(
+        &mut self,
+        crystal_or_hue: Option<&str>,
+        projectile_name: Option<&str>,
+        speed_m: Option<f32>,
+        hue_table: Option<&swtor_world::fx_hue::FxHueTable>,
+    ) -> u64 {
+        self.ensure_default_configs();
+        let speed_bits = speed_m
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(f32::to_bits);
+        if let Some(name) = crystal_or_hue.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            name.to_ascii_lowercase().hash(&mut h);
+            speed_bits.hash(&mut h);
+            let cfg_id = h.finish() | 0x8000_0000_0000_0000;
+            self.configs
+                .entry(cfg_id)
+                .or_insert_with(|| BlasterVisualConfig::from_crystal_or_hue(name, hue_table, speed_m));
+            return cfg_id;
+        }
+        if let Some(pname) = projectile_name.map(str::trim).filter(|s| !s.is_empty()) {
+            let base_id = config_id_from_name(pname);
+            if speed_bits.is_none() {
+                return base_id;
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            base_id.hash(&mut h);
+            speed_bits.hash(&mut h);
+            let cfg_id = h.finish() | 0x8000_0000_0000_0000;
+            let mut cfg = self
+                .configs
+                .get(&base_id)
+                .cloned()
+                .unwrap_or_else(BlasterVisualConfig::red_default);
+            if let Some(spd) = speed_m.filter(|s| s.is_finite() && *s > 0.0) {
+                cfg.speed_m = spd;
+            }
+            self.configs.entry(cfg_id).or_insert(cfg);
+            return cfg_id;
+        }
+        DEFAULT_BLASTER_CONFIG_ID
+    }
+
     /// Registers or updates a reusable blaster visual configuration.
     pub fn update_visual_config(
         &mut self,
@@ -273,9 +450,16 @@ impl BlasterBatchSystem {
     ) {
         self.ensure_default_configs();
         let speed_m = speed_override
+            .filter(|s| s.is_finite() && *s > 0.0)
             .unwrap_or_else(|| self.configs.get(&config_id).map_or(40.0, |c| c.speed_m));
         let tx_id = if wait_secs <= 0.0 {
             if let (Some((caster, target, ability, near_m)), Some(orc)) = (oracle_meta, oracle) {
+                // Clamp non-constant-time projectile lifetime to client max 5.0 s.
+                let timeout_secs = if speed_m > 0.01 {
+                    (fallback_from.distance(to) / speed_m + 0.5).min(5.0)
+                } else {
+                    5.0
+                };
                 Some(orc.register(
                     caster,
                     target,
@@ -285,7 +469,7 @@ impl BlasterBatchSystem {
                     to,
                     speed_m,
                     near_m,
-                    4.0,
+                    timeout_secs,
                 ))
             } else {
                 None
@@ -542,5 +726,16 @@ mod tests {
             None,
         );
         assert_eq!(sys.active_count(), 1);
+    }
+
+    #[test]
+    fn config_for_crystal_maps_crystal_color_and_speed_override() {
+        let mut sys = BlasterBatchSystem::default();
+        let id_green = sys.config_for_crystal(Some("GREEN"), None, Some(55.0), None);
+        let id_purple = sys.config_for_crystal(Some("PURPLE"), None, None, None);
+        assert_ne!(id_green, id_purple);
+        assert!((sys.configs.get(&id_green).unwrap().speed_m - 55.0).abs() < 1e-5);
+        assert!(sys.configs.get(&id_green).unwrap().hue1.y > 0.8);
+        assert!(sys.configs.get(&id_purple).unwrap().hue0.z > 0.7);
     }
 }

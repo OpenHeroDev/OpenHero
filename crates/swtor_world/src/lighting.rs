@@ -1315,15 +1315,17 @@ pub fn area_fx_lights_from(
                 world_pos.z * GR2_TO_METRES,
             ];
             for l in fx_lights {
-                if l.intensity <= 0.01 || l.range <= 0.1 {
+                let intensity = l.intensity.sample(0.5);
+                if intensity <= 0.01 || l.range_he <= 0.1 {
                     continue;
                 }
+                let color = l.color.sample(0.5);
                 out.push(FxAreaLight {
                     room: room.to_ascii_lowercase(),
                     position: pos,
-                    colour: [l.color[0], l.color[1], l.color[2]],
-                    intensity: l.intensity,
-                    range: (l.range * GR2_TO_METRES).clamp(2.0, 35.0),
+                    colour: [color[0], color[1], color[2]],
+                    intensity,
+                    range: (l.range_he * GR2_TO_METRES).clamp(2.0, 35.0),
                 });
             }
         }

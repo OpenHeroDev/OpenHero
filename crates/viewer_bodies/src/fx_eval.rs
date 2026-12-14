@@ -196,11 +196,11 @@ pub fn step_particle_motion(
 ///   the base 2D rotation to `[-PI/2, PI/2]`.
 ///
 /// Evaluates billboard world rotation for HeroEngine's 5 `OrientationAxis` modes:
-/// - `OrientationAxis::None` (`1`): full camera-facing billboard
+/// - `OrientationAxis::Xyz` (`1`): full camera-facing billboard
 /// - `OrientationAxis::X` (`2`): locked around X axis
 /// - `OrientationAxis::Y` (`3`): locked around Y axis (`yaw + PI/2`)
 /// - `OrientationAxis::Z` (`4`): locked around Z axis
-/// - `OrientationAxis::Xyz` (`5`): emitter-aligned (`LieFlat` lays quad on XZ plane)
+/// - `OrientationAxis::None` (`5`): emitter-aligned (`LieFlat` lays quad on XZ plane)
 #[allow(clippy::too_many_arguments)]
 pub fn eval_billboard_rotation(
     pos: Vec3,
@@ -223,7 +223,7 @@ pub fn eval_billboard_rotation(
             * Quat::from_rotation_z(rot_2d);
     }
     match orientation {
-        OrientationAxis::Xyz => return base_rot * Quat::from_rotation_z(rot_2d),
+        OrientationAxis::None => return base_rot * Quat::from_rotation_z(rot_2d),
         OrientationAxis::X => return base_rot * Quat::from_rotation_x(rot_2d),
         OrientationAxis::Z => return base_rot * Quat::from_rotation_z(rot_2d),
         OrientationAxis::Y => {
@@ -240,7 +240,7 @@ pub fn eval_billboard_rotation(
             return Quat::from_rotation_y(yaw + std::f32::consts::FRAC_PI_2)
                 * Quat::from_rotation_z(rot_2d);
         }
-        OrientationAxis::None => {}
+        OrientationAxis::Xyz => {}
     }
     let Some(cam) = cam_pos else {
         return base_rot * Quat::from_rotation_z(rot_2d);
@@ -332,7 +332,7 @@ pub fn eval_distance_rate_adjustment(
 
 /// Evaluates HeroEngine's `AlphaFalloff` and `FarAlphaFalloff` camera distance multiplier,
 /// including planar distance against the emitter's transformed XZ plane when
-/// `orientation == OrientationAxis::Xyz`.
+/// `orientation == OrientationAxis::None`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn eval_distance_alpha_falloff(
@@ -363,7 +363,7 @@ pub fn eval_distance_alpha_falloff(
         return 0.0;
     }
     if alpha_falloff > 0.0 {
-        let d_eff = if orientation == OrientationAxis::Xyz {
+        let d_eff = if orientation == OrientationAxis::None {
             let plane_n = base_rot * Vec3::Y;
             (cam - pos).dot(plane_n).abs()
         } else {
@@ -1089,11 +1089,11 @@ mod tests {
         let interval = eval_distance_rate_adjustment(0.2, 30.0, 5.0, 10.0, 50.0);
         assert!((interval - 0.1).abs() < 1e-5, "interval={interval}");
 
-        // Planar AlphaFalloff for OrientationAxis::Xyz (plane normal +Y): cam at (100, 1, 0) has plane dist 1.0
+        // Planar AlphaFalloff for OrientationAxis::None (plane normal +Y): cam at (100, 1, 0) has plane dist 1.0
         let a_planar = eval_distance_alpha_falloff(
             Vec3::ZERO,
             Quat::IDENTITY,
-            OrientationAxis::Xyz,
+            OrientationAxis::None,
             Some(Vec3::new(100.0, 1.0, 0.0)),
             0.0,
             0.0,
