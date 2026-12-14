@@ -51,6 +51,7 @@ pub mod palette;
 pub mod patrols;
 pub mod pcs;
 pub mod placeables;
+pub mod pop;
 pub mod preset;
 pub mod quest_rewards;
 pub mod quests;

@@ -401,7 +401,7 @@ pub(crate) fn menu_input(
                 commands.insert_resource(spawner::RemoveRequest);
             }
             // The cloth step reads the setting from the menu every frame.
-            Outcome::ClothChanged => {}
+            Outcome::ClothChanged | Outcome::SimPopChanged => {}
             // `occlude` reads prop detail from the menu, and `sync_shadow_settings`
             // reads shadow quality from the menu.
             Outcome::PropDetailChanged | Outcome::ShadowQualityChanged => {}

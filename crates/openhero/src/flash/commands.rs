@@ -603,6 +603,11 @@ pub(super) fn drain_hud_commands(
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
+                    "openhero_sim_pop" => {
+                        let on = val == "true" || val == "1";
+                        game.menu.gameplay.sim_pop = if on { 2 } else { 0 };
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_bevy_char_sheet" => {
                         o.bevy_char_sheet_enabled = val == "true" || val == "1";
                     }

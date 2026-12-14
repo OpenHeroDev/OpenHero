@@ -1,0 +1,204 @@
+# Simulated population area and sub-zone definitions.
+# Coordinates are in Bevy world metres, verified from Fleet map notes and edge-walk collision probes.
+
+area 4611686198204660000 Republic Fleet
+  zone cantina
+    kind hub
+    archetype crowd
+    pool republic_fleet_civilian
+    weight 40
+    traversal circuit
+    speed 1.6
+    pause 1.5 5.0
+    center -4700.0 -4700.0
+    room station_center
+    anchor -4680.0 702.0 -4700.0
+    anchor -4682.7 702.0 -4690.0
+    anchor -4690.0 702.0 -4682.7
+    anchor -4700.0 702.0 -4680.0
+    anchor -4710.0 702.0 -4682.7
+    anchor -4717.3 702.0 -4690.0
+    anchor -4720.0 702.0 -4700.0
+    anchor -4717.3 702.0 -4710.0
+    anchor -4710.0 702.0 -4717.3
+    anchor -4700.0 702.0 -4720.0
+    anchor -4690.0 702.0 -4717.3
+    anchor -4682.7 702.0 -4710.0
+    seat -4684.28 701.80 -4694.01 -110.8
+    seat -4683.56 701.80 -4696.80 -101.0
+    seat -4683.16 701.80 -4699.96 -90.1
+    seat -4683.50 701.80 -4703.02 -79.6
+    seat -4696.80 701.80 -4716.44 -11.0
+    seat -4699.96 701.80 -4716.84 -0.1
+    seat -4703.02 701.80 -4716.50 10.4
+    seat -4716.44 701.80 -4703.20 79.0
+    seat -4716.84 701.80 -4700.04 89.9
+    seat -4716.50 701.80 -4696.98 100.4
+    seat -4703.20 701.80 -4683.56 169.0
+    seat -4700.04 701.80 -4683.16 179.9
+
+  zone supplies
+    kind hub
+    archetype crowd
+    pool republic_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center -4598.0 -4598.0
+    room station_southeast_quadrant
+    anchor -4569.5 698.0 -4639.1
+    anchor -4579.2 698.0 -4621.6
+    anchor -4591.3 698.0 -4605.5
+    anchor -4605.5 698.0 -4591.3
+    anchor -4621.6 698.0 -4579.2
+    anchor -4639.1 698.0 -4569.5
+
+  zone combat_training
+    kind hub
+    archetype crowd
+    pool republic_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center -4802.0 -4598.0
+    room station_southwest_quadrant
+    anchor -4760.9 698.0 -4569.5
+    anchor -4778.4 698.0 -4579.2
+    anchor -4794.5 698.0 -4591.3
+    anchor -4808.7 698.0 -4605.5
+    anchor -4820.8 698.0 -4621.6
+    anchor -4830.5 698.0 -4639.1
+
+  zone crew_skills
+    kind hub
+    archetype crowd
+    pool republic_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center -4802.0 -4802.0
+    room station_northwest_quadrant
+    anchor -4830.5 698.0 -4760.9
+    anchor -4820.8 698.0 -4778.4
+    anchor -4808.7 698.0 -4794.5
+    anchor -4794.5 698.0 -4808.7
+    anchor -4778.4 698.0 -4820.8
+    anchor -4760.9 698.0 -4830.5
+
+  zone galactic_trade_market
+    kind hub
+    archetype crowd
+    pool republic_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center -4598.0 -4802.0
+    room station_northeast_quadrant
+    anchor -4639.1 698.0 -4830.5
+    anchor -4621.6 698.0 -4820.8
+    anchor -4605.5 698.0 -4808.7
+    anchor -4591.3 698.0 -4794.5
+    anchor -4579.2 698.0 -4778.4
+    anchor -4569.5 698.0 -4760.9
+
+area 4611686142106770000 Imperial Fleet
+  zone cantina
+    kind hub
+    archetype crowd
+    pool imperial_fleet_civilian
+    weight 40
+    traversal circuit
+    speed 1.6
+    pause 1.5 5.0
+    center 4700.0 4700.0
+    room station_center
+    anchor 4720.0 702.0 4700.0
+    anchor 4717.3 702.0 4710.0
+    anchor 4710.0 702.0 4717.3
+    anchor 4700.0 702.0 4720.0
+    anchor 4690.0 702.0 4717.3
+    anchor 4682.7 702.0 4710.0
+    anchor 4680.0 702.0 4700.0
+    anchor 4682.7 702.0 4690.0
+    anchor 4690.0 702.0 4682.7
+    anchor 4700.0 702.0 4680.0
+    anchor 4710.0 702.0 4682.7
+    anchor 4717.3 702.0 4690.0
+    seat 4681.27 702.00 4723.47 141.5
+    seat 4683.41 702.00 4724.72 146.1
+    seat 4676.42 702.00 4717.95 127.3
+    seat 4718.78 702.00 4676.40 -38.5
+    seat 4716.64 702.00 4675.15 -33.9
+    seat 4723.62 702.00 4681.93 -52.6
+
+  zone supplies
+    kind hub
+    archetype crowd
+    pool imperial_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center 4598.0 4598.0
+    room station_northwest_quadrant
+    anchor 4569.5 698.0 4639.1
+    anchor 4579.2 698.0 4621.6
+    anchor 4591.3 698.0 4605.5
+    anchor 4605.5 698.0 4591.3
+    anchor 4621.6 698.0 4579.2
+    anchor 4639.1 698.0 4569.5
+
+  zone combat_training
+    kind hub
+    archetype crowd
+    pool imperial_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center 4802.0 4598.0
+    room station_northeast_quadrant
+    anchor 4760.9 698.0 4569.5
+    anchor 4778.4 698.0 4579.2
+    anchor 4794.5 698.0 4591.3
+    anchor 4808.7 698.0 4605.5
+    anchor 4820.8 698.0 4621.6
+    anchor 4830.5 698.0 4639.1
+
+  zone crew_skills
+    kind hub
+    archetype crowd
+    pool imperial_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center 4802.0 4802.0
+    room station_southeast_quadrant
+    anchor 4830.5 698.0 4760.9
+    anchor 4820.8 698.0 4778.4
+    anchor 4808.7 698.0 4794.5
+    anchor 4794.5 698.0 4808.7
+    anchor 4778.4 698.0 4820.8
+    anchor 4760.9 698.0 4830.5
+
+  zone galactic_trade_market
+    kind hub
+    archetype crowd
+    pool imperial_fleet_civilian
+    weight 15
+    traversal patrol
+    speed 1.8
+    pause 1.5 5.0
+    center 4598.0 4802.0
+    room station_southwest_quadrant
+    anchor 4639.1 698.0 4830.5
+    anchor 4621.6 698.0 4820.8
+    anchor 4605.5 698.0 4808.7
+    anchor 4591.3 698.0 4794.5
+    anchor 4579.2 698.0 4778.4
+    anchor 4569.5 698.0 4760.9

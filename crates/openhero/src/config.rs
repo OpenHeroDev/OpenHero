@@ -468,6 +468,15 @@ pub(crate) fn load_gameplay() -> input::options::Gameplay {
     if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
         gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
     }
+    if let Ok(v) = std::env::var("OPENHERO_SIM_POP") {
+        gameplay.sim_pop = match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" => 0,
+            "low" => 1,
+            "1" | "true" | "med" | "medium" => 2,
+            "high" => 3,
+            _ => gameplay.sim_pop,
+        };
+    }
     if let Ok(v) = std::env::var("OPENHERO_GOD_MODE") {
         gameplay.god_mode = v == "1" || v.eq_ignore_ascii_case("true");
     }

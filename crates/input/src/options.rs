@@ -30,6 +30,8 @@ pub enum Row {
     HudScale,
     /// Whether hair, skirts and robes move with physics or hold the pose.
     ClothPhysics,
+    /// Simulated population density (`Off`, `Low`, `Medium`, `High`).
+    SimPop,
     /// How many placed props an area draws at once ([`PROP_DETAIL`]).
     PropDetail,
     /// Directional and spot shadow preset ([`SHADOW_QUALITY`]).
@@ -91,6 +93,7 @@ pub const ROWS: &[Row] = &[
     Row::HudLayout,
     Row::HudScale,
     Row::ClothPhysics,
+    Row::SimPop,
     Row::PropDetail,
     Row::ShadowQuality,
     Row::FxQuality,
@@ -511,6 +514,14 @@ pub const PROP_DETAIL: [(&str, &str, usize); 4] = [
 /// [`PROP_DETAIL`]'s default: High.
 pub const DEFAULT_PROP_DETAIL: usize = 2;
 
+/// Simulated population density levels: the settings key and display name.
+pub const SIM_POP: [(&str, &str); 4] = [
+    ("off", "Off"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+];
+
 /// One shadow quality preset tier: its settings key, display name, directional
 /// shadow map size in pixels, directional cascade count, and nearby
 /// shadow-casting spot-light budget.
@@ -567,6 +578,8 @@ pub struct Gameplay {
     pub discipline: usize,
     /// Hair, skirts and robes move with physics when this is on.
     pub cloth_physics: bool,
+    /// Simulated population density index into [`SIM_POP`] (`0` = Off).
+    pub sim_pop: usize,
     /// Index into [`PROP_DETAIL`].
     pub prop_detail: usize,
     /// Index into [`SHADOW_QUALITY`].
@@ -598,6 +611,7 @@ impl Default for Gameplay {
             loadout: 0,
             discipline: 0,
             cloth_physics: true,
+            sim_pop: 0,
             prop_detail: DEFAULT_PROP_DETAIL,
             shadow_quality: DEFAULT_SHADOW_QUALITY,
             shadow_distance: DEFAULT_SHADOW_DISTANCE,
@@ -658,6 +672,14 @@ impl Gameplay {
         PROP_DETAIL[self.prop_detail.min(PROP_DETAIL.len() - 1)].0
     }
 
+    pub fn sim_pop_key(self) -> &'static str {
+        SIM_POP[self.sim_pop.min(SIM_POP.len() - 1)].0
+    }
+
+    pub fn sim_pop_name(self) -> &'static str {
+        SIM_POP[self.sim_pop.min(SIM_POP.len() - 1)].1
+    }
+
     /// The prop detail level's name on screen, such as "High".
     pub fn prop_detail_name(self) -> &'static str {
         PROP_DETAIL[self.prop_detail.min(PROP_DETAIL.len() - 1)].1
@@ -697,10 +719,11 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\ncloth_physics {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\n",
+            "loadout {}\ndiscipline {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\n",
             self.loadout_key(),
             self.discipline_key(),
             u8::from(self.cloth_physics),
+            self.sim_pop_key(),
             self.prop_detail_key(),
             self.shadow_quality_key(),
             self.shadow_distance
@@ -734,6 +757,15 @@ impl Gameplay {
                 }
                 "discipline" => discipline = Some(value.to_string()),
                 "cloth_physics" => out.cloth_physics = value == "1" || value == "true",
+                "sim_pop" => {
+                    out.sim_pop = match value.to_ascii_lowercase().as_str() {
+                        "0" | "off" | "false" => 0,
+                        "low" => 1,
+                        "1" | "true" | "med" | "medium" => 2,
+                        "high" => 3,
+                        _ => out.sim_pop,
+                    };
+                }
                 "prop_detail" => {
                     if let Some(i) = PROP_DETAIL.iter().position(|(k, _, _)| *k == value) {
                         out.prop_detail = i;
@@ -976,6 +1008,8 @@ pub enum Outcome {
     LoadoutChanged,
     /// Hair and cloth physics was turned on or off.
     ClothChanged,
+    /// Simulated population density changed.
+    SimPopChanged,
     /// The prop detail level changed.
     PropDetailChanged,
     /// The shadow quality preset changed.
@@ -1096,6 +1130,18 @@ impl Menu {
                     "Hair and cloth hold the pose, without physics.".into()
                 };
                 return Outcome::ClothChanged;
+            }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::SimPop => {
+                let n = SIM_POP.len();
+                let cur = self.gameplay.sim_pop.min(n - 1);
+                self.gameplay.sim_pop = if sign > 0.0 {
+                    (cur + 1) % n
+                } else {
+                    (cur + n - 1) % n
+                };
+                self.dirty = true;
+                self.note = format!("Simulated population: {}.", self.gameplay.sim_pop_name());
+                return Outcome::SimPopChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::PropDetail => {
                 let n = PROP_DETAIL.len();
@@ -1391,6 +1437,10 @@ impl Menu {
                 "Hair and cloth physics".into(),
                 on_off(self.gameplay.cloth_physics).into(),
             ),
+            Row::SimPop => (
+                "Simulated population".into(),
+                self.gameplay.sim_pop_name().into(),
+            ),
             Row::PropDetail => (
                 "Prop detail".into(),
                 self.gameplay.prop_detail_name().into(),
@@ -1624,6 +1674,7 @@ mod tests {
             loadout: 1,
             discipline: 2,
             cloth_physics: false,
+            sim_pop: 2,
             prop_detail: 0,
             shadow_distance: 180,
             god_mode: true,

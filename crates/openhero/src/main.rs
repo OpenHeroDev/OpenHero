@@ -141,6 +141,7 @@ mod loading_screen;
 mod map_givers;
 mod object_scripts;
 mod perf;
+mod pop;
 mod scene_setup;
 mod sit;
 mod stall_probe;
@@ -428,6 +429,8 @@ fn main() {
             .after(tick_loading_screen),
     )
     .init_resource::<uploads::StagedUploads>()
+    .init_resource::<pop::SimPopCatalogCache>()
+    .init_resource::<pop::SimPopArea>()
     .add_systems(
         Update,
         uploads::drain_staged
@@ -517,6 +520,8 @@ fn main() {
             move_on_paths,
             step_npc_patrols,
             stream_area_npcs,
+            pop::update_sim_pop,
+            pop::step_crowd_ambient.after(step_npc_patrols),
             assign_npc_room_lighting,
             track_npc_rooms.after(assign_npc_room_lighting),
             armory::wake_mission_targets,

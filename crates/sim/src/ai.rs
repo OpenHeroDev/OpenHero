@@ -156,6 +156,9 @@ pub struct Brain {
     pub forced: Option<(EntityId, Ms)>,
     /// Optional out-of-combat patrol or ambient wander route.
     pub patrol: Option<PatrolState>,
+    /// Optional non-lethal damage floor percentage (e.g. `Some(50)` clamps
+    /// unengaged mobs to 50% HP).
+    pub non_lethal_floor_pct: Option<u8>,
 }
 
 impl Brain {
@@ -174,6 +177,7 @@ impl Brain {
             threat: vec![],
             forced: None,
             patrol: None,
+            non_lethal_floor_pct: None,
         }
     }
 
@@ -200,6 +204,7 @@ impl Brain {
             threat: vec![],
             forced: None,
             patrol: None,
+            non_lethal_floor_pct: None,
         }
     }
 
@@ -346,7 +351,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         hp,
         max_hp,
         current_target,
-        hostile,
+        alignment,
         speed,
         activating,
         home,
@@ -371,7 +376,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             me.hp,
             me.max_hp,
             me.target,
-            me.hostile,
+            me.alignment,
             w.speed_of(me.id),
             me.caster.activating.is_some(),
             b.home,
@@ -390,7 +395,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let leashed = |p: [i32; 3]| dist2(p, home) <= leash_sq;
     let is_valid_foe = |tid: EntityId| {
         w.unit(tid)
-            .is_some_and(|u| u.alive() && u.hostile != hostile && leashed(u.position))
+            .is_some_and(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
     };
     // A taunt holds the unit on its taunter while it lasts.
     let forced = w.units[idx]
@@ -453,7 +458,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             .unwrap_or(u32::MAX);
                         while cur != u32::MAX {
                             let u = &w.units[cur as usize];
-                            if u.alive() && u.hostile != hostile && leashed(u.position) {
+                            if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
                                 let d = dist2(u.position, position);
                                 let lim = if u.stealthed {
                                     stealth_aggro_sq
@@ -473,7 +478,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
         w.units
             .iter()
-            .filter(|u| u.alive() && u.hostile != hostile && leashed(u.position))
+            .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
             .map(|u| (dist2(u.position, position), u.stealthed, u.id))
             .filter(|&(d, stealthed, _)| {
                 let lim = if stealthed {
@@ -492,6 +497,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         let gave_up = current_target.is_some_and(|t| w.unit(t).is_some_and(|u| u.alive()));
         let u = &mut w.units[idx];
         u.target = None;
+        u.engaged_by_player = false;
         let hp = u.hp;
         if let Some(b) = &mut u.brain {
             b.ready_at = 0;

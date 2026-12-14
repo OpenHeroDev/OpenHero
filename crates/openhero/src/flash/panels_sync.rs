@@ -212,6 +212,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, bevy_char_sheet: bool) -> u64
     g.menu.gameplay.god_mode.hash(&mut h);
     g.menu.gameplay.autoplay.hash(&mut h);
     g.menu.gameplay.cloth_physics.hash(&mut h);
+    g.menu.gameplay.sim_pop.hash(&mut h);
     bevy_char_sheet.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
     g.menu.gameplay.shadow_quality_name().hash(&mut h);
@@ -258,6 +259,7 @@ pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud
         god_mode: g.menu.gameplay.god_mode,
         autoplay: g.menu.gameplay.autoplay,
         cloth_physics: g.menu.gameplay.cloth_physics,
+        sim_pop: g.menu.gameplay.sim_pop > 0,
         bevy_char_sheet,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),
         shadow_quality: g.menu.gameplay.shadow_quality_name().to_string(),
