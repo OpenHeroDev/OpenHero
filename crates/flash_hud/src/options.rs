@@ -22,6 +22,8 @@ pub struct OpenHeroOptions {
     pub bevy_char_sheet: bool,
     /// The prop detail level's name, such as "High".
     pub prop_detail: String,
+    /// The shadow quality preset's name, such as "Medium".
+    pub shadow_quality: String,
     /// Directional shadow draw distance in metres (`40.0` to `260.0`).
     pub shadow_distance: f64,
     pub mouse_speed: f64,
@@ -54,6 +56,7 @@ impl Default for OpenHeroOptions {
             cloth_physics: true,
             bevy_char_sheet: false,
             prop_detail: "High".to_string(),
+            shadow_quality: "Medium".to_string(),
             shadow_distance: 140.0,
             mouse_speed: 1.0,
             stick_speed: 2.5,
@@ -73,10 +76,17 @@ impl Default for OpenHeroOptions {
 /// Builds the flat option stream for `PreferencesWindow.parseOptionData`,
 /// injecting an `OpenHero` tab with our testing controls.
 pub(crate) fn option_description_data(game: &GameData, opts: &OpenHeroOptions) -> Value {
+    option_description_data_with_root(game.install_root().as_deref(), opts)
+}
+
+pub(crate) fn option_description_data_with_root(
+    install_root: Option<&std::path::Path>,
+    opts: &OpenHeroOptions,
+) -> Value {
     let mut layouts = vec!["Default".to_string()];
     let mut active_layout = "Default".to_string();
-    if let Some(root) = game.install_root() {
-        let (profiles, current) = game::discover_profiles(&root);
+    if let Some(root) = install_root {
+        let (profiles, current) = game::discover_profiles(root);
         for p in &profiles {
             layouts.push(p.name.clone());
         }
@@ -404,6 +414,17 @@ pub(crate) fn option_description_data(game: &GameData, opts: &OpenHeroOptions) -
         &opts.prop_detail,
         &["Low", "Medium", "High", "Ultra"],
     );
+    push_enum(
+        &mut out,
+        &mut count,
+        "Graphics",
+        "openhero_shadow_quality",
+        "Shadow Quality",
+        "Controls directional shadow map size, cascade count, and nearby shadow-casting spot lights. Low uses 1024-pixel maps, 3 cascades, and 1 spot light. Medium uses 1024-pixel maps, 4 cascades, and 2 spot lights. High uses 2048-pixel maps, 4 cascades, and 4 spot lights.",
+        "Medium",
+        &opts.shadow_quality,
+        &["Low", "Medium", "High"],
+    );
     push_float(
         &mut out,
         &mut count,
@@ -664,4 +685,89 @@ pub(crate) fn serialize_profile_xml(
     }
     out.push_str("</GUIProfile>\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphics_page_includes_shadow_quality_enum_option() {
+        let defaults = OpenHeroOptions::default();
+        assert_eq!(defaults.shadow_quality, "Medium");
+
+        let opts = OpenHeroOptions {
+            shadow_quality: "High".to_string(),
+            ..defaults
+        };
+        let Value::List(stream) = option_description_data_with_root(None, &opts) else {
+            panic!("option_description_data must return a Value::List");
+        };
+        let Value::Number(declared_count) = stream[0] else {
+            panic!("first element must be the option count");
+        };
+
+        let mut i = 1usize;
+        let mut parsed_count = 0usize;
+        let mut found = None;
+        while i < stream.len() {
+            let Value::Number(kind) = stream[i] else {
+                panic!("expected option kind at index {i}");
+            };
+            let Value::String(ref id) = stream[i + 1] else {
+                panic!("expected option id at index {}", i + 1);
+            };
+            let Value::String(ref name) = stream[i + 2] else {
+                panic!("expected option name at index {}", i + 2);
+            };
+            let Value::String(ref page) = stream[i + 3] else {
+                panic!("expected option page at index {}", i + 3);
+            };
+            let base = i + 12;
+            match kind as u32 {
+                1 => i = base + 3,
+                2 => i = base + 6,
+                4 => {
+                    let Value::String(ref default_val) = stream[base] else {
+                        panic!("expected enum default at index {base}");
+                    };
+                    let Value::String(ref current_val) = stream[base + 1] else {
+                        panic!("expected enum current at index {}", base + 1);
+                    };
+                    let Value::Number(item_count) = stream[base + 3] else {
+                        panic!("expected enum item count at index {}", base + 3);
+                    };
+                    let item_count = item_count as usize;
+                    let mut items = Vec::with_capacity(item_count);
+                    for k in 0..item_count {
+                        let Value::String(ref item) = stream[base + 4 + k] else {
+                            panic!("expected enum item at index {}", base + 4 + k);
+                        };
+                        items.push(item.clone());
+                    }
+                    if id == "openhero_shadow_quality" {
+                        found = Some((
+                            name.clone(),
+                            page.clone(),
+                            default_val.clone(),
+                            current_val.clone(),
+                            items,
+                        ));
+                    }
+                    i = base + 4 + item_count;
+                }
+                other => panic!("unexpected option kind {other}"),
+            }
+            parsed_count += 1;
+        }
+        assert_eq!(parsed_count, declared_count as usize);
+
+        let (name, page, default_val, current_val, items) =
+            found.expect("openhero_shadow_quality must be emitted");
+        assert_eq!(name, "Shadow Quality");
+        assert_eq!(page, "Graphics");
+        assert_eq!(default_val, "Medium");
+        assert_eq!(current_val, "High");
+        assert_eq!(items, vec!["Low", "Medium", "High"]);
+    }
 }

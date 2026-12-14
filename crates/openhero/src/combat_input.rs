@@ -402,8 +402,9 @@ pub(crate) fn menu_input(
             }
             // The cloth step reads the setting from the menu every frame.
             Outcome::ClothChanged => {}
-            // `occlude` reads the level from the menu.
-            Outcome::PropDetailChanged => {}
+            // `occlude` reads prop detail from the menu, and `sync_shadow_settings`
+            // reads shadow quality from the menu.
+            Outcome::PropDetailChanged | Outcome::ShadowQualityChanged => {}
             // The sim step reads the setting from the menu every tick.
             Outcome::AutoplayChanged => {
                 if !g.menu.gameplay.autoplay {

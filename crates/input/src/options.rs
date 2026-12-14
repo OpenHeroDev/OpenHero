@@ -32,6 +32,8 @@ pub enum Row {
     ClothPhysics,
     /// How many placed props an area draws at once ([`PROP_DETAIL`]).
     PropDetail,
+    /// Directional and spot shadow preset ([`SHADOW_QUALITY`]).
+    ShadowQuality,
     /// Combat FX relevance quality tier (`0` unlimited through `4` very high).
     FxQuality,
     /// Target active combat FX cap (`5` to `50`).
@@ -90,6 +92,7 @@ pub const ROWS: &[Row] = &[
     Row::HudScale,
     Row::ClothPhysics,
     Row::PropDetail,
+    Row::ShadowQuality,
     Row::FxQuality,
     Row::FxLimit,
     Row::SmartCamera,
@@ -508,6 +511,46 @@ pub const PROP_DETAIL: [(&str, &str, usize); 4] = [
 /// [`PROP_DETAIL`]'s default: High.
 pub const DEFAULT_PROP_DETAIL: usize = 2;
 
+/// One shadow quality preset tier: its settings key, display name, directional
+/// shadow map size in pixels, directional cascade count, and nearby
+/// shadow-casting spot-light budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShadowQualityPreset {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub shadow_map_size: usize,
+    pub cascades: usize,
+    pub lamp_shadows_near: usize,
+}
+
+/// Shadow quality presets: Low, Medium, and High.
+pub const SHADOW_QUALITY: [ShadowQualityPreset; 3] = [
+    ShadowQualityPreset {
+        key: "low",
+        name: "Low",
+        shadow_map_size: 1024,
+        cascades: 3,
+        lamp_shadows_near: 1,
+    },
+    ShadowQualityPreset {
+        key: "medium",
+        name: "Medium",
+        shadow_map_size: 1024,
+        cascades: 4,
+        lamp_shadows_near: 2,
+    },
+    ShadowQualityPreset {
+        key: "high",
+        name: "High",
+        shadow_map_size: 2048,
+        cascades: 4,
+        lamp_shadows_near: 4,
+    },
+];
+
+/// [`SHADOW_QUALITY`]'s default: Medium.
+pub const DEFAULT_SHADOW_QUALITY: usize = 1;
+
 /// The play settings the options screen changes and `gameplay.txt` keeps:
 /// the class loadout, its discipline, and whether hair and cloth move with
 /// physics.
@@ -526,6 +569,8 @@ pub struct Gameplay {
     pub cloth_physics: bool,
     /// Index into [`PROP_DETAIL`].
     pub prop_detail: usize,
+    /// Index into [`SHADOW_QUALITY`].
+    pub shadow_quality: usize,
     /// Maximum directional shadow draw distance in metres (`40` to `260`).
     pub shadow_distance: u32,
     /// Combat FX relevance tier (`0` = Unlimited, `1` = Very Low, `2` = Low, `3` = High, `4` = Very High).
@@ -554,6 +599,7 @@ impl Default for Gameplay {
             discipline: 0,
             cloth_physics: true,
             prop_detail: DEFAULT_PROP_DETAIL,
+            shadow_quality: DEFAULT_SHADOW_QUALITY,
             shadow_distance: DEFAULT_SHADOW_DISTANCE,
             fx_quality: 4,
             fx_limit: 25,
@@ -617,6 +663,21 @@ impl Gameplay {
         PROP_DETAIL[self.prop_detail.min(PROP_DETAIL.len() - 1)].1
     }
 
+    /// The chosen shadow quality preset.
+    pub fn shadow_quality_spec(self) -> ShadowQualityPreset {
+        SHADOW_QUALITY[self.shadow_quality.min(SHADOW_QUALITY.len() - 1)]
+    }
+
+    /// The shadow quality preset's settings key, such as `medium`.
+    pub fn shadow_quality_key(self) -> &'static str {
+        self.shadow_quality_spec().key
+    }
+
+    /// The shadow quality preset's name on screen, such as "Medium".
+    pub fn shadow_quality_name(self) -> &'static str {
+        self.shadow_quality_spec().name
+    }
+
     /// The combat FX quality tier's label on screen.
     pub fn fx_quality_name(self) -> &'static str {
         match self.fx_quality.min(4) {
@@ -636,11 +697,12 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\ncloth_physics {}\nprop_detail {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\n",
+            "loadout {}\ndiscipline {}\ncloth_physics {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\n",
             self.loadout_key(),
             self.discipline_key(),
             u8::from(self.cloth_physics),
             self.prop_detail_key(),
+            self.shadow_quality_key(),
             self.shadow_distance
                 .clamp(SHADOW_DISTANCE_MIN, SHADOW_DISTANCE_MAX),
             self.fx_quality.min(4),
@@ -675,6 +737,13 @@ impl Gameplay {
                 "prop_detail" => {
                     if let Some(i) = PROP_DETAIL.iter().position(|(k, _, _)| *k == value) {
                         out.prop_detail = i;
+                    }
+                }
+                "shadow_quality" => {
+                    if let Some(i) = SHADOW_QUALITY.iter().position(|p| {
+                        p.key.eq_ignore_ascii_case(value) || p.name.eq_ignore_ascii_case(value)
+                    }) {
+                        out.shadow_quality = i;
                     }
                 }
                 "shadow_distance" => {
@@ -909,6 +978,8 @@ pub enum Outcome {
     ClothChanged,
     /// The prop detail level changed.
     PropDetailChanged,
+    /// The shadow quality preset changed.
+    ShadowQualityChanged,
     /// Player god mode was turned on or off.
     GodModeChanged,
     /// The player's autoplay was turned on or off.
@@ -1037,6 +1108,18 @@ impl Menu {
                 self.dirty = true;
                 self.note = format!("Prop detail: {}.", self.gameplay.prop_detail_name());
                 return Outcome::PropDetailChanged;
+            }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::ShadowQuality => {
+                let n = SHADOW_QUALITY.len();
+                let cur = self.gameplay.shadow_quality.min(n - 1);
+                self.gameplay.shadow_quality = if sign > 0.0 {
+                    (cur + 1) % n
+                } else {
+                    (cur + n - 1) % n
+                };
+                self.dirty = true;
+                self.note = format!("Shadow quality: {}.", self.gameplay.shadow_quality_name());
+                return Outcome::ShadowQualityChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::FxQuality => {
                 let cur = self.gameplay.fx_quality.min(4);
@@ -1198,6 +1281,7 @@ impl Menu {
                 | Row::Loadout
                 | Row::ClothPhysics
                 | Row::PropDetail
+                | Row::ShadowQuality
                 | Row::FxQuality
                 | Row::FxLimit
                 | Row::SmartCamera
@@ -1310,6 +1394,10 @@ impl Menu {
             Row::PropDetail => (
                 "Prop detail".into(),
                 self.gameplay.prop_detail_name().into(),
+            ),
+            Row::ShadowQuality => (
+                "Shadow quality".into(),
+                self.gameplay.shadow_quality_name().into(),
             ),
             Row::FxQuality => (
                 "Combat FX quality".into(),
@@ -1838,5 +1926,103 @@ mod tests {
         assert_eq!(m.nav(Nav::Right, &mut p), Outcome::Stay);
         assert!(m.note.contains("No test player models"));
         assert!(m.lines(&p)[2 + cursor].contains("none loaded"));
+    }
+
+    #[test]
+    fn shadow_quality_presets_match_expected_tiers() {
+        assert_eq!(DEFAULT_SHADOW_QUALITY, 1);
+        assert_eq!(SHADOW_QUALITY.len(), 3);
+        assert_eq!(
+            SHADOW_QUALITY[0],
+            ShadowQualityPreset {
+                key: "low",
+                name: "Low",
+                shadow_map_size: 1024,
+                cascades: 3,
+                lamp_shadows_near: 1,
+            }
+        );
+        assert_eq!(
+            SHADOW_QUALITY[1],
+            ShadowQualityPreset {
+                key: "medium",
+                name: "Medium",
+                shadow_map_size: 1024,
+                cascades: 4,
+                lamp_shadows_near: 2,
+            }
+        );
+        assert_eq!(
+            SHADOW_QUALITY[2],
+            ShadowQualityPreset {
+                key: "high",
+                name: "High",
+                shadow_map_size: 2048,
+                cascades: 4,
+                lamp_shadows_near: 4,
+            }
+        );
+        let d = Gameplay::default();
+        assert_eq!(d.shadow_quality, DEFAULT_SHADOW_QUALITY);
+        assert_eq!(d.shadow_quality_key(), "medium");
+        assert_eq!(d.shadow_quality_name(), "Medium");
+        assert_eq!(d.shadow_quality_spec(), SHADOW_QUALITY[1]);
+    }
+
+    #[test]
+    fn shadow_quality_round_trips_and_handles_legacy_or_unknown_text() {
+        for (idx, key, name) in [(0, "low", "Low"), (1, "medium", "Medium"), (2, "high", "High")] {
+            let g = Gameplay {
+                shadow_quality: idx,
+                ..Gameplay::default()
+            };
+            let text = g.to_text();
+            assert!(text.contains(&format!("shadow_quality {key}\n")));
+            assert_eq!(Gameplay::from_text(&text), g);
+            assert_eq!(
+                Gameplay::from_text(&format!("shadow_quality {}\n", name.to_uppercase()))
+                    .shadow_quality,
+                idx
+            );
+        }
+        // Legacy gameplay.txt without shadow_quality keeps DEFAULT_SHADOW_QUALITY.
+        let legacy = Gameplay::from_text("loadout trooper\ndiscipline tactics\n");
+        assert_eq!(legacy.shadow_quality, DEFAULT_SHADOW_QUALITY);
+        // Unknown shadow_quality value preserves DEFAULT_SHADOW_QUALITY.
+        let unknown = Gameplay::from_text("shadow_quality ultra\n");
+        assert_eq!(unknown.shadow_quality, DEFAULT_SHADOW_QUALITY);
+    }
+
+    #[test]
+    fn shadow_quality_row_cycles_presets_in_menu() {
+        let mut p = profiles();
+        let prop_idx = ROWS.iter().position(|r| *r == Row::PropDetail).unwrap();
+        let shadow_idx = ROWS.iter().position(|r| *r == Row::ShadowQuality).unwrap();
+        assert_eq!(shadow_idx, prop_idx + 1);
+
+        let mut m = Menu {
+            open: true,
+            cursor: shadow_idx,
+            ..Default::default()
+        };
+        assert_eq!(m.gameplay.shadow_quality_name(), "Medium");
+        assert_eq!(m.row_text(shadow_idx, &p), ("Shadow quality".into(), "Medium".into()));
+
+        assert_eq!(m.nav(Nav::Right, &mut p), Outcome::ShadowQualityChanged);
+        assert_eq!(m.gameplay.shadow_quality, 2);
+        assert_eq!(m.gameplay.shadow_quality_name(), "High");
+        assert!(m.dirty);
+
+        assert_eq!(m.nav(Nav::Select, &mut p), Outcome::ShadowQualityChanged);
+        assert_eq!(m.gameplay.shadow_quality, 0);
+        assert_eq!(m.gameplay.shadow_quality_name(), "Low");
+
+        assert_eq!(m.nav(Nav::Left, &mut p), Outcome::ShadowQualityChanged);
+        assert_eq!(m.gameplay.shadow_quality, 2);
+        assert_eq!(m.gameplay.shadow_quality_name(), "High");
+
+        assert_eq!(m.nav(Nav::Left, &mut p), Outcome::ShadowQualityChanged);
+        assert_eq!(m.gameplay.shadow_quality, 1);
+        assert_eq!(m.gameplay.shadow_quality_name(), "Medium");
     }
 }

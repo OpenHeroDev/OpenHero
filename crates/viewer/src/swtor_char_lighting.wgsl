@@ -570,32 +570,9 @@ fn swtor_sample_cascade_pcf7(
     return sum * 0.14285714;
 }
 
-/// Finds the companion far-cascade directional light (cascades 4..7) paired
-/// with `primary_idx` (cascades 0..3). Returns `n_dir` if none exists.
-fn swtor_find_far_cascade_light(primary_idx: u32, n_dir: u32) -> u32 {
-    let primary = &view_bindings::lights.directional_lights[primary_idx];
-    let p_dir = normalize((*primary).direction_to_light);
-    for (var i: u32 = 0u; i < n_dir; i = i + 1u) {
-        if i == primary_idx {
-            continue;
-        }
-        let cand = &view_bindings::lights.directional_lights[i];
-        let casts = ((*cand).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let luma = dot((*cand).color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        if casts && (*cand).num_cascades > 0u && luma < 1e-4 {
-            let c_dir = normalize((*cand).direction_to_light);
-            if dot(p_dir, c_dir) > 0.995 {
-                return i;
-            }
-        }
-    }
-    return n_dir;
-}
-
-/// Fetches directional shadow visibility across up to 8 cascades (primary light
-/// cascades 0..3 plus optional companion far-cascade light cascades 4..7) using
-/// SWTOR's 7-tap screen-space dithered PCF, smooth cascade overlap blending,
-/// and outer 22% distance fade-out.
+/// Fetches directional shadow visibility across the primary light's cascades
+/// (`0..near_n`) using SWTOR's 7-tap screen-space dithered PCF, smooth cascade
+/// overlap blending, and outer 22% distance fade-out.
 fn swtor_fetch_directional_shadow_ex(
     light_id: u32,
     world_position: vec4<f32>,
@@ -611,81 +588,37 @@ fn swtor_fetch_directional_shadow_ex(
     if near_n == 0u {
         return 1.0;
     }
-    let n_dir = view_bindings::lights.n_directional_lights;
-    let far_id = swtor_find_far_cascade_light(light_id, n_dir);
-    let has_far = far_id < n_dir;
-    let far_n = select(0u, view_bindings::lights.directional_lights[far_id].num_cascades, has_far);
 
-    let max_dist = select(
-        (*primary).cascades[near_n - 1u].far_bound,
-        view_bindings::lights.directional_lights[far_id].cascades[far_n - 1u].far_bound,
-        has_far && far_n > 0u,
-    );
+    let max_dist = (*primary).cascades[near_n - 1u].far_bound;
     let depth = -view_z;
     if depth >= max_dist {
         return 1.0;
     }
 
     var shadow: f32 = 1.0;
-    let near_max = (*primary).cascades[near_n - 1u].far_bound;
-    if depth < near_max {
-        var c_idx: u32 = near_n;
-        for (var i: u32 = 0u; i < near_n; i = i + 1u) {
-            if depth < (*primary).cascades[i].far_bound {
-                c_idx = i;
-                break;
-            }
+    var c_idx: u32 = near_n;
+    for (var i: u32 = 0u; i < near_n; i = i + 1u) {
+        if depth < (*primary).cascades[i].far_bound {
+            c_idx = i;
+            break;
         }
-        if c_idx < near_n {
-            shadow = swtor_sample_cascade_pcf7(
-                light_id, c_idx, world_position, world_normal, frag_coord_xy,
-                lighting, disable_self_shadowing, shadow_id,
-            );
+    }
+    if c_idx < near_n {
+        shadow = swtor_sample_cascade_pcf7(
+            light_id, c_idx, world_position, world_normal, frag_coord_xy,
+            lighting, disable_self_shadowing, shadow_id,
+        );
+        let next_idx = c_idx + 1u;
+        if next_idx < near_n {
             let this_far = (*primary).cascades[c_idx].far_bound;
             let next_near = (1.0 - (*primary).cascades_overlap_proportion) * this_far;
             if depth >= next_near {
                 let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
-                if c_idx + 1u < near_n {
-                    let next_s = swtor_sample_cascade_pcf7(
-                        light_id, c_idx + 1u, world_position, world_normal, frag_coord_xy,
-                        lighting, disable_self_shadowing, shadow_id,
-                    );
-                    shadow = mix(shadow, next_s, blend_t);
-                } else if has_far && far_n > 0u {
-                    let next_s = swtor_sample_cascade_pcf7(
-                        far_id, 0u, world_position, world_normal, frag_coord_xy,
-                        lighting, disable_self_shadowing, shadow_id,
-                    );
-                    shadow = mix(shadow, next_s, blend_t);
-                }
-            }
-        }
-    } else if has_far && far_n > 0u {
-        let far_light = &view_bindings::lights.directional_lights[far_id];
-        var c_idx: u32 = far_n;
-        for (var i: u32 = 0u; i < far_n; i = i + 1u) {
-            if depth < (*far_light).cascades[i].far_bound {
-                c_idx = i;
-                break;
-            }
-        }
-        if c_idx < far_n {
-            shadow = swtor_sample_cascade_pcf7(
-                far_id, c_idx, world_position, world_normal, frag_coord_xy,
-                lighting, disable_self_shadowing, shadow_id,
-            );
-            let next_idx = c_idx + 1u;
-            if next_idx < far_n {
-                let this_far = (*far_light).cascades[c_idx].far_bound;
-                let next_near = (1.0 - (*far_light).cascades_overlap_proportion) * this_far;
-                if depth >= next_near {
-                    let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
-                    let next_s = swtor_sample_cascade_pcf7(
-                        far_id, next_idx, world_position, world_normal, frag_coord_xy,
-                        lighting, disable_self_shadowing, shadow_id,
-                    );
-                    shadow = mix(shadow, next_s, blend_t);
-                }
+                let next_s = swtor_sample_cascade_pcf7(
+                    light_id, next_idx, world_position, world_normal, frag_coord_xy,
+                    lighting, disable_self_shadowing, shadow_id,
+                );
+                shadow = mix(shadow, next_s, blend_t);
             }
         }
     }

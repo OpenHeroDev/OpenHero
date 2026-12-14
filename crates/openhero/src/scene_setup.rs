@@ -109,55 +109,84 @@ pub(crate) fn default_color_grading() -> bevy::render::view::ColorGrading {
     bevy::render::view::ColorGrading::default()
 }
 
-/// Builds a cascaded shadow configuration (8 cascades, as SWTOR's settings use) with a tight near cascade around the
-/// player for crisp, acne-free shadows while scaling out to `maximum_distance`.
-pub(crate) fn directional_shadow_cascades(
+/// Builds a cascaded shadow configuration with `default_cascades` cascades
+/// (clamped to 1..=4, or overridden by `OPENHERO_SHADOW_CASCADES`), a tight
+/// near cascade around the player (`6.0..=10.0` m), and `0.1` cascade overlap.
+pub(crate) fn directional_shadow_cascades_for(
     maximum_distance: f32,
+    default_cascades: usize,
 ) -> bevy::light::CascadeShadowConfig {
     let max_dist = maximum_distance.clamp(
         input::options::SHADOW_DISTANCE_MIN as f32,
         input::options::SHADOW_DISTANCE_MAX as f32,
     );
-    let first_far = (max_dist * 0.085).clamp(8.0, 16.0).min(max_dist * 0.4);
-    // SWTOR's settings use `ShadowMapNumCascades = 8`; `OPENHERO_SHADOW_CASCADES`
-    // picks the count (1 to 8).
+    let first_far = (max_dist * 0.065).clamp(6.0, 10.0).min(max_dist * 0.4);
+    // Bevy packs up to 4 cascades in `DirectionalLight.cascades`, so
+    // `OPENHERO_SHADOW_CASCADES` is clamped to 1..=4 to avoid silent truncation.
     let cascades = std::env::var("OPENHERO_SHADOW_CASCADES")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(8)
-        .clamp(1, 8);
+        .unwrap_or(default_cascades)
+        .clamp(1, 4);
     bevy::light::CascadeShadowConfigBuilder {
         num_cascades: cascades,
         minimum_distance: 0.1,
         first_cascade_far_bound: first_far,
         maximum_distance: max_dist,
-        overlap_proportion: 0.2,
+        overlap_proportion: 0.1,
     }
     .build()
 }
 
-/// Keeps every directional light's `CascadeShadowConfig` in sync with the
-/// player's Graphics -> Shadow Distance preference.
-pub(crate) fn sync_shadow_distance(
+/// Builds the default 4-cascade directional shadow configuration scaled out to
+/// `maximum_distance`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn directional_shadow_cascades(
+    maximum_distance: f32,
+) -> bevy::light::CascadeShadowConfig {
+    directional_shadow_cascades_for(maximum_distance, 4)
+}
+
+/// Keeps `DirectionalLightShadowMap`, `LampShadowLimit`, and every
+/// `DirectionalLight` entity's `CascadeShadowConfig` in sync with the
+/// player's Graphics Shadow Distance and Shadow Quality preferences.
+pub(crate) fn sync_shadow_settings(
     game: Res<Game>,
-    mut last: Local<Option<u32>>,
+    mut shadow_map: Option<ResMut<bevy::light::DirectionalLightShadowMap>>,
+    mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
+    mut last_cascades: Local<Option<(u32, usize, usize)>>,
+    added_lights: Query<(), Added<DirectionalLight>>,
     mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
 ) {
-    let target = game.menu.gameplay.shadow_distance.clamp(
+    let spec = game.menu.gameplay.shadow_quality_spec();
+    if let Some(map) = shadow_map.as_deref_mut()
+        && map.size != spec.shadow_map_size
+    {
+        map.size = spec.shadow_map_size;
+    }
+    if let Some(limit) = lamp_limit.as_deref_mut()
+        && limit.0 != Some(spec.lamp_shadows_near)
+    {
+        limit.0 = Some(spec.lamp_shadows_near);
+    }
+    let target_distance = game.menu.gameplay.shadow_distance.clamp(
         input::options::SHADOW_DISTANCE_MIN,
         input::options::SHADOW_DISTANCE_MAX,
     );
-    if *last == Some(target) {
+    let light_count = lights.iter().count();
+    if light_count == 0 {
+        *last_cascades = None;
         return;
     }
-    if lights.is_empty() {
+    let key = (target_distance, spec.cascades, light_count);
+    if *last_cascades == Some(key) && added_lights.is_empty() {
         return;
     }
-    let config = directional_shadow_cascades(target as f32);
+    let config = directional_shadow_cascades_for(target_distance as f32, spec.cascades);
     for mut cascades in &mut lights {
         *cascades = config.clone();
     }
-    *last = Some(target);
+    *last_cascades = Some(key);
 }
 
 // Bevy system parameters are resources, not one argument list.
@@ -294,7 +323,10 @@ pub(crate) fn setup(
         });
     }
     let shadow_distance = game.menu.gameplay.shadow_distance as f32;
-    let cascade_config = directional_shadow_cascades(shadow_distance);
+    let cascade_config = directional_shadow_cascades_for(
+        shadow_distance,
+        game.menu.gameplay.shadow_quality_spec().cascades,
+    );
     match &room {
         Some(room) => {
             for (slot, light) in room.lights.iter().enumerate() {
@@ -1334,5 +1366,138 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn directional_shadow_cascades_defaults_to_four_cascades_and_tight_near_bound() {
+        if std::env::var_os("OPENHERO_SHADOW_CASCADES").is_some() {
+            return;
+        }
+        for distance in [40.0f32, 80.0, 140.0, 200.0, 260.0] {
+            let config = directional_shadow_cascades(distance);
+            assert_eq!(config.bounds.len(), 4);
+            assert!((config.overlap_proportion - 0.1).abs() < 1e-6);
+            assert!(
+                (6.0..=10.0).contains(&config.bounds[0]),
+                "expected first_cascade_far_bound in 6.0..=10.0 for distance {distance}, got {}",
+                config.bounds[0]
+            );
+            assert!((*config.bounds.last().unwrap() - distance).abs() < 1e-4);
+        }
+        let low = directional_shadow_cascades_for(140.0, 3);
+        assert_eq!(low.bounds.len(), 3);
+        assert!((low.overlap_proportion - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sync_shadow_settings_applies_presets_at_runtime() {
+        if std::env::var_os("OPENHERO_SHADOW_CASCADES").is_some() {
+            return;
+        }
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+
+        let mut game = crate::config::new_game(false);
+        game.menu.gameplay.shadow_distance = 140;
+        game.menu.gameplay.shadow_quality = 0; // Low
+        app.insert_resource(game);
+        app.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
+        app.insert_resource(viewer_lighting::LampShadowLimit(None));
+        app.add_systems(Update, sync_shadow_settings);
+
+        let sun = app
+            .world_mut()
+            .spawn((
+                DirectionalLight::default(),
+                directional_shadow_cascades(140.0),
+            ))
+            .id();
+
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<bevy::light::DirectionalLightShadowMap>()
+                .size,
+            1024
+        );
+        assert_eq!(
+            app.world()
+                .resource::<viewer_lighting::LampShadowLimit>()
+                .0,
+            Some(1)
+        );
+        assert_eq!(
+            app.world()
+                .get::<bevy::light::CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .len(),
+            3
+        );
+
+        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 1; // Medium
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<bevy::light::DirectionalLightShadowMap>()
+                .size,
+            1024
+        );
+        assert_eq!(
+            app.world()
+                .resource::<viewer_lighting::LampShadowLimit>()
+                .0,
+            Some(2)
+        );
+        assert_eq!(
+            app.world()
+                .get::<bevy::light::CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .len(),
+            4
+        );
+
+        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 2; // High
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<bevy::light::DirectionalLightShadowMap>()
+                .size,
+            2048
+        );
+        assert_eq!(
+            app.world()
+                .resource::<viewer_lighting::LampShadowLimit>()
+                .0,
+            Some(4)
+        );
+        assert_eq!(
+            app.world()
+                .get::<bevy::light::CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .len(),
+            4
+        );
+
+        // Switching back to Low and spawning a new DirectionalLight updates the new light too.
+        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 0;
+        let second_sun = app
+            .world_mut()
+            .spawn((
+                DirectionalLight::default(),
+                directional_shadow_cascades(140.0),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<bevy::light::CascadeShadowConfig>(second_sun)
+                .unwrap()
+                .bounds
+                .len(),
+            3
+        );
     }
 }

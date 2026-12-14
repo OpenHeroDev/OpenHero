@@ -12,6 +12,7 @@
     mesh_view_bindings as view_bindings,
     mesh_view_types,
     pbr_types::PbrInput,
+    shadow_sampling,
     shadows,
 }
 
@@ -320,8 +321,91 @@ fn swtor_evaluate_local_lights(
     return total * min(1.0, 6.0 / max(reach, 1.0));
 }
 
-/// Fetches directional shadow visibility and smoothly fades it to `1.0` over
-/// the outer 22% of the farthest shadow cascade so distant shadows dissolve
+/// Computes SWTOR's screen-space shadow dither offset in texels with default
+/// offsets `(0, 0)` and dither multiplier `1.0`.
+fn swtor_shadow_dither_xy(frag_coord_xy: vec2<f32>) -> vec2<f32> {
+    let col = i32(floor(frag_coord_xy.x));
+    let row = i32(floor(frag_coord_xy.y));
+    let ix = (((3 * (row % 3) + 1 + col % 5) % 5) + 5) % 5;
+    let iy = (((3 * (col % 3) + 1 + row % 7) % 7) + 7) % 7;
+
+    var dx: f32 = 0.1;
+    if ix == 0 {
+        dx = -1.0;
+    } else if ix == 1 {
+        dx = 0.6;
+    } else if ix == 2 {
+        dx = -0.45;
+    } else if ix == 3 {
+        dx = 0.85;
+    }
+
+    var dy: f32 = -0.85;
+    if iy == 0 {
+        dy = 1.0;
+    } else if iy == 1 {
+        dy = 0.35;
+    } else if iy == 2 {
+        dy = -0.65;
+    } else if iy == 3 {
+        dy = -0.25;
+    } else if iy == 4 {
+        dy = 0.5;
+    } else if iy == 5 {
+        dy = 0.1;
+    }
+
+    return vec2<f32>(dx, dy) * 1.25;
+}
+
+/// Samples one directional shadow cascade with SWTOR's 7-tap screen-space
+/// dithered PCF kernel (4 outer + 3 inner taps weighted by `1/7`), matching
+/// character directional shadow filtering.
+fn swtor_sample_cascade_pcf7(
+    light_id: u32,
+    cascade_index: u32,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    let cascade = &(*light).cascades[cascade_index];
+    let texel_size = (*cascade).texel_size;
+
+    let normal_offset = (*light).shadow_normal_bias * texel_size * world_normal;
+    let depth_offset = (*light).shadow_depth_bias * (*light).direction_to_light;
+    let offset_pos = vec4<f32>(world_position.xyz + normal_offset + depth_offset, world_position.w);
+
+    let light_local = shadows::world_to_directional_light_local(light_id, cascade_index, offset_pos);
+    if light_local.w == 0.0 {
+        return 1.0;
+    }
+
+    let array_index = i32((*light).depth_texture_base_index + cascade_index);
+    let dither = swtor_shadow_dither_xy(frag_coord_xy);
+
+    let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let uv_texel = 1.0 / max(dims, vec2<f32>(1.0));
+    let base_uv = light_local.xy;
+    let depth = light_local.z;
+    let outer_center = base_uv + dither * uv_texel;
+    let inner_center = base_uv + (dither * 0.666) * uv_texel;
+    let r = uv_texel * 1.75;
+
+    var sum: f32 = 0.0;
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(outer_center + vec2<f32>( 0.91, -1.03) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(outer_center + vec2<f32>(-1.01, -0.95) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(outer_center + vec2<f32>( 0.94,  0.98) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(outer_center + vec2<f32>(-0.97,  0.92) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(inner_center + vec2<f32>( 0.95, -0.25) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(inner_center + vec2<f32>(-0.97,  0.20) * r, depth, array_index);
+    sum = sum + shadow_sampling::sample_shadow_map_hardware(inner_center, depth, array_index);
+    return sum * 0.14285714;
+}
+
+/// Fetches directional shadow visibility using SWTOR's 7-tap screen-space
+/// dithered PCF, smooth cascade overlap blending, and outer 22% distance
+/// fade-out over the farthest shadow cascade so distant shadows dissolve
 /// gradually instead of cutting off along a hard edge.
 fn swtor_fetch_directional_shadow(
     light_id: u32,
@@ -340,13 +424,33 @@ fn swtor_fetch_directional_shadow(
     if depth >= max_dist {
         return 1.0;
     }
-    let shadow = shadows::fetch_directional_shadow(
-        light_id,
-        world_position,
-        world_normal,
-        view_z,
-        frag_coord_xy,
-    );
+
+    var shadow: f32 = 1.0;
+    var c_idx: u32 = n_cascades;
+    for (var i: u32 = 0u; i < n_cascades; i = i + 1u) {
+        if depth < (*light).cascades[i].far_bound {
+            c_idx = i;
+            break;
+        }
+    }
+    if c_idx < n_cascades {
+        shadow = swtor_sample_cascade_pcf7(
+            light_id, c_idx, world_position, world_normal, frag_coord_xy,
+        );
+        let next_idx = c_idx + 1u;
+        if next_idx < n_cascades {
+            let this_far = (*light).cascades[c_idx].far_bound;
+            let next_near = (1.0 - (*light).cascades_overlap_proportion) * this_far;
+            if depth >= next_near {
+                let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
+                let next_s = swtor_sample_cascade_pcf7(
+                    light_id, next_idx, world_position, world_normal, frag_coord_xy,
+                );
+                shadow = mix(shadow, next_s, blend_t);
+            }
+        }
+    }
+
     let fade_start = max_dist * 0.78;
     let fade_t = smoothstep(fade_start, max_dist, depth);
     return mix(shadow, 1.0, fade_t);

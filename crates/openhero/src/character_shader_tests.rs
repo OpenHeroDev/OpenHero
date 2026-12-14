@@ -249,6 +249,8 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
 #define_import_path bevy_pbr::pbr_bindings
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
+@group(2) @binding(3) var normal_map_texture: texture_2d<f32>;
+@group(2) @binding(4) var normal_map_sampler: sampler;
 "#,
         ),
         (
@@ -340,6 +342,8 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         ("viewer/ice.wgsl", include_str!("../../viewer/src/ice.wgsl"), 1004),
         ("viewer/terrain_hms.wgsl", include_str!("../../viewer/src/terrain_hms.wgsl"), 1005),
         ("viewer/terrain_splat.wgsl", include_str!("../../viewer/src/terrain_splat.wgsl"), 1006),
+        ("viewer/water.wgsl", include_str!("../../viewer/src/water.wgsl"), 1007),
+        ("viewer/skydome.wgsl", include_str!("../../viewer/src/skydome.wgsl"), 1008),
         ("viewer/hologram.wgsl", include_str!("../../viewer/src/hologram.wgsl"), 109),
         ("viewer/force_ghost.wgsl", include_str!("../../viewer/src/force_ghost.wgsl"), 110),
     ];
@@ -406,6 +410,76 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             panic!("WGSL post-composite validation failed for {name}: {err:?}");
         }
     }
+
+    // Validate direct directional-shadow entrypoints from both lighting modules.
+    let shadow_probe_src = r#"
+#import bevy_pbr::forward_io::{VertexOutput, FragmentOutput}
+#import viewer::swtor_lighting::swtor_fetch_directional_shadow
+#import viewer::swtor_char_lighting::{SwtorLightingUniform, swtor_fetch_directional_shadow_ex}
+
+@fragment
+fn fragment(in: VertexOutput) -> FragmentOutput {
+    var out: FragmentOutput;
+    var u: SwtorLightingUniform;
+    u.cloud_flags = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+    let env_s = swtor_fetch_directional_shadow(0u, in.world_position, in.world_normal, -10.0, in.position.xy);
+    let char_s = swtor_fetch_directional_shadow_ex(0u, in.world_position, in.world_normal, -10.0, in.position.xy, u, false, 0u);
+    out.color = vec4<f32>(env_s, char_s, 0.0, 1.0);
+    return out;
+}
+"#;
+    let probe_id = test_asset_id(1009);
+    cache.set_shader(probe_id, Shader::from_wgsl(shadow_probe_src, "viewer/shadow_probe.wgsl"));
+    if let Err(err) = cache.get(0, probe_id, &[]) {
+        panic!("WGSL shadow probe validation failed: {err:?}");
+    }
+}
+
+#[test]
+fn shadow_wgsl_shaders_remove_far_cascade_loop_and_use_pcf7_filtering() {
+    let char_lighting_src = include_str!("../../viewer/src/swtor_char_lighting.wgsl");
+    assert!(
+        !char_lighting_src.contains("swtor_find_far_cascade_light"),
+        "swtor_char_lighting.wgsl must not contain the unused swtor_find_far_cascade_light search loop"
+    );
+    assert!(
+        !char_lighting_src.contains("has_far") && !char_lighting_src.contains("far_id"),
+        "swtor_fetch_directional_shadow_ex must not branch on unused far-cascade light variables"
+    );
+    assert!(
+        char_lighting_src.contains("fn swtor_sample_cascade_pcf7("),
+        "swtor_char_lighting.wgsl must keep 7-tap dithered PCF for primary cascades"
+    );
+
+    let lighting_src = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    assert!(
+        lighting_src.contains("fn swtor_shadow_dither_xy("),
+        "swtor_lighting.wgsl must define swtor_shadow_dither_xy"
+    );
+    assert!(
+        lighting_src.contains("fn swtor_sample_cascade_pcf7("),
+        "swtor_lighting.wgsl must define swtor_sample_cascade_pcf7"
+    );
+
+    let pcf7_body = lighting_src
+        .split("fn swtor_sample_cascade_pcf7(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("swtor_sample_cascade_pcf7 body in swtor_lighting.wgsl");
+    assert!(
+        pcf7_body.contains("swtor_shadow_dither_xy("),
+        "swtor_sample_cascade_pcf7 in swtor_lighting.wgsl must apply swtor_shadow_dither_xy"
+    );
+
+    let fetch_body = lighting_src
+        .split("fn swtor_fetch_directional_shadow(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("swtor_fetch_directional_shadow body in swtor_lighting.wgsl");
+    assert!(
+        fetch_body.contains("swtor_sample_cascade_pcf7("),
+        "swtor_fetch_directional_shadow in swtor_lighting.wgsl must route through swtor_sample_cascade_pcf7"
+    );
 }
 
 #[test]

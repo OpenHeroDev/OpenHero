@@ -351,16 +351,21 @@ fn main() {
             .after(MusicSet)
             .after(lip_sync),
     )
-    .add_systems(Update, sync_character_texture_options)
-    // Bevy packs every shadow-casting SpotLight into layers of the
-    // `directional_light_shadow_map_texture` 2D array. At the default 2048 px
-    // each layer costs 16 MB, so room transitions that reallocate 24+ layers
-    // spike VRAM by ~450 MB and trigger `OutOfMemory` on mid-range GPUs.
-    // 1024 px keeps the whole array under 64 MB while keeping crisp shadows.
-    .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
+    .add_systems(Update, sync_character_texture_options);
+    let game = new_game(shot.is_some());
+    let shadow_spec = game.menu.gameplay.shadow_quality_spec();
+    // Bevy packs shadow-casting SpotLight textures into layers of the shadow map array.
+    // The active Shadow Quality preset controls both the directional shadow map resolution
+    // and the nearby spot-light shadow budget (`LampShadowLimit`).
+    app.insert_resource(bevy::light::DirectionalLightShadowMap {
+        size: shadow_spec.shadow_map_size,
+    })
+    .insert_resource(viewer_lighting::LampShadowLimit(Some(
+        shadow_spec.lamp_shadows_near,
+    )))
     .insert_resource(Time::<Fixed>::from_hz(1000.0 / sim::TICK as f64))
     .insert_resource(ClearColor(Color::srgba(0.03, 0.05, 0.09, 0.0)))
-    .insert_resource(new_game(shot.is_some()))
+    .insert_resource(game)
     .add_systems(Startup, creator::ask_at_start)
     .init_resource::<Walk>()
     .init_resource::<area_switch::AreaGeneration>()
@@ -377,7 +382,7 @@ fn main() {
         Update,
         (
             story_start_progress,
-            scene_setup::sync_shadow_distance,
+            scene_setup::sync_shadow_settings,
         ),
     )
     .add_systems(Update, area_switch::cycle_for_testing)

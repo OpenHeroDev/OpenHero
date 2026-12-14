@@ -69,10 +69,10 @@ lamp_outer_angle 1.4
 
 # How many lamps near the camera cast shadows. Each one is a shadow
 # map redrawn every frame. `OPENHERO_LAMP_SHADOWS` overrides it.
-lamp_shadows_near 4
+lamp_shadows_near 2
 
 # How near a lamp must be to the camera to cast a shadow, in metres.
-lamp_shadow_reach 45.0
+lamp_shadow_reach 30.0
 
 # How far the camera's light clusters reach, in metres.
 cluster_far 250.0

@@ -27,6 +27,14 @@ use viewer::tune::{Lighting, Tunable, Tuned};
 #[derive(Resource, Default)]
 pub struct LightFocus(pub Option<(Vec3, bool)>);
 
+/// Overrides the maximum number of nearby spot lamps that cast shadows at
+/// runtime.
+///
+/// The graphics preset system updates this resource when the player changes
+/// the shadow quality option.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LampShadowLimit(pub Option<usize>);
+
 /// Overrides room lighting with a neutral three-point studio rig while the
 /// character creator is open.
 #[derive(Resource, Default)]
@@ -256,6 +264,7 @@ pub struct LightingPlugin;
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightFocus>()
+            .init_resource::<LampShadowLimit>()
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
             .init_resource::<CinematicLightData>()
@@ -1280,6 +1289,51 @@ pub fn has_outdoor_sun(lighting: &swtor_world::lighting::Lighting) -> bool {
     lighting.outdoor && (lighting.shadows || viewer::dir_to_bevy(lighting.toward()).y > 0.05)
 }
 
+/// Returns whether a room has outdoor sun or connects through portals to a
+/// room with outdoor sun.
+///
+/// Room names are compared case-insensitively across all portal hops with no
+/// hop limit.
+pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool {
+    let outdoor_rooms: std::collections::HashSet<String> = area_lighting
+        .zones
+        .iter()
+        .filter(|z| has_outdoor_sun(&z.zone.lighting))
+        .map(|z| z.zone.room.to_ascii_lowercase())
+        .collect();
+    if outdoor_rooms.is_empty() {
+        return false;
+    }
+    let start = room.to_ascii_lowercase();
+    if outdoor_rooms.contains(&start) {
+        return true;
+    }
+    if area_lighting.portals.is_empty() {
+        return false;
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(start.clone());
+    queue.push_back(start);
+    while let Some(curr) = queue.pop_front() {
+        for (key, neighbors) in &area_lighting.portals {
+            if !key.eq_ignore_ascii_case(&curr) {
+                continue;
+            }
+            for neighbor in neighbors {
+                let next = neighbor.to_ascii_lowercase();
+                if outdoor_rooms.contains(&next) {
+                    return true;
+                }
+                if visited.insert(next.clone()) {
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn environment_share(lighting: &swtor_world::lighting::Lighting) -> f32 {
     if has_outdoor_sun(lighting) {
         Lighting::current().outdoor_environment
@@ -1331,17 +1385,68 @@ pub fn lamps_to_shadow(mut lamps: Vec<(f32, Entity)>, count: usize, reach: f32) 
         .collect()
 }
 
-/// How many lamps are allowed shadows this frame. `OPENHERO_LAMP_SHADOWS` sets
-/// the count, which is how the leak is measured: the same room with and without
-/// shows what a lamp was lighting through a bulkhead.
-pub fn lamp_shadow_count() -> usize {
+/// Returns how many nearby spot lamps may cast shadows this frame.
+///
+/// An integer value in `OPENHERO_LAMP_SHADOWS` takes highest precedence.
+/// Otherwise a configured `LampShadowLimit` overrides the tuned
+/// `lamp_shadows_near` setting.
+pub fn lamp_shadow_count_with_limit(limit: Option<&LampShadowLimit>) -> usize {
     static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     let over = *OVERRIDE.get_or_init(|| {
         std::env::var("OPENHERO_LAMP_SHADOWS")
             .ok()
             .and_then(|value| value.trim().parse().ok())
     });
-    over.unwrap_or_else(|| Lighting::current().lamp_shadows_near)
+    over.or_else(|| limit.and_then(|l| l.0))
+        .unwrap_or_else(|| Lighting::current().lamp_shadows_near)
+}
+
+/// Returns how many nearby spot lamps may cast shadows using the environment
+/// override or the tuned `lamp_shadows_near` setting.
+pub fn lamp_shadow_count() -> usize {
+    lamp_shadow_count_with_limit(None)
+}
+
+const VIEW_FORWARD_BONUS_M: f32 = 10.0;
+
+/// Holds the candidate fields needed to rank nearby spot lamps for shadows.
+#[derive(Clone, Copy, Debug)]
+pub struct SpotShadowCandidate {
+    pub entity: Entity,
+    pub distance: f32,
+    pub active_score: f32,
+    pub was_caster: bool,
+    pub is_spot: bool,
+    pub casts_shadows: bool,
+}
+
+/// Selects up to `count` shadow-casting spot lamps within `reach` metres.
+///
+/// Non-spot lamps and lamps with `casts_shadows` set to `false` are excluded
+/// before ranking so they never consume shadow slots.
+pub fn select_spot_shadow_casters(
+    candidates: &[SpotShadowCandidate],
+    count: usize,
+    reach: f32,
+) -> Vec<Entity> {
+    if count == 0 || reach <= 0.0 {
+        return Vec::new();
+    }
+    const SHADOW_HYSTERESIS_M: f32 = 3.0;
+    const SHADOW_VIEW_BONUS_M: f32 = 6.0;
+    let mut ranked: Vec<(f32, Entity)> = candidates
+        .iter()
+        .filter(|c| c.is_spot && c.casts_shadows && c.distance <= reach)
+        .map(|c| {
+            let view_bonus = (c.distance - c.active_score).clamp(0.0, VIEW_FORWARD_BONUS_M)
+                * (SHADOW_VIEW_BONUS_M / VIEW_FORWARD_BONUS_M);
+            let score =
+                c.distance - view_bonus - if c.was_caster { SHADOW_HYSTERESIS_M } else { 0.0 };
+            (score, c.entity)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ranked.into_iter().take(count).map(|(_, e)| e).collect()
 }
 
 /// Default maximum distance in metres from the camera at which placed room
@@ -1386,6 +1491,7 @@ pub const DEFAULT_MAX_ACTIVE_LAMPS: usize = 96;
 pub fn shadow_near_lamps(
     time: Res<Time>,
     focus: Res<LightFocus>,
+    limit: Option<Res<LampShadowLimit>>,
     area_lighting: Option<Res<AreaLighting>>,
     transition: Option<Res<RoomTransition>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
@@ -1412,7 +1518,7 @@ pub fn shadow_near_lamps(
     mut candidates: Local<Vec<(f32, f32, f32, bool, Entity)>>,
     mut active_fades: Local<std::collections::HashMap<Entity, f32>>,
     mut casters: Local<std::collections::HashSet<Entity>>,
-    mut last_state: Local<Option<(Vec3, Vec3, Option<usize>, usize)>>,
+    mut last_state: Local<Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>>,
     mut cached_room_lower: Local<(Option<String>, Option<String>)>,
     mut last_lumens_scale: Local<f32>,
 ) {
@@ -1432,30 +1538,34 @@ pub fn shadow_near_lamps(
         .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
         .map(|z| z.zone.room.as_str());
     let lamp_count = lights.iter().len();
+    let count = lamp_shadow_count_with_limit(limit.as_deref());
+    let reach = Lighting::current().lamp_shadow_reach;
+    let reach_bits = reach.to_bits();
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
     if area_lighting.is_none() {
         *last_state = None;
     }
-    let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n)| n != lamp_count);
+    let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
-        || last_state.is_none_or(|(prev_pos, prev_fwd, prev_zone, _)| {
-            prev_zone != active_zone
-                || prev_pos.distance_squared(eye) >= 0.25
-                || prev_fwd.dot(forward) < 0.985
-        });
+        || last_state.is_none_or(
+            |(prev_pos, prev_fwd, prev_zone, _, prev_count, prev_reach)| {
+                prev_zone != active_zone
+                    || prev_pos.distance_squared(eye) >= 0.25
+                    || prev_fwd.dot(forward) < 0.985
+                    || prev_count != count
+                    || prev_reach != reach_bits
+            },
+        );
 
     if needs_reselect {
-        *last_state = Some((eye, forward, active_zone, lamp_count));
+        *last_state = Some((eye, forward, active_zone, lamp_count, count, reach_bits));
 
-        let count = lamp_shadow_count();
-        let reach = Lighting::current().lamp_shadow_reach;
         let active_reach = lamp_active_reach();
         active_fades.clear();
         casters.clear();
         candidates.clear();
 
         const ACTIVE_HYSTERESIS_M: f32 = 4.0;
-        const VIEW_FORWARD_BONUS_M: f32 = 10.0;
         // Lamps in rooms with no portal connection (when an area has no portal
         // data at all) fade out beyond short doorway reach. When an area has
         // `\engine\portal.p` doorways, the active room and all portal-connected
@@ -1552,29 +1662,28 @@ pub fn shadow_near_lamps(
             active_fades.insert(entity, dist_fade);
         }
         if count > 0 && reach > 0.0 {
-            const SHADOW_HYSTERESIS_M: f32 = 3.0;
-            const SHADOW_VIEW_BONUS_M: f32 = 6.0;
             // SWTOR gives a light node no cube shadows (it refuses the
             // `CubeShadows` property on lights), so only spot lamps, each one
             // shadow map, take the shadowed slots; a point lamp lights
             // without one.
             let spot_lamps: std::collections::HashSet<Entity> = lights
                 .iter()
-                .filter(|(_, _, spot, _, _, _)| spot.is_some())
+                .filter(|(_, _, spot, _, _, lamp)| spot.is_some() && lamp.casts_shadows)
                 .map(|(entity, ..)| entity)
                 .collect();
-            let mut ranked: Vec<(f32, Entity)> = candidates
+            let spot_candidates: Vec<SpotShadowCandidate> = candidates
                 .iter()
                 .filter(|&&(_, d, _, _, entity)| d <= reach && spot_lamps.contains(&entity))
-                .map(|&(active_score, d, _, was_caster, entity)| {
-                    let view_bonus = (d - active_score).clamp(0.0, VIEW_FORWARD_BONUS_M)
-                        * (SHADOW_VIEW_BONUS_M / VIEW_FORWARD_BONUS_M);
-                    let score = d - view_bonus - if was_caster { SHADOW_HYSTERESIS_M } else { 0.0 };
-                    (score, entity)
+                .map(|&(active_score, d, _, was_caster, entity)| SpotShadowCandidate {
+                    entity,
+                    distance: d,
+                    active_score,
+                    was_caster,
+                    is_spot: true,
+                    casts_shadows: true,
                 })
                 .collect();
-            ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-            casters.extend(ranked.into_iter().take(count).map(|(_, entity)| entity));
+            casters.extend(select_spot_shadow_casters(&spot_candidates, count, reach));
         }
 
         for (entity, _, spot, point, _, mut lamp) in &mut lights {
@@ -1960,6 +2069,7 @@ pub fn update_room_lighting(
 
     // Smoothly blend ambient fill.
     let outdoor_sun = has_outdoor_sun(&target.zone.lighting);
+    let outdoor_reachable = outdoor_sun || can_reach_outdoor_room(area_lighting, &target.zone.room);
     let interior_share = if outdoor_sun {
         1.0
     } else {
@@ -1994,7 +2104,7 @@ pub fn update_room_lighting(
     // Scrolling cloud shadows are evaluated per-fragment in `swtor_lighting.wgsl`
     // via `SwtorLightingUniform` + cloud/mask textures rather than scaling
     // `DirectionalLight.illuminance`.
-    let area_outdoor_sun = if !outdoor_sun {
+    let area_outdoor_sun = if !outdoor_sun && outdoor_reachable {
         area_lighting
             .zones
             .iter()
@@ -2014,7 +2124,7 @@ pub fn update_room_lighting(
             if (light.illuminance - desired_illum).abs() > 0.1 {
                 light.illuminance += (desired_illum - light.illuminance) * alpha;
             }
-            let wanted_shadows = tgt.shadows && light.illuminance > 5.0;
+            let wanted_shadows = outdoor_reachable && tgt.shadows && light.illuminance > 5.0;
             if light.shadow_maps_enabled != wanted_shadows {
                 light.shadow_maps_enabled = wanted_shadows;
             }
@@ -2621,6 +2731,428 @@ mod tests {
             indoor_npc.ramp.id(),
             outdoor_npc.ramp.id(),
             "NPCs in different rooms must not share the same ramp handle"
+        );
+    }
+
+    fn make_test_lighting(outdoor: bool, shadows: bool, polar: f32) -> swtor_world::lighting::Lighting {
+        let profile = swtor_world::lighting::Profile::read(
+            if outdoor { "outdoorTest" } else { "indoorTest" },
+            &format!(
+                "~0|4|10|is_outdoor|{}|24|cast_directional_shadows|{}|18|static_light_model|8|textured|11|light_polar|3|{polar}|",
+                if outdoor { "4|true" } else { "5|false" },
+                if shadows { "4|true" } else { "5|false" },
+            ),
+        )
+        .expect("valid test profile");
+        swtor_world::lighting::Lighting::of(&profile)
+    }
+
+    fn make_test_zone(
+        room: &str,
+        min: [f32; 3],
+        max: [f32; 3],
+        lighting: swtor_world::lighting::Lighting,
+    ) -> LoadedZone {
+        LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min,
+                max,
+                lighting: lighting.clone(),
+            },
+            room: room_light(&lighting, None, &[]),
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        }
+    }
+
+    fn make_test_lamp(room: &str, casts_shadows: bool) -> RoomLamp {
+        RoomLamp {
+            room: room.to_string(),
+            strength: 1.0,
+            falloff_inner_scale: 1.0,
+            authored_inner_angle: None,
+            authored_outer_angle: None,
+            restrict_to_room: true,
+            casts_shadows,
+            fade: 0.0,
+            target_fade: 0.0,
+        }
+    }
+
+    #[test]
+    fn lamp_shadow_limit_overrides_tuning_default() {
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        assert_eq!(lamp_shadow_count_with_limit(None), Lighting::current().lamp_shadows_near);
+        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))), Lighting::current().lamp_shadows_near);
+        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(1)))), 1);
+        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(4)))), 4);
+    }
+
+    #[test]
+    fn select_spot_shadow_casters_excludes_non_shadow_casting_and_point_lamps() {
+        let e = Entity::from_bits;
+        let candidates = vec![
+            SpotShadowCandidate {
+                entity: e(1),
+                distance: 2.0,
+                active_score: 2.0,
+                was_caster: false,
+                is_spot: true,
+                casts_shadows: false,
+            },
+            SpotShadowCandidate {
+                entity: e(2),
+                distance: 3.0,
+                active_score: 3.0,
+                was_caster: false,
+                is_spot: false,
+                casts_shadows: true,
+            },
+            SpotShadowCandidate {
+                entity: e(3),
+                distance: 5.0,
+                active_score: 5.0,
+                was_caster: false,
+                is_spot: true,
+                casts_shadows: true,
+            },
+            SpotShadowCandidate {
+                entity: e(4),
+                distance: 7.0,
+                active_score: 7.0,
+                was_caster: false,
+                is_spot: true,
+                casts_shadows: true,
+            },
+            SpotShadowCandidate {
+                entity: e(5),
+                distance: 9.0,
+                active_score: 9.0,
+                was_caster: false,
+                is_spot: true,
+                casts_shadows: true,
+            },
+            SpotShadowCandidate {
+                entity: e(6),
+                distance: 35.0,
+                active_score: 35.0,
+                was_caster: false,
+                is_spot: true,
+                casts_shadows: true,
+            },
+        ];
+
+        let selected = select_spot_shadow_casters(&candidates, 2, 30.0);
+        assert_eq!(selected, vec![e(3), e(4)]);
+    }
+
+    #[test]
+    fn shadow_near_lamps_excludes_non_shadow_spots_and_updates_on_limit_change() {
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        Lighting::publish(Lighting::default());
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
+        app.insert_resource(LightFocus(Some((Vec3::ZERO, false))));
+        app.insert_resource(LampShadowLimit(Some(2)));
+        app.add_systems(Update, shadow_near_lamps);
+
+        app.world_mut().spawn((
+            MainCamera,
+            GlobalTransform::from(Transform::IDENTITY),
+        ));
+
+        let no_shadow_spot = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -2.0)),
+                SpotLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", false),
+            ))
+            .id();
+        let point_lamp = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
+                PointLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", true),
+            ))
+            .id();
+        let spot_near = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -4.0)),
+                SpotLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", true),
+            ))
+            .id();
+        let spot_mid = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -6.0)),
+                SpotLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", true),
+            ))
+            .id();
+        let spot_third = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -8.0)),
+                SpotLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", true),
+            ))
+            .id();
+        let spot_beyond_reach = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -35.0)),
+                SpotLight::default(),
+                Visibility::Inherited,
+                make_test_lamp("room_a", true),
+            ))
+            .id();
+
+        app.update();
+
+        assert!(
+            !app.world()
+                .get::<SpotLight>(no_shadow_spot)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert!(
+            !app.world()
+                .get::<PointLight>(point_lamp)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert!(
+            app.world()
+                .get::<SpotLight>(spot_near)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert!(
+            app.world()
+                .get::<SpotLight>(spot_mid)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert!(
+            !app.world()
+                .get::<SpotLight>(spot_third)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert!(
+            !app.world()
+                .get::<SpotLight>(spot_beyond_reach)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+
+        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(3);
+        app.update();
+
+        assert!(
+            app.world()
+                .get::<SpotLight>(spot_third)
+                .unwrap()
+                .shadow_maps_enabled,
+            "increasing LampShadowLimit must immediately enable the third shadow-casting spot"
+        );
+        assert!(
+            !app.world()
+                .get::<SpotLight>(no_shadow_spot)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+
+        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(1);
+        app.update();
+
+        let enabled_count = [spot_near, spot_mid, spot_third]
+            .into_iter()
+            .filter(|&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
+            .count();
+        assert_eq!(enabled_count, 1, "decreasing LampShadowLimit must immediately drop extra shadow maps");
+    }
+
+    #[test]
+    fn can_reach_outdoor_room_handles_direct_multihop_and_isolated_rooms() {
+        let outdoor = make_test_lighting(true, true, 135.0);
+        let indoor = make_test_lighting(false, false, 175.0);
+
+        let mut area_lighting = AreaLighting {
+            lighting: outdoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_test_zone("courtyard", [-50.0, -5.0, -50.0], [50.0, 20.0, 50.0], outdoor),
+                make_test_zone("foyer", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("hallway", [85.0, -5.0, -10.0], [105.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("bunker", [200.0, -5.0, -10.0], [220.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("vault", [225.0, -5.0, -10.0], [245.0, 10.0, 10.0], indoor),
+            ],
+            portals: std::collections::HashMap::new(),
+            sky_anchors: std::collections::HashMap::new(),
+        };
+
+        assert!(can_reach_outdoor_room(&area_lighting, "courtyard"));
+        assert!(!can_reach_outdoor_room(&area_lighting, "foyer"));
+        assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
+
+        area_lighting.portals.insert(
+            "Courtyard".to_string(),
+            ["foyer".to_string()].into_iter().collect(),
+        );
+        area_lighting.portals.insert(
+            "Foyer".to_string(),
+            ["courtyard".to_string(), "Hallway".to_string()]
+                .into_iter()
+                .collect(),
+        );
+        area_lighting.portals.insert(
+            "hallway".to_string(),
+            ["foyer".to_string()].into_iter().collect(),
+        );
+        area_lighting.portals.insert(
+            "bunker".to_string(),
+            ["vault".to_string()].into_iter().collect(),
+        );
+        area_lighting.portals.insert(
+            "vault".to_string(),
+            ["bunker".to_string()].into_iter().collect(),
+        );
+
+        assert!(can_reach_outdoor_room(&area_lighting, "courtyard"));
+        assert!(can_reach_outdoor_room(&area_lighting, "foyer"));
+        assert!(can_reach_outdoor_room(&area_lighting, "FOYER"));
+        assert!(can_reach_outdoor_room(&area_lighting, "hallway"));
+        assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
+        assert!(!can_reach_outdoor_room(&area_lighting, "vault"));
+    }
+
+    #[test]
+    fn update_room_lighting_disables_and_restores_directional_shadows_by_portal_reachability() {
+        Lighting::publish(Lighting::default());
+
+        let outdoor = make_test_lighting(true, true, 135.0);
+        let indoor = make_test_lighting(false, false, 175.0);
+
+        let mut portals = std::collections::HashMap::new();
+        portals.insert(
+            "courtyard".to_string(),
+            ["foyer".to_string()].into_iter().collect(),
+        );
+        portals.insert(
+            "foyer".to_string(),
+            ["courtyard".to_string()].into_iter().collect(),
+        );
+        portals.insert(
+            "bunker".to_string(),
+            ["vault".to_string()].into_iter().collect(),
+        );
+        portals.insert(
+            "vault".to_string(),
+            ["bunker".to_string()].into_iter().collect(),
+        );
+
+        let area_lighting = AreaLighting {
+            lighting: outdoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_test_zone("courtyard", [-20.0, -5.0, -20.0], [20.0, 20.0, 20.0], outdoor),
+                make_test_zone("foyer", [40.0, -5.0, -10.0], [60.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("bunker", [140.0, -5.0, -10.0], [160.0, 10.0, 10.0], indoor),
+            ],
+            portals,
+            sky_anchors: std::collections::HashMap::new(),
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
+        app.insert_resource(ClearColor::default());
+        app.insert_resource(LightFocus(Some((Vec3::new(50.0, 0.0, 0.0), false))));
+        app.insert_resource(area_lighting);
+        app.insert_resource(RoomTransition {
+            active_zone: None,
+            active_sky: None,
+            lut_blend: 0.0,
+            active_rim: 0.0,
+        });
+        app.add_systems(Update, update_room_lighting);
+
+        app.world_mut().spawn((MainCamera, AmbientLight::default()));
+        let dir_light = app
+            .world_mut()
+            .spawn((
+                RoomLightSlot(0),
+                DirectionalLight {
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::default(),
+            ))
+            .id();
+
+        app.update();
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(dir_light)
+                .unwrap()
+                .shadow_maps_enabled,
+            "portal-connected indoor foyer should preserve outdoor sun shadow maps"
+        );
+
+        app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(150.0, 0.0, 0.0), false));
+        app.update();
+        assert!(
+            !app.world()
+                .get::<DirectionalLight>(dir_light)
+                .unwrap()
+                .shadow_maps_enabled,
+            "isolated indoor bunker must disable directional shadow maps"
+        );
+
+        app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(0.0, 0.0, 0.0), false));
+        app.update();
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(dir_light)
+                .unwrap()
+                .shadow_maps_enabled,
+            "returning to the outdoor courtyard must restore directional shadow maps"
         );
     }
 }

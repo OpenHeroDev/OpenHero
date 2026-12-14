@@ -214,6 +214,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, bevy_char_sheet: bool) -> u64
     g.menu.gameplay.cloth_physics.hash(&mut h);
     bevy_char_sheet.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
+    g.menu.gameplay.shadow_quality_name().hash(&mut h);
     g.menu.gameplay.shadow_distance.hash(&mut h);
     kb.mouse_speed.to_bits().hash(&mut h);
     pad.look_speed.to_bits().hash(&mut h);
@@ -259,6 +260,7 @@ pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud
         cloth_physics: g.menu.gameplay.cloth_physics,
         bevy_char_sheet,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),
+        shadow_quality: g.menu.gameplay.shadow_quality_name().to_string(),
         shadow_distance: f64::from(g.menu.gameplay.shadow_distance),
         mouse_speed: f64::from(kb.mouse_speed),
         stick_speed: f64::from(pad.look_speed),

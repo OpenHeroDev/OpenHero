@@ -615,6 +615,14 @@ pub(super) fn drain_hud_commands(
                             game.menu.gameplay.prop_detail = i;
                         }
                     }
+                    "openhero_shadow_quality" => {
+                        if let Some(i) = input::options::SHADOW_QUALITY.iter().position(|p| {
+                            p.name.eq_ignore_ascii_case(val) || p.key.eq_ignore_ascii_case(val)
+                        }) {
+                            game.menu.gameplay.shadow_quality = i;
+                            crate::config::save_gameplay(game);
+                        }
+                    }
                     "openhero_shadow_distance" => {
                         if let Ok(v) = val.parse::<f32>()
                             && v.is_finite()
