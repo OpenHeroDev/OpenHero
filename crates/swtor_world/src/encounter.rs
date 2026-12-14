@@ -577,6 +577,7 @@ mod tests {
                     id: 1,
                     position,
                     rotation: [0.0; 3],
+                    properties: String::new(),
                 }],
             }],
             name: "Fixture".into(),

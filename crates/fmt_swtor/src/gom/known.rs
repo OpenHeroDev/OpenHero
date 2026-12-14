@@ -2163,6 +2163,11 @@ pub const NPP_MOVEMENT_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec8;
 pub const NPP_ARMOR_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec9;
 pub const SPN_ENTRY_ANIMATION: u64 = 0x4000_0029_d8fc_e7f9;
 pub const SPN_IDLE_ANIMATION_INDICES: u64 = 0x4000_0040_727d_7741;
+pub const SPN_HAS_PATH: u64 = 0x4000_0002_aa61_0b6a;
+pub const SPN_PATH_LIST: u64 = 0x4000_0002_aa61_0b70;
+pub const SPN_NPC_PATH_SPEED: u64 = 0x4000_0005_da8c_9272;
+pub const SPN_WANDER_PACKAGE: u64 = 0x4000_0009_b2f1_07c2;
+pub const SPN_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a23;
 
 /// Voice, armor, and movement soundset overrides decoded from an `npp.*` record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2559,6 +2564,48 @@ pub struct PatrolPoint {
     pub hydra_id: Option<u64>,
 }
 
+/// Traversal style of a `pth.*` patrol path (`pthPathTraversalStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathTraversalStyle {
+    Forward,
+    Backward,
+    Patrol,
+    Circuit,
+    Random,
+}
+
+impl PathTraversalStyle {
+    pub fn from_enum(v: i64) -> Self {
+        match v {
+            1 => Self::Forward,
+            2 => Self::Backward,
+            3 => Self::Patrol,
+            4 => Self::Circuit,
+            5 => Self::Random,
+            _ => Self::Forward,
+        }
+    }
+}
+
+/// Movement speed of a spawner along a patrol path (`spnNpcPathSpeed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSpeed {
+    Slow,
+    Normal,
+    Fast,
+}
+
+impl PathSpeed {
+    pub fn from_enum(v: i64) -> Self {
+        match v {
+            1 => Self::Slow,
+            2 => Self::Normal,
+            3 => Self::Fast,
+            _ => Self::Slow,
+        }
+    }
+}
+
 /// Decoded `pth.*` NPC patrol path record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PatrolPathRecord {
@@ -2567,6 +2614,12 @@ pub struct PatrolPathRecord {
 }
 
 impl PatrolPathRecord {
+    /// Returns the decoded [`PathTraversalStyle`], defaulting to `Forward`.
+    pub fn traversal(&self) -> PathTraversalStyle {
+        self.traversal_style
+            .map_or(PathTraversalStyle::Forward, PathTraversalStyle::from_enum)
+    }
+
     pub fn from_fields(f: &Fields) -> Self {
         let mut out = Self::default();
         for field in &f.fields {

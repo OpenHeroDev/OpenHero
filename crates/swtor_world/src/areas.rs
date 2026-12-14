@@ -538,6 +538,7 @@ pub fn add_team_start(area: &mut Area, spawners: &[crate::spawners::Spawner]) ->
             id: 0,
             position: start.position.map(|m| m / GR2_TO_METRES),
             rotation: [0.0; 3],
+            properties: String::new(),
         }],
     });
     Some(start.name.clone())
@@ -628,6 +629,7 @@ pub fn set_spawn_point(area: &mut Area, point: &TaxiPoint) {
                     point.position[2],
                 ],
                 rotation: point.rotation.map(f32::to_radians),
+                properties: String::new(),
             }],
         },
     );
@@ -908,6 +910,7 @@ mod tests {
                 id: 2,
                 position: [0.0; 3],
                 rotation: [0.0; 3],
+                properties: String::new(),
             }],
         });
         assert!(area_in_play(Some(&area)));
@@ -930,6 +933,7 @@ mod tests {
                     id: 2,
                     position: [12.0, 1.5, -3.0],
                     rotation: [0.0, std::f32::consts::FRAC_PI_2, 0.0],
+                    properties: String::new(),
                 }],
             }],
             name: "ship".into(),

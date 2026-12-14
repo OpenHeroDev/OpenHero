@@ -300,10 +300,11 @@ impl PrototypeCatalog {
                         | "dis"
                         | "world"
                         | "cdx"
-                        // Map note templates and taxi terminals: the taxi
-                        // network (`crate::taxi`).
+                        // Map note templates, taxi terminals, and patrol paths
+                        // (`crate::taxi`, `crate::patrols`).
                         | "mpn"
                         | "tax"
+                        | "pth"
                 ) || (abilities
                     && matches!(node.kind(), "abl" | "epp" | "apc" | "apn"))
                     || (node.kind() == "dynamic"

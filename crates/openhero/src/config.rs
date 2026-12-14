@@ -314,6 +314,7 @@ pub(crate) fn place_foes(game: &mut Game, walk: &mut Walk, centre: Vec3) -> Vec<
                     ..Default::default()
                 },
                 moving: false,
+                ..Default::default()
             },
         );
         placed.push(id);

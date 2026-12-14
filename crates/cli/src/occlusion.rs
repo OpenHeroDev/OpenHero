@@ -918,6 +918,7 @@ mod tests {
             position: [1.0, 2.0, 3.0],
             // A quarter turn about the vertical.
             rotation: [0.0, 90.0, 0.0],
+            properties: String::new(),
         };
         let pose = pose(&area(vec![place]), None, None, None).unwrap();
         // Metres, and the camera's own height above the path's point, from

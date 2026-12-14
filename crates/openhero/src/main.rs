@@ -515,6 +515,7 @@ fn main() {
             grass::stream,
             animate_water,
             move_on_paths,
+            step_npc_patrols,
             stream_area_npcs,
             assign_npc_room_lighting,
             track_npc_rooms.after(assign_npc_room_lighting),

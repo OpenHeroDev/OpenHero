@@ -2429,12 +2429,26 @@ pub(crate) fn step(
                     ..Default::default()
                 };
                 fw.moving = false;
+                fw.walking = false;
+                fw.facing_yaw = None;
             } else if delta.length_squared() < 1e-6 && fw.motion.grounded {
                 // Stationary grounded enemy: skip redundant capsule collision sweep.
                 fw.moving = false;
+                fw.walking = false;
             } else {
                 collision.step(body, &mut fw.motion, bevy_to_area(delta), time.delta_secs());
                 fw.moving = Vec3::new(delta.x, 0.0, delta.z).length() > 0.02;
+                if fw.moving {
+                    fw.facing_yaw = Some(targeting::face_yaw(
+                        was.map(|v| v as f32),
+                        u.position.map(|v| v as f32),
+                    ));
+                }
+                fw.walking = u.target.is_none()
+                    && u.brain
+                        .as_ref()
+                        .and_then(|b| b.patrol.as_ref())
+                        .is_some_and(|p| p.walk_speed < u.speed);
                 let feet = area_to_bevy(fw.motion.feet);
                 u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
             }
@@ -3006,6 +3020,15 @@ pub(crate) fn sync(
             t.rotation = Quat::from_rotation_y(
                 -targeting::face_yaw(to(u.position), to(goal.position)) + turn,
             );
+        } else if u.alive()
+            && let Some(yaw) = walk.foes.get(&u.id).and_then(|fw| fw.facing_yaw)
+        {
+            let turn = if skinned.is_some() {
+                std::f32::consts::PI
+            } else {
+                0.0
+            };
+            t.rotation = Quat::from_rotation_y(-yaw + turn);
         }
         let colour = match state(&g.world, u) {
             State::Staggered => Color::srgb(0.55, 0.55, 0.6),

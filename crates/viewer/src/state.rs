@@ -240,6 +240,8 @@ pub struct Walk {
 pub struct FoeWalk {
     pub motion: crate::collision::Motion,
     pub moving: bool,
+    pub walking: bool,
+    pub facing_yaw: Option<f32>,
 }
 
 impl Walk {

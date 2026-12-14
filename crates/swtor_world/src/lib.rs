@@ -47,6 +47,7 @@ pub mod names;
 pub mod occlusion;
 pub mod overlays;
 pub mod palette;
+pub mod patrols;
 pub mod pcs;
 pub mod placeables;
 pub mod preset;

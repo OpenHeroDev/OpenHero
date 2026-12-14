@@ -16,6 +16,104 @@ pub const SWTOR_LEASH_CM: i32 = 4_000;
 /// First-response delay on a fresh pull so the NPC turns and draws before casting.
 pub const SWTOR_PULL_DELAY_MS: Ms = 750;
 
+/// Traversal style for an NPC patrol route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolStyle {
+    Forward,
+    Backward,
+    Patrol,
+    Circuit,
+    Random,
+}
+
+/// One waypoint along a deterministic sim patrol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolWaypoint {
+    pub position: [i32; 3],
+    pub pause_ms: Ms,
+}
+
+/// Out-of-combat patrol state for a [`Brain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatrolState {
+    pub waypoints: Vec<PatrolWaypoint>,
+    pub style: PatrolStyle,
+    /// Movement speed in centimetres per tick (`5` = slow walk, `8` = normal, `12` = run).
+    pub walk_speed: i32,
+    pub index: usize,
+    pub dir: i8,
+    pub wait_until: Ms,
+    pub finished: bool,
+}
+
+impl PatrolState {
+    pub fn new(
+        waypoints: Vec<PatrolWaypoint>,
+        style: PatrolStyle,
+        walk_speed: i32,
+        start_index: usize,
+    ) -> Self {
+        let len = waypoints.len();
+        let index = if len == 0 { 0 } else { start_index.min(len - 1) };
+        let dir = if style == PatrolStyle::Backward { -1 } else { 1 };
+        Self {
+            waypoints,
+            style,
+            walk_speed: walk_speed.max(1),
+            index,
+            dir,
+            wait_until: 0,
+            finished: len < 2,
+        }
+    }
+
+    fn advance(&mut self, rng: &mut crate::Rng) {
+        let len = self.waypoints.len();
+        if len < 2 {
+            self.finished = true;
+            return;
+        }
+        match self.style {
+            PatrolStyle::Forward => {
+                if self.index + 1 < len {
+                    self.index += 1;
+                } else {
+                    self.finished = true;
+                }
+            }
+            PatrolStyle::Backward => {
+                if self.index > 0 {
+                    self.index -= 1;
+                } else {
+                    self.finished = true;
+                }
+            }
+            PatrolStyle::Patrol => {
+                if self.dir >= 0 {
+                    if self.index + 1 < len {
+                        self.index += 1;
+                    } else {
+                        self.dir = -1;
+                        self.index = len.saturating_sub(2);
+                    }
+                } else if self.index > 0 {
+                    self.index -= 1;
+                } else {
+                    self.dir = 1;
+                    self.index = 1.min(len - 1);
+                }
+            }
+            PatrolStyle::Circuit => {
+                self.index = (self.index + 1) % len;
+            }
+            PatrolStyle::Random => {
+                let pick = (rng.next_u64() as usize) % (len - 1);
+                self.index = if pick >= self.index { pick + 1 } else { pick };
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Brain {
     pub home: [i32; 3],
@@ -48,6 +146,8 @@ pub struct Brain {
     /// threat table says (SWTOR's taunts force their target for their
     /// effect's duration, 6 s).
     pub forced: Option<(EntityId, Ms)>,
+    /// Optional out-of-combat patrol or ambient wander route.
+    pub patrol: Option<PatrolState>,
 }
 
 impl Brain {
@@ -65,6 +165,7 @@ impl Brain {
             ready_at: 0,
             threat: vec![],
             forced: None,
+            patrol: None,
         }
     }
 
@@ -90,6 +191,7 @@ impl Brain {
             ready_at: 0,
             threat: vec![],
             forced: None,
+            patrol: None,
         }
     }
 
@@ -288,7 +390,10 @@ fn turn(w: &mut World, idx: usize) {
             });
         }
         if dist2(position, home) > 100 * 100 {
-            step_toward(w, id, position, home, speed);
+            if w.units[idx].brain.as_ref().and_then(|b| b.patrol.as_ref()).is_none() {
+                step_toward(w, id, position, home, speed);
+                return;
+            }
         } else {
             if hp < max_hp {
                 w.events.push(crate::Event::ReturnedHome {
@@ -298,6 +403,55 @@ fn turn(w: &mut World, idx: usize) {
                 });
             }
             w.units[idx].hp = max_hp;
+        }
+        let (patrol_step, returned_home) = {
+            let mut rng = std::mem::replace(&mut w.rng, crate::Rng(0));
+            let mut returned = false;
+            let res = if let Some(b) = &mut w.units[idx].brain
+                && let Some(p) = &mut b.patrol
+                && !p.finished
+                && !p.waypoints.is_empty()
+            {
+                let wp = p.waypoints[p.index];
+                b.home = wp.position;
+                let dx = (wp.position[0] - position[0]) as i64;
+                let dy = (wp.position[1] - position[1]) as i64;
+                let horiz2 = dx * dx + dy * dy;
+                if horiz2 <= 100 * 100 && hp < max_hp {
+                    returned = true;
+                }
+                if now < p.wait_until {
+                    None
+                } else if horiz2 <= 80 * 80 {
+                    if wp.pause_ms > 0 {
+                        p.wait_until = now + wp.pause_ms;
+                    }
+                    p.advance(&mut rng);
+                    None
+                } else {
+                    let step_speed = if horiz2 > 200 * 200 && hp < max_hp {
+                        speed
+                    } else {
+                        p.walk_speed
+                    };
+                    Some((wp.position, step_speed))
+                }
+            } else {
+                None
+            };
+            w.rng = rng;
+            (res, returned)
+        };
+        if returned_home {
+            w.units[idx].hp = max_hp;
+            w.events.push(crate::Event::ReturnedHome {
+                who: id,
+                hp,
+                max_hp,
+            });
+        }
+        if let Some((goal, step_speed)) = patrol_step {
+            step_toward(w, id, position, goal, step_speed);
         }
         return;
     };
@@ -414,5 +568,82 @@ mod tests {
         b.taunt(tank, 6_000);
         assert_eq!(b.highest_threat_target(Some(dps), |_| true), Some(tank));
         assert_eq!(b.forced, Some((tank, 6_000)), "the taunt holds for its 6 s");
+    }
+
+    #[test]
+    fn patrol_advances_through_waypoints_and_respects_pauses() {
+        use super::{Brain, PatrolState, PatrolStyle, PatrolWaypoint};
+        use crate::{Unit, World};
+        use play::EntityId;
+
+        let mut w = World::default();
+        let foe = EntityId(10);
+        let mut u = Unit::new(foe, 1_000, [0, 0, 0], true);
+        u.speed = 12;
+        let mut brain = Brain::swtor([0, 0, 0], vec![], 200, 0, None);
+        brain.patrol = Some(PatrolState::new(
+            vec![
+                PatrolWaypoint {
+                    position: [0, 0, 0],
+                    pause_ms: 0,
+                },
+                PatrolWaypoint {
+                    position: [200, 0, 0],
+                    pause_ms: 100,
+                },
+                PatrolWaypoint {
+                    position: [400, 0, 0],
+                    pause_ms: 0,
+                },
+            ],
+            PatrolStyle::Patrol,
+            10,
+            0,
+        ));
+        u.brain = Some(brain);
+        w.units.push(u);
+
+        // Step until arriving at waypoint 1 (200 cm away at 10 cm/tick: 120 cm in 12 ticks -> arrives on tick 13).
+        for _ in 0..14 {
+            w.step(&[]);
+        }
+        let pos_at_pause = w.unit(foe).unwrap().position[0];
+        assert!(pos_at_pause >= 120 && pos_at_pause <= 200, "pos={pos_at_pause}");
+        assert_eq!(w.unit(foe).unwrap().brain.as_ref().unwrap().patrol.as_ref().unwrap().index, 2);
+
+        // Next tick should be paused at waypoint 1.
+        w.step(&[]);
+        assert_eq!(w.unit(foe).unwrap().position[0], pos_at_pause);
+
+        // After pause expires (100 ms = 4 ticks), it walks to waypoint 2 and bounces back toward 1.
+        for _ in 0..25 {
+            w.step(&[]);
+        }
+        let p = w.unit(foe).unwrap().brain.as_ref().unwrap().patrol.as_ref().unwrap();
+        assert_eq!(p.dir, -1);
+        assert_eq!(p.index, 1);
+    }
+
+    #[test]
+    fn patrol_forward_finishes_and_circuit_loops() {
+        use super::{PatrolState, PatrolStyle, PatrolWaypoint};
+        let mut rng = crate::Rng(1);
+        let wps = vec![
+            PatrolWaypoint { position: [0, 0, 0], pause_ms: 0 },
+            PatrolWaypoint { position: [100, 0, 0], pause_ms: 0 },
+        ];
+        let mut fwd = PatrolState::new(wps.clone(), PatrolStyle::Forward, 5, 0);
+        fwd.advance(&mut rng);
+        assert_eq!(fwd.index, 1);
+        assert!(!fwd.finished);
+        fwd.advance(&mut rng);
+        assert!(fwd.finished);
+
+        let mut circ = PatrolState::new(wps, PatrolStyle::Circuit, 5, 0);
+        circ.advance(&mut rng);
+        assert_eq!(circ.index, 1);
+        circ.advance(&mut rng);
+        assert_eq!(circ.index, 0);
+        assert!(!circ.finished);
     }
 }

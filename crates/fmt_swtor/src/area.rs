@@ -236,6 +236,38 @@ pub struct PathPoint {
     pub position: [f32; 3],
     /// (pitch, yaw, roll) in radians.
     pub rotation: [f32; 3],
+    /// Key-value semicolon string (e.g. `WaypointTemplateId=1;holdtime=3;`).
+    pub properties: String,
+}
+
+impl PathPoint {
+    /// Looks up a `key=value;` entry from [`Self::properties`], matching `key` case-insensitively.
+    pub fn property(&self, key: &str) -> Option<&str> {
+        for part in self.properties.split(';') {
+            let Some((k, v)) = part.split_once('=') else {
+                continue;
+            };
+            if k.trim().eq_ignore_ascii_case(key) {
+                return Some(v.trim());
+            }
+        }
+        None
+    }
+
+    /// Returns `WaypointTemplateId` when present, which indexes into `pthPathPointsList`.
+    pub fn waypoint_template_id(&self) -> Option<i64> {
+        self.property("WaypointTemplateId")?.parse().ok()
+    }
+
+    /// Returns `holdtime` in seconds when present.
+    pub fn hold_time_secs(&self) -> Option<f32> {
+        self.property("holdtime")?.parse().ok()
+    }
+
+    /// Returns `speed` when present.
+    pub fn speed(&self) -> Option<f32> {
+        self.property("speed")?.parse().ok()
+    }
 }
 
 /// Section `index` of an `area.dat`, as stored: the nine offsets after the
@@ -507,15 +539,18 @@ fn read_paths(r: &R, start: usize, end: usize) -> Result<Vec<Path>, Error> {
             i += 24;
             let len = r.u32(i)? as usize;
             i += 4;
-            r.get(i, len)?;
+            let raw_props = r.get(i, len)?;
             i += len;
             if i > end {
                 return Err(Error::Short { at: i });
             }
+            let trimmed = raw_props.split(|b| *b == 0).next().unwrap_or(&[]);
+            let properties = String::from_utf8_lossy(trimmed).into_owned();
             points.push(PathPoint {
                 id: point_id,
                 position,
                 rotation,
+                properties,
             });
         }
         paths.push(Path {
@@ -898,6 +933,7 @@ mod tests {
                 id: 1,
                 position: [0.0; 3],
                 rotation: [0.0; 3],
+                properties: String::new(),
             }],
         };
         let a = Area {
@@ -923,6 +959,7 @@ mod tests {
                 id: 1,
                 position: [0.0; 3],
                 rotation: [0.0; 3],
+                properties: String::new(),
             }],
         };
         let a = Area {
@@ -1020,5 +1057,51 @@ mod tests {
             vec!["station_north_hall", "station_south_hall"]
         );
         assert_eq!(meta.scheme.as_deref(), Some("quarter_corp"));
+    }
+
+    #[test]
+    fn reads_path_point_properties() {
+        let mut f = vec![];
+        string(&mut f, AREA_SIGNATURE);
+        let offs_at = f.len();
+        f.extend([0u8; 36]);
+        let mut offs = [0u32; 9];
+        offs[0] = f.len() as u32;
+        f.extend(0u32.to_le_bytes());
+        offs[1] = f.len() as u32;
+        f.extend(0u32.to_le_bytes());
+        offs[2] = f.len() as u32;
+        f.extend(1u32.to_le_bytes());
+        f.extend(42u64.to_le_bytes());
+        string(&mut f, "patrol_a");
+        string(&mut f, "pth.test.patrol_a");
+        for c in [1.0f32, 0.0, 0.0, 1.0] {
+            f.extend(c.to_le_bytes());
+        }
+        f.extend([0, 0]);
+        f.extend(1u32.to_le_bytes());
+        f.extend(42u64.to_le_bytes());
+        f.extend(101u64.to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0, 0.0, 0.5, 0.0] {
+            f.extend(v.to_le_bytes());
+        }
+        string(&mut f, "WaypointTemplateId=1;holdtime=3;speed=0.1;");
+        for o in offs.iter_mut().take(8).skip(3) {
+            *o = f.len() as u32;
+        }
+        offs[8] = f.len() as u32;
+        f.extend(9u64.to_le_bytes());
+        string(&mut f, "test_area");
+        for (k, o) in offs.iter().enumerate() {
+            f[offs_at + k * 4..offs_at + k * 4 + 4].copy_from_slice(&o.to_le_bytes());
+        }
+
+        let area = read_area(&f).unwrap();
+        let pt = &area.paths[0].points[0];
+        assert_eq!(pt.properties, "WaypointTemplateId=1;holdtime=3;speed=0.1;");
+        assert_eq!(pt.waypoint_template_id(), Some(1));
+        assert_eq!(pt.hold_time_secs(), Some(3.0));
+        assert_eq!(pt.speed(), Some(0.1));
+        assert_eq!(pt.property("missing"), None);
     }
 }

@@ -139,6 +139,14 @@ impl Plugin for BodiesPlugin {
 #[derive(Component)]
 pub struct AreaNpc;
 
+/// Locomotion state for friendly or neutral area NPCs that move without a
+/// `sim::Unit` body.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct NpcLocomotion {
+    pub moving: bool,
+    pub walking: bool,
+}
+
 /// Default dressed player character when `OPENHERO_PLAYER` is not set and
 /// the character creator has not saved a character yet.
 pub const DEFAULT_PLAYER_MODEL: &str = "npc.companion.sith_warrior.vette";
@@ -4260,6 +4268,7 @@ pub fn animate_skinned_bodies(
         &Transform,
         &GlobalTransform,
         Option<&mut driven::Driven>,
+        Option<&NpcLocomotion>,
     )>,
     mut transforms: Query<&mut Transform, Without<SkinnedBody>>,
     area: Option<Res<AreaMaterials>>,
@@ -4308,7 +4317,7 @@ pub fn animate_skinned_bodies(
     let mut actor_positions: std::collections::HashMap<Entity, Vec3> =
         std::collections::HashMap::new();
     let mut player_entity: Option<Entity> = None;
-    for (entity, _, sim, visibility, transform, _, _) in bodies.iter() {
+    for (entity, _, sim, visibility, transform, _, _, _) in bodies.iter() {
         if matches!(*visibility, Visibility::Hidden) {
             continue;
         }
@@ -4341,7 +4350,7 @@ pub fn animate_skinned_bodies(
     // Each body type's skeleton is posed once a frame, and once more for the
     // body that speaks; every body of that type shares the pose.
     let mut posed: Vec<PosedBody> = Vec::new();
-    for (entity, mut body, sim, visibility, transform, _global, mut driven) in &mut bodies {
+    for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies {
         // A hidden test body waits its turn; posing it would only cost time.
         stats.bodies += 1;
         if matches!(*visibility, Visibility::Hidden) {
@@ -4363,17 +4372,21 @@ pub fn animate_skinned_bodies(
             continue;
         }
         let t_body = std::time::Instant::now();
-        let foe_moving = sim
-            .and_then(|b| walk.foes.get(&b.0))
-            .is_some_and(|fw| fw.moving);
+        let (npc_moving, npc_walking) = if let Some(fw) = sim.and_then(|b| walk.foes.get(&b.0)) {
+            (fw.moving, fw.walking)
+        } else if let Some(loco) = npc_loco {
+            (loco.moving, loco.walking)
+        } else {
+            (false, false)
+        };
         let target = if player && !in_cutscene {
             // Against the drawn body's yaw: in the classic camera the body
             // turns to the way it moves, so it runs straight ahead (or backs
             // straight away) rather than side-stepping.
             locomotion_weights(game.movement, game.body_yaw, !game.walking)
-        } else if foe_moving && !in_cutscene {
-            // A foe faces where it goes, so it runs straight ahead.
-            locomotion_weights((0.0, 1.0), 0.0, true)
+        } else if npc_moving && !in_cutscene {
+            // An NPC faces where it goes, so it walks or runs straight ahead.
+            locomotion_weights((0.0, 1.0), 0.0, !npc_walking)
         } else {
             idle_weights()
         };
@@ -4766,8 +4779,8 @@ pub fn animate_skinned_bodies(
                 }
             } else {
                 swtor_world::driver::Motion {
-                    moving: foe_moving,
-                    running: foe_moving,
+                    moving: npc_moving,
+                    running: npc_moving && !npc_walking,
                     ..Default::default()
                 }
             };

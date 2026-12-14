@@ -79,6 +79,231 @@ pub(crate) fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut
     }
 }
 
+/// Resolved creature patrol and ambient wander routes for the current area.
+#[derive(Resource, Default)]
+pub(crate) struct AreaNpcPatrols(pub(crate) Vec<swtor_world::patrols::NpcPatrolRoute>);
+
+/// Per-entity patrol state for friendly/neutral `AreaNpc` entities without a `sim::Unit`.
+#[derive(Component)]
+pub(crate) struct NpcPatrol {
+    pub(crate) waypoints: Vec<swtor_world::patrols::PatrolWaypoint>,
+    pub(crate) style: fmt_swtor::gom::known::PathTraversalStyle,
+    pub(crate) speed_mps: f32,
+    pub(crate) walking: bool,
+    pub(crate) index: usize,
+    pub(crate) dir: i8,
+    pub(crate) pause_remaining: f32,
+    pub(crate) finished: bool,
+    pub(crate) motion: viewer::collision::Motion,
+    pub(crate) stuck_secs: f32,
+    pub(crate) rng_state: u32,
+}
+
+impl NpcPatrol {
+    pub(crate) fn from_route(
+        route: &swtor_world::patrols::NpcPatrolRoute,
+        start_pos: [f32; 3],
+    ) -> Self {
+        use fmt_swtor::gom::known::{PathSpeed, PathTraversalStyle};
+        let (speed_mps, walking) = match route.speed {
+            PathSpeed::Slow => (1.8, true),
+            PathSpeed::Normal => (3.2, true),
+            PathSpeed::Fast => (5.5, false),
+        };
+        let len = route.waypoints.len();
+        let index = if len == 0 {
+            0
+        } else {
+            route.start_index.min(len - 1)
+        };
+        let dir = if route.style == PathTraversalStyle::Backward {
+            -1
+        } else {
+            1
+        };
+        let seed = ((start_pos[0].to_bits() ^ start_pos[2].to_bits()) | 1) as u32;
+        Self {
+            waypoints: route.waypoints.clone(),
+            style: route.style,
+            speed_mps,
+            walking,
+            index,
+            dir,
+            pause_remaining: 0.0,
+            finished: len < 2,
+            motion: viewer::collision::Motion {
+                feet: bevy_to_area(Vec3::from(start_pos)),
+                ..Default::default()
+            },
+            stuck_secs: 0.0,
+            rng_state: seed,
+        }
+    }
+
+    fn advance(&mut self) {
+        use fmt_swtor::gom::known::PathTraversalStyle;
+        let len = self.waypoints.len();
+        if len < 2 {
+            self.finished = true;
+            return;
+        }
+        match self.style {
+            PathTraversalStyle::Forward => {
+                if self.index + 1 < len {
+                    self.index += 1;
+                } else {
+                    self.finished = true;
+                }
+            }
+            PathTraversalStyle::Backward => {
+                if self.index > 0 {
+                    self.index -= 1;
+                } else {
+                    self.finished = true;
+                }
+            }
+            PathTraversalStyle::Patrol => {
+                if self.dir >= 0 {
+                    if self.index + 1 < len {
+                        self.index += 1;
+                    } else {
+                        self.dir = -1;
+                        self.index = len.saturating_sub(2);
+                    }
+                } else if self.index > 0 {
+                    self.index -= 1;
+                } else {
+                    self.dir = 1;
+                    self.index = 1.min(len - 1);
+                }
+            }
+            PathTraversalStyle::Circuit => {
+                self.index = (self.index + 1) % len;
+            }
+            PathTraversalStyle::Random => {
+                self.rng_state = self
+                    .rng_state
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let pick = (self.rng_state as usize) % (len - 1);
+                self.index = if pick >= self.index { pick + 1 } else { pick };
+            }
+        }
+    }
+}
+
+pub(crate) fn attach_npc_patrol(
+    commands: &mut Commands,
+    entity: Entity,
+    spawner: &viewer::model::Spawner,
+    patrols: &[swtor_world::patrols::NpcPatrolRoute],
+) {
+    if let Some(route) = swtor_world::patrols::match_spawner_patrol(patrols, spawner) {
+        commands.entity(entity).insert((
+            NpcPatrol::from_route(route, spawner.position),
+            viewer_bodies::NpcLocomotion::default(),
+        ));
+    }
+}
+
+/// Steps friendly and neutral patrolling NPCs along their resolved routes.
+pub(crate) fn step_npc_patrols(
+    time: Res<Time>,
+    game: Res<Game>,
+    mut walk: Option<ResMut<Walk>>,
+    camera: Query<&Transform, (With<MainCamera>, Without<NpcPatrol>)>,
+    mut npcs: Query<
+        (
+            &mut NpcPatrol,
+            &mut Transform,
+            &mut viewer_bodies::NpcLocomotion,
+        ),
+        Without<Body>,
+    >,
+) {
+    const ACTIVE_RADIUS_SQ: f32 = 120.0 * 120.0;
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    if dt <= 0.0 {
+        return;
+    }
+    if game.talk.is_some() {
+        for (_, _, mut loco) in &mut npcs {
+            loco.moving = false;
+        }
+        return;
+    }
+    let Some(walk) = walk.as_deref_mut() else {
+        return;
+    };
+    let origin = if !walk.collision.is_empty() {
+        area_to_bevy(walk.motion.feet)
+    } else if let Ok(cam) = camera.single() {
+        cam.translation
+    } else {
+        return;
+    };
+
+    let Walk {
+        collision, body, ..
+    } = walk;
+
+    for (mut patrol, mut transform, mut loco) in &mut npcs {
+        if patrol.finished || patrol.waypoints.is_empty() {
+            loco.moving = false;
+            continue;
+        }
+        let current_pos = area_to_bevy(patrol.motion.feet);
+        if current_pos.distance_squared(origin) > ACTIVE_RADIUS_SQ {
+            loco.moving = false;
+            continue;
+        }
+        if patrol.pause_remaining > 0.0 {
+            patrol.pause_remaining = (patrol.pause_remaining - dt).max(0.0);
+            loco.moving = false;
+            continue;
+        }
+
+        let wp = &patrol.waypoints[patrol.index];
+        let goal = Vec3::from(wp.position);
+        let to_goal = Vec3::new(goal.x - current_pos.x, 0.0, goal.z - current_pos.z);
+        let dist = to_goal.length();
+        if dist <= 0.8 {
+            patrol.pause_remaining = wp.pause_secs;
+            patrol.stuck_secs = 0.0;
+            patrol.advance();
+            loco.moving = false;
+            continue;
+        }
+
+        let dir = to_goal / dist;
+        let step_dist = (patrol.speed_mps * dt).min(dist);
+        let delta = Vec3::new(dir.x * step_dist, 0.0, dir.z * step_dist);
+        let before = patrol.motion.feet;
+        collision.step(body, &mut patrol.motion, bevy_to_area(delta), dt);
+        let after = patrol.motion.feet;
+        let moved_xz = ((after.x - before.x).powi(2) + (after.z - before.z).powi(2)).sqrt();
+
+        if step_dist > 1e-4 && moved_xz < step_dist * 0.1 {
+            patrol.stuck_secs += dt;
+            if patrol.stuck_secs > 1.5 {
+                patrol.stuck_secs = 0.0;
+                patrol.advance();
+                loco.moving = false;
+                continue;
+            }
+        } else {
+            patrol.stuck_secs = 0.0;
+        }
+
+        transform.translation = area_to_bevy(patrol.motion.feet);
+        let target_rot = Quat::from_rotation_y(dir.x.atan2(dir.z));
+        let turn_k = 1.0 - (-dt * 10.0).exp();
+        transform.rotation = transform.rotation.slerp(target_rot, turn_k);
+        loco.moving = moved_xz > 0.005;
+        loco.walking = patrol.walking;
+    }
+}
+
 /// XZ cell size in metres for spatial chunk streaming of regular area props.
 pub(crate) const PROP_CHUNK_SIZE: f32 = 80.0;
 
@@ -2466,6 +2691,17 @@ pub(crate) fn show_area(
                     Some(loops) => loops,
                     None => swtor_world::placeables::placeable_loops(&source, spawners, &area_paths),
                 };
+                let area_patrols = match prepared.as_mut().and_then(|g| g.patrols.take()) {
+                    Some(patrols) => patrols,
+                    None => swtor_world::patrols::area_npc_patrols(&source, spawners, &area_paths),
+                };
+                if !area_patrols.is_empty() {
+                    println!(
+                        "area {id}: {} creature spawner(s) have patrol or wander routes",
+                        area_patrols.len()
+                    );
+                }
+                commands.insert_resource(AreaNpcPatrols(area_patrols));
 
                 for (i, model) in models.iter_mut().enumerate() {
                     let at = Vec3::from(model.position);
@@ -3224,7 +3460,11 @@ pub(crate) fn show_area_people(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    (spawner_walk, mut look_prefetch): (Option<Res<SpawnerWalk>>, Option<ResMut<LookPrefetch>>),
+    (spawner_walk, mut look_prefetch, area_patrols): (
+        Option<Res<SpawnerWalk>>,
+        Option<ResMut<LookPrefetch>>,
+        Option<Res<AreaNpcPatrols>>,
+    ),
     mut staged: ResMut<crate::uploads::StagedUploads>,
     drawn: Res<viewer::drawn::DrawnFrames>,
     (ground, mut splats, parsed_area, room_ramps, global_ramp): (
@@ -3629,6 +3869,9 @@ pub(crate) fn show_area_people(
             let mut mesh_cache = viewer_bodies::OutfitMeshCache::default();
             let mut empty_spawners = 0;
             let mut pending_area_enemies: Vec<(Entity, viewer::model::Spawner)> = Vec::new();
+            let empty_patrols: [swtor_world::patrols::NpcPatrolRoute; 0] = [];
+            let area_patrols_now: &[swtor_world::patrols::NpcPatrolRoute] =
+                area_patrols.as_deref().map_or(&empty_patrols, |ap| &ap.0);
             // Past the arrival's dressing budget, the NPCs whose looks are
             // read go to the streamer, which dresses one a frame before any
             // other; the loading screen waits for them ([`reveal_area`]).
@@ -3669,6 +3912,7 @@ pub(crate) fn show_area_people(
                         viewer_bodies::DressAreaOutcome::Spawned(entity) => {
                             dressed += 1;
                             heads += 1;
+                            attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
                             pending_area_enemies.push((entity, (*spawner).clone()));
                             continue;
                         }
@@ -3753,6 +3997,7 @@ pub(crate) fn show_area_people(
                     spawner,
                     head,
                 );
+                attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
                 pending_area_enemies.push((entity, (*spawner).clone()));
             }
             commands.insert_resource(crate::armory::PendingAreaEnemies {
@@ -4501,6 +4746,7 @@ pub(crate) fn stream_area_npcs(
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
     mut pending: Option<ResMut<PendingAreaNpcs>>,
     mut pending_enemies: Option<ResMut<crate::armory::PendingAreaEnemies>>,
+    area_patrols: Option<Res<AreaNpcPatrols>>,
     mut speaker_aliases: Option<ResMut<SpeakerAliases>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -4707,6 +4953,9 @@ pub(crate) fn stream_area_npcs(
                 commands
                     .entity(entity)
                     .insert(viewer::uber::RoomLighting(handle));
+            }
+            if let Some(ap) = area_patrols.as_deref() {
+                attach_npc_patrol(&mut commands, entity, spawner, &ap.0);
             }
             if let Some(enemies) = pending_enemies.as_deref_mut() {
                 enemies.queue.push((entity, spawner.clone()));

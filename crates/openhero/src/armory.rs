@@ -1039,6 +1039,8 @@ pub(crate) struct AreaGeometry {
     pub(crate) terrain_built: Option<Vec<crate::area_stream::BuiltTile>>,
     /// The placeables that travel a looping path, by where they stand.
     pub(crate) loops: Option<Vec<([f32; 3], swtor_world::placeables::PathLoop)>>,
+    /// The creature patrol and ambient wander routes resolved for this area.
+    pub(crate) patrols: Option<Vec<swtor_world::patrols::NpcPatrolRoute>>,
     /// The placements' parts and what the player walks on, made from the
     /// area's models followed by its placeables', as `show_area` places them.
     pub(crate) walk: Option<WalkMade>,
@@ -1085,6 +1087,7 @@ fn build_area_geometry(
     // Each placeable's record is read to find a looping path (0.1-0.2 s of
     // the arrival's frame on Tython).
     let loops = swtor_world::placeables::placeable_loops(&source, &spawners, &parsed.area.paths);
+    let patrols = swtor_world::patrols::area_npc_patrols(&source, &spawners, &parsed.area.paths);
     let terrain = swtor_world::terrain::area_tiles_from(parsed);
     let terrain_pixels = terrain
         .as_ref()
@@ -1192,6 +1195,7 @@ fn build_area_geometry(
         stages: Some(stages),
         terrain_built,
         loops: Some(loops),
+        patrols: Some(patrols),
         walk,
     }
 }
@@ -2719,6 +2723,7 @@ pub(crate) fn spawn_enemy(
                 ..Default::default()
             },
             moving: false,
+            ..Default::default()
         },
     );
     let dressed =
@@ -2805,6 +2810,7 @@ pub(crate) fn arm_area_enemies(
     mut audio: ResMut<Assets<AudioSource>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut index: ResMut<crate::QuestIndex>,
+    area_patrols: Option<Res<crate::area_stream::AreaNpcPatrols>>,
 ) {
     let Some(pending) = pending.as_deref_mut() else {
         return;
@@ -2929,6 +2935,51 @@ pub(crate) fn arm_area_enemies(
                 );
                 brain.chances = spec.fight.kit.chances.clone();
                 brain.thresholds = spec.fight.kit.thresholds.clone();
+                if let Some(route) = area_patrols
+                    .as_deref()
+                    .and_then(|ap| swtor_world::patrols::match_spawner_patrol(&ap.0, &spawner))
+                {
+                    let style = match route.style {
+                        fmt_swtor::gom::known::PathTraversalStyle::Forward => {
+                            sim::ai::PatrolStyle::Forward
+                        }
+                        fmt_swtor::gom::known::PathTraversalStyle::Backward => {
+                            sim::ai::PatrolStyle::Backward
+                        }
+                        fmt_swtor::gom::known::PathTraversalStyle::Patrol => {
+                            sim::ai::PatrolStyle::Patrol
+                        }
+                        fmt_swtor::gom::known::PathTraversalStyle::Circuit => {
+                            sim::ai::PatrolStyle::Circuit
+                        }
+                        fmt_swtor::gom::known::PathTraversalStyle::Random => {
+                            sim::ai::PatrolStyle::Random
+                        }
+                    };
+                    let walk_speed = match route.speed {
+                        fmt_swtor::gom::known::PathSpeed::Slow => 5,
+                        fmt_swtor::gom::known::PathSpeed::Normal => 8,
+                        fmt_swtor::gom::known::PathSpeed::Fast => 12,
+                    };
+                    let waypoints: Vec<sim::ai::PatrolWaypoint> = route
+                        .waypoints
+                        .iter()
+                        .map(|wp| sim::ai::PatrolWaypoint {
+                            position: viewer::from_bevy(Vec3::from(wp.position))
+                                .map(|x| x.round() as i32),
+                            pause_ms: (wp.pause_secs.max(0.0) * 1000.0).round() as u64,
+                        })
+                        .collect();
+                    brain.patrol = Some(sim::ai::PatrolState::new(
+                        waypoints,
+                        style,
+                        walk_speed,
+                        route.start_index,
+                    ));
+                    commands
+                        .entity(entity)
+                        .remove::<crate::area_stream::NpcPatrol>();
+                }
                 // Turned on the player by its task (the conversation that
                 // came before is over): it fights at once.
                 if forced {
@@ -2954,6 +3005,7 @@ pub(crate) fn arm_area_enemies(
                             ..Default::default()
                         },
                         moving: false,
+                        ..Default::default()
                     },
                 );
                 g.foe_records.insert(id, record.clone());
