@@ -101,6 +101,126 @@ pub fn can_kill(
     }
 }
 
+/// Exclusive seat claim registry so two crowd NPCs never sit on the same seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeatRegistry {
+    occupants: Vec<Option<u64>>,
+}
+
+impl SeatRegistry {
+    pub fn reset(&mut self, seat_count: usize) {
+        self.occupants.clear();
+        self.occupants.resize(seat_count, None);
+    }
+
+    pub fn is_claimed(&self, seat_idx: usize) -> bool {
+        self.occupants.get(seat_idx).is_some_and(Option::is_some)
+    }
+
+    /// Claims the nearest unclaimed seat within `max_dist_sq` of `pos` for `occupant_key`.
+    pub fn claim_nearest_free(
+        &mut self,
+        occupant_key: u64,
+        pos: [f32; 3],
+        seat_positions: &[[f32; 3]],
+        max_dist_sq: f32,
+    ) -> Option<usize> {
+        if self.occupants.len() != seat_positions.len() {
+            self.reset(seat_positions.len());
+        }
+        if let Some(existing) = self
+            .occupants
+            .iter()
+            .position(|o| *o == Some(occupant_key))
+        {
+            return Some(existing);
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, seat_pos) in seat_positions.iter().enumerate() {
+            if self.occupants[idx].is_some() {
+                continue;
+            }
+            let dx = seat_pos[0] - pos[0];
+            let dy = seat_pos[1] - pos[1];
+            let dz = seat_pos[2] - pos[2];
+            if dy.abs() > 2.0 {
+                continue;
+            }
+            let d2 = dx * dx + dz * dz;
+            if d2 <= max_dist_sq && best.is_none_or(|(_, bd)| d2 < bd) {
+                best = Some((idx, d2));
+            }
+        }
+        if let Some((idx, _)) = best {
+            self.occupants[idx] = Some(occupant_key);
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    /// Releases any seat currently claimed by `occupant_key`.
+    pub fn release_by_occupant(&mut self, occupant_key: u64) {
+        for slot in &mut self.occupants {
+            if *slot == Some(occupant_key) {
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// Exclusive vendor chat claim registry so one wandering shopper chats with a
+/// vendor at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VendorChatRegistry {
+    /// `(vendor_key, visitor_key)`
+    claims: Vec<(u64, u64)>,
+}
+
+impl VendorChatRegistry {
+    pub fn clear(&mut self) {
+        self.claims.clear();
+    }
+
+    pub fn is_busy(&self, vendor_key: u64) -> bool {
+        self.claims.iter().any(|(v, _)| *v == vendor_key)
+    }
+
+    pub fn claim_vendor(&mut self, vendor_key: u64, visitor_key: u64) -> bool {
+        if self.is_busy(vendor_key) || self.claims.iter().any(|(_, c)| *c == visitor_key) {
+            return false;
+        }
+        self.claims.push((vendor_key, visitor_key));
+        true
+    }
+
+    pub fn release_by_visitor(&mut self, visitor_key: u64) {
+        self.claims.retain(|(_, c)| *c != visitor_key);
+    }
+}
+
+/// Finds the nearest eligible paused partner within `max_dist_sq` on the same floor.
+pub fn pick_chat_partner(
+    seeker_key: u64,
+    seeker_pos: [f32; 3],
+    candidates: &[(u64, [f32; 3], bool)],
+    max_dist_sq: f32,
+) -> Option<u64> {
+    let mut best: Option<(u64, f32)> = None;
+    for &(key, pos, eligible) in candidates {
+        if !eligible || key == seeker_key || (pos[1] - seeker_pos[1]).abs() > 1.5 {
+            continue;
+        }
+        let dx = pos[0] - seeker_pos[0];
+        let dz = pos[2] - seeker_pos[2];
+        let d2 = dx * dx + dz * dz;
+        if d2 <= max_dist_sq && d2 >= 0.4 * 0.4 && best.is_none_or(|(_, bd)| d2 < bd) {
+            best = Some((key, d2));
+        }
+    }
+    best.map(|(k, _)| k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +341,51 @@ mod tests {
         assert!(can_kill(PopArchetype::Quester, true, true));
 
         assert!(can_kill(PopArchetype::PvpStandin, true, false));
+    }
+
+    #[test]
+    fn seat_registry_claims_exclusively_and_releases() {
+        let seats = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        let mut reg = SeatRegistry::default();
+        assert_eq!(reg.claim_nearest_free(101, [0.5, 0.0, 0.0], &seats, 100.0), Some(0));
+        assert!(reg.is_claimed(0));
+        // Second NPC cannot claim seat 0; gets seat 1 instead.
+        assert_eq!(reg.claim_nearest_free(102, [0.5, 0.0, 0.0], &seats, 100.0), Some(1));
+        assert!(reg.is_claimed(1));
+        // Third NPC gets None when all seats are claimed.
+        assert_eq!(reg.claim_nearest_free(103, [2.0, 0.0, 0.0], &seats, 100.0), None);
+        // Releasing NPC 101 frees seat 0 for NPC 103.
+        reg.release_by_occupant(101);
+        assert!(!reg.is_claimed(0));
+        assert_eq!(reg.claim_nearest_free(103, [0.1, 0.0, 0.0], &seats, 100.0), Some(0));
+    }
+
+    #[test]
+    fn vendor_chat_registry_claims_exclusively_and_releases() {
+        let mut reg = VendorChatRegistry::default();
+        assert!(reg.claim_vendor(1, 10));
+        assert!(reg.is_busy(1));
+        // Same vendor cannot be claimed by another shopper while busy.
+        assert!(!reg.claim_vendor(1, 20));
+        // Same shopper cannot claim a second vendor while already chatting.
+        assert!(!reg.claim_vendor(2, 10));
+        reg.release_by_visitor(10);
+        assert!(!reg.is_busy(1));
+        assert!(reg.claim_vendor(1, 20));
+    }
+
+    #[test]
+    fn pick_chat_partner_respects_range_eligibility_and_floor() {
+        let candidates = [
+            (1, [0.0, 0.0, 0.0], true),
+            (2, [2.0, 0.0, 0.0], true),
+            (3, [1.5, 5.0, 0.0], true),  // different floor
+            (4, [1.2, 0.0, 0.0], false), // ineligible
+            (5, [8.0, 0.0, 0.0], true),  // too far
+        ];
+        assert_eq!(
+            pick_chat_partner(1, [0.0, 0.0, 0.0], &candidates, 3.2 * 3.2),
+            Some(2)
+        );
     }
 }

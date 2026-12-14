@@ -16,13 +16,15 @@ use fmt_swtor::gom::known::PathTraversalStyle;
 use swtor_world::creator::{BODY_TYPES, Catalog, Creator, Outfit, SPECIES};
 use swtor_world::patrols::PatrolWaypoint;
 use swtor_world::pop::{
-    AreaPopDef, PoolDef, ZoneArchetype, ZoneDef, ZoneTraversal, budget_for_density,
-    distribute_zone_budgets, find_area, find_pool, load_areas, load_pools,
+    AMBIENT_EMOTE_CLIPS, AMBIENT_SIT_ENTER, AMBIENT_SIT_EXIT, AMBIENT_SIT_LOOP,
+    AMBIENT_TALK_CLIPS, AreaPopDef, PoolDef, SeatAnchor, ZoneArchetype, ZoneDef, ZoneTraversal,
+    budget_for_density, distribute_zone_budgets, find_area, find_pool, load_areas, load_pools,
 };
 use viewer::{Game, Walk, area_to_bevy, bevy_to_area};
 use viewer_bodies::{
-    AnimationSet, AreaLook, AreaNpc, NpcLocomotion, attach_outfit, cached_body_set,
-    cached_clip_names, decode_look_materials, outfit_assets_cached, prepare_look_skins,
+    ActiveGesture, AnimationSet, AreaLook, AreaNpc, GestureCache, NpcLocomotion, SkinnedBody,
+    attach_outfit, cached_body_set, cached_clip_names, decode_look_materials, load_gesture_clip,
+    outfit_assets_cached, prepare_look_skins,
 };
 use viewer_lighting::{AreaLighting, resolve_npc_room_handle};
 
@@ -48,6 +50,61 @@ pub(crate) struct SimPopNpc {
     pub(crate) slot: usize,
 }
 
+/// Current ambient social/idle/seat activity for a crowd NPC.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AmbientActivity {
+    Wandering,
+    IdleEmote {
+        remaining: f32,
+    },
+    ChattingWithNpc {
+        partner: Entity,
+        remaining: f32,
+        next_gesture_in: f32,
+        speaking: bool,
+    },
+    WalkingToSeat {
+        seat_idx: usize,
+        seat_pos: Vec3,
+        seat_yaw: f32,
+        timeout: f32,
+    },
+    Seated {
+        seat_idx: usize,
+        seat_pos: Vec3,
+        seat_yaw: f32,
+        remaining: f32,
+    },
+    StandingUp {
+        seat_idx: usize,
+        seat_pos: Vec3,
+        seat_yaw: f32,
+        remaining: f32,
+    },
+    ChattingWithVendor {
+        vendor: Entity,
+        remaining: f32,
+        next_gesture_in: f32,
+        speaking: bool,
+    },
+}
+
+/// Per-NPC ambient behavior state and cooldown timer.
+#[derive(Component)]
+pub(crate) struct CrowdAmbient {
+    pub(crate) activity: AmbientActivity,
+    pub(crate) cooldown: f32,
+}
+
+impl Default for CrowdAmbient {
+    fn default() -> Self {
+        Self {
+            activity: AmbientActivity::Wandering,
+            cooldown: 2.0,
+        }
+    }
+}
+
 /// Resolved creator catalog, localized outfit pools, and pre-randomized look templates,
 /// cached across area switches.
 #[derive(Resource, Default)]
@@ -71,6 +128,8 @@ pub(crate) struct SimPopArea {
     absorbed_templates: HashSet<(String, usize)>,
     pending_slots: HashSet<(usize, usize)>,
     pending: Vec<Task<Option<BuiltPopNpc>>>,
+    seat_registry: sim::pop::SeatRegistry,
+    vendor_registry: sim::pop::VendorChatRegistry,
 }
 
 struct BuiltPopNpc {
@@ -365,7 +424,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         return;
     };
 
-    let mut assets = outfit_assets_cached(
+    let assets = outfit_assets_cached(
         &pending.install,
         &look.outfit,
         &set,
@@ -381,11 +440,6 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
     );
     if assets.parts.is_empty() {
         return;
-    }
-    // OPT-33: disable cloth simulation on Type 1 crowd NPCs while keeping
-    // `cloth_inverse_binds` intact so skinned vertex joint indices stay valid.
-    if archetype == sim::PopArchetype::Crowd {
-        assets.cloth.clear();
     }
 
     // Ground the spawn position on the area's collision geometry.
@@ -426,6 +480,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
             zone_index,
             slot,
         },
+        CrowdAmbient::default(),
         NpcPatrol {
             waypoints,
             style,
@@ -476,6 +531,8 @@ pub(crate) fn update_sim_pop(
     if density == 0 {
         if !pop_npcs.is_empty() {
             for (entity, _, _) in &pop_npcs {
+                pop_area.seat_registry.release_by_occupant(entity.to_bits());
+                pop_area.vendor_registry.release_by_visitor(entity.to_bits());
                 world.commands.entity(entity).despawn();
             }
         }
@@ -486,6 +543,8 @@ pub(crate) fn update_sim_pop(
             pop_area.pending.clear();
             pop_area.pending_slots.clear();
             pop_area.absorbed_templates.clear();
+            pop_area.seat_registry.reset(0);
+            pop_area.vendor_registry.clear();
             pop_area.area_id.clear();
         }
         return;
@@ -508,6 +567,8 @@ pub(crate) fn update_sim_pop(
         pop_area.absorbed_templates.clear();
         pop_area.pending_slots.clear();
         pop_area.pending.clear();
+        pop_area.seat_registry.reset(0);
+        pop_area.vendor_registry.clear();
         for (entity, _, _) in &pop_npcs {
             world.commands.entity(entity).despawn();
         }
@@ -573,6 +634,8 @@ pub(crate) fn update_sim_pop(
             || npc.slot >= target
             || !zone_active_slots[npc.zone_index].insert(npc.slot)
         {
+            pop_area.seat_registry.release_by_occupant(entity.to_bits());
+            pop_area.vendor_registry.release_by_visitor(entity.to_bits());
             world.commands.entity(entity).despawn();
         }
     }
@@ -638,6 +701,582 @@ pub(crate) fn update_sim_pop(
                 )
             }));
             queued += 1;
+        }
+    }
+}
+
+/// `em_chair_sit_loop_01` places the hips (`Root`) 0.55 m behind the clip origin.
+const SEAT_FORWARD_OFFSET: f32 = 0.55;
+
+fn seated_transform_pos(seat_pos: Vec3, seat_yaw_deg: f32) -> Vec3 {
+    let fwd = Quat::from_rotation_y(seat_yaw_deg.to_radians()) * Vec3::Z;
+    seat_pos + fwd * SEAT_FORWARD_OFFSET
+}
+
+fn face_yaw(from: Vec3, to: Vec3) -> Quat {
+    let d = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
+    if d.length_squared() > 1e-4 {
+        Quat::from_rotation_y(d.x.atan2(d.z))
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+fn play_clip_on_body(
+    body: &mut SkinnedBody,
+    gestures: &mut GestureCache,
+    install: &tor_vfs::Install,
+    clip_names: &mut Option<String>,
+    clip_name: &str,
+) -> Option<f32> {
+    let (clip, map) = load_gesture_clip(
+        gestures,
+        install,
+        clip_names,
+        &body.set.folder,
+        &body.set.skeleton,
+        clip_name,
+    )?;
+    let len = clip.length.max(0.5);
+    body.cutscene_anim
+        .play(ActiveGesture::new(clip, map, 0.0, false));
+    Some(len)
+}
+
+fn is_shopping_vendor(body: &SkinnedBody) -> bool {
+    let Some(name) = body.spawner.as_deref() else {
+        return false;
+    };
+    let low = name.to_ascii_lowercase();
+    low.contains("vendor")
+        || low.contains("merchant")
+        || low.contains("trainer")
+        || low.contains("crew")
+        || low.contains("gtn")
+        || low.contains("cargo")
+        || low.contains("guild")
+        || low.contains("supply")
+        || low.contains("commendation")
+        || low.contains("gear")
+}
+
+/// Drives ambient crowd behaviors (idle emotes, NPC-to-NPC talking, cantina
+/// seat sitting, and shopping-area vendor chats) on active `SimPopNpc` entities.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_crowd_ambient(
+    time: Res<Time>,
+    game: Res<Game>,
+    area_choice: Option<Res<AreaChoice>>,
+    catalog_cache: Res<SimPopCatalogCache>,
+    mut pending_npcs: Option<ResMut<PendingAreaNpcs>>,
+    mut walk: Option<ResMut<Walk>>,
+    mut gestures: ResMut<GestureCache>,
+    pop_area: Option<ResMut<SimPopArea>>,
+    mut crowd_q: Query<(
+        Entity,
+        &SimPopNpc,
+        &mut CrowdAmbient,
+        &mut NpcPatrol,
+        &mut Transform,
+        &mut NpcLocomotion,
+        &mut SkinnedBody,
+    )>,
+    mut vendor_q: Query<
+        (Entity, &Transform, &mut SkinnedBody),
+        (
+            With<AreaNpc>,
+            Without<SimPopNpc>,
+            Without<NpcPatrol>,
+            Without<viewer_bodies::Body>,
+        ),
+    >,
+) {
+    if game.menu.gameplay.sim_pop == 0 || game.talk.is_some() {
+        return;
+    }
+    let (Some(area_choice), Some(pending_npcs), Some(walk), Some(mut pop_area), Some(data)) = (
+        area_choice.as_deref(),
+        pending_npcs.as_deref_mut(),
+        walk.as_deref_mut(),
+        pop_area,
+        catalog_cache.ready.as_deref(),
+    ) else {
+        return;
+    };
+    let Some(area_def) = find_area(&data.areas, &area_choice.id) else {
+        return;
+    };
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    if dt <= 0.0 {
+        return;
+    }
+
+    let install = &pending_npcs.install;
+    let clip_names = &mut pending_npcs.clip_names;
+
+    // Collect cantina seats from the active area's zones.
+    let cantina_seats: Vec<SeatAnchor> = area_def
+        .zones
+        .iter()
+        .find(|z| z.name == "cantina")
+        .map(|z| z.seats.clone())
+        .unwrap_or_default();
+    let seat_positions: Vec<[f32; 3]> = cantina_seats.iter().map(|s| s.position).collect();
+
+    // Step 1: Update ongoing activities and collect paused wandering candidates.
+    let mut chat_candidates: Vec<(u64, [f32; 3], bool)> = Vec::new();
+    let mut entity_by_key: HashMap<u64, Entity> = HashMap::new();
+    let mut new_chats: Vec<(Entity, Entity, f32)> = Vec::new();
+    let mut clear_look_targets: Vec<Entity> = Vec::new();
+
+    for (entity, npc, mut ambient, mut patrol, mut transform, mut loco, mut body) in &mut crowd_q
+    {
+        if npc.archetype == sim::PopArchetype::Crowd && !body.snap_cloth_only {
+            body.snap_cloth_only = true;
+        }
+        ambient.cooldown = (ambient.cooldown - dt).max(0.0);
+        entity_by_key.insert(entity.to_bits(), entity);
+
+        let activity = std::mem::replace(&mut ambient.activity, AmbientActivity::Wandering);
+        match activity {
+            AmbientActivity::Wandering => {
+                let eligible = ambient.cooldown <= 0.0 && patrol.pause_remaining > 0.35;
+                let p = transform.translation;
+                chat_candidates.push((entity.to_bits(), [p.x, p.y, p.z], eligible));
+            }
+            AmbientActivity::IdleEmote { mut remaining } => {
+                remaining -= dt;
+                if remaining <= 0.0 {
+                    body.cutscene_anim.retire_current();
+                    ambient.cooldown = 5.0;
+                    ambient.activity = AmbientActivity::Wandering;
+                } else {
+                    ambient.activity = AmbientActivity::IdleEmote { remaining };
+                }
+            }
+            AmbientActivity::ChattingWithNpc {
+                partner,
+                mut remaining,
+                mut next_gesture_in,
+                mut speaking,
+            } => {
+                remaining -= dt;
+                next_gesture_in -= dt;
+                if remaining <= 0.0 {
+                    body.cutscene_anim.retire_current();
+                    body.look_at_target = Some(None);
+                    clear_look_targets.push(partner);
+                    ambient.cooldown = 7.0;
+                    ambient.activity = AmbientActivity::Wandering;
+                } else {
+                    patrol.pause_remaining = patrol.pause_remaining.max(0.4);
+                    loco.moving = false;
+                    if next_gesture_in <= 0.0 {
+                        speaking = !speaking;
+                        if speaking && !AMBIENT_TALK_CLIPS.is_empty() {
+                            let idx = (next_rand(&mut pop_area.rng) as usize)
+                                % AMBIENT_TALK_CLIPS.len();
+                            let len = play_clip_on_body(
+                                &mut body,
+                                &mut gestures,
+                                install,
+                                clip_names,
+                                AMBIENT_TALK_CLIPS[idx],
+                            )
+                            .unwrap_or(2.2);
+                            next_gesture_in = len + 0.4;
+                        } else {
+                            next_gesture_in = 1.8;
+                        }
+                    }
+                    ambient.activity = AmbientActivity::ChattingWithNpc {
+                        partner,
+                        remaining,
+                        next_gesture_in,
+                        speaking,
+                    };
+                }
+            }
+            AmbientActivity::WalkingToSeat {
+                seat_idx,
+                seat_pos,
+                seat_yaw,
+                mut timeout,
+            } => {
+                timeout -= dt;
+                patrol.pause_remaining = 0.5;
+                let current_pos = area_to_bevy(patrol.motion.feet);
+                let to_seat = Vec3::new(
+                    seat_pos.x - current_pos.x,
+                    0.0,
+                    seat_pos.z - current_pos.z,
+                );
+                let dist = to_seat.length();
+                if dist <= 0.75 {
+                    transform.translation = seated_transform_pos(seat_pos, seat_yaw);
+                    transform.rotation = Quat::from_rotation_y(seat_yaw.to_radians());
+                    loco.moving = false;
+                    if let Some((idle_clip, idle_map)) = load_gesture_clip(
+                        &mut gestures,
+                        install,
+                        clip_names,
+                        &body.set.folder,
+                        &body.set.skeleton,
+                        AMBIENT_SIT_LOOP,
+                    ) {
+                        body.cutscene_anim.set_posture(
+                            idle_clip,
+                            idle_map,
+                            true,
+                            &Default::default(),
+                        );
+                        let _ = play_clip_on_body(
+                            &mut body,
+                            &mut gestures,
+                            install,
+                            clip_names,
+                            AMBIENT_SIT_ENTER,
+                        );
+                        let stay = 10.0 + rand_f32(&mut pop_area.rng) * 8.0;
+                        ambient.activity = AmbientActivity::Seated {
+                            seat_idx,
+                            seat_pos,
+                            seat_yaw,
+                            remaining: stay,
+                        };
+                    } else {
+                        pop_area.seat_registry.release_by_occupant(entity.to_bits());
+                        ambient.cooldown = 8.0;
+                        ambient.activity = AmbientActivity::Wandering;
+                    }
+                } else if timeout <= 0.0 {
+                    pop_area.seat_registry.release_by_occupant(entity.to_bits());
+                    loco.moving = false;
+                    ambient.cooldown = 6.0;
+                    ambient.activity = AmbientActivity::Wandering;
+                } else {
+                    let dir = to_seat / dist;
+                    let step_dist = (patrol.speed_mps * dt).min(dist);
+                    let delta = Vec3::new(dir.x * step_dist, 0.0, dir.z * step_dist);
+                    walk.collision
+                        .step(&walk.body, &mut patrol.motion, bevy_to_area(delta), dt);
+                    transform.translation = area_to_bevy(patrol.motion.feet);
+                    let target_rot = Quat::from_rotation_y(dir.x.atan2(dir.z));
+                    transform.rotation =
+                        transform.rotation.slerp(target_rot, 1.0 - (-dt * 10.0).exp());
+                    loco.moving = true;
+                    loco.walking = true;
+                    ambient.activity = AmbientActivity::WalkingToSeat {
+                        seat_idx,
+                        seat_pos,
+                        seat_yaw,
+                        timeout,
+                    };
+                }
+            }
+            AmbientActivity::Seated {
+                seat_idx,
+                seat_pos,
+                seat_yaw,
+                mut remaining,
+            } => {
+                remaining -= dt;
+                patrol.pause_remaining = 0.5;
+                loco.moving = false;
+                transform.translation = seated_transform_pos(seat_pos, seat_yaw);
+                transform.rotation = Quat::from_rotation_y(seat_yaw.to_radians());
+                if remaining <= 0.0 {
+                    let exit_len = play_clip_on_body(
+                        &mut body,
+                        &mut gestures,
+                        install,
+                        clip_names,
+                        AMBIENT_SIT_EXIT,
+                    )
+                    .unwrap_or(1.0);
+                    ambient.activity = AmbientActivity::StandingUp {
+                        seat_idx,
+                        seat_pos,
+                        seat_yaw,
+                        remaining: exit_len.min(1.5),
+                    };
+                } else {
+                    ambient.activity = AmbientActivity::Seated {
+                        seat_idx,
+                        seat_pos,
+                        seat_yaw,
+                        remaining,
+                    };
+                }
+            }
+            AmbientActivity::StandingUp {
+                seat_idx,
+                seat_pos,
+                seat_yaw,
+                mut remaining,
+            } => {
+                remaining -= dt;
+                patrol.pause_remaining = 0.4;
+                loco.moving = false;
+                transform.translation = seated_transform_pos(seat_pos, seat_yaw);
+                transform.rotation = Quat::from_rotation_y(seat_yaw.to_radians());
+                if remaining <= 0.0 {
+                    body.cutscene_anim.retire_current();
+                    body.cutscene_anim.clear_posture();
+                    let stand_pos = seat_pos
+                        + Quat::from_rotation_y(seat_yaw.to_radians()) * Vec3::Z * 0.75;
+                    patrol.motion.feet = bevy_to_area(stand_pos);
+                    transform.translation = area_to_bevy(patrol.motion.feet);
+                    pop_area.seat_registry.release_by_occupant(entity.to_bits());
+                    ambient.cooldown = 10.0;
+                    ambient.activity = AmbientActivity::Wandering;
+                } else {
+                    ambient.activity = AmbientActivity::StandingUp {
+                        seat_idx,
+                        seat_pos,
+                        seat_yaw,
+                        remaining,
+                    };
+                }
+            }
+            AmbientActivity::ChattingWithVendor {
+                vendor,
+                mut remaining,
+                mut next_gesture_in,
+                mut speaking,
+            } => {
+                remaining -= dt;
+                next_gesture_in -= dt;
+                if remaining <= 0.0 {
+                    body.cutscene_anim.retire_current();
+                    body.look_at_target = Some(None);
+                    if let Ok((_, _, mut v_body)) = vendor_q.get_mut(vendor) {
+                        v_body.cutscene_anim.retire_current();
+                        v_body.look_at_target = Some(None);
+                    }
+                    pop_area.vendor_registry.release_by_visitor(entity.to_bits());
+                    ambient.cooldown = 8.0;
+                    ambient.activity = AmbientActivity::Wandering;
+                } else {
+                    patrol.pause_remaining = patrol.pause_remaining.max(0.4);
+                    loco.moving = false;
+                    if next_gesture_in <= 0.0 {
+                        speaking = !speaking;
+                        if !AMBIENT_TALK_CLIPS.is_empty() {
+                            let idx = (next_rand(&mut pop_area.rng) as usize)
+                                % AMBIENT_TALK_CLIPS.len();
+                            if speaking {
+                                let len = play_clip_on_body(
+                                    &mut body,
+                                    &mut gestures,
+                                    install,
+                                    clip_names,
+                                    AMBIENT_TALK_CLIPS[idx],
+                                )
+                                .unwrap_or(2.2);
+                                next_gesture_in = len + 0.3;
+                            } else if let Ok((_, _, mut v_body)) = vendor_q.get_mut(vendor) {
+                                let len = play_clip_on_body(
+                                    &mut v_body,
+                                    &mut gestures,
+                                    install,
+                                    clip_names,
+                                    AMBIENT_TALK_CLIPS[idx],
+                                )
+                                .unwrap_or(2.2);
+                                next_gesture_in = len + 0.3;
+                            } else {
+                                next_gesture_in = 2.0;
+                            }
+                        } else {
+                            next_gesture_in = 2.0;
+                        }
+                    }
+                    ambient.activity = AmbientActivity::ChattingWithVendor {
+                        vendor,
+                        remaining,
+                        next_gesture_in,
+                        speaking,
+                    };
+                }
+            }
+        }
+    }
+
+    // Step 2: Start new ambient activities for eligible paused Wandering NPCs.
+    let mut newly_claimed_chat: HashSet<u64> = HashSet::new();
+    for (entity, npc, mut ambient, mut patrol, mut transform, _loco, mut body) in &mut crowd_q {
+        if ambient.activity != AmbientActivity::Wandering
+            || ambient.cooldown > 0.0
+            || patrol.pause_remaining <= 0.35
+            || newly_claimed_chat.contains(&entity.to_bits())
+        {
+            continue;
+        }
+        let Some(zone_def) = area_def.zones.get(npc.zone_index) else {
+            continue;
+        };
+        let pos = transform.translation;
+        let roll = rand_f32(&mut pop_area.rng);
+
+        if zone_def.name == "cantina" {
+            if roll < 0.32 && !seat_positions.is_empty() {
+                if let Some(seat_idx) = pop_area.seat_registry.claim_nearest_free(
+                    entity.to_bits(),
+                    [pos.x, pos.y, pos.z],
+                    &seat_positions,
+                    24.0 * 24.0,
+                ) {
+                    let seat = cantina_seats[seat_idx];
+                    body.cutscene_anim.retire_current();
+                    ambient.activity = AmbientActivity::WalkingToSeat {
+                        seat_idx,
+                        seat_pos: Vec3::from(seat.position),
+                        seat_yaw: seat.yaw_deg,
+                        timeout: 12.0,
+                    };
+                    continue;
+                }
+            }
+            if roll < 0.65 {
+                if let Some(partner_key) = sim::pop::pick_chat_partner(
+                    entity.to_bits(),
+                    [pos.x, pos.y, pos.z],
+                    &chat_candidates,
+                    3.2 * 3.2,
+                ) {
+                    if !newly_claimed_chat.contains(&partner_key)
+                        && let Some(&partner_entity) = entity_by_key.get(&partner_key)
+                    {
+                        newly_claimed_chat.insert(entity.to_bits());
+                        newly_claimed_chat.insert(partner_key);
+                        let duration = 6.0 + rand_f32(&mut pop_area.rng) * 4.0;
+                        patrol.pause_remaining = duration;
+                        body.look_at_target = Some(Some(partner_entity));
+                        ambient.activity = AmbientActivity::ChattingWithNpc {
+                            partner: partner_entity,
+                            remaining: duration,
+                            next_gesture_in: 0.2,
+                            speaking: false,
+                        };
+                        new_chats.push((entity, partner_entity, duration));
+                        continue;
+                    }
+                }
+            }
+        } else if roll < 0.40 {
+            // Shopping zone: try to chat with a nearby stationary vendor NPC.
+            let mut best_vendor: Option<(Entity, Vec3, f32)> = None;
+            for (v_entity, v_tf, v_body) in &vendor_q {
+                if !is_shopping_vendor(&v_body)
+                    || pop_area.vendor_registry.is_busy(v_entity.to_bits())
+                {
+                    continue;
+                }
+                let vp = v_tf.translation;
+                if (vp.y - pos.y).abs() > 1.5 {
+                    continue;
+                }
+                let d2 = Vec3::new(vp.x - pos.x, 0.0, vp.z - pos.z).length_squared();
+                if d2 <= 6.5 * 6.5 && best_vendor.is_none_or(|(_, _, bd)| d2 < bd) {
+                    best_vendor = Some((v_entity, vp, d2));
+                }
+            }
+            if let Some((v_entity, v_pos, _)) = best_vendor
+                && pop_area
+                    .vendor_registry
+                    .claim_vendor(v_entity.to_bits(), entity.to_bits())
+            {
+                let duration = 6.0 + rand_f32(&mut pop_area.rng) * 4.0;
+                patrol.pause_remaining = duration;
+                transform.rotation = face_yaw(pos, v_pos);
+                body.look_at_target = Some(Some(v_entity));
+                if let Ok((_, _, mut v_body)) = vendor_q.get_mut(v_entity) {
+                    v_body.look_at_target = Some(Some(entity));
+                }
+                ambient.activity = AmbientActivity::ChattingWithVendor {
+                    vendor: v_entity,
+                    remaining: duration,
+                    next_gesture_in: 0.2,
+                    speaking: false,
+                };
+                continue;
+            }
+        } else if roll < 0.68 {
+            if let Some(partner_key) = sim::pop::pick_chat_partner(
+                entity.to_bits(),
+                [pos.x, pos.y, pos.z],
+                &chat_candidates,
+                3.2 * 3.2,
+            ) {
+                if !newly_claimed_chat.contains(&partner_key)
+                    && let Some(&partner_entity) = entity_by_key.get(&partner_key)
+                {
+                    newly_claimed_chat.insert(entity.to_bits());
+                    newly_claimed_chat.insert(partner_key);
+                    let duration = 6.0 + rand_f32(&mut pop_area.rng) * 4.0;
+                    patrol.pause_remaining = duration;
+                    body.look_at_target = Some(Some(partner_entity));
+                    ambient.activity = AmbientActivity::ChattingWithNpc {
+                        partner: partner_entity,
+                        remaining: duration,
+                        next_gesture_in: 0.2,
+                        speaking: false,
+                    };
+                    new_chats.push((entity, partner_entity, duration));
+                    continue;
+                }
+            }
+        }
+
+        // Fallback: play a short standing idle/emote animation.
+        if !AMBIENT_EMOTE_CLIPS.is_empty() {
+            let idx = (next_rand(&mut pop_area.rng) as usize) % AMBIENT_EMOTE_CLIPS.len();
+            if let Some(len) = play_clip_on_body(
+                &mut body,
+                &mut gestures,
+                install,
+                clip_names,
+                AMBIENT_EMOTE_CLIPS[idx],
+            ) {
+                patrol.pause_remaining = patrol.pause_remaining.max(len.min(3.5));
+                ambient.activity = AmbientActivity::IdleEmote {
+                    remaining: len.min(3.5),
+                };
+            }
+        }
+    }
+
+    // Step 3: Apply mutual partner state and cleanup for NPC-to-NPC chats.
+    for target in clear_look_targets {
+        if let Ok((_, _, _, _, _, _, mut body)) = crowd_q.get_mut(target) {
+            body.look_at_target = Some(None);
+        }
+    }
+    for (initiator, partner, duration) in new_chats {
+        let init_pos = crowd_q
+            .get(initiator)
+            .ok()
+            .map(|(_, _, _, _, tf, _, _)| tf.translation);
+        let part_pos = crowd_q
+            .get(partner)
+            .ok()
+            .map(|(_, _, _, _, tf, _, _)| tf.translation);
+        if let (Some(ip), Some(pp)) = (init_pos, part_pos) {
+            if let Ok((_, _, _, _, mut tf, _, _)) = crowd_q.get_mut(initiator) {
+                tf.rotation = face_yaw(ip, pp);
+            }
+            if let Ok((_, _, mut amb, mut pat, mut tf, _, mut body)) = crowd_q.get_mut(partner) {
+                pat.pause_remaining = duration;
+                tf.rotation = face_yaw(pp, ip);
+                body.look_at_target = Some(Some(initiator));
+                amb.activity = AmbientActivity::ChattingWithNpc {
+                    partner: initiator,
+                    remaining: duration,
+                    next_gesture_in: 1.4,
+                    speaking: true,
+                };
+            }
         }
     }
 }

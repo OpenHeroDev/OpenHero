@@ -833,6 +833,7 @@ mod tests {
             look_at_pitch: 0.0,
             inverse_bind: Vec::new(),
             cloth: Vec::new(),
+            snap_cloth_only: false,
             scratch: Default::default(),
         }
     }

@@ -1491,6 +1491,7 @@ pub fn attach_outfit(
         look_at_pitch: 0.0,
         inverse_bind,
         cloth,
+        snap_cloth_only: false,
         scratch: viewer::model::PoseScratch::default(),
     });
 }
@@ -3918,6 +3919,9 @@ pub struct SkinnedBody {
     pub inverse_bind: Vec<bevy::math::Mat4>,
     /// The cloth models this body wears, stepped every frame.
     pub cloth: Vec<ClothRun>,
+    /// When true, cloth joints snap rigidly to the animated skeleton pose
+    /// without running cloth physics simulation.
+    pub snap_cloth_only: bool,
     /// Reusable per-body pose evaluation scratch buffers.
     pub scratch: viewer::model::PoseScratch,
 }
@@ -5602,7 +5606,8 @@ pub fn animate_skinned_bodies(
             // sets for one run.
             // A scene can hold cloth still (`Set Global Cloth Simulation
             // OFF`) on top of the player's own setting.
-            let cloth_physics = game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
+            let cloth_physics =
+                !body.snap_cloth_only && game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
             let dt = time.delta_secs();
             let world_rot = swtor_world::cloth::Quat::from_xyzw(
                 transform.rotation.x,
@@ -7653,5 +7658,62 @@ mod m3_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_body_type_walk_pose() {
+        let root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(root).expect("open SWTOR install");
+        let clip_names = cached_clip_names(&install);
+        let weights = locomotion_weights((0.0, 1.0), 0.0, false);
+        let mut scratch = viewer::model::PoseScratch::default();
+
+        for bt in ["bfa", "bfn", "bfs", "bma", "bmn", "bms"] {
+            let set = body_type_set(&install, clip_names, bt).expect("body_type_set");
+            assert!(
+                set.walk.length > 0.1,
+                "{bt}: walk clip too short ({:.3}s)",
+                set.walk.length
+            );
+            let matched = set.walk_bone.iter().flatten().count();
+            assert!(
+                matched > 50,
+                "{bt}: too few walk bones matched ({matched})"
+            );
+
+            pose_blended_local_into(&set, &weights, 0.0, &mut scratch);
+            finish_local_pose_into(&set.compiled, &set.skeleton, &mut scratch, 0.0, None, None);
+            let places_a = scratch.places.clone();
+
+            pose_blended_local_into(&set, &weights, 0.5, &mut scratch);
+            finish_local_pose_into(&set.compiled, &set.skeleton, &mut scratch, 0.0, None, None);
+            let places_b = &scratch.places;
+
+            let mut max_rot_deg = 0.0f32;
+            let mut max_trans_m = 0.0f32;
+            for (a, b) in places_a.iter().zip(places_b.iter()) {
+                let deg = a.rotation.angle_between(b.rotation).to_degrees();
+                if deg > max_rot_deg {
+                    max_rot_deg = deg;
+                }
+                let dist = a.translation.distance(b.translation);
+                if dist > max_trans_m {
+                    max_trans_m = dist;
+                }
+            }
+            println!(
+                "  {bt}: folder={} walk_len={:.3}s matched={matched}/{} max_rot_deg={max_rot_deg:.1} max_trans_m={max_trans_m:.3}",
+                set.folder,
+                set.walk.length,
+                set.walk_bone.len(),
+            );
+            assert!(
+                max_rot_deg > 10.0,
+                "{bt}: walk pose barely moves between phase 0.0 and 0.5 (max_rot_deg={max_rot_deg:.2})"
+            );
+        }
     }
 }

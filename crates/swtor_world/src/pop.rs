@@ -41,6 +41,32 @@ pub enum ZoneTraversal {
     Patrol,
 }
 
+/// Verified humanoid `.jba` clip names for ambient crowd behaviors.
+pub const AMBIENT_EMOTE_CLIPS: &[&str] = &[
+    "em_applaud_01",
+    "em_applaud_02",
+    "dl_talk_1",
+    "dl_talk_2",
+];
+pub const AMBIENT_TALK_CLIPS: &[&str] = &[
+    "dl_talk_1",
+    "dl_talk_2",
+    "dl_talk_3",
+    "dl_talk_4",
+    "dl_talk_5",
+    "dl_talk_6",
+];
+pub const AMBIENT_SIT_ENTER: &str = "em_chair_sit_enter_01";
+pub const AMBIENT_SIT_LOOP: &str = "em_chair_sit_loop_01";
+pub const AMBIENT_SIT_EXIT: &str = "em_chair_sit_exit_01";
+
+/// One seat/chair/stool anchor inside a hub zone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeatAnchor {
+    pub position: [f32; 3],
+    pub yaw_deg: f32,
+}
+
 /// One population sub-zone within an area (e.g., cantina, outer-ring market).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZoneDef {
@@ -54,6 +80,7 @@ pub struct ZoneDef {
     pub pause_min_secs: f32,
     pub pause_max_secs: f32,
     pub anchors: Vec<[f32; 3]>,
+    pub seats: Vec<SeatAnchor>,
     pub room_keywords: Vec<String>,
     pub radius_range: Option<(f32, f32)>,
     pub center_xz: [f32; 2],
@@ -201,6 +228,7 @@ pub fn parse_pools(text: &str) -> Result<Vec<PoolDef>, String> {
             }
         }
     }
+
     if let Some(last) = current.take() {
         pools.push(last);
     }
@@ -273,6 +301,7 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
                 pause_min_secs: 3.0,
                 pause_max_secs: 12.0,
                 anchors: Vec::new(),
+                seats: Vec::new(),
                 room_keywords: Vec::new(),
                 radius_range: None,
                 center_xz: [0.0, 0.0],
@@ -399,6 +428,22 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
                 }
                 zone.anchors.push([nums[0], nums[1], nums[2]]);
             }
+            "seat" => {
+                let nums: Vec<f32> = rest
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() != 4 {
+                    return Err(format!(
+                        "areas line {}: expected `seat <x> <y> <z> <yaw_deg>`",
+                        line_idx + 1
+                    ));
+                }
+                zone.seats.push(SeatAnchor {
+                    position: [nums[0], nums[1], nums[2]],
+                    yaw_deg: nums[3],
+                });
+            }
             other => {
                 return Err(format!(
                     "areas line {}: unknown key `{other}`",
@@ -407,6 +452,7 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
             }
         }
     }
+
 
     if let Some(zone) = current_zone.take() {
         if let Some(area) = current_area.as_mut() {
@@ -437,6 +483,7 @@ mod tests {
                 pause_min_secs: 3.0,
                 pause_max_secs: 12.0,
                 anchors: vec![],
+                seats: vec![],
                 room_keywords: vec![],
                 radius_range: None,
                 center_xz: [0.0, 0.0],
@@ -452,6 +499,7 @@ mod tests {
                 pause_min_secs: 3.0,
                 pause_max_secs: 12.0,
                 anchors: vec![],
+                seats: vec![],
                 room_keywords: vec![],
                 radius_range: None,
                 center_xz: [0.0, 0.0],
@@ -467,6 +515,7 @@ mod tests {
                 pause_min_secs: 3.0,
                 pause_max_secs: 12.0,
                 anchors: vec![],
+                seats: vec![],
                 room_keywords: vec![],
                 radius_range: None,
                 center_xz: [0.0, 0.0],
@@ -482,6 +531,7 @@ mod tests {
         }
     }
 
+
     #[test]
     fn repo_pop_configs_parse_and_cover_both_fleets() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -496,6 +546,8 @@ mod tests {
         for area_id in ["4611686198204660000", "4611686142106770000"] {
             let area = find_area(&areas, area_id).expect("fleet area configured");
             assert!(area.zones.iter().any(|z| z.name == "cantina"));
+            let cantina = area.zones.iter().find(|z| z.name == "cantina").unwrap();
+            assert!(!cantina.seats.is_empty(), "cantina in {area_id} has no seats");
             assert!(area.zones.len() >= 5);
             for z in &area.zones {
                 assert!(
@@ -648,6 +700,151 @@ mod tests {
             }
         }
     }
+
+
+    #[test]
+    #[ignore]
+    fn verify_live_ambient_clips_and_seats() {
+        let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let areas = parse_areas(
+            &std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap(),
+        )
+        .unwrap();
+        let install_root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
+        let body = crate::collision::Body::default();
+
+        for bt in ["bfn", "bmn", "bfs", "bms", "bfa", "bma"] {
+            let folder = crate::clips::body_folder(&install, bt)
+                .unwrap_or_else(|| panic!("missing body folder for {bt}"));
+            let names = crate::clips::library_clip_names(&install, &folder);
+            for clip in AMBIENT_EMOTE_CLIPS
+                .iter()
+                .chain(AMBIENT_TALK_CLIPS.iter())
+                .chain([AMBIENT_SIT_ENTER, AMBIENT_SIT_LOOP, AMBIENT_SIT_EXIT].iter())
+            {
+                assert!(
+                    names.iter().any(|n| n.eq_ignore_ascii_case(clip)),
+                    "clip `{clip}` missing in {folder} ({bt})"
+                );
+            }
+        }
+
+        for area in &areas {
+            let parsed = crate::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let (_, placed_all, _) =
+                crate::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = crate::collision::Collision::from_placed(&placed_all);
+            for zone in &area.zones {
+                for seat in &zone.seats {
+                    let ok = zone
+                        .anchors
+                        .iter()
+                        .any(|&a| probe_walk_edge(&collision, &body, a, seat.position));
+                    assert!(
+                        ok,
+                        "seat {:?} in {}/{} not reachable from any zone anchor",
+                        seat.position, area.label, zone.name
+                    );
+                }
+            }
+            println!("Verified ambient seats for {}", area.label);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn inspect_cantina_seats_and_ambient_clips() {
+        let install_root = std::path::Path::new(
+            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
+        );
+        let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
+        let body = crate::collision::Body::default();
+
+        for (label, area_id, cx, cz) in [
+            ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
+            ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
+        ] {
+            println!("=== SEATS {label} ({area_id}) ===");
+            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let (_, spawners, _) = crate::spawners::area_spawners_from(&parsed);
+            for s in &spawners {
+                let low = s.fqn.to_ascii_lowercase();
+                if s.kind == crate::spawners::SpawnerKind::Placeable
+                    && (low.contains("chair")
+                        || low.contains("stool")
+                        || low.contains("seat")
+                        || low.contains("bench")
+                        || low.contains("couch")
+                        || low.contains("booth"))
+                {
+                    let dx = s.position[0] - cx;
+                    let dz = s.position[2] - cz;
+                    if dx * dx + dz * dz <= 40.0 * 40.0 && (s.position[1] - 702.0).abs() < 4.0 {
+                        println!(
+                            "  plc seat: pos={:?} rot={:?} fqn={}",
+                            s.position, s.rotation, s.fqn
+                        );
+                    }
+                }
+            }
+            let (_, placed_all, _) =
+                crate::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = crate::collision::Collision::from_placed(&placed_all);
+            let mut static_seats = Vec::new();
+            for p in &placed_all {
+                let low = p.path.to_ascii_lowercase();
+                if low.contains("chair")
+                    || low.contains("stool")
+                    || low.contains("seat")
+                    || low.contains("bench")
+                    || low.contains("couch")
+                    || low.contains("booth")
+                {
+                    let dx = p.position[0] - cx;
+                    let dz = p.position[2] - cz;
+                    if dx * dx + dz * dz <= 32.0 * 32.0 && (p.position[1] - 702.0).abs() < 3.0 {
+                        static_seats.push((p.position, p.rotation[1], p.path.clone()));
+                    }
+                }
+            }
+            println!("  static seat props in cantina: {}", static_seats.len());
+            for (pos, yaw, path) in static_seats.iter().take(24) {
+                // Check if an NPC can walk from the r=20 cantina ring to a spot 0.6 m in front of the seat.
+                let ring_angle = (pos[2] - cz).atan2(pos[0] - cx);
+                let ring_pt = [cx + ring_angle.cos() * 20.0, 702.0, cz + ring_angle.sin() * 20.0];
+                let approach_ok = probe_walk_edge(&collision, &body, ring_pt, *pos);
+                println!(
+                    "    seat pos=[{:.2}, {:.2}, {:.2}] yaw={:.1} approach_ok={approach_ok} path={path}",
+                    pos[0], pos[1], pos[2], yaw
+                );
+            }
+        }
+
+        println!("=== AMBIENT CLIPS ===");
+        let mut folders = std::collections::BTreeSet::new();
+        for bt in ["bfn", "bmn", "bfs", "bms", "bfa", "bma"] {
+            if let Some(f) = crate::clips::body_folder(&install, bt) {
+                folders.insert(f);
+            }
+        }
+        println!("body folders: {folders:?}");
+        if let Some(first_folder) = folders.iter().next() {
+            let names = crate::clips::library_clip_names(&install, first_folder);
+            for pat in ["em_chair_sit", "po_normal_to_sit", "po_sit", "dl_talk", "em_"] {
+                let matches: Vec<&str> = names
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|n| n.to_ascii_lowercase().contains(pat))
+                    .take(15)
+                    .collect();
+                println!("  {first_folder} `{pat}`: {matches:?}");
+            }
+        }
+    }
+
 
     #[test]
     #[ignore]
