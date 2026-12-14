@@ -34,6 +34,9 @@ pub(crate) const LEAVE_SHIP: &str = "abl.placeables.ship.exitingship";
 /// boarded their ship from a planet leaves it to.
 const REPUBLIC_FLEET: &str = "4611686198204660000";
 const IMPERIAL_FLEET: &str = "4611686142106770000";
+/// The Esseles flashpoint and its missing lobby area (`area.dat` absent).
+const ESSELES: &str = "4611686033507370314";
+const ESSELES_LOBBY: &str = "4611686038902870211";
 
 /// The class folders that ship placeables' records name
 /// (`plc.location.ship.jedi_knight.ship_door_exterior`), the same keys
@@ -113,7 +116,14 @@ fn parse_trip(arg: &str, name_to_id: &dyn Fn(&str) -> Option<String>) -> Option<
     let area = if area.bytes().all(|b| b.is_ascii_digit()) {
         area.to_string()
     } else {
-        name_to_id(&area.to_ascii_lowercase())?
+        let lower = area.to_ascii_lowercase();
+        name_to_id(&lower)
+            .or_else(|| name_to_id(&lower.replace('_', " ")))
+            .or_else(|| match lower.as_str() {
+                "republic_fleet" => Some(REPUBLIC_FLEET.to_string()),
+                "imperial_fleet" => Some(IMPERIAL_FLEET.to_string()),
+                _ => None,
+            })?
     };
     Some(Trip {
         area,
@@ -199,6 +209,77 @@ pub(crate) fn trip_of(
     parse_trip(arg, &name_to_id)
 }
 
+fn apply_esseles_fallback(
+    trip: Trip,
+    lobby_exists: bool,
+    esseles_exists: bool,
+    path_in_esseles: &dyn Fn(&str) -> bool,
+) -> Trip {
+    if trip.area == ESSELES_LOBBY && !lobby_exists && esseles_exists {
+        let path = trip.path.filter(|p| path_in_esseles(p));
+        Trip {
+            area: ESSELES.to_string(),
+            path,
+        }
+    } else {
+        trip
+    }
+}
+
+/// Resolves a travel action's argument to a [`Trip`], remapping `ESSELES_LOBBY`
+/// to `ESSELES` only when `ESSELES_LOBBY` lacks `area.dat` and `ESSELES` exists.
+pub(crate) fn resolve_trip(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    arg: &str,
+) -> Option<Trip> {
+    let trip = trip_of(install, catalog, arg)?;
+    Some(apply_esseles_fallback(
+        trip,
+        area_exists(install, ESSELES_LOBBY),
+        area_exists(install, ESSELES),
+        &|p| path_point(install, ESSELES, p).is_some(),
+    ))
+}
+
+fn is_esseles_hint(record: &str, script_name: &str) -> bool {
+    [record, script_name].iter().any(|s| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("esseles")
+            || lower.contains("flashpoint")
+            || lower.contains("rep_transition")
+    })
+}
+
+fn resolve_script_destination(
+    script: &Script,
+    record: &str,
+    here: &str,
+    exists: &dyn Fn(&str) -> bool,
+    path_in_esseles: &dyn Fn(&str) -> bool,
+    test: &mut dyn FnMut(&hydra::Condition) -> Option<bool>,
+    name_to_id: &dyn Fn(&str) -> Option<String>,
+) -> Option<Trip> {
+    let usable = |t: &Trip| t.area != here && exists(&t.area);
+    let primary = if is_esseles_hint(record, &script.name) {
+        None
+    } else {
+        trip_from(script, &usable, test, name_to_id)
+    };
+    if let Some(trip) = primary {
+        return Some(trip);
+    }
+    let lobby_exists = exists(ESSELES_LOBBY);
+    let esseles_exists = exists(ESSELES);
+    let usable_with_fallback = |t: &Trip| {
+        let remapped =
+            apply_esseles_fallback(t.clone(), lobby_exists, esseles_exists, path_in_esseles);
+        remapped.area != here && exists(&remapped.area)
+    };
+    trip_from(script, &usable_with_fallback, test, name_to_id)
+        .map(|t| apply_esseles_fallback(t, lobby_exists, esseles_exists, path_in_esseles))
+}
+
 /// A trip a script started outside any exit (an elevator's shuttle stop),
 /// waiting for [`travel_when_asked`].
 static SCRIPTED_TRIP: Mutex<Option<Trip>> = Mutex::new(None);
@@ -264,14 +345,29 @@ pub(crate) fn read(
 ) -> Vec<(usize, Exit)> {
     let name_to_id = |name: &str| area_ids(install, catalog).get(name).cloned();
     // Whether each script travels out of the area, by script name.
-    let mut leaves: HashMap<String, bool> = HashMap::new();
+    let mut leaves: HashMap<(String, bool), bool> = HashMap::new();
     let mut out = Vec::new();
+    let lobby_exists = area_exists(install, ESSELES_LOBBY);
+    let esseles_exists = area_exists(install, ESSELES);
     for (index, info) in infos.iter().enumerate() {
         let script = info.script.as_deref().filter(|script| {
-            *leaves.entry(script.name.clone()).or_insert_with(|| {
-                all_trips(script, &name_to_id)
+            let key = (
+                script.name.clone(),
+                is_esseles_hint(&info.record, &script.name),
+            );
+            *leaves.entry(key).or_insert_with(|| {
+                let trips = all_trips(script, &name_to_id);
+                if trips
                     .iter()
                     .any(|t| t.area != here && area_exists(install, &t.area))
+                {
+                    return true;
+                }
+                trips.into_iter().any(|t| {
+                    let remapped =
+                        apply_esseles_fallback(t, lobby_exists, esseles_exists, &|_| false);
+                    remapped.area != here && area_exists(install, &remapped.area)
+                })
             })
         });
         let script = script.cloned();
@@ -390,12 +486,20 @@ fn destination(
                 .get_resource::<crate::Game>()
                 .map(|g| g.world.quests.clone())
                 .unwrap_or_default();
-            let value_of = |t: &hydra::Term| hydra::quest_value(t, &log);
-            let mut test = |c: &hydra::Condition| hydra::test_condition(script, c, &value_of);
+            let republic = crate::elevators::player_is_republic();
+            let mut test =
+                |c: &hydra::Condition| crate::hydra_runner::test_for_player(script, c, &log, republic);
             let name_to_id = |name: &str| area_ids(install, catalog).get(name).cloned();
-            let usable = |t: &Trip| t.area != here && area_exists(install, &t.area);
-            let trip = trip_from(script, &usable, &mut test, &name_to_id)
-                .ok_or("its script leads nowhere for this character now")?;
+            let trip = resolve_script_destination(
+                script,
+                &exit.record,
+                here,
+                &|id| area_exists(install, id),
+                &|p| path_point(install, ESSELES, p).is_some(),
+                &mut test,
+                &name_to_id,
+            )
+            .ok_or("its script leads nowhere for this character now")?;
             let spawn = trip
                 .path
                 .as_deref()
@@ -683,6 +787,103 @@ mod tests {
             classify(&crate_, Some(script.clone()), Some("trooper"), tatooine),
             Some(Leads::Script(script))
         );
+    }
+
+    #[test]
+    fn esseles_fallback_remaps_lobby_when_missing_without_affecting_tython_shuttle() {
+        let tython = "4611686019869492753";
+        let none = |_: &str| None;
+        let tython_script = Script {
+            name: "hyd.location.ship.planet_transition.inst_shuttle_tython".into(),
+            events: vec![
+                Event {
+                    name: "On Custom:Floor_1".into(),
+                    actions: vec![],
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", ESSELES_LOBBY)],
+                        ..Default::default()
+                    }],
+                },
+                Event {
+                    name: "On Custom:Floor_2".into(),
+                    actions: vec![],
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", tython)],
+                        ..Default::default()
+                    }],
+                },
+            ],
+            toolbox: vec![],
+        };
+        let esseles_script = Script {
+            name: "hyd.location.flashpoint.republic.shuttle_esseles".into(),
+            events: vec![
+                Event {
+                    name: "On Custom:Floor_1".into(),
+                    actions: vec![],
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", REPUBLIC_FLEET)],
+                        ..Default::default()
+                    }],
+                },
+                Event {
+                    name: "On Custom:Floor_2".into(),
+                    actions: vec![],
+                    groups: vec![Group {
+                        actions: vec![travel("Travel to via Path", &format!("{ESSELES_LOBBY};lobby_path"))],
+                        ..Default::default()
+                    }],
+                },
+            ],
+            toolbox: vec![],
+        };
+        // Install has Republic Fleet, Tython, and The Esseles, but NOT Lobby: Esseles.
+        let exists = |id: &str| matches!(id, REPUBLIC_FLEET | "4611686019869492753" | ESSELES);
+        let mut always = |_: &Condition| Some(true);
+
+        // Tython shuttle passes over ESSELES_LOBBY and reaches Tython.
+        let tython_trip = resolve_script_destination(
+            &tython_script,
+            "plc.location.ship.planet_transition.shuttle_door_tython",
+            REPUBLIC_FLEET,
+            &exists,
+            &|_| false,
+            &mut always,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(tython_trip.area, tython);
+
+        // Esseles shuttle remaps ESSELES_LOBBY -> ESSELES, dropping missing path.
+        let esseles_trip = resolve_script_destination(
+            &esseles_script,
+            "plc.location.flashpoint.shuttle_esseles",
+            REPUBLIC_FLEET,
+            &exists,
+            &|p| p == "arrival_esseles",
+            &mut always,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(esseles_trip.area, ESSELES);
+        assert_eq!(esseles_trip.path, None);
+
+        // If Lobby: Esseles DOES exist, no remap occurs.
+        let remapped_when_lobby_exists = apply_esseles_fallback(
+            Trip {
+                area: ESSELES_LOBBY.into(),
+                path: Some("lobby_path".into()),
+            },
+            true,
+            true,
+            &|_| true,
+        );
+        assert_eq!(remapped_when_lobby_exists.area, ESSELES_LOBBY);
+
+        // Fleet return script arg resolves republic_fleet;poi_esseles_exit -> REPUBLIC_FLEET.
+        let fleet_return = parse_trip("republic_fleet;poi_esseles_exit", &none).unwrap();
+        assert_eq!(fleet_return.area, REPUBLIC_FLEET);
+        assert_eq!(fleet_return.path.as_deref(), Some("poi_esseles_exit"));
     }
 
     /// Real areas' exits, read as an area load reads them: the placeables,

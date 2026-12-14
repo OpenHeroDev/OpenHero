@@ -178,6 +178,13 @@ pub const TASK_MAP_TARGETS: u64 = 0x4000_0004_bce1_f1c6;
 /// Set on a task done by answering a holocom call (beside
 /// [`TASK_HOLOCALL_NPC`]).
 pub const TASK_HOLOCALL: u64 = 0x4000_0000_f61a_1708;
+/// Hydra lifecycle hook objects attached to a quest step or task.
+pub const HYDRA_ON_START: u64 = 0x4000_0003_e848_b9bb;
+pub const HYDRA_ON_SUCCESS: u64 = 0x4000_0002_cdf0_591a;
+pub const HYDRA_ON_INCREMENT: u64 = 0x4000_0003_daed_3b0a;
+pub const HYDRA_FQN: u64 = 0x4000_000a_4fa1_4a1f;
+pub const HYDRA_HOOK: u64 = 0x4000_0002_cdeb_4375;
+pub const HYDRA_RUN_ONCE: u64 = 0x4000_0004_267b_45a3;
 /// The shared state value of every quest's first step (branch 1, step 1),
 /// which is also what a conversation sees for a quest the player has not
 /// taken: the nodes that grant a quest test for it (`Master Satele Shan`
@@ -192,6 +199,17 @@ pub const UNSTARTED_STATE: i64 = 0x76f7_df05_cf70_f26c;
 /// finished" as this and [`UNSTARTED_STATE`] together (Ranna Tao'Ven's
 /// replies after the confrontation, which ends her extortion quest).
 pub const FINAL_STATE: i64 = 0xc8db_32f4_ddab_5a75_u64 as i64;
+
+/// A Hydra script hook attached to a quest step or task lifecycle event.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HydraScriptRef {
+    /// The Hydra script prototype id (`qstHydraFQN`).
+    pub script: u64,
+    /// The custom event suffix (`qstHydraHook`).
+    pub hook: String,
+    /// Whether the hook is marked `qstHydraRunOnce`.
+    pub run_once: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Task {
@@ -222,6 +240,12 @@ pub struct Task {
     pub map_targets: Vec<String>,
     /// The quest variables it sets when done ([`DONE_SETS`]).
     pub done_sets: Vec<u64>,
+    /// Hydra hook run when this task begins (`qstHydraScriptOnStart`).
+    pub hydra_on_start: Option<HydraScriptRef>,
+    /// Hydra hook run when this task finishes (`qstHydraScriptOnSuccess`).
+    pub hydra_on_success: Option<HydraScriptRef>,
+    /// Hydra hook run when this task increments (`qstHydraScriptOnIncrement`).
+    pub hydra_on_increment: Option<HydraScriptRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -241,6 +265,12 @@ pub struct Step {
     /// takes back ([`STEP_ITEMS_TAKEN`]) when reached.
     pub items_given: Vec<u64>,
     pub items_taken: Vec<u64>,
+    /// Hydra hook run when this step begins (`qstHydraScriptOnStart`).
+    pub hydra_on_start: Option<HydraScriptRef>,
+    /// Hydra hook run when this step finishes (`qstHydraScriptOnSuccess`).
+    pub hydra_on_success: Option<HydraScriptRef>,
+    /// Hydra hook run when a task in this step increments (`qstHydraScriptOnIncrement`).
+    pub hydra_on_increment: Option<HydraScriptRef>,
 }
 
 /// One of a quest's item variables ([`ITEM_VARIABLES`]).
@@ -446,6 +476,22 @@ fn map_keys(v: Option<&Value>) -> Vec<u64> {
     ids
 }
 
+fn hydra_ref(v: Option<&Value>) -> Option<HydraScriptRef> {
+    let Value::Object(fields) = v? else {
+        return None;
+    };
+    let script = ref_id(get(fields, HYDRA_FQN))?;
+    let hook = text(get(fields, HYDRA_HOOK)).unwrap_or_default();
+    if hook.is_empty() {
+        return None;
+    }
+    Some(HydraScriptRef {
+        script,
+        hook: hook.trim().to_string(),
+        run_once: flag(get(fields, HYDRA_RUN_ONCE)),
+    })
+}
+
 fn task(fields: &[Field]) -> Task {
     Task {
         number: int(get(fields, TASK_NUMBER)).unwrap_or(0),
@@ -477,6 +523,9 @@ fn task(fields: &[Field]) -> Task {
             _ => vec![],
         },
         done_sets: ref_list(get(fields, DONE_SETS)),
+        hydra_on_start: hydra_ref(get(fields, HYDRA_ON_START)),
+        hydra_on_success: hydra_ref(get(fields, HYDRA_ON_SUCCESS)),
+        hydra_on_increment: hydra_ref(get(fields, HYDRA_ON_INCREMENT)),
     }
 }
 
@@ -529,6 +578,9 @@ pub fn read(fields: &Fields) -> Option<Quest> {
                         done_sets: ref_list(get(s, DONE_SETS)),
                         items_given: ref_list(get(s, STEP_ITEMS_GIVEN)),
                         items_taken: ref_list(get(s, STEP_ITEMS_TAKEN)),
+                        hydra_on_start: hydra_ref(get(s, HYDRA_ON_START)),
+                        hydra_on_success: hydra_ref(get(s, HYDRA_ON_SUCCESS)),
+                        hydra_on_increment: hydra_ref(get(s, HYDRA_ON_INCREMENT)),
                     }
                 })
                 .collect(),
@@ -851,5 +903,101 @@ mod tests {
             fields: vec![],
         };
         assert!(read(&fields).is_none());
+    }
+
+    #[test]
+    fn reads_step_and_task_hydra_lifecycle_hooks() {
+        let hook_obj = |script: u64, hook: &str, run_once: bool| {
+            Value::Object(vec![
+                f(HYDRA_FQN, Value::Ref(script)),
+                f(HYDRA_HOOK, Value::Str(hook.into())),
+                f(HYDRA_RUN_ONCE, Value::Bool(run_once)),
+            ])
+        };
+        let fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![f(
+                BRANCHES,
+                Value::List(vec![Value::Object(vec![
+                    f(BRANCH_NUMBER, Value::Int(1)),
+                    f(
+                        STEPS,
+                        Value::List(vec![Value::Object(vec![
+                            f(STEP_NUMBER, Value::Int(2)),
+                            f(HYDRA_ON_START, hook_obj(0xe000_0001, "go_defeat_isric", false)),
+                            f(HYDRA_ON_SUCCESS, hook_obj(0xe000_0001, "isric_done", true)),
+                            f(
+                                HYDRA_ON_INCREMENT,
+                                hook_obj(0xe000_0001, "isric_progress", false),
+                            ),
+                            f(
+                                TASKS,
+                                Value::List(vec![Value::Object(vec![
+                                    f(TASK_NUMBER, Value::Int(1)),
+                                    f(HYDRA_ON_START, hook_obj(0xe000_0002, "task_start", false)),
+                                    f(
+                                        HYDRA_ON_INCREMENT,
+                                        hook_obj(0xe000_0002, "task_inc", false),
+                                    ),
+                                    f(HYDRA_ON_SUCCESS, hook_obj(0xe000_0002, "task_done", true)),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ])]),
+            )],
+        };
+        let q = read(&fields).unwrap();
+        let step = &q.branches[0].steps[0];
+        assert_eq!(
+            step.hydra_on_start,
+            Some(HydraScriptRef {
+                script: 0xe000_0001,
+                hook: "go_defeat_isric".into(),
+                run_once: false,
+            })
+        );
+        assert_eq!(
+            step.hydra_on_success,
+            Some(HydraScriptRef {
+                script: 0xe000_0001,
+                hook: "isric_done".into(),
+                run_once: true,
+            })
+        );
+        assert_eq!(
+            step.hydra_on_increment,
+            Some(HydraScriptRef {
+                script: 0xe000_0001,
+                hook: "isric_progress".into(),
+                run_once: false,
+            })
+        );
+        let task = &step.tasks[0];
+        assert_eq!(
+            task.hydra_on_start,
+            Some(HydraScriptRef {
+                script: 0xe000_0002,
+                hook: "task_start".into(),
+                run_once: false,
+            })
+        );
+        assert_eq!(
+            task.hydra_on_increment,
+            Some(HydraScriptRef {
+                script: 0xe000_0002,
+                hook: "task_inc".into(),
+                run_once: false,
+            })
+        );
+        assert_eq!(
+            task.hydra_on_success,
+            Some(HydraScriptRef {
+                script: 0xe000_0002,
+                hook: "task_done".into(),
+                run_once: true,
+            })
+        );
     }
 }

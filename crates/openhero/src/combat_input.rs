@@ -1475,6 +1475,273 @@ pub(crate) fn tick_missions(
     }
 }
 
+static CURRENT_AREA_ID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub(crate) fn set_current_area_id(area_id: &str) {
+    if let Ok(mut current) = CURRENT_AREA_ID.lock()
+        && *current != area_id
+    {
+        *current = area_id.to_string();
+    }
+}
+
+fn current_area_id() -> String {
+    CURRENT_AREA_ID
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+const SPN_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a23;
+const NPC_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a24;
+const ENC_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a26;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum EncounterKey {
+    Group(u32),
+    Fqn(String),
+}
+
+#[derive(Default)]
+pub(crate) struct CombatHydraState {
+    area: String,
+    engaged_units: std::collections::HashSet<EntityId>,
+    engaged_encounters: std::collections::HashSet<EncounterKey>,
+    cleared_encounters: std::collections::HashSet<EncounterKey>,
+}
+
+fn hydra_script_ref_on(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    record_fqn: &str,
+    field_id: u64,
+) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (record_fqn.to_ascii_lowercase(), field_id);
+    if let Some(found) = cache.lock().ok()?.get(&key) {
+        return found.clone();
+    }
+    let resolved = catalog
+        .fields_by_name(install, record_fqn)
+        .ok()
+        .and_then(|fields| {
+            let script_id = match swtor_world::catalog::field(&fields, field_id) {
+                Some(
+                    fmt_swtor::gom::fields::Value::Ref(id)
+                    | fmt_swtor::gom::fields::Value::Ref2(id),
+                ) if *id != 0 => *id,
+                _ => return None,
+            };
+            let name = catalog.name_by_id(install, script_id).or_else(|| {
+                catalog
+                    .fields_and_name_by_id(install, script_id)
+                    .ok()
+                    .map(|(n, _)| n)
+            })?;
+            name.starts_with("hyd.").then_some(name)
+        });
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, resolved.clone());
+    }
+    resolved
+}
+
+fn unit_hydra_scripts(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    g: &Game,
+    who: EntityId,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some((spawner, _)) = g.foe_spawners.get(&who)
+        && spawner.starts_with("spn.")
+        && let Some(script) = hydra_script_ref_on(install, catalog, spawner, SPN_HYDRA_SCRIPT)
+    {
+        out.push(script);
+    }
+    if let Some(npc) = g.foe_records.get(&who)
+        && let Some(script) = hydra_script_ref_on(install, catalog, npc, NPC_HYDRA_SCRIPT)
+        && !out.contains(&script)
+    {
+        out.push(script);
+    }
+    out
+}
+
+fn encounter_hydra_script(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    g: &Game,
+    who: EntityId,
+) -> Option<String> {
+    let enc = g.foe_spawners.get(&who)?.1.as_deref()?;
+    hydra_script_ref_on(install, catalog, enc, ENC_HYDRA_SCRIPT)
+}
+
+fn encounter_key_for(
+    unit: Option<&sim::Unit>,
+    foe_spawners: &std::collections::HashMap<EntityId, (String, Option<String>)>,
+    id: EntityId,
+) -> Option<EncounterKey> {
+    if let Some(group) = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group)) {
+        return Some(EncounterKey::Group(group));
+    }
+    foe_spawners
+        .get(&id)
+        .and_then(|(_, enc)| enc.as_ref())
+        .map(|enc| EncounterKey::Fqn(enc.to_ascii_lowercase()))
+}
+
+fn unit_matches_encounter(
+    g: &Game,
+    u: &sim::Unit,
+    enc_fqn: Option<&str>,
+    aggro_group: Option<u32>,
+) -> bool {
+    if let Some(group) = aggro_group {
+        return u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group);
+    }
+    enc_fqn.is_some_and(|fqn| {
+        g.foe_spawners
+            .get(&u.id)
+            .and_then(|(_, e)| e.as_deref())
+            .is_some_and(|e| e.eq_ignore_ascii_case(fqn))
+    })
+}
+
+fn spawner_matches_encounter(
+    spawner: &viewer::model::Spawner,
+    enc_fqn: Option<&str>,
+    aggro_group: Option<u32>,
+    encounter_groups: Option<&std::collections::HashMap<u64, u32>>,
+) -> bool {
+    if let (Some(group), Some(inst), Some(groups)) =
+        (aggro_group, spawner.encounter_instance, encounter_groups)
+    {
+        if let Some(&mapped_group) = groups.get(&inst) {
+            return mapped_group == group;
+        }
+        if groups.values().any(|&g| g == group) {
+            return false;
+        }
+    }
+    enc_fqn.is_some_and(|fqn| {
+        spawner
+            .encounter
+            .as_ref()
+            .is_some_and(|e| e.fqn.eq_ignore_ascii_case(fqn))
+    })
+}
+
+pub(crate) fn encounter_has_remaining_members(
+    g: &Game,
+    pending_npcs: &[viewer::model::Spawner],
+    pending_enemies: Option<&crate::armory::PendingAreaEnemies>,
+    dead_who: EntityId,
+    enc_fqn: Option<&str>,
+    aggro_group: Option<u32>,
+) -> bool {
+    if enc_fqn.is_none() && aggro_group.is_none() {
+        return false;
+    }
+    if g.world
+        .units
+        .iter()
+        .any(|u| u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group))
+    {
+        return true;
+    }
+    if g.phased_units
+        .iter()
+        .any(|u| u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group))
+    {
+        return true;
+    }
+    let groups = pending_enemies.map(|pe| &pe.encounter_groups);
+    if let Some(pe) = pending_enemies
+        && (pe
+            .queue
+            .iter()
+            .any(|(_, s)| spawner_matches_encounter(s, enc_fqn, aggro_group, groups))
+            || pe
+                .dormant
+                .iter()
+                .any(|(_, s, _)| spawner_matches_encounter(s, enc_fqn, aggro_group, groups)))
+    {
+        return true;
+    }
+    pending_npcs
+        .iter()
+        .any(|s| spawner_matches_encounter(s, enc_fqn, aggro_group, groups))
+}
+
+fn collect_change_hydra_hooks(
+    missions: &swtor_world::quests::Missions,
+    changes: &[swtor_world::quests::Change],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut last_step_by_mission: std::collections::HashMap<usize, i64> =
+        std::collections::HashMap::new();
+    for change in changes {
+        match *change {
+            swtor_world::quests::Change::Tick {
+                mission,
+                step,
+                key,
+                count,
+                needed,
+            } => {
+                last_step_by_mission.insert(mission, step);
+                if let Some(t) = missions
+                    .by_index(mission)
+                    .and_then(|m| m.tasks_at(step).iter().find(|t| t.key == key))
+                {
+                    if let Some(h) = &t.hydra_on_increment {
+                        out.push(h.clone());
+                    }
+                    if count >= needed
+                        && let Some(h) = &t.hydra_on_success
+                    {
+                        out.push(h.clone());
+                    }
+                }
+            }
+            swtor_world::quests::Change::Advanced { mission, from, to } => {
+                last_step_by_mission.insert(mission, to);
+                if let Some(m) = missions.by_index(mission) {
+                    if let Some(h) = m.step(from).and_then(|s| s.hydra_on_success.as_ref()) {
+                        out.push(h.clone());
+                    }
+                    if let Some(s) = m.step(to) {
+                        if let Some(h) = &s.hydra_on_start {
+                            out.push(h.clone());
+                        }
+                        for t in &s.tasks {
+                            if let Some(h) = &t.hydra_on_start {
+                                out.push(h.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            swtor_world::quests::Change::Completed { mission } => {
+                if let Some(step) = last_step_by_mission.get(&mission).copied()
+                    && let Some(h) = missions
+                        .by_index(mission)
+                        .and_then(|m| m.step(step))
+                        .and_then(|s| s.hydra_on_success.as_ref())
+                {
+                    out.push(h.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The log lines for what a kill, an interaction or an arrival did to the
 /// player's missions.
 pub(crate) fn report_mission_changes(
@@ -1482,6 +1749,20 @@ pub(crate) fn report_mission_changes(
     missions: &swtor_world::quests::Missions,
     changes: Vec<swtor_world::quests::Change>,
 ) {
+    let area_id = current_area_id();
+    report_mission_changes_in_area(g, missions, changes, &area_id);
+}
+
+/// Same as [`report_mission_changes`], with an explicit area id for Hydra hooks.
+pub(crate) fn report_mission_changes_in_area(
+    g: &mut Game,
+    missions: &swtor_world::quests::Missions,
+    changes: Vec<swtor_world::quests::Change>,
+    area_id: &str,
+) {
+    for (script, hook) in collect_change_hydra_hooks(missions, &changes) {
+        crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+    }
     for change in changes {
         let label = |mission| missions.by_index(mission).map_or("?", |m| m.label());
         let line = match change {
@@ -2141,7 +2422,11 @@ pub(crate) fn step(
     mut walk: ResMut<Walk>,
     time: Res<Time<Fixed>>,
     keys: Res<ButtonInput<KeyCode>>,
-    pending: Option<Res<PendingAreaBuild>>,
+    (pending, pending_npcs, pending_enemies): (
+        Option<Res<PendingAreaBuild>>,
+        Option<Res<crate::area_stream::PendingAreaNpcs>>,
+        Option<Res<crate::armory::PendingAreaEnemies>>,
+    ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
     mut fx_cues: ResMut<viewer_bodies::fx::FxCues>,
@@ -2151,10 +2436,18 @@ pub(crate) fn step(
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     area_play: Option<Res<AreaPlay>>,
-    mut using: Local<Option<play::AbilityId>>,
+    (mut using, mut hydra_state): (Local<Option<play::AbilityId>>, Local<CombatHydraState>),
 ) {
     if pending.is_some() {
         return;
+    }
+    let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+    set_current_area_id(area_id);
+    if hydra_state.area != area_id {
+        *hydra_state = CombatHydraState {
+            area: area_id.to_string(),
+            ..Default::default()
+        };
     }
     let g = &mut *game;
     if g.talk.is_some() {
@@ -2380,7 +2673,14 @@ pub(crate) fn step(
                 shared_catalog.as_deref(),
             ) {
                 (Some(missions), Some(install), Some(catalog)) => {
-                    crate::object_scripts::run_on_use(g, &record, missions, &install.0, &catalog.0)
+                    crate::object_scripts::run_on_use(
+                        g,
+                        &record,
+                        area_id,
+                        missions,
+                        &install.0,
+                        &catalog.0,
+                    )
                 }
                 _ => false,
             };
@@ -2870,25 +3170,187 @@ pub(crate) fn step(
             g.queued.clear();
         }
     }
+    // Dispatch Hydra combat, death, and encounter lifecycle hooks.
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
+    {
+        let hit_by_player: std::collections::HashSet<EntityId> = g
+            .world
+            .events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Hit { by, on, amount, .. } if by == PLAYER && amount > 0 => Some(on),
+                _ => None,
+            })
+            .collect();
+        let newly_engaged: Vec<(EntityId, Option<EncounterKey>)> = g
+            .world
+            .units
+            .iter()
+            .filter(|u| {
+                u.id != PLAYER
+                    && u.hostile
+                    && u.alive()
+                    && (u.target.is_some()
+                        || u.in_combat
+                        || u.engaged_by_player
+                        || hit_by_player.contains(&u.id))
+            })
+            .map(|u| (u.id, encounter_key_for(Some(u), &g.foe_spawners, u.id)))
+            .collect();
+        for (who, enc_key) in newly_engaged {
+            if hydra_state.engaged_units.insert(who) {
+                for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                    crate::hydra_runner::enqueue_custom(
+                        &script,
+                        "On Enter Combat",
+                        area_id,
+                        false,
+                    );
+                }
+                if let Some(key) = enc_key
+                    && hydra_state.engaged_encounters.insert(key.clone())
+                {
+                    hydra_state.cleared_encounters.remove(&key);
+                    if let Some(enc_script) = encounter_hydra_script(&install.0, &catalog.0, g, who)
+                    {
+                        crate::hydra_runner::enqueue_custom(
+                            &enc_script,
+                            "On Encounter Aggro",
+                            area_id,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        let pending_slice = pending_npcs
+            .as_deref()
+            .map(|p| p.pending.as_slice())
+            .unwrap_or(&[]);
+        let has_left_combat = |who: EntityId| {
+            g.world
+                .events
+                .iter()
+                .any(|ev| matches!(ev, Event::LeftCombat { who: w } if *w == who))
+        };
+        for e in &g.world.events {
+            match *e {
+                Event::Died { who } if who != PLAYER => {
+                    hydra_state.engaged_units.remove(&who);
+                    for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                        crate::hydra_runner::enqueue_custom(&script, "On Death", area_id, false);
+                    }
+                    let enc_script = encounter_hydra_script(&install.0, &catalog.0, g, who);
+                    if let Some(ref script) = enc_script {
+                        crate::hydra_runner::enqueue_custom(script, "On Death", area_id, false);
+                    }
+                    let unit = g.world.unit(who);
+                    let aggro_group = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
+                    let enc_fqn = g.foe_spawners.get(&who).and_then(|(_, enc)| enc.as_deref());
+                    if let Some(key) = encounter_key_for(unit, &g.foe_spawners, who)
+                        && !encounter_has_remaining_members(
+                            g,
+                            pending_slice,
+                            pending_enemies.as_deref(),
+                            who,
+                            enc_fqn,
+                            aggro_group,
+                        )
+                    {
+                        hydra_state.engaged_encounters.remove(&key);
+                        if hydra_state.cleared_encounters.insert(key)
+                            && let Some(script) = enc_script
+                        {
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Encounter Cleared",
+                                area_id,
+                                false,
+                            );
+                        }
+                    }
+                }
+                Event::LeftCombat { who } if who != PLAYER => {
+                    let alive = g.world.unit(who).is_some_and(|u| u.alive());
+                    if hydra_state.engaged_units.remove(&who) && alive {
+                        for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Exit Combat",
+                                area_id,
+                                false,
+                            );
+                        }
+                    }
+                }
+                Event::Leashed { who, .. } if who != PLAYER => {
+                    let alive = g.world.unit(who).is_some_and(|u| u.alive());
+                    if !has_left_combat(who) && hydra_state.engaged_units.remove(&who) && alive {
+                        for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Exit Combat",
+                                area_id,
+                                false,
+                            );
+                        }
+                    }
+                    let unit = g.world.unit(who);
+                    let aggro_group = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
+                    let enc_fqn = g.foe_spawners.get(&who).and_then(|(_, enc)| enc.as_deref());
+                    if let Some(key) = encounter_key_for(unit, &g.foe_spawners, who)
+                        && hydra_state.engaged_encounters.contains(&key)
+                    {
+                        let any_still_fighting = g.world.units.iter().any(|u| {
+                            u.id != who
+                                && u.alive()
+                                && unit_matches_encounter(g, u, enc_fqn, aggro_group)
+                                && (u.target.is_some() || u.in_combat)
+                        });
+                        if !any_still_fighting {
+                            hydra_state.engaged_encounters.remove(&key);
+                            if let Some(script) =
+                                encounter_hydra_script(&install.0, &catalog.0, g, who)
+                            {
+                                crate::hydra_runner::enqueue_custom(
+                                    &script,
+                                    "On Encounter Leashed",
+                                    area_id,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let keep = g.log.len().saturating_sub(6);
     g.log.drain(..keep);
-    revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
+    let revived = revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
+    for who in revived {
+        if let Some(key) = encounter_key_for(g.world.unit(who), &g.foe_spawners, who) {
+            hydra_state.cleared_encounters.remove(&key);
+        }
+    }
 }
 
 /// Brings back every defeated foe whose time has come, at full health at its
-/// post; the others stay down.
+/// post; the others stay down. Returns the entity ids revived.
 pub(crate) fn revive_due(
     world: &mut sim::World,
     respawn: &mut Vec<(EntityId, u64)>,
     died_at: &mut std::collections::HashMap<EntityId, u64>,
     now: u64,
-) {
+) -> Vec<EntityId> {
     let due: Vec<EntityId> = respawn
         .iter()
         .filter(|(_, at)| *at <= now)
         .map(|(w, _)| *w)
         .collect();
     respawn.retain(|(_, at)| *at > now);
+    let mut revived = Vec::new();
     for who in due {
         died_at.remove(&who);
         if let Some(u) = world.units.iter_mut().find(|u| u.id == who) {
@@ -2897,8 +3359,10 @@ pub(crate) fn revive_due(
             u.blocking = false;
             // Back where it started: its post, or the arena's centre.
             u.position = u.brain.as_ref().map_or([0, 0, 0], |b| b.home);
+            revived.push(who);
         }
     }
+    revived
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3236,5 +3700,177 @@ mod respawn_tests {
         let foe = w.unit(FOE).unwrap();
         assert!(foe.alive());
         assert_eq!(foe.hp, foe.max_hp);
+    }
+
+    #[test]
+    fn encounter_cleared_requires_zero_members_across_world_phased_and_pending() {
+        let mut g = crate::new_game(false);
+        let dead = EntityId(10);
+        let mate_live = EntityId(11);
+        let mate_phased = EntityId(12);
+        let enc_fqn = "enc.esseles.boss_squad";
+
+        let make_unit = |id: EntityId, hp: i64, group: Option<u32>| {
+            let mut u = sim::Unit::new(id, 1_000, [0, 0, 0], true);
+            u.hp = hp;
+            u.brain = Some(sim::ai::Brain::swtor([0, 0, 0], vec![], 200, 1000, group));
+            u
+        };
+
+        g.world.units.push(make_unit(dead, 0, Some(7)));
+        g.world.units.push(make_unit(mate_live, 500, Some(7)));
+        g.foe_spawners
+            .insert(dead, (enc_fqn.into(), Some(enc_fqn.into())));
+        g.foe_spawners
+            .insert(mate_live, (enc_fqn.into(), Some(enc_fqn.into())));
+
+        // Still a living member in g.world.units.
+        assert!(encounter_has_remaining_members(
+            &g,
+            &[],
+            None,
+            dead,
+            Some(enc_fqn),
+            Some(7)
+        ));
+
+        // Kill mate_live, move mate_phased into g.phased_units.
+        g.world.units.retain(|u| u.id != mate_live);
+        g.phased_units.push(make_unit(mate_phased, 500, Some(7)));
+        assert!(encounter_has_remaining_members(
+            &g,
+            &[],
+            None,
+            dead,
+            Some(enc_fqn),
+            Some(7)
+        ));
+
+        // Remove mate_phased, add unspawned member in PendingAreaNpcs.
+        g.phased_units.clear();
+        let pending_spawner = viewer::model::Spawner {
+            name: "slot_b".into(),
+            path: "slot_b".into(),
+            fqn: enc_fqn.into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: Some(swtor_world::spawners::EncounterSlot {
+                fqn: enc_fqn.into(),
+                slot: "B".into(),
+            }),
+            encounter_instance: Some(900),
+            position: [80.0, 0.0, 0.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        assert!(encounter_has_remaining_members(
+            &g,
+            std::slice::from_ref(&pending_spawner),
+            None,
+            dead,
+            Some(enc_fqn),
+            Some(7)
+        ));
+
+        // A different encounter instance (group 8 -> inst 901) does not block group 7 (inst 900).
+        let mut pe = crate::armory::PendingAreaEnemies::default();
+        pe.encounter_groups.insert(800, 7);
+        let other_instance = viewer::model::Spawner {
+            encounter_instance: Some(901),
+            ..pending_spawner.clone()
+        };
+        assert!(!encounter_has_remaining_members(
+            &g,
+            &[other_instance],
+            Some(&pe),
+            dead,
+            Some(enc_fqn),
+            Some(7)
+        ));
+
+        // Once pending is empty too, zero active members remain.
+        assert!(!encounter_has_remaining_members(
+            &g,
+            &[],
+            Some(&pe),
+            dead,
+            Some(enc_fqn),
+            Some(7)
+        ));
+    }
+
+    #[test]
+    fn report_mission_changes_collects_quest_lifecycle_hydra_hooks() {
+        use swtor_world::quests::{Change, Mission, MissionStep, MissionTask, Missions};
+        let hook = |s: &str, h: &str| Some((s.to_string(), h.to_string()));
+        let key1 = fmt_swtor::qst::task_key(1, 2, 1);
+        let m = Mission {
+            id: 0xe000_0055,
+            name: "qst.esseles".into(),
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    hydra_on_success: hook("hyd.q", "step2_success"),
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: key1,
+                        count: 2,
+                        hydra_on_increment: hook("hyd.q", "t1_inc"),
+                        hydra_on_success: hook("hyd.q", "t1_done"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 3,
+                    hydra_on_start: hook("hyd.q", "step3_start"),
+                    hydra_on_success: hook("hyd.q", "step3_success"),
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: fmt_swtor::qst::task_key(1, 3, 1),
+                        count: 1,
+                        hydra_on_start: hook("hyd.q", "t3_start"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![m]);
+        let changes = vec![
+            Change::Tick {
+                mission: 0,
+                step: 2,
+                key: key1,
+                count: 1,
+                needed: 2,
+            },
+            Change::Tick {
+                mission: 0,
+                step: 2,
+                key: key1,
+                count: 2,
+                needed: 2,
+            },
+            Change::Advanced {
+                mission: 0,
+                from: 2,
+                to: 3,
+            },
+            Change::Completed { mission: 0 },
+        ];
+        assert_eq!(
+            collect_change_hydra_hooks(&missions, &changes),
+            vec![
+                ("hyd.q".into(), "t1_inc".into()),
+                ("hyd.q".into(), "t1_inc".into()),
+                ("hyd.q".into(), "t1_done".into()),
+                ("hyd.q".into(), "step2_success".into()),
+                ("hyd.q".into(), "step3_start".into()),
+                ("hyd.q".into(), "t3_start".into()),
+                ("hyd.q".into(), "step3_success".into()),
+            ]
+        );
     }
 }

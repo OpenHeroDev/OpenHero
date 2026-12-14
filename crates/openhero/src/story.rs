@@ -575,24 +575,295 @@ pub(crate) fn reopen_intro(
     game.talk.is_some()
 }
 
+/// Deferred Hydra hooks and actions queued during a conversation to flush
+/// when the conversation closes cleanly.
+#[derive(Default)]
+pub(crate) struct PendingConversationEnd {
+    hooks: Vec<(String, String)>,
+    actions: Vec<swtor_world::hydra::Action>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NodeHydraDispatches {
+    immediate_hooks: Vec<(String, String)>,
+    immediate_actions: Vec<swtor_world::hydra::Action>,
+    deferred_hooks: Vec<(String, String)>,
+    deferred_actions: Vec<swtor_world::hydra::Action>,
+}
+
+fn is_travel_action(kind: &str) -> bool {
+    let lower = kind.trim().to_ascii_lowercase();
+    lower == "travel to" || lower == "travel to via path"
+}
+
+fn resolve_script_fqn(
+    install: Option<&Arc<tor_vfs::Install>>,
+    catalog: Option<&Arc<swtor_world::catalog::PrototypeCatalog>>,
+    id: u64,
+) -> Option<String> {
+    let (install, catalog) = (install?, catalog?);
+    catalog
+        .name_by_id(install, id)
+        .or_else(|| catalog.fields_and_name_by_id(install, id).ok().map(|(n, _)| n))
+}
+
+fn script_event_travels(
+    install: Option<&Arc<tor_vfs::Install>>,
+    catalog: Option<&Arc<swtor_world::catalog::PrototypeCatalog>>,
+    script_fqn: &str,
+    event_name: &str,
+) -> bool {
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return false;
+    };
+    let Some(script) = crate::hydra_runner::script_named(install, catalog, script_fqn) else {
+        return false;
+    };
+    let custom = format!("On Custom:{}", event_name.trim());
+    let Some(event) = script
+        .event_named(&custom)
+        .or_else(|| script.event_named(event_name.trim()))
+    else {
+        return false;
+    };
+    event
+        .groups
+        .iter()
+        .flat_map(|g| g.actions.iter())
+        .any(|a| is_travel_action(&a.name))
+}
+
+fn collect_node_hydra_dispatches(
+    node: &fmt_swtor::cnv::Node,
+    class: &str,
+    female: bool,
+    resolve_script: &dyn Fn(u64) -> Option<String>,
+    resolve_cast: &dyn Fn(i64) -> Option<String>,
+    is_travel_hook: &dyn Fn(&str, &str) -> bool,
+    is_travel_script_call: &dyn Fn(&str) -> bool,
+) -> NodeHydraDispatches {
+    let mut out = NodeHydraDispatches::default();
+    for h in &node.hydra_hooks {
+        let Some(script_fqn) = resolve_script(h.hydra) else {
+            continue;
+        };
+        let travel = is_travel_hook(&script_fqn, &h.hook);
+        if h.fire_immediately && !travel {
+            out.immediate_hooks.push((script_fqn, h.hook.clone()));
+        } else {
+            out.deferred_hooks.push((script_fqn, h.hook.clone()));
+        }
+    }
+    if let Some(tl) = node.timeline_for(class, female) {
+        for kf in &tl.keyframes {
+            for act in &kf.actions {
+                if act.ignored() {
+                    continue;
+                }
+                let lower = act.kind.trim().to_ascii_lowercase();
+                let is_hydra_kind = matches!(
+                    lower.as_str(),
+                    "execute hydra script"
+                        | "travel to"
+                        | "travel to via path"
+                        | "broadcast string"
+                        | "set active"
+                        | "activate"
+                        | "deactivate"
+                        | "spawn"
+                        | "despawn"
+                        | "transition to state"
+                        | "set dynamic placeable state"
+                );
+                if !is_hydra_kind {
+                    continue;
+                }
+                let subject = if act.actor != 0 {
+                    resolve_cast(act.actor).map(|name| swtor_world::hydra::Term { name, id: None })
+                } else {
+                    None
+                };
+                let hydra_act = swtor_world::hydra::Action {
+                    name: act.kind.trim().to_string(),
+                    arg: act.arg.trim().to_string(),
+                    subject,
+                };
+                let defer = is_travel_action(&act.kind)
+                    || (lower == "execute hydra script" && is_travel_script_call(&act.arg));
+                if defer {
+                    out.deferred_actions.push(hydra_act);
+                } else {
+                    out.immediate_actions.push(hydra_act);
+                }
+            }
+        }
+    }
+    if let Some((cmd, arg)) = &node.slash_command {
+        let mapped = match cmd.trim().to_ascii_lowercase().as_str() {
+            "travel_instance" | "travel_any" => Some("Travel To"),
+            "travel_path" => Some("Travel to via Path"),
+            _ => None,
+        };
+        if let Some(name) = mapped
+            && !arg.trim().is_empty()
+        {
+            out.deferred_actions.push(swtor_world::hydra::Action {
+                name: name.to_string(),
+                arg: arg.trim().to_string(),
+                subject: None,
+            });
+        }
+    }
+    out
+}
+
+fn dispatch_node_hydra_actions(
+    nodes: &[fmt_swtor::cnv::Node],
+    cast: &[(i64, String)],
+    class: &str,
+    female: bool,
+    area_id: &str,
+    install: Option<&Arc<tor_vfs::Install>>,
+    catalog: Option<&Arc<swtor_world::catalog::PrototypeCatalog>>,
+    pending_end: &mut PendingConversationEnd,
+) {
+    let resolve_script = |id: u64| resolve_script_fqn(install, catalog, id);
+    let resolve_cast = |actor: i64| {
+        cast.iter()
+            .find(|(id, _)| *id == actor)
+            .map(|(_, fqn)| fqn.clone())
+    };
+    let is_travel_hook = |script_fqn: &str, hook: &str| {
+        hook.trim().to_ascii_lowercase().starts_with("chose_dest_")
+            || script_event_travels(install, catalog, script_fqn, hook)
+    };
+    let is_travel_script_call = |arg: &str| {
+        swtor_world::elevators::script_call(arg)
+            .is_some_and(|(s, e)| script_event_travels(install, catalog, &s, &e))
+    };
+    for node in nodes {
+        let d = collect_node_hydra_dispatches(
+            node,
+            class,
+            female,
+            &resolve_script,
+            &resolve_cast,
+            &is_travel_hook,
+            &is_travel_script_call,
+        );
+        for (script, hook) in d.immediate_hooks {
+            crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+        }
+        if !d.immediate_actions.is_empty() {
+            crate::hydra_runner::enqueue("conversation node", d.immediate_actions, area_id, false);
+        }
+        pending_end.hooks.extend(d.deferred_hooks);
+        pending_end.actions.extend(d.deferred_actions);
+    }
+}
+
+fn collect_quest_lifecycle_hooks(
+    missions: &swtor_world::quests::Missions,
+    event: &Event,
+    completed_step: Option<i64>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    match *event {
+        Event::Granted { quest, step } => {
+            if let Some(s) = missions.get(quest).and_then(|m| m.step(step)) {
+                if let Some(h) = &s.hydra_on_start {
+                    out.push(h.clone());
+                }
+                for t in &s.tasks {
+                    if let Some(h) = &t.hydra_on_start {
+                        out.push(h.clone());
+                    }
+                }
+            }
+        }
+        Event::TaskDone { quest, step, key } => {
+            if let Some(t) = missions
+                .get(quest)
+                .and_then(|m| m.tasks_at(step).iter().find(|t| t.key == key))
+            {
+                if let Some(h) = &t.hydra_on_increment {
+                    out.push(h.clone());
+                }
+                if let Some(h) = &t.hydra_on_success {
+                    out.push(h.clone());
+                }
+            }
+        }
+        Event::Advanced { quest, from, to } => {
+            if let Some(m) = missions.get(quest) {
+                if let Some(h) = m.step(from).and_then(|s| s.hydra_on_success.as_ref()) {
+                    out.push(h.clone());
+                }
+                if let Some(s) = m.step(to) {
+                    if let Some(h) = &s.hydra_on_start {
+                        out.push(h.clone());
+                    }
+                    for t in &s.tasks {
+                        if let Some(h) = &t.hydra_on_start {
+                            out.push(h.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Event::Completed { quest } => {
+            if let Some(step) = completed_step
+                && let Some(h) = missions
+                    .get(quest)
+                    .and_then(|m| m.step(step))
+                    .and_then(|s| s.hydra_on_success.as_ref())
+            {
+                out.push(h.clone());
+            }
+        }
+        Event::Set { .. } => {}
+    }
+    out
+}
+
 /// Applies what each conversation node does to the quest log as it plays,
 /// and ticks the "speak to" task of the NPC when the conversation closes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn follow_conversations(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     mut stories: ResMut<StoryIndex>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    area_play: Option<Res<viewer::AreaPlay>>,
     mut talking_to: Local<Option<Option<String>>>,
     mut tested: Local<Vec<(u64, Vec<i64>)>>,
     mut hooked: Local<Vec<u64>>,
+    mut pending_end: Local<PendingConversationEnd>,
+    mut last_talk_profile: Local<Option<(String, bool, Vec<(i64, String)>)>>,
 ) {
     let install = shared_install.as_deref().map(|s| s.0.clone());
     let catalog = shared_catalog.as_deref().map(|c| c.0.clone());
+    let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+    crate::combat_input::set_current_area_id(area_id);
     // The nodes a conversation passed through in the frame it closed (a
     // fight's silent last nodes) still do what they do, first.
     let tail = std::mem::take(&mut game.talk_tail);
     if !tail.is_empty() {
+        let (class, female, cast) = last_talk_profile
+            .as_ref()
+            .map(|(c, f, cast)| (c.as_str(), *f, cast.as_slice()))
+            .unwrap_or(("jedi_knight", false, &[]));
+        dispatch_node_hydra_actions(
+            &tail,
+            cast,
+            class,
+            female,
+            area_id,
+            install.as_ref(),
+            catalog.as_ref(),
+            &mut pending_end,
+        );
         for n in &tail {
             info!("story: node {} as the conversation closed", n.id);
             if let Some((q, ..)) = n.hook
@@ -610,6 +881,7 @@ pub(crate) fn follow_conversations(
             &mut stories,
             install.as_ref(),
             catalog.as_ref(),
+            area_id,
         );
     }
     let Some(talk) = game.talk.as_mut() else {
@@ -622,6 +894,8 @@ pub(crate) fn follow_conversations(
             game.holocall_caller = None;
             game.talk_object = None;
             hooked.clear();
+            *pending_end = PendingConversationEnd::default();
+            *last_talk_profile = None;
             return;
         }
         // A holocom call played to its end does its mission's call task.
@@ -640,6 +914,12 @@ pub(crate) fn follow_conversations(
                 info!("story: answered the holocom for {title}: {changes:?}");
                 if !changes.is_empty() {
                     game.log.push(format!("holocom call done: {title}"));
+                    crate::combat_input::report_mission_changes_in_area(
+                        &mut game,
+                        missions,
+                        changes,
+                        area_id,
+                    );
                 }
                 save_quests(&mut game);
             }
@@ -673,7 +953,12 @@ pub(crate) fn follow_conversations(
             let changes = missions.record_conversation(&mut game.world.quests, &tested);
             if !changes.is_empty() {
                 info!("story: the conversation was its mission's speak-to");
-                crate::combat_input::report_mission_changes(&mut game, missions, changes);
+                crate::combat_input::report_mission_changes_in_area(
+                    &mut game,
+                    missions,
+                    changes,
+                    area_id,
+                );
                 save_quests(&mut game);
             }
         }
@@ -702,8 +987,21 @@ pub(crate) fn follow_conversations(
             );
             save_quests(&mut game);
         }
+        let end = std::mem::take(&mut *pending_end);
+        *last_talk_profile = None;
+        for (script, hook) in end.hooks {
+            crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+        }
+        if !end.actions.is_empty() {
+            crate::hydra_runner::enqueue("conversation end", end.actions, area_id, false);
+        }
         return;
     };
+    *last_talk_profile = Some((
+        talk.class.clone(),
+        talk.female,
+        talk.walk.conversation.cast.clone(),
+    ));
     // The spawner record, which "speak to" tasks name.
     let npc = talk.npc.clone();
     *talking_to = Some(npc.and_then(|name| {
@@ -740,9 +1038,27 @@ pub(crate) fn follow_conversations(
             n.and_then(|n| n.duration(&talk.class, talk.female)),
         );
     }
-    let nodes: Vec<fmt_swtor::cnv::Node> = entered
+    let all_entered: Vec<fmt_swtor::cnv::Node> = entered
         .iter()
         .filter_map(|id| talk.walk.conversation.node(*id).cloned())
+        .collect();
+    let (class, female, cast) = (
+        talk.class.clone(),
+        talk.female,
+        talk.walk.conversation.cast.clone(),
+    );
+    dispatch_node_hydra_actions(
+        &all_entered,
+        &cast,
+        &class,
+        female,
+        area_id,
+        install.as_ref(),
+        catalog.as_ref(),
+        &mut pending_end,
+    );
+    let nodes: Vec<fmt_swtor::cnv::Node> = all_entered
+        .into_iter()
         .filter(story::node_matters)
         .collect();
     apply_nodes(
@@ -752,6 +1068,7 @@ pub(crate) fn follow_conversations(
         &mut stories,
         install.as_ref(),
         catalog.as_ref(),
+        area_id,
     );
 }
 
@@ -764,6 +1081,7 @@ fn apply_nodes(
     stories: &mut StoryIndex,
     install: Option<&Arc<tor_vfs::Install>>,
     catalog: Option<&Arc<swtor_world::catalog::PrototypeCatalog>>,
+    area_id: &str,
 ) {
     if nodes.is_empty() {
         return;
@@ -780,7 +1098,40 @@ fn apply_nodes(
     let mut done = vec![];
     let alignment_before = game.world.quests.alignment();
     for node in nodes {
+        let mut active_steps: std::collections::HashMap<u64, i64> =
+            std::collections::HashMap::new();
+        for &q in &node.ends {
+            if let Some(s) = game.world.quests.step(q) {
+                active_steps.insert(q, s);
+            }
+        }
+        if let Some((q, _)) = &node.action
+            && let Some(s) = game.world.quests.step(*q)
+        {
+            active_steps.insert(*q, s);
+        }
+        if let Some((q, ..)) = node.hook
+            && let Some(s) = game.world.quests.step(q)
+        {
+            active_steps.insert(q, s);
+        }
         for event in story::apply_node(missions, &mut game.world.quests, node) {
+            match event {
+                Event::Granted { quest, step } => {
+                    active_steps.insert(quest, step);
+                }
+                Event::Advanced { quest, to, .. } => {
+                    active_steps.insert(quest, to);
+                }
+                _ => {}
+            }
+            let completed_step = match event {
+                Event::Completed { quest } => active_steps.get(&quest).copied(),
+                _ => None,
+            };
+            for (script, hook) in collect_quest_lifecycle_hooks(missions, &event, completed_step) {
+                crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+            }
             // A hidden mission (a class's global variables) is never
             // announced, as it never shows in the log or the tracker.
             if let Event::Granted { quest, .. } = &event
@@ -986,4 +1337,207 @@ pub(crate) fn start_in_process(
     commands.queue(move |world: &mut World| {
         crate::area_switch::switch_to_story(world, class.to_string());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fmt_swtor::cnv::{HydraHook, Keyframe, Node, Timeline, TimelineAction};
+    use swtor_world::quests::{Mission, MissionStep, MissionTask, Missions};
+
+    #[test]
+    fn conversation_node_hydra_dispatches_separate_immediate_and_deferred_hooks() {
+        let mut node = Node {
+            id: 42,
+            hydra_hooks: vec![
+                HydraHook {
+                    hydra: 1,
+                    hook: "go_defeat_vokk".into(),
+                    is_quest_action: true,
+                    fire_immediately: true,
+                },
+                HydraHook {
+                    hydra: 1,
+                    hook: "chose_dest_Cor".into(),
+                    is_quest_action: false,
+                    fire_immediately: true,
+                },
+                HydraHook {
+                    hydra: 2,
+                    hook: "deferred_hook".into(),
+                    is_quest_action: false,
+                    fire_immediately: false,
+                },
+            ],
+            timelines: vec![Timeline {
+                keyframes: vec![Keyframe {
+                    time: 0.0,
+                    actions: vec![
+                        TimelineAction {
+                            kind: "Broadcast String".into(),
+                            arg: "Airlock breached".into(),
+                            actor: 0,
+                            params: String::new(),
+                            flag: None,
+                        },
+                        TimelineAction {
+                            kind: "Travel To".into(),
+                            arg: "4611686019047870293".into(),
+                            actor: 0,
+                            params: String::new(),
+                            flag: None,
+                        },
+                        TimelineAction {
+                            kind: "Set Active".into(),
+                            arg: "false".into(),
+                            actor: 7,
+                            params: String::new(),
+                            flag: Some(true),
+                        },
+                    ],
+                }],
+                ..Default::default()
+            }],
+            slash_command: Some(("Travel_Path".into(), "republic_fleet;poi_esseles_exit".into())),
+            ..Default::default()
+        };
+        let resolve = |id: u64| match id {
+            1 => Some("hyd.esseles.qst_events".into()),
+            2 => Some("hyd.esseles.other".into()),
+            _ => None,
+        };
+        let cast = |actor: i64| (actor == 7).then(|| "spn.esseles.ignored_actor".into());
+        let travel_hook = |_: &str, hook: &str| hook.starts_with("chose_dest_");
+        let dispatches = collect_node_hydra_dispatches(
+            &node,
+            "jedi_knight",
+            false,
+            &resolve,
+            &cast,
+            &travel_hook,
+            &|_| false,
+        );
+        assert_eq!(
+            dispatches.immediate_hooks,
+            vec![("hyd.esseles.qst_events".into(), "go_defeat_vokk".into())]
+        );
+        assert_eq!(
+            dispatches.deferred_hooks,
+            vec![
+                ("hyd.esseles.qst_events".into(), "chose_dest_Cor".into()),
+                ("hyd.esseles.other".into(), "deferred_hook".into()),
+            ]
+        );
+        assert_eq!(dispatches.immediate_actions.len(), 1);
+        assert_eq!(dispatches.immediate_actions[0].name, "Broadcast String");
+        assert_eq!(dispatches.deferred_actions.len(), 2);
+        assert_eq!(dispatches.deferred_actions[0].name, "Travel To");
+        assert_eq!(dispatches.deferred_actions[1].name, "Travel to via Path");
+
+        node.timelines[0].keyframes[0].actions[2].flag = None;
+        let with_actor = collect_node_hydra_dispatches(
+            &node,
+            "jedi_knight",
+            false,
+            &resolve,
+            &cast,
+            &travel_hook,
+            &|_| false,
+        );
+        assert_eq!(
+            with_actor.immediate_actions[1]
+                .subject
+                .as_ref()
+                .map(|t| t.name.as_str()),
+            Some("spn.esseles.ignored_actor")
+        );
+    }
+
+    #[test]
+    fn quest_lifecycle_hooks_collect_for_grant_task_advance_and_complete() {
+        let hook = |s: &str, h: &str| Some((s.to_string(), h.to_string()));
+        let m = Mission {
+            id: 0xe000_0001,
+            name: "qst.esseles".into(),
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    hydra_on_start: hook("hyd.q", "step2_start"),
+                    hydra_on_success: hook("hyd.q", "step2_success"),
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: fmt_swtor::qst::task_key(1, 2, 1),
+                        count: 1,
+                        hydra_on_start: hook("hyd.q", "t1_start"),
+                        hydra_on_increment: hook("hyd.q", "t1_inc"),
+                        hydra_on_success: hook("hyd.q", "t1_done"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 3,
+                    hydra_on_start: hook("hyd.q", "step3_start"),
+                    hydra_on_success: hook("hyd.q", "step3_success"),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![m]);
+        assert_eq!(
+            collect_quest_lifecycle_hooks(
+                &missions,
+                &Event::Granted {
+                    quest: 0xe000_0001,
+                    step: 2
+                },
+                None
+            ),
+            vec![
+                ("hyd.q".into(), "step2_start".into()),
+                ("hyd.q".into(), "t1_start".into()),
+            ]
+        );
+        assert_eq!(
+            collect_quest_lifecycle_hooks(
+                &missions,
+                &Event::TaskDone {
+                    quest: 0xe000_0001,
+                    step: 2,
+                    key: fmt_swtor::qst::task_key(1, 2, 1),
+                },
+                None
+            ),
+            vec![
+                ("hyd.q".into(), "t1_inc".into()),
+                ("hyd.q".into(), "t1_done".into()),
+            ]
+        );
+        assert_eq!(
+            collect_quest_lifecycle_hooks(
+                &missions,
+                &Event::Advanced {
+                    quest: 0xe000_0001,
+                    from: 2,
+                    to: 3
+                },
+                None
+            ),
+            vec![
+                ("hyd.q".into(), "step2_success".into()),
+                ("hyd.q".into(), "step3_start".into()),
+            ]
+        );
+        assert_eq!(
+            collect_quest_lifecycle_hooks(
+                &missions,
+                &Event::Completed { quest: 0xe000_0001 },
+                Some(3)
+            ),
+            vec![("hyd.q".into(), "step3_success".into())]
+        );
+    }
 }

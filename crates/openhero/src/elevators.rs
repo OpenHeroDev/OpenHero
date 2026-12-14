@@ -291,6 +291,24 @@ fn area_names() -> &'static HashMap<String, String> {
     })
 }
 
+fn destination_area_name_with(
+    script: &Script,
+    n: usize,
+    here: &str,
+    resolve: &dyn Fn(&str) -> Option<crate::area_exits::Trip>,
+    area_name: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let event = script.event_named(&elevators::floor_event(n))?;
+    event
+        .groups
+        .iter()
+        .flat_map(|g| g.actions.iter())
+        .filter(|a| crate::area_exits::is_travel(&a.name))
+        .filter_map(|a| resolve(&a.arg))
+        .find(|t| t.area != here)
+        .and_then(|t| area_name(&t.area))
+}
+
 /// The name of the area floor `n`'s event travels to, when one of its
 /// groups travels to another area.
 fn destination_area_name(
@@ -300,15 +318,13 @@ fn destination_area_name(
     n: usize,
     here: &str,
 ) -> Option<String> {
-    let event = script.event_named(&elevators::floor_event(n))?;
-    event
-        .groups
-        .iter()
-        .flat_map(|g| g.actions.iter())
-        .filter(|a| crate::area_exits::is_travel(&a.name))
-        .filter_map(|a| crate::area_exits::trip_of(install, catalog, &a.arg))
-        .find(|t| t.area != here)
-        .and_then(|t| area_names().get(&t.area).cloned())
+    destination_area_name_with(
+        script,
+        n,
+        here,
+        &|arg| crate::area_exits::resolve_trip(install, catalog, arg),
+        &|id| area_names().get(id).cloned(),
+    )
 }
 
 /// Whether a script's floor events ever move the player, with
@@ -411,6 +427,24 @@ struct FloorRow {
     available: bool,
 }
 
+fn floor_reachable_with(
+    group: &hydra::Group,
+    here: &str,
+    marker_names: &HashSet<String>,
+    resolve: &dyn Fn(&str) -> Option<crate::area_exits::Trip>,
+    exists: &dyn Fn(&str) -> bool,
+) -> bool {
+    group.actions.iter().all(|a| {
+        if a.name.trim().eq_ignore_ascii_case("Teleport To") {
+            marker_names.contains(&a.arg.trim().to_ascii_lowercase())
+        } else if crate::area_exits::is_travel(&a.name) {
+            resolve(&a.arg).is_some_and(|t| t.area == here || exists(&t.area))
+        } else {
+            true
+        }
+    })
+}
+
 /// The rows of `panel`'s window for the player, and the floor they stand
 /// on (from 1, 0 when none).
 fn rows_for(
@@ -442,18 +476,13 @@ fn rows_for(
             // A floor leads somewhere when its event's group can run, and
             // its marker or its area is there to arrive at.
             let reachable = group.as_ref().is_some_and(|g| {
-                let goes = g.actions.iter().all(|a| {
-                    if a.name.trim().eq_ignore_ascii_case("Teleport To") {
-                        marker_names.contains(&a.arg.trim().to_ascii_lowercase())
-                    } else if crate::area_exits::is_travel(&a.name) {
-                        crate::area_exits::trip_of(install, catalog, &a.arg).is_some_and(|t| {
-                            t.area == here || crate::area_exits::area_exists(install, &t.area)
-                        })
-                    } else {
-                        true
-                    }
-                });
-                goes
+                floor_reachable_with(
+                    g,
+                    here,
+                    marker_names,
+                    &|arg| crate::area_exits::resolve_trip(install, catalog, arg),
+                    &|area| crate::area_exits::area_exists(install, area),
+                )
             });
             // The mission a floor's ride would move on, as its note.
             let mission = group
@@ -697,5 +726,65 @@ mod tests {
             "Raid Entrance"
         );
         assert_eq!(title_from_record("plc.x.wnk"), "Elevator");
+    }
+
+    #[test]
+    fn shuttle_floors_resolve_esseles_via_resolved_trip() {
+        let fleet = "4611686198204660000";
+        let esseles = "4611686033507370314";
+        let esseles_lobby = "4611686038902870211";
+        let script = Script {
+            name: "hyd.location.ship.planet_transition.inst_shuttle_esseles".into(),
+            events: vec![
+                hydra::Event {
+                    name: "On Custom:Floor_1".into(),
+                    actions: vec![],
+                    groups: vec![hydra::Group {
+                        actions: vec![Action {
+                            name: "Travel To".into(),
+                            arg: fleet.into(),
+                            subject: None,
+                        }],
+                        ..Default::default()
+                    }],
+                },
+                hydra::Event {
+                    name: "On Custom:Floor_2".into(),
+                    actions: vec![],
+                    groups: vec![hydra::Group {
+                        actions: vec![Action {
+                            name: "Travel To".into(),
+                            arg: esseles_lobby.into(),
+                            subject: None,
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ],
+            toolbox: vec![],
+        };
+        let resolve = |arg: &str| {
+            let area = if arg == esseles_lobby { esseles } else { arg };
+            Some(crate::area_exits::Trip {
+                area: area.to_string(),
+                path: None,
+            })
+        };
+        let names = |id: &str| {
+            (id == esseles).then(|| "The Esseles".to_string())
+        };
+        assert_eq!(
+            destination_area_name_with(&script, 2, fleet, &resolve, &names).as_deref(),
+            Some("The Esseles")
+        );
+        let markers = HashSet::new();
+        let exists = |id: &str| id == esseles || id == fleet;
+        assert!(floor_reachable_with(
+            &script.events[1].groups[0],
+            fleet,
+            &markers,
+            &resolve,
+            &exists,
+        ));
     }
 }

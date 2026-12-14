@@ -209,6 +209,15 @@ pub const TRANSACTION_REWARD: u64 = 0x4000_0042_946e_6bf2;
 pub const TRANSACTION_CREDITS: u64 = 0x4000_0042_946e_6bfb;
 pub const TRANSACTION_ITEMS: u64 = 0x4000_0042_9a7b_a580;
 pub const TRANSACTION_INFLUENCE: u64 = 0x4000_0042_9a7b_a581;
+/// Hydra script hooks attached to a conversation node (`cnvNodeHydraHooks`).
+pub const NODE_HYDRA_HOOKS: u64 = 0x4000_004e_2bd6_139d;
+pub const NODE_HYDRA_HOOK_HYDRA: u64 = 0x4000_004e_2bd6_1399;
+pub const NODE_HYDRA_HOOK_HOOK: u64 = 0x4000_004e_2bd6_139a;
+pub const NODE_HYDRA_HOOK_IS_QUEST_ACTION: u64 = 0x4000_004e_2bd6_139b;
+pub const NODE_HYDRA_HOOK_FIRE_IMMEDIATELY: u64 = 0x4000_004e_2bd6_139c;
+/// Slash command executed by a node (`cnvSlashCommandName`, `cnvSlashCommandArgument`).
+pub const SLASH_COMMAND_NAME: u64 = 0x4000_002a_0e06_2ca2;
+pub const SLASH_COMMAND_ARGUMENT: u64 = 0x4000_002a_0e06_2ca3;
 
 /// The numbers taken as a camera mark's number, when an instruction gives a
 /// number instead of a name.
@@ -687,6 +696,19 @@ impl Transaction {
     }
 }
 
+/// A Hydra script hook attached to a conversation node.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HydraHook {
+    /// The Hydra script prototype id (`cnvNodeHydraHookHydra`).
+    pub hydra: u64,
+    /// The custom event suffix (`cnvNodeHydraHookHook`).
+    pub hook: String,
+    /// Whether the hook represents a quest action (`cnvNodeHydraHookIsQuestAction`).
+    pub is_quest_action: bool,
+    /// Whether the hook runs when the node is entered rather than when the conversation ends.
+    pub fire_immediately: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
     pub id: i64,
@@ -756,6 +778,10 @@ pub struct Node {
     pub posture: Option<String>,
     /// Holocom display mode (`cnvHolocomScale`), when specified by the node.
     pub holocom_scale: Option<String>,
+    /// Hydra script hooks attached to this node (`cnvNodeHydraHooks`).
+    pub hydra_hooks: Vec<HydraHook>,
+    /// Optional slash command name and argument on this node.
+    pub slash_command: Option<(String, String)>,
 }
 
 impl Node {
@@ -1502,6 +1528,43 @@ fn parse_transaction(value: Option<&Value>) -> Option<Transaction> {
     (!tx.is_empty()).then_some(tx)
 }
 
+fn parse_hydra_hooks(value: Option<&Value>) -> Vec<HydraHook> {
+    let Some(Value::List(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let Value::Object(fields) = item else {
+                return None;
+            };
+            let hydra = match get(fields, NODE_HYDRA_HOOK_HYDRA) {
+                Some(Value::Ref(id) | Value::Ref2(id)) if *id != 0 => *id,
+                _ => return None,
+            };
+            let hook = match get(fields, NODE_HYDRA_HOOK_HOOK) {
+                Some(Value::Str(s)) => s.trim().to_string(),
+                _ => return None,
+            };
+            if hook.is_empty() {
+                return None;
+            }
+            Some(HydraHook {
+                hydra,
+                hook,
+                is_quest_action: matches!(
+                    get(fields, NODE_HYDRA_HOOK_IS_QUEST_ACTION),
+                    Some(Value::Bool(true))
+                ),
+                fire_immediately: matches!(
+                    get(fields, NODE_HYDRA_HOOK_FIRE_IMMEDIATELY),
+                    Some(Value::Bool(true))
+                ),
+            })
+        })
+        .collect()
+}
+
 fn node(fields: &[Field]) -> Option<Node> {
     let Some(Value::Int(id)) = get(fields, NODE_ID) else {
         return None;
@@ -1642,6 +1705,17 @@ fn node(fields: &[Field]) -> Option<Node> {
         },
         transaction_cost,
         transaction_reward,
+        hydra_hooks: parse_hydra_hooks(get(fields, NODE_HYDRA_HOOKS)),
+        slash_command: match get(fields, SLASH_COMMAND_NAME) {
+            Some(Value::Str(name)) if !name.trim().is_empty() => {
+                let arg = match get(fields, SLASH_COMMAND_ARGUMENT) {
+                    Some(Value::Str(a)) => a.trim().to_string(),
+                    _ => String::new(),
+                };
+                Some((name.trim().to_string(), arg))
+            }
+            _ => None,
+        },
     })
 }
 
@@ -2587,5 +2661,64 @@ mod tests {
         assert_eq!(cost.items, vec![(0xe000_0000_0000_0010, 50)]);
         let reward = n2.transaction_reward.as_ref().unwrap();
         assert_eq!(reward.influence, vec![(0xe000_0000_0000_0020, 3500)]);
+    }
+
+    #[test]
+    fn reads_node_hydra_hooks_and_slash_commands() {
+        let mut node_fields = match node_value(10, &[], 100) {
+            Value::Object(f) => f,
+            _ => unreachable!(),
+        };
+        node_fields.push(f(
+            NODE_HYDRA_HOOKS,
+            Value::List(vec![
+                Value::Object(vec![
+                    f(NODE_HYDRA_HOOK_HYDRA, Value::Ref(0xe000_0000_0000_1111)),
+                    f(NODE_HYDRA_HOOK_HOOK, Value::Str("go_defeat_vokk".into())),
+                    f(NODE_HYDRA_HOOK_IS_QUEST_ACTION, Value::Bool(true)),
+                    f(NODE_HYDRA_HOOK_FIRE_IMMEDIATELY, Value::Bool(true)),
+                ]),
+                Value::Object(vec![
+                    f(NODE_HYDRA_HOOK_HYDRA, Value::Ref(0xe000_0000_0000_2222)),
+                    f(NODE_HYDRA_HOOK_HOOK, Value::Str("chose_dest_Cor".into())),
+                ]),
+            ]),
+        ));
+        node_fields.push(f(SLASH_COMMAND_NAME, Value::Str("Travel_Instance".into())));
+        node_fields.push(f(
+            SLASH_COMMAND_ARGUMENT,
+            Value::Str("4611686019047870293".into()),
+        ));
+        let fields = Fields {
+            class: 25,
+            header_ids: vec![],
+            fields: vec![f(
+                NODES,
+                Value::Map(vec![(Value::Int(10), Value::Object(node_fields))]),
+            )],
+        };
+        let cnv = read(&fields).expect("conversation");
+        let n = cnv.node(10).unwrap();
+        assert_eq!(
+            n.hydra_hooks,
+            vec![
+                HydraHook {
+                    hydra: 0xe000_0000_0000_1111,
+                    hook: "go_defeat_vokk".into(),
+                    is_quest_action: true,
+                    fire_immediately: true,
+                },
+                HydraHook {
+                    hydra: 0xe000_0000_0000_2222,
+                    hook: "chose_dest_Cor".into(),
+                    is_quest_action: false,
+                    fire_immediately: false,
+                },
+            ]
+        );
+        assert_eq!(
+            n.slash_command,
+            Some(("Travel_Instance".into(), "4611686019047870293".into()))
+        );
     }
 }

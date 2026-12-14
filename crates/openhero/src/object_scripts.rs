@@ -30,11 +30,62 @@ fn program_of(
     Some(hydra::read(&name, &fields.fields))
 }
 
-/// Runs the "On Use" of the object `record` for the player. Whether it
-/// opened a conversation, whose end then counts the use.
+/// Filters `actions` into the slice to pass to `hydra_runner::enqueue`,
+/// removing `Set Quest State`, quest-variable assignments already applied
+/// synchronously, and any non-delayed or already-blocked conversation actions.
+/// Returns `(remaining_actions, enqueued_conversation, hold_player)`.
+fn filter_enqueued_actions(
+    actions: &[hydra::Action],
+    talk_was_open: bool,
+) -> (Vec<hydra::Action>, bool, bool) {
+    let mut remaining = Vec::new();
+    let mut enqueued_cnv = false;
+    let mut delayed = false;
+
+    for a in actions {
+        let lower = a.name.trim().to_ascii_lowercase();
+        let is_delay_or_travel = matches!(
+            lower.as_str(),
+            "wait" | "fade to black" | "teleport to" | "travel to" | "travel to via path"
+        );
+        if is_delay_or_travel {
+            delayed = true;
+        }
+        if lower == "set quest state" {
+            continue;
+        }
+        if matches!(lower.as_str(), "=" | "+=" | "-=")
+            && a.subject.as_ref().and_then(|s| s.id).is_some()
+        {
+            continue;
+        }
+        let is_cnv = a.name.contains("Conversation") && a.arg.starts_with("cnv.");
+        if is_cnv {
+            if talk_was_open || !delayed {
+                continue;
+            }
+            enqueued_cnv = true;
+        }
+        remaining.push(a.clone());
+    }
+
+    let hold_player = remaining.iter().any(|a| {
+        let n = a.name.trim();
+        n.eq_ignore_ascii_case("Fade to Black")
+            || n.eq_ignore_ascii_case("Teleport To")
+            || n.eq_ignore_ascii_case("Wait")
+    });
+
+    (remaining, enqueued_cnv, hold_player)
+}
+
+/// Runs the "On Use" of the object `record` for the player. Returns `true`
+/// whenever a conversation opens immediately or is enqueued by the script,
+/// whose end then counts the use.
 pub(crate) fn run_on_use(
     g: &mut Game,
     record: &str,
+    area_id: &str,
     missions: &swtor_world::quests::Missions,
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
@@ -42,6 +93,18 @@ pub(crate) fn run_on_use(
     let Some(script) = program_of(catalog, install, record) else {
         return false;
     };
+    run_script_on_use(g, record, area_id, &script, missions, Some(install), Some(catalog))
+}
+
+fn run_script_on_use(
+    g: &mut Game,
+    record: &str,
+    area_id: &str,
+    script: &Script,
+    missions: &swtor_world::quests::Missions,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&PrototypeCatalog>,
+) -> bool {
     // An object a group uses together runs "On Party Gathered" once all
     // are at it; alone, the player is the whole party.
     let Some(on_use) = script
@@ -51,10 +114,10 @@ pub(crate) fn run_on_use(
         return false;
     };
     missions.mend_done_variables(&mut g.world.quests);
-    let log = &g.world.quests;
-    let value = |t: &hydra::Term| hydra::quest_value(t, log);
-    let test = |c: &hydra::Condition| hydra::test_condition(&script, c, &value);
-    let Some(group) = on_use.first_group(test).cloned() else {
+    let republic = crate::elevators::player_is_republic();
+    let Some(group) =
+        crate::hydra_runner::select_group(script, on_use, &g.world.quests, republic).cloned()
+    else {
         info!("object script: {} ({record}): no group holds", script.name);
         return false;
     };
@@ -88,38 +151,154 @@ pub(crate) fn run_on_use(
             crate::story::save_quests(g);
         }
     }
-    if g.talk.is_some() {
-        return false;
-    }
-    for (c, on) in group.actions.iter().filter_map(|a| {
-        (a.name.contains("Conversation") && a.arg.starts_with("cnv."))
-            .then(|| (a.arg.clone(), a.subject.as_ref().map(|t| t.name.clone())))
-    }) {
-        // With the one the conversation is with: the spawner the action
-        // names, else one shown whose conversation it is.
-        let npc = on
-            .and_then(|spawner| {
-                g.npcs
-                    .iter()
-                    .find(|n| !n.phased_out && n.record.eq_ignore_ascii_case(&spawner))
-                    .map(|n| n.name.clone())
-            })
-            .or_else(|| crate::area_triggers::speaker_of(g, &c).map(|n| n.name.clone()));
-        info!("object script: plays {c} with {npc:?}");
-        match npc {
-            Some(npc) => viewer_talk::open_npc_conversation_with(
-                g,
-                &npc,
-                Some(&c),
-                Some(install),
-                Some(catalog),
-            ),
-            None => viewer_talk::open_conversation_with(g, &c, Some(install), Some(catalog)),
+
+    let talk_was_open = g.talk.is_some();
+    let mut opened_now = false;
+    if !talk_was_open
+        && let (Some(install), Some(catalog)) = (install, catalog)
+    {
+        for a in &group.actions {
+            let lower = a.name.trim().to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "wait" | "fade to black" | "teleport to" | "travel to" | "travel to via path"
+            ) {
+                break;
+            }
+            if !(a.name.contains("Conversation") && a.arg.starts_with("cnv.")) {
+                continue;
+            }
+            let c = &a.arg;
+            let on = a.subject.as_ref().map(|t| t.name.clone());
+            // With the one the conversation is with: the spawner the action
+            // names, else one shown whose conversation it is.
+            let npc = on
+                .and_then(|spawner| {
+                    g.npcs
+                        .iter()
+                        .find(|n| !n.phased_out && n.record.eq_ignore_ascii_case(&spawner))
+                        .map(|n| n.name.clone())
+                })
+                .or_else(|| crate::area_triggers::speaker_of(g, c).map(|n| n.name.clone()));
+            info!("object script: plays {c} with {npc:?}");
+            match npc {
+                Some(npc) => viewer_talk::open_npc_conversation_with(
+                    g,
+                    &npc,
+                    Some(c),
+                    Some(install),
+                    Some(catalog),
+                ),
+                None => viewer_talk::open_conversation_with(g, c, Some(install), Some(catalog)),
+            }
+            if g.talk.is_some() {
+                g.talk_object = Some(record.to_string());
+                opened_now = true;
+                break;
+            }
         }
-        if g.talk.is_some() {
-            g.talk_object = Some(record.to_string());
-            return true;
+    }
+
+    let (remaining, enqueued_cnv, hold_player) =
+        filter_enqueued_actions(&group.actions, talk_was_open);
+    if !remaining.is_empty() {
+        crate::hydra_runner::enqueue(&script.name, remaining, area_id, hold_player);
+    }
+    opened_now || enqueued_cnv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::hydra::{Action, Condition, Event, Group, Term};
+
+    fn act(name: &str, arg: &str, subj: Option<(&str, Option<u64>)>) -> Action {
+        Action {
+            name: name.into(),
+            arg: arg.into(),
+            subject: subj.map(|(n, id)| Term {
+                name: n.into(),
+                id,
+            }),
         }
     }
-    false
+
+    #[test]
+    fn filter_enqueued_actions_prevents_double_quest_state_and_assignments() {
+        let actions = vec![
+            act("=", "2", Some(("qst.x.holo", Some(0xa1)))),
+            act("Set Quest State", "qst.x.hook_use", None),
+            act("Play Conversation", "cnv.x.council", None),
+            act("Broadcast String", "Console unlocked", None),
+            act("Set Dynamic Placeable State", "Open", Some(("plc.x.door", None))),
+        ];
+        let (remaining, enqueued_cnv, hold_player) = filter_enqueued_actions(&actions, false);
+        assert!(!enqueued_cnv);
+        assert!(!hold_player);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].name, "Broadcast String");
+        assert_eq!(remaining[1].name, "Set Dynamic Placeable State");
+    }
+
+    #[test]
+    fn filter_enqueued_actions_sets_hold_player_for_blocking_sequences_and_keeps_delayed_cnv() {
+        let actions = vec![
+            act("Fade to Black", "1.0", None),
+            act("Wait", "1.0", None),
+            act("Teleport To", "bridge_marker", None),
+            act("Play Conversation", "cnv.x.after_fade", None),
+        ];
+        let (remaining, enqueued_cnv, hold_player) = filter_enqueued_actions(&actions, false);
+        assert!(enqueued_cnv);
+        assert!(hold_player);
+        assert_eq!(remaining.len(), 4);
+
+        // When a conversation is already open, delayed conversation is not enqueued.
+        let (remaining_busy, enqueued_busy, hold_busy) =
+            filter_enqueued_actions(&actions, true);
+        assert!(!enqueued_busy);
+        assert!(hold_busy);
+        assert_eq!(remaining_busy.len(), 3);
+    }
+
+    #[test]
+    fn select_group_uses_faction_and_explicit_conditions() {
+        let script = Script {
+            name: "hyd.test.on_use".into(),
+            events: vec![Event {
+                name: "On Use".into(),
+                actions: vec![],
+                groups: vec![
+                    Group {
+                        conditions: vec![Condition {
+                            subject: None,
+                            op: "Is Faction".into(),
+                            value: "empire".into(),
+                            negated: false,
+                        }],
+                        actions: vec![act("Broadcast String", "Empire only", None)],
+                        any: false,
+                    },
+                    Group {
+                        conditions: vec![Condition {
+                            subject: None,
+                            op: "Is Faction".into(),
+                            value: "republic".into(),
+                            negated: false,
+                        }],
+                        actions: vec![act("Broadcast String", "Republic only", None)],
+                        any: false,
+                    },
+                ],
+            }],
+            toolbox: vec![],
+        };
+        let log = sim::quests::Log::default();
+        let rep = crate::hydra_runner::select_group(&script, &script.events[0], &log, Some(true))
+            .unwrap();
+        assert_eq!(rep.actions[0].arg, "Republic only");
+        let imp = crate::hydra_runner::select_group(&script, &script.events[0], &log, Some(false))
+            .unwrap();
+        assert_eq!(imp.actions[0].arg, "Empire only");
+    }
 }

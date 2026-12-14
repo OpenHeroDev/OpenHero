@@ -14,6 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
+use fmt_swtor::gom::fields::Value;
 use swtor_world::hydra::{self, Script, Trigger};
 use swtor_world::quests::MapTarget;
 
@@ -22,6 +23,8 @@ use crate::{Game, QuestIndex};
 /// How near the player must come to the place of a volume the area lacks
 /// (an estimate: a hallway volume's reach).
 const STAND_IN_REACH_M: f32 = 10.0;
+/// `phsConditionalHydraScript` on `phs.*` GOM records.
+const PHS_CONDITIONAL_HYDRA_SCRIPT: u64 = 0x4000_000a_4e63_e81d;
 
 #[derive(Default)]
 pub(crate) struct Triggers {
@@ -34,11 +37,89 @@ pub(crate) struct Triggers {
     scripts_for: HashMap<(String, String), Vec<Script>>,
     /// The (quest, variable) pairs done by a stand-in place at this log.
     fired: HashSet<(String, String)>,
-    /// Each held mission's phase scripts that play a conversation as the
-    /// phase spins up, read once per mission.
+    /// Each held mission's phase scripts that run as the phase spins up,
+    /// read once per mission.
     spinups: HashMap<String, Vec<Script>>,
-    /// Those that played, while their conditions still hold.
+    /// Area-level phase scripts (`phsConditionalHydraScript` and
+    /// `hyd.<area_or_phase_prefix>.*` phase controllers), discovered once per area.
+    area_spinups: Option<Vec<Script>>,
+    /// Those that played or fired, while their conditions still hold.
     spun: HashSet<String>,
+}
+
+fn script_has_trigger_actions(script: &Script) -> bool {
+    ["On Enter", "On Exit", "On Spinup"]
+        .iter()
+        .any(|ev| script.event_named(ev).is_some_and(|e| !e.actions.is_empty()))
+}
+
+fn is_conversation_action(a: &hydra::Action) -> bool {
+    (a.name.contains("Conversation") || a.name.eq_ignore_ascii_case("Play Transmission"))
+        && a.arg.starts_with("cnv.")
+}
+
+#[derive(Default)]
+struct VolumeOutcome {
+    waited_hooks: Vec<(String, String)>,
+    conversations: Vec<String>,
+    enqueue_actions: Vec<hydra::Action>,
+}
+
+fn evaluate_volume_event(
+    script: &Script,
+    event_name: &str,
+    log: &sim::quests::Log,
+    missions: &swtor_world::quests::Missions,
+    republic: Option<bool>,
+    talk_open: bool,
+) -> VolumeOutcome {
+    let Some(event) = script.event_named(event_name) else {
+        return VolumeOutcome::default();
+    };
+    let Some(group) = crate::hydra_runner::select_group(script, event, log, republic) else {
+        return VolumeOutcome::default();
+    };
+    let waited_hooks: Vec<(String, String)> = group
+        .sets()
+        .into_iter()
+        .filter(|(quest, variable)| missions.waits_on_hook(log, quest, variable))
+        .collect();
+    let explicit_true = crate::hydra_runner::eval_group(group, |c| {
+        crate::hydra_runner::test_for_player(script, c, log, republic)
+    }) == Some(true);
+    let all_quests_held = !group.conditions.is_empty()
+        && group.conditions.iter().all(|c| {
+            c.subject
+                .as_ref()
+                .and_then(|t| hydra::split_variable(&t.name))
+                .and_then(|(quest, _)| missions.find(&quest))
+                .is_some_and(|m| matches!(log.progress(m.id), Some(sim::quests::Progress::At(_))))
+        });
+    let allow_conversations =
+        !talk_open && (!waited_hooks.is_empty() || (explicit_true && all_quests_held));
+    let conversations = if allow_conversations {
+        group
+            .actions
+            .iter()
+            .filter(|a| is_conversation_action(a))
+            .map(|a| a.arg.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let enqueue_actions = group
+        .actions
+        .iter()
+        .filter(|a| {
+            !a.name.trim().eq_ignore_ascii_case("Set Quest State") && !is_conversation_action(a)
+        })
+        .cloned()
+        .collect();
+    VolumeOutcome {
+        waited_hooks,
+        conversations,
+        enqueue_actions,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -65,15 +146,12 @@ pub(crate) fn walk_into_triggers(
                 continue;
             };
             let script = hydra::read(&t.script, &fields.fields);
-            if !script.sets("On Enter").is_empty()
-                || !script.conversations("On Enter").is_empty()
-                || !script.conversations("On Exit").is_empty()
-            {
+            if script_has_trigger_actions(&script) {
                 volumes.push((t, script));
             }
         }
         info!(
-            "area triggers: {} volumes set quest variables in {}",
+            "area triggers: {} active volumes in {}",
             volumes.len(),
             parsed.0.area_id
         );
@@ -95,6 +173,7 @@ pub(crate) fn walk_into_triggers(
     };
     // What a volume or a stand-in place did: the variable it set and the
     // conversations it plays.
+    let republic = crate::elevators::player_is_republic();
     let mut fire: Vec<(String, String, Vec<String>)> = vec![];
     let mut scenes: Vec<String> = vec![];
     let mut now_inside = HashSet::new();
@@ -106,18 +185,31 @@ pub(crate) fn walk_into_triggers(
         if state.inside.contains(&i) {
             continue;
         }
-        let mut waited = false;
-        for (quest, variable) in script.sets("On Enter") {
-            if missions.waits_on_hook(&game.world.quests, &quest, &variable) {
+        let outcome = evaluate_volume_event(
+            script,
+            "On Enter",
+            &game.world.quests,
+            missions,
+            republic,
+            game.talk.is_some() || !scenes.is_empty(),
+        );
+        if !outcome.enqueue_actions.is_empty() {
+            crate::hydra_runner::enqueue(
+                &script.name,
+                outcome.enqueue_actions,
+                &state.area,
+                false,
+            );
+        }
+        if !outcome.waited_hooks.is_empty() {
+            for (quest, variable) in outcome.waited_hooks {
                 info!(
                     "area triggers: entered {} ({quest} {variable})",
                     script.name
                 );
-                waited = true;
-                fire.push((quest, variable, script.conversations("On Enter")));
+                fire.push((quest, variable, outcome.conversations.clone()));
             }
-        }
-        if !waited && let Some(c) = scene_on(&game.world.quests, missions, script, "On Enter") {
+        } else if let Some(c) = outcome.conversations.into_iter().next() {
             info!("area triggers: entered {}: its scene {c}", script.name);
             scenes.push(c);
         }
@@ -125,7 +217,23 @@ pub(crate) fn walk_into_triggers(
     // Leaving a volume runs its "On Exit".
     for &i in state.inside.difference(&now_inside) {
         let script = &state.volumes[i].1;
-        if let Some(c) = scene_on(&game.world.quests, missions, script, "On Exit") {
+        let outcome = evaluate_volume_event(
+            script,
+            "On Exit",
+            &game.world.quests,
+            missions,
+            republic,
+            game.talk.is_some() || !scenes.is_empty(),
+        );
+        if !outcome.enqueue_actions.is_empty() {
+            crate::hydra_runner::enqueue(
+                &script.name,
+                outcome.enqueue_actions,
+                &state.area,
+                false,
+            );
+        }
+        if let Some(c) = outcome.conversations.into_iter().next() {
             info!("area triggers: left {}: its scene {c}", script.name);
             scenes.push(c);
         }
@@ -238,48 +346,165 @@ fn play_scene(
     }
 }
 
-/// The conversation a volume's `event` ("On Enter", "On Exit") plays for
-/// this character when no task waits on it: its first group whose conditions hold, when every
-/// condition can be told, at least one names a quest variable, and every
-/// quest they name is held (a script of a mission not taken plays nothing;
-/// its unset variables would read as false). Played on its own, so
-/// conditions the client can't tell count as not holding.
-fn scene_on(
-    log: &sim::quests::Log,
+/// Discovers area phase scripts (`phsConditionalHydraScript` on matching `phs.*`
+/// records and `hyd.<area_or_phase_prefix>.*` phase controllers / `On Spinup`
+/// scripts) once per loaded area.
+fn discover_area_phase_scripts(
+    game: &Game,
     missions: &swtor_world::quests::Missions,
-    script: &Script,
-    event: &str,
-) -> Option<String> {
-    let event = script.event_named(event)?;
-    let value = |t: &hydra::Term| hydra::quest_value(t, log);
-    let test =
-        |c: &hydra::Condition| Some(hydra::test_condition(script, c, &value).unwrap_or(false));
-    let group = event.first_group(test)?;
-    // A group that does a task is the waiting task's (above).
-    if group.conditions.is_empty() || !group.sets().is_empty() {
-        return None;
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    area_id: &str,
+) -> Vec<Script> {
+    let area_u64 = area_id.parse::<u64>().ok();
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut add_prefix_from = |record: &str| {
+        let rest = record
+            .split_once('.')
+            .map(|(_, r)| r)
+            .unwrap_or(record);
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() >= 4 {
+            let folder = parts[..parts.len() - 1].join(".");
+            if !folder.contains("generic")
+                && !folder.contains("global")
+                && !prefixes.contains(&folder)
+            {
+                prefixes.push(folder);
+            }
+            if parts.len() >= 5 {
+                let parent = parts[..5].join(".");
+                if !parent.contains("generic")
+                    && !parent.contains("global")
+                    && !prefixes.contains(&parent)
+                {
+                    prefixes.push(parent);
+                }
+            }
+        }
+    };
+
+    if let Some(area_u64) = area_u64 {
+        for (_, name, fields) in catalog.records_starting_with(install, "world.") {
+            if fmt_swtor::gom::known::area_id_from_world_fields(&fields) == Some(area_u64) {
+                add_prefix_from(&name);
+            }
+        }
     }
-    let held = group.conditions.iter().all(|c| {
-        c.subject
-            .as_ref()
-            .and_then(|t| hydra::split_variable(&t.name))
-            .and_then(|(quest, _)| missions.find(&quest))
-            .is_some_and(|m| matches!(log.progress(m.id), Some(sim::quests::Progress::At(_))))
-    });
-    if !held {
-        return None;
+    for (q, p) in game.world.quests.iter() {
+        if matches!(p, sim::quests::Progress::At(_))
+            && let Some(m) = missions.get(q)
+        {
+            add_prefix_from(&m.name);
+        }
     }
-    group.conversations().into_iter().next()
+    let mut prefix_counts: HashMap<String, usize> = HashMap::new();
+    for rec in game
+        .npcs
+        .iter()
+        .map(|n| n.record.as_str())
+        .chain(game.interactables.iter().map(|i| i.record.as_str()))
+        .chain(game.foe_spawners.values().map(|(s, _)| s.as_str()))
+    {
+        let rest = rec.split_once('.').map(|(_, r)| r).unwrap_or(rec);
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() >= 5 && parts[0].eq_ignore_ascii_case("location") {
+            let candidate = parts[..5].join(".");
+            *prefix_counts.entry(candidate).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = prefix_counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    for (p, _) in ranked.into_iter().take(2) {
+        if !prefixes.contains(&p) {
+            prefixes.push(p);
+        }
+    }
+
+    let mut scripts: Vec<Script> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (_, phs_name, fields) in catalog.records_starting_with(install, "phs.") {
+        let exit_match = area_u64.is_some_and(|id| {
+            matches!(
+                swtor_world::catalog::field(&fields, fmt_swtor::gom::known::PHS_EXIT_AREA_ID),
+                Some(Value::Ref(r)) if *r == id
+            ) || matches!(
+                swtor_world::catalog::field(
+                    &fields,
+                    fmt_swtor::gom::known::PHS_IMPLICITLY_PHASED_AREA_ID
+                ),
+                Some(Value::Ref(r)) if *r == id
+            )
+        });
+        let prefix_match = phs_name.strip_prefix("phs.").is_some_and(|rest| {
+            prefixes
+                .iter()
+                .any(|p| rest.starts_with(p) && rest.as_bytes().get(p.len()) == Some(&b'.'))
+        });
+        if !(exit_match || prefix_match) {
+            continue;
+        }
+        if let Some(Value::Ref(script_id)) =
+            swtor_world::catalog::field(&fields, PHS_CONDITIONAL_HYDRA_SCRIPT)
+            && *script_id != 0
+            && let Ok((name, sf)) = catalog.fields_and_name_by_id(install, *script_id)
+        {
+            let script = hydra::read(&name, &sf.fields);
+            if seen.insert(script.name.clone()) {
+                scripts.push(script);
+            }
+        }
+    }
+
+    for prefix in &prefixes {
+        for (name, fields) in catalog.fields_starting_with(install, &format!("hyd.{prefix}.")) {
+            if seen.contains(&name) {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let script = hydra::read(&name, &fields.fields);
+            let is_phase_ctrl =
+                lower.contains(".phase.") || lower.ends_with("phase_controller");
+            if (is_phase_ctrl || script.event_named("On Spinup").is_some())
+                && seen.insert(script.name.clone())
+            {
+                scripts.push(script);
+            }
+        }
+    }
+    scripts
 }
 
-/// Phases a held mission's step puts the player in play their script's
-/// "On Spinup" as the player arrives: Attack of the Flesh Raiders'
-/// `phase_satele_cnv` plays Master Satele Shan's talk in her meditation
-/// room once her call is done (`spoke_to_satele_via_holo`) and until it
-/// has been had (`spoke_to_satele_meditation_room`). The phase's region is
-/// the server's; the place is the spawner the ambush plays on, reached
-/// within [`STAND_IN_REACH_M`]. Before it opens, the step's own "speak to"
-/// that no conversation tests is done, as talking to her would.
+/// Evaluates `script`'s phase/spinup event (`"On Spinup"`, or `"On Enter"` on
+/// `phase_controller` / `phsConditionalHydraScript` scripts) and returns the
+/// non-ambush Hydra actions to enqueue when its conditions hold.
+fn collect_phase_actions(
+    script: &Script,
+    event_name: &str,
+    log: &sim::quests::Log,
+    republic: Option<bool>,
+) -> Option<(Vec<(String, String)>, Vec<hydra::Action>)> {
+    let event = script.event_named(event_name)?;
+    let group = crate::hydra_runner::select_group(script, event, log, republic)?;
+    let sets = group.sets();
+    let actions: Vec<hydra::Action> = group
+        .actions
+        .iter()
+        .filter(|a| {
+            !a.name.trim().eq_ignore_ascii_case("Set Quest State")
+                && !a.name.eq_ignore_ascii_case("Play Ambush Conversation")
+                && !is_conversation_action(a)
+        })
+        .cloned()
+        .collect();
+    Some((sets, actions))
+}
+
+/// Phases a held mission's step or the loaded area's phase controller runs
+/// when spinning up: plays `Play Ambush Conversation` when near its NPC, and
+/// fires `Set Active`, `Execute Hydra Script`, `Transition to State`,
+/// `Broadcast String`, `Area Cast`, etc. once per condition transition.
 fn spin_up_phases(
     game: &mut Game,
     missions: &swtor_world::quests::Missions,
@@ -291,6 +516,7 @@ fn spin_up_phases(
     if game.talk.is_some() {
         return;
     }
+    let republic = crate::elevators::player_is_republic();
     let held: Vec<String> = game
         .world
         .quests
@@ -298,51 +524,111 @@ fn spin_up_phases(
         .filter(|(_, p)| matches!(p, sim::quests::Progress::At(_)))
         .filter_map(|(q, _)| Some(missions.get(q)?.name.clone()))
         .collect();
+    if state.area_spinups.is_none() {
+        let area_id = state.area.clone();
+        let discovered = discover_area_phase_scripts(game, missions, install, catalog, &area_id);
+        info!(
+            "area triggers: {} area phase scripts in {area_id}",
+            discovered.len()
+        );
+        state.area_spinups = Some(discovered);
+    }
+
+    let volume_names: HashSet<String> =
+        state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
     let mut play: Option<(String, String, String)> = None;
+    let mut queued_phase: Vec<(String, Vec<(String, String)>, Vec<hydra::Action>)> = Vec::new();
     let mut holding = HashSet::new();
-    for quest in held {
-        let scripts = state
-            .spinups
-            .entry(quest.clone())
-            .or_insert_with(|| spinup_scripts(catalog, install, &quest));
-        for script in scripts.iter() {
-            let Some(event) = script.event_named("On Spinup") else {
-                continue;
-            };
-            let log = &game.world.quests;
-            let value = |t: &hydra::Term| hydra::quest_value(t, log);
-            // Played on its own, so only on conditions that can be told.
-            let test = |c: &hydra::Condition| {
-                Some(hydra::test_condition(script, c, &value).unwrap_or(false))
-            };
-            let Some(group) = event.first_group(test) else {
-                continue;
-            };
-            let Some(action) = group
-                .actions
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case("Play Ambush Conversation"))
-            else {
-                continue;
-            };
-            holding.insert(script.name.clone());
-            if state.spun.contains(&script.name) || play.is_some() {
-                continue;
+
+    for quest in &held {
+        if !state.spinups.contains_key(quest) {
+            let scripts = spinup_scripts(catalog, install, quest);
+            state.spinups.insert(quest.clone(), scripts);
+        }
+    }
+    let mut candidate_scripts: Vec<(&Script, bool)> = Vec::new();
+    for quest in &held {
+        if let Some(scripts) = state.spinups.get(quest) {
+            for s in scripts {
+                candidate_scripts.push((s, false));
             }
-            let Some(spawner) = action.subject.as_ref().map(|t| t.name.clone()) else {
-                continue;
-            };
-            let near = game.npcs.iter().find(|n| {
-                !n.phased_out
-                    && n.record.eq_ignore_ascii_case(&spawner)
-                    && Vec3::from(me).distance(crate::to_bevy(n.position)) <= STAND_IN_REACH_M
-            });
-            if let Some(n) = near {
-                play = Some((script.name.clone(), action.arg.clone(), n.name.clone()));
+        }
+    }
+    if let Some(area_scripts) = &state.area_spinups {
+        for s in area_scripts {
+            if !volume_names.contains(&s.name) {
+                candidate_scripts.push((s, true));
+            }
+        }
+    }
+
+    let mut seen_scripts: HashSet<String> = HashSet::new();
+    for (script, is_area_phase) in candidate_scripts {
+        if !seen_scripts.insert(script.name.clone()) {
+            continue;
+        }
+        let log = &game.world.quests;
+        let event_name = if script.event_named("On Spinup").is_some() {
+            "On Spinup"
+        } else if is_area_phase && script.event_named("On Enter").is_some() {
+            "On Enter"
+        } else {
+            continue;
+        };
+        let Some(event) = script.event_named(event_name) else {
+            continue;
+        };
+        let Some(group) = crate::hydra_runner::select_group(script, event, log, republic) else {
+            continue;
+        };
+        if let Some(action) = group
+            .actions
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("Play Ambush Conversation"))
+            && let Some(spawner) = action.subject.as_ref().map(|t| t.name.clone())
+        {
+            holding.insert(script.name.clone());
+            if !state.spun.contains(&script.name) && play.is_none() {
+                let near = game.npcs.iter().find(|n| {
+                    !n.phased_out
+                        && n.record.eq_ignore_ascii_case(&spawner)
+                        && Vec3::from(me).distance(crate::to_bevy(n.position)) <= STAND_IN_REACH_M
+                });
+                if let Some(n) = near {
+                    play = Some((script.name.clone(), action.arg.clone(), n.name.clone()));
+                }
+            }
+            continue;
+        }
+        if let Some((sets, actions)) = collect_phase_actions(script, event_name, log, republic)
+            && (!sets.is_empty() || !actions.is_empty())
+        {
+            holding.insert(script.name.clone());
+            if !state.spun.contains(&script.name) {
+                queued_phase.push((script.name.clone(), sets, actions));
             }
         }
     }
     state.spun.retain(|s| holding.contains(s));
+
+    for (script_name, sets, actions) in queued_phase {
+        state.spun.insert(script_name.clone());
+        for (quest, variable) in sets {
+            let changes = missions.record_hook(&mut game.world.quests, &quest, &variable);
+            if !changes.is_empty() {
+                crate::combat_input::report_mission_changes(game, missions, changes);
+                crate::story::save_quests(game);
+            }
+        }
+        if !actions.is_empty() {
+            info!(
+                "area triggers: {script_name} spins up {} phase action(s)",
+                actions.len()
+            );
+            crate::hydra_runner::enqueue(&script_name, actions, &state.area, false);
+        }
+    }
+
     let Some((script, conversation, npc)) = play else {
         return;
     };
@@ -368,8 +654,7 @@ fn spin_up_phases(
     );
 }
 
-/// A mission folder's scripts that play a conversation when their phase
-/// spins up.
+/// A mission folder's scripts that run when their phase spins up (`On Spinup`).
 fn spinup_scripts(
     catalog: &swtor_world::catalog::PrototypeCatalog,
     install: &tor_vfs::Install,
@@ -385,10 +670,8 @@ fn spinup_scripts(
             let fields = catalog.fields_by_name(install, &name).ok()?;
             let script = hydra::read(&name, &fields.fields);
             script
-                .event_named("On Spinup")?
-                .actions
-                .iter()
-                .any(|a| a.name.eq_ignore_ascii_case("Play Ambush Conversation"))
+                .event_named("On Spinup")
+                .is_some_and(|e| !e.actions.is_empty())
                 .then_some(script)
         })
         .collect()
@@ -439,4 +722,137 @@ pub(crate) fn speaker_of<'a>(game: &'a Game, conversation: &str) -> Option<&'a v
                 .strip_prefix(stem)
                 .is_some_and(|rest| rest.starts_with('_'))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::hydra::{Action, Condition, Event, Group};
+
+    fn act(name: &str, arg: &str) -> Action {
+        Action {
+            name: name.into(),
+            arg: arg.into(),
+            subject: None,
+        }
+    }
+
+    #[test]
+    fn volumes_with_non_quest_actions_are_retained() {
+        let broadcast_only = Script {
+            name: "hyd.esseles.trig_airlock".into(),
+            events: vec![Event {
+                name: "On Enter".into(),
+                actions: vec![act("Broadcast String", "Airlock compromised")],
+                groups: vec![Group {
+                    actions: vec![act("Broadcast String", "Airlock compromised")],
+                    ..Default::default()
+                }],
+            }],
+            toolbox: vec![],
+        };
+        let spinup_only = Script {
+            name: "hyd.esseles.phase_spinup".into(),
+            events: vec![Event {
+                name: "On Spinup".into(),
+                actions: vec![act("Set Active", "true")],
+                groups: vec![Group {
+                    actions: vec![act("Set Active", "true")],
+                    ..Default::default()
+                }],
+            }],
+            toolbox: vec![],
+        };
+        let empty = Script {
+            name: "hyd.esseles.empty".into(),
+            events: vec![],
+            toolbox: vec![],
+        };
+        assert!(script_has_trigger_actions(&broadcast_only));
+        assert!(script_has_trigger_actions(&spinup_only));
+        assert!(!script_has_trigger_actions(&empty));
+    }
+
+    #[test]
+    fn evaluate_volume_event_filters_quest_state_and_protects_open_talk() {
+        let script = Script {
+            name: "hyd.esseles.trig_bridge".into(),
+            events: vec![Event {
+                name: "On Enter".into(),
+                actions: vec![],
+                groups: vec![Group {
+                    actions: vec![
+                        act("Set Quest State", "qst.x.hook_bridge"),
+                        act("Play Conversation", "cnv.x.haken"),
+                        act("Broadcast String", "Bridge reached"),
+                        act("Execute Hydra Script", "hyd.x.qst_events:go_bridge"),
+                    ],
+                    ..Default::default()
+                }],
+            }],
+            toolbox: vec![],
+        };
+        let log = sim::quests::Log::default();
+        let missions = swtor_world::quests::Missions::default();
+
+        // With no held quest waiting on the hook and unconditioned group:
+        // Set Quest State and conversation are filtered out of enqueue_actions,
+        // while Broadcast String and Execute Hydra Script remain.
+        let outcome = evaluate_volume_event(&script, "On Enter", &log, &missions, Some(true), false);
+        assert!(outcome.conversations.is_empty());
+        assert_eq!(outcome.enqueue_actions.len(), 2);
+        assert_eq!(outcome.enqueue_actions[0].name, "Broadcast String");
+        assert_eq!(outcome.enqueue_actions[1].name, "Execute Hydra Script");
+
+        // When a conversation is already open, no conversation is returned.
+        let busy = evaluate_volume_event(&script, "On Enter", &log, &missions, Some(true), true);
+        assert!(busy.conversations.is_empty());
+        assert_eq!(busy.enqueue_actions.len(), 2);
+    }
+
+    #[test]
+    fn phase_controller_prefers_explicit_some_true_over_unknown_none_eq_3() {
+        let script = Script {
+            name: "hyd.location.flashpoint.republic.act_one.capital.phase.phase_controller".into(),
+            events: vec![Event {
+                name: "On Enter".into(),
+                actions: vec![],
+                groups: vec![
+                    Group {
+                        conditions: vec![Condition {
+                            subject: None,
+                            op: "==".into(),
+                            value: "3".into(),
+                            negated: false,
+                        }],
+                        actions: vec![act("Area Cast", "abl.flashpoint.bolster.buff_for_support_droid")],
+                        any: false,
+                    },
+                    Group {
+                        conditions: vec![Condition {
+                            subject: None,
+                            op: "Is Faction".into(),
+                            value: "republic".into(),
+                            negated: false,
+                        }],
+                        actions: vec![act(
+                            "Execute Hydra Script",
+                            "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles",
+                        )],
+                        any: false,
+                    },
+                ],
+            }],
+            toolbox: vec![],
+        };
+        let log = sim::quests::Log::default();
+        let (sets, actions) =
+            collect_phase_actions(&script, "On Enter", &log, Some(true)).unwrap();
+        assert!(sets.is_empty());
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            actions[0].arg,
+            "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
+        );
+    }
 }

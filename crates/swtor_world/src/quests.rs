@@ -51,6 +51,12 @@ pub struct MissionTask {
     /// bodies drop the item instead ("Recover a Key from a Flesh Raider
     /// Warmaster": the warmaster's corpse holds the key).
     pub item: Option<u64>,
+    /// Hydra script `(script_fqn, hook)` run when this task begins.
+    pub hydra_on_start: Option<(String, String)>,
+    /// Hydra script `(script_fqn, hook)` run when this task finishes.
+    pub hydra_on_success: Option<(String, String)>,
+    /// Hydra script `(script_fqn, hook)` run when this task increments.
+    pub hydra_on_increment: Option<(String, String)>,
 }
 
 /// One thing the map marks for a task.
@@ -104,6 +110,12 @@ pub struct MissionStep {
     /// ([`qst::STEP_ITEMS_TAKEN`]).
     pub items_given: Vec<u64>,
     pub items_taken: Vec<u64>,
+    /// Hydra script `(script_fqn, hook)` run when this step begins.
+    pub hydra_on_start: Option<(String, String)>,
+    /// Hydra script `(script_fqn, hook)` run when this step finishes.
+    pub hydra_on_success: Option<(String, String)>,
+    /// Hydra script `(script_fqn, hook)` run when a task on this step increments.
+    pub hydra_on_increment: Option<(String, String)>,
 }
 
 /// An item a defeated record leaves on its body for a mission
@@ -1416,12 +1428,51 @@ impl Missions {
     pub fn load(install: &tor_vfs::Install, catalog: &PrototypeCatalog, lang: &str) -> Self {
         let strings = string_table(install, lang);
         let mut out = Missions::default();
+        let mut parsed = Vec::new();
+        let mut hydra_ids = Vec::new();
         for (id, name, fields) in catalog.records_starting_with(install, "qst.") {
             let Some(quest) = qst::read(&fields) else {
                 out.unreadable += 1;
                 continue;
             };
-            let mission = out.mission(id, name, quest, &strings);
+            for (_, step) in quest.steps() {
+                for hook in [
+                    &step.hydra_on_start,
+                    &step.hydra_on_success,
+                    &step.hydra_on_increment,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    hydra_ids.push(hook.script);
+                }
+                for task in &step.tasks {
+                    for hook in [
+                        &task.hydra_on_start,
+                        &task.hydra_on_success,
+                        &task.hydra_on_increment,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        hydra_ids.push(hook.script);
+                    }
+                }
+            }
+            parsed.push((id, name, quest));
+        }
+        hydra_ids.sort_unstable();
+        hydra_ids.dedup();
+        let mut hydra_names = catalog.names_by_ids(install, hydra_ids.iter().copied());
+        for id in hydra_ids {
+            if !hydra_names.contains_key(&id)
+                && let Ok((name, _)) = catalog.fields_and_name_by_id(install, id)
+            {
+                hydra_names.insert(id, name);
+            }
+        }
+        for (id, name, quest) in parsed {
+            let mission = out.mission(id, name, quest, &strings, &hydra_names);
             out.missions.push(mission);
         }
         out.missions.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1435,7 +1486,19 @@ impl Missions {
         out
     }
 
-    fn mission(&mut self, id: u64, name: String, quest: Quest, strings: &Table) -> Mission {
+    fn mission(
+        &mut self,
+        id: u64,
+        name: String,
+        quest: Quest,
+        strings: &Table,
+        hydra_names: &HashMap<u64, String>,
+    ) -> Mission {
+        let resolve_hydra = |h: &Option<qst::HydraScriptRef>| -> Option<(String, String)> {
+            let h = h.as_ref()?;
+            let script = hydra_names.get(&h.script)?.clone();
+            (!h.hook.is_empty()).then_some((script, h.hook.clone()))
+        };
         let title = quest.title.and_then(|s| strings.get(s));
         if title.is_none() {
             self.untitled += 1;
@@ -1479,6 +1542,9 @@ impl Missions {
                         item: t.id.and_then(|v| {
                             quest.items.iter().find(|i| i.variable == v).map(|i| i.item)
                         }),
+                        hydra_on_start: resolve_hydra(&t.hydra_on_start),
+                        hydra_on_success: resolve_hydra(&t.hydra_on_success),
+                        hydra_on_increment: resolve_hydra(&t.hydra_on_increment),
                     }
                 })
                 .collect();
@@ -1499,6 +1565,9 @@ impl Missions {
                 done_sets: step.done_sets.clone(),
                 items_given: step.items_given.clone(),
                 items_taken: step.items_taken.clone(),
+                hydra_on_start: resolve_hydra(&step.hydra_on_start),
+                hydra_on_success: resolve_hydra(&step.hydra_on_success),
+                hydra_on_increment: resolve_hydra(&step.hydra_on_increment),
             });
         }
         Mission {
@@ -3082,5 +3151,77 @@ mod tests {
                 "contains_name_ignore_ascii_case mismatch for {q:?}"
             );
         }
+    }
+
+    #[test]
+    fn mission_exposes_step_and_task_hydra_lifecycle_hooks() {
+        let hook = |script: u64, name: &str| {
+            Some(qst::HydraScriptRef {
+                script,
+                hook: name.into(),
+                run_once: false,
+            })
+        };
+        let quest = Quest {
+            name: Some("qst.esseles".into()),
+            branches: vec![qst::Branch {
+                number: 1,
+                steps: vec![qst::Step {
+                    number: 2,
+                    hydra_on_start: hook(0xe000_0001, "go_defeat_vokk"),
+                    hydra_on_success: hook(0xe000_0001, "vokk_done"),
+                    hydra_on_increment: hook(0xe000_0001, "vokk_inc"),
+                    tasks: vec![qst::Task {
+                        number: 1,
+                        count: 1,
+                        hydra_on_start: hook(0xe000_0002, "task_start"),
+                        hydra_on_success: hook(0xe000_0002, "task_success"),
+                        hydra_on_increment: hook(0xe000_0002, "task_inc"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut out = Missions::default();
+        let names = HashMap::from([
+            (0xe000_0001, "hyd.esseles.quest".to_string()),
+            (0xe000_0002, "hyd.esseles.task".to_string()),
+        ]);
+        let mission = out.mission(
+            0xe000_9999,
+            "qst.esseles".into(),
+            quest,
+            &Table::default(),
+            &names,
+        );
+        let step = mission.step(2).unwrap();
+        assert_eq!(
+            step.hydra_on_start,
+            Some(("hyd.esseles.quest".into(), "go_defeat_vokk".into()))
+        );
+        assert_eq!(
+            step.hydra_on_success,
+            Some(("hyd.esseles.quest".into(), "vokk_done".into()))
+        );
+        assert_eq!(
+            step.hydra_on_increment,
+            Some(("hyd.esseles.quest".into(), "vokk_inc".into()))
+        );
+        let task = &step.tasks[0];
+        assert_eq!(
+            task.hydra_on_start,
+            Some(("hyd.esseles.task".into(), "task_start".into()))
+        );
+        assert_eq!(
+            task.hydra_on_success,
+            Some(("hyd.esseles.task".into(), "task_success".into()))
+        );
+        assert_eq!(
+            task.hydra_on_increment,
+            Some(("hyd.esseles.task".into(), "task_inc".into()))
+        );
     }
 }
