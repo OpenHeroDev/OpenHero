@@ -632,6 +632,9 @@ impl FxInstance {
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
+    pub fn owned_entities(&self) -> &[Entity] {
+        &self.owned
+    }
     pub fn mover_count(&self) -> usize {
         self.movers.len()
     }

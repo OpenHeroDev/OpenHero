@@ -2342,6 +2342,14 @@ pub(crate) struct Showing {
     /// Every effect cue of the script, to start again on a new body.
     effects: Vec<(f32, Cue)>,
     moves: Vec<Move>,
+    /// Active preview `FxInstance` entities spawned for the current style.
+    spawned_fx: Vec<Entity>,
+}
+
+fn stop_preview_fx(commands: &mut Commands, spawned: &mut Vec<Entity>) {
+    for ent in spawned.drain(..) {
+        commands.entity(ent).try_insert(viewer_bodies::fx::FxStopNow);
+    }
 }
 
 type Move = (
@@ -2413,6 +2421,7 @@ pub(crate) fn preview(
         return;
     };
     if new_session(&mut seen) {
+        stop_preview_fx(&mut commands, &mut showing.spawned_fx);
         *showing = Showing::default();
         *aim = None;
     }
@@ -2423,6 +2432,7 @@ pub(crate) fn preview(
         return;
     };
     if p.page != ORIGIN {
+        stop_preview_fx(&mut commands, &mut showing.spawned_fx);
         showing.body = None;
         if showing.key.take().is_some() {
             body.cutscene_anim.clear();
@@ -2437,6 +2447,7 @@ pub(crate) fn preview(
         // Dressed again (a new weapon): the same moves on the new body,
         // from the start, and its effects with them (they were on the old
         // body's bones, which went with it). The sounds have played.
+        stop_preview_fx(&mut commands, &mut showing.spawned_fx);
         showing.body = Some(entity);
         commands.entity(entity).insert(viewer_bodies::DrawnForShow);
         perform(&mut body.cutscene_anim, &showing.moves);
@@ -2444,6 +2455,7 @@ pub(crate) fn preview(
         showing.events = showing.effects.clone();
     }
     if showing.key != Some(key) {
+        stop_preview_fx(&mut commands, &mut showing.spawned_fx);
         showing.body = Some(entity);
         showing.key = Some(key);
         showing.started = now;
@@ -2644,12 +2656,13 @@ pub(crate) fn preview(
                             }
                         }
                     }
-                    viewer_bodies::fx::spawn_actor_fx_at(
+                    let fx_ent = viewer_bodies::fx::spawn_actor_fx_at(
                         &mut commands,
                         resolved,
                         sim::demo::PLAYER,
                         PREVIEW_TARGET,
                     );
+                    showing.spawned_fx.push(fx_ent);
                 }
                 None => eprintln!("character creator: effect {fx} did not resolve"),
             },

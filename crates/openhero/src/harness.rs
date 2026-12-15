@@ -255,15 +255,19 @@ pub(crate) fn apply_console_requests(
 }
 
 /// Keeps crash breadcrumbs current with the simulation tick and active screen.
-pub(crate) fn update_crash_breadcrumbs(g: Res<Game>) {
+pub(crate) fn update_crash_breadcrumbs(g: Res<Game>, area: Option<Res<AreaPlay>>) {
     let tick = g.world.now / sim::TICK;
     let screen = if g.menu.open {
         Some("options".to_string())
+    } else if g.creating {
+        Some("character creator".to_string())
     } else {
         None
     };
+    let area_id = area.as_ref().map(|a| a.id.clone()).unwrap_or_default();
     viewer::crash::note(|crumbs| {
         crumbs.tick = tick;
+        crumbs.area = area_id;
         crumbs.screen = screen;
     });
 }

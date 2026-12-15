@@ -1371,6 +1371,21 @@ impl Library {
     pub fn textures_read(&self) -> usize {
         self.inner.textures_read
     }
+
+    /// Number of material handles currently held in this library cache.
+    pub fn cached_materials(&self) -> usize {
+        self.materials.len()
+    }
+
+    /// Number of image handles currently held in this library cache.
+    pub fn cached_images(&self) -> usize {
+        self.images.len() + self.gpu_images.len() + self.scarred.len()
+    }
+
+    /// Total texels decoded into this library's underlying texture cache.
+    pub fn texels(&self) -> usize {
+        self.inner.texels
+    }
 }
 
 /// Upscales a 2D RGBA8 diffuse [`Image`] 2x on the CPU using Hybrid 2x xBRZ,

@@ -194,15 +194,19 @@ fn main() {
     }
     if no_install || std::env::args().any(|arg| arg == "--setup") {
         let mut app = App::new();
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "OpenHero setup".into(),
-                resolution: (760, 420).into(),
-                resize_constraints: viewer::display::window_limits(),
-                ..default()
-            }),
-            ..default()
-        }))
+        app.add_plugins(
+            DefaultPlugins
+                .set(render_plugin())
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "OpenHero setup".into(),
+                        resolution: (760, 420).into(),
+                        resize_constraints: viewer::display::window_limits(),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
         .add_plugins(viewer::setup::SetupPlugin)
         .run();
         if viewer::setup::finished() {
@@ -282,19 +286,24 @@ fn main() {
             task_pool_options: options,
         }
     };
-    app.add_plugins(DefaultPlugins.set(task_pools).set(WindowPlugin {
-        primary_window: Some(Window {
-            title: window_brand::title().into(),
-            // The shape the occlusion pass judges from as well: `ASPECT`
-            // says how wide over tall, so the window and the report agree.
-            resolution: window_resolution.into(),
-            mode: display_cfg.window_mode(),
-            present_mode: display_cfg.present_mode(),
-            resize_constraints: viewer::display::window_limits(),
-            ..default()
-        }),
-        ..default()
-    }))
+    app.add_plugins(
+        DefaultPlugins
+            .set(render_plugin())
+            .set(task_pools)
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: window_brand::title().into(),
+                    // The shape the occlusion pass judges from as well: `ASPECT`
+                    // says how wide over tall, so the window and the report agree.
+                    resolution: window_resolution.into(),
+                    mode: display_cfg.window_mode(),
+                    present_mode: display_cfg.present_mode(),
+                    resize_constraints: viewer::display::window_limits(),
+                    ..default()
+                }),
+                ..default()
+            }),
+    )
     .insert_resource(player_run)
     .insert_resource(display_cfg)
     .add_plugins(window_brand::WindowBrandPlugin)
@@ -783,5 +792,48 @@ fn main() {
     app.run();
     if let Some(folder) = &run_folder {
         viewer::crash::mark(folder, viewer::crash::ENDED);
+    }
+}
+
+fn preferred_backends(
+    env_override: Option<bevy::render::settings::Backends>,
+    is_windows: bool,
+) -> bevy::render::settings::Backends {
+    env_override.unwrap_or(if is_windows {
+        bevy::render::settings::Backends::DX12
+    } else {
+        bevy::render::settings::Backends::all()
+    })
+}
+
+fn render_plugin() -> bevy::render::RenderPlugin {
+    let mut wgpu_settings = bevy::render::settings::WgpuSettings::default();
+    wgpu_settings.backends = Some(preferred_backends(
+        bevy::render::settings::Backends::from_env(),
+        cfg!(target_os = "windows"),
+    ));
+    bevy::render::RenderPlugin {
+        render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(wgpu_settings)),
+        ..default()
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::preferred_backends;
+    use bevy::render::settings::Backends;
+
+    #[test]
+    fn windows_prefers_dx12_unless_overridden() {
+        assert_eq!(preferred_backends(None, true), Backends::DX12);
+        assert_eq!(preferred_backends(None, false), Backends::all());
+        assert_eq!(
+            preferred_backends(Some(Backends::VULKAN), true),
+            Backends::VULKAN
+        );
+        assert_eq!(
+            preferred_backends(Some(Backends::DX12), false),
+            Backends::DX12
+        );
     }
 }

@@ -26,6 +26,11 @@ pub(crate) const LABEL: &str = viewer_bodies::CREATED_LABEL;
 /// built.
 const SETTLE: f32 = 0.18;
 
+/// Texel budget and handle limits for the character creator's preview library.
+const CREATOR_TEXEL_BUDGET: usize = 48 * 1024 * 1024;
+const CREATOR_MAX_MATERIALS: usize = 24;
+const CREATOR_MAX_IMAGES: usize = 40;
+
 /// Asks for the creator: it opens as soon as an area has loaded, because
 /// the preview body is built from the area's install.
 #[derive(Resource)]
@@ -391,7 +396,7 @@ fn open(
         before,
         // Dress the first preview straight away.
         changed_at: Some(now - SETTLE),
-        library: viewer::materials::Library::default(),
+        library: viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET),
         head_height: 1.65,
         yaw: g.facing,
         zoom: 1.0,
@@ -556,6 +561,12 @@ fn dress(
     let old = screen.body.replace(entity);
     if let Some(old) = old {
         commands.entity(old).despawn();
+    }
+    if screen.library.cached_materials() > CREATOR_MAX_MATERIALS
+        || screen.library.cached_images() > CREATOR_MAX_IMAGES
+        || screen.library.texels() >= CREATOR_TEXEL_BUDGET / 2
+    {
+        screen.library = viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET);
     }
     // Every other body that was the player's is hidden, as the options
     // screen's model switch does. The new body is spawned as the player's.

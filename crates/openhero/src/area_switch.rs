@@ -161,6 +161,26 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
             entity.despawn();
         }
     }
+    // `FxInstance` controller entities have no `GlobalTransform` or
+    // `AudioPlayer`, so despawn them and their owned children explicitly.
+    let fx_entities: Vec<Entity> = world
+        .query::<(Entity, &viewer_bodies::fx::FxInstance)>()
+        .iter(world)
+        .filter(|(e, _)| !base.entities.contains(e))
+        .flat_map(|(e, inst)| {
+            std::iter::once(e).chain(
+                inst.owned_entities()
+                    .iter()
+                    .copied()
+                    .filter(|owned| !base.entities.contains(owned)),
+            )
+        })
+        .collect();
+    for e in fx_entities {
+        if let Ok(entity) = world.get_entity_mut(e) {
+            entity.despawn();
+        }
+    }
     // What the area's start-up and build kept as resources.
     macro_rules! drop_all {
         ($($t:ty),* $(,)?) => { $( world.remove_resource::<$t>(); )* };
