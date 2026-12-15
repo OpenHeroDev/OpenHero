@@ -35,6 +35,16 @@ impl PlayerContext {
     }
 }
 
+/// The name of a discipline's `dis.*` record, from the install names of its
+/// advanced class and of its package: the Powertech's Pyrotech is `firebug`.
+pub fn discipline_record(advanced: &str, key: &str) -> String {
+    let key = match (advanced, key) {
+        ("powertech", "pyrotech") => "firebug",
+        (_, key) => key,
+    };
+    format!("dis.{advanced}.{key}")
+}
+
 /// Evaluates a `cnd.*` condition object by its GOM id using `catalog` to
 /// resolve both the root record and any `cndNestedConditionalId` references.
 pub fn evaluate_by_id(

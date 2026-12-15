@@ -618,8 +618,9 @@ pub fn player_kit(
         .map(|(_, e)| e.id)
         .chain(talents.iter().map(|t| t.id))
         .collect();
-    let discipline_id =
-        discipline.and_then(|key| source.id_by_name(&format!("dis.{}.{key}", kit.advanced)));
+    let discipline_id = discipline.and_then(|key| {
+        source.id_by_name(&crate::conditions::discipline_record(kit.advanced, key))
+    });
     known_set.extend(discipline_id);
     let conditionals: std::collections::BTreeSet<u64> = read
         .iter()

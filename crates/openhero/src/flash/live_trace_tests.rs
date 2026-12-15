@@ -650,12 +650,13 @@ fn trace_live_mission_rewards_end_to_end() {
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
     let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
 
-    // 1. Verify at least 3 real quests in qstRewardsInfoPrototype (including 0xe000008dfafe1c45
+    // 1. Verify at least 3 real quests in qstRewardsInfoPrototype (including Dark Temptations
     //    and Tython quests) carry real provided and selectable rewards.
-    let target_quest_id = 0xe000_008d_fafe_1c45_u64;
     let target_mission = missions
-        .get(target_quest_id)
-        .expect("expected quest 0xe000008dfafe1c45 in live .tor");
+        .iter()
+        .find(|m| m.name == "qst.location.tython.class.jedi_knight.5_dark_temptations")
+        .expect("expected Dark Temptations in live .tor");
+    let target_quest_id = target_mission.id;
     let target_items = missions.rewards.items(target_quest_id);
     assert!(
         !target_items.is_empty(),
@@ -706,6 +707,13 @@ fn trace_live_mission_rewards_end_to_end() {
         );
     }
 
+    let player = mission_reward::RewardPlayer {
+        class: "jedi_knight".into(),
+        advanced: "guardian",
+        discipline: "defense",
+    };
+    let ctx = player.context(&install, &catalog);
+    assert!(ctx.class_id.is_some() && ctx.discipline_id.is_some());
     // Find a quest among sampled or all missions that resolves both provided and selectable
     // items for jedi_knight so we exercise the full choice + provided materialization flow.
     let probe_mission = std::iter::once(target_mission)
@@ -721,22 +729,60 @@ fn trace_live_mission_rewards_end_to_end() {
             let has_prov = items.iter().any(|it| {
                 it.is_provided
                     && it.is_for(class_id, level, |c| {
-                        catalog
-                            .name_by_id(&install, c)
-                            .is_some_and(|n| n.ends_with("_dps_only"))
+                        swtor_world::conditions::evaluate_by_id(&install, &catalog, c, &ctx)
+                            == Some(true)
                     })
             });
             let has_sel = items.iter().any(|it| {
                 !it.is_provided
                     && it.is_for(class_id, level, |c| {
-                        catalog
-                            .name_by_id(&install, c)
-                            .is_some_and(|n| n.ends_with("_dps_only"))
+                        swtor_world::conditions::evaluate_by_id(&install, &catalog, c, &ctx)
+                            == Some(true)
                     })
             });
             has_prov && has_sel
         })
         .unwrap_or(target_mission);
+
+    // Every discipline has its record, and a mission whose rewards are gear
+    // gives each role its own.
+    for list in ::input::options::DISCIPLINES {
+        for d in list {
+            let name = swtor_world::conditions::discipline_record(d.advanced, d.key);
+            assert!(
+                catalog.id_by_name(&install, &name).is_some(),
+                "no record {name}"
+            );
+        }
+    }
+    let gear = |discipline: &'static str| -> std::collections::BTreeSet<(u64, u64)> {
+        let who = mission_reward::RewardPlayer {
+            discipline,
+            ..player.clone()
+        };
+        let ctx = who.context(&install, &catalog);
+        let mut met = std::collections::HashMap::new();
+        missions
+            .iter()
+            .flat_map(|m| {
+                let level = m.level.unwrap_or(1).max(1);
+                missions.rewards.items(m.id).iter().map(move |i| (m.id, level, i))
+            })
+            .filter(|(_, level, i)| {
+                !i.conditions.is_empty()
+                    && i.is_for(ctx.class_id, *level, |c| {
+                        *met.entry(c).or_insert_with(|| {
+                            swtor_world::conditions::evaluate_by_id(&install, &catalog, c, &ctx)
+                                == Some(true)
+                        })
+                    })
+            })
+            .map(|(m, _, i)| (m, i.item))
+            .collect()
+    };
+    let (tank, damage) = (gear("defense"), gear("vigilance"));
+    eprintln!("gear rewards: tank {}, damage {}", tank.len(), damage.len());
+    assert!(!tank.is_empty() && !damage.is_empty() && tank != damage);
 
     let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
     let credits_guard = CreditsFileGuard::capture();
@@ -762,7 +808,7 @@ fn trace_live_mission_rewards_end_to_end() {
     let resolved = mission_reward::resolve_queued_reward(
         q,
         &missions.rewards,
-        "jedi_knight",
+        &player,
         &install,
         &catalog,
     )
@@ -1447,6 +1493,12 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
         let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
         let class_id = catalog.id_by_name(&install, "class.pc.jedi_knight");
+        let player = mission_reward::RewardPlayer {
+        class: "jedi_knight".into(),
+        advanced: "guardian",
+        discipline: "defense",
+    };
+        let ctx = player.context(&install, &catalog);
         // Find a real quest item restricted away from jedi_knight, or use live RewardTables
         // on a mission whose items filter out for jedi_knight when credits=0 & xp=0.
         if let Some(m) = missions.iter().find(|m| {
@@ -1455,9 +1507,8 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
             !items.is_empty()
                 && !items.iter().any(|it| {
                     it.is_for(class_id, lvl, |c| {
-                        catalog
-                            .name_by_id(&install, c)
-                            .is_some_and(|n| n.ends_with("_dps_only"))
+                        swtor_world::conditions::evaluate_by_id(&install, &catalog, c, &ctx)
+                            == Some(true)
                     })
                 })
         }) {
@@ -1476,7 +1527,7 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
                 mission_reward::resolve_queued_reward(
                     queued,
                     &missions.rewards,
-                    "jedi_knight",
+                    &player,
                     &install,
                     &catalog,
                 )

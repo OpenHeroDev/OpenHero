@@ -219,27 +219,66 @@ fn player_class_key(game: &crate::Game) -> String {
     })
 }
 
+/// Who a mission's items are picked for: the class, and the discipline that
+/// says which of its gear suits it (a tank's, a healer's, a damage
+/// dealer's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RewardPlayer {
+    /// The class's data name, such as `jedi_knight`.
+    pub class: String,
+    /// The combat style's and the discipline's install names.
+    pub advanced: &'static str,
+    pub discipline: &'static str,
+}
+
+impl RewardPlayer {
+    pub(crate) fn new(game: &crate::Game, class: String) -> Self {
+        RewardPlayer {
+            class,
+            advanced: game.menu.gameplay.advanced_key(),
+            discipline: game.menu.gameplay.discipline_key(),
+        }
+    }
+
+    /// What the rewards' `cnd.` records are checked against.
+    pub(crate) fn context(
+        &self,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+    ) -> swtor_world::conditions::PlayerContext {
+        swtor_world::conditions::PlayerContext {
+            class_id: catalog.id_by_name(install, &format!("class.pc.{}", self.class)),
+            discipline_id: catalog.id_by_name(
+                install,
+                &swtor_world::conditions::discipline_record(self.advanced, self.discipline),
+            ),
+            ..Default::default()
+        }
+    }
+}
+
 /// Resolves a [`QueuedMissionReward`] into a [`PendingReward`] using the
 /// mission's reward table and live `.tor` item records.
 pub(crate) fn resolve_queued_reward(
     queued: QueuedMissionReward,
     tables: &swtor_world::quest_rewards::RewardTables,
-    class_key: &str,
+    player: &RewardPlayer,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> Option<PendingReward> {
     let all = tables.items(queued.quest_id);
-    let class_id = catalog.id_by_name(install, &format!("class.pc.{class_key}"));
+    let ctx = player.context(install, catalog);
     let level = i64::from(queued.level.max(1));
     let filtered: Vec<&swtor_world::quest_rewards::RewardItem> = all
         .iter()
         .filter(|item| {
-            item.is_for(class_id, level, |cond| {
-                catalog
-                    .name_by_id(install, cond)
-                    .is_some_and(|n| n.ends_with("_dps_only"))
+            item.is_for(ctx.class_id, level, |cond| {
+                swtor_world::conditions::evaluate_by_id(install, catalog, cond, &ctx) == Some(true)
             })
         })
+        // Some items have no record in the install (the weapons of each
+        // class's first mission): there is nothing to show or hand out.
+        .filter(|item| catalog.fields_and_name_by_id(install, item.item).is_ok())
         .collect();
 
     let item_ids: Vec<u64> = filtered.iter().map(|it| it.item).collect();
@@ -677,14 +716,14 @@ pub(super) fn sync(
 
     let drained = crate::story::take_queued_mission_rewards();
     if !drained.is_empty() {
-        let class_key = player_class_key(&game);
+        let player = RewardPlayer::new(&game, player_class_key(&game));
         let tables = index.loaded().map(|m| &m.rewards);
         for q in drained {
             if let (Some(tables), Some(inst), Some(cat)) =
                 (tables, install.as_deref(), catalog.as_deref())
             {
                 if let Some(resolved) =
-                    resolve_queued_reward(q, tables, &class_key, &inst.0, &cat.0)
+                    resolve_queued_reward(q, tables, &player, &inst.0, &cat.0)
                 {
                     pending.enqueue(resolved, toon);
                 }
