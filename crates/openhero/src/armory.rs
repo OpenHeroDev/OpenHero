@@ -992,6 +992,38 @@ pub(crate) struct PendingLookPrefetch {
     pub(crate) arrival: Vec3,
 }
 
+/// Runs `work` on every item, the items shared between the cores at this
+/// thread's own priority. The results come back in no set order.
+fn each_on_a_core<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(items.len());
+    let queue = std::sync::Mutex::new(items.into_iter());
+    let prio = tor_vfs::priority::Inherit::here();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    tor_vfs::priority::inherit(prio);
+                    let mut done = Vec::new();
+                    loop {
+                        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+                        let Some(item) = next else {
+                            break done;
+                        };
+                        done.push(work(item));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .flatten()
+            .collect()
+    })
+}
+
 pub(crate) fn start_look_prefetch(
     commands: &mut Commands,
     parsed: std::sync::Arc<swtor_world::areas::ParsedArea>,
@@ -1035,32 +1067,47 @@ pub(crate) fn start_look_prefetch(
         // Their heads and hands painted, and their maps' images built, here
         // too, as the streamer's worker does for the NPCs it reads: painting a
         // head took about 300 ms of the arrival's frame.
-        let skins: Vec<_> = looks
-            .values()
-            .filter_map(|l| l.as_ref().ok())
-            .flat_map(|look| viewer_bodies::prepare_look_skins(&install, look))
-            .collect();
+        // Each look on a core of its own.
+        let read_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let skins: Vec<_> = each_on_a_core(
+            looks.values().filter_map(|l| l.as_ref().ok()).collect(),
+            |look| viewer_bodies::prepare_look_skins(&install, look),
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        let skins_ms = started.elapsed().as_secs_f64() * 1000.0;
         let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
         let player = viewer_bodies::prefetch_saved_player(&install, &catalog);
         let empty_mesh_keys = std::collections::HashSet::new();
-        let mut prepared = std::collections::HashMap::new();
-        for (name, res) in &mut looks {
-            if let Ok(look) = res {
+        let player_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let prepared: std::collections::HashMap<_, _> = each_on_a_core(
+            looks
+                .iter_mut()
+                .filter_map(|(name, l)| Some((name, l.as_mut().ok()?)))
+                .collect(),
+            |(name, look)| {
                 viewer_bodies::prefetch_look_models(&install, look);
-                if let Ok(geo) =
-                    viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys)
-                {
-                    prepared.insert(name.clone(), geo);
-                }
-            }
-        }
+                let geo =
+                    viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys).ok()?;
+                Some((name.clone(), geo))
+            },
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        let all_ms = started.elapsed().as_secs_f64() * 1000.0;
         info!(
-            "perf: {} NPC looks ({} prepared) and {} materials read in {:.0} ms on a worker",
+            "perf: {} NPC looks ({} prepared) and {} materials read in {all_ms:.0} ms on a worker \
+             (looks and materials {read_ms:.0} ms, skins {:.0} ms, player and images {:.0} ms, \
+             models {:.0} ms)",
             looks.len(),
             prepared.len(),
             jobs.len(),
-            started.elapsed().as_secs_f64() * 1000.0
+            skins_ms - read_ms,
+            player_ms - skins_ms,
+            all_ms - player_ms,
         );
         LookPrefetch {
             area_id: parsed.area_id.clone(),
