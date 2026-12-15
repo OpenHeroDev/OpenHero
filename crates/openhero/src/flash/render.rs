@@ -50,6 +50,9 @@ pub(super) struct SharedHudGpuState {
     /// Where the HUD thread draws: the HUD image itself, once the render
     /// world has it.
     pub(super) draw_target: Option<Arc<Mutex<Option<flash_hud::gpu_blit::DrawTarget>>>>,
+    /// Where the nameplates thread draws: the nameplates image itself, once
+    /// the render world has it.
+    pub(super) nameplates_draw_target: Option<Arc<Mutex<Option<flash_hud::gpu_blit::DrawTarget>>>>,
     /// The 3D preview's image and the addresses it shows at, while it
     /// shows; the render world hands its texture to the HUD thread.
     pub(super) live_preview: Option<(AssetId<Image>, Vec<String>)>,
@@ -111,6 +114,28 @@ pub(super) fn swap_hud_gpu_texture(
             if first {
                 info!(
                     "SWTOR HUD draws straight into its own image ({} by {}), with no copy",
+                    size.width, size.height
+                );
+            }
+        }
+    }
+    // Publish the nameplates image for the nameplates blit to draw into directly.
+    if let Some(slot) = guard.nameplates_draw_target.as_ref()
+        && let Some(id) = np_image_id
+        && let Some(gpu_image) = gpu_images.get(id)
+    {
+        let size = gpu_image.texture_descriptor.size;
+        if let Ok(mut target) = slot.lock() {
+            let first = target.is_none();
+            *target = Some(flash_hud::gpu_blit::DrawTarget {
+                texture: (*gpu_image.texture).clone(),
+                view: (*gpu_image.texture_view).clone(),
+                width: size.width,
+                height: size.height,
+            });
+            if first {
+                info!(
+                    "SWTOR nameplates draw straight into their own image ({} by {}), with no copy",
                     size.width, size.height
                 );
             }
@@ -201,9 +226,10 @@ pub(super) fn swap_hud_gpu_texture(
                 Some((gpu_image, slot.take()?))
             })
     };
-    // A frame drawn straight into the HUD image needs no copy at all.
+    // A frame drawn straight into its target image needs no copy at all.
     let hud_needs_copy = hud_copy.as_ref().is_some_and(|(_, frame)| !frame.in_image);
-    if !hud_needs_copy && np_copy.is_none() {
+    let np_needs_copy = np_copy.as_ref().is_some_and(|(_, frame)| !frame.in_image);
+    if !hud_needs_copy && !np_needs_copy {
         return;
     }
     let mut encoder = render_device.create_command_encoder(
@@ -224,7 +250,9 @@ pub(super) fn swap_hud_gpu_texture(
             },
         );
     }
-    if let Some((gpu_image, frame)) = np_copy {
+    if let Some((gpu_image, frame)) = np_copy
+        && !frame.in_image
+    {
         encoder.copy_texture_to_texture(
             frame.texture.as_image_copy(),
             gpu_image.texture.as_image_copy(),
@@ -334,6 +362,7 @@ pub(super) fn start(
         guard.frames = Some(thread.gpu_frame_slot());
         guard.nameplate_frames = Some(thread.nameplate_gpu_frame_slot());
         guard.draw_target = Some(thread.draw_target_slot());
+        guard.nameplates_draw_target = Some(thread.nameplates_draw_target_slot());
         guard.live_slot = Some(thread.live_image_slot());
     }
     commands.spawn((
@@ -424,6 +453,16 @@ pub(super) fn resize(
                     if let Ok(mut guard) = gpu_bridge.state.lock() {
                         guard.pending_frame = None;
                         guard.pending_nameplates_frame = None;
+                        if let Some(slot) = guard.draw_target.as_ref()
+                            && let Ok(mut target) = slot.lock()
+                        {
+                            *target = None;
+                        }
+                        if let Some(slot) = guard.nameplates_draw_target.as_ref()
+                            && let Ok(mut target) = slot.lock()
+                        {
+                            *target = None;
+                        }
                     }
                     overlay.thread.resize(size.0, size.1);
                 }
@@ -438,9 +477,9 @@ pub(super) fn resize(
 }
 
 /// The nameplates drawn from the places `sync::sync_nameplates` sent this
-/// frame, waited for a little (the HUD thread lays them out and draws them
-/// the moment they arrive), so they move with the camera instead of a frame
-/// or two behind it.
+/// frame. The main thread waits for them for at most 6 milliseconds (the HUD
+/// thread lays them out and draws them the moment they arrive), so they move
+/// with the camera instead of a frame or two behind it.
 pub(super) fn show_nameplates(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
@@ -458,7 +497,9 @@ pub(super) fn show_nameplates(
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
             }
-            if let Ok(mut guard) = gpu_bridge.state.lock() {
+            if !np_frame.in_image
+                && let Ok(mut guard) = gpu_bridge.state.lock()
+            {
                 guard.pending_nameplates_frame = Some(np_frame);
             }
             overlay.nameplates_shown = true;

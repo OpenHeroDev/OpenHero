@@ -29,7 +29,7 @@
     swtor_fetch_directional_shadow,
     swtor_linear_to_srgb,
     swtor_srgb_to_linear,
-    swtor_extract_gloss,
+    swtor_extract_gloss_srgb,
     swtor_sample_ramp,
     swtor_read_room_params,
     swtor_read_diffuse_tint,
@@ -74,7 +74,7 @@ fn fragment(
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
     let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-    let gloss = swtor_extract_gloss(pbr_input);
+    let gloss = swtor_extract_gloss_srgb(pbr_input, diffuse_srgb);
     let room_params = swtor_read_room_params(ramp_texture);
     let sky_refl_scale = select(0.45, room_params.y, room_params.w > 0.5);
 
@@ -86,6 +86,8 @@ fn fragment(
     ), pbr_input.world_position);
 
     var L = normalize(vec3<f32>(0.3, 0.8, 0.5));
+    var ndotl = dot(N, L);
+    var term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
     var shadow_vis: f32 = 1.0;
     var key_col = vec3<f32>(1.0);
     let n_dir = view_bindings::lights.n_directional_lights;
@@ -93,19 +95,20 @@ fn fragment(
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
         L = normalize((*key).direction_to_light);
-        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
+        ndotl = dot(N, L);
+        term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
+        if term > 0.0
+                && (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                 && ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             shadow_vis = swtor_fetch_directional_shadow(key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy);
         }
-        key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(ramp_texture) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
+        if room_params.w > 0.5 {
+            key_col = swtor_read_diffuse_tint(ramp_texture) * max(room_params.z, 0.25);
+        } else {
+            key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
+        }
     }
 
-    let ndotl = dot(N, L);
-    let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
     let shadow_term = shadow_vis * term;
     let base_light = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, shadow_term) * key_col;
 
@@ -136,7 +139,7 @@ fn fragment(
 
     lit_srgb = lit_srgb + swtor_evaluate_local_lights(
         pbr_input, N, V, diffuse_srgb, gloss, view_z,
-        63.0, false, ramp_texture, ramp_sampler,
+        63.0, 1e6, false, false, ramp_texture, ramp_sampler,
     );
 
     // Exact `Glass#firstPass` dynamic alpha.

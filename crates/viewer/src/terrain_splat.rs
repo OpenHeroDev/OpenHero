@@ -82,6 +82,10 @@ impl MaterialExtension for TerrainSplatExt {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/terrain_splat.wgsl".into()
     }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Registers the terrain splat shader and material.
@@ -92,6 +96,43 @@ impl Plugin for TerrainSplatPlugin {
         embedded_asset!(app, "terrain_splat.wgsl");
         app.add_plugins(MaterialPlugin::<TerrainSplatMaterial>::default());
     }
+}
+
+/// A minimal 1x1 zeroed 2D array image for tiles whose layers have no gloss map,
+/// avoiding full-resolution 512x512 array allocations.
+pub fn empty_layer_array(layer_count: u32, srgb: bool) -> Image {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{
+        Extent3d, TextureDataOrder, TextureDimension, TextureFormat,
+    };
+    let layers = layer_count.max(1);
+    let mut image = Image::new(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: layers,
+        },
+        TextureDimension::D2,
+        vec![0u8; layers as usize * 4],
+        if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_view_descriptor = Some(array_view());
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
 }
 
 /// An RGBA8 2D array image with a full mip chain, built on the CPU (box

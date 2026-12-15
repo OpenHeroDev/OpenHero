@@ -35,6 +35,16 @@ pub struct LightFocus(pub Option<(Vec3, bool)>);
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LampShadowLimit(pub Option<usize>);
 
+/// Shadow quality tier used by shaders (`0` = Low, `1` = Medium, `2` = High).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowQualityTier(pub u32);
+
+impl Default for ShadowQualityTier {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
 /// Overrides room lighting with a neutral three-point studio rig while the
 /// character creator is open.
 #[derive(Resource, Default)]
@@ -265,6 +275,7 @@ impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightFocus>()
             .init_resource::<LampShadowLimit>()
+            .init_resource::<ShadowQualityTier>()
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
             .init_resource::<CinematicLightData>()
@@ -644,6 +655,18 @@ pub struct RampSyncState {
         bevy::asset::AssetId<ShaderBuffer>,
         viewer::uber::SwtorLightingUniform,
     >,
+    last_outdoor_written: Option<viewer::uber::SwtorLightingUniform>,
+    last_final_written: Option<viewer::uber::SwtorLightingUniform>,
+    last_shadow_tier: Option<u32>,
+    stepped: std::collections::HashSet<String>,
+}
+
+fn shadow_quality_row3_byte(tier: u32) -> u8 {
+    match tier {
+        0 => 64,
+        2 => 255,
+        _ => 0,
+    }
 }
 
 /// Keeps the shared [`viewer::uber::SwtorRampTexture`] and floating-point
@@ -656,6 +679,7 @@ pub fn sync_swtor_ramp(
     studio: Option<Res<StudioLighting>>,
     cinematic: Option<Res<CinematicLighting>>,
     cine_override: Option<Res<CinematicLightData>>,
+    shadow_tier: Option<Res<ShadowQualityTier>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     area_lighting: Option<Res<AreaLighting>>,
     transition: Option<Res<RoomTransition>>,
@@ -671,6 +695,35 @@ pub fn sync_swtor_ramp(
     let in_studio = studio.as_deref().is_some_and(|s| s.active);
     let active_zone = transition.as_deref().and_then(|t| t.active_zone);
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
+    let tier = shadow_tier.as_deref().map_or(1, |t| t.0.min(2));
+    let tier_changed = sync_state.last_shadow_tier != Some(tier);
+    // Every per-room ramp image carries the shadow quality tier in row 3,
+    // texel 6, blue. It is checked on every run, not only on the run where
+    // the tier or the room ramps change, because a change that arrives while
+    // this system returns early would otherwise be missed and the room would
+    // stay at Medium. Reading the byte does not mark the image as changed.
+    if let Some(ramps) = room_ramps.as_deref() {
+        let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
+        let byte = shadow_quality_row3_byte(tier);
+        let handles = ramps
+            .by_room
+            .values()
+            .map(|h| &h.ramp)
+            .chain(std::iter::once(&ramps.outdoor.ramp));
+        for handle in handles {
+            let stale = images
+                .get(handle)
+                .and_then(|img| img.data.as_ref())
+                .and_then(|data| data.get(idx))
+                .is_some_and(|&current| current != byte);
+            if stale
+                && let Some(mut img) = images.get_mut(handle)
+                && let Some(data) = img.data.as_mut()
+            {
+                data[idx] = byte;
+            }
+        }
+    }
     if !in_studio && area_lighting.is_none() {
         sync_state.last_state = None;
         sync_state.settled = true;
@@ -697,6 +750,8 @@ pub fn sync_swtor_ramp(
     if area_changed || area_lighting.is_none() {
         sync_state.clouds.clear();
         sync_state.room_written.clear();
+        sync_state.last_outdoor_written = None;
+        sync_state.last_final_written = None;
     }
     let mut any_scrolling = false;
     if let Some(al) = area_lighting.as_deref() {
@@ -707,10 +762,10 @@ pub fn sync_swtor_ramp(
                 .iter()
                 .map(|z| (z.zone.room.to_ascii_lowercase(), &z.zone.lighting.scrolling)),
         );
-        let mut stepped = std::collections::HashSet::new();
+        sync_state.stepped.clear();
         for (key, scrolling) in schemes {
             // A room listed twice is stepped once.
-            if scrolling.enabled && stepped.insert(key.clone()) {
+            if scrolling.enabled && sync_state.stepped.insert(key.clone()) {
                 any_scrolling = true;
                 sync_state
                     .clouds
@@ -720,8 +775,6 @@ pub fn sync_swtor_ramp(
             }
         }
     }
-    let clouds = sync_state.clouds.clone();
-    let scroll_of = |room: &str| clouds.get(&room.to_ascii_lowercase());
     let active_key = if in_studio {
         String::new()
     } else {
@@ -825,18 +878,20 @@ pub fn sync_swtor_ramp(
         active_room_light_dir,
     );
 
+    let ramps_changed = room_ramps.as_ref().is_some_and(|r| r.is_changed());
     let cine_changed = sync_state.last_cine_params != Some(cine_params);
     if sync_state.target_pixels.is_empty()
-        || (sync_state.settled && !cine_changed && !any_scrolling)
+        || (sync_state.settled && !cine_changed && !any_scrolling && !tier_changed && !ramps_changed)
     {
         return;
     }
     sync_state.last_cine_params = Some(cine_params);
+    sync_state.last_shadow_tier = Some(tier);
 
     // Sync active cutscene/CSS lighting and scrolling cloud offsets into
     // per-room buffers so world geometry and NPCs bound to their owning room's
     // ramp receive live scrolling cloud shadows and cutscene fill.
-    if (cine_changed || any_scrolling)
+    if (cine_changed || any_scrolling || tier_changed || ramps_changed)
         && let Some(ramps) = room_ramps.as_deref()
     {
         for (room_key, handle) in &ramps.by_room {
@@ -844,16 +899,15 @@ pub fn sync_swtor_ramp(
                 && buffers.contains(&handle.lighting)
             {
                 let mut u = *base_u;
+                u.set_shadow_quality_tier(tier);
                 if let Some(al) = area_lighting.as_deref()
                     && let Some(zone) = al
                         .zones
                         .iter()
                         .find(|z| z.zone.room.eq_ignore_ascii_case(room_key))
                 {
-                    u.apply_cloud(cloud_params_for(
-                        &zone.zone.lighting.scrolling,
-                        scroll_of(&zone.zone.room),
-                    ));
+                    let scroll = sync_state.clouds.get(&zone.zone.room.to_ascii_lowercase());
+                    u.apply_cloud(cloud_params_for(&zone.zone.lighting.scrolling, scroll));
                 }
                 if cine_params.enabled {
                     u.apply_cinematic(cine_params);
@@ -867,33 +921,49 @@ pub fn sync_swtor_ramp(
                 }
             }
         }
-        if let Some(mut buf) = buffers.get_mut(&ramps.outdoor.lighting) {
-            let mut u = ramps.outdoor_uniform;
-            if let Some(al) = area_lighting.as_deref() {
-                u.apply_cloud(cloud_params_for(&al.lighting.scrolling, scroll_of("")));
-            }
-            if cine_params.enabled {
-                u.apply_cinematic(cine_params);
-            }
+        let mut u = ramps.outdoor_uniform;
+        u.set_shadow_quality_tier(tier);
+        if let Some(al) = area_lighting.as_deref() {
+            let scroll = sync_state.clouds.get("");
+            u.apply_cloud(cloud_params_for(&al.lighting.scrolling, scroll));
+        }
+        if cine_params.enabled {
+            u.apply_cinematic(cine_params);
+        }
+        if sync_state.last_outdoor_written != Some(u)
+            && let Some(mut buf) = buffers.get_mut(&ramps.outdoor.lighting)
+        {
             buf.set_data(u);
+            sync_state.last_outdoor_written = Some(u);
         }
     }
 
     let active_cloud = active_scrolling
-        .map(|(s, _, _)| cloud_params_for(s, scroll_of(&active_key)))
+        .map(|(s, _, _)| {
+            let scroll = sync_state.clouds.get(&active_key.to_ascii_lowercase());
+            cloud_params_for(s, scroll)
+        })
         .unwrap_or_default();
 
-    if snap {
+    if snap || tier_changed {
+        let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
+        if idx < sync_state.target_pixels.len() {
+            sync_state.target_pixels[idx] = shadow_quality_row3_byte(tier);
+        }
         if let Some(mut image) = images.get_mut(&ramp_tex.handle) {
             image.data = Some(sync_state.target_pixels.clone());
         }
         sync_state.settled = true;
     }
     let mut final_u = sync_state.target_uniform;
+    final_u.set_shadow_quality_tier(tier);
     final_u.apply_cloud(active_cloud);
     final_u.apply_cinematic(cine_params);
-    if let Some(mut buf) = buffers.get_mut(&ramp_tex.lighting) {
+    if sync_state.last_final_written != Some(final_u)
+        && let Some(mut buf) = buffers.get_mut(&ramp_tex.lighting)
+    {
         buf.set_data(final_u);
+        sync_state.last_final_written = Some(final_u);
     }
 }
 
@@ -1258,21 +1328,36 @@ fn room_log_enabled() -> bool {
 /// Keeps the active `skyscene` room's skyboxes and starfields centred on the
 /// main camera so cockpit windows and outdoor skies always show the sky scene.
 pub fn sync_skyscene(
+    studio: Option<Res<StudioLighting>>,
     transition: Option<Res<RoomTransition>>,
     camera: Query<&Transform, (With<MainCamera>, Without<SkyPart>)>,
     mut skies: Query<(&SkyPart, &mut Transform, &mut Visibility)>,
 ) {
+    if studio.as_deref().is_some_and(|s| s.active) {
+        for (_, _, mut vis) in &mut skies {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+        }
+        return;
+    }
     let Ok(cam) = camera.single() else { return };
     let active = transition.as_ref().and_then(|t| t.active_sky.as_deref());
     for (sky, mut transform, mut vis) in &mut skies {
         let show = active.is_some_and(|name| name == sky.room);
-        *vis = if show {
+        let target_vis = if show {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        if *vis != target_vis {
+            *vis = target_vis;
+        }
         if show {
-            transform.translation = cam.translation + sky.local_offset;
+            let target_pos = cam.translation + sky.local_offset;
+            if transform.translation != target_pos {
+                transform.translation = target_pos;
+            }
         }
     }
 }
@@ -1289,11 +1374,11 @@ pub fn has_outdoor_sun(lighting: &swtor_world::lighting::Lighting) -> bool {
     lighting.outdoor && (lighting.shadows || viewer::dir_to_bevy(lighting.toward()).y > 0.05)
 }
 
-/// Returns whether a room has outdoor sun or connects through portals to a
-/// room with outdoor sun.
+/// Returns whether a room has outdoor sun, or connects through any number of
+/// portals to a room with outdoor sun.
 ///
-/// Room names are compared case-insensitively across all portal hops with no
-/// hop limit.
+/// Room names are compared case-insensitively. The caller caches the answer
+/// for each room, so the full search runs once per room.
 pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool {
     let outdoor_rooms: std::collections::HashSet<String> = area_lighting
         .zones
@@ -1802,6 +1887,7 @@ pub fn shadow_near_lamps(
 /// direct SWTOR color, intensity, range, `Projected` basis, gobo/falloff/ramp
 /// atlas coords, `ShadowAngle`, `ShadowDeadZone`, and per-light flags.
 pub fn sync_swtor_local_lights(
+    studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut sources: Query<(
@@ -1814,12 +1900,24 @@ pub fn sync_swtor_local_lights(
     )>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     mut warned_overflow: Local<bool>,
+    mut last_uploaded: Local<Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>>,
 ) {
+    if studio.as_deref().is_some_and(|s| s.active) {
+        if last_uploaded.as_ref().is_some_and(|v| !v.is_empty())
+            && let Some(res) = local_res
+            && let Some(mut buf) = buffers.get_mut(&res.buffer)
+        {
+            *last_uploaded = Some(Vec::new());
+            buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new()));
+        }
+        return;
+    }
     let Some(local_res) = local_res else {
         return;
     };
     let intensity_scale = lamp_light();
     let height = local_res.falloff_ramp_height.max(1);
+    let cam_pos = camera.single().ok().map(|tf| tf.translation());
     let mut gpu_lights = Vec::new();
 
     for (tf, room_lamp, fx_lamp, spot, point, mut src) in &mut sources {
@@ -1830,27 +1928,34 @@ pub fn sync_swtor_local_lights(
         } else {
             src.fade
         };
-        src.fade = fade;
-        if fade <= 0.004 {
+        if (src.fade - fade).abs() > 1e-6 {
+            src.fade = fade;
+        }
+        if fade <= 0.004 || (src.flags & viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_CHARACTERS) == 0 {
             continue;
+        }
+        let pos = tf.translation();
+        if let Some(eye) = cam_pos {
+            let max_dist = src.range + 80.0;
+            if pos.distance_squared(eye) > max_dist * max_dist {
+                continue;
+            }
         }
         let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled)
             || point.is_some_and(|p| p.shadow_maps_enabled);
-        gpu_lights.push(src.to_gpu(tf.translation(), intensity_scale, active_shadow, height));
+        gpu_lights.push(src.to_gpu(pos, intensity_scale, active_shadow, height));
     }
 
     // The list has a fixed size, so past that size only the lights nearest
     // the camera are kept.
     if gpu_lights.len() > viewer::swtor_lights::MAX_LOCAL_LIGHTS {
-        let eye = camera
-            .single()
-            .map(|tf| tf.translation())
-            .unwrap_or(Vec3::ZERO);
+        let eye = cam_pos.unwrap_or(Vec3::ZERO);
         gpu_lights.sort_by(|a, b| {
             let da = a.pos_range.truncate().distance_squared(eye);
             let db = b.pos_range.truncate().distance_squared(eye);
             da.total_cmp(&db)
         });
+        gpu_lights.truncate(viewer::swtor_lights::MAX_LOCAL_LIGHTS);
         if !*warned_overflow {
             *warned_overflow = true;
             warn!(
@@ -1860,7 +1965,10 @@ pub fn sync_swtor_local_lights(
             );
         }
     }
-    if let Some(mut buf) = buffers.get_mut(&local_res.buffer) {
+    if last_uploaded.as_ref() != Some(&gpu_lights)
+        && let Some(mut buf) = buffers.get_mut(&local_res.buffer)
+    {
+        *last_uploaded = Some(gpu_lights.clone());
         buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights));
     }
 }
@@ -1891,6 +1999,7 @@ pub fn update_room_lighting(
     mut dir_lights: Query<(&RoomLightSlot, &mut DirectionalLight, &mut Transform)>,
     mut last_env: Local<Option<(AssetId<Image>, u32)>>,
     mut was_studio: Local<bool>,
+    mut outdoor_reach_cache: Local<std::collections::HashMap<String, bool>>,
 ) {
     if let Some(studio) = studio.as_deref()
         && studio.active
@@ -1898,56 +2007,81 @@ pub fn update_room_lighting(
         let entered_studio = !*was_studio;
         *was_studio = true;
         *last_env = None;
-        if let Some(mut transition) = transition {
+        if let Some(mut transition) = transition
+            && transition.active_zone.is_some()
+        {
             // Force a clean room-resource reapply when the creator closes.
             transition.active_zone = None;
         }
-        clear_color.0 = Color::srgba(0.03, 0.04, 0.07, 0.0);
+        let target_clear = if studio.css.is_some() {
+            Color::srgba(0.01, 0.015, 0.03, 0.0)
+        } else {
+            Color::srgba(0.03, 0.04, 0.07, 0.0)
+        };
+        if clear_color.0 != target_clear {
+            clear_color.0 = target_clear;
+        }
+        let (target_amb_color, target_amb_brightness) = if studio.css.is_some() {
+            (Color::srgb(0.62, 0.72, 0.95), 260.0)
+        } else {
+            (Color::srgb(0.84, 0.87, 0.94), 140.0)
+        };
         if let Ok((cam_entity, mut ambient, bloom, _cube, cube_params)) = camera.single_mut() {
-            ambient.color = Color::srgb(0.84, 0.87, 0.94);
-            ambient.brightness = 140.0;
+            if ambient.color != target_amb_color {
+                ambient.color = target_amb_color;
+            }
+            if (ambient.brightness - target_amb_brightness).abs() > 1e-4 {
+                ambient.brightness = target_amb_brightness;
+            }
             if entered_studio {
                 commands
                     .entity(cam_entity)
                     .remove::<bevy::light::GeneratedEnvironmentMapLight>()
                     .remove::<bevy::light::EnvironmentMapLight>();
             }
-            if let Some(mut bloom) = bloom {
+            if let Some(mut bloom) = bloom
+                && bloom.intensity != 0.0
+            {
                 bloom.intensity = 0.0;
             }
             if let Some(mut params) = cube_params {
-                params.blend = 0.0;
-                params.strength = 0.0;
-            }
-        }
-        if let Some(forward) = studio.css {
-            let back = -forward.normalize_or(Vec3::NEG_Z);
-            let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-            let key_dir = back * 0.70 - right * 0.45 + Vec3::Y * 0.55;
-            if let Ok((_, mut ambient, ..)) = camera.single_mut() {
-                ambient.color = Color::srgb(0.62, 0.72, 0.95);
-                ambient.brightness = 260.0;
-            }
-            clear_color.0 = Color::srgba(0.01, 0.015, 0.03, 0.0);
-            for (slot, mut light, mut transform) in &mut dir_lights {
-                if slot.0 == 0 {
-                    light.color = Color::srgb(1.0, 0.95, 0.88);
-                    light.illuminance = 2600.0;
-                    *transform = light_transform(key_dir);
-                } else {
-                    light.illuminance = 0.0;
+                if params.blend != 0.0 {
+                    params.blend = 0.0;
+                }
+                if params.strength != 0.0 {
+                    params.strength = 0.0;
                 }
             }
-            return;
         }
-        let turn = Quat::from_rotation_y(-studio.facing + std::f32::consts::PI);
-        let key_dir = turn * Vec3::new(0.45, 0.55, 0.70);
+        let (target_color, target_illum, key_dir) = if let Some(forward) = studio.css {
+            let back = -forward.normalize_or(Vec3::NEG_Z);
+            let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+            (
+                Color::srgb(1.0, 0.95, 0.88),
+                2600.0,
+                back * 0.70 - right * 0.45 + Vec3::Y * 0.55,
+            )
+        } else {
+            let turn = Quat::from_rotation_y(-studio.facing + std::f32::consts::PI);
+            (
+                Color::srgb(1.0, 0.96, 0.92),
+                2200.0,
+                turn * Vec3::new(0.45, 0.55, 0.70),
+            )
+        };
+        let target_tf = light_transform(key_dir);
         for (slot, mut light, mut transform) in &mut dir_lights {
             if slot.0 == 0 {
-                light.color = Color::srgb(1.0, 0.96, 0.92);
-                light.illuminance = 2200.0;
-                *transform = light_transform(key_dir);
-            } else {
+                if light.color != target_color {
+                    light.color = target_color;
+                }
+                if (light.illuminance - target_illum).abs() > 1e-4 {
+                    light.illuminance = target_illum;
+                }
+                if *transform != target_tf {
+                    *transform = target_tf;
+                }
+            } else if light.illuminance != 0.0 {
                 light.illuminance = 0.0;
             }
         }
@@ -1956,10 +2090,14 @@ pub fn update_room_lighting(
     *was_studio = false;
     let (Some(mut area_lighting), Some(mut transition)) = (area_lighting, transition) else {
         *last_env = None;
+        outdoor_reach_cache.clear();
         return;
     };
     if area_lighting.is_added() || transition.is_added() {
         *last_env = None;
+    }
+    if area_lighting.is_added() || area_lighting.is_changed() {
+        outdoor_reach_cache.clear();
     }
     if area_lighting.zones.is_empty() {
         return;
@@ -2069,7 +2207,10 @@ pub fn update_room_lighting(
 
     // Smoothly blend ambient fill.
     let outdoor_sun = has_outdoor_sun(&target.zone.lighting);
-    let outdoor_reachable = outdoor_sun || can_reach_outdoor_room(area_lighting, &target.zone.room);
+    let outdoor_reachable = outdoor_sun
+        || *outdoor_reach_cache
+            .entry(target.zone.room.to_ascii_lowercase())
+            .or_insert_with(|| can_reach_outdoor_room(area_lighting, &target.zone.room));
     let interior_share = if outdoor_sun {
         1.0
     } else {
@@ -3013,6 +3154,7 @@ mod tests {
                 make_test_zone("courtyard", [-50.0, -5.0, -50.0], [50.0, 20.0, 50.0], outdoor),
                 make_test_zone("foyer", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("hallway", [85.0, -5.0, -10.0], [105.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("office", [110.0, -5.0, -10.0], [130.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("bunker", [200.0, -5.0, -10.0], [220.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("vault", [225.0, -5.0, -10.0], [245.0, 10.0, 10.0], indoor),
             ],
@@ -3036,7 +3178,11 @@ mod tests {
         );
         area_lighting.portals.insert(
             "hallway".to_string(),
-            ["foyer".to_string()].into_iter().collect(),
+            ["foyer".to_string(), "office".to_string()].into_iter().collect(),
+        );
+        area_lighting.portals.insert(
+            "office".to_string(),
+            ["hallway".to_string()].into_iter().collect(),
         );
         area_lighting.portals.insert(
             "bunker".to_string(),
@@ -3051,6 +3197,8 @@ mod tests {
         assert!(can_reach_outdoor_room(&area_lighting, "foyer"));
         assert!(can_reach_outdoor_room(&area_lighting, "FOYER"));
         assert!(can_reach_outdoor_room(&area_lighting, "hallway"));
+        // Three portals from the courtyard.
+        assert!(can_reach_outdoor_room(&area_lighting, "office"));
         assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
         assert!(!can_reach_outdoor_room(&area_lighting, "vault"));
     }

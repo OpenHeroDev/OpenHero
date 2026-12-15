@@ -12,7 +12,9 @@ pub fn image(bytes: &[u8]) -> Result<Image, String> {
     if let Ok(gpu) = fmt_swtor::dds::read_gpu(bytes, None)
         && matches!(
             gpu.format,
-            fmt_swtor::dds::GpuFormat::Bc1 | fmt_swtor::dds::GpuFormat::Bc3
+            fmt_swtor::dds::GpuFormat::Bc1
+                | fmt_swtor::dds::GpuFormat::Bc3
+                | fmt_swtor::dds::GpuFormat::Bc5
         )
     {
         return Ok(compressed_image(&gpu, false));
@@ -97,11 +99,11 @@ mod tests {
     }
 
     #[test]
-    fn bc5_is_not_routed_through_compressed_image_fast_path() {
+    fn bc5_uses_compressed_image_with_render_world() {
         let mut bc5 = dds_header(4, 4, b"ATI2", 1);
         bc5.extend_from_slice(&[0u8; 16]);
-        let img = image(&bc5).expect("BC5 falls back to CPU decode");
-        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        let img = image(&bc5).expect("BC5 loads via compressed_image");
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
         assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
     }
 }

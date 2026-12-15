@@ -29,9 +29,11 @@ var rotation_map_sampler: sampler;
 
 fn atlas_prepass_alpha_and_dissolve(in: prepass_io::VertexOutput, is_shadow_pass: bool) {
     // Player-dissolve screen-space dither (`ShadowMap_AtlasBody` fade & `*_fade`).
+#ifdef PLAYER_DISSOLVE
     if swtor_player_dissolve_should_discard(in.position.xy, atlas_ext.wrinkle_params.w) {
         discard;
     }
+#endif
 
 #ifdef VERTEX_UVS_A
     if (atlas_ext.flags & 1u) != 0u {

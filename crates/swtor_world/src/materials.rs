@@ -21,10 +21,13 @@ use fmt_swtor::mat::{self, Material, SurfacePalette, SurfaceRecolour};
 use crate::palette::{self, Recolour};
 use crate::sampler::{self, SamplerSpec};
 
-/// One resolved second-layer environment blend (`.emt`) for an area, in the
-/// order `area.dat`'s `envmaterial_index` selects it.
+/// One resolved second-layer environment blend (`.emt`) for an area. A
+/// room's `envmaterial_index` and an instance's `envMaterialIndex` name it by
+/// its `id`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvironmentBlend {
+    /// Its id in the area's blend list (`area.dat` section 7).
+    pub id: u32,
     pub name: String,
     pub crevice_map: bool,
     pub diffuse_dds: Option<String>,
@@ -33,9 +36,13 @@ pub struct EnvironmentBlend {
     pub params2: [f32; 4],
 }
 
-/// Loads an area's ordered list of environment material blends (`.emt`) from
-/// `area.dat` and `/resources/art/shaders/environmentmaterials/<name>.emt`,
-/// along with the `envmaterial_index` values present in `area.dat`.
+/// Loads an area's environment material blends (`.emt`): the list `area.dat`
+/// keeps by id (section 7), each read from
+/// `/resources/art/shaders/environmentmaterials/<name>.emt`, along with the
+/// `envmaterial_index` values present in `area.dat`. A listed blend whose
+/// file the install lacks is left out. An `area.dat` whose section 7 cannot
+/// be read falls back to finding the names among its strings, numbered in
+/// the order they appear.
 pub fn area_environment_blends(
     install: &tor_vfs::Install,
     area_id: &str,
@@ -44,16 +51,23 @@ pub fn area_environment_blends(
     let Some(Ok(dat)) = install.read(&path) else {
         return (Vec::new(), Vec::new());
     };
-    let names = fmt_swtor::envmat::names(&dat, |n| {
-        install.read(&fmt_swtor::envmat::path(n)).is_some()
+    let listed = fmt_swtor::area::environment_blends(&dat).unwrap_or_else(|_| {
+        fmt_swtor::envmat::names(&dat, |n| install.read(&fmt_swtor::envmat::path(n)).is_some())
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| (i as u32, n))
+            .collect()
     });
     let indices = fmt_swtor::envmat::indices(&dat);
-    let blends = names
+    let blends = listed
         .into_iter()
-        .filter_map(|name| {
-            let bytes = install.read(&fmt_swtor::envmat::path(&name))?.ok()?;
+        .filter_map(|(id, name)| {
+            let bytes = install
+                .read(&fmt_swtor::envmat::path(&name.to_ascii_lowercase()))?
+                .ok()?;
             let env = fmt_swtor::envmat::Environment::read(&bytes).ok()?;
             Some(EnvironmentBlend {
+                id,
                 name,
                 crevice_map: env.crevice_map,
                 diffuse_dds: env.blend_diffuse_dds(),
@@ -816,8 +830,13 @@ pub struct Resolved {
     pub tint: [f32; 4],
     /// UV scroll speed in cycles per second for `AnimatedUV` materials.
     pub uv_scroll: Option<[f32; 2]>,
-    /// `vegetationParams2` from the `.mat`: `z` scales the backlight of
-    /// leaves seen against the light. The game's default is `(1, 1, 1, 1)`.
+    /// `vegetationParams1` from the `.mat`. `y` is how far the leaves sway
+    /// in the wind, `z` how fast, and `w` how quickly the sway changes
+    /// across the model. The game's default is `(1, 1, 1, 1)`.
+    pub vegetation_params1: [f32; 4],
+    /// `vegetationParams2` from the `.mat`: `x` scales the sideways sway,
+    /// `y` the up-and-down sway, and `z` the backlight of leaves seen
+    /// against the light. The game's default is `(1, 1, 1, 1)`.
     pub vegetation_params2: [f32; 4],
     /// UV rotation speed (radians/sec) and pivot for `AnimatedUV` materials.
     pub uv_rotation: Option<(f32, [f32; 2])>,
@@ -832,6 +851,14 @@ pub struct Resolved {
     /// A `Skydome` material: exempt from room distance fog so space starfields
     /// and distant skies stay crisp.
     pub skydome: bool,
+    /// Whether distance fog covers it. A `Skydome`, `DiffuseFlat` or
+    /// `NoShadeTex` material draws without fog, because the game's shaders
+    /// for them have no fog step.
+    pub fogged: bool,
+    /// An `UberEnvBlend` material's `envBlendMaterialTileMult`: how many
+    /// times the area's blend layer repeats across it, times the layer's own
+    /// tiling. `None` for every other shader.
+    pub env_blend_tile: Option<f32>,
     /// An `OpacityFade` material's `(min distance, max distance, opacity at
     /// the min, opacity at the max)`: the card is `OpacityFadeMinOpacity` up
     /// close and `OpacityFadeMaxOpacity` from `OpacityFadeMaxDistance` on,
@@ -1312,6 +1339,9 @@ impl Library {
         let reflection_blur = material.reflection_blur_intensity();
         let reflection_contrast = material.reflection_contrast();
         let reflection_spec = material.reflection_spec_influence();
+        let vegetation_params1 = material
+            .vector::<4>("vegetationParams1", 1.0)
+            .unwrap_or([1.0; 4]);
         let vegetation_params2 = material
             .vector::<4>("vegetationParams2", 1.0)
             .unwrap_or([1.0; 4]);
@@ -1419,7 +1449,19 @@ impl Library {
             None
         };
         let anim = material.anim_uv();
-        let tint = anim.map_or([1.0; 4], |a| a.tint);
+        // `DiffuseFlat` multiplies its texture by `diffuseFlatColorProp` and
+        // draws it unlit.
+        let flat_unlit = material.is(&["DiffuseFlat", "DiffuseFlatHueable"]);
+        // `NoShadeTex` and `NoShadeTexFogged` draw their texture unlit; only
+        // the second puts the room's fog over it.
+        let no_shade = material.is(&["NoShadeTex", "NoShadeTexFogged"]);
+        let tint = if flat_unlit {
+            material
+                .vector::<4>("diffuseFlatColorProp", 1.0)
+                .unwrap_or([1.0; 4])
+        } else {
+            anim.map_or([1.0; 4], |a| a.tint)
+        };
         let uv_scroll = anim
             .map(|a| a.scroll)
             .filter(|s| s[0].abs() > 1e-5 || s[1].abs() > 1e-5);
@@ -1620,6 +1662,7 @@ impl Library {
             anim_flipbook,
             tint,
             uv_scroll,
+            vegetation_params1,
             vegetation_params2,
             uv_rotation,
             uv_scale,
@@ -1628,8 +1671,12 @@ impl Library {
             two_sided: look.two_sided,
             // A multiply decal's texture is the darkening itself: lighting
             // it would darken the floor twice.
-            unlit: look.glows || alpha_mode == Alpha::Multiply,
+            unlit: look.glows || alpha_mode == Alpha::Multiply || flat_unlit || no_shade,
             skydome: is_skydome,
+            fogged: !(is_skydome || flat_unlit || material.is(&["NoShadeTex"])),
+            env_blend_tile: material
+                .is(&["UberEnvBlend"])
+                .then(|| material.float("envBlendMaterialTileMult").unwrap_or(1.0)),
             opacity_fade: material.is(&["OpacityFade"]).then(|| {
                 [
                     material.float("OpacityFadeMinDistance").unwrap_or(0.0),
@@ -3583,6 +3630,7 @@ mod tests {
             anim_flipbook: None,
             tint: [1.0; 4],
             uv_scroll: None,
+            vegetation_params1: [1.0; 4],
             vegetation_params2: [1.0; 4],
             uv_rotation: None,
             uv_scale: None,
@@ -3591,6 +3639,8 @@ mod tests {
             two_sided: false,
             unlit: false,
             skydome: false,
+            fogged: true,
+            env_blend_tile: None,
             opacity_fade: None,
             recolour: false,
             sampler: None,

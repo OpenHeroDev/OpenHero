@@ -30,6 +30,11 @@ pub struct Placed {
     /// the colour its placement gives it. `None` for white and for models
     /// that are not effects.
     pub tint: Option<[f32; 4]>,
+    /// The environment blend an `UberEnvBlend` material on this model lays
+    /// over itself: an id in the area's blend list. The instance's own
+    /// `envMaterialIndex` picks it when it is above 0 (the id is one less),
+    /// otherwise its room's profile does. `None` when neither names one.
+    pub env_blend: Option<u32>,
 }
 
 /// The colour a placement gives its model (`0x1aa15a81`), as four numbers.
@@ -287,6 +292,7 @@ pub fn area_models_from(
         .flatten()
         .map(|i| (i.id, i))
         .collect();
+    let room_blends = crate::lighting::room_env_blends(parsed);
     for (room, instances) in &parsed.rooms {
         let Some(Ok(instances)) = instances else {
             continue;
@@ -324,12 +330,28 @@ pub fn area_models_from(
                 rotation,
                 model,
                 tint: placed_tint(path, inst),
+                env_blend: instance_env_blend(inst).or_else(|| room_blends.get(room).copied()),
             });
         }
     }
     problems.sort();
     problems.dedup();
     Ok((area.clone(), placed, problems))
+}
+
+/// The instance property that picks an environment blend for one placed
+/// model (`envMaterialIndex`).
+const ENV_MATERIAL_INDEX: u32 = 0x50d6_785e;
+
+/// The environment blend an instance picks for itself: its
+/// `envMaterialIndex` less one, when the index is above 0. An index of 0
+/// leaves the choice to the room.
+fn instance_env_blend(inst: &fmt_swtor::area::Instance) -> Option<u32> {
+    inst.props.iter().find_map(|(key, value)| match (*key, value) {
+        (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Int(n)) if *n > 0 => Some(*n as u32 - 1),
+        (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Group(n)) if *n > 0 => Some(*n - 1),
+        _ => None,
+    })
 }
 
 /// A `.gr2` model by its path as an area or a record writes it, with either
@@ -840,6 +862,7 @@ mod tests {
             rotation: [0.0; 3],
             model: Arc::new(model),
             tint: None,
+            env_blend: None,
         }
     }
 

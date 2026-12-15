@@ -11,7 +11,8 @@
 
 #import bevy_pbr::{
     pbr_bindings::{material, base_color_texture, base_color_sampler},
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
+    mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::main_pass_post_lighting_processing,
     view_transformations::depth_ndc_to_view_z,
@@ -72,30 +73,46 @@ fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
-    var out: FragmentOutput;
-    out.color = pbr_input.material.base_color;
+    var pbr_input: PbrInput;
+    pbr_input.material = material;
+    pbr_input.world_position = vertex_output.world_position;
+    pbr_input.world_normal = vertex_output.world_normal;
+    pbr_input.N = vertex_output.world_normal;
+    pbr_input.frag_coord = vertex_output.position;
+    pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
 
-    // Optional GPU 4-stop hue ramp (`ParticleHue` / `ParticleSecondTexture` / `ParticleLitHue`).
-    // The ramp reads the texture alone and the particle's colour (its
-    // diffuse curve, tint and bloom boost) multiplies what it gives: read
-    // through that colour, a bright texture lands at the ramp's pale end.
-    if soft_ext.use_hue_ramp != 0u {
+    var out: FragmentOutput;
+    var base_color = material.base_color;
+#ifdef VERTEX_COLORS
+    base_color = base_color * vertex_output.color;
+#endif
+
+    // Sample base_color_texture at most once; when `use_hue_ramp` is active,
+    // the ramp reads the raw texel before multiplying by material and vertex color.
+    var has_sampled_texel = false;
 #ifdef VERTEX_UVS_A
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
         let texel = textureSample(base_color_texture, base_color_sampler, uv);
-        var ramped = eval_particle_hue(texel.rgb) * material.base_color.rgb;
+        has_sampled_texel = true;
+        if soft_ext.use_hue_ramp != 0u {
+            var ramped = eval_particle_hue(texel.rgb) * material.base_color.rgb;
 #ifdef VERTEX_COLORS
-        // SWTOR's hue shader multiplies the ramp by the vertex colour, which
-        // carries each simulated particle's colour and its node's tint.
-        ramped = ramped * vertex_output.color.rgb;
+            ramped = ramped * vertex_output.color.rgb;
 #endif
-#else
-        let ramped = eval_particle_hue(out.color.rgb);
+            out.color = vec4<f32>(ramped, base_color.a * texel.a);
+        } else {
+            out.color = base_color * texel;
+        }
+    }
 #endif
-        out.color = vec4<f32>(ramped, out.color.a);
+    if !has_sampled_texel {
+        if soft_ext.use_hue_ramp != 0u {
+            out.color = vec4<f32>(eval_particle_hue(base_color.rgb), base_color.a);
+        } else {
+            out.color = base_color;
+        }
     }
 
     // GPU second mask texture sampling (multiply mask or alpha-erosion dissolve).

@@ -71,7 +71,7 @@
 // Bevy's queries spell out their filters; that is how it is meant to read.
 #![allow(clippy::type_complexity)]
 
-use bevy::anti_alias::fxaa::Fxaa;
+use bevy::anti_alias::smaa::Smaa;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
@@ -369,15 +369,25 @@ fn main() {
     .add_systems(Update, sync_character_texture_options);
     let game = new_game(shot.is_some());
     let shadow_spec = game.menu.gameplay.shadow_quality_spec();
+    let shadow_tier = game.menu.gameplay.shadow_quality.min(2) as u32;
+    let point_shadow_size = match shadow_tier {
+        0 => 512,
+        1 => 1024,
+        _ => 2048,
+    };
     // Bevy packs shadow-casting SpotLight textures into layers of the shadow map array.
     // The active Shadow Quality preset controls both the directional shadow map resolution
     // and the nearby spot-light shadow budget (`LampShadowLimit`).
     app.insert_resource(bevy::light::DirectionalLightShadowMap {
         size: shadow_spec.shadow_map_size,
     })
+    .insert_resource(bevy::light::PointLightShadowMap {
+        size: point_shadow_size,
+    })
     .insert_resource(viewer_lighting::LampShadowLimit(Some(
         shadow_spec.lamp_shadows_near,
     )))
+    .insert_resource(viewer_lighting::ShadowQualityTier(shadow_tier))
     .insert_resource(Time::<Fixed>::from_hz(1000.0 / sim::TICK as f64))
     .insert_resource(ClearColor(Color::srgba(0.03, 0.05, 0.09, 0.0)))
     .insert_resource(game)
@@ -529,7 +539,6 @@ fn main() {
         (
             update_terrain_lod,
             grass::stream,
-            animate_water,
             move_on_paths,
             step_npc_patrols,
             stream_area_npcs,
