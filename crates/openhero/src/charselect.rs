@@ -2288,12 +2288,21 @@ pub(crate) fn frame(
     };
     // Once found, the framing holds still while the idle sways.
     // Kept from the first frame on: the body is moved below, and reading
-    // its place again would move it again.
+    // its place again would move it again. The body's turn is the one its
+    // joints were last placed with: `placed` already has this frame's, which
+    // on a body shown before is another, and left them facing away.
     let (feet, ahead, turned) = match *held {
         Some(h) => h,
         None if ahead != Vec3::ZERO => {
-            *held = Some((feet, ahead, placed.rotation));
-            (feet, ahead, placed.rotation)
+            if std::env::var_os("OPENHERO_CHARSELECT_DEBUG").is_some() {
+                eprintln!(
+                    "character select: measured {entity}: ahead {ahead:?}, joints' turn {:.0}, this frame's {:.0}",
+                    root.rotation().to_euler(EulerRot::YXZ).0.to_degrees(),
+                    placed.rotation.to_euler(EulerRot::YXZ).0.to_degrees()
+                );
+            }
+            *held = Some((feet, ahead, root.rotation()));
+            (feet, ahead, root.rotation())
         }
         _ => return,
     };
