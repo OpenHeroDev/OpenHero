@@ -1577,6 +1577,11 @@ impl Missions {
                     if is_entry_step(inner, start_step, false)
                         && let Some(next) = inner.next_step_for_log(start_step, log, None, false)
                     {
+                        if let Some(done_step) = inner.step(start_step) {
+                            for &v in &done_step.done_sets {
+                                log.set_variable(inner_id, v, 1);
+                            }
+                        }
                         start_step = next;
                     }
                     log.set_step(inner_id, start_step);
@@ -1594,6 +1599,11 @@ impl Missions {
                 continue;
             }
             if let Some(next) = m.next_step_for_log(step, log, None, false) {
+                if let Some(done_step) = m.step(step) {
+                    for &v in &done_step.done_sets {
+                        log.set_variable(q, v, 1);
+                    }
+                }
                 log.set_step(q, next);
                 if !out.iter().any(|(id, _)| *id == q) {
                     out.push((q, next));
@@ -4200,5 +4210,23 @@ mod tests {
             &log,
         );
         assert_eq!(asara_phase, Some(true));
+        let (_, asara_cnv) = catalog
+            .find_conversation(
+                &install,
+                "cnv.location.republic_transition.world_arc.republic.ambassador_asara_disguise",
+            )
+            .expect("ambassador_asara_disguise");
+        let mut quests_map = std::collections::HashMap::new();
+        for qid in crate::talk::quests_checked(&asara_cnv) {
+            if let Ok((_, qf)) = catalog.fields_and_name_by_id(&install, qid)
+                && let Some(q) = fmt_swtor::qst::read(&qf)
+            {
+                quests_map.insert(qid, q);
+            }
+        }
+        assert_eq!(
+            crate::talk::start(&asara_cnv, &quests_map, &log, "jedi_wizard", false),
+            Some(232)
+        );
     }
 }
