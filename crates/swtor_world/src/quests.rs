@@ -1521,6 +1521,88 @@ impl Missions {
         self.tick(log, &objectives)
     }
 
+    /// When entering `area_id`, grants any internal flashpoint/area mission
+    /// referenced in `talks` or `kills` of a currently held access mission's
+    /// active step (provided the inner mission's `areas` includes `area_id`),
+    /// and advances past any initial pure area-entry step (such as "Board the
+    /// Republic Transport Esseles") to the first interior step. Returns
+    /// `(quest_id, step)` for every newly granted or advanced mission.
+    pub fn grant_entered_area_quests(&self, log: &mut Log, area_id: u64) -> Vec<(u64, i64)> {
+        let is_entry_step = |m: &Mission, step_num: i64, require_board_text: bool| -> bool {
+            if step_num != m.granted_step() {
+                return false;
+            }
+            let tasks = m.tasks_at(step_num);
+            !tasks.is_empty()
+                && tasks.iter().all(|t| {
+                    t.kills.is_empty()
+                        && t.talks.is_empty()
+                        && !t.holocall
+                        && (!require_board_text
+                            || t.text
+                                .as_deref()
+                                .is_some_and(|s| s.starts_with("Board ")))
+                })
+        };
+        let held: Vec<(u64, i64)> = log
+            .iter()
+            .filter_map(|(q, p)| match p {
+                Progress::At(step) => Some((q, step)),
+                Progress::Done => None,
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (q, step) in &held {
+            let Some(outer) = self.get(*q) else {
+                continue;
+            };
+            for t in outer.tasks_at(*step) {
+                for &inner_id in t.talks.iter().chain(t.kills.iter()) {
+                    let Some(inner) = self.get(inner_id) else {
+                        continue;
+                    };
+                    if !inner.areas.contains(&area_id) {
+                        continue;
+                    }
+                    let eligible = match log.progress(inner_id) {
+                        None => true,
+                        Some(Progress::Done) => inner.repeatable,
+                        Some(Progress::At(_)) => false,
+                    };
+                    if !eligible {
+                        continue;
+                    }
+                    log.take(inner_id);
+                    let mut start_step = inner.granted_step();
+                    if is_entry_step(inner, start_step, false)
+                        && let Some(next) = inner.next_step_for_log(start_step, log, None, false)
+                    {
+                        start_step = next;
+                    }
+                    log.set_step(inner_id, start_step);
+                    if !out.iter().any(|(id, _)| *id == inner_id) {
+                        out.push((inner_id, start_step));
+                    }
+                }
+            }
+        }
+        for (q, step) in held {
+            let Some(m) = self.get(q) else {
+                continue;
+            };
+            if !m.areas.contains(&area_id) || !is_entry_step(m, step, true) {
+                continue;
+            }
+            if let Some(next) = m.next_step_for_log(step, log, None, false) {
+                log.set_step(q, next);
+                if !out.iter().any(|(id, _)| *id == q) {
+                    out.push((q, next));
+                }
+            }
+        }
+        out
+    }
+
     /// A taxi ride has landed at the terminal `terminal` (its `tax.*`
     /// record's name). A held mission's task with nothing to kill whose
     /// event is taking a transport somewhere
@@ -4001,5 +4083,122 @@ mod tests {
             from: 8,
             to: 3001,
         }));
+    }
+
+    #[test]
+    fn grant_entered_area_quests_grants_and_advances_esseles_from_access_quest() {
+        const ESSELES_AREA: u64 = 4_611_686_033_507_370_314;
+        const ACCESS: u64 = 0xe000_a42c_7d51_82ae;
+        const ARC: u64 = 0xe000_a933_3dde_4d16;
+
+        let access = Mission {
+            id: ACCESS,
+            name: "qst.location.flashpoint.republic.act_one.capital.fpaccess_solo_the_esseles"
+                .into(),
+            repeatable: true,
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 2,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: task_key(1, 2, 1),
+                    text: Some("Board the Esseles and Complete the Flashpoint".into()),
+                    count: 1,
+                    talks: vec![ARC],
+                    kills: vec![ARC],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let arc = Mission {
+            id: ARC,
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
+                .into(),
+            repeatable: true,
+            areas: vec![ESSELES_AREA],
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 1,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 1, 1),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 2, 1),
+                        text: Some("Board the Republic Transport Esseles".into()),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 3,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 3, 1),
+                        text: Some("Talk to the Esseles Passenger in the Lounge".into()),
+                        count: 1,
+                        talks: vec![0xe000_0e43_7e31_c748],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![access, arc]);
+        let mut log = Log::default();
+        log.take(ACCESS);
+        log.set_step(ACCESS, 2);
+
+        let granted = missions.grant_entered_area_quests(&mut log, ESSELES_AREA);
+        assert_eq!(granted, vec![(ARC, 3)]);
+        assert_eq!(log.step(ARC), Some(3));
+
+        // Re-entering or ticking again is a no-op once at step 3.
+        assert!(missions.grant_entered_area_quests(&mut log, ESSELES_AREA).is_empty());
+        assert_eq!(log.step(ARC), Some(3));
+    }
+
+    #[test]
+    fn grant_entered_area_quests_live_esseles_check() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let Ok(install) = tor_vfs::Install::open(&root) else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let missions = Missions::load(&install, &catalog, "en-us");
+        const ESSELES_AREA: u64 = 4_611_686_033_507_370_314;
+        let arc = missions
+            .find("qst.location.flashpoint.republic.act_one.capital.republic_transition_arc")
+            .expect("republic_transition_arc");
+        assert!(arc.areas.contains(&ESSELES_AREA));
+        let access = missions
+            .find("qst.location.flashpoint.republic.act_one.capital.fpaccess_solo_the_esseles")
+            .expect("fpaccess_solo_the_esseles");
+        let mut log = Log::default();
+        log.take(access.id);
+        log.set_step(access.id, 2);
+        let granted = missions.grant_entered_area_quests(&mut log, ESSELES_AREA);
+        assert_eq!(granted, vec![(arc.id, 3)]);
+        let asara_phase = missions.phase(
+            "enc.location.flashpoint.republic.act_one.capital.event.rep_lounge.enc_asara_initial",
+            &log,
+        );
+        assert_eq!(asara_phase, Some(true));
     }
 }

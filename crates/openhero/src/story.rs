@@ -1281,7 +1281,7 @@ fn apply_nodes(
 }
 
 /// The first line of a mission's step, or "(no line)".
-fn task_line(missions: &swtor_world::quests::Missions, quest: u64, step: i64) -> String {
+pub(crate) fn task_line(missions: &swtor_world::quests::Missions, quest: u64, step: i64) -> String {
     missions
         .get(quest)
         .and_then(|m| m.tasks_at(step).iter().find_map(|t| t.text.clone()))

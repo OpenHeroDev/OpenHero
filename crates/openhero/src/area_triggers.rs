@@ -56,6 +56,8 @@ pub(crate) struct Triggers {
     inside_gateways: HashSet<usize>,
     /// Seeded on the first tick after area load so spawning inside a gateway does not loop.
     gateways_seeded: bool,
+    /// Area id for which `grant_entered_area_quests` has already run.
+    area_quests_checked: String,
     /// The scripts of a mission's folder that set each of its variables,
     /// read once per (quest, variable).
     scripts_for: HashMap<(String, String), Vec<Script>>,
@@ -313,6 +315,23 @@ pub(crate) fn walk_into_triggers(
     let Some(missions) = index.loaded() else {
         return;
     };
+    if state.area_quests_checked != state.area {
+        state.area_quests_checked = state.area.clone();
+        if let Ok(area_u64) = state.area.parse::<u64>() {
+            let granted = missions.grant_entered_area_quests(&mut game.world.quests, area_u64);
+            if !granted.is_empty() {
+                for (quest_id, step) in granted {
+                    let title = missions
+                        .get(quest_id)
+                        .map_or_else(|| format!("{quest_id:016x}"), |m| m.label().to_string());
+                    let task = crate::story::task_line(missions, quest_id, step);
+                    info!("area triggers: granted flashpoint mission {title} at step {step}: {task}");
+                    game.log.push(format!("New mission: {title}: {task}"));
+                }
+                crate::story::save_quests(&mut game);
+            }
+        }
+    }
     // What a volume or a stand-in place did: the variable it set and the
     // conversations it plays.
     let republic = crate::elevators::player_is_republic();
