@@ -534,6 +534,16 @@ pub fn open_conversation_with(
             walk.know(&game.world.quests);
             walk.know_starting_values(quests);
             walk.skip_silent_routing(&class, female);
+            if walk.ended() {
+                let nodes: Vec<fmt_swtor::cnv::Node> = walk
+                    .entered
+                    .iter()
+                    .filter_map(|nid| walk.conversation.node(*nid).cloned())
+                    .collect();
+                game.talk_tail.extend(nodes);
+                game.log.push(format!("  {name}: no lines to play"));
+                return;
+            }
             game.talk = Some(Talk {
                 walk,
                 selected: 0,

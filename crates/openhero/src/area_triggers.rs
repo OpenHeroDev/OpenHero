@@ -25,6 +25,24 @@ use crate::{Game, QuestIndex};
 const STAND_IN_REACH_M: f32 = 10.0;
 /// `phsConditionalHydraScript` on `phs.*` GOM records.
 const PHS_CONDITIONAL_HYDRA_SCRIPT: u64 = 0x4000_000a_4e63_e81d;
+/// Height of spawned glowing phase-door curtains in metres.
+const PHASE_DOOR_HEIGHT_M: f32 = 4.0;
+
+#[derive(Debug, Clone, PartialEq)]
+struct PhaseGateway {
+    name: String,
+    dest_area: String,
+    centre: [f32; 3],
+    half: [f32; 3],
+    yaw_rad: f32,
+    door_y: f32,
+}
+
+impl PhaseGateway {
+    fn contains(&self, p: [f32; 3]) -> bool {
+        (0..3).all(|i| (p[i] - self.centre[i]).abs() <= self.half[i])
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Triggers {
@@ -32,6 +50,12 @@ pub(crate) struct Triggers {
     volumes: Vec<(Trigger, Script)>,
     /// The volumes the player stands in.
     inside: HashSet<usize>,
+    /// Cross-area phase gateway volumes and their destinations.
+    gateways: Vec<PhaseGateway>,
+    /// The gateway volumes the player stands in.
+    inside_gateways: HashSet<usize>,
+    /// Seeded on the first tick after area load so spawning inside a gateway does not loop.
+    gateways_seeded: bool,
     /// The scripts of a mission's folder that set each of its variables,
     /// read once per (quest, variable).
     scripts_for: HashMap<(String, String), Vec<Script>>,
@@ -122,8 +146,81 @@ fn evaluate_volume_event(
     }
 }
 
+fn build_phase_gateways(
+    area_id: &str,
+    notes: &[swtor_world::map_notes::AreaNote],
+    triggers: &[hydra::PhaseTrigger],
+    area_exists: &dyn Fn(&str) -> bool,
+) -> Vec<PhaseGateway> {
+    let mut out = Vec::new();
+    for note in notes {
+        let Some(dest) = note.link_area else {
+            continue;
+        };
+        let dest_area = dest.to_string();
+        if dest_area == area_id || !area_exists(&dest_area) {
+            continue;
+        }
+        let nearest = triggers
+            .iter()
+            .filter_map(|t| {
+                let d = Vec3::from(t.centre).distance(Vec3::from(note.at));
+                (d <= 15.0).then_some((d, t))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, t)| t);
+        let (name, centre, half, yaw_rad) = match nearest {
+            Some(t) => (
+                format!("{} ({})", t.name, note.record),
+                [t.centre[0], note.at[1] + 1.5, t.centre[2]],
+                [t.half[0].max(1.5), 2.5, t.half[2].max(1.5)],
+                t.yaw_rad,
+            ),
+            None => (
+                note.record.clone(),
+                [note.at[0], note.at[1] + 1.5, note.at[2]],
+                [2.5, 2.5, 2.5],
+                0.0,
+            ),
+        };
+        out.push(PhaseGateway {
+            name,
+            dest_area,
+            centre,
+            half,
+            yaw_rad,
+            door_y: note.at[1],
+        });
+    }
+    out
+}
+
+fn step_phase_gateways(
+    gateways: &[PhaseGateway],
+    inside: &mut HashSet<usize>,
+    seeded: &mut bool,
+    me: [f32; 3],
+) -> Option<(String, String)> {
+    let now_inside: HashSet<usize> = gateways
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| g.contains(me).then_some(i))
+        .collect();
+    if !*seeded {
+        *inside = now_inside;
+        *seeded = true;
+        return None;
+    }
+    let entered = now_inside.difference(inside).copied().min();
+    *inside = now_inside;
+    entered.map(|i| (gateways[i].name.clone(), gateways[i].dest_area.clone()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk_into_triggers(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     parsed: Option<Res<crate::armory::ParsedAreaCache>>,
@@ -150,14 +247,45 @@ pub(crate) fn walk_into_triggers(
                 volumes.push((t, script));
             }
         }
+        let notes = swtor_world::map_notes::load(&install.0, &catalog.0, &parsed.0.area_id);
+        let p_triggers = hydra::phase_triggers(&parsed.0);
+        let gateways = build_phase_gateways(&parsed.0.area_id, &notes, &p_triggers, &|id| {
+            crate::area_exits::area_exists(&install.0, id)
+        });
+        if !gateways.is_empty() {
+            let mat = materials.add(StandardMaterial {
+                base_color: Color::srgba(0.12, 0.90, 0.38, 0.38),
+                emissive: LinearRgba::rgb(0.18, 1.8, 0.55),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            });
+            for g in &gateways {
+                let width = (g.half[0].max(g.half[2]) * 2.0).clamp(3.0, 5.5);
+                commands.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(width, PHASE_DOOR_HEIGHT_M, 0.08))),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_xyz(
+                        g.centre[0],
+                        g.door_y + PHASE_DOOR_HEIGHT_M * 0.5 - 0.2,
+                        g.centre[2],
+                    )
+                    .with_rotation(Quat::from_rotation_y(g.yaw_rad)),
+                ));
+            }
+        }
         info!(
-            "area triggers: {} active volumes in {}",
+            "area triggers: {} active volumes and {} phase gateways in {}",
             volumes.len(),
+            gateways.len(),
             parsed.0.area_id
         );
         *state = Triggers {
             area: parsed.0.area_id.clone(),
             volumes,
+            gateways,
             ..Default::default()
         };
     }
@@ -168,6 +296,20 @@ pub(crate) fn walk_into_triggers(
     else {
         return;
     };
+    let triggers = &mut *state;
+    if let Some((name, dest_area)) = step_phase_gateways(
+        &triggers.gateways,
+        &mut triggers.inside_gateways,
+        &mut triggers.gateways_seeded,
+        me,
+    ) {
+        info!("area triggers: phase gateway {name} -> {dest_area}");
+        crate::area_exits::ask_trip(crate::area_exits::Trip {
+            area: dest_area,
+            path: None,
+        });
+        return;
+    }
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -849,6 +991,67 @@ mod tests {
         assert_eq!(
             actions[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
+        );
+    }
+
+    #[test]
+    fn phase_gateways_pair_with_nearest_trigger_and_fire_only_on_entry() {
+        let note = swtor_world::map_notes::AreaNote {
+            id: 1,
+            at: [-4815.5, 5.4, -2646.8],
+            pages: vec![],
+            record: "mpn.location.flashpoint.republic.act_one.capital.flashpoint_gateway".into(),
+            icon: "DefaultMapLink".into(),
+            hidden: false,
+            hidden_on_minimap: false,
+            offmap_arrow: false,
+            breadcrumb_only: false,
+            text: None,
+            taxi: None,
+            link_area: Some(4611686033507370314),
+            link_map: None,
+            metadata_int: None,
+            metadata_id: None,
+        };
+        let trigger = hydra::PhaseTrigger {
+            name: "flashpoint_transition_rep_act1".into(),
+            centre: [-4815.5, 8.19, -2646.0],
+            half: [2.2, 2.0, 2.2],
+            yaw_rad: std::f32::consts::PI,
+        };
+        let gateways = build_phase_gateways(
+            "4611686198204660000",
+            &[note],
+            &[trigger],
+            &|id| id == "4611686033507370314",
+        );
+        assert_eq!(gateways.len(), 1);
+        assert_eq!(gateways[0].dest_area, "4611686033507370314");
+
+        // Starting inside the gateway seeds without firing.
+        let mut inside = HashSet::new();
+        let mut seeded = false;
+        assert_eq!(
+            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
+            None
+        );
+        assert!(seeded);
+        assert!(inside.contains(&0));
+
+        // Walking out and back in triggers once.
+        assert_eq!(
+            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2660.0]),
+            None
+        );
+        let fired = step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]);
+        assert_eq!(
+            fired.as_ref().map(|(_, d)| d.as_str()),
+            Some("4611686033507370314")
+        );
+        // Staying inside does not re-trigger.
+        assert_eq!(
+            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
+            None
         );
     }
 }

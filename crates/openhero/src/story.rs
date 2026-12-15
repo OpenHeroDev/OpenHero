@@ -877,6 +877,7 @@ pub(crate) fn follow_conversations(
         apply_nodes(
             &mut game,
             &nodes,
+            None,
             &mut index,
             &mut stories,
             install.as_ref(),
@@ -1062,9 +1063,14 @@ pub(crate) fn follow_conversations(
         .into_iter()
         .filter(story::node_matters)
         .collect();
+    let conversation = game
+        .talk
+        .as_ref()
+        .map(|t| t.walk.conversation.clone());
     apply_nodes(
         &mut game,
         &nodes,
+        conversation.as_ref(),
         &mut index,
         &mut stories,
         install.as_ref(),
@@ -1106,6 +1112,7 @@ fn route_quest_lifecycle_hooks(
 fn apply_nodes(
     game: &mut Game,
     nodes: &[fmt_swtor::cnv::Node],
+    conversation: Option<&fmt_swtor::cnv::Conversation>,
     index: &mut QuestIndex,
     stories: &mut StoryIndex,
     install: Option<&Arc<tor_vfs::Install>>,
@@ -1145,7 +1152,7 @@ fn apply_nodes(
         {
             active_steps.insert(q, s);
         }
-        for event in story::apply_node(missions, &mut game.world.quests, node) {
+        for event in story::apply_node_in(missions, &mut game.world.quests, node, conversation) {
             match event {
                 Event::Granted { quest, step } => {
                     active_steps.insert(quest, step);

@@ -300,10 +300,41 @@ pub fn node_matters(node: &Node) -> bool {
         || node.has_transaction()
 }
 
+/// Whether `node` is a root/opening node that lists multiple candidate quests in
+/// `grants` for mission-giver discovery while downstream nodes handle the
+/// actual per-quest grant via start hooks or individual grants.
+pub fn is_deferred_multi_grant_opener(conversation: &Conversation, node: &Node) -> bool {
+    if node.grants.len() <= 1 || !conversation.root.contains(&node.id) {
+        return false;
+    }
+    let mut downstream_grants = 0usize;
+    for q in &node.grants {
+        let has_downstream = conversation.nodes.iter().any(|n| {
+            n.id != node.id
+                && (n.hook.is_some_and(|(hq, _, _)| hq == *q) || n.grants.contains(q))
+        });
+        if has_downstream {
+            downstream_grants += 1;
+        }
+    }
+    downstream_grants >= 2
+}
+
 /// Apply what `node` does as it plays: its grants, then its action, then
 /// its ends. The choice's light or dark side points and companion
 /// influence are kept in the log too.
 pub fn apply_node(missions: &Missions, log: &mut Log, node: &Node) -> Vec<Event> {
+    apply_node_in(missions, log, node, None)
+}
+
+/// Like [`apply_node`], with the enclosing `conversation` so multi-quest
+/// opening preview nodes do not grant every candidate branch up front.
+pub fn apply_node_in(
+    missions: &Missions,
+    log: &mut Log,
+    node: &Node,
+    conversation: Option<&Conversation>,
+) -> Vec<Event> {
     let mut events = vec![];
     match node.force_reward {
         fmt_swtor::cnv::ForceReward::LightSide => log.add_alignment(true, side_points(node)),
@@ -316,14 +347,17 @@ pub fn apply_node(missions: &Missions, log: &mut Log, node: &Node) -> Vec<Event>
     for (companion, points) in node.transaction_cost.iter().flat_map(|t| &t.influence) {
         log.add_influence(*companion, -*points);
     }
-    for q in &node.grants {
-        if log.progress(*q).is_some() {
-            continue;
+    let defer_grants = conversation.is_some_and(|c| is_deferred_multi_grant_opener(c, node));
+    if !defer_grants {
+        for q in &node.grants {
+            if log.progress(*q).is_some() {
+                continue;
+            }
+            log.take(*q);
+            let step = missions.get(*q).map_or(1, |m| m.granted_step());
+            log.set_step(*q, step);
+            events.push(Event::Granted { quest: *q, step });
         }
-        log.take(*q);
-        let step = missions.get(*q).map_or(1, |m| m.granted_step());
-        log.set_step(*q, step);
-        events.push(Event::Granted { quest: *q, step });
     }
     if let Some((q, expression)) = &node.action
         && let Some(variable) = expression.first().copied()
@@ -366,25 +400,40 @@ pub fn apply_node(missions: &Missions, log: &mut Log, node: &Node) -> Vec<Event>
             events.extend(set_variable(missions, log, *q, variable));
         }
     }
-    // The quest hook it fires: the held step's tasks on that hook.
+    // The quest hook it fires: either a start hook for an unstarted mission
+    // (for example, choosing a Flashpoint difficulty on a branch node) or
+    // the held step's tasks on that hook.
     if let Some((q, hook, count)) = node.hook {
-        for change in missions.record_node_hook(log, q, hook, count) {
-            events.push(match change {
-                Change::Tick {
-                    step,
-                    key,
-                    count,
-                    needed,
-                    ..
-                } if count >= needed => Event::TaskDone {
-                    quest: q,
-                    step,
-                    key,
-                },
-                Change::Tick { .. } => continue,
-                Change::Advanced { from, to, .. } => Event::Advanced { quest: q, from, to },
-                Change::Completed { .. } => Event::Completed { quest: q },
-            });
+        let is_start_hook = log.progress(q).is_none()
+            && (hook == fmt_swtor::qst::UNSTARTED_STATE
+                || missions
+                    .get(q)
+                    .and_then(|m| m.steps.first())
+                    .is_some_and(|s| s.tasks.iter().any(|t| t.state == Some(hook))));
+        if is_start_hook {
+            log.take(q);
+            let step = missions.get(q).map_or(1, |m| m.granted_step());
+            log.set_step(q, step);
+            events.push(Event::Granted { quest: q, step });
+        } else {
+            for change in missions.record_node_hook(log, q, hook, count) {
+                events.push(match change {
+                    Change::Tick {
+                        step,
+                        key,
+                        count,
+                        needed,
+                        ..
+                    } if count >= needed => Event::TaskDone {
+                        quest: q,
+                        step,
+                        key,
+                    },
+                    Change::Tick { .. } => continue,
+                    Change::Advanced { from, to, .. } => Event::Advanced { quest: q, from, to },
+                    Change::Completed { .. } => Event::Completed { quest: q },
+                });
+            }
         }
     }
     for q in &node.ends {
@@ -1043,5 +1092,84 @@ mod tests {
             to: 3001,
         }));
         assert_eq!(log.step(ESSELES), Some(3001));
+    }
+
+    #[test]
+    fn multi_grant_opening_node_defers_to_chosen_difficulty_hook() {
+        use crate::quests::{Mission, MissionStep, MissionTask, Missions};
+        const VET: u64 = 0xe000_0a45_a0df_1656;
+        const STORY: u64 = 0xe000_a42c_7d51_82ae;
+        const MASTER: u64 = 0xe000_c918_07e8_2cb3;
+
+        let access_mission = |id: u64, name: &str| Mission {
+            id,
+            name: name.into(),
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 1,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 1, 1),
+                        state: Some(fmt_swtor::qst::UNSTARTED_STATE),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 2, 1),
+                        text: Some("Board the Esseles".into()),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![
+            access_mission(VET, "qst.fp.veteran"),
+            access_mission(STORY, "qst.fp.story"),
+            access_mission(MASTER, "qst.fp.master"),
+        ]);
+
+        let mut opener = node(1, &[93, 95, 96]);
+        opener.grants = vec![VET, STORY, MASTER];
+
+        let mut pick_vet = node(93, &[]);
+        pick_vet.hook = Some((VET, fmt_swtor::qst::UNSTARTED_STATE, 1));
+        let mut pick_story = node(95, &[]);
+        pick_story.hook = Some((STORY, fmt_swtor::qst::UNSTARTED_STATE, 1));
+        let mut pick_master = node(96, &[]);
+        pick_master.hook = Some((MASTER, fmt_swtor::qst::UNSTARTED_STATE, 1));
+
+        let conv = Conversation {
+            root: vec![1],
+            nodes: vec![opener.clone(), pick_vet, pick_story.clone(), pick_master],
+            ..Default::default()
+        };
+
+        let mut log = Log::default();
+        assert!(apply_node_in(&missions, &mut log, &opener, Some(&conv)).is_empty());
+        assert_eq!(log.progress(VET), None);
+        assert_eq!(log.progress(STORY), None);
+        assert_eq!(log.progress(MASTER), None);
+
+        let events = apply_node_in(&missions, &mut log, &pick_story, Some(&conv));
+        assert_eq!(
+            events,
+            vec![Event::Granted {
+                quest: STORY,
+                step: 2
+            }]
+        );
+        assert_eq!(log.step(STORY), Some(2));
+        assert_eq!(log.progress(VET), None);
+        assert_eq!(log.progress(MASTER), None);
     }
 }

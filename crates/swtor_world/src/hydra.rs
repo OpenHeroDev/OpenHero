@@ -415,6 +415,18 @@ pub struct Trigger {
     pub half: [f32; 3],
 }
 
+/// A non-Hydra trigger volume (such as a phase gateway transition trigger).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhaseTrigger {
+    pub name: String,
+    /// Its centre, in the frame and unit spawners use (metres).
+    pub centre: [f32; 3],
+    /// Half its size along each axis, in metres.
+    pub half: [f32; 3],
+    /// Y-axis yaw rotation in radians.
+    pub yaw_rad: f32,
+}
+
 /// The instance properties giving a trigger volume's size along x, y and
 /// z, in the rooms' unit (tens of metres).
 const TRIGGER_SIZE: [u32; 3] = [0x16b4_f247, 0xd9dd_f326, 0x1b20_5d23];
@@ -427,8 +439,10 @@ impl Trigger {
     }
 }
 
-/// Every trigger volume of an area that runs a script.
-pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
+fn collect_triggers<T>(
+    parsed: &crate::areas::ParsedArea,
+    build: &mut dyn FnMut(&str, [f32; 3], [f32; 3], f32) -> Option<T>,
+) -> Vec<T> {
     use fmt_swtor::area::Prop;
     let assets = parsed.area.asset_map();
     let mut out = vec![];
@@ -445,14 +459,16 @@ pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
             if !is_trigger {
                 continue;
             }
-            let script = inst.props.iter().find_map(|(id, v)| match v {
-                Prop::Str(s) if *id == TRIGGER_SCRIPT && s.starts_with("hyd.") => Some(s.clone()),
+            let Some(script) = inst.props.iter().find_map(|(id, v)| match v {
+                Prop::Str(s) if *id == TRIGGER_SCRIPT => {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                }
                 _ => None,
-            });
-            let Some(script) = script else {
+            }) else {
                 continue;
             };
-            let Some((at, _)) = crate::spawners::world_transform(&objects, inst.id) else {
+            let Some((at, turn)) = crate::spawners::world_transform(&objects, inst.id) else {
                 continue;
             };
             let scale = inst.scale().unwrap_or([1.0; 3]);
@@ -466,14 +482,39 @@ pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
                     .unwrap_or(0.1)
             });
             let m = crate::spawners::GR2_TO_METRES;
-            out.push(Trigger {
-                script,
-                centre: [at.x * m, at.y * m, at.z * m],
-                half: [0, 1, 2].map(|i| (size[i] * scale[i]).abs() * m * 0.5),
-            });
+            let centre = [at.x * m, at.y * m, at.z * m];
+            let half = [0, 1, 2].map(|i| (size[i] * scale[i]).abs() * m * 0.5);
+            let fwd = turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0));
+            let yaw_rad = fwd.x.atan2(fwd.z);
+            if let Some(item) = build(script, centre, half, yaw_rad) {
+                out.push(item);
+            }
         }
     }
     out
+}
+
+/// Every trigger volume of an area that runs a Hydra script (`hyd.*`).
+pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
+    collect_triggers(parsed, &mut |script, centre, half, _| {
+        script.starts_with("hyd.").then(|| Trigger {
+            script: script.to_string(),
+            centre,
+            half,
+        })
+    })
+}
+
+/// Every non-Hydra trigger volume of an area (such as phase gateway triggers).
+pub fn phase_triggers(parsed: &crate::areas::ParsedArea) -> Vec<PhaseTrigger> {
+    collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
+        (!script.starts_with("hyd.")).then(|| PhaseTrigger {
+            name: script.to_string(),
+            centre,
+            half,
+            yaw_rad,
+        })
+    })
 }
 
 #[cfg(test)]

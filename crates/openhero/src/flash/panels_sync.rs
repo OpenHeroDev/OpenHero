@@ -140,10 +140,7 @@ pub(super) fn build_dialog(g: &crate::Game) -> flash_hud::dialog::DialogState {
     };
     let Some(n) = t.walk.node() else {
         return DialogState {
-            active: true,
-            cnv_type,
-            player_id: PLAYER_ID,
-            status: ConversationStatus::Finished,
+            active: false,
             subtitle_color,
             subtitle_bg_alpha,
             ..DialogState::default()
