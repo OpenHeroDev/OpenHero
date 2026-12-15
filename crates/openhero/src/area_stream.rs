@@ -383,6 +383,8 @@ pub(crate) struct PropBlueprint {
     pub(crate) lod_range: Option<bevy::camera::visibility::VisibilityRange>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
     pub(crate) room_ramp: viewer::uber::SwtorRoomHandle,
+    /// The environment blend its placement names (`Placed::env_blend`).
+    pub(crate) env_blend: Option<u32>,
 }
 
 /// The camera distances (metres) between which one level of detail of a
@@ -559,12 +561,10 @@ pub(crate) struct NpcLookRead {
 /// Builds a tiled ground material for outdoor `.hms` terrain tiles, preferring
 /// the area's first non-blank `.emt` environment blend texture when present
 /// and falling back to an earthy matte surface.
-/// Spawns an area's water bodies as flat, translucent, glossy surfaces in
-/// each body's own deep colour, rippled by the normal map the body names
-/// (`rt\water\water_bump_map_n.dds`), scrolled by [`animate_water`]. The
-/// game's water shader (shallow colour, its own scroll and wave numbers,
-/// the per-body byte map) is not reproduced. Returns a log line when the
-/// area has water.
+/// Spawns an area's water bodies. Each body draws with the game's water
+/// shader (`viewer::water`), fed with the body's own numbers, its two normal
+/// maps as the game packs them, and its stored depth map. Returns a log line
+/// when the area has water.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_area_water(
     commands: &mut Commands,
@@ -589,9 +589,18 @@ pub(crate) fn spawn_area_water(
     if bodies.is_empty() && problems.is_empty() {
         return None;
     }
-    // The bodies' ripple map, packed as the game packs normal maps.
+    // The bodies' normal maps, kept packed as the game packs them (x in
+    // alpha, y in green), because the water shader reads them that way.
     let mut normal_maps: std::collections::HashMap<String, Option<Handle<Image>>> =
         Default::default();
+    let mut normal_map = |path: &Option<String>, images: &mut Assets<Image>| {
+        path.as_ref().and_then(|path| {
+            normal_maps
+                .entry(path.clone())
+                .or_insert_with(|| load_terrain_image(install, path, false, false, images))
+                .clone()
+        })
+    };
     let mut tris = 0usize;
     for body in &bodies {
         let points = body.world_points();
@@ -600,9 +609,9 @@ pub(crate) fn spawn_area_water(
             continue;
         }
         tris += indices.len() / 3;
-        // World-space UVs, so a later wave texture tiles evenly across
-        // bodies (one repeat per 10 m [verify] against the game).
-        let uvs: Vec<[f32; 2]> = points.iter().map(|p| [p.x / 8.0, p.z / 8.0]).collect();
+        // The texture coordinates place the body's depth map over its
+        // surface. The normal maps tile from the world position instead.
+        let uvs = body.depth_uvs();
         let n = points.len();
         let mut mesh = Mesh::new(
             bevy::render::render_resource::PrimitiveTopology::TriangleList,
@@ -616,11 +625,13 @@ pub(crate) fn spawn_area_water(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0f32, 0.0, 0.0, 1.0]; n]);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-        let normal_map = body.normal_map.as_ref().and_then(|path| {
-            normal_maps
-                .entry(path.clone())
-                .or_insert_with(|| load_terrain_image(install, path, false, true, images))
-                .clone()
+        let rotation_maps = [
+            normal_map(&body.normal_map, images),
+            normal_map(&body.normal_map_2, images),
+        ];
+        let depth_map = body.depth.as_ref().and_then(|m| {
+            viewer::water::depth_map_image(m.width as u32, m.depth as u32, &m.values)
+                .map(|img| images.add(img))
         });
         let (min, max) = points.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -640,7 +651,6 @@ pub(crate) fn spawn_area_water(
             alpha_mode: AlphaMode::Blend,
             double_sided: true,
             cull_mode: None,
-            normal_map_texture: normal_map,
             ..default()
         };
         let material = materials.add(material);
@@ -652,8 +662,9 @@ pub(crate) fn spawn_area_water(
             bevy::camera::visibility::NoAutoAabb,
             bevy::light::NotShadowCaster,
             viewer::water::WaterMesh {
-                shallow: body.shallow,
-                deep: body.deep,
+                shading: body.shading,
+                rotation_maps,
+                depth_map,
             },
             viewer::uber::RoomLighting(outdoor_ramp.clone()),
         ));
@@ -1332,6 +1343,7 @@ pub(crate) fn load_area_play(
     mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     mut local_lights_res: Option<ResMut<viewer::swtor_lights::SwtorLocalLightsResource>>,
     choice: Res<AreaChoice>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
     let started = std::time::Instant::now();
     let AreaChoice { id, spawn } = &*choice;
@@ -1420,6 +1432,20 @@ pub(crate) fn load_area_play(
     // cubemap it reflects. Each one is named by the profile the room reads.
     marks.mark("lighting");
     let mut lamps = swtor_world::lighting::lamps_from(&parsed);
+    // The lamps placeable records carry (floodlights, lit consoles) join the
+    // rooms' own, in the room whose spawner places them.
+    if let Some(catalog) = shared_catalog.as_deref() {
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog.0,
+            install: &install,
+        };
+        let (placed, _) = swtor_world::placeables::placeable_lamps_from(&parsed, &source);
+        if !placed.is_empty() {
+            game.log
+                .push(format!("lamps: {} more from placeables", placed.len()));
+        }
+        lamps.extend(placed);
+    }
     marks.mark("lamps");
     // Preload room zones, colour cubes, cubemaps, ramps and sky anchors so
     // walking between rooms transitions lighting smoothly without hitching.
@@ -3126,6 +3152,48 @@ pub(crate) fn show_area(
             let decode_budget = viewer::decode_budget();
             let manage_props = occlusion || draw_distance > 0.0 || prop_budget > 0;
             let defer_materials = occlusion || (manage_props && total > 2000);
+            // The area's environment blends (moss, sand, snow, grime), which
+            // `UberEnvBlend` materials lay over themselves. Only the blends
+            // some placed model names are loaded.
+            {
+                let wanted: std::collections::HashSet<u32> =
+                    placed.iter().filter_map(|p| p.env_blend).collect();
+                let mut layers = std::collections::HashMap::new();
+                if !wanted.is_empty() {
+                    let (blends, _) =
+                        swtor_world::materials::area_environment_blends(&install, &id);
+                    for blend in blends.into_iter().filter(|b| wanted.contains(&b.id)) {
+                        let (Some(diffuse), Some(normal)) = (
+                            blend
+                                .diffuse_dds
+                                .as_deref()
+                                .and_then(|p| load_terrain_image(&install, p, true, false, &mut images)),
+                            blend
+                                .normal_dds
+                                .as_deref()
+                                .and_then(|p| load_terrain_image(&install, p, false, false, &mut images)),
+                        ) else {
+                            continue;
+                        };
+                        layers.insert(
+                            blend.id,
+                            viewer::uber::EnvBlendAssets {
+                                diffuse,
+                                normal,
+                                params1: Vec4::from_array(blend.params1),
+                                params2: Vec4::from_array(blend.params2),
+                                crevice_map: blend.crevice_map,
+                            },
+                        );
+                    }
+                    game.log.push(format!(
+                        "environment blends: {} of {} named are drawn",
+                        layers.len(),
+                        wanted.len()
+                    ));
+                }
+                commands.insert_resource(viewer::uber::AreaEnvBlends(layers));
+            }
             // Build Bevy submeshes (including MikkTSpace tangents) in parallel
             // across unique `.gr2` models before inserting into `Assets<Mesh>`.
             marks.mark("arrival and texture library");
@@ -3473,6 +3541,7 @@ pub(crate) fn show_area(
                         no_shadow_caster,
                         lod_range: effective_lod_range,
                         room_ramp: prop_ramp,
+                        env_blend: placement.env_blend,
                     };
                     if diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG {
                         let key = prop_chunk_key(&part.bounds, PROP_CHUNK_SIZE);
@@ -3505,6 +3574,9 @@ pub(crate) fn show_area(
                 ));
                 if let Some(aabb) = *mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                }
+                if let Some(layer) = placement.env_blend {
+                    spawned.insert(viewer::uber::EnvBlendLayer(layer));
                 }
                 if let Some(range) = effective_lod_range {
                     spawned.insert(range);
@@ -4690,6 +4762,9 @@ pub(crate) fn stream_prop_tier(
             ));
             if let Some(aabb) = bp.aabb {
                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+            }
+            if let Some(layer) = bp.env_blend {
+                spawned.insert(viewer::uber::EnvBlendLayer(layer));
             }
             if let Some(range) = &bp.lod_range {
                 spawned.insert(range.clone());
@@ -8030,6 +8105,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: wall_model.clone(),
                 tint: None,
+                env_blend: None,
             },
             // 1: empty room mesh (in walkable filter, but skipped by ModelBvh::build because 0 tris)
             viewer::model::Placed {
@@ -8040,6 +8116,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: empty_model,
                 tint: None,
+                env_blend: None,
             },
             // 2: non-toggleable dyn prop (excluded by blocks_walking)
             viewer::model::Placed {
@@ -8050,6 +8127,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: wall_model.clone(),
                 tint: None,
+                env_blend: None,
             },
             // 3: toggleable door leaf (even with path containing "phase"/"door") -> walkable collider 0
             viewer::model::Placed {
@@ -8060,6 +8138,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: door_model,
                 tint: None,
+                env_blend: None,
             },
             // 4: translucent toggleable barrier (has PlacedPart with occluder: None, path contains "barrier") -> walkable collider 1
             viewer::model::Placed {
@@ -8070,6 +8149,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: barrier_model,
                 tint: None,
+                env_blend: None,
             },
         ];
 

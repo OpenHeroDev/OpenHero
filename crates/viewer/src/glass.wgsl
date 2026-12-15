@@ -97,9 +97,7 @@ fn fragment(
         L = normalize((*key).direction_to_light);
         ndotl = dot(N, L);
         term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-        let geom_ndotl = dot(pbr_input.world_normal, L);
         if term > 0.0
-                && geom_ndotl > -0.4
                 && (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                 && ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             shadow_vis = swtor_fetch_directional_shadow(key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy);

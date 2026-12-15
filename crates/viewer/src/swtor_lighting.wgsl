@@ -825,10 +825,8 @@ fn apply_swtor_uber_lighting(
             let L = normalize((*key).direction_to_light);
             let ndotl = dot(N, L);
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-            let geom_ndotl = dot(in.world_normal, L);
             var shadow: f32 = 1.0;
             if term > 0.0
-                    && geom_ndotl > -0.4
                     && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                     && ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
                 shadow = swtor_fetch_directional_shadow_tiered(

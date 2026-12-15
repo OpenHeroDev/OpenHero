@@ -336,6 +336,7 @@ fn extract_character_maps(
     creature_mats: &Assets<CreatureMaterial>,
     uh_mats: &Assets<UberHueableMaterial>,
     atlas_mats: &Assets<AtlasCharMaterial>,
+    images: &mut Assets<Image>,
 ) -> Option<(
     SavedGhostMat,
     bevy::asset::UntypedAssetId,
@@ -345,7 +346,7 @@ fn extract_character_maps(
     if let Some(m) = std_m {
         let s = std_mats.get(&m.0);
         let tex = s.and_then(|s| s.base_color_texture.clone());
-        let gloss = crate::uber::world_gloss(m.0.id())
+        let gloss = crate::uber::world_gloss(m.0.id(), images)
             .or_else(|| s.and_then(|s| s.metallic_roughness_texture.clone()));
         Some((
             SavedGhostMat::Standard(m.0.clone()),
@@ -578,7 +579,7 @@ fn apply_force_ghost(
     uh_mats: Res<Assets<UberHueableMaterial>>,
     atlas_mats: Res<Assets<AtlasCharMaterial>>,
     settings: Res<ForceGhostSettings>,
-    mut ghosts: ResMut<Assets<ForceGhostMaterial>>,
+    (mut ghosts, mut images): (ResMut<Assets<ForceGhostMaterial>>, ResMut<Assets<Image>>),
     mut cache: ResMut<ForceGhostCache>,
 ) {
     for root in &added {
@@ -607,6 +608,7 @@ fn apply_force_ghost(
                 &creature_mats,
                 &uh_mats,
                 &atlas_mats,
+                &mut images,
             ) else {
                 continue;
             };
@@ -701,7 +703,7 @@ fn apply_stealth(
     creature_mats: Res<Assets<CreatureMaterial>>,
     uh_mats: Res<Assets<UberHueableMaterial>>,
     atlas_mats: Res<Assets<AtlasCharMaterial>>,
-    mut ghosts: ResMut<Assets<ForceGhostMaterial>>,
+    (mut ghosts, mut images): (ResMut<Assets<ForceGhostMaterial>>, ResMut<Assets<Image>>),
     mut cache: ResMut<StealthCache>,
 ) {
     for root in &added {
@@ -730,6 +732,7 @@ fn apply_stealth(
                 &creature_mats,
                 &uh_mats,
                 &atlas_mats,
+                &mut images,
             ) else {
                 continue;
             };
@@ -1127,8 +1130,6 @@ fn apply_force_ghost_composite(
 
     let blur_w = (full_w / 2).max(1);
     let blur_h = (full_h / 2).max(1);
-    let inv_blur_w = 1.0 / blur_w as f32;
-    let inv_blur_h = 1.0 / blur_h as f32;
 
     let desc = TextureDescriptor {
         label: Some("openhero_force_ghost_blur_tex"),
@@ -1150,17 +1151,22 @@ fn apply_force_ghost_composite(
     let sigma = comp.gaussian_sigma.max(0.25);
     let radius = comp.sample_count.clamp(1, 16) as usize;
     let (w0, weights) = precompute_gaussian_weights(sigma, radius);
+    // The blur draws at half resolution, but each tap still steps one
+    // full-resolution pixel. `gaussian_sigma` and the tap count are authored
+    // in screen pixels, so this keeps the blur the same size on screen as a
+    // full-resolution blur. The vertical pass reads the half-resolution
+    // target between its pixels, which the linear sampler filters.
 
     let cache = caches.entry(entity).or_default();
     cache.blur_uniforms.clear();
     cache.comp_uniforms.clear();
 
     let off_h = cache.blur_uniforms.push(&ForceGhostBlurUniform {
-        step_and_center: Vec4::new(inv_blur_w, 0.0, radius as f32, w0),
+        step_and_center: Vec4::new(inv_full_w, 0.0, radius as f32, w0),
         weights,
     });
     let off_v = cache.blur_uniforms.push(&ForceGhostBlurUniform {
-        step_and_center: Vec4::new(0.0, inv_blur_h, radius as f32, w0),
+        step_and_center: Vec4::new(0.0, inv_full_h, radius as f32, w0),
         weights,
     });
     let off_c = cache.comp_uniforms.push(&ForceGhostCompositeUniform {

@@ -1,14 +1,13 @@
 // SWTOR `Water#firstPass` shader for OpenHero.
 //
-// Evaluates dual-scrolling domain-warped normal maps, SWTOR's Fresnel
-// `(1.0 - min(max(dot(N, V), 0.0), 0.4))^4 + (1.0 - N.y) * 10.0`,
-// shallow-to-deep water color blend, ramp lighting, and specular highlights.
+// The game's water pixel shader, fed with each body's stored numbers. The
+// game works in its own units, where 1 unit is 10 metres, so every position
+// and distance is divided by 10 before it is used. `docs/WATER-SPEC.md`
+// describes each step.
 
 #import bevy_pbr::{
     mesh_view_bindings as view_bindings,
-    pbr_bindings::{normal_map_texture, normal_map_sampler},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::alpha_discard,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -37,8 +36,14 @@
 struct WaterMaterialUniform {
     shallow_color: vec4<f32>,
     deep_color: vec4<f32>,
-    nm_offsets: vec4<f32>,
-    water_params: vec4<f32>,
+    gloss_color: vec4<f32>,
+    nm_turn: vec4<f32>,
+    nm_velocity: vec4<f32>,
+    params: vec4<f32>,
+    params2: vec4<f32>,
+    params3: vec4<f32>,
+    alpha1: vec4<f32>,
+    alpha2: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -47,6 +52,75 @@ var<uniform> water_ext: WaterMaterialUniform;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var ramp_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var rotation_map_1: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var rotation_map_1_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var rotation_map_2: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var rotation_map_2_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var depth_map: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var depth_map_sampler: sampler;
+
+const GAME_UNITS_PER_METRE: f32 = 0.1;
+
+// The game's piecewise-linear depth curve: 0 at no depth, `v.x` at `p.x`,
+// `v.y` at `p.y`, `v.z` at `p.z` and `v.w` at full depth.
+fn water_knee_curve(d: f32, p: vec3<f32>, v: vec4<f32>) -> f32 {
+    if d <= p.x {
+        return d * v.x / max(p.x, 1e-6);
+    }
+    if d <= p.y {
+        return v.x + (d - p.x) / max(p.y - p.x, 1e-6) * (v.y - v.x);
+    }
+    if d <= p.z {
+        return v.y + (d - p.y) / max(p.z - p.y, 1e-6) * (v.z - v.y);
+    }
+    return v.z + (d - p.z) / max(1.0 - p.z, 1e-6) * (v.w - v.z);
+}
+
+#ifndef PREPASS_PIPELINE
+fn water_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// The room's environment map in the reflected direction, in sRGB, at the
+// game's mip level `min(distance * 0.75, 2.7)`. Without an environment map
+// it falls back to the lit ramp colour, brighter toward the sky.
+fn water_environment(R: vec3<f32>, lod_game: f32, fallback: vec3<f32>) -> vec3<f32> {
+#ifdef ENVIRONMENT_MAP
+    if view_bindings::light_probes.view_cubemap_index >= 0 {
+        var dir = water_quat_rotate(view_bindings::light_probes.view_rotation, R);
+        dir.z = -dir.z;
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+        let cube_idx = view_bindings::light_probes.view_cubemap_index;
+        let max_mip = f32(max(textureNumLevels(view_bindings::specular_environment_maps[cube_idx]), 1u) - 1u);
+        let env = textureSampleLevel(
+            view_bindings::specular_environment_maps[cube_idx],
+            view_bindings::environment_map_sampler,
+            dir,
+            clamp(lod_game, 0.0, max_mip),
+        ).rgb;
+#else
+        let max_mip = f32(view_bindings::light_probes.smallest_specular_mip_level_for_view);
+        let env = textureSampleLevel(
+            view_bindings::specular_environment_map,
+            view_bindings::environment_map_sampler,
+            dir,
+            clamp(lod_game, 0.0, max_mip),
+        ).rgb;
+#endif
+        return swtor_linear_to_srgb(clamp(env, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+#endif
+    let sky_t = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    return mix(fallback * 0.65, fallback * 1.35 + vec3<f32>(0.15), sky_t);
+}
+#endif
 
 @fragment
 fn fragment(
@@ -54,7 +128,6 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
@@ -66,43 +139,62 @@ fn fragment(
         return out;
     }
 
-    let V = normalize(pbr_input.V);
-    let world_xz = vertex_output.world_position.xz;
-    let uv_scale = water_ext.water_params.x;
-    let normal_scale = water_ext.water_params.y;
+    let w = water_ext;
+    // Game units, the same axes as the world: x and z across, y up.
+    let pos_g = vertex_output.world_position.xyz * GAME_UNITS_PER_METRE;
+    let to_eye = view_bindings::view.world_position - vertex_output.world_position.xyz;
+    let dist_g = length(to_eye) * GAME_UNITS_PER_METRE;
+    let V = normalize(to_eye);
 
-    // Dual-scrolling domain-warped normal maps (`Water#firstPass`).
-    var N = vec3<f32>(0.0, 1.0, 0.0);
-#ifdef STANDARD_MATERIAL_NORMAL_MAP
+    // Both normal maps, each tiled by its own scale and turned by its own
+    // rotation, then scrolled. The game wraps each offset back by 1 when it
+    // passes 1; the maps repeat, so `fract` samples the same places.
     let t = view_bindings::globals.time;
-    let nm_offsets = vec4<f32>(
-        fract(t * 0.018),
-        fract(t * 0.011),
-        fract(-t * 0.014),
-        fract(t * 0.016),
-    );
-    let base_uv = world_xz * uv_scale;
-    let warp_n = textureSample(normal_map_texture, normal_map_sampler, base_uv).xy * 2.0 - vec2<f32>(1.0);
-    let uv1 = base_uv + nm_offsets.xy + warp_n * 0.2;
-    let uv2 = base_uv * 1.37 + nm_offsets.zw + warp_n * 0.2;
-    let n1 = textureSample(normal_map_texture, normal_map_sampler, uv1).xy;
-    let n2 = textureSample(normal_map_texture, normal_map_sampler, uv2).xy;
-    let sum_xy = (n1 + n2 - vec2<f32>(1.0)) * normal_scale;
-    let nz = sqrt(max(1.0 - dot(sum_xy, sum_xy), 0.01));
-    let wave_n = normalize(vec3<f32>(sum_xy.x, nz, sum_xy.y));
-    // Perspective-stabilized water normal (`Water#firstPass`: `r1.z = V.y * V.y + 0.1`).
-    let persp = V.y * V.y + 0.1;
-    N = normalize(vec3<f32>(wave_n.x * persp, wave_n.y, wave_n.z * persp));
-#endif
+    let nm_offsets = fract(w.nm_velocity * t);
+    let s1 = w.params3.x * pos_g.xz;
+    let s2 = w.params3.y * pos_g.xz;
+    var uv = vec4<f32>(
+        s1.x * w.nm_turn.x - w.nm_turn.y * s1.y,
+        s1.x * w.nm_turn.y + w.nm_turn.x * s1.y,
+        s2.x * w.nm_turn.z - w.nm_turn.w * s2.y,
+        s2.x * w.nm_turn.w + w.nm_turn.z * s2.y,
+    ) + nm_offsets;
+    // Domain warp: the first map, tiled by the surface map's scale, pushes
+    // both lookups by up to a fifth of a repeat.
+    let warp = textureSample(rotation_map_1, rotation_map_1_sampler, w.params3.z * pos_g.xz).wy * 2.0 - vec2<f32>(1.0);
+    uv = uv + vec4<f32>(warp, warp) * 0.2;
+    let n1 = textureSample(rotation_map_1, rotation_map_1_sampler, uv.xy).wy;
+    let n2 = textureSample(rotation_map_2, rotation_map_2_sampler, uv.zw).wy;
+    // The tangent-space normal: x and y across the surface, z up.
+    let tn = normalize(vec3<f32>((n1 + n2 - vec2<f32>(1.0)) * (2.0 * w.params2.y), 1.0));
 
-    // Exact `Water#firstPass` Fresnel formula.
+    // The view-stabilised world normal: the across part is scaled by
+    // `V.y² + 0.1`, so ripples fade when the water is seen from above.
+    let flatten = V.y * V.y + 0.1;
+    let N = normalize(vec3<f32>(tn.x * flatten, tn.z, tn.y * flatten));
+
+    // Fresnel: `(1 - min(N·V, 0.4))⁴ + (1 - N.y) * 10`.
     let ndotv = dot(N, V);
-    let clamped_v = min(max(ndotv, 0.0), 0.4);
-    let f1 = 1.0 - clamped_v;
-    let f2 = f1 * f1;
-    let fresnel_raw = f2 * f2 + (1.0 - N.y) * 10.0;
-    let fresnel = clamp(fresnel_raw * water_ext.water_params.w, 0.0, 1.0);
+    let nv = min(ndotv, 0.4);
+    let f1 = select(1.0, 1.0 - nv, nv >= 0.0);
+    let fresnel_raw = f1 * f1 * f1 * f1 + (1.0 - N.y) * 10.0;
 
+    // The depth map's two curves: the opacity curve and the specular mask,
+    // which is 0 up to the first bend and 1 past the second.
+    let depth = textureSample(depth_map, depth_map_sampler, vertex_output.uv).r;
+    let depth_alpha = clamp(water_knee_curve(depth, w.alpha1.xyz, w.alpha2), 0.0, 1.0);
+    let spec_mask = clamp((depth - w.alpha1.x) / max(w.alpha1.y - w.alpha1.x, 1e-6), 0.0, 1.0);
+
+    // Opacity by viewing angle and by distance.
+    let angle = 1.0 - w.params2.x * V.y;
+    let shallow_part = min(angle, depth_alpha);
+    let fresnel = clamp(fresnel_raw * min(shallow_part * 1.75, 1.0) * w.params3.w, 0.0, 1.0);
+    let far = clamp((w.params.w * dist_g - 5.0) * 0.05, 0.0, 0.75);
+    let far_alpha = min(depth_alpha * 3.0, 1.0) * angle * far;
+    let base_alpha = max(fresnel, max(far_alpha, shallow_part));
+
+    // The key light. The game's water reads the light in a frame where z is
+    // up; here that is the world's y.
     let room_params = swtor_read_room_params(ramp_texture);
     var L = normalize(vec3<f32>(0.3, 0.8, 0.5));
     var key_col = vec3<f32>(1.0);
@@ -111,33 +203,35 @@ fn fragment(
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
         L = normalize((*key).direction_to_light);
-        key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(ramp_texture) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
+        if room_params.w > 0.5 {
+            key_col = swtor_read_diffuse_tint(ramp_texture) * max(room_params.z, 0.25);
+        } else {
+            key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
+        }
     }
+    let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, L.y, 1.0) * key_col;
 
-    let ndotl = dot(N, L);
-    let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, 1.0) * key_col;
+    // The sun glint: the light's direction across the surface, turned away
+    // from the light, with the rippled normal's part along it taken out.
+    let across = vec2<f32>(L.x, L.z);
+    let away = select(vec2<f32>(0.0), -across / max(length(across), 1e-6), dot(across, across) > 1e-12);
+    let a3 = vec3<f32>(away, 0.0);
+    let rt = a3 - tn * dot(a3, tn);
+    let glint_dir = vec3<f32>(rt.x, rt.z, rt.y);
+    let spec_power = w.alpha1.w * 63.0 + 1.0;
+    let spec = pow(clamp(dot(glint_dir, V), 0.0, 1.0), spec_power) * (2.0 * w.gloss_color.x);
+    let alpha = clamp(spec * spec_mask + base_alpha, 0.0, 1.0);
 
-    // Shallow-to-deep blend driven by grazing angle / depth.
-    let depth_t = clamp(1.0 - V.y * 0.85, 0.15, 1.0);
-    let water_body = mix(water_ext.shallow_color.rgb, water_ext.deep_color.rgb, depth_t);
+    // The water's own colour, from shallow to deep along the opacity curve,
+    // with the glint added; lit by the ramp, then blended toward the
+    // environment reflection by the Fresnel term.
+    let body = mix(w.shallow_color.rgb, w.deep_color.rgb, depth_alpha);
+    let surface = body + spec * w.params3.w;
+    let R = reflect(-V, N);
+    let env = water_environment(R, min(dist_g * 0.75, 2.7), ramp_col);
+    let lit_srgb = mix(ramp_col * surface, env, fresnel);
 
-    // Hemisphere sky reflection on the water surface.
-    let VR = reflect(-V, N);
-    let sky_t = clamp(normalize(VR).y * 0.5 + 0.5, 0.0, 1.0);
-    let refl_col = mix(ramp_col * 0.65, ramp_col * 1.35 + vec3<f32>(0.15), sky_t);
-
-    // Sun specular glint.
-    let R = reflect(-L, N);
-    let spec = pow(clamp(dot(R, V), 0.0, 1.0), water_ext.water_params.z) * 1.25;
-
-    let lit_srgb = mix(water_body * ramp_col, refl_col, fresnel * 0.72) + key_col * spec;
-    let alpha = clamp(max(fresnel, 0.55 + depth_t * 0.35) + spec * 0.35, 0.35, 0.96);
-
-    let fogged = swtor_apply_fog(lit_srgb, pbr_input.world_position.xyz, ramp_texture);
+    let fogged = swtor_apply_fog(lit_srgb, vertex_output.world_position.xyz, ramp_texture);
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     out.color = vec4<f32>(swtor_srgb_to_linear(final_srgb), alpha);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

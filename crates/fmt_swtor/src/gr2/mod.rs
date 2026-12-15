@@ -115,6 +115,10 @@ pub struct Vertex {
     /// Indices into the mesh's bone list, and weights summing to ~1.
     pub bones: [u8; 4],
     pub weights: [f32; 4],
+    /// The vertex's four colour bytes, in the order the file stores them,
+    /// or zero where the vertex has none. A vegetation model's green byte
+    /// says how far the vertex sways in the wind.
+    pub colour: [u8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -647,6 +651,8 @@ struct VertexLayout {
     tangent: Option<usize>,
     /// Up to three UV sets, each two half floats.
     uv: [Option<usize>; 3],
+    /// Where its four colour bytes start, when it has them.
+    colour: Option<usize>,
     /// The bytes these parts add up to, position included.
     size: usize,
 }
@@ -655,8 +661,7 @@ struct VertexLayout {
 /// part, and the parts follow the position in this order: skin, normal,
 /// tangent, colour, first UV, second UV, third UV. Bit 0x8 is set with the
 /// normal and tangent and adds no bytes of its own. The colour is four
-/// bytes the reader skips; on waving banners it looks like a sway mask
-/// ([verify]).
+/// bytes, kept as stored in [`Vertex::colour`].
 pub mod flags {
     pub const POSITION: u16 = 0x1;
     pub const NORMAL: u16 = 0x2;
@@ -685,7 +690,7 @@ impl VertexLayout {
         layout.skin = take(flags::SKIN, 8);
         layout.normal = take(flags::NORMAL, 4);
         layout.tangent = take(flags::TANGENT, 4);
-        take(flags::COLOUR, 4);
+        layout.colour = take(flags::COLOUR, 4);
         layout.uv = [
             take(flags::UV0, 4),
             take(flags::UV1, 4),
@@ -720,6 +725,7 @@ impl VertexLayout {
                     normal: Some(20),
                     tangent: Some(24),
                     uv,
+                    colour: None,
                     size: size_bytes,
                 }
             }
@@ -781,6 +787,9 @@ fn read_mesh(r: &R, at: usize, wide: bool) -> Result<Mesh, Error> {
                 unorm_signed(t[2]),
                 unorm_signed(t[3]),
             ];
+        }
+        if let Some(c) = layout.colour {
+            out.colour.copy_from_slice(r.bytes(v + c, 4)?);
         }
         for (set, uv_at) in layout.uv.iter().enumerate() {
             if let Some(u) = uv_at {

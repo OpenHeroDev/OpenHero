@@ -29,6 +29,8 @@ struct VegetationMaterialUniform {
     wrap_strength: f32,
     fade_start: f32,
     fade_end: f32,
+    wind1: vec4<f32>,
+    wind2: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)

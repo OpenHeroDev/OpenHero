@@ -2194,6 +2194,7 @@ fn attach_outfit_inner(
         inverse_bind,
         cloth,
         snap_cloth_only: false,
+        cloth_skipped_secs: 0.0,
         scratch: viewer::model::PoseScratch::default(),
     });
 }
@@ -5038,6 +5039,10 @@ pub struct SkinnedBody {
     pub inverse_bind: Vec<bevy::math::Mat4>,
     /// The cloth models this body wears, stepped every frame.
     pub cloth: Vec<ClothRun>,
+    /// Seconds of game time that passed while this body's pose update was
+    /// skipped (off screen, or throttled by distance). The next cloth step
+    /// adds them, so throttled cloth keeps real-time speed.
+    pub cloth_skipped_secs: f32,
     /// When true, cloth joints snap rigidly to the animated skeleton pose
     /// without running cloth physics simulation.
     pub snap_cloth_only: bool,
@@ -6608,6 +6613,12 @@ pub fn animate_skinned_bodies(
         // on the cutscene timeline's own clock.
         body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
         if skip_visual_pose {
+            if !body.cloth.is_empty() {
+                // Kept for the next cloth step. The solver resets the cloth
+                // to the pose when more than 8 of its fixed steps build up,
+                // so a long time off screen cannot make it jump.
+                body.cloth_skipped_secs += time.delta_secs();
+            }
             stats.far += 1;
             continue;
         }
@@ -6908,7 +6919,7 @@ pub fn animate_skinned_bodies(
             // OFF`) on top of the player's own setting.
             let cloth_physics =
                 !body.snap_cloth_only && game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
-            let dt = time.delta_secs();
+            let dt = time.delta_secs() + std::mem::take(&mut body.cloth_skipped_secs);
             let world_rot = swtor_world::cloth::Quat::from_xyzw(
                 transform.rotation.x,
                 transform.rotation.y,
@@ -9641,6 +9652,7 @@ mod m1_tests {
                 inverse_bind: set.base_inverse_binds.clone(),
                 cloth: vec![],
                 snap_cloth_only: false,
+                cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
             });
             piece
@@ -11192,6 +11204,7 @@ mod m1_tests {
                 inverse_bind,
                 cloth: vec![],
                 snap_cloth_only: false,
+                cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
             });
             piece

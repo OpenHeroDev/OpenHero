@@ -87,7 +87,7 @@ pub fn spawners_in_room(
     spawners_in_room_with_assets(&assets, instances)
 }
 
-fn spawners_in_room_with_assets(
+pub(crate) fn spawners_in_room_with_assets(
     assets: &std::collections::HashMap<u64, &str>,
     instances: &[fmt_swtor::area::Instance],
 ) -> Vec<Spawner> {

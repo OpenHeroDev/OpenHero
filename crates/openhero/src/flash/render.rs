@@ -476,15 +476,19 @@ pub(super) fn resize(
     }
 }
 
-/// Consume the newest nameplates frame without blocking the main thread.
+/// The nameplates drawn from the places `sync::sync_nameplates` sent this
+/// frame. The main thread waits for them for at most 6 milliseconds (the HUD
+/// thread lays them out and draws them the moment they arrive), so they move
+/// with the camera instead of a frame or two behind it.
 pub(super) fn show_nameplates(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(6);
     let using_shared_gpu = gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
     if using_shared_gpu {
-        if let Some(np_frame) = overlay.thread.take_nameplates_gpu_frame() {
+        if let Some(np_frame) = overlay.thread.wait_nameplates_gpu_frame(WAIT) {
             let (w, h) = (np_frame.width, np_frame.height);
             let handle = overlay.nameplates_image.clone();
             let fits = images
@@ -500,7 +504,7 @@ pub(super) fn show_nameplates(
             }
             overlay.nameplates_shown = true;
         }
-    } else if let Some(np_frame) = overlay.thread.take_nameplates_frame() {
+    } else if let Some(np_frame) = overlay.thread.wait_nameplates_frame(WAIT) {
         let handle = overlay.nameplates_image.clone();
         let mut image = blank(np_frame.width, np_frame.height, true);
         image.data = Some(np_frame.rgba);

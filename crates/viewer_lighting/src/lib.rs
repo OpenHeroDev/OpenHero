@@ -697,6 +697,33 @@ pub fn sync_swtor_ramp(
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
     let tier = shadow_tier.as_deref().map_or(1, |t| t.0.min(2));
     let tier_changed = sync_state.last_shadow_tier != Some(tier);
+    // Every per-room ramp image carries the shadow quality tier in row 3,
+    // texel 6, blue. It is checked on every run, not only on the run where
+    // the tier or the room ramps change, because a change that arrives while
+    // this system returns early would otherwise be missed and the room would
+    // stay at Medium. Reading the byte does not mark the image as changed.
+    if let Some(ramps) = room_ramps.as_deref() {
+        let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
+        let byte = shadow_quality_row3_byte(tier);
+        let handles = ramps
+            .by_room
+            .values()
+            .map(|h| &h.ramp)
+            .chain(std::iter::once(&ramps.outdoor.ramp));
+        for handle in handles {
+            let stale = images
+                .get(handle)
+                .and_then(|img| img.data.as_ref())
+                .and_then(|data| data.get(idx))
+                .is_some_and(|&current| current != byte);
+            if stale
+                && let Some(mut img) = images.get_mut(handle)
+                && let Some(data) = img.data.as_mut()
+            {
+                data[idx] = byte;
+            }
+        }
+    }
     if !in_studio && area_lighting.is_none() {
         sync_state.last_state = None;
         sync_state.settled = true;
@@ -893,16 +920,6 @@ pub fn sync_swtor_ramp(
                     sync_state.room_written.insert(id, u);
                 }
             }
-            if (tier_changed || ramps_changed)
-                && let Some(mut img) = images.get_mut(&handle.ramp)
-                && let Some(data) = img.data.as_mut()
-            {
-                let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
-                let b = shadow_quality_row3_byte(tier);
-                if data.get(idx).copied() != Some(b) && idx < data.len() {
-                    data[idx] = b;
-                }
-            }
         }
         let mut u = ramps.outdoor_uniform;
         u.set_shadow_quality_tier(tier);
@@ -918,16 +935,6 @@ pub fn sync_swtor_ramp(
         {
             buf.set_data(u);
             sync_state.last_outdoor_written = Some(u);
-        }
-        if (tier_changed || ramps_changed)
-            && let Some(mut img) = images.get_mut(&ramps.outdoor.ramp)
-            && let Some(data) = img.data.as_mut()
-        {
-            let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
-            let b = shadow_quality_row3_byte(tier);
-            if data.get(idx).copied() != Some(b) && idx < data.len() {
-                data[idx] = b;
-            }
         }
     }
 
@@ -1367,39 +1374,45 @@ pub fn has_outdoor_sun(lighting: &swtor_world::lighting::Lighting) -> bool {
     lighting.outdoor && (lighting.shadows || viewer::dir_to_bevy(lighting.toward()).y > 0.05)
 }
 
-/// Returns whether a room has outdoor sun or connects through at most 2 portal
-/// hops to a room with outdoor sun.
+/// Returns whether a room has outdoor sun, or connects through any number of
+/// portals to a room with outdoor sun.
 ///
-/// Room names are compared case-insensitively.
+/// Room names are compared case-insensitively. The caller caches the answer
+/// for each room, so the full search runs once per room.
 pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool {
-    let is_outdoor = |name: &str| {
-        area_lighting
-            .zones
-            .iter()
-            .any(|z| z.zone.room.eq_ignore_ascii_case(name) && has_outdoor_sun(&z.zone.lighting))
-    };
-    if is_outdoor(room) {
+    let outdoor_rooms: std::collections::HashSet<String> = area_lighting
+        .zones
+        .iter()
+        .filter(|z| has_outdoor_sun(&z.zone.lighting))
+        .map(|z| z.zone.room.to_ascii_lowercase())
+        .collect();
+    if outdoor_rooms.is_empty() {
+        return false;
+    }
+    let start = room.to_ascii_lowercase();
+    if outdoor_rooms.contains(&start) {
         return true;
     }
     if area_lighting.portals.is_empty() {
         return false;
     }
-    let portals_of = |name: &str| {
-        area_lighting
-            .portals
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v)
-    };
-    for hop1 in portals_of(room).into_iter().flatten() {
-        if is_outdoor(hop1) {
-            return true;
-        }
-    }
-    for hop1 in portals_of(room).into_iter().flatten() {
-        for hop2 in portals_of(hop1).into_iter().flatten() {
-            if !hop2.eq_ignore_ascii_case(room) && is_outdoor(hop2) {
-                return true;
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(start.clone());
+    queue.push_back(start);
+    while let Some(curr) = queue.pop_front() {
+        for (key, neighbors) in &area_lighting.portals {
+            if !key.eq_ignore_ascii_case(&curr) {
+                continue;
+            }
+            for neighbor in neighbors {
+                let next = neighbor.to_ascii_lowercase();
+                if outdoor_rooms.contains(&next) {
+                    return true;
+                }
+                if visited.insert(next.clone()) {
+                    queue.push_back(next);
+                }
             }
         }
     }
@@ -3141,6 +3154,7 @@ mod tests {
                 make_test_zone("courtyard", [-50.0, -5.0, -50.0], [50.0, 20.0, 50.0], outdoor),
                 make_test_zone("foyer", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("hallway", [85.0, -5.0, -10.0], [105.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("office", [110.0, -5.0, -10.0], [130.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("bunker", [200.0, -5.0, -10.0], [220.0, 10.0, 10.0], indoor.clone()),
                 make_test_zone("vault", [225.0, -5.0, -10.0], [245.0, 10.0, 10.0], indoor),
             ],
@@ -3164,7 +3178,11 @@ mod tests {
         );
         area_lighting.portals.insert(
             "hallway".to_string(),
-            ["foyer".to_string()].into_iter().collect(),
+            ["foyer".to_string(), "office".to_string()].into_iter().collect(),
+        );
+        area_lighting.portals.insert(
+            "office".to_string(),
+            ["hallway".to_string()].into_iter().collect(),
         );
         area_lighting.portals.insert(
             "bunker".to_string(),
@@ -3179,6 +3197,8 @@ mod tests {
         assert!(can_reach_outdoor_room(&area_lighting, "foyer"));
         assert!(can_reach_outdoor_room(&area_lighting, "FOYER"));
         assert!(can_reach_outdoor_room(&area_lighting, "hallway"));
+        // Three portals from the courtyard.
+        assert!(can_reach_outdoor_room(&area_lighting, "office"));
         assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
         assert!(!can_reach_outdoor_room(&area_lighting, "vault"));
     }

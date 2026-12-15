@@ -606,7 +606,7 @@ impl Library {
                 },
                 double_sided: resolved.two_sided,
                 unlit: resolved.unlit,
-                fog_enabled: !resolved.skydome,
+                fog_enabled: resolved.fogged,
                 ..default()
             };
             let is_hair = resolved.shader == swtor_world::materials::ShaderKind::Hair;
@@ -1165,6 +1165,11 @@ impl Library {
                 );
             } else if resolved.shader == swtor_world::materials::ShaderKind::Vegetation {
                 self.vegetation_materials.insert(handle.id());
+                crate::vegetation::register_wind(
+                    handle.id(),
+                    resolved.vegetation_params1,
+                    resolved.vegetation_params2,
+                );
             } else if resolved.shader == swtor_world::materials::ShaderKind::Glass {
                 self.glass_materials.insert(handle.id());
             } else if resolved.shader == swtor_world::materials::ShaderKind::Ice {
@@ -1176,8 +1181,18 @@ impl Library {
             } else if let Some(fade) = resolved.opacity_fade {
                 self.opacity_fades.insert(handle.id(), fade);
             }
-            // World shaders (`Uber`, glass, ice and the rest) no longer upload a
-            // duplicate `_s` gloss map via `uber::register_gloss`.
+            // World shaders (`Uber`, glass, ice and the rest) do not read the
+            // raw `_s` gloss map, so no GPU image is made for it here. Force
+            // Ghost and Stealth still mask a held prop by its gloss alpha, so
+            // the decoded map is recorded and built only when they ask.
+            if !resolved.shader.is_character()
+                && let Some(g) = resolved.gloss.as_ref()
+            {
+                crate::uber::register_gloss_source(handle.id(), g.clone());
+            }
+            if let Some(tile) = resolved.env_blend_tile {
+                crate::uber::register_env_blend(handle.id(), tile);
+            }
             if resolved.uv_scroll.is_some() || resolved.uv_rotation.is_some() {
                 let scroll = resolved
                     .uv_scroll
@@ -1771,6 +1786,19 @@ fn add_image(
     sampler: Option<SamplerSpec>,
 ) -> Handle<Image> {
     add_image_aniso(image, images, sampler, 16)
+}
+
+/// A world material's raw `_s` gloss map as a GPU image: linear data with its
+/// full mip chain and the default repeating sampler, the same image the
+/// material builder used to make for it.
+pub(crate) fn gloss_image(decoded: &Decoded, images: &mut Assets<Image>) -> Handle<Image> {
+    let policy = MipPolicy::LinearData;
+    add_image_aniso(
+        build_image_with_usages(decoded, true, policy, RenderAssetUsages::RENDER_WORLD),
+        images,
+        None,
+        policy.max_anisotropy(),
+    )
 }
 
 fn add_image_aniso(

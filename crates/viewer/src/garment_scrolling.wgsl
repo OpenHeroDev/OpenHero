@@ -167,12 +167,11 @@ fn fragment(
         let ndotl = dot(N, L);
         let ndotv = dot(N, V);
         let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-        let geom_ndotl = dot(pbr_input.world_normal, L);
         var shadow_vis: f32 = 1.0;
         let disable_self = (gs_ext.flags & (1u << 16u)) != 0u;
         let shadow_id = (gs_ext.flags >> 17u) & 0x7fffu;
         if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
-            && term > 0.0 && geom_ndotl > -0.4
+            && term > 0.0
         {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,

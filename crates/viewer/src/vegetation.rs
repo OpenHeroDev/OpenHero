@@ -2,13 +2,36 @@
 //! (`Vegetation` and `Grass` `.mat` shaders).
 
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use bevy::asset::embedded_asset;
 use bevy::light::NotShadowCaster;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
+
+/// How far each vertex of a tree or bush sways in the wind, from 0 to 1:
+/// the model's green vertex colour byte.
+pub const ATTRIBUTE_SWAY: MeshVertexAttribute =
+    MeshVertexAttribute::new("Vertex_Sway", 0x5357_7203, VertexFormat::Float32);
+
+/// Each vegetation material's `vegetationParams1` and `vegetationParams2`.
+static WIND: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, ([f32; 4], [f32; 4])>>> =
+    LazyLock::new(Default::default);
+
+/// Records a vegetation material's wind numbers, so its trees sway as the
+/// game sways them.
+pub fn register_wind(material: AssetId<StandardMaterial>, params1: [f32; 4], params2: [f32; 4]) {
+    if let Ok(mut map) = WIND.lock() {
+        map.insert(material, (params1, params2));
+    }
+}
 
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
@@ -21,6 +44,10 @@ pub struct VegetationMaterialUniform {
     pub wrap_strength: f32,
     pub fade_start: f32,
     pub fade_end: f32,
+    /// `vegetationParams1`; zero for no sway.
+    pub wind1: Vec4,
+    /// `vegetationParams2`.
+    pub wind2: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -33,6 +60,8 @@ pub struct VegetationMaterialExt {
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
+    pub wind1: Vec4,
+    pub wind2: Vec4,
 }
 
 impl Default for VegetationMaterialExt {
@@ -43,6 +72,8 @@ impl Default for VegetationMaterialExt {
             fade_start: 0.0,
             fade_end: 0.0,
             ramp_texture: Handle::default(),
+            wind1: Vec4::ZERO,
+            wind2: Vec4::ZERO,
         }
     }
 }
@@ -54,6 +85,8 @@ impl From<&VegetationMaterialExt> for VegetationMaterialUniform {
             wrap_strength: ext.wrap_strength,
             fade_start: ext.fade_start,
             fade_end: ext.fade_end,
+            wind1: ext.wind1,
+            wind2: ext.wind2,
         }
     }
 }
@@ -63,12 +96,56 @@ impl MaterialExtension for VegetationMaterialExt {
         false
     }
 
+    fn vertex_shader() -> ShaderRef {
+        "embedded://viewer/vegetation_vertex.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/vegetation.wgsl".into()
     }
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/vegetation.wgsl".into()
+    }
+
+    /// Feeds the sway weights to the main pass's vertex shader, for a mesh
+    /// that has them. The shadow pass keeps Bevy's own vertex shader, so a
+    /// tree's shadow does not sway.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let prepass = descriptor
+            .vertex
+            .shader_defs
+            .iter()
+            .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
+        if prepass || !layout.0.contains(ATTRIBUTE_SWAY) {
+            return Ok(());
+        }
+        // The attributes Bevy's mesh pipeline asks for, at its locations,
+        // and the sway weight after them.
+        let mut attributes = Vec::new();
+        for (attribute, location) in [
+            (Mesh::ATTRIBUTE_POSITION, 0),
+            (Mesh::ATTRIBUTE_NORMAL, 1),
+            (Mesh::ATTRIBUTE_UV_0, 2),
+            (Mesh::ATTRIBUTE_UV_1, 3),
+            (Mesh::ATTRIBUTE_TANGENT, 4),
+            (Mesh::ATTRIBUTE_COLOR, 5),
+            (Mesh::ATTRIBUTE_JOINT_INDEX, 6),
+            (Mesh::ATTRIBUTE_JOINT_WEIGHT, 7),
+        ] {
+            if layout.0.contains(attribute) {
+                attributes.push(attribute.at_shader_location(location));
+            }
+        }
+        attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+        descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
+        Ok(())
     }
 }
 
@@ -99,6 +176,9 @@ struct UpgradedVegetation(
 impl crate::upgrades::ForgetMaterials for UpgradedVegetation {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
         self.0.retain(|(id, _, _, _), _| !gone.contains(id));
+        if let Ok(mut map) = WIND.lock() {
+            map.retain(|id, _| !gone.contains(id));
+        }
     }
 }
 
@@ -109,6 +189,7 @@ pub struct VegetationPlugin;
 impl Plugin for VegetationPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "vegetation.wgsl");
+        embedded_asset!(app, "vegetation_vertex.wgsl");
         app.add_plugins(MaterialPlugin::<VegetationMaterial>::default())
             .init_resource::<UpgradedVegetation>()
             .add_systems(PostUpdate, (upgrade_vegetation_materials, cull_distant_vegetation_shadows))
@@ -142,12 +223,20 @@ fn upgrade_vegetation_materials(
         let veg_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
+            let (wind1, wind2) = WIND
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&id).copied())
+                .map(|(a, b)| (Vec4::from_array(a), Vec4::from_array(b)))
+                .unwrap_or((Vec4::ZERO, Vec4::ZERO));
             let handle = vegs.add(VegetationMaterial {
                 base: base.clone(),
                 extension: VegetationMaterialExt {
                     fade_start,
                     fade_end,
                     ramp_texture: ramp_handle,
+                    wind1,
+                    wind2,
                     ..default()
                 },
             });

@@ -250,7 +250,7 @@ fn fragment(
         let disable_self = (skin_ext.flags & (1u << 16u)) != 0u;
         let shadow_id = (skin_ext.flags >> 17u) & 0x7fffu;
         if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
-            && term > 0.0 && geom_ndotl_raw > -0.4
+            && term > 0.0
         {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,

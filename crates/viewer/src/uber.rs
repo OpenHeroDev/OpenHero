@@ -816,25 +816,94 @@ pub struct UberMaterialUniform {
     pub apply_contrast_gamma: u32,
     pub _pad0: u32,
     pub _pad1: u32,
+    /// The environment blend's `EnvBlendParams1`.
+    pub env_params1: Vec4,
+    /// The environment blend's `EnvBlendParams2`.
+    pub env_params2: Vec4,
+    /// `x` is 1 when the blend layer is drawn, `y` the blend's crevice-map
+    /// switch, `z` the material's `envBlendMaterialTileMult`.
+    pub env_extra: Vec4,
 }
 
-/// Raw `_s` gloss maps of world materials, by the `StandardMaterial` they
-/// belong to. [`crate::materials::Library`] fills it when it builds a
-/// material, and [`UberPlugin`] binds the map when it upgrades a mesh.
-static WORLD_GLOSS: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, Handle<Image>>>> =
+/// The environment blend layer a placed model's `UberEnvBlend` materials
+/// draw: an id in the area's blend list ([`AreaEnvBlends`]).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnvBlendLayer(pub u32);
+
+/// One environment blend, ready to draw: its colour and normal maps and its
+/// numbers, as the area's `.emt` file gives them.
+#[derive(Clone, Debug)]
+pub struct EnvBlendAssets {
+    pub diffuse: Handle<Image>,
+    /// Packed the way the game packs normal maps (x in alpha, y in green).
+    pub normal: Handle<Image>,
+    pub params1: Vec4,
+    pub params2: Vec4,
+    pub crevice_map: bool,
+}
+
+/// The current area's environment blends, by id.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct AreaEnvBlends(pub HashMap<u32, EnvBlendAssets>);
+
+/// The `UberEnvBlend` materials the library has built, with each one's
+/// `envBlendMaterialTileMult`.
+static ENV_BLEND_MATERIALS: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, f32>>> =
     LazyLock::new(Default::default);
 
-/// Records the raw gloss map (`rgb` specular colour, `a` specular exponent)
-/// of a world material.
-pub fn register_gloss(material: AssetId<StandardMaterial>, gloss: Handle<Image>) {
-    if let Ok(mut map) = WORLD_GLOSS.lock() {
-        map.insert(material, gloss);
+/// Records that `material` was built from an `UberEnvBlend` `.mat`, so a
+/// placed model that names a blend layer draws the layer over it.
+pub fn register_env_blend(material: AssetId<StandardMaterial>, tile: f32) {
+    if let Ok(mut map) = ENV_BLEND_MATERIALS.lock() {
+        map.insert(material, tile);
     }
 }
 
-/// The raw gloss map recorded for `material`, if it has one.
-pub fn world_gloss(material: AssetId<StandardMaterial>) -> Option<Handle<Image>> {
-    WORLD_GLOSS.lock().ok()?.get(&material).cloned()
+fn env_blend_tile(material: AssetId<StandardMaterial>) -> Option<f32> {
+    ENV_BLEND_MATERIALS.lock().ok()?.get(&material).copied()
+}
+
+/// A world material's raw `_s` gloss map: the decoded pixels until something
+/// asks for it, then the GPU image made from them.
+enum WorldGloss {
+    Source(std::sync::Arc<fmt_swtor::dds::Decoded>),
+    Built(Handle<Image>),
+}
+
+/// Raw `_s` gloss maps of world materials, by the `StandardMaterial` they
+/// belong to. [`crate::materials::Library`] records the decoded map when it
+/// builds a material. The world shaders do not read it, so no GPU image is
+/// made until [`world_gloss`] is called. Force Ghost and Stealth call it for
+/// the props and weapons a character holds.
+static WORLD_GLOSS: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, WorldGloss>>> =
+    LazyLock::new(Default::default);
+
+/// Records the decoded raw gloss map (`rgb` specular colour, `a` specular
+/// exponent) of a world material. The pixels are shared with the material
+/// cache, so this keeps no extra copy.
+pub fn register_gloss_source(
+    material: AssetId<StandardMaterial>,
+    gloss: std::sync::Arc<fmt_swtor::dds::Decoded>,
+) {
+    if let Ok(mut map) = WORLD_GLOSS.lock() {
+        map.insert(material, WorldGloss::Source(gloss));
+    }
+}
+
+/// The raw gloss map recorded for `material`, if it has one. The first call
+/// for a material makes its GPU image, and later calls reuse it.
+pub fn world_gloss(
+    material: AssetId<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let mut map = WORLD_GLOSS.lock().ok()?;
+    let entry = map.get_mut(&material)?;
+    let handle = match entry {
+        WorldGloss::Built(handle) => return Some(handle.clone()),
+        WorldGloss::Source(decoded) => crate::materials::gloss_image(decoded, images),
+    };
+    *entry = WorldGloss::Built(handle.clone());
+    Some(handle)
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -845,6 +914,18 @@ pub struct UberMaterialExt {
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
+    /// The environment blend's colour map, for an `UberEnvBlend` material
+    /// whose model names a blend; the default image otherwise.
+    #[texture(103)]
+    #[sampler(104)]
+    pub env_diffuse: Handle<Image>,
+    /// The environment blend's packed normal map.
+    #[texture(105)]
+    #[sampler(106)]
+    pub env_normal: Handle<Image>,
+    pub env_params1: Vec4,
+    pub env_params2: Vec4,
+    pub env_extra: Vec4,
 }
 
 impl From<&UberMaterialExt> for UberMaterialUniform {
@@ -854,6 +935,9 @@ impl From<&UberMaterialExt> for UberMaterialUniform {
             apply_contrast_gamma: ext.apply_contrast_gamma,
             _pad0: 0,
             _pad1: 0,
+            env_params1: ext.env_params1,
+            env_params2: ext.env_params2,
+            env_extra: ext.env_extra,
         }
     }
 }
@@ -881,12 +965,21 @@ impl MaterialExtension for UberMaterialExt {
 }
 
 #[derive(Resource, Default)]
-struct UpgradedUbers(HashMap<(AssetId<StandardMaterial>, AssetId<Image>), Handle<UberMaterial>>);
+#[allow(clippy::type_complexity)]
+struct UpgradedUbers(
+    HashMap<
+        (AssetId<StandardMaterial>, AssetId<Image>, Option<AssetId<Image>>),
+        Handle<UberMaterial>,
+    >,
+);
 
 impl crate::upgrades::ForgetMaterials for UpgradedUbers {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
         self.0.retain(|(id, ..), _| !gone.contains(id));
         if let Ok(mut map) = WORLD_GLOSS.lock() {
+            map.retain(|id, _| !gone.contains(id));
+        }
+        if let Ok(mut map) = ENV_BLEND_MATERIALS.lock() {
             map.retain(|id, _| !gone.contains(id));
         }
     }
@@ -982,7 +1075,11 @@ impl Plugin for UberPlugin {
 fn upgrade_uber_materials(
     mut commands: Commands,
     query: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>),
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            Option<&EnvBlendLayer>,
+        ),
         (
             Changed<MeshMaterial3d<StandardMaterial>>,
             Without<PendingReveal>,
@@ -1011,25 +1108,49 @@ fn upgrade_uber_materials(
     mut ubers: ResMut<Assets<UberMaterial>>,
     mut cache: ResMut<UpgradedUbers>,
     ramp: Res<SwtorRampTexture>,
+    env_blends: Option<Res<AreaEnvBlends>>,
 ) {
-    for (entity, mat) in &query {
+    for (entity, mat, layer) in &query {
         let id = mat.0.id();
         let ramp_handle = find_room_lighting(entity, &room_lights, &parents)
             .map(|r| r.0.ramp.clone())
             .unwrap_or_else(|| ramp.handle.clone());
-        let key = (id, ramp_handle.id());
+        // An `UberEnvBlend` material draws the blend its model names, when
+        // the area has that blend.
+        let blend = env_blend_tile(id).and_then(|tile| {
+            let assets = env_blends.as_deref()?.0.get(&layer?.0)?;
+            Some((tile, assets.clone()))
+        });
+        // Keyed by the blend's own map, so the next area's blend with the
+        // same id is not mistaken for this one.
+        let key = (id, ramp_handle.id(), blend.as_ref().map(|(_, a)| a.diffuse.id()));
         let uber_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
             if base.unlit {
                 continue;
             }
+            let (env_diffuse, env_normal, env_params1, env_params2, env_extra) = match &blend {
+                Some((tile, assets)) => (
+                    assets.diffuse.clone(),
+                    assets.normal.clone(),
+                    assets.params1,
+                    assets.params2,
+                    Vec4::new(1.0, f32::from(u8::from(assets.crevice_map)), *tile, 0.0),
+                ),
+                None => (Handle::default(), Handle::default(), Vec4::ZERO, Vec4::ZERO, Vec4::ZERO),
+            };
             let handle = ubers.add(UberMaterial {
                 base: base.clone(),
                 extension: UberMaterialExt {
                     spec_power_scale: 63.0,
                     apply_contrast_gamma: 1,
                     ramp_texture: ramp_handle,
+                    env_diffuse,
+                    env_normal,
+                    env_params1,
+                    env_params2,
+                    env_extra,
                 },
             });
             cache.0.insert(key, handle.clone());

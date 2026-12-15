@@ -188,13 +188,12 @@ fn fragment(
         let wrap_hair = mix(ndotl_raw + half_inv * 0.65, ndotl_raw, neg_ndotl * 0.5);
         let ndotl = mix(mix(ndotl_raw, wrap_skin, skin_w), wrap_hair, hair_w);
         let term = clamp((ndotl_raw + 0.25) * 6.0, 0.0, 1.0);
-        let geom_ndotl = dot(pbr_input.world_normal, L);
 
         var shadow_vis: f32 = 1.0;
         let disable_self = (creature_ext.flags & (1u << 16u)) != 0u;
         let shadow_id = (creature_ext.flags >> 17u) & 0x7fffu;
         if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
-            && term > 0.0 && geom_ndotl > -0.4
+            && term > 0.0
         {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,

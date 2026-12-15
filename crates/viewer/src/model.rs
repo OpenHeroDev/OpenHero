@@ -68,6 +68,15 @@ fn bevy_submesh(
     };
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usages);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    // The green colour byte, where the model has one: how far a tree's or
+    // bush's vertex sways in the wind (`vegetation`).
+    if used_vertices.iter().any(|&i| m.vertices[i].colour[1] != 0) {
+        let sway: Vec<f32> = used_vertices
+            .iter()
+            .map(|&i| f32::from(m.vertices[i].colour[1]) / 255.0)
+            .collect();
+        mesh.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, sway);
+    }
     if m.vertex_size >= 24 {
         let normals: Vec<[f32; 3]> = used_vertices
             .iter()
