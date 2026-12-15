@@ -47,6 +47,9 @@ const ITEM_COUNT: u64 = 0x4000_0011_0795_8075;
 const ITEM_CONDITION: u64 = 0x4000_0043_3a9c_8933;
 const ITEM_MIN_LEVEL: u64 = 0x4000_0049_b300_6cb8;
 const ITEM_MAX_LEVEL: u64 = 0x4000_0049_b300_6cb9;
+/// `qstRewardsInfoRewardTypeAll`: `Bool(true)` for a Provided ("All") reward;
+/// absent for a Selectable ("Choose One") reward.
+pub const ITEM_IS_PROVIDED: u64 = 0x4000_0010_d9f3_5ee5;
 
 /// One item a mission can give.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -60,6 +63,10 @@ pub struct RewardItem {
     pub count: i64,
     pub min_level: i64,
     pub max_level: i64,
+    /// `true` when `ITEM_IS_PROVIDED` (`qstRewardsInfoRewardTypeAll`) is
+    /// `Bool(true)` (granted automatically); `false` when the player chooses
+    /// one reward from the selectable list.
+    pub is_provided: bool,
 }
 
 impl RewardItem {
@@ -361,6 +368,7 @@ fn item(value: &Value) -> Option<RewardItem> {
         count: get(ITEM_COUNT).and_then(int).unwrap_or(1),
         min_level: get(ITEM_MIN_LEVEL).and_then(int).unwrap_or(0),
         max_level: get(ITEM_MAX_LEVEL).and_then(int).unwrap_or(0),
+        is_provided: matches!(get(ITEM_IS_PROVIDED), Some(Value::Bool(true))),
     })
 }
 
@@ -466,5 +474,32 @@ mod tests {
         assert!(!tables.items(1)[0].is_for(Some(99), 1, |_| true));
         assert!(!tables.items(1)[0].is_for(Some(KNIGHT), 81, |_| true));
         assert_eq!(tables.items(1)[1].count, 3);
+    }
+
+    #[test]
+    fn reward_items_distinguish_provided_from_selectable() {
+        let list = items(Some(&Value::Map(vec![(
+            Value::Ref(9),
+            Value::List(vec![
+                obj(&[
+                    (ITEM, Value::Ref(101)),
+                    (ITEM_IS_PROVIDED, Value::Bool(true)),
+                ]),
+                obj(&[(ITEM, Value::Ref(102))]),
+                obj(&[
+                    (ITEM, Value::Ref(103)),
+                    (ITEM_IS_PROVIDED, Value::Bool(false)),
+                ]),
+            ]),
+        )])));
+        let tables = RewardTables {
+            items: list,
+            ..Default::default()
+        };
+        let reward_items = tables.items(9);
+        assert_eq!(reward_items.len(), 3);
+        assert!(reward_items[0].is_provided);
+        assert!(!reward_items[1].is_provided);
+        assert!(!reward_items[2].is_provided);
     }
 }

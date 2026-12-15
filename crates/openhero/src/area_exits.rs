@@ -322,7 +322,10 @@ fn classify(
             if owner.zip(class).is_some_and(|(o, c)| o != c) {
                 return None;
             }
+            #[cfg(feature = "flash_hud")]
             let own_ship = class.map(|c| crate::charselect::class_info(c).ship);
+            #[cfg(not(feature = "flash_hud"))]
+            let own_ship: Option<&str> = None;
             if own_ship == Some(here) {
                 return None;
             }
@@ -507,9 +510,16 @@ fn destination(
             Ok((trip.area, spawn))
         }
         Leads::Ship => {
-            let class = player_class().ok_or("no character is being played")?;
-            let ship = crate::charselect::class_info(&class).ship;
-            Ok((ship.to_string(), None))
+            #[cfg(feature = "flash_hud")]
+            {
+                let class = player_class().ok_or("no character is being played")?;
+                let ship = crate::charselect::class_info(&class).ship;
+                Ok((ship.to_string(), None))
+            }
+            #[cfg(not(feature = "flash_hud"))]
+            {
+                Err("ship lookup requires the flash_hud feature")
+            }
         }
         Leads::OffShip => {
             if let Some((area, at)) = BOARDED_FROM.lock().ok().and_then(|b| b.clone())
@@ -518,7 +528,19 @@ fn destination(
                 return Ok((area, point_at(at, "where the player boarded")));
             }
             let republic = player_class()
-                .map(|c| crate::charselect::class_info(&c).republic)
+                .map(|c| {
+                    #[cfg(feature = "flash_hud")]
+                    {
+                        crate::charselect::class_info(&c).republic
+                    }
+                    #[cfg(not(feature = "flash_hud"))]
+                    {
+                        matches!(
+                            c.as_str(),
+                            "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
+                        )
+                    }
+                })
                 .ok_or("no character is being played")?;
             let fleet = if republic { REPUBLIC_FLEET } else { IMPERIAL_FLEET };
             Ok((fleet.to_string(), None))

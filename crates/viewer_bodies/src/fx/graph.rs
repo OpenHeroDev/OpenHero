@@ -449,24 +449,6 @@ fn gate_passes(
     })
 }
 
-fn apply_tr_override(
-    transformers: &mut [ActiveTransformer],
-    start_idx: usize,
-    ovr: Option<(Option<f32>, Option<f32>)>,
-) {
-    let Some((dur, sd)) = ovr else {
-        return;
-    };
-    for at in &mut transformers[start_idx..] {
-        if let Some(d) = dur {
-            at.tr.duration = d;
-        }
-        if let Some(s) = sd {
-            at.tr.start_delay = s;
-        }
-    }
-}
-
 #[inline]
 fn make_lower<'a>(buf: &'a mut String, s: &str) -> &'a str {
     buf.clear();
@@ -2165,8 +2147,7 @@ pub fn step_fx_instances(
                         let model_pos =
                             super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if budget.passes(model_pos, est_radius) {
-                            let prev_tr_len = inst.transformers.len();
+                        if spec.master_critical || m.critical || budget.passes(model_pos, est_radius) {
                             let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
                                 vfx: anim_vfx_mats.as_deref_mut(),
                                 uv: anim_uv_mats.as_deref_mut(),
@@ -2186,8 +2167,6 @@ pub fn step_fx_instances(
                                 &bodies,
                                 &places,
                             );
-                            let ovr = inst.overrides.model_tr.get(&i).copied();
-                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                     }
                     ActionKind::StartEmitter(i) => {
@@ -2196,7 +2175,6 @@ pub fn step_fx_instances(
                             super::place::rough_position(&inst, &e.place, &bodies, &places);
                         let est_radius = e.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
                         if budget.passes(emitter_pos, est_radius) {
-                            let prev_tr_len = inst.transformers.len();
                             let life_ovr = inst.overrides.emitter_lifespan(i);
                             spawn_emitter_node(
                                 &mut commands,
@@ -2212,8 +2190,6 @@ pub fn step_fx_instances(
                                 &bodies,
                                 &places,
                             );
-                            let ovr = inst.overrides.emitter_tr.get(&i).copied();
-                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                         // An effect that runs until it is stopped (an NPC's
                         // mission marker, a scene's) keeps its emitters
@@ -2227,7 +2203,6 @@ pub fn step_fx_instances(
                             super::place::rough_position(&inst, &p.place, &bodies, &places);
                         let est_radius = p.scale.iter().copied().fold(2.0f32, f32::max).max(2.0);
                         if budget.passes(proj_pos, est_radius) {
-                            let prev_tr_len = inst.transformers.len();
                             spawn_projector_node(
                                 &mut commands,
                                 &mut inst,
@@ -2245,8 +2220,6 @@ pub fn step_fx_instances(
                                 &places,
                                 &children,
                             );
-                            let ovr = inst.overrides.projector_tr.get(&i).copied();
-                            apply_tr_override(&mut inst.transformers, prev_tr_len, ovr);
                         }
                     }
                     ActionKind::StartLight(i) => {
@@ -2375,11 +2348,23 @@ pub fn step_fx_instances(
                                     let parent_scale =
                                         pw.to_scale_rotation_translation().0.abs().max(Vec3::splat(1e-4));
                                     let child_scale = child_world.to_scale_rotation_translation().0;
-                                    Transform::from_translation(Vec3::from_array(
-                                        att.attach_position,
-                                    ))
-                                    .with_rotation(rot_deg_yxz(att.attach_rotation))
-                                    .with_scale(child_scale / parent_scale)
+                                    let on_bip01 = matches!(r, NodeRef::Caster | NodeRef::Target)
+                                        && matches!(
+                                            super::place::resolve_ref(&inst, &r, &bodies),
+                                            Some(super::place::End::Object(obj))
+                                                if super::place::is_bip01_joint(obj, parent, &bodies)
+                                        );
+                                    let mut pos = Vec3::from_array(att.attach_position);
+                                    let mut rot = rot_deg_yxz(att.attach_rotation);
+                                    if on_bip01 {
+                                        let half_turn =
+                                            Quat::from_rotation_y(std::f32::consts::PI);
+                                        pos = half_turn * pos;
+                                        rot = half_turn * rot;
+                                    }
+                                    Transform::from_translation(pos)
+                                        .with_rotation(rot)
+                                        .with_scale(child_scale / parent_scale)
                                 })
                             } else {
                                 None

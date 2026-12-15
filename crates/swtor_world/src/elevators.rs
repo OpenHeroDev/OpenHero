@@ -37,14 +37,20 @@ const FLOOR_DESCRIPTIONS: u64 = 0x4000_0009_effe_9007;
 const FLOOR_PANELS: u64 = 0x4000_0009_f16c_c5f7;
 /// The room instance property holding an instance's own name.
 const INSTANCE_NAME: u32 = 0x3980_1eba;
+/// Archive hash of the `.stb` table holding elevator floor names
+/// (`wnkDestinationNameStringIDs`, keyed by low 32-bit entry ID).
+pub const FLOOR_NAMES_STB_HASH: u64 = 0x9256_9271_21c6_8bfb;
+/// Archive hash of the `.stb` table holding elevator window titles
+/// (`wnkDisplayNameStringID`, keyed by low 32-bit entry ID).
+pub const TITLES_STB_HASH: u64 = 0xd2cc_99c2_1188_8025;
 
 /// One floor of an elevator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Floor {
-    /// The floor's name, as a string id. The table holding these ids is not
-    /// known.
+    /// The floor's name, as a string id in [`FLOOR_NAMES_STB_HASH`].
     pub name_string: Option<i64>,
-    /// The floor's description, as a string id in the same unknown table.
+    /// The floor's description, as a string id. The table holding these
+    /// ids is not known.
     pub description_string: Option<i64>,
     /// The instance id of the floor's panel. A shuttle's panel may stand in
     /// another area.
@@ -55,9 +61,78 @@ pub struct Floor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub id: i64,
-    /// The window's title, as a string id in the unknown table.
+    /// The window's title, as a string id in [`TITLES_STB_HASH`].
     pub title_string: Option<i64>,
     pub floors: Vec<Floor>,
+}
+
+/// Resolved elevator floor names and window titles loaded from the install's
+/// `.stb` entries by archive hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ElevatorStrings {
+    floor_names: HashMap<u32, String>,
+    titles: HashMap<u32, String>,
+}
+
+impl ElevatorStrings {
+    /// Reads [`FLOOR_NAMES_STB_HASH`] and [`TITLES_STB_HASH`] from `install`.
+    /// Missing or unreadable entries leave the corresponding lookup empty.
+    pub fn load(install: &tor_vfs::Install) -> Self {
+        let floor_bytes = install.read_hash(FLOOR_NAMES_STB_HASH).and_then(Result::ok);
+        let title_bytes = install.read_hash(TITLES_STB_HASH).and_then(Result::ok);
+        Self::from_stb_bytes(floor_bytes.as_deref(), title_bytes.as_deref())
+    }
+
+    /// Parses raw `.stb` payloads into [`ElevatorStrings`], keying rows by the
+    /// low 32 bits of each entry id (`entry.id as u32`), trimming whitespace,
+    /// and rejecting empty or whitespace-only strings.
+    pub fn from_stb_bytes(floor_names_stb: Option<&[u8]>, titles_stb: Option<&[u8]>) -> Self {
+        Self {
+            floor_names: floor_names_stb.map(parse_stb_low32).unwrap_or_default(),
+            titles: titles_stb.map(parse_stb_low32).unwrap_or_default(),
+        }
+    }
+
+    /// Resolves a floor name (`wnkDestinationNameStringIDs`) by low 32-bit id.
+    /// Returns `None` for non-positive ids, ids outside `u32`, or absent/empty
+    /// entries.
+    pub fn floor_name(&self, id: i64) -> Option<&str> {
+        let key = u32::try_from(id).ok().filter(|&n| n > 0)?;
+        self.floor_names
+            .get(&key)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Resolves a window title (`wnkDisplayNameStringID`) by low 32-bit id.
+    /// Returns `None` for non-positive ids, ids outside `u32`, or absent/empty
+    /// entries.
+    pub fn title(&self, id: i64) -> Option<&str> {
+        let key = u32::try_from(id).ok().filter(|&n| n > 0)?;
+        self.titles
+            .get(&key)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+fn parse_stb_low32(bytes: &[u8]) -> HashMap<u32, String> {
+    let Ok(entries) = fmt_swtor::stb::read(bytes) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for entry in entries {
+        let key = entry.id as u32;
+        if key == 0 {
+            continue;
+        }
+        let trimmed = entry.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.entry(key).or_insert_with(|| trimmed.to_string());
+    }
+    out
 }
 
 /// A placeable record's package id, if it names one.
@@ -442,5 +517,61 @@ mod tests {
             Some(Target::MapNote("mpn.housing.rishi.to_wnk_sky_deck".into()))
         );
         assert_eq!(target_of(" "), None);
+    }
+
+    fn build_stb(rows: &[(u64, &str)]) -> Vec<u8> {
+        let header_size = 7usize;
+        let entry_size = 26usize;
+        let mut out = vec![1, 0, 0];
+        out.extend((rows.len() as u32).to_le_bytes());
+        let mut offset = header_size + rows.len() * entry_size;
+        for (id, text) in rows {
+            out.extend(id.to_le_bytes());
+            out.extend([65u8, 1u8]);
+            out.extend(1.0f32.to_le_bytes());
+            let len = text.len() as u32;
+            out.extend(len.to_le_bytes());
+            out.extend((offset as u32).to_le_bytes());
+            out.extend(len.to_le_bytes());
+            offset += text.len();
+        }
+        for (_, text) in rows {
+            out.extend(text.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn elevator_strings_resolve_low32_ids_and_reject_empty_values() {
+        let floors_stb = build_stb(&[
+            ((0x2f638u64 << 32) | 1, "  Level 1  "),
+            ((0x2f638u64 << 32) | 5452, "Karagga's Palace"),
+            ((0x2f638u64 << 32) | 7, ""),
+            ((0x2f638u64 << 32) | 8, "   \t\n "),
+            ((0x2f638u64 << 32) | 0, "Zero Entry"),
+        ]);
+        let titles_stb = build_stb(&[
+            ((0x361bdu64 << 32) | 1, "Elevator"),
+            ((0x361bdu64 << 32) | 10020, "  One-Way Matter Transfer "),
+            ((0x361bdu64 << 32) | 99, "   "),
+        ]);
+
+        let strings = ElevatorStrings::from_stb_bytes(Some(&floors_stb), Some(&titles_stb));
+
+        assert_eq!(strings.floor_name(1), Some("Level 1"));
+        assert_eq!(strings.floor_name(5452), Some("Karagga's Palace"));
+        assert_eq!(strings.floor_name(7), None);
+        assert_eq!(strings.floor_name(8), None);
+        assert_eq!(strings.floor_name(0), None);
+        assert_eq!(strings.floor_name(-1), None);
+        assert_eq!(strings.floor_name(i64::from(u32::MAX) + 1), None);
+        assert_eq!(strings.floor_name(999), None);
+
+        assert_eq!(strings.title(1), Some("Elevator"));
+        assert_eq!(strings.title(10020), Some("One-Way Matter Transfer"));
+        assert_eq!(strings.title(99), None);
+        assert_eq!(strings.title(0), None);
+        assert_eq!(strings.title(-5), None);
+        assert_eq!(strings.title(i64::from(u32::MAX) + 1), None);
     }
 }

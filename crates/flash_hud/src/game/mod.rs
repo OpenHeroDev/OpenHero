@@ -7,7 +7,8 @@
 //! The archives hash a lower-cased path, so a movie asked for as
 //! `bwaui_textBox` is found the same as `bwaui_textbox`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::convert::{self, Picture};
@@ -174,6 +175,14 @@ pub struct GameData {
     char_sheet: Mutex<crate::panels::CharacterSheetInfo>,
     /// Items indexed by slot/item id for `as.GetsItem`.
     items: Mutex<HashMap<u32, crate::panels::ItemEntry>>,
+    /// Per-item sell prices in credits for `getsItemCost`, keyed by item id.
+    item_sell_values: Mutex<HashMap<u32, u32>>,
+    /// Per-item armor type labels for `getsItemArmorType`, keyed by item id.
+    item_armor_types: Mutex<HashMap<u32, String>>,
+    /// Item IDs currently in the vendor buyback list for `getsItemIsBuyBack`.
+    buyback_items: Mutex<HashSet<u32>>,
+    /// Whether the Vendor window is currently open (`guiIsVendorEnabled`).
+    vendor_open: AtomicBool,
     /// Currently equipped player gear (1-based slots `1..=15`) for `getsPlayerEquipmentSlots`.
     equipped_slots: Mutex<Vec<(u8, crate::panels::ItemEntry)>>,
     /// Codex categories and entries for `LogWindow` -> Codex tab.
@@ -336,6 +345,10 @@ impl GameData {
             map_info: Mutex::default(),
             char_sheet: Mutex::default(),
             items: Mutex::default(),
+            item_sell_values: Mutex::default(),
+            item_armor_types: Mutex::default(),
+            buyback_items: Mutex::default(),
+            vendor_open: AtomicBool::new(false),
             equipped_slots: Mutex::default(),
             codex: Mutex::default(),
             disciplines: Mutex::default(),
@@ -716,6 +729,46 @@ impl GameData {
             return self.collection_piece(id);
         }
         self.items.lock().ok()?.get(&id).cloned()
+    }
+
+    pub fn set_item_sell_value(&self, id: u32, sell_value: u32) {
+        if let Ok(mut guard) = self.item_sell_values.lock() {
+            guard.insert(id, sell_value);
+        }
+    }
+
+    pub fn item_sell_value(&self, id: u32) -> Option<u32> {
+        self.item_sell_values.lock().ok()?.get(&id).copied()
+    }
+
+    pub fn set_item_armor_type(&self, id: u32, armor_type: String) {
+        if let Ok(mut guard) = self.item_armor_types.lock() {
+            guard.insert(id, armor_type);
+        }
+    }
+
+    pub fn item_armor_type(&self, id: u32) -> Option<String> {
+        self.item_armor_types.lock().ok()?.get(&id).cloned()
+    }
+
+    pub fn set_buyback_items(&self, ids: HashSet<u32>) {
+        if let Ok(mut guard) = self.buyback_items.lock() {
+            *guard = ids;
+        }
+    }
+
+    pub fn is_buyback_item(&self, id: u32) -> bool {
+        self.buyback_items
+            .lock()
+            .is_ok_and(|guard| guard.contains(&id))
+    }
+
+    pub fn set_vendor_open(&self, open: bool) {
+        self.vendor_open.store(open, Ordering::Release);
+    }
+
+    pub fn vendor_open(&self) -> bool {
+        self.vendor_open.load(Ordering::Acquire)
     }
 
     /// Put the collection on the Collections window without cloning it.

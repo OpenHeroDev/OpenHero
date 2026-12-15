@@ -439,6 +439,100 @@ pub fn encounter_music_for_cue(bank: &MusicBank, cue: &str) -> Option<ZoneMusic>
     None
 }
 
+fn is_music_stop_word(token: &str) -> bool {
+    matches!(
+        token,
+        "area"
+            | "main"
+            | "zone"
+            | "world"
+            | "planet"
+            | "flashpoint"
+            | "republic"
+            | "imperial"
+            | "empire"
+            | "multi"
+            | "single"
+            | "player"
+            | "phase"
+            | "story"
+            | "heroic"
+            | "daily"
+            | "ship"
+            | "space"
+            | "station"
+            | "test"
+            | "rebuild"
+    )
+}
+
+fn expand_planet_prefix(token: &str) -> &'static [&'static str] {
+    match token {
+        "kor" => &["korriban"],
+        "dro" | "dk" => &["dromundkaas", "dromund"],
+        "ald" => &["alderaan"],
+        "bal" | "bal2" => &["balmorra"],
+        "bel" => &["belsavis"],
+        "crl" => &["corellia"],
+        "cor" => &["coruscant"],
+        "dan" => &["dantooine"],
+        "hut" => &["hutta"],
+        "ord" => &["ordmantell", "mantell"],
+        "nar" | "ns" => &["narshaddaa", "shaddaa"],
+        "tat" => &["tatooine"],
+        "tar" => &["taris"],
+        "tyt" => &["tython"],
+        "hot" => &["hoth"],
+        "vos" => &["voss"],
+        "que" => &["quesh"],
+        "ilu" => &["ilum"],
+        "mak" => &["makeb"],
+        "ori" => &["oricon"],
+        "man" => &["manaan"],
+        "ris" => &["rishi"],
+        "yav" => &["yavin"],
+        "zio" => &["ziost"],
+        "zak" => &["zakuul"],
+        "ode" => &["odessen"],
+        "czk" => &["cz198"],
+        "oss" => &["ossus"],
+        "ond" => &["onderon"],
+        "mek" => &["meksha"],
+        _ => &[],
+    }
+}
+
+/// Extracts region-table search tokens from an internal area name, expanding
+/// SWTOR's short planet prefixes (`kor`, `dro`, `ald`, `bal`, `bel`, `crl`,
+/// etc.) and two-word planet names (`dromund_kaas`, `nar_shaddaa`, `ord_mantell`).
+fn area_music_tokens(area_low: &str) -> Vec<String> {
+    let raw: Vec<&str> = area_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    let mut push = |tok: String| {
+        if !out.contains(&tok) {
+            out.push(tok);
+        }
+    };
+    for &t in &raw {
+        for &expanded in expand_planet_prefix(t) {
+            push(expanded.to_string());
+        }
+        if t.len() >= 4 && !is_music_stop_word(t) {
+            push(t.to_string());
+        }
+    }
+    for pair in raw.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.len() >= 3 && b.len() >= 3 && !is_music_stop_word(a) && !is_music_stop_word(b) {
+            push(format!("{a}{b}"));
+        }
+    }
+    out
+}
+
 /// `sndAudioRegionsTablePrototype` and falling back to faction/class themes for
 /// player ships and fleet hubs whose table entries are silence guards.
 pub fn zone_music_for_area(
@@ -508,35 +602,7 @@ pub fn zone_music_for_area(
     }
 
     // 2. Match against `sndAudioRegionsTablePrototype`'s 538 region entries.
-    let tokens: Vec<String> = area_low
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| {
-            t.len() >= 4
-                && !matches!(
-                    *t,
-                    "area"
-                        | "main"
-                        | "zone"
-                        | "world"
-                        | "planet"
-                        | "flashpoint"
-                        | "republic"
-                        | "imperial"
-                        | "empire"
-                        | "multi"
-                        | "single"
-                        | "player"
-                        | "phase"
-                        | "story"
-                        | "heroic"
-                        | "daily"
-                        | "ship"
-                        | "space"
-                        | "station"
-                )
-        })
-        .map(str::to_string)
-        .collect();
+    let tokens = area_music_tokens(&area_low);
 
     if let Ok(fields) = catalog.fields_by_name(install, AUDIO_REGIONS_PROTO)
         && let Some(Value::Map(entries)) = fields.fields.first().map(|f| &f.value)
@@ -682,5 +748,52 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].source_id, 80_809_533);
         assert_eq!(sources[1].source_id, 91_179_527);
+    }
+
+    #[test]
+    fn area_music_tokens_expands_planet_prefixes_and_two_word_names() {
+        assert!(area_music_tokens("kor_rebuild_test").contains(&"korriban".into()));
+        assert!(!area_music_tokens("kor_rebuild_test").contains(&"test".into()));
+        assert!(area_music_tokens("dro_main").contains(&"dromundkaas".into()));
+        assert!(area_music_tokens("ald_main").contains(&"alderaan".into()));
+        assert!(area_music_tokens("bal2_main").contains(&"balmorra".into()));
+        assert!(area_music_tokens("bel_main").contains(&"belsavis".into()));
+        assert!(area_music_tokens("crl_main").contains(&"corellia".into()));
+        assert!(area_music_tokens("ord_main").contains(&"ordmantell".into()));
+        assert!(area_music_tokens("dromund_kaas_expanse").contains(&"dromundkaas".into()));
+        assert!(area_music_tokens("nar_shaddaa").contains(&"narshaddaa".into()));
+    }
+
+    #[test]
+    fn live_korriban_and_abbreviated_planets_resolve_planet_music() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let catalog = PrototypeCatalog::new(&install);
+        let bank = MusicBank::load(&install).expect("music bank");
+        for area in [
+            "kor_rebuild_test",
+            "dro_main",
+            "ald_main",
+            "bal_main",
+            "bel_main",
+            "crl_main",
+        ] {
+            let zone = zone_music_for_area(&install, &catalog, area, &bank)
+                .unwrap_or_else(|| panic!("no music resolved for {area}"));
+            println!("resolved {area} -> {} ({})", zone.label, zone.event);
+            assert_ne!(
+                zone.event, "playmusic_background_calm",
+                "{area} fell back to generic background calm"
+            );
+            if area == "kor_rebuild_test" {
+                assert!(
+                    zone.event.to_ascii_lowercase().contains("korriban"),
+                    "expected korriban event for kor_rebuild_test, got {}",
+                    zone.event
+                );
+            }
+        }
     }
 }

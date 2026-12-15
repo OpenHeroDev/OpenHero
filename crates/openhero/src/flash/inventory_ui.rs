@@ -84,6 +84,11 @@ pub(crate) struct PlayerInventory {
     /// The `itm.*` record each real item was read from, by item id: what its
     /// look and its saved state are found by.
     pub(crate) item_records: std::collections::HashMap<u32, String>,
+    /// Cached sell value in credits for each item id (`getsItemCost` and vendor sell).
+    pub(crate) item_sell_values: std::collections::HashMap<u32, u32>,
+    /// Cached armor weight label (`"Light Armor"`, `"Medium Armor"`, `"Heavy Armor"`,
+    /// `"Adaptive Armor"`, `""`) for each item id (`getsItemArmorType`).
+    pub(crate) item_armor_types: std::collections::HashMap<u32, String>,
     /// The next number [`PlayerInventory::put_in_bag`] gives an item.
     next_item_id: u32,
     /// Set whenever any slot or vanity flag changes so the HUD refreshes.
@@ -208,14 +213,81 @@ pub(crate) fn item_fields(
         .map(|(_, f)| f)
 }
 
-/// [`item_from_record`] for many records, their names read from the string
-/// tables in one pass.
-pub(crate) fn items_from_records(
+/// Cached `(sell_value, armor_type)` per item FQN so `apply_seed` and
+/// `put_in_bag` always retain tooltip metadata without re-reading `.tor`.
+static RECORD_META: std::sync::Mutex<Option<std::collections::HashMap<String, (u32, String)>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_record_meta(fqn: &str, sell_value: u32, armor_type: &str) {
+    if let Ok(mut map) = RECORD_META.lock() {
+        map.get_or_insert_with(Default::default)
+            .insert(fqn.to_string(), (sell_value, armor_type.to_string()));
+    }
+}
+
+pub(crate) fn record_meta(fqn: &str) -> Option<(u32, String)> {
+    RECORD_META
+        .lock()
+        .ok()
+        .and_then(|map| map.as_ref()?.get(fqn).cloned())
+}
+
+static PLAYER_ARMOR_WEIGHT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Sets the player's current armor proficiency weight for adaptive armor rating lookup.
+pub(crate) fn set_player_armor_weight(weight: i64) {
+    PLAYER_ARMOR_WEIGHT.store(weight, std::sync::atomic::Ordering::Release);
+}
+
+/// Returns the player's active armor proficiency weight for adaptive armor.
+pub(crate) fn player_armor_weight() -> i64 {
+    let stored = PLAYER_ARMOR_WEIGHT.load(std::sync::atomic::Ordering::Acquire);
+    if stored != 0 {
+        stored
+    } else {
+        let class_idx = input::options::LOADOUTS
+            .iter()
+            .position(|(k, _)| *k == origin())
+            .unwrap_or(0);
+        crate::armory::player_armor_weight(class_idx, "")
+    }
+}
+
+/// Cached `cbtArmorPerLevel` table read once from the install.
+pub(crate) fn armor_table(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> &'static fmt_swtor::gom::known::ArmorTable {
+    static TABLE: std::sync::OnceLock<fmt_swtor::gom::known::ArmorTable> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        catalog
+            .fields_by_name(install, fmt_swtor::gom::known::ARMOR_TABLE)
+            .map(|f| fmt_swtor::gom::known::ArmorTable::from_fields(&f))
+            .unwrap_or_default()
+    })
+}
+
+/// Decoded item entry plus economy/tooltip metadata from an `itm.*` record.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedItem {
+    pub entry: ItemEntry,
+    pub raw_value: u32,
+    pub sell_value: u32,
+    pub armor_type: String,
+    pub base_level: u32,
+    pub stack_size: u32,
+}
+
+/// [`items_from_records`] with `sell_value`, `armor_type`, `base_level`, and `stack_size`.
+pub(crate) fn items_with_meta_from_records(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     fqns: &[String],
-) -> Vec<Option<ItemEntry>> {
+) -> Vec<Option<ResolvedItem>> {
     use fmt_swtor::gom::known;
+    let table = armor_table(install, catalog);
+    let adaptive_weight = player_armor_weight();
     let read: Vec<_> = fqns
         .iter()
         .map(|fqn| {
@@ -251,17 +323,55 @@ pub(crate) fn items_from_records(
                 .iter()
                 .find_map(|s| equip_slot_for_con_slot(*s));
             let stack = record.stack_size.unwrap_or(1).max(1) as u32;
-            Some(ItemEntry {
+            let quality = record.base_quality.unwrap_or(1).max(0) as u32;
+            let item_rating = record
+                .effective_rating
+                .or(record.base_level)
+                .unwrap_or(1)
+                .max(0) as u32;
+            let armor_slot = record
+                .slot_types
+                .iter()
+                .copied()
+                .find(|s| known::ARMOR_SLOTS.contains(s));
+            let weight = match record.armor_spec {
+                Some(spec) if spec == known::ARMOR_ADAPTIVE => Some(adaptive_weight),
+                Some(spec) => Some(spec),
+                None => None,
+            };
+            let armor_rating = match (weight, armor_slot) {
+                (Some(w), Some(slot)) => table
+                    .piece_rating(
+                        w,
+                        record.base_quality.unwrap_or(2),
+                        record
+                            .effective_rating
+                            .or(record.base_level)
+                            .unwrap_or(1)
+                            .max(1),
+                        slot,
+                    )
+                    .unwrap_or(0)
+                    .max(0) as u32,
+                _ => 0,
+            };
+            let raw_value = record.value.unwrap_or(0).max(0) as u32;
+            let sell_value = if raw_value > 0 {
+                raw_value
+            } else {
+                (item_rating * quality * 5).max(1)
+            };
+            let armor_type =
+                flash_hud::ext::gets_item::armor_type_from_spec(record.armor_spec, equip_slot)
+                    .to_string();
+            remember_record_meta(fqn, sell_value, &armor_type);
+            let entry = ItemEntry {
                 id: 0,
                 name,
                 icon: record.icon.clone().unwrap_or_default(),
-                quality: record.base_quality.unwrap_or(1).max(0) as u32,
-                item_rating: record
-                    .effective_rating
-                    .or(record.base_level)
-                    .unwrap_or(1)
-                    .max(0) as u32,
-                armor_rating: 0,
+                quality,
+                item_rating,
+                armor_rating,
                 owner_id: PLAYER_ID as u32,
                 equip_slot,
                 stack_count: 1,
@@ -269,8 +379,29 @@ pub(crate) fn items_from_records(
                 is_consumable: equip_slot.is_none()
                     && stack > 1
                     && !fqn.starts_with(crate::loot::JUNK_PREFIX),
+            };
+            Some(ResolvedItem {
+                entry,
+                raw_value,
+                sell_value,
+                armor_type,
+                base_level: record.base_level.unwrap_or(1).max(1) as u32,
+                stack_size: stack,
             })
         })
+        .collect()
+}
+
+/// [`item_from_record`] for many records, their names read from the string
+/// tables in one pass.
+pub(crate) fn items_from_records(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    fqns: &[String],
+) -> Vec<Option<ItemEntry>> {
+    items_with_meta_from_records(install, catalog, fqns)
+        .into_iter()
+        .map(|item| item.map(|resolved| resolved.entry))
         .collect()
 }
 
@@ -415,6 +546,8 @@ impl Default for PlayerInventory {
             seeded_with_catalog: false,
             gear_icons: None,
             item_records: Default::default(),
+            item_sell_values: Default::default(),
+            item_armor_types: Default::default(),
             next_item_id: FIRST_RUNTIME_ITEM_ID,
             dirty: true,
         }
@@ -532,6 +665,9 @@ impl PlayerInventory {
         self.seeded_with_catalog = false;
         self.equipped = std::array::from_fn(|_| None);
         self.bag = std::array::from_fn(|_| None);
+        self.item_records.clear();
+        self.item_sell_values.clear();
+        self.item_armor_types.clear();
 
         let icons = self.gear_icons.clone().unwrap_or_default();
 
@@ -687,6 +823,8 @@ impl PlayerInventory {
         self.equipped = std::array::from_fn(|_| None);
         self.bag = std::array::from_fn(|_| None);
         self.item_records.clear();
+        self.item_sell_values.clear();
+        self.item_armor_types.clear();
         self.next_item_id = FIRST_RUNTIME_ITEM_ID;
         self.hide_helmet = seed.hide_helmet;
         for (slot, mut item, record) in seed.equipped {
@@ -695,6 +833,10 @@ impl PlayerInventory {
             };
             item.id = self.next_item_id;
             self.next_item_id += 1;
+            if let Some((sell, armor_type)) = record_meta(&record) {
+                self.item_sell_values.insert(item.id, sell);
+                self.item_armor_types.insert(item.id, armor_type);
+            }
             self.item_records.insert(item.id, record);
             self.equipped[at] = Some(item);
         }
@@ -706,6 +848,10 @@ impl PlayerInventory {
             };
             item.id = self.next_item_id;
             self.next_item_id += 1;
+            if let Some((sell, armor_type)) = record_meta(&record) {
+                self.item_sell_values.insert(item.id, sell);
+                self.item_armor_types.insert(item.id, armor_type);
+            }
             self.item_records.insert(item.id, record);
             if at < BAG_SLOT_COUNT && self.bag[at].is_none() {
                 self.bag[at] = Some(item);
@@ -752,9 +898,23 @@ impl PlayerInventory {
         catalog: &swtor_world::catalog::PrototypeCatalog,
         id: u64,
     ) -> Option<u32> {
+        self.add_item_id_to_bag_qty(install, catalog, id, 1)
+    }
+
+    /// Materializes an item record by its 64-bit GOM `id` with `stack_count`
+    /// into a free bag slot.
+    pub fn add_item_id_to_bag_qty(
+        &mut self,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+        id: u64,
+        stack_count: u32,
+    ) -> Option<u32> {
         let (name, _) = catalog.fields_and_name_by_id(install, id).ok()?;
         remember_item_id(&name, id);
-        self.add_item_to_bag(install, catalog, &name)
+        let mut item = item_from_record(install, catalog, &name)?;
+        item.stack_count = stack_count.max(1);
+        self.put_in_bag(item, Some(&name))
     }
 
     /// Adds one item, read from its `itm.*` record (`fqn`), to the first free
@@ -773,11 +933,56 @@ impl PlayerInventory {
         self.put_in_bag(item, Some(fqn))
     }
 
+    /// Stores explicit sell value and armor type metadata for `id`.
+    pub fn set_item_meta(&mut self, id: u32, sell_value: u32, armor_type: String) {
+        self.item_sell_values.insert(id, sell_value);
+        self.item_armor_types.insert(id, armor_type);
+    }
+
+    /// Returns the sell value in credits for `item`.
+    pub fn sell_value_of(&self, item: &ItemEntry) -> u32 {
+        self.item_sell_values
+            .get(&item.id)
+            .copied()
+            .unwrap_or_else(|| (item.item_rating * item.quality * 5).max(1))
+    }
+
     /// Puts an already-built item in the first free bag slot, numbering it
-    /// when its `id` is 0 or already taken; `record` is the `itm.*` record it
-    /// came from, when there is one. Returns the 1-based bag slot.
-    pub fn put_in_bag(&mut self, mut item: ItemEntry, record: Option<&str>) -> Option<u32> {
+    /// with a fresh unique id without merging onto existing stacks; `record`
+    /// is the `itm.*` record it came from, when there is one. Returns the
+    /// 1-based bag slot.
+    pub fn put_in_bag(&mut self, item: ItemEntry, record: Option<&str>) -> Option<u32> {
         let free = self.first_free()?;
+        self.put_in_bag_index(free, item, record)
+    }
+
+    /// Puts an already-built item into a specific empty 1-based bag slot (or
+    /// the first free slot when `slot_num` is `<= 0` or out of range).
+    pub fn put_in_bag_at(
+        &mut self,
+        slot_num: i32,
+        item: ItemEntry,
+        record: Option<&str>,
+    ) -> Option<u32> {
+        let idx = if slot_num >= 1 {
+            let i = (slot_num as usize) - 1;
+            if i < self.bag_capacity.min(BAG_STORAGE) && self.bag[i].is_none() {
+                i
+            } else {
+                return None;
+            }
+        } else {
+            self.first_free()?
+        };
+        self.put_in_bag_index(idx, item, record)
+    }
+
+    fn put_in_bag_index(
+        &mut self,
+        idx: usize,
+        mut item: ItemEntry,
+        record: Option<&str>,
+    ) -> Option<u32> {
         let taken = |id: u32, inv: &Self| {
             inv.bag
                 .iter()
@@ -794,10 +999,14 @@ impl PlayerInventory {
         }
         if let Some(fqn) = record {
             self.item_records.insert(item.id, fqn.to_string());
+            if let Some((sell, armor_type)) = record_meta(fqn) {
+                self.item_sell_values.entry(item.id).or_insert(sell);
+                self.item_armor_types.entry(item.id).or_insert(armor_type);
+            }
         }
-        self.bag[free] = Some(item);
+        self.bag[idx] = Some(item);
         self.dirty = true;
-        Some(free as u32 + 1)
+        Some(idx as u32 + 1)
     }
 
     /// The 1-based bag slot of an item: the bag's drags start with the
@@ -1153,6 +1362,12 @@ impl PlayerInventory {
             let slot_num = (idx + 1) as u8;
             if let Some(item) = maybe_item {
                 thread.set_item(item.clone());
+                if let Some(&sell) = self.item_sell_values.get(&item.id) {
+                    thread.set_item_sell_value(item.id, sell);
+                }
+                if let Some(armor_type) = self.item_armor_types.get(&item.id) {
+                    thread.set_item_armor_type(item.id, armor_type.clone());
+                }
                 thread.invoke(
                     "onChangedPlayerEquipmentSlot",
                     item_slot_tuple(slot_num, item).to_vec(),
@@ -1168,6 +1383,12 @@ impl PlayerInventory {
             let slot_num = (idx + 1) as u8;
             if let Some(item) = maybe_item {
                 thread.set_item(item.clone());
+                if let Some(&sell) = self.item_sell_values.get(&item.id) {
+                    thread.set_item_sell_value(item.id, sell);
+                }
+                if let Some(armor_type) = self.item_armor_types.get(&item.id) {
+                    thread.set_item_armor_type(item.id, armor_type.clone());
+                }
                 thread.invoke(
                     "onChangedInventorySlot",
                     item_slot_tuple(slot_num, item).to_vec(),

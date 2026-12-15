@@ -74,10 +74,13 @@ pub(crate) fn load_toon_progress(
     let toon = crate::story::current_toon();
     if toon.is_some() && game.progress_toon != toon {
         let id = toon.unwrap_or_default();
+        #[cfg(feature = "flash_hud")]
         let saved = crate::charselect::roster()
             .into_iter()
             .find(|t| t.id == id)
             .map(|t| (t.level, t.xp));
+        #[cfg(not(feature = "flash_hud"))]
+        let saved: Option<(u32, u32)> = None;
         let g = &mut *game;
         let (level, xp) = saved.unwrap_or((1, 0));
         g.player_level = u8::try_from(level.max(1)).unwrap_or(u8::MAX);

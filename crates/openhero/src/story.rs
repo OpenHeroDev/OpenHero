@@ -575,6 +575,16 @@ pub(crate) fn reopen_intro(
     game.talk.is_some()
 }
 
+/// Returns true when the given NPC currently holds a pending story intro
+/// conversation waiting to reopen when spoken to.
+pub(crate) fn has_pending_intro(npc_name: &str) -> bool {
+    INTRO
+        .lock()
+        .ok()
+        .and_then(|i| i.as_ref().map(|intro| intro.npc == npc_name))
+        .unwrap_or(false)
+}
+
 /// Deferred Hydra hooks and actions queued during a conversation to flush
 /// when the conversation closes cleanly.
 #[derive(Default)]
@@ -1242,16 +1252,14 @@ fn apply_nodes(
     }
     // A mission turned in gives its experience and credits (the game's table,
     // by its level and difficulty); a hidden bookkeeping one gives none.
+    let mut alignment_delta = (
+        (light - alignment_before.0).max(0),
+        (dark - alignment_before.1).max(0),
+    );
     for &quest in &done {
         if let Some(m) = missions.get(quest).filter(|m| !m.hidden) {
-            let level = m.level.unwrap_or(i64::from(game.player_level)).max(1);
-            let amount = missions.rewards.experience(level, m.difficulty);
-            crate::experience::grant(game, &missions.rewards, amount, m.label());
-            let credits = mission_credits_reward(m, &missions.rewards, game.player_level);
-            if credits > 0 {
-                #[cfg(feature = "flash_hud")]
-                crate::taxi::queue_credits(credits);
-            }
+            let delta = std::mem::take(&mut alignment_delta);
+            complete_mission_reward(game, m, missions, delta);
         }
     }
     if !done.is_empty() {
@@ -1333,7 +1341,14 @@ pub(crate) fn toon_name() -> Option<String> {
 /// sheet): the character picked at character select, else the one the run
 /// plays without a pick ([`crate::charselect::unpicked_name`]).
 pub(crate) fn player_name() -> String {
-    toon_name().unwrap_or_else(crate::charselect::unpicked_name)
+    #[cfg(feature = "flash_hud")]
+    {
+        toon_name().unwrap_or_else(crate::charselect::unpicked_name)
+    }
+    #[cfg(not(feature = "flash_hud"))]
+    {
+        toon_name().unwrap_or_else(|| "Hero".to_string())
+    }
 }
 
 /// Where the quest log is kept: the character's own `characters/<id>.quests`
@@ -1406,6 +1421,97 @@ pub(crate) fn mission_credits_reward(
     }
     let level = mission.level.unwrap_or(i64::from(player_level)).max(1);
     i64::from(rewards.credits(mission.credits_row, level, mission.difficulty))
+}
+
+static FLASH_HUD_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Marks whether the Flash HUD is active so mission completions queue rewards
+/// for the `MissionRewardWindow` instead of awarding them immediately.
+pub(crate) fn set_flash_hud_active(active: bool) {
+    FLASH_HUD_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
+}
+
+/// Returns whether the Flash HUD is currently active.
+pub(crate) fn flash_hud_active() -> bool {
+    FLASH_HUD_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A completed mission waiting for player confirmation in `MissionRewardWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QueuedMissionReward {
+    pub quest_id: u64,
+    pub title: String,
+    pub description: String,
+    pub level: u32,
+    pub credits: i64,
+    pub experience: u32,
+    pub image: String,
+    pub light_points: i64,
+    pub dark_points: i64,
+}
+
+static PENDING_MISSION_REWARDS: Mutex<Vec<QueuedMissionReward>> = Mutex::new(Vec::new());
+
+/// Drains all mission completions waiting for the `MissionRewardWindow`.
+pub(crate) fn take_queued_mission_rewards() -> Vec<QueuedMissionReward> {
+    PENDING_MISSION_REWARDS
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
+/// Completes a mission's reward step: grants experience and credits directly
+/// when the Flash HUD is inactive, or enqueues a [`QueuedMissionReward`] when
+/// the Flash HUD is active and the mission has rewards to claim.
+pub(crate) fn complete_mission_reward(
+    game: &mut Game,
+    mission: &swtor_world::quests::Mission,
+    missions: &swtor_world::quests::Missions,
+    alignment_delta: (i64, i64),
+) {
+    if mission.hidden {
+        return;
+    }
+    let level = mission.level.unwrap_or(i64::from(game.player_level)).max(1);
+    let experience = missions.rewards.experience(level, mission.difficulty);
+    let credits = mission_credits_reward(mission, &missions.rewards, game.player_level);
+    if !flash_hud_active() {
+        crate::experience::grant(game, &missions.rewards, experience, mission.label());
+        if credits > 0 {
+            let credit_line = format!("credits: +{credits} ({})", mission.label());
+            info!("{credit_line}");
+            game.log.push(credit_line);
+            #[cfg(feature = "flash_hud")]
+            crate::taxi::queue_credits(credits);
+        }
+        return;
+    }
+    if experience > 0 || credits > 0 || !missions.rewards.items(mission.id).is_empty() {
+        let description = mission
+            .steps
+            .iter()
+            .rev()
+            .find_map(|s| s.journal_text.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
+        let reward = QueuedMissionReward {
+            quest_id: mission.id,
+            title: mission.label().to_string(),
+            description,
+            level: u32::try_from(level).unwrap_or(1),
+            credits,
+            experience,
+            image: mission.image.clone().unwrap_or_default(),
+            light_points: alignment_delta.0,
+            dark_points: alignment_delta.1,
+        };
+        if let Ok(mut queue) = PENDING_MISSION_REWARDS.lock() {
+            queue.push(reward);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1657,5 +1763,70 @@ mod tests {
             pending.hooks,
             vec![("hyd.esseles".into(), "chose_dest_Coruscant".into())]
         );
+    }
+
+    #[test]
+    fn complete_mission_reward_grants_immediately_or_queues_when_flash_hud_active() {
+        use swtor_world::quest_rewards::RewardTables;
+        use swtor_world::quests::{Mission, MissionStep, Missions};
+
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap();
+        let _drain = take_queued_mission_rewards();
+        set_flash_hud_active(false);
+
+        let mut rewards = RewardTables::default();
+        rewards.insert_test_credit_row(12, 10, 400.0, 4, 1.0);
+        let mission = Mission {
+            id: 0xe000_0099,
+            name: "qst.tython.trial".into(),
+            title: Some("The Trial".into()),
+            hidden: false,
+            difficulty: Some(4),
+            level: Some(10),
+            credits_row: Some(12),
+            image: Some("cdx.location.tython.trial".into()),
+            steps: vec![MissionStep {
+                journal_text: Some("Return to the Jedi Temple.".into()),
+                ..MissionStep::default()
+            }],
+            ..Mission::default()
+        };
+        let mut missions = Missions::from_list(vec![mission.clone()]);
+        missions.rewards = rewards;
+
+        let mut game = crate::new_game(false);
+        complete_mission_reward(&mut game, &mission, &missions, (50, 0));
+        assert!(take_queued_mission_rewards().is_empty());
+        assert!(game.log.iter().any(|l| l.contains("credits: +400")));
+
+        set_flash_hud_active(true);
+        complete_mission_reward(&mut game, &mission, &missions, (50, 0));
+        let queued = take_queued_mission_rewards();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].quest_id, 0xe000_0099);
+        assert_eq!(queued[0].title, "The Trial");
+        assert_eq!(queued[0].description, "Return to the Jedi Temple.");
+        assert_eq!(queued[0].level, 10);
+        assert_eq!(queued[0].credits, 400);
+        assert_eq!(queued[0].image, "cdx.location.tython.trial");
+        assert_eq!(queued[0].light_points, 50);
+        assert_eq!(queued[0].dark_points, 0);
+
+        let hidden = Mission {
+            hidden: true,
+            ..mission.clone()
+        };
+        complete_mission_reward(&mut game, &hidden, &missions, (0, 0));
+        assert!(take_queued_mission_rewards().is_empty());
+
+        let zero_reward = Mission {
+            credits_row: None,
+            ..mission
+        };
+        complete_mission_reward(&mut game, &zero_reward, &missions, (0, 0));
+        assert!(take_queued_mission_rewards().is_empty());
+
+        set_flash_hud_active(false);
     }
 }

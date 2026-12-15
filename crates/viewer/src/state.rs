@@ -319,6 +319,10 @@ pub struct Npc {
     /// Hidden by the player's missions (a step's phasing): not shown, not
     /// to be talked to or marked.
     pub phased_out: bool,
+    /// Vendor package names from `npcVendorPackages` (`pkg.vendor.*`).
+    pub vendor_packages: Vec<String>,
+    /// Whether this NPC repairs equipment (`npcVendorRepair`).
+    pub vendor_repair: bool,
 }
 
 /// Live cutscene state for the open conversation: actor snapshots restored

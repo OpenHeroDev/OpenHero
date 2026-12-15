@@ -1,0 +1,905 @@
+//! SWTOR Mission Reward Selection UI (`MissionRewardWindow`) queuing,
+//! AS2 synchronization, bag-space validation, item materialization, and
+//! per-character disk persistence.
+
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use flash_hud::panels::{ICON_TYPE_ITEM, ItemEntry};
+use flash_hud::{HudThread, Value};
+
+use super::inventory_ui::{self, PlayerInventory};
+use crate::story::QueuedMissionReward;
+
+/// One resolved mission reward item, preserving its full 64-bit GOM ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedRewardItem {
+    pub item_id: u64,
+    pub fqn: Option<String>,
+    pub ui_id: u32,
+    pub name: String,
+    pub icon: String,
+    pub quality: u32,
+    pub count: u32,
+    pub max_stack: u32,
+    pub is_provided: bool,
+}
+
+impl ResolvedRewardItem {
+    pub(crate) fn slots_needed(&self) -> usize {
+        let count = self.count.max(1) as usize;
+        if self.max_stack <= 1 {
+            count
+        } else {
+            count.div_ceil(self.max_stack as usize)
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "item_id": self.item_id,
+            "fqn": self.fqn,
+            "ui_id": self.ui_id,
+            "name": self.name,
+            "icon": self.icon,
+            "quality": self.quality,
+            "count": self.count,
+            "max_stack": self.max_stack,
+            "is_provided": self.is_provided,
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let item_id = obj.get("item_id")?.as_u64()?;
+        let fqn = obj
+            .get("fqn")
+            .and_then(|x| x.as_str())
+            .map(ToString::to_string);
+        if let Some(ref name) = fqn {
+            inventory_ui::remember_item_id(name, item_id);
+        }
+        Some(Self {
+            item_id,
+            fqn,
+            ui_id: obj.get("ui_id")?.as_u64()? as u32,
+            name: obj.get("name")?.as_str()?.to_string(),
+            icon: obj
+                .get("icon")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            quality: obj.get("quality").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+            count: obj.get("count").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+            max_stack: obj
+                .get("max_stack")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(1)
+                .max(1) as u32,
+            is_provided: obj
+                .get("is_provided")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        })
+    }
+
+    fn preview_entry(&self) -> ItemEntry {
+        ItemEntry {
+            id: self.ui_id,
+            name: self.name.clone(),
+            icon: self.icon.clone(),
+            quality: self.quality,
+            item_rating: 1,
+            armor_rating: 0,
+            owner_id: super::PLAYER_ID as u32,
+            equip_slot: None,
+            stack_count: self.count.max(1),
+            is_consumable: self.max_stack > 1,
+        }
+    }
+}
+
+/// One completed mission awaiting player confirmation in `MissionRewardWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingReward {
+    pub quest_id: u64,
+    pub ui_id: u32,
+    pub title: String,
+    pub description: String,
+    pub level: u32,
+    pub credits: i64,
+    pub experience: u32,
+    pub image: String,
+    pub light_points: i64,
+    pub dark_points: i64,
+    pub provided_items: Vec<ResolvedRewardItem>,
+    pub selectable_items: Vec<ResolvedRewardItem>,
+}
+
+impl PendingReward {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.credits <= 0
+            && self.experience == 0
+            && self.provided_items.is_empty()
+            && self.selectable_items.is_empty()
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "quest_id": self.quest_id,
+            "ui_id": self.ui_id,
+            "title": self.title,
+            "description": self.description,
+            "level": self.level,
+            "credits": self.credits,
+            "experience": self.experience,
+            "image": self.image,
+            "light_points": self.light_points,
+            "dark_points": self.dark_points,
+            "provided_items": self.provided_items.iter().map(ResolvedRewardItem::to_json).collect::<Vec<_>>(),
+            "selectable_items": self.selectable_items.iter().map(ResolvedRewardItem::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let provided_items = obj
+            .get("provided_items")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(ResolvedRewardItem::from_json)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selectable_items = obj
+            .get("selectable_items")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(ResolvedRewardItem::from_json)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            quest_id: obj.get("quest_id")?.as_u64()?,
+            ui_id: obj.get("ui_id")?.as_u64()? as u32,
+            title: obj.get("title")?.as_str()?.to_string(),
+            description: obj
+                .get("description")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            level: obj.get("level").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+            credits: obj.get("credits").and_then(|x| x.as_i64()).unwrap_or(0),
+            experience: obj.get("experience").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            image: obj
+                .get("image")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            light_points: obj
+                .get("light_points")
+                .and_then(|x| x.as_i64())
+                .unwrap_or(0),
+            dark_points: obj.get("dark_points").and_then(|x| x.as_i64()).unwrap_or(0),
+            provided_items,
+            selectable_items,
+        })
+    }
+}
+
+/// Queue of pending mission rewards for the active character.
+#[derive(Resource, Default)]
+pub(crate) struct PendingRewards {
+    pub queue: Vec<PendingReward>,
+    pub window_open: bool,
+    pub auto_open_suppressed: bool,
+    pub last_count_sent: Option<usize>,
+    pub loaded_toon: Option<Option<u32>>,
+    pub(crate) persistence_override: Option<PathBuf>,
+}
+
+/// Where pending rewards are persisted for `toon`.
+pub(crate) fn rewards_path_of(toon: Option<u32>) -> Option<PathBuf> {
+    let dir = input::settings_dir()?;
+    Some(match toon {
+        Some(id) => dir.join("characters").join(format!("{id}.rewards.json")),
+        None => dir.join("rewards.json"),
+    })
+}
+
+fn player_class_key(game: &crate::Game) -> String {
+    crate::story::requested_class().unwrap_or_else(|| {
+        input::options::LOADOUTS
+            .get(game.menu.gameplay.loadout)
+            .and_then(|(_, label)| crate::story::class_of_label(label))
+            .unwrap_or("jedi_knight")
+            .to_string()
+    })
+}
+
+/// Resolves a [`QueuedMissionReward`] into a [`PendingReward`] using the
+/// mission's reward table and live `.tor` item records.
+pub(crate) fn resolve_queued_reward(
+    queued: QueuedMissionReward,
+    tables: &swtor_world::quest_rewards::RewardTables,
+    class_key: &str,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> Option<PendingReward> {
+    let all = tables.items(queued.quest_id);
+    let class_id = catalog.id_by_name(install, &format!("class.pc.{class_key}"));
+    let level = i64::from(queued.level.max(1));
+    let filtered: Vec<&swtor_world::quest_rewards::RewardItem> = all
+        .iter()
+        .filter(|item| {
+            item.is_for(class_id, level, |cond| {
+                catalog
+                    .name_by_id(install, cond)
+                    .is_some_and(|n| n.ends_with("_dps_only"))
+            })
+        })
+        .collect();
+
+    let item_ids: Vec<u64> = filtered.iter().map(|it| it.item).collect();
+    let looks = if item_ids.is_empty() {
+        Default::default()
+    } else {
+        swtor_world::quest_rewards::item_looks(install, catalog, &item_ids, "en-us")
+    };
+
+    let mut provided_items = Vec::new();
+    let mut selectable_items = Vec::new();
+    for item in filtered {
+        let mut fqn = None;
+        let mut max_stack = 1u32;
+        let mut fallback_quality = 1u32;
+        let mut fallback_icon = String::new();
+        if let Ok((name, fields)) = catalog.fields_and_name_by_id(install, item.item) {
+            inventory_ui::remember_item_id(&name, item.item);
+            let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            max_stack = rec.stack_size.unwrap_or(1).max(1) as u32;
+            fallback_quality = rec.base_quality.unwrap_or(1).max(0) as u32;
+            fallback_icon = rec.icon.unwrap_or_default();
+            fqn = Some(name);
+        }
+        let look = looks.get(&item.item);
+        let name = look
+            .map(|l| l.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                fqn.as_deref()
+                    .and_then(|f| f.rsplit('.').next())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| format!("Reward {:x}", item.item));
+        let icon = look
+            .map(|l| l.icon.clone())
+            .filter(|i| !i.is_empty())
+            .unwrap_or(fallback_icon);
+        let quality = look.map_or(fallback_quality, |l| l.quality.max(1));
+        let resolved = ResolvedRewardItem {
+            item_id: item.item,
+            fqn,
+            ui_id: (item.item as u32).max(1),
+            name,
+            icon,
+            quality,
+            count: item.count.max(1) as u32,
+            max_stack,
+            is_provided: item.is_provided,
+        };
+        if resolved.is_provided {
+            provided_items.push(resolved);
+        } else {
+            selectable_items.push(resolved);
+        }
+    }
+
+    let reward = PendingReward {
+        quest_id: queued.quest_id,
+        ui_id: (queued.quest_id as u32).max(1),
+        title: queued.title,
+        description: queued.description,
+        level: queued.level.max(1),
+        credits: queued.credits,
+        experience: queued.experience,
+        image: queued.image,
+        light_points: queued.light_points,
+        dark_points: queued.dark_points,
+        provided_items,
+        selectable_items,
+    };
+    (!reward.is_empty()).then_some(reward)
+}
+
+/// Builds the 13-element `setMissionRewardData` argument list.
+pub(crate) fn build_reward_data_args(r: &PendingReward) -> Vec<Value> {
+    vec![
+        Value::Number(f64::from(r.ui_id)),
+        Value::String(r.title.clone()),
+        Value::String(r.description.clone()),
+        Value::Number(f64::from(r.level)),
+        Value::Number(r.credits as f64),
+        Value::Number(0.0),
+        Value::Number(0.0),
+        Value::String(String::new()),
+        Value::Number(f64::from(r.experience)),
+        Value::Bool(true),
+        Value::Number(0.0),
+        Value::String(r.image.clone()),
+        Value::Number(0.0),
+    ]
+}
+
+/// Builds the flat 10-element-per-item argument list for `setMissionRewardItems`
+/// and `setMissionRewardSelectedItems`.
+pub(crate) fn build_reward_items_args(items: &[ResolvedRewardItem]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(items.len() * 10);
+    for item in items {
+        out.push(Value::Number(ICON_TYPE_ITEM));
+        out.push(Value::Number(f64::from(item.ui_id)));
+        out.push(Value::String(item.name.clone()));
+        out.push(Value::String(item.icon.clone()));
+        out.push(Value::Number(f64::from(item.count.max(1))));
+        out.push(Value::Number(f64::from(item.quality)));
+        out.push(Value::Number(0.0));
+        out.push(Value::Number(0.0));
+        out.push(Value::Number(0.0));
+        out.push(Value::Bool(true));
+    }
+    out
+}
+
+impl PendingRewards {
+    fn persistence_path(&self, toon: Option<u32>) -> Option<PathBuf> {
+        self.persistence_override
+            .clone()
+            .or_else(|| rewards_path_of(toon))
+    }
+
+    pub(crate) fn save(&self, toon: Option<u32>) {
+        let Some(path) = self.persistence_path(toon) else {
+            return;
+        };
+        if self.queue.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let payload =
+            serde_json::Value::Array(self.queue.iter().map(PendingReward::to_json).collect());
+        if let Ok(text) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    pub(crate) fn load_for_toon(&mut self, toon: Option<u32>) {
+        self.queue.clear();
+        self.window_open = false;
+        self.auto_open_suppressed = false;
+        self.last_count_sent = None;
+        self.loaded_toon = Some(toon);
+        let Some(path) = self.persistence_path(toon) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&text) else {
+            return;
+        };
+        for item in items {
+            if let Some(reward) = PendingReward::from_json(&item)
+                && !reward.is_empty()
+            {
+                self.queue.push(reward);
+            }
+        }
+    }
+
+    pub(crate) fn enqueue(&mut self, reward: PendingReward, toon: Option<u32>) {
+        if reward.is_empty() {
+            return;
+        }
+        self.queue.push(reward);
+        self.auto_open_suppressed = false;
+        self.save(toon);
+    }
+
+    fn sync_count(&mut self, thread: &HudThread) {
+        let count = self.queue.len();
+        if self.last_count_sent != Some(count) {
+            thread.invoke(
+                "onChangedGuiMissionRewardCount",
+                vec![Value::Number(count as f64)],
+            );
+            self.last_count_sent = Some(count);
+        }
+    }
+
+    pub(crate) fn open_front(
+        &mut self,
+        thread: &HudThread,
+        install: Option<&tor_vfs::Install>,
+        catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    ) -> bool {
+        let Some(front) = self.queue.first() else {
+            return false;
+        };
+        // Register items in GameData so tooltips resolve on hover.
+        for item in front
+            .provided_items
+            .iter()
+            .chain(front.selectable_items.iter())
+        {
+            let resolved = install.zip(catalog).and_then(|(inst, cat)| {
+                let fqn = item.fqn.clone().or_else(|| {
+                    let (name, _) = cat.fields_and_name_by_id(inst, item.item_id).ok()?;
+                    inventory_ui::remember_item_id(&name, item.item_id);
+                    Some(name)
+                })?;
+                inventory_ui::items_with_meta_from_records(inst, cat, &[fqn])
+                    .pop()
+                    .flatten()
+            });
+            if let Some(res) = resolved {
+                let mut entry = res.entry;
+                entry.id = item.ui_id;
+                entry.stack_count = item.count.max(1);
+                thread.set_item(entry);
+                thread.set_item_sell_value(item.ui_id, res.sell_value);
+                thread.set_item_armor_type(item.ui_id, res.armor_type);
+            } else {
+                thread.set_item(item.preview_entry());
+            }
+        }
+
+        thread.invoke("setMissionRewardData", build_reward_data_args(front));
+        thread.invoke(
+            "setMissionRewardItems",
+            build_reward_items_args(&front.provided_items),
+        );
+        thread.invoke(
+            "setMissionRewardSelectedItems",
+            build_reward_items_args(&front.selectable_items),
+        );
+        thread.invoke(
+            "setMissionRewardAlignment",
+            vec![
+                Value::Number(front.light_points as f64),
+                Value::Number(front.dark_points as f64),
+            ],
+        );
+        thread.invoke("setMissionRewardWindowEnabled", vec![Value::Bool(true)]);
+        self.window_open = true;
+        true
+    }
+
+    pub(crate) fn open_next(
+        &mut self,
+        thread: &HudThread,
+        install: Option<&tor_vfs::Install>,
+        catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    ) {
+        self.auto_open_suppressed = false;
+        if !self.queue.is_empty() && !self.window_open {
+            self.open_front(thread, install, catalog);
+        }
+    }
+
+    pub(crate) fn dismiss(&mut self, thread: &HudThread) {
+        if self.window_open {
+            thread.invoke("setMissionRewardWindowEnabled", vec![Value::Bool(false)]);
+            self.window_open = false;
+        }
+        self.auto_open_suppressed = true;
+    }
+
+    pub(crate) fn set_visible(
+        &mut self,
+        visible: bool,
+        thread: &HudThread,
+        install: Option<&tor_vfs::Install>,
+        catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    ) {
+        if visible {
+            self.open_next(thread, install, catalog);
+        } else {
+            self.dismiss(thread);
+        }
+    }
+
+    /// Clears all pending rewards in memory and on disk (`openhero_reset_quests`).
+    pub(crate) fn clear(&mut self, thread: Option<&HudThread>) {
+        self.queue.clear();
+        self.auto_open_suppressed = false;
+        let toon = self.loaded_toon.unwrap_or_else(crate::story::current_toon);
+        self.save(toon);
+        if let Some(t) = thread {
+            if self.window_open {
+                t.invoke("setMissionRewardWindowEnabled", vec![Value::Bool(false)]);
+            }
+            t.invoke("onChangedGuiMissionRewardCount", vec![Value::Number(0.0)]);
+            self.last_count_sent = Some(0);
+        }
+        self.window_open = false;
+    }
+
+    /// Validates and grants the front pending reward.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn accept_front(
+        &mut self,
+        mission_id: u32,
+        item_spec: u32,
+        game: &mut crate::Game,
+        inventory: &mut PlayerInventory,
+        missions: Option<&swtor_world::quests::Missions>,
+        install: Option<&tor_vfs::Install>,
+        catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+        thread: Option<&HudThread>,
+    ) -> bool {
+        let Some(front) = self.queue.first() else {
+            return false;
+        };
+        if front.ui_id != mission_id {
+            return false;
+        }
+        let selected: Option<ResolvedRewardItem> = if front.selectable_items.is_empty() {
+            None
+        } else {
+            let Some(found) = front
+                .selectable_items
+                .iter()
+                .find(|it| it.ui_id == item_spec)
+            else {
+                return false;
+            };
+            Some(found.clone())
+        };
+
+        let needed_slots: usize = front
+            .provided_items
+            .iter()
+            .chain(selected.iter())
+            .map(ResolvedRewardItem::slots_needed)
+            .sum();
+        if inventory.bag_free() < needed_slots {
+            if let Some(t) = thread {
+                t.invoke(
+                    "addChatMessage",
+                    vec![
+                        Value::Number(0.0),
+                        Value::Number(f64::from(0xFF6666u32)),
+                        Value::String(inventory_ui::inventory_full_text(install)),
+                    ],
+                );
+            }
+            return false;
+        }
+
+        let front = self.queue.remove(0);
+
+        if front.experience > 0
+            && let Some(ms) = missions
+        {
+            crate::experience::grant(game, &ms.rewards, front.experience, &front.title);
+        }
+        if front.credits > 0 {
+            crate::taxi::queue_credits(front.credits);
+        }
+
+        for item in front.provided_items.iter().chain(selected.iter()) {
+            materialize_reward_item(item, inventory, install, catalog);
+        }
+        if !front.provided_items.is_empty() || selected.is_some() {
+            inventory.dirty = true;
+        }
+
+        self.window_open = false;
+        self.auto_open_suppressed = false;
+        let toon = self.loaded_toon.unwrap_or_else(crate::story::current_toon);
+        self.save(toon);
+
+        if let Some(t) = thread {
+            t.invoke("setMissionRewardWindowEnabled", vec![Value::Bool(false)]);
+            self.sync_count(t);
+        }
+        true
+    }
+}
+
+fn materialize_reward_item(
+    item: &ResolvedRewardItem,
+    inventory: &mut PlayerInventory,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+) {
+    let mut remaining = item.count.max(1);
+    while remaining > 0 {
+        let chunk = if item.max_stack <= 1 {
+            1
+        } else {
+            remaining.min(item.max_stack)
+        };
+        remaining -= chunk;
+
+        if let (Some(inst), Some(cat)) = (install, catalog) {
+            if let Some(ref fqn) = item.fqn {
+                inventory_ui::remember_item_id(fqn, item.item_id);
+            }
+            if inventory
+                .add_item_id_to_bag_qty(inst, cat, item.item_id, chunk)
+                .is_some()
+            {
+                continue;
+            }
+            if let Some(ref fqn) = item.fqn
+                && let Some(mut entry) = inventory_ui::item_from_record(inst, cat, fqn)
+            {
+                entry.stack_count = chunk;
+                let _ = inventory.put_in_bag(entry, Some(fqn));
+                continue;
+            }
+        }
+
+        let mut fallback = item.preview_entry();
+        fallback.id = 0;
+        fallback.stack_count = chunk;
+        let _ = inventory.put_in_bag(fallback, item.fqn.as_deref());
+    }
+}
+
+/// Drains queued mission rewards from `story`, updates count badge, and opens
+/// `MissionRewardWindow` when appropriate.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sync(
+    overlay: Option<ResMut<super::Overlay>>,
+    mut pending: ResMut<PendingRewards>,
+    game: Res<crate::Game>,
+    mut index: ResMut<crate::QuestIndex>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+) {
+    let toon = crate::story::current_toon();
+    if pending.loaded_toon != Some(toon) {
+        if pending.window_open
+            && let Some(ref o) = overlay
+        {
+            o.thread
+                .invoke("setMissionRewardWindowEnabled", vec![Value::Bool(false)]);
+        }
+        pending.load_for_toon(toon);
+    }
+
+    let drained = crate::story::take_queued_mission_rewards();
+    if !drained.is_empty() {
+        let class_key = player_class_key(&game);
+        let tables = index.loaded().map(|m| &m.rewards);
+        for q in drained {
+            if let (Some(tables), Some(inst), Some(cat)) =
+                (tables, install.as_deref(), catalog.as_deref())
+            {
+                if let Some(resolved) =
+                    resolve_queued_reward(q, tables, &class_key, &inst.0, &cat.0)
+                {
+                    pending.enqueue(resolved, toon);
+                }
+            } else {
+                let fallback = PendingReward {
+                    quest_id: q.quest_id,
+                    ui_id: (q.quest_id as u32).max(1),
+                    title: q.title,
+                    description: q.description,
+                    level: q.level.max(1),
+                    credits: q.credits,
+                    experience: q.experience,
+                    image: q.image,
+                    light_points: q.light_points,
+                    dark_points: q.dark_points,
+                    provided_items: Vec::new(),
+                    selectable_items: Vec::new(),
+                };
+                pending.enqueue(fallback, toon);
+            }
+        }
+    }
+
+    let Some(overlay) = overlay else {
+        return;
+    };
+    if !overlay.shown {
+        return;
+    }
+
+    pending.sync_count(&overlay.thread);
+
+    if !pending.queue.is_empty()
+        && !pending.window_open
+        && !pending.auto_open_suppressed
+        && game.talk.is_none()
+        && !crate::charselect::active()
+    {
+        pending.open_front(
+            &overlay.thread,
+            install.as_deref().map(|i| &*i.0),
+            catalog.as_deref().map(|c| &*c.0),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reward_item(
+        item_id: u64,
+        name: &str,
+        count: u32,
+        max_stack: u32,
+        is_provided: bool,
+    ) -> ResolvedRewardItem {
+        ResolvedRewardItem {
+            item_id,
+            fqn: Some(format!("itm.test.{name}")),
+            ui_id: (item_id as u32).max(1),
+            name: name.into(),
+            icon: "icn_test".into(),
+            quality: 3,
+            count,
+            max_stack,
+            is_provided,
+        }
+    }
+
+    fn sample_reward(
+        quest_id: u64,
+        credits: i64,
+        provided: Vec<ResolvedRewardItem>,
+        selectable: Vec<ResolvedRewardItem>,
+    ) -> PendingReward {
+        PendingReward {
+            quest_id,
+            ui_id: (quest_id as u32).max(1),
+            title: "Test Mission".into(),
+            description: "Desc".into(),
+            level: 2,
+            credits,
+            experience: 0,
+            image: String::new(),
+            light_points: 50,
+            dark_points: 0,
+            provided_items: provided,
+            selectable_items: selectable,
+        }
+    }
+
+    #[test]
+    fn choice_validation_and_accept_grants_provided_plus_selected_only() {
+        let mut pending = PendingRewards::default();
+        let p = reward_item(0xe000_0000_0000_1001, "Medpac", 2, 99, true);
+        let s1 = reward_item(0xe000_0000_0000_2001, "Knight Saber", 1, 1, false);
+        let s2 = reward_item(0xe000_0000_0000_2002, "Consular Focus", 1, 1, false);
+        pending.enqueue(
+            sample_reward(0xe000_0000_0000_0055, 250, vec![p], vec![s1.clone(), s2]),
+            None,
+        );
+
+        let mut game = crate::config::new_game(false);
+        let mut inv = PlayerInventory::default();
+
+        // Wrong mission_id rejected.
+        assert!(!pending.accept_front(999, s1.ui_id, &mut game, &mut inv, None, None, None, None));
+        assert_eq!(pending.queue.len(), 1);
+
+        // Missing/invalid choice rejected when selectable_items is non-empty.
+        assert!(!pending.accept_front(0x55, 999_999, &mut game, &mut inv, None, None, None, None));
+        assert_eq!(pending.queue.len(), 1);
+        assert_eq!(inv.bag_used(), 0);
+
+        // Valid choice accepted: Medpac (stack 2) + Knight Saber only.
+        assert!(pending.accept_front(0x55, s1.ui_id, &mut game, &mut inv, None, None, None, None));
+        assert!(pending.queue.is_empty());
+        assert_eq!(inv.bag_used(), 2);
+        assert_eq!(inv.bag[0].as_ref().unwrap().name, "Medpac");
+        assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 2);
+        assert_eq!(inv.bag[1].as_ref().unwrap().name, "Knight Saber");
+        assert!(inv.dirty);
+    }
+
+    #[test]
+    fn non_stackable_slot_counting_rejects_when_bag_lacks_exact_slots() {
+        let mut pending = PendingRewards::default();
+        // 3 non-stackable items need 3 bag slots; 1 stackable item (count 4, max_stack 99) needs 1.
+        let non_stack = reward_item(0xe000_0000_0000_3001, "Mod Case", 3, 1, true);
+        let stackable = reward_item(0xe000_0000_0000_3002, "Stim", 4, 99, false);
+        assert_eq!(non_stack.slots_needed(), 3);
+        assert_eq!(stackable.slots_needed(), 1);
+
+        pending.enqueue(
+            sample_reward(
+                0xe000_0000_0000_0077,
+                100,
+                vec![non_stack],
+                vec![stackable.clone()],
+            ),
+            None,
+        );
+
+        let mut game = crate::config::new_game(false);
+        let mut inv = PlayerInventory::default();
+        // Leave only 3 free slots out of 50 (need 4).
+        for slot in inv.bag.iter_mut().take(inv.bag_capacity - 3) {
+            *slot = Some(ItemEntry::default());
+        }
+        assert_eq!(inv.bag_free(), 3);
+        assert!(!pending.accept_front(
+            0x77,
+            stackable.ui_id,
+            &mut game,
+            &mut inv,
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert_eq!(pending.queue.len(), 1);
+        assert_eq!(inv.bag_free(), 3);
+
+        // Freeing 1 more slot (4 free) allows acceptance and materializes 3 + 1 = 4 slots.
+        inv.bag[0] = None;
+        assert_eq!(inv.bag_free(), 4);
+        assert!(pending.accept_front(
+            0x77,
+            stackable.ui_id,
+            &mut game,
+            &mut inv,
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert!(pending.queue.is_empty());
+        assert_eq!(inv.bag_free(), 0);
+    }
+
+    #[test]
+    fn persistence_roundtrips_full_64bit_ids_and_clear_removes_file() {
+        let tmp = std::env::temp_dir().join("openhero_test_pending_rewards.json");
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut pending = PendingRewards {
+            persistence_override: Some(tmp.clone()),
+            loaded_toon: Some(Some(42)),
+            ..Default::default()
+        };
+        let high_id = 0xe000_1234_5678_9abc_u64;
+        let item = reward_item(high_id, "Relic", 1, 1, true);
+        pending.enqueue(
+            sample_reward(0xe000_0000_0000_0099, 500, vec![item], vec![]),
+            Some(42),
+        );
+        assert!(tmp.exists());
+
+        // Reload into a fresh instance (simulating logout + re-login).
+        let mut reloaded = PendingRewards {
+            persistence_override: Some(tmp.clone()),
+            ..Default::default()
+        };
+        reloaded.load_for_toon(Some(42));
+        assert_eq!(reloaded.queue.len(), 1);
+        assert_eq!(reloaded.queue[0].provided_items[0].item_id, high_id);
+        assert_eq!(
+            reloaded.queue[0].provided_items[0].fqn.as_deref(),
+            Some("itm.test.Relic")
+        );
+
+        // Clearing (openhero_reset_quests) empties memory and deletes the file.
+        reloaded.clear(None);
+        assert!(reloaded.queue.is_empty());
+        assert!(!tmp.exists());
+    }
+}

@@ -1,6 +1,44 @@
 use super::*;
 use flash_hud::Value;
 
+static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct CreditsFileGuard {
+    path: Option<std::path::PathBuf>,
+    saved: Option<Vec<u8>>,
+}
+
+impl CreditsFileGuard {
+    fn capture() -> Self {
+        let path = ::input::settings_dir().map(|d| d.join("taxis.credits"));
+        let saved = path.as_ref().and_then(|p| std::fs::read(p).ok());
+        Self { path, saved }
+    }
+
+    fn current_credits(&self) -> i64 {
+        self.saved
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(crate::taxi::START_CREDITS)
+    }
+}
+
+impl Drop for CreditsFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref path) = self.path {
+            match &self.saved {
+                Some(bytes) => {
+                    let _ = std::fs::write(path, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn trace_live_ui_flows_end_to_end() {
     let Some(root) = tor_vfs::Install::find() else {
@@ -200,4 +238,1275 @@ fn trace_live_ui_flows_end_to_end() {
         "=== TRACE 6: LIVE FONT === SWTOREuro extracted {} bytes",
         ttf_bytes.len()
     );
+}
+
+#[test]
+fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
+    let Some(root) = tor_vfs::Install::find() else {
+        eprintln!("skipping live vendor/armor trace: no SWTOR install found");
+        return;
+    };
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _credits_guard = CreditsFileGuard::capture();
+    let game_install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let game = flash_hud::game::GameData::new(game_install);
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+
+    // 1. Open 3 real Tython vendor NPCs, decode Npc::from_fields, resolve stock,
+    //    decode every item icon from .tor, and verify 21-arg vendor tuples & getsItemCost.
+    let vendor_fqns = [
+        "npc.location.tython.vendor.the_gnarls.vendor_medium_armor",
+        "npc.location.tython.vendor.the_gnarls.vendor_weapons",
+        "npc.location.tython.vendor.the_gnarls.vendor_general_goods",
+    ];
+    let mut medium_armor_offers = Vec::new();
+    let mut medium_armor_npc = None;
+
+    eprintln!("=== TRACE R1.1: LIVE TYTHON VENDORS FROM .TOR ARCHIVES ===");
+    for fqn in vendor_fqns {
+        let fields = catalog
+            .fields_by_name(&install, fqn)
+            .unwrap_or_else(|e| panic!("missing vendor NPC {fqn}: {e}"));
+        let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
+        assert!(
+            !npc.vendor_packages.is_empty(),
+            "expected non-empty npcVendorPackages for {fqn}"
+        );
+
+        let offers =
+            vendor::resolve_stock_for_packages(&install, &catalog, &npc.vendor_packages, 1);
+        assert!(
+            !offers.is_empty(),
+            "expected resolved vendor stock for {fqn} (packages={:?})",
+            npc.vendor_packages
+        );
+
+        let args = vendor::build_vendor_items_args(&offers, 10_000);
+        assert_eq!(
+            args.len(),
+            offers.len() * 21,
+            "onChangedVendorItems payload for {fqn} must be 21 args per item (17 + 1*4)"
+        );
+        for (idx, chunk) in args.chunks_exact(21).enumerate() {
+            let offer = &offers[idx];
+            assert_eq!(chunk[0], Value::Number(f64::from(offer.ui_id)));
+            assert_eq!(chunk[1], Value::Number(f64::from(offer.unique_id)));
+            assert_eq!(chunk[16], Value::Number(1.0));
+            assert_eq!(chunk[17], Value::Number(f64::from(offer.buy_price)));
+            assert_eq!(chunk[18], Value::String("Credits".into()));
+            assert_eq!(chunk[19], Value::String("credits".into()));
+
+            let icon_url = format!("img://gfx/icons/{}.dds:62,62", offer.item.icon);
+            let img = game.image(&icon_url).unwrap_or_else(|| {
+                panic!(
+                    "vendor {fqn} item {} icon {icon_url} failed to decode from .tor",
+                    offer.fqn
+                )
+            });
+            assert!(
+                img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+                "vendor {fqn} item {} icon had all-zero alpha",
+                offer.fqn
+            );
+
+            game.set_item(offer.item.clone());
+            game.set_item_sell_value(offer.ui_id, offer.sell_value);
+            game.set_item_armor_type(offer.ui_id, offer.armor_type.clone());
+
+            let cost = flash_hud::ext::dispatch_query(
+                &game,
+                "getsItemCost",
+                &[Value::Number(f64::from(offer.ui_id))],
+            );
+            assert_eq!(
+                cost,
+                Some(Value::List(vec![
+                    Value::Number(f64::from(offer.sell_value)),
+                    Value::String("Credits".into()),
+                    Value::String("credits".into()),
+                ])),
+                "getsItemCost mismatch for vendor offer {}",
+                offer.fqn
+            );
+            assert_eq!(
+                flash_hud::ext::dispatch_query(
+                    &game,
+                    "getsItemIsBuyBack",
+                    &[Value::Number(f64::from(offer.ui_id))],
+                ),
+                Some(Value::Bool(false))
+            );
+        }
+
+        eprintln!(
+            "  {fqn} | packages={:?} | repair={} | offers={} | sample={}",
+            npc.vendor_packages,
+            npc.vendor_repair,
+            offers.len(),
+            offers[0].item.name
+        );
+
+        if fqn.ends_with("vendor_medium_armor") {
+            medium_armor_offers = offers;
+            medium_armor_npc = Some(npc);
+        }
+    }
+
+    // 2. Trace real .tor armor items across Light, Medium, Heavy, and Adaptive.
+    eprintln!("=== TRACE R1.2: LIVE .TOR ARMOR RATINGS ACROSS WEIGHTS ===");
+    inventory_ui::set_player_armor_weight(fmt_swtor::gom::known::ARMOR_LIGHT);
+    let adaptive_fqn = vec!["itm.custom.vanity.origin_story.tython.knight.armor_chest".to_string()];
+    let adaptive_light =
+        inventory_ui::items_with_meta_from_records(&install, &catalog, &adaptive_fqn)
+            .pop()
+            .flatten()
+            .expect("adaptive chest at light proficiency");
+
+    inventory_ui::set_player_armor_weight(fmt_swtor::gom::known::ARMOR_HEAVY_STANDARD);
+    let armor_specs = [
+        ("itm.eq.random.chest.light.premium.level_002", "Light Armor"),
+        (
+            "itm.eq.random.chest.medium.premium.level_002",
+            "Medium Armor",
+        ),
+        ("itm.eq.random.chest.heavy.premium.level_002", "Heavy Armor"),
+        (
+            "itm.custom.vanity.origin_story.tython.knight.armor_chest",
+            "Adaptive Armor",
+        ),
+    ];
+    let armor_fqns: Vec<String> = armor_specs.iter().map(|(f, _)| (*f).to_string()).collect();
+    let resolved_armors =
+        inventory_ui::items_with_meta_from_records(&install, &catalog, &armor_fqns);
+    assert_eq!(resolved_armors.len(), 4);
+    let mut ratings = Vec::new();
+    for (idx, (fqn, expected_type)) in armor_specs.iter().enumerate() {
+        let res = resolved_armors[idx]
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected armor record {fqn} to resolve from .tor"));
+        assert!(
+            res.entry.armor_rating > 0,
+            "expected non-zero armor_rating from cbtArmorPerLevel for {fqn}"
+        );
+        assert_eq!(
+            res.armor_type, *expected_type,
+            "armor_type mismatch for {fqn}"
+        );
+
+        let ui_id = 40_000 + idx as u32;
+        let mut ui_entry = res.entry.clone();
+        ui_entry.id = ui_id;
+        game.set_item(ui_entry);
+        game.set_item_armor_type(ui_id, res.armor_type.clone());
+        assert_eq!(
+            flash_hud::ext::dispatch_query(
+                &game,
+                "getsItemArmorType",
+                &[Value::Number(f64::from(ui_id))]
+            ),
+            Some(Value::String((*expected_type).to_string()))
+        );
+        ratings.push(res.entry.armor_rating);
+        eprintln!(
+            "  {fqn} | name={:?} | type={} | armor_rating={} | sell={}",
+            res.entry.name, res.armor_type, res.entry.armor_rating, res.sell_value
+        );
+    }
+    assert!(
+        ratings[0] < ratings[1] && ratings[1] < ratings[2],
+        "expected Light < Medium < Heavy armor_rating: {ratings:?}"
+    );
+    assert!(
+        ratings[3] > adaptive_light.entry.armor_rating,
+        "expected adaptive chest rating under Heavy ({}) > Light ({})",
+        ratings[3],
+        adaptive_light.entry.armor_rating
+    );
+    inventory_ui::set_player_armor_weight(0);
+
+    // 3. Buy an armor piece from medium armor vendor, equip it, sync combat armor,
+    //    verify Character Sheet & sim::resolve mitigation, then trace sell & buyback.
+    let armor_offer = medium_armor_offers
+        .iter()
+        .find(|o| o.item.equip_slot.is_some() && o.item.armor_rating > 0)
+        .expect("medium armor vendor should offer at least one armor piece with armor_rating > 0")
+        .clone();
+
+    let _npc_meta = medium_armor_npc.expect("medium armor npc");
+    let mut session = vendor::VendorSession::default();
+    session.open = true;
+    session.vendor_record = vendor_fqns[0].into();
+    session.vendor_name = "Medium Armor Vendor".into();
+    session.vendor_pos = [0, 0, 0];
+    session.can_repair = true;
+    session.offers = medium_armor_offers.clone();
+    let mut inv = inventory_ui::PlayerInventory::default();
+    let mut taxis = crate::taxi::Taxis::default();
+    taxis.set_credits(25_000);
+
+    assert!(session.buy_offer(
+        armor_offer.ui_id,
+        armor_offer.unique_id,
+        -1,
+        &mut inv,
+        &mut taxis,
+        None,
+        Some(&install),
+    ));
+    assert_eq!(taxis.credits(), 25_000 - i64::from(armor_offer.buy_price));
+    assert_eq!(inv.bag_used(), 1);
+    let bought_item = inv.bag[0]
+        .as_ref()
+        .expect("bought armor in bag slot 1")
+        .clone();
+    assert_eq!(bought_item.armor_rating, armor_offer.item.armor_rating);
+
+    // Equip bought armor and verify sim::Unit.stats.armour, char_stats, and sim::resolve mitigation.
+    let mut sim_game = crate::config::new_game(false);
+    crate::armory::sync_player_armor(&mut sim_game, inv.total_armor_rating(), 2);
+    let me_unarmored = sim_game.world.unit(viewer::PLAYER).expect("player unit");
+    assert_eq!(me_unarmored.stats.armour, 0);
+    let unarmored_inputs = char_stats::Inputs::from_unit(me_unarmored, 2);
+    let unarmored_surv = char_stats::numbers(&unarmored_inputs).survivability;
+    let strike = sim::resolve::Strike {
+        attack: sim::resolve::Attack::Melee,
+        damage_type: sim::resolve::DamageType::Kinetic,
+        damage: 100_000,
+        can_crit: false,
+        periodic: false,
+    };
+    let attacker = sim::resolve::Stats {
+        accuracy: 1200,
+        ..sim::resolve::Stats::STANDARD_ENEMY
+    };
+    let sim::resolve::Outcome::Hit {
+        amount: unarmored_dmg,
+        ..
+    } = sim::resolve::resolve(
+        strike,
+        &attacker,
+        &me_unarmored.stats,
+        &mut sim::resolve::Rng(7),
+    )
+    else {
+        panic!("expected unarmored hit");
+    };
+
+    assert!(matches!(
+        inv.use_item_by_id(bought_item.id),
+        inventory_ui::UseItemOutcome::Equipped { .. }
+    ));
+    let total_armor = inv.total_armor_rating();
+    assert_eq!(total_armor, armor_offer.item.armor_rating);
+    assert!(total_armor > 0);
+    crate::armory::sync_player_armor(&mut sim_game, total_armor, 2);
+    let me_armored = sim_game.world.unit(viewer::PLAYER).expect("player unit");
+    assert!(me_armored.stats.armour > 0);
+
+    let mut armored_inputs = char_stats::Inputs::from_unit(me_armored, 2);
+    armored_inputs.armour_rating = f64::from(total_armor);
+    let armored_surv = char_stats::numbers(&armored_inputs).survivability;
+    assert!(armored_surv > unarmored_surv);
+    let details = char_stats::detail_fields(&armored_inputs);
+    let sheet_armor = details
+        .iter()
+        .find(|(k, _)| k == "armorRating")
+        .and_then(|(_, v)| match v {
+            Value::Number(n) => Some(*n),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let sheet_dr = details
+        .iter()
+        .find(|(k, _)| k == "defenseDamageReduction")
+        .and_then(|(_, v)| match v {
+            Value::Number(n) => Some(*n),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    assert!(
+        sheet_armor > 0.0,
+        "expected positive armorRating on character sheet"
+    );
+    assert!(
+        sheet_dr > 0.0,
+        "expected positive defenseDamageReduction on character sheet"
+    );
+
+    let sim::resolve::Outcome::Hit {
+        amount: armored_dmg,
+        ..
+    } = sim::resolve::resolve(
+        strike,
+        &attacker,
+        &me_armored.stats,
+        &mut sim::resolve::Rng(7),
+    )
+    else {
+        panic!("expected armored hit");
+    };
+    assert!(
+        armored_dmg < unarmored_dmg,
+        "expected equipped armor ({total_armor}) to reduce Kinetic damage ({armored_dmg} < {unarmored_dmg})"
+    );
+    eprintln!(
+        "=== TRACE R1.3: ARMOR EQUIP -> STATS === item={} rating={} sheet_dr={:.2}% dmg: {} -> {}",
+        armor_offer.item.name, total_armor, sheet_dr, unarmored_dmg, armored_dmg
+    );
+
+    // Unequip and confirm stats return to 0.
+    assert!(matches!(
+        inv.use_item_by_id(bought_item.id),
+        inventory_ui::UseItemOutcome::Unequipped { .. }
+    ));
+    crate::armory::sync_player_armor(&mut sim_game, inv.total_armor_rating(), 2);
+    assert_eq!(inv.total_armor_rating(), 0);
+    assert_eq!(sim_game.world.unit(viewer::PLAYER).unwrap().stats.armour, 0);
+
+    // 4. Sell + buyback round-trip:
+    //    (a) Same-session refund returns full purchase price without entering buyback.
+    let credits_before_refund = taxis.credits();
+    assert!(session.sell_bag_item(bought_item.id, &mut inv, &mut taxis, None));
+    assert_eq!(
+        taxis.credits(),
+        credits_before_refund + i64::from(armor_offer.buy_price)
+    );
+    assert_eq!(inv.bag_used(), 0);
+    assert!(session.buyback.is_empty());
+
+    //    (b) Pre-owned real .tor item sold -> enters buyback -> getsItemIsBuyBack=true -> bought back.
+    let owned_slot = inv
+        .add_item_to_bag(
+            &install,
+            &catalog,
+            "itm.eq.random.chest.medium.premium.level_002",
+        )
+        .expect("add real chestpiece to bag");
+    let owned_item = inv.bag[(owned_slot as usize) - 1]
+        .as_ref()
+        .expect("owned chestpiece")
+        .clone();
+    let expected_sell = inv.sell_value_of(&owned_item);
+    assert!(expected_sell > 0);
+    let credits_before_sell = taxis.credits();
+    assert!(session.sell_bag_item(owned_item.id, &mut inv, &mut taxis, None));
+    assert_eq!(
+        taxis.credits(),
+        credits_before_sell + i64::from(expected_sell)
+    );
+    assert_eq!(inv.bag_used(), 0);
+    assert_eq!(session.buyback.len(), 1);
+
+    let bb_id = vendor::VENDOR_BUYBACK_ID_BASE;
+    let mut bb_ui_entry = session.buyback[0].item.clone();
+    bb_ui_entry.id = bb_id;
+    game.set_item(bb_ui_entry);
+    game.set_buyback_items(std::collections::HashSet::from([bb_id]));
+    assert_eq!(
+        flash_hud::ext::dispatch_query(
+            &game,
+            "getsItemIsBuyBack",
+            &[Value::Number(f64::from(bb_id))]
+        ),
+        Some(Value::Bool(true))
+    );
+
+    assert!(session.buyback_item(bb_id, -1, &mut inv, &mut taxis, None, Some(&install)));
+    assert_eq!(taxis.credits(), credits_before_sell);
+    assert!(session.buyback.is_empty());
+    assert_eq!(inv.bag_used(), 1);
+    assert_eq!(inv.bag[0].as_ref().unwrap().name, owned_item.name);
+
+    //    (c) Sell Junk sells only quality <= 1 items and preserves gear.
+    let junk_slot = inv
+        .put_in_bag(
+            flash_hud::panels::ItemEntry {
+                name: "Scrap Metal".into(),
+                quality: crate::loot_tables::QUALITY_CHEAP,
+                stack_count: 2,
+                ..Default::default()
+            },
+            Some("itm.loot.global.junk.test"),
+        )
+        .expect("insert junk");
+    let junk_id = inv.bag[(junk_slot as usize) - 1].as_ref().unwrap().id;
+    inv.set_item_meta(junk_id, 15, String::new());
+    let credits_before_junk = taxis.credits();
+    let sold_junk = session.sell_junk(&mut inv, &mut taxis, None);
+    assert_eq!(sold_junk, 1);
+    assert_eq!(taxis.credits(), credits_before_junk + 30);
+    assert_eq!(inv.bag_used(), 1);
+    assert_eq!(inv.bag[0].as_ref().unwrap().name, owned_item.name);
+}
+
+#[test]
+fn trace_live_mission_rewards_end_to_end() {
+    let Some(root) = tor_vfs::Install::find() else {
+        eprintln!("skipping live mission reward trace: no SWTOR install found");
+        return;
+    };
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+    let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+
+    // 1. Verify at least 3 real quests in qstRewardsInfoPrototype (including 0xe000008dfafe1c45
+    //    and Tython quests) carry real provided and selectable rewards.
+    let target_quest_id = 0xe000_008d_fafe_1c45_u64;
+    let target_mission = missions
+        .get(target_quest_id)
+        .expect("expected quest 0xe000008dfafe1c45 in live .tor");
+    let target_items = missions.rewards.items(target_quest_id);
+    assert!(
+        !target_items.is_empty(),
+        "expected reward items for quest {target_quest_id:x}"
+    );
+    assert!(
+        target_items.iter().any(|it| it.is_provided)
+            && target_items.iter().any(|it| !it.is_provided),
+        "expected both provided (is_provided=true) and selectable (is_provided=false) items on {target_quest_id:x}"
+    );
+
+    let mut tython_with_rewards: Vec<&swtor_world::quests::Mission> = missions
+        .iter()
+        .filter(|m| {
+            !m.hidden && m.name.contains("tython") && !missions.rewards.items(m.id).is_empty()
+        })
+        .collect();
+    tython_with_rewards.sort_by_key(|m| m.id);
+    assert!(
+        tython_with_rewards.len() >= 2,
+        "expected at least 2 Tython quests with item rewards in qstRewardsInfoPrototype"
+    );
+
+    let mut sampled_quests: Vec<&swtor_world::quests::Mission> = vec![target_mission];
+    for m in tython_with_rewards {
+        if m.id != target_quest_id {
+            sampled_quests.push(m);
+            if sampled_quests.len() >= 3 {
+                break;
+            }
+        }
+    }
+    assert!(sampled_quests.len() >= 3);
+
+    eprintln!("=== TRACE R2: LIVE MISSION REWARDS FROM .TOR ARCHIVES ===");
+    for m in &sampled_quests {
+        let items = missions.rewards.items(m.id);
+        let provided_cnt = items.iter().filter(|it| it.is_provided).count();
+        let selectable_cnt = items.iter().filter(|it| !it.is_provided).count();
+        eprintln!(
+            "  {:016x} {} | level={:?} | total_items={} (provided={}, selectable={})",
+            m.id,
+            m.label(),
+            m.level,
+            items.len(),
+            provided_cnt,
+            selectable_cnt
+        );
+    }
+
+    // Find a quest among sampled or all missions that resolves both provided and selectable
+    // items for jedi_knight so we exercise the full choice + provided materialization flow.
+    let probe_mission = std::iter::once(target_mission)
+        .chain(
+            missions
+                .iter()
+                .filter(|m| !m.hidden && m.name.contains("tython")),
+        )
+        .find(|m| {
+            let items = missions.rewards.items(m.id);
+            let level = m.level.unwrap_or(1).max(1);
+            let class_id = catalog.id_by_name(&install, "class.pc.jedi_knight");
+            let has_prov = items.iter().any(|it| {
+                it.is_provided
+                    && it.is_for(class_id, level, |c| {
+                        catalog
+                            .name_by_id(&install, c)
+                            .is_some_and(|n| n.ends_with("_dps_only"))
+                    })
+            });
+            let has_sel = items.iter().any(|it| {
+                !it.is_provided
+                    && it.is_for(class_id, level, |c| {
+                        catalog
+                            .name_by_id(&install, c)
+                            .is_some_and(|n| n.ends_with("_dps_only"))
+                    })
+            });
+            has_prov && has_sel
+        })
+        .unwrap_or(target_mission);
+
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let credits_guard = CreditsFileGuard::capture();
+
+    struct FlashHudActiveGuard(bool);
+    impl Drop for FlashHudActiveGuard {
+        fn drop(&mut self) {
+            crate::story::set_flash_hud_active(self.0);
+        }
+    }
+    let _guard = FlashHudActiveGuard(crate::story::flash_hud_active());
+    let _ = crate::story::take_queued_mission_rewards();
+    crate::story::set_flash_hud_active(true);
+
+    let mut game = crate::config::new_game(false);
+    game.player_level = u8::try_from(probe_mission.level.unwrap_or(1).clamp(1, 80)).unwrap_or(1);
+    crate::story::complete_mission_reward(&mut game, probe_mission, &missions, (50, 0));
+    let queued = crate::story::take_queued_mission_rewards();
+    assert_eq!(queued.len(), 1, "expected 1 queued mission reward");
+    let q = queued.into_iter().next().unwrap();
+    assert_eq!(q.quest_id, probe_mission.id);
+
+    let resolved = mission_reward::resolve_queued_reward(
+        q,
+        &missions.rewards,
+        "jedi_knight",
+        &install,
+        &catalog,
+    )
+    .expect("resolve live queued mission reward");
+    assert!(
+        !resolved.provided_items.is_empty(),
+        "expected resolved provided_items for {}",
+        probe_mission.label()
+    );
+    assert!(
+        !resolved.selectable_items.is_empty(),
+        "expected resolved selectable_items for {}",
+        probe_mission.label()
+    );
+
+    // Verify setMissionRewardData (13), setMissionRewardItems (10*N), setMissionRewardSelectedItems (10*M),
+    // and flash_hud::panels::MissionRewards::push_values (!is_provided flag).
+    let data_args = mission_reward::build_reward_data_args(&resolved);
+    assert_eq!(data_args.len(), 13);
+    assert_eq!(data_args[0], Value::Number(f64::from(resolved.ui_id)));
+    assert_eq!(data_args[1], Value::String(resolved.title.clone()));
+
+    let prov_args = mission_reward::build_reward_items_args(&resolved.provided_items);
+    assert_eq!(prov_args.len(), resolved.provided_items.len() * 10);
+    for chunk in prov_args.chunks_exact(10) {
+        assert_eq!(chunk[0], Value::Number(flash_hud::panels::ICON_TYPE_ITEM));
+        assert_eq!(chunk[9], Value::Bool(true));
+    }
+
+    let sel_args = mission_reward::build_reward_items_args(&resolved.selectable_items);
+    assert_eq!(sel_args.len(), resolved.selectable_items.len() * 10);
+    for chunk in sel_args.chunks_exact(10) {
+        assert_eq!(chunk[0], Value::Number(flash_hud::panels::ICON_TYPE_ITEM));
+        assert_eq!(chunk[9], Value::Bool(true));
+    }
+
+    let mut journal_vals = Vec::new();
+    let panel_rewards = flash_hud::panels::MissionRewards {
+        experience: resolved.experience,
+        credits: resolved.credits.max(0) as u32,
+        items: resolved
+            .provided_items
+            .iter()
+            .chain(resolved.selectable_items.iter())
+            .map(|it| flash_hud::panels::RewardItemEntry {
+                id: it.ui_id,
+                name: it.name.clone(),
+                icon: it.icon.clone(),
+                quality: it.quality,
+                count: it.count,
+                is_provided: it.is_provided,
+            })
+            .collect(),
+    };
+    panel_rewards.push_values(&mut journal_vals);
+    assert_eq!(
+        journal_vals.len(),
+        3 + (resolved.provided_items.len() + resolved.selectable_items.len()) * 10
+    );
+    assert_eq!(
+        journal_vals[12],
+        Value::Bool(false),
+        "provided item selectable=false"
+    );
+    let first_sel_idx = 3 + resolved.provided_items.len() * 10 + 9;
+    assert_eq!(
+        journal_vals[first_sel_idx],
+        Value::Bool(true),
+        "selectable item selectable=true"
+    );
+
+    let tmp = std::env::temp_dir().join("openhero_live_trace_pending_rewards.json");
+    let _ = std::fs::remove_file(&tmp);
+    let mut pending = mission_reward::PendingRewards {
+        persistence_override: Some(tmp.clone()),
+        ..Default::default()
+    };
+    pending.enqueue(resolved.clone(), Some(999));
+    assert!(tmp.exists());
+
+    // Reload from disk to verify full 64-bit item ID persistence.
+    let mut reloaded = mission_reward::PendingRewards {
+        persistence_override: Some(tmp.clone()),
+        ..Default::default()
+    };
+    reloaded.load_for_toon(Some(999));
+    assert_eq!(reloaded.queue.len(), 1);
+    assert_eq!(
+        reloaded.queue[0].provided_items[0].item_id,
+        resolved.provided_items[0].item_id
+    );
+
+    let mut inv = inventory_ui::PlayerInventory::default();
+    // Invalid selectable item ID must be rejected without modifying queue, bag, or XP.
+    assert!(!reloaded.accept_front(
+        resolved.ui_id,
+        0xDEAD_BEEF,
+        &mut game,
+        &mut inv,
+        Some(&missions),
+        Some(&install),
+        Some(&catalog),
+        None,
+    ));
+    assert_eq!(reloaded.queue.len(), 1);
+    assert_eq!(inv.bag_used(), 0);
+
+    // Valid accept awards chosen selectable item + all provided items + XP + credits.
+    let chosen = resolved.selectable_items[0].clone();
+    let expected_slots: usize = resolved
+        .provided_items
+        .iter()
+        .chain(std::iter::once(&chosen))
+        .map(mission_reward::ResolvedRewardItem::slots_needed)
+        .sum();
+    let xp_before = game.player_xp;
+    let level_before = game.player_level;
+
+    assert!(reloaded.accept_front(
+        resolved.ui_id,
+        chosen.ui_id,
+        &mut game,
+        &mut inv,
+        Some(&missions),
+        Some(&install),
+        Some(&catalog),
+        None,
+    ));
+    assert!(reloaded.queue.is_empty());
+    assert!(!tmp.exists());
+    assert_eq!(inv.bag_used(), expected_slots);
+
+    let bag_names: Vec<String> = inv.bag.iter().flatten().map(|it| it.name.clone()).collect();
+    for p in &resolved.provided_items {
+        assert!(
+            bag_names.contains(&p.name),
+            "expected provided item {:?} in bag: {:?}",
+            p.name,
+            bag_names
+        );
+    }
+    assert!(
+        bag_names.contains(&chosen.name),
+        "expected chosen item {:?} in bag: {:?}",
+        chosen.name,
+        bag_names
+    );
+    if resolved.experience > 0 {
+        assert!(
+            game.player_xp > xp_before || game.player_level > level_before,
+            "expected XP grant after accept_front"
+        );
+    }
+
+    // Drain any queued credits via taxi::track on a minimal headless World/App
+    // (preserving any pre-existing taxis.credits file).
+    if resolved.credits > 0 {
+        let credits_before = credits_guard.current_credits();
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(crate::taxi::Taxis::default());
+        app.insert_resource(game);
+        app.add_systems(Update, crate::taxi::track);
+        app.update();
+        let taxis = app.world().resource::<crate::taxi::Taxis>();
+        assert!(
+            taxis.credits() >= credits_before + resolved.credits,
+            "expected Taxis credits ({}) to include mission reward ({}) over baseline ({})",
+            taxis.credits(),
+            resolved.credits,
+            credits_before
+        );
+    }
+
+    // Verify clear() removes persisted rewards file (openhero_reset_quests flow).
+    let tmp_clear = std::env::temp_dir().join("openhero_live_trace_clear_rewards.json");
+    let _ = std::fs::remove_file(&tmp_clear);
+    let mut to_clear = mission_reward::PendingRewards {
+        persistence_override: Some(tmp_clear.clone()),
+        loaded_toon: Some(Some(999)),
+        ..Default::default()
+    };
+    to_clear.enqueue(resolved, Some(999));
+    assert!(tmp_clear.exists());
+    to_clear.clear(None);
+    assert!(to_clear.queue.is_empty());
+    assert!(!tmp_clear.exists());
+}
+
+#[test]
+fn trace_live_elevator_floor_names_end_to_end() {
+    let Some(root) = tor_vfs::Install::find() else {
+        eprintln!("skipping live elevator trace: no SWTOR install found");
+        return;
+    };
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+    let source = swtor_world::catalog::InstallSource {
+        catalog: &catalog,
+        install: &install,
+    };
+
+    // 1. Verify ElevatorStrings::load and wnkPackagesPrototype concrete IDs from live .tor.
+    let strings = swtor_world::elevators::ElevatorStrings::load(&install);
+    let packages = swtor_world::elevators::read_packages(&source);
+    assert!(
+        !packages.is_empty(),
+        "expected non-empty wnkPackagesPrototype in live .tor"
+    );
+
+    let expected_floors = [
+        (1, "Level 1"),
+        (11, "Trooper Airlock"),
+        (83, "Okara Droid Factory"),
+        (5452, "Karagga's Palace"),
+        (5652, "Ground Level"),
+    ];
+    for (id, want) in expected_floors {
+        assert_eq!(
+            strings.floor_name(id),
+            Some(want),
+            "unexpected floor name for id {id}"
+        );
+    }
+
+    let expected_titles = [
+        (1, "Elevator"),
+        (2, "Shuttle Door"),
+        (11, "Shuttle Controls"),
+        (10035, "Turbolift"),
+    ];
+    for (id, want) in expected_titles {
+        assert_eq!(
+            strings.title(id),
+            Some(want),
+            "unexpected title for id {id}"
+        );
+    }
+
+    // 2. Load a real area containing elevator panels and run openhero::elevators::read + open.
+    //    Check Coruscant (4611686019047870293), Dromund Kaas (4611686019618382666), and Tython.
+    let candidate_areas = [
+        "4611686019047870293",
+        "4611686019618382666",
+        "4611686019869492753",
+    ];
+    let mut verified_area = None;
+    for area_id in candidate_areas {
+        let Ok(parsed) = swtor_world::areas::ParsedArea::read(&install, area_id) else {
+            continue;
+        };
+        let (area, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
+        let placeable_spawners: Vec<_> = spawners
+            .into_iter()
+            .filter(|s| s.kind == swtor_world::spawners::SpawnerKind::Placeable)
+            .collect();
+        let infos = swtor_world::placeables::placeable_infos(&source, &placeable_spawners);
+        let panels = crate::elevators::read(&install, &catalog, area_id, Some(&parsed), &infos);
+        if panels.is_empty() {
+            continue;
+        }
+
+        // Find a panel whose package has .stb floor names and at least one distinct floor
+        // reachable when opened.
+        let mut stb_panel_info = None;
+        for (idx, panel) in &panels {
+            let info = &infos[*idx];
+            let Some(pkg_id) = info.elevator_package else {
+                continue;
+            };
+            let Some(pkg) = packages.get(&pkg_id) else {
+                continue;
+            };
+            let stb_floors: Vec<String> = pkg
+                .floors
+                .iter()
+                .filter_map(|f| f.name_string.and_then(|id| strings.floor_name(id)))
+                .map(str::to_string)
+                .collect();
+            let stb_title = pkg.title_string.and_then(|id| strings.title(id));
+            if !stb_floors.is_empty() && stb_title.is_some() {
+                stb_panel_info = Some((
+                    panel.record.clone(),
+                    stb_title.unwrap().to_string(),
+                    stb_floors,
+                ));
+                break;
+            }
+        }
+        let Some((target_record, want_title, want_floors)) = stb_panel_info else {
+            continue;
+        };
+
+        let mut interactables: Vec<play::interact::Interactable> = infos
+            .iter()
+            .enumerate()
+            .map(|(i, info)| play::interact::Interactable {
+                id: (i + 1) as u64,
+                kind: play::interact::InteractableKind::Terminal,
+                name: info.record.clone(),
+                record: info.record.clone(),
+                position: info.position,
+                reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+                channel_ms: 0,
+                closed: false,
+                destroys: info.destroys,
+                use_ability: None,
+                restricted: false,
+                collider_index: None,
+            })
+            .collect();
+        let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
+        crate::elevators::install_panels(&mut interactables, 1, panels, &use_ms);
+
+        let item = interactables
+            .iter()
+            .find(|it| it.name == want_title)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected interactable with .stb title {want_title:?} for {target_record} in area {area_id}"
+                )
+            });
+        assert_eq!(item.name, want_title);
+
+        let mut game = crate::config::new_game(false);
+        game.log.clear();
+        assert!(crate::elevators::ask(item.id));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(game);
+        app.insert_resource(crate::QuestIndex::default());
+        app.insert_resource(viewer::AreaPlay {
+            id: area_id.to_string(),
+            area,
+        });
+        app.insert_resource(viewer::SharedInstall(std::sync::Arc::new(
+            tor_vfs::Install::open(&root).expect("open SWTOR install"),
+        )));
+        app.insert_resource(viewer::SharedCatalog(std::sync::Arc::new(
+            swtor_world::catalog::PrototypeCatalog::with_abilities(&install),
+        )));
+        app.add_systems(Update, crate::elevators::open);
+        app.update();
+
+        let game = app.world().resource::<crate::Game>();
+        let went_line = game
+            .log
+            .iter()
+            .find(|l| l.starts_with(&format!("{want_title}: going to ")))
+            .cloned();
+        if let Some(line) = went_line {
+            let chosen_floor = line
+                .strip_prefix(&format!("{want_title}: going to "))
+                .unwrap();
+            let matches_stb = want_floors
+                .iter()
+                .any(|f| chosen_floor == f || chosen_floor.starts_with(&format!("{f} (")));
+            assert!(
+                matches_stb,
+                "expected openhero::elevators to resolve .stb floor name from {want_floors:?}, got {chosen_floor:?}"
+            );
+            eprintln!(
+                "=== TRACE R3: LIVE ELEVATOR PANELS === area={area_id} panel={target_record} title={want_title:?} -> {line:?}"
+            );
+            verified_area = Some(area_id);
+            break;
+        }
+    }
+    assert!(
+        verified_area.is_some(),
+        "expected at least one real area elevator panel to resolve .stb floor names via openhero::elevators"
+    );
+}
+
+#[test]
+fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let mut session = vendor::VendorSession::default();
+    let mut inv = inventory_ui::PlayerInventory::default();
+    let mut taxis = crate::taxi::Taxis::default();
+    taxis.set_credits(50_000);
+
+    // 1. Buyback eviction (>12 sold items) and clearing on switching vendors or closing.
+    let offer_item = flash_hud::panels::ItemEntry {
+        id: vendor::VENDOR_OFFER_ID_BASE | 1,
+        name: "Session Vest".into(),
+        icon: "icn_chest".into(),
+        quality: 3,
+        item_rating: 10,
+        armor_rating: 40,
+        owner_id: super::PLAYER_ID as u32,
+        equip_slot: Some(inventory_ui::SLOT_CHEST),
+        stack_count: 1,
+        is_consumable: false,
+    };
+    session.open = true;
+    session.vendor_record = "npc.test.vendor_a".into();
+    session.offers = vec![vendor::VendorOffer {
+        unique_id: 1,
+        ui_id: vendor::VENDOR_OFFER_ID_BASE | 1,
+        fqn: "itm.test.session_vest".into(),
+        item: offer_item,
+        buy_price: 400,
+        sell_value: 75,
+        armor_type: "Medium Armor".into(),
+        stack_size: 1,
+    }];
+
+    // Buy an item in this session (tracked in bought_this_session), plus sell 13 pre-existing items.
+    assert!(session.buy_offer(
+        vendor::VENDOR_OFFER_ID_BASE | 1,
+        1,
+        -1,
+        &mut inv,
+        &mut taxis,
+        None,
+        None,
+    ));
+    let bought_id = inv.bag[0].as_ref().unwrap().id;
+    assert_eq!(session.bought_this_session.get(&bought_id), Some(&400));
+
+    for i in 0..13 {
+        let slot = inv
+            .put_in_bag(
+                flash_hud::panels::ItemEntry {
+                    name: format!("Old Loot {i}"),
+                    quality: 2,
+                    item_rating: 5,
+                    stack_count: 1,
+                    ..Default::default()
+                },
+                Some(&format!("itm.test.old_{i}")),
+            )
+            .unwrap();
+        let id = inv.bag[slot as usize - 1].as_ref().unwrap().id;
+        assert!(
+            id > 50,
+            "runtime item IDs must not collide with 1..=50 slot indices"
+        );
+        inv.set_item_meta(id, 20, String::new());
+        assert!(session.sell_bag_item(id, &mut inv, &mut taxis, None));
+    }
+    assert_eq!(session.buyback.len(), vendor::MAX_BUYBACK);
+    assert_eq!(session.buyback[0].item.name, "Old Loot 12");
+    assert!(!session.buyback.iter().any(|b| b.item.name == "Old Loot 0"));
+
+    // Closing the vendor window clears buyback and bought_this_session.
+    let thread = flash_hud::HudThread::start(|| Err("headless".into()), 64, 64);
+    session.close(&thread);
+    assert!(!session.open);
+    assert!(session.buyback.is_empty());
+    assert!(session.bought_this_session.is_empty());
+
+    // Now that the session closed, selling the previously bought item pays sell_value (75)
+    // and enters buyback rather than refunding 400.
+    session.open = true;
+    let credits_before = taxis.credits();
+    assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, Some(&thread)));
+    assert_eq!(taxis.credits(), credits_before + 75);
+    assert_eq!(session.buyback.len(), 1);
+    assert_eq!(session.buyback[0].item.name, "Session Vest");
+
+    // Switching to a different vendor via open_npc clears buyback and bought_this_session.
+    if let Some(root) = tor_vfs::Install::find() {
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let other_npc = viewer::Npc {
+            name: "Other Vendor".into(),
+            record: "npc.location.tython.vendor.the_gnarls.vendor_weapons".into(),
+            position: [0, 0, 0],
+            conversation: None,
+            screen_name: Some("Weapons Vendor".into()),
+            phased_out: false,
+            vendor_packages: vec!["pkg.vendor.tier01.wpn.lightsabers".into()],
+            vendor_repair: true,
+        };
+        session.open_npc(
+            &other_npc,
+            1,
+            &install,
+            &catalog,
+            &inv,
+            taxis.credits(),
+            &thread,
+        );
+        assert!(session.open);
+        assert!(session.buyback.is_empty());
+        assert!(session.bought_this_session.is_empty());
+        assert!(!session.offers.is_empty());
+
+        // Live vendor stock scan performance: pre-filtering must cap decoded records well below 200k.
+        for (pkgs, level) in [
+            (vec!["pkg.vendor.tier01.armor.medium".to_string()], 1u8),
+            (
+                vec!["pkg.vendor.tier01.general.consumable".to_string()],
+                1u8,
+            ),
+            (vec!["pkg.vendor.tier05.armor.heavy".to_string()], 50u8),
+        ] {
+            let candidates = vendor::prefilter_vendor_fqns(&catalog, &pkgs, level);
+            assert!(
+                candidates.len() <= 64,
+                "prefilter exceeded candidate cap for {pkgs:?}: {}",
+                candidates.len()
+            );
+            let started = std::time::Instant::now();
+            let stock = vendor::resolve_stock_for_packages(&install, &catalog, &pkgs, level);
+            let elapsed = started.elapsed();
+            assert!(
+                !stock.is_empty(),
+                "expected stock for {pkgs:?} at level {level}"
+            );
+            assert!(
+                elapsed < std::time::Duration::from_secs(2),
+                "vendor stock resolve took too long ({elapsed:?}) for {pkgs:?}"
+            );
+            eprintln!(
+                "  perf prefilter {:?} lvl={}: {} candidates -> {} offers in {:.1}ms",
+                pkgs,
+                level,
+                candidates.len(),
+                stock.len(),
+                elapsed.as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
+#[test]
+fn challenger_r1_adaptive_armor_across_loadouts_and_equip_unequip_sync() {
+    let Some(root) = tor_vfs::Install::find() else {
+        eprintln!("skipping live adaptive armor probe: no SWTOR install found");
+        return;
+    };
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+
+    let adaptive_fqn = vec!["itm.custom.vanity.origin_story.tython.knight.armor_chest".to_string()];
+    let mut ratings_by_class = Vec::new();
+    for (label, loadout, disc) in [
+        ("Consular (Light)", 4usize, "telekinetics"),
+        ("Inquisitor (Light)", 6usize, "deception"),
+        ("Smuggler (Medium)", 5usize, "sharpshooter"),
+        ("Sentinel (Medium)", 0usize, "combat"),
+        ("Guardian (Heavy)", 0usize, "defense"),
+        ("Juggernaut (Heavy)", 2usize, "immortal"),
+    ] {
+        let weight = crate::armory::player_armor_weight(loadout, disc);
+        inventory_ui::set_player_armor_weight(weight);
+        let res = inventory_ui::items_with_meta_from_records(&install, &catalog, &adaptive_fqn)
+            .pop()
+            .flatten()
+            .expect("resolve adaptive chest");
+        assert_eq!(res.armor_type, "Adaptive Armor");
+        assert!(res.entry.armor_rating > 0, "{label} rating must be > 0");
+        ratings_by_class.push((label, weight, res.entry.armor_rating));
+    }
+    inventory_ui::set_player_armor_weight(0);
+
+    // Light (Consular == Inquisitor) < Medium (Smuggler == Sentinel) < Heavy (Guardian == Juggernaut).
+    assert_eq!(ratings_by_class[0].2, ratings_by_class[1].2);
+    assert_eq!(ratings_by_class[2].2, ratings_by_class[3].2);
+    assert_eq!(ratings_by_class[4].2, ratings_by_class[5].2);
+    assert!(
+        ratings_by_class[0].2 < ratings_by_class[2].2
+            && ratings_by_class[2].2 < ratings_by_class[4].2,
+        "expected Light < Medium < Heavy adaptive ratings: {ratings_by_class:?}"
+    );
+
+    // Equip -> unequip -> re-equip updates me.stats.armour accurately.
+    let mut inv = inventory_ui::PlayerInventory::default();
+    let mut game = crate::config::new_game(false);
+    let slot = inv
+        .add_item_to_bag(&install, &catalog, &adaptive_fqn[0])
+        .expect("add adaptive chest");
+    let item_id = inv.bag[(slot as usize) - 1].as_ref().unwrap().id;
+    assert!(matches!(
+        inv.use_item_by_id(item_id),
+        inventory_ui::UseItemOutcome::Equipped { .. }
+    ));
+    let equipped_rating = inv.total_armor_rating();
+    assert!(equipped_rating > 0);
+    crate::armory::sync_player_armor(&mut game, equipped_rating, 5);
+    let armed_armour = game.world.unit(viewer::PLAYER).unwrap().stats.armour;
+    assert!(armed_armour > 0);
+
+    assert!(matches!(
+        inv.use_item_by_id(item_id),
+        inventory_ui::UseItemOutcome::Unequipped { .. }
+    ));
+    crate::armory::sync_player_armor(&mut game, inv.total_armor_rating(), 5);
+    assert_eq!(game.world.unit(viewer::PLAYER).unwrap().stats.armour, 0);
+
+    assert!(matches!(
+        inv.use_item_by_id(item_id),
+        inventory_ui::UseItemOutcome::Equipped { .. }
+    ));
+    crate::armory::sync_player_armor(&mut game, inv.total_armor_rating(), 5);
+    assert_eq!(
+        game.world.unit(viewer::PLAYER).unwrap().stats.armour,
+        armed_armour
+    );
+}
+
+#[test]
+fn challenger_r2_reward_edge_cases_and_headless_grant() {
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _credits_guard = CreditsFileGuard::capture();
+
+    // 1. Multi-quantity non-stackable reward (max_stack=1, count=3) with bag_free==2 vs bag_free==3.
+    let mut pending = mission_reward::PendingRewards::default();
+    let non_stack = mission_reward::ResolvedRewardItem {
+        item_id: 0xe000_0000_0000_7777,
+        fqn: Some("itm.test.lockbox".into()),
+        ui_id: 0x7777,
+        name: "Lockbox".into(),
+        icon: "icn_box".into(),
+        quality: 3,
+        count: 3,
+        max_stack: 1,
+        is_provided: true,
+    };
+    assert_eq!(non_stack.slots_needed(), 3);
+    pending.enqueue(
+        mission_reward::PendingReward {
+            quest_id: 0xe000_0000_0000_8888,
+            ui_id: 0x8888,
+            title: "Three Boxes".into(),
+            description: String::new(),
+            level: 5,
+            credits: 100,
+            experience: 200,
+            image: String::new(),
+            light_points: 0,
+            dark_points: 0,
+            provided_items: vec![non_stack],
+            selectable_items: Vec::new(),
+        },
+        None,
+    );
+
+    let mut game = crate::config::new_game(false);
+    let mut inv = inventory_ui::PlayerInventory::default();
+    for slot in inv.bag.iter_mut().take(inv.bag_capacity - 2) {
+        *slot = Some(flash_hud::panels::ItemEntry::default());
+    }
+    assert_eq!(inv.bag_free(), 2);
+    assert!(!pending.accept_front(0x8888, 0, &mut game, &mut inv, None, None, None, None));
+    assert_eq!(pending.queue.len(), 1);
+    assert_eq!(inv.bag_free(), 2);
+
+    inv.bag[0] = None;
+    assert_eq!(inv.bag_free(), 3);
+    assert!(pending.accept_front(0x8888, 0, &mut game, &mut inv, None, None, None, None));
+    assert!(pending.queue.is_empty());
+    assert_eq!(inv.bag_free(), 0);
+
+    // 2. Empty reward (0 XP, 0 credits, 0 items after class filtering) must be dropped.
+    let mut empty_reward = mission_reward::PendingReward {
+        quest_id: 0xe000_0000_0000_9999,
+        ui_id: 0x9999,
+        title: "Empty".into(),
+        description: String::new(),
+        level: 1,
+        credits: 0,
+        experience: 0,
+        image: String::new(),
+        light_points: 100,
+        dark_points: 0,
+        provided_items: Vec::new(),
+        selectable_items: Vec::new(),
+    };
+    assert!(empty_reward.is_empty());
+    pending.enqueue(empty_reward.clone(), None);
+    assert!(pending.queue.is_empty());
+    empty_reward.credits = -10;
+    assert!(empty_reward.is_empty());
+
+    if let Some(root) = tor_vfs::Install::find() {
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+        let class_id = catalog.id_by_name(&install, "class.pc.jedi_knight");
+        // Find a real quest item restricted away from jedi_knight, or use live RewardTables
+        // on a mission whose items filter out for jedi_knight when credits=0 & xp=0.
+        if let Some(m) = missions.iter().find(|m| {
+            let items = missions.rewards.items(m.id);
+            let lvl = m.level.unwrap_or(1).max(1);
+            !items.is_empty()
+                && !items.iter().any(|it| {
+                    it.is_for(class_id, lvl, |c| {
+                        catalog
+                            .name_by_id(&install, c)
+                            .is_some_and(|n| n.ends_with("_dps_only"))
+                    })
+                })
+        }) {
+            let queued = crate::story::QueuedMissionReward {
+                quest_id: m.id,
+                title: m.label().to_string(),
+                description: String::new(),
+                level: m.level.unwrap_or(1).max(1) as u32,
+                credits: 0,
+                experience: 0,
+                image: String::new(),
+                light_points: 0,
+                dark_points: 0,
+            };
+            assert!(
+                mission_reward::resolve_queued_reward(
+                    queued,
+                    &missions.rewards,
+                    "jedi_knight",
+                    &install,
+                    &catalog,
+                )
+                .is_none(),
+                "quest with 0 XP, 0 credits, and 0 post-filter items must resolve to None"
+            );
+        }
+
+        // 3. FLASH_HUD_ACTIVE == false grants BOTH XP and credits immediately on completion.
+        let prev_hud = crate::story::flash_hud_active();
+        let _ = crate::story::take_queued_mission_rewards();
+        crate::story::set_flash_hud_active(false);
+        if let Some(m) = missions.iter().find(|m| {
+            !m.hidden
+                && m.credits_row.is_some()
+                && missions
+                    .rewards
+                    .experience(m.level.unwrap_or(1).max(1), m.difficulty)
+                    > 0
+                && crate::story::mission_credits_reward(m, &missions.rewards, 1) > 0
+        }) {
+            let mut g = crate::config::new_game(false);
+            g.player_level = m.level.unwrap_or(1).clamp(1, 50) as u8;
+            let xp_before = g.player_xp;
+            let lvl_before = g.player_level;
+            crate::story::complete_mission_reward(&mut g, m, &missions, (0, 0));
+            assert!(crate::story::take_queued_mission_rewards().is_empty());
+            assert!(g.player_xp > xp_before || g.player_level > lvl_before);
+            assert!(g.log.iter().any(|l| l.contains("credits: +")));
+        }
+        crate::story::set_flash_hud_active(prev_hud);
+    }
 }

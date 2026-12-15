@@ -873,6 +873,7 @@ pub struct ResolvedModel {
     pub ignore_external_projectors: bool,
     pub facing: bool,
     pub cast_shadows: bool,
+    pub critical: bool,
     pub color: Option<Curve<[f32; 4]>>,
     pub transformer: Option<ResolvedTransformer>,
     pub arc: Option<ResolvedArc>,
@@ -1148,6 +1149,7 @@ pub struct ResolvedFx {
     pub master_clone_start_delay: f32,
     pub master_clone_start_method: String,
     pub chained_multi_target: bool,
+    pub master_critical: bool,
     pub multi_target_mode: fxspec::MultiTargetBehavior,
     pub is_looping: bool,
     /// Forward launch offset in metres (from `epp` `projectileStartOffset`).
@@ -2682,6 +2684,7 @@ where
         master_clone_start_delay: xml.master_clone_start_delay,
         master_clone_start_method: xml.master_clone_start_method.clone(),
         chained_multi_target: xml.master_multi_target_chained,
+        master_critical: xml.master_critical,
         multi_target_mode: xml.multi_target_mode(),
         ..Default::default()
     };
@@ -3851,6 +3854,7 @@ where
             ignore_external_projectors: m.ignore_external_projectors,
             facing: m.facing,
             cast_shadows: m.cast_shadows,
+            critical: m.critical,
             color: m.color.clone(),
             transformer,
             arc,

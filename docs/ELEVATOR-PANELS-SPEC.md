@@ -160,10 +160,10 @@ The window draws one button per floor, in the order sent. The floor whose id equ
 
 ## 4. How OpenHero implements it
 
-- `swtor_world::elevators` reads the package table, a placeable's package id, the area's named markers, instance markers by id, and the positions of the floor panels. It also reads the three forms of a `Teleport To` target.
+- `swtor_world::elevators` reads the package table, a placeable's package id, the area's named markers, instance markers by id, and the positions of the floor panels. It also reads the three forms of a `Teleport To` target. It loads the floor name string table (`0x9256_9271_21c6_8bfb`) and the window title string table (`0xd2cc_99c2_1188_8025`) directly by archive hash, matching each id against the low 32 bits of each row id and rejecting empty or whitespace-only strings.
 - `swtor_world::hydra` reads the `not` field of a condition, and `test_condition` applies it to every test it can tell.
 - `swtor_world::map_notes` reads `mpnMetadataInt` and `mpnMetadataID` into each area note.
-- `openhero::elevators` makes each panel into an elevator when its package has two or more floors and its floor events move the player. It opens the HUD's window when the player uses one, and runs the floor event the player picks.
+- `openhero::elevators` makes each panel into an elevator when its package has two or more floors and its floor events move the player. It opens the HUD's window when the player uses one, and runs the floor event the player picks. It resolves the window title from `wnkDisplayNameStringID` in `0xd2cc_99c2_1188_8025`, falling back to the map note text and then the panel's record name. It resolves each floor label from `wnkDestinationNameStringIDs` in `0x9256_9271_21c6_8bfb`, falling back to the map page display name, then the destination area name, and finally "Floor" with the floor number. Duplicate floor labels within one panel receive a number suffix, and floor descriptions stay empty until their string table is found.
 
 A panel that is also an area exit becomes an elevator instead, so a shuttle with a package shows its stops in the window. A floor cannot be picked in these cases:
 
@@ -182,18 +182,19 @@ These 23 actions from the table above are logged and skipped: `=`, `Achievement 
 
 ### Unknown
 
-- The string table that holds the floor names, the floor descriptions and the window titles. The ids range from 1 to 10,054. They are not in any of the 96 tables the HUD names, not in `str.gui.elevator`, `str.sys.worldmap`, `str.mpn`, `str.plc`, `str.qst`, `str.cdx`, `str.tal`, `str.ach`, `str.npc` or `str.cnd`, and not at about 380 other guessed table paths.
+- The human-readable `.stb` filenames for the floor name table (`0x9256_9271_21c6_8bfb`) and the window title table (`0xd2cc_99c2_1188_8025`). Archive entry `0x9256_9271_21c6_8bfb` in `swtor_en-us_global_1.tor` holds 880 rows whose high 32 bits are `0x2f638` and whose low 32 bits match `wnkDestinationNameStringIDs`. Archive entry `0xd2cc_99c2_1188_8025` in `swtor_en-us_global_1.tor` holds 64 rows whose high 32 bits are `0x361bd` and whose low 32 bits match `wnkDisplayNameStringID`. Both entries are read by archive hash instead of filename.
+- The string table that holds floor descriptions (`wnkDestinationDescriptionStringIDs`). Its entries do not live in `0x9256_9271_21c6_8bfb`, where id `1` is `"Level 1"`, so OpenHero does not look up `wnkDestinationDescriptionStringIDs` in `0x9256_9271_21c6_8bfb` and leaves floor descriptions empty.
 - What the server sends as a floor's id. OpenHero sends the floor's number, from 1.
 
 ### Inferences
 
-- The order of the package's lists matches the numbers in the floor events' names. The census in section 1 shows 597 lifts where the counts agree, and the 48 that differ fit this rule as well. The floor names themselves cannot be checked while their string table is unknown.
+- The order of the package's lists matches the numbers in the floor events' names. The census in section 1 shows 597 lifts where the counts agree, and the 48 that differ fit this rule as well. The floor names resolved from `0x9256_9271_21c6_8bfb` align with that order.
 - The current floor is the floor whose destination panel is nearest the panel the player used. This is how OpenHero finds it, because its spawners do not keep their instance ids.
 - `Execute Hydra Script` does not pause the event that calls it. The shared `Fade_Out` event's waits add up to exactly 4 seconds, and the floor events wait exactly 4 seconds after starting it. This matches only if the two run side by side.
 - `Fade to Black` and `Fade from Black` do not pause the event. A `Wait` always follows them when the script needs the fade finished.
 - The arrival marker faces the way a spawner faces: along its placement rotation's negative Z axis.
 - The player cannot move from the moment a floor is picked until the floor event ends.
-- Because the floor names are unknown, OpenHero names the window after the elevator's map note, else after the panel's record. It names each floor after the map page its panel stands on, else, for a shuttle stop in another area, after that area. Two floors with the same name are numbered. A floor with no name gets "Floor" and its number.
+- When `wnkDisplayNameStringID` is absent from `0xd2cc_99c2_1188_8025`, OpenHero names the window after the elevator's map note, else after the panel's record. When `wnkDestinationNameStringIDs` is absent from `0x9256_9271_21c6_8bfb`, OpenHero names each floor after the map page its panel stands on, else, for a shuttle stop in another area, after that area. Two floors with the same name are numbered. A floor with no name gets "Floor" and its number.
 - A map note named by `Teleport To` gives only a position, so the player keeps their facing.
 - A "Has Tag" test is false for the player, who carries no tags in OpenHero. An "Is Faction" test compares the player's faction. Other named tests count as holding, as everywhere else in OpenHero.
 - A floor's mission note is the title of a held mission that the floor's event would advance by setting a quest variable.

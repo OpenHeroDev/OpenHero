@@ -427,6 +427,7 @@ impl RewardLooks {
                     } else {
                         0
                     },
+                    is_provided: item.is_provided,
                 })
             })
             .collect()
@@ -657,7 +658,7 @@ pub(super) struct SyncPanelsLocals {
 pub(super) fn sync_panels(
     overlay: Option<ResMut<Overlay>>,
     feed: Res<Feed>,
-    game: Res<crate::Game>,
+    mut game: ResMut<crate::Game>,
     walk: Res<crate::Walk>,
     area: Option<Res<viewer::AreaPlay>>,
     quest_index: Option<Res<crate::QuestIndex>>,
@@ -677,6 +678,10 @@ pub(super) fn sync_panels(
     // the first panel that opens already finds its data. This runs while the
     // HUD is still loading; the gear icons are resolved once, on a worker
     // (200-300 ms that were one frame), and kept.
+    inventory_ui::set_player_armor_weight(crate::armory::player_armor_weight(
+        game.menu.gameplay.loadout,
+        &game.menu.gameplay.discipline_label(),
+    ));
     if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
         if inventory.gear_icons.is_none() {
             let task = locals.icons_task.get_or_insert_with(|| {
@@ -1254,7 +1259,7 @@ pub(super) fn sync_panels(
         }
     }
 
-    if let Some(me) = game.world.unit(viewer::PLAYER) {
+    if game.world.unit(viewer::PLAYER).is_some() {
         let discipline = game.menu.gameplay.discipline_label();
         let loadout = game.menu.gameplay.loadout_name();
         let level = overlay.player_level.max(1);
@@ -1296,6 +1301,20 @@ pub(super) fn sync_panels(
         {
             inventory.dirty = true;
         }
+        let level_changed = overlay
+            .last_char_sheet_key
+            .as_ref()
+            .is_none_or(|k| k.0 != level);
+        let expected_armour =
+            sim::resolve::armour_reduction(i64::from(total_armor), i64::from(level.max(1)));
+        let armour_stale = game
+            .world
+            .unit(viewer::PLAYER)
+            .is_some_and(|u| u.stats.armour != expected_armour);
+        if inventory.dirty || level_changed || armour_stale {
+            crate::armory::sync_player_armor(&mut game, total_armor, level as u8);
+        }
+        let me = game.world.unit(viewer::PLAYER).unwrap();
         let cs_changed = inventory.dirty
             || match overlay.last_char_sheet_key.as_ref() {
                 Some(k) => {

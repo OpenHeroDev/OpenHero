@@ -229,18 +229,6 @@ pub(super) fn spawn_model_node(
     .entity;
     let _parent_ent = Some(node);
     let tf = Transform::IDENTITY;
-    if let Some(tr) = &m.transformer {
-        inst.transformers.push(ActiveTransformer {
-            entity: node,
-            tr: tr.clone(),
-            age: 0.0,
-            last_cycle: 0,
-            base_pos: Vec3::ZERO,
-            base_rot: Quat::IDENTITY,
-            base_scale: Vec3::ONE,
-            initialized: false,
-        });
-    }
     if m.ignore_external_projectors {
         commands.entity(node).insert(IgnoreExternalProjectors);
     }
@@ -694,19 +682,6 @@ pub(super) fn spawn_emitter_node(
         bodies,
         places,
     );
-    if let Some(tr) = &e.transformer {
-        // The transformer moves the emitter's node.
-        inst.transformers.push(ActiveTransformer {
-            entity: placed.entity,
-            tr: tr.clone(),
-            age: 0.0,
-            last_cycle: 0,
-            base_pos: Vec3::ZERO,
-            base_rot: Quat::IDENTITY,
-            base_scale: Vec3::ONE,
-            initialized: false,
-        });
-    }
     if !e.name.is_empty() {
         inst.events.push(FxEvent::Started(e.name.clone()));
     }

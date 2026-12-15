@@ -6,6 +6,7 @@
 //! events and window sizes, and takes the newest finished frame whenever it
 //! draws. A frame the host never took is simply replaced by the next one.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,10 @@ enum Command {
     MapInfo(crate::panels::MapInfo),
     CharSheet(crate::panels::CharacterSheetInfo),
     Item(crate::panels::ItemEntry),
+    ItemSellValue(u32, u32),
+    ItemArmorType(u32, String),
+    BuybackItems(HashSet<u32>),
+    VendorEnabled(bool),
     EquippedSlots(Vec<(u8, crate::panels::ItemEntry)>),
     Codex(
         Vec<crate::panels::CodexCategoryEntry>,
@@ -145,6 +150,11 @@ const TICK_GAP_MAX: Duration = Duration::from_millis(250);
 /// [`TICK_GAP_MIN`] and [`TICK_GAP_MAX`].
 fn next_tick_gap(movie: Duration) -> Duration {
     movie.clamp(TICK_GAP_MIN, TICK_GAP_MAX)
+}
+
+fn vendor_enabled_arg(args: &[Value]) -> bool {
+    matches!(args.first(), Some(Value::Bool(true)))
+        || matches!(args.first(), Some(Value::Number(n)) if *n != 0.0)
 }
 
 /// How long a press waits for the movie's own pick before it falls back to
@@ -487,6 +497,26 @@ impl HudThread {
     /// Register an item for `as.GetsItem` queries.
     pub fn set_item(&self, item: crate::panels::ItemEntry) {
         let _ = self.commands.send(Command::Item(item));
+    }
+
+    /// Record the sell value in credits for `getsItemCost`.
+    pub fn set_item_sell_value(&self, id: u32, sell_value: u32) {
+        let _ = self.commands.send(Command::ItemSellValue(id, sell_value));
+    }
+
+    /// Record the armor weight label for `getsItemArmorType`.
+    pub fn set_item_armor_type(&self, id: u32, armor_type: String) {
+        let _ = self.commands.send(Command::ItemArmorType(id, armor_type));
+    }
+
+    /// Replace the active buyback item ID set for `getsItemIsBuyBack`.
+    pub fn set_buyback_items(&self, ids: HashSet<u32>) {
+        let _ = self.commands.send(Command::BuybackItems(ids));
+    }
+
+    /// Update the cached vendor window open state answered by `guiIsVendorEnabled`.
+    pub fn set_vendor_open(&self, open: bool) {
+        let _ = self.commands.send(Command::VendorEnabled(open));
     }
 
     /// Update the live equipped player gear snapshot answered by `getsPlayerEquipmentSlots`.
@@ -942,10 +972,16 @@ fn run(
             }
             match cmd {
                 Ok(Command::Invoke(name, args)) => {
+                    if name == "onChangedGuiVendorEnabled" {
+                        hud.game().set_vendor_open(vendor_enabled_arg(&args));
+                    }
                     hud.invoke(&name, args);
                     discrete_event = true;
                 }
                 Ok(Command::Function(name, args)) => {
+                    if name == "onChangedGuiVendorEnabled" {
+                        hud.game().set_vendor_open(vendor_enabled_arg(&args));
+                    }
                     hud.invoke_function(&name, args);
                     discrete_event = true;
                 }
@@ -972,6 +1008,18 @@ fn run(
                 }
                 Ok(Command::Item(item)) => {
                     hud.set_item(item);
+                }
+                Ok(Command::ItemSellValue(id, sell_value)) => {
+                    hud.game().set_item_sell_value(id, sell_value);
+                }
+                Ok(Command::ItemArmorType(id, armor_type)) => {
+                    hud.game().set_item_armor_type(id, armor_type);
+                }
+                Ok(Command::BuybackItems(ids)) => {
+                    hud.game().set_buyback_items(ids);
+                }
+                Ok(Command::VendorEnabled(open)) => {
+                    hud.game().set_vendor_open(open);
                 }
                 Ok(Command::EquippedSlots(slots)) => {
                     hud.set_equipped_slots(slots);
@@ -1337,5 +1385,19 @@ fn run(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod vendor_tests {
+    use super::*;
+
+    #[test]
+    fn vendor_enabled_arg_parses_bool_and_number_arguments() {
+        assert!(vendor_enabled_arg(&[Value::Bool(true)]));
+        assert!(!vendor_enabled_arg(&[Value::Bool(false)]));
+        assert!(vendor_enabled_arg(&[Value::Number(1.0)]));
+        assert!(!vendor_enabled_arg(&[Value::Number(0.0)]));
+        assert!(!vendor_enabled_arg(&[]));
     }
 }

@@ -1,0 +1,1194 @@
+//! SWTOR Vendor Window (`VendorWindow`) stock resolution, buying, selling,
+//! sell-junk, and buyback state and AS2 synchronization.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::prelude::*;
+use flash_hud::panels::{ItemEntry, item_slot_tuple};
+use flash_hud::{HudThread, Value};
+use viewer::tune::Tunable as _;
+
+use super::inventory_ui::{self, PlayerInventory};
+use crate::loot_tables::QUALITY_CHEAP;
+
+/// Non-colliding `GameData` UI ID base for vendor offers (`0x5000_0000`).
+pub(crate) const VENDOR_OFFER_ID_BASE: u32 = 0x5000_0000;
+/// Non-colliding `GameData` UI ID base for vendor buyback slots (`0x5800_0000`).
+pub(crate) const VENDOR_BUYBACK_ID_BASE: u32 = 0x5800_0000;
+/// Maximum number of items kept in the vendor buyback tab.
+pub(crate) const MAX_BUYBACK: usize = 12;
+/// Maximum number of offers resolved for a single vendor.
+const MAX_OFFERS: usize = 24;
+/// Maximum FQN candidates decoded per vendor stock resolution.
+const MAX_DECODE_CANDIDATES: usize = 64;
+
+const ARMOR_SLOTS: &[&str] = &["chest", "feet", "hands", "head", "legs", "waist", "wrists"];
+const WEAPON_KINDS: &[&str] = &[
+    "blaster",
+    "cannon",
+    "rifle",
+    "rifle_sniper",
+    "shotgun",
+    "vibroblade",
+    "vibroknife",
+    "electrostaff",
+    "focus",
+    "generator",
+    "shield",
+    "mdps1",
+    "cdps1",
+    "lightsaber",
+    "polesaber",
+];
+
+#[derive(Debug, Clone)]
+pub(crate) struct VendorOffer {
+    pub unique_id: u32,
+    pub ui_id: u32,
+    pub fqn: String,
+    pub item: ItemEntry,
+    pub buy_price: u32,
+    pub sell_value: u32,
+    pub armor_type: String,
+    pub stack_size: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BuybackEntry {
+    pub item: ItemEntry,
+    pub record: Option<String>,
+    pub price: u32,
+    pub sell_value: u32,
+    pub armor_type: String,
+}
+
+/// Active vendor window state and per-package stock cache.
+#[derive(Resource, Default)]
+pub(crate) struct VendorSession {
+    pub open: bool,
+    pub vendor_record: String,
+    pub vendor_name: String,
+    pub vendor_pos: [i32; 3],
+    pub can_repair: bool,
+    pub offers: Vec<VendorOffer>,
+    pub buyback: Vec<BuybackEntry>,
+    /// Bag `item.id -> purchase_price` for full-price non-buyback refunds during
+    /// the current open session.
+    pub bought_this_session: HashMap<u32, u32>,
+    last_buyback_ids: Vec<u32>,
+    stock_cache: HashMap<(Vec<String>, u8), Vec<VendorOffer>>,
+}
+
+/// Extracts `.level_NNN` from an item FQN without touching GOM fields.
+fn fqn_level(fqn: &str) -> Option<u32> {
+    let idx = fqn.find(".level_")?;
+    let rest = &fqn[idx + ".level_".len()..];
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits == 0 {
+        return None;
+    }
+    rest[..digits].parse::<u32>().ok()
+}
+
+/// Computes `(buy_price, sell_value)` from decoded item metadata.
+pub(crate) fn compute_prices(
+    raw_value: u32,
+    item_rating: u32,
+    quality: u32,
+    sell_value: u32,
+) -> (u32, u32) {
+    let buy_price = if raw_value > 0 {
+        raw_value.max(10).saturating_mul(4)
+    } else {
+        (item_rating
+            .saturating_mul(quality.max(1))
+            .saturating_mul(15))
+        .max(25)
+    };
+    (buy_price.max(sell_value), sell_value)
+}
+
+#[derive(Default)]
+struct PackageIntent {
+    is_starter: bool,
+    want_light: bool,
+    want_medium: bool,
+    want_heavy: bool,
+    want_any_armor: bool,
+    want_weapons: bool,
+    want_med: bool,
+    want_general: bool,
+}
+
+impl PackageIntent {
+    fn from_packages(packages: &[String]) -> Self {
+        let mut out = Self::default();
+        for raw in packages {
+            let p = raw.to_ascii_lowercase();
+            if p.contains("tier01") {
+                out.is_starter = true;
+            }
+            if p.contains("armor.light") || p.ends_with(".light") {
+                out.want_light = true;
+            } else if p.contains("armor.medium") || p.ends_with(".medium") {
+                out.want_medium = true;
+            } else if p.contains("armor.heavy") || p.ends_with(".heavy") {
+                out.want_heavy = true;
+            } else if p.contains("armor") {
+                out.want_any_armor = true;
+            }
+            if p.contains("weapon")
+                || p.contains("saber")
+                || p.contains("blaster")
+                || p.contains("armstech")
+            {
+                out.want_weapons = true;
+            }
+            if p.contains("med_center")
+                || p.contains("medical")
+                || p.contains("medpac")
+                || p.contains("stim")
+            {
+                out.want_med = true;
+            }
+            if p.contains("general") || p.contains("cantina") || p.contains("specialty") {
+                out.want_general = true;
+            }
+        }
+        if !out.want_light
+            && !out.want_medium
+            && !out.want_heavy
+            && !out.want_any_armor
+            && !out.want_weapons
+            && !out.want_med
+        {
+            out.want_general = true;
+        }
+        out
+    }
+
+    fn want_armor(&self) -> bool {
+        self.want_light || self.want_medium || self.want_heavy || self.want_any_armor
+    }
+
+    fn matches_random_fqn(&self, fqn: &str) -> bool {
+        let Some(rest) = fqn.strip_prefix("itm.eq.random.") else {
+            return false;
+        };
+        if rest.ends_with("_bol") || rest.contains(".artifact.") {
+            return false;
+        }
+        let mut parts = rest.split('.');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        if ARMOR_SLOTS.contains(&first) {
+            if !self.want_armor() && !self.want_general {
+                return false;
+            }
+            let Some(weight) = parts.next() else {
+                return false;
+            };
+            if self.want_any_armor || self.want_general {
+                return matches!(weight, "light" | "medium" | "heavy");
+            }
+            return (self.want_light && weight == "light")
+                || (self.want_medium && weight == "medium")
+                || (self.want_heavy && weight == "heavy");
+        }
+        if WEAPON_KINDS.contains(&first) {
+            return self.want_weapons || self.want_general;
+        }
+        false
+    }
+}
+
+/// Pre-filters `PrototypeCatalog` item FQNs by package category and level before
+/// decoding GOM fields so opening a vendor never scans all 200k+ items.
+pub(crate) fn prefilter_vendor_fqns(
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    packages: &[String],
+    player_level: u8,
+) -> Vec<String> {
+    let intent = PackageIntent::from_packages(packages);
+    let min_level = if intent.is_starter {
+        1
+    } else {
+        u32::from(player_level.max(1)).saturating_sub(4).max(1)
+    };
+    let max_level = if intent.is_starter {
+        10
+    } else {
+        u32::from(player_level.max(1)) + 2
+    };
+
+    let level_ok = |fqn: &str| match fqn_level(fqn) {
+        Some(lvl) => (min_level..=max_level).contains(&lvl),
+        None => intent.is_starter,
+    };
+
+    let mut armor_or_general = Vec::new();
+    let mut weapons = Vec::new();
+    let mut consumables = Vec::new();
+
+    if intent.want_med || intent.want_general {
+        for prefix in ["itm.potion.", "itm.gen."] {
+            for fqn in catalog.names_starting_with(prefix) {
+                let lower = fqn.to_ascii_lowercase();
+                if lower.ends_with("_bol") || lower.contains(".quest.") {
+                    continue;
+                }
+                if intent.want_med
+                    && !(lower.contains("medpac")
+                        || lower.contains("stim")
+                        || lower.contains("adrenal")
+                        || lower.contains("potion"))
+                {
+                    continue;
+                }
+                if level_ok(&fqn) {
+                    consumables.push(fqn);
+                }
+            }
+        }
+    }
+
+    if intent.want_armor() || intent.want_weapons || intent.want_general || consumables.is_empty() {
+        for fqn in catalog.names_starting_with("itm.eq.random.") {
+            if !level_ok(&fqn) {
+                continue;
+            }
+            if intent.matches_random_fqn(&fqn) {
+                let is_weapon = fqn
+                    .strip_prefix("itm.eq.random.")
+                    .and_then(|r| r.split('.').next())
+                    .is_some_and(|k| WEAPON_KINDS.contains(&k));
+                if is_weapon {
+                    weapons.push(fqn);
+                } else {
+                    armor_or_general.push(fqn);
+                }
+            }
+        }
+    }
+
+    if intent.want_weapons || intent.want_general || (intent.want_med && consumables.is_empty()) {
+        for fqn in catalog.names_starting_with("itm.gen.quest.starting_items.") {
+            if !fqn.ends_with("_bol") {
+                weapons.push(fqn);
+            }
+        }
+    }
+    if intent.want_armor() || intent.want_general || (intent.want_med && consumables.is_empty()) {
+        for fqn in catalog.names_starting_with("itm.custom.vanity.origin_story.") {
+            if !fqn.ends_with("_bol") {
+                armor_or_general.push(fqn);
+            }
+        }
+    }
+
+    // Spread candidates across slots and categories before capping decode count
+    // so armor vendors get all slots and general vendors get both weapons and gear.
+    armor_or_general.sort();
+    armor_or_general.dedup();
+    weapons.sort();
+    weapons.dedup();
+    consumables.sort();
+    consumables.dedup();
+
+    // Order random armor by (level, rarity, fqn) and diversify across slots.
+    let diversify_armor = |list: Vec<String>| -> Vec<String> {
+        let mut by_slot: HashMap<String, Vec<String>> = HashMap::new();
+        for fqn in list {
+            let key = fqn
+                .strip_prefix("itm.eq.random.")
+                .and_then(|r| r.split('.').next())
+                .unwrap_or("other")
+                .to_string();
+            by_slot.entry(key).or_default().push(fqn);
+        }
+        let mut slots: Vec<String> = by_slot.keys().cloned().collect();
+        slots.sort();
+        let mut out = Vec::new();
+        let mut idx = 0usize;
+        loop {
+            let mut progressed = false;
+            for slot in &slots {
+                if let Some(item) = by_slot.get(slot).and_then(|v| v.get(idx)) {
+                    out.push(item.clone());
+                    progressed = true;
+                }
+            }
+            if !progressed || out.len() >= MAX_DECODE_CANDIDATES {
+                break;
+            }
+            idx += 1;
+        }
+        out
+    };
+
+    let diversified_armor = diversify_armor(armor_or_general);
+
+    let mut combined = Vec::new();
+    let max_len = diversified_armor
+        .len()
+        .max(weapons.len())
+        .max(consumables.len());
+    for i in 0..max_len {
+        if let Some(c) = consumables.get(i) {
+            combined.push(c.clone());
+        }
+        if let Some(w) = weapons.get(i) {
+            combined.push(w.clone());
+        }
+        if let Some(a) = diversified_armor.get(i) {
+            combined.push(a.clone());
+        }
+        if combined.len() >= MAX_DECODE_CANDIDATES {
+            break;
+        }
+    }
+
+    // Fallback when a specialized package (e.g. med_center) had no indexed
+    // potion/consumable names in the catalog.
+    if combined.is_empty() {
+        for fqn in catalog.names_starting_with("itm.eq.random.") {
+            if level_ok(&fqn) && !fqn.ends_with("_bol") {
+                combined.push(fqn);
+                if combined.len() >= MAX_DECODE_CANDIDATES {
+                    break;
+                }
+            }
+        }
+    }
+
+    combined.truncate(MAX_DECODE_CANDIDATES);
+    combined
+}
+
+/// Resolves deterministic vendor stock from `.tor` records for `packages`.
+pub(crate) fn resolve_stock_for_packages(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    packages: &[String],
+    player_level: u8,
+) -> Vec<VendorOffer> {
+    let intent = PackageIntent::from_packages(packages);
+    let min_level = if intent.is_starter {
+        1
+    } else {
+        u32::from(player_level.max(1)).saturating_sub(4).max(1)
+    };
+    let max_level = if intent.is_starter {
+        10
+    } else {
+        u32::from(player_level.max(1)) + 2
+    };
+
+    let candidates = prefilter_vendor_fqns(catalog, packages, player_level);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let resolved = inventory_ui::items_with_meta_from_records(install, catalog, &candidates);
+    let mut offers = Vec::new();
+    for (fqn, maybe) in candidates.into_iter().zip(resolved) {
+        let Some(res) = maybe else {
+            continue;
+        };
+        if res.entry.name.is_empty() || res.entry.icon.is_empty() {
+            continue;
+        }
+        if res.base_level < min_level || res.base_level > max_level {
+            continue;
+        }
+        let unique_id = (offers.len() + 1) as u32;
+        let ui_id = VENDOR_OFFER_ID_BASE | unique_id;
+        let (buy_price, sell_value) = compute_prices(
+            res.raw_value,
+            res.entry.item_rating,
+            res.entry.quality,
+            res.sell_value,
+        );
+        let mut item = res.entry;
+        item.id = ui_id;
+        offers.push(VendorOffer {
+            unique_id,
+            ui_id,
+            fqn,
+            item,
+            buy_price,
+            sell_value,
+            armor_type: res.armor_type,
+            stack_size: res.stack_size.max(1),
+        });
+        if offers.len() >= MAX_OFFERS {
+            break;
+        }
+    }
+    offers
+}
+
+/// Builds the 21-arg-per-item `onChangedVendorItems` payload (17 base args + 1 currency * 4).
+pub(crate) fn build_vendor_items_args(offers: &[VendorOffer], credits: i64) -> Vec<Value> {
+    let mut out = Vec::with_capacity(offers.len() * 21);
+    for offer in offers {
+        let affordable = credits >= i64::from(offer.buy_price);
+        out.push(Value::Number(f64::from(offer.ui_id))); // 1. itemSpec
+        out.push(Value::Number(f64::from(offer.unique_id))); // 2. uniqueID
+        out.push(Value::String(offer.item.name.clone())); // 3. itemName
+        out.push(Value::String(offer.item.icon.clone())); // 4. itemIcon
+        out.push(Value::Number(f64::from(offer.item.quality))); // 5. itemQuality
+        out.push(Value::Number(f64::from(offer.stack_size.max(1)))); // 6. itemStackSize
+        out.push(Value::Bool(affordable)); // 7. itemAffordable
+        out.push(Value::Number(0.0)); // 8. disciplineOne
+        out.push(Value::Bool(false)); // 9. matchesDisciplineOne
+        out.push(Value::Number(0.0)); // 10. disciplineTwo
+        out.push(Value::Bool(false)); // 11. matchesDisciplineTwo
+        out.push(Value::Number(0.0)); // 12. disciplineThree
+        out.push(Value::Bool(false)); // 13. matchesDisciplineThree
+        out.push(Value::Bool(true)); // 14. itemUseable
+        out.push(Value::Bool(true)); // 15. meetsVendorItemConditional
+        out.push(Value::String(String::new())); // 16. vendorItemConditionalString
+        out.push(Value::Number(1.0)); // 17. numCurrencies
+        // Currency 0: [price, currencyName, iconName, meetsRequirements]
+        out.push(Value::Number(f64::from(offer.buy_price)));
+        out.push(Value::String("Credits".into()));
+        out.push(Value::String("credits".into()));
+        out.push(Value::Bool(affordable));
+    }
+    out
+}
+
+fn has_junk(inventory: &PlayerInventory) -> bool {
+    inventory
+        .bag
+        .iter()
+        .take(inventory.bag_capacity.min(inventory_ui::BAG_STORAGE))
+        .flatten()
+        .any(|it| it.quality <= QUALITY_CHEAP)
+}
+
+fn emit_chat(thread: Option<&HudThread>, color: u32, text: String) {
+    if let Some(t) = thread {
+        t.invoke(
+            "addChatMessage",
+            vec![
+                Value::Number(0.0),
+                Value::Number(f64::from(color)),
+                Value::String(text),
+            ],
+        );
+    }
+}
+
+fn emit_money(thread: Option<&HudThread>, credits: i64) {
+    if let Some(t) = thread {
+        t.invoke(
+            "setPlayerMoney",
+            vec![
+                Value::String(crate::taxi::credits_text(credits)),
+                Value::Number(credits as f64),
+            ],
+        );
+    }
+}
+
+impl VendorSession {
+    pub(crate) fn is_buyback_ui_id(&self, id: u32) -> bool {
+        (0..self.buyback.len()).any(|idx| (VENDOR_BUYBACK_ID_BASE | idx as u32) == id)
+    }
+
+    pub(crate) fn find_offer(&self, id: u32) -> Option<&VendorOffer> {
+        self.offers
+            .iter()
+            .find(|o| o.ui_id == id || o.unique_id == id)
+    }
+
+    pub(crate) fn find_buyback(&self, ui_id: u32) -> Option<ItemEntry> {
+        let idx =
+            (0..self.buyback.len()).find(|&i| (VENDOR_BUYBACK_ID_BASE | i as u32) == ui_id)?;
+        let mut item = self.buyback[idx].item.clone();
+        item.id = ui_id;
+        Some(item)
+    }
+
+    fn sync_buyback_hud(&mut self, thread: Option<&HudThread>) {
+        let Some(thread) = thread else {
+            return;
+        };
+        let prev_ids = std::mem::take(&mut self.last_buyback_ids);
+        for (slot, old_id) in prev_ids.into_iter().enumerate() {
+            thread.invoke(
+                "onChangedVendorBuybackSlot",
+                vec![
+                    Value::Number(slot as f64),
+                    Value::Number(0.0),
+                    Value::Number(f64::from(old_id)),
+                ],
+            );
+        }
+        let mut new_ids = HashSet::new();
+        let mut ordered = Vec::with_capacity(self.buyback.len());
+        for (idx, entry) in self.buyback.iter().enumerate() {
+            let ui_id = VENDOR_BUYBACK_ID_BASE | (idx as u32);
+            let mut ui_item = entry.item.clone();
+            ui_item.id = ui_id;
+            thread.set_item(ui_item.clone());
+            thread.set_item_sell_value(ui_id, entry.price);
+            thread.set_item_armor_type(ui_id, entry.armor_type.clone());
+            thread.invoke(
+                "onChangedVendorBuybackSlot",
+                item_slot_tuple(idx as u8, &ui_item).to_vec(),
+            );
+            new_ids.insert(ui_id);
+            ordered.push(ui_id);
+        }
+        thread.set_buyback_items(new_ids);
+        self.last_buyback_ids = ordered;
+    }
+
+    fn refresh_hud_after_trade(
+        &mut self,
+        inventory: &PlayerInventory,
+        credits: i64,
+        thread: Option<&HudThread>,
+    ) {
+        emit_money(thread, credits);
+        if let Some(t) = thread {
+            t.invoke(
+                "onChangedVendorItems",
+                build_vendor_items_args(&self.offers, credits),
+            );
+            t.invoke(
+                "setVendorCanSellJunk",
+                vec![Value::Bool(has_junk(inventory))],
+            );
+        }
+    }
+
+    /// Opens the vendor window for `npc`, resolving and caching stock if needed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_npc(
+        &mut self,
+        npc: &viewer::Npc,
+        player_level: u8,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+        inventory: &PlayerInventory,
+        credits: i64,
+        thread: &HudThread,
+    ) {
+        let mut sorted_pkgs = npc.vendor_packages.clone();
+        sorted_pkgs.sort();
+        let is_starter = sorted_pkgs
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains("tier01"));
+        let bucket = if is_starter { 0 } else { player_level.max(1) };
+        let cache_key = (sorted_pkgs, bucket);
+        let offers = self
+            .stock_cache
+            .entry(cache_key)
+            .or_insert_with(|| {
+                resolve_stock_for_packages(install, catalog, &npc.vendor_packages, player_level)
+            })
+            .clone();
+
+        let same_vendor = self.open && self.vendor_record == npc.record;
+        if !same_vendor {
+            self.buyback.clear();
+            self.bought_this_session.clear();
+            self.sync_buyback_hud(Some(thread));
+        }
+
+        self.open = true;
+        self.vendor_record = npc.record.clone();
+        self.vendor_name = npc
+            .screen_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| npc.name.clone());
+        self.vendor_pos = npc.position;
+        self.can_repair = npc.vendor_repair;
+        self.offers = offers;
+
+        for offer in &self.offers {
+            thread.set_item(offer.item.clone());
+            thread.set_item_sell_value(offer.ui_id, offer.sell_value);
+            thread.set_item_armor_type(offer.ui_id, offer.armor_type.clone());
+        }
+
+        thread.invoke(
+            "setVendorName",
+            vec![Value::String(self.vendor_name.clone())],
+        );
+        thread.invoke("setVendorCanRepair", vec![Value::Bool(self.can_repair)]);
+        thread.invoke(
+            "setVendorCanSellJunk",
+            vec![Value::Bool(has_junk(inventory))],
+        );
+        thread.invoke(
+            "setVendorNormalPricingPaidPermission",
+            vec![Value::Bool(true)],
+        );
+        thread.invoke(
+            "onChangedVendorItems",
+            build_vendor_items_args(&self.offers, credits),
+        );
+        emit_money(Some(thread), credits);
+        thread.invoke("onChangedGuiVendorEnabled", vec![Value::Bool(true)]);
+        thread.set_vendor_open(true);
+    }
+
+    /// Closes the vendor window and clears session-scoped buyback/refund state.
+    pub(crate) fn close(&mut self, thread: &HudThread) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        self.buyback.clear();
+        self.bought_this_session.clear();
+        self.sync_buyback_hud(Some(thread));
+        thread.invoke("onChangedGuiVendorEnabled", vec![Value::Bool(false)]);
+        thread.set_vendor_open(false);
+    }
+
+    /// Buys a vendor offer into a free (or requested empty) bag slot.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn buy_offer(
+        &mut self,
+        item_spec: u32,
+        unique_id: u32,
+        target_slot: i32,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+        install: Option<&tor_vfs::Install>,
+    ) -> bool {
+        if !self.open {
+            return false;
+        }
+        let Some(offer) = self
+            .offers
+            .iter()
+            .find(|o| o.ui_id == item_spec || o.unique_id == unique_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if taxis.credits() < i64::from(offer.buy_price) {
+            emit_chat(thread, 0xFF6666, "Insufficient Credits".into());
+            return false;
+        }
+        let mut item = offer.item.clone();
+        item.id = 0;
+        item.stack_count = 1;
+        let placed_slot = if target_slot >= 1 {
+            inventory.put_in_bag_at(target_slot, item, Some(&offer.fqn))
+        } else {
+            inventory.put_in_bag(item, Some(&offer.fqn))
+        };
+        let Some(slot_num) = placed_slot else {
+            emit_chat(thread, 0xFF6666, inventory_ui::inventory_full_text(install));
+            return false;
+        };
+        let assigned_id = inventory.bag[(slot_num as usize) - 1]
+            .as_ref()
+            .map(|it| it.id)
+            .unwrap_or(0);
+        if assigned_id != 0 {
+            inventory.set_item_meta(assigned_id, offer.sell_value, offer.armor_type.clone());
+            self.bought_this_session
+                .insert(assigned_id, offer.buy_price);
+        }
+        let next_credits = taxis.credits() - i64::from(offer.buy_price);
+        taxis.set_credits(next_credits);
+        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!(
+                "Purchased {} for {} credits.",
+                offer.item.name, offer.buy_price
+            ),
+        );
+        true
+    }
+
+    /// Sells a bag item strictly matching `item_id`. Items bought during the
+    /// same open session refund their full purchase price without entering buyback.
+    pub(crate) fn sell_bag_item(
+        &mut self,
+        item_id: u32,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+    ) -> bool {
+        if !self.open {
+            return false;
+        }
+        let Some(idx) = inventory
+            .bag
+            .iter()
+            .take(inventory.bag_capacity.min(inventory_ui::BAG_STORAGE))
+            .position(|slot| slot.as_ref().is_some_and(|it| it.id == item_id))
+        else {
+            return false;
+        };
+        let Some(item) = inventory.bag[idx].take() else {
+            return false;
+        };
+        let unit_sell = inventory.sell_value_of(&item);
+        let record = inventory.item_records.remove(&item_id);
+        inventory.item_sell_values.remove(&item_id);
+        let armor_type = inventory
+            .item_armor_types
+            .remove(&item_id)
+            .unwrap_or_default();
+
+        let gained = if let Some(refund) = self.bought_this_session.remove(&item_id) {
+            i64::from(refund)
+        } else {
+            let total = unit_sell.saturating_mul(item.stack_count.max(1));
+            self.buyback.insert(
+                0,
+                BuybackEntry {
+                    item: item.clone(),
+                    record,
+                    price: total,
+                    sell_value: unit_sell,
+                    armor_type,
+                },
+            );
+            self.buyback.truncate(MAX_BUYBACK);
+            i64::from(total)
+        };
+
+        inventory.dirty = true;
+        let next_credits = taxis.credits().saturating_add(gained);
+        taxis.set_credits(next_credits);
+        self.sync_buyback_hud(thread);
+        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!("Sold {} for {gained} credits.", item.name),
+        );
+        true
+    }
+
+    /// Sells all grey junk (`quality <= 1`) items in the bag at once.
+    pub(crate) fn sell_junk(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+    ) -> u32 {
+        if !self.open {
+            return 0;
+        }
+        let limit = inventory.bag_capacity.min(inventory_ui::BAG_STORAGE);
+        let mut sold_count = 0u32;
+        let mut total_credits = 0i64;
+        for idx in 0..limit {
+            let is_junk = inventory.bag[idx]
+                .as_ref()
+                .is_some_and(|it| it.quality <= QUALITY_CHEAP);
+            if !is_junk {
+                continue;
+            }
+            let Some(item) = inventory.bag[idx].take() else {
+                continue;
+            };
+            let unit_sell = inventory.sell_value_of(&item);
+            let record = inventory.item_records.remove(&item.id);
+            inventory.item_sell_values.remove(&item.id);
+            let armor_type = inventory
+                .item_armor_types
+                .remove(&item.id)
+                .unwrap_or_default();
+            let gained = if let Some(refund) = self.bought_this_session.remove(&item.id) {
+                refund
+            } else {
+                let price = unit_sell.saturating_mul(item.stack_count.max(1));
+                self.buyback.insert(
+                    0,
+                    BuybackEntry {
+                        item,
+                        record,
+                        price,
+                        sell_value: unit_sell,
+                        armor_type,
+                    },
+                );
+                self.buyback.truncate(MAX_BUYBACK);
+                price
+            };
+            total_credits = total_credits.saturating_add(i64::from(gained));
+            sold_count += 1;
+        }
+        if sold_count == 0 {
+            return 0;
+        }
+        inventory.dirty = true;
+        let next_credits = taxis.credits().saturating_add(total_credits);
+        taxis.set_credits(next_credits);
+        self.sync_buyback_hud(thread);
+        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!("Sold {sold_count} junk item(s) for {total_credits} credits."),
+        );
+        sold_count
+    }
+
+    /// Buys back an item from the buyback tab by its `VENDOR_BUYBACK_ID_BASE | slot` UI ID.
+    pub(crate) fn buyback_item(
+        &mut self,
+        buyback_ui_id: u32,
+        target_slot: i32,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+        install: Option<&tor_vfs::Install>,
+    ) -> bool {
+        if !self.open {
+            return false;
+        }
+        let Some(slot_idx) =
+            (0..self.buyback.len()).find(|&i| (VENDOR_BUYBACK_ID_BASE | i as u32) == buyback_ui_id)
+        else {
+            return false;
+        };
+        let price = self.buyback[slot_idx].price;
+        if taxis.credits() < i64::from(price) {
+            emit_chat(thread, 0xFF6666, "Insufficient Credits".into());
+            return false;
+        }
+        let entry = &self.buyback[slot_idx];
+        let placed_slot = if target_slot >= 1 {
+            inventory.put_in_bag_at(target_slot, entry.item.clone(), entry.record.as_deref())
+        } else {
+            inventory.put_in_bag(entry.item.clone(), entry.record.as_deref())
+        };
+        let Some(bag_slot) = placed_slot else {
+            emit_chat(thread, 0xFF6666, inventory_ui::inventory_full_text(install));
+            return false;
+        };
+        let entry = self.buyback.remove(slot_idx);
+        let assigned_id = inventory.bag[(bag_slot as usize) - 1]
+            .as_ref()
+            .map(|it| it.id)
+            .unwrap_or(0);
+        if assigned_id != 0 {
+            inventory.set_item_meta(assigned_id, entry.sell_value, entry.armor_type);
+        }
+        let next_credits = taxis.credits() - i64::from(price);
+        taxis.set_credits(next_credits);
+        self.sync_buyback_hud(thread);
+        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!("Bought back {} for {price} credits.", entry.item.name),
+        );
+        true
+    }
+}
+
+/// Opens a requested vendor NPC and closes an open vendor if the player walks out of range.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sync(
+    overlay: Option<ResMut<super::Overlay>>,
+    mut vendor: ResMut<VendorSession>,
+    game: Res<crate::Game>,
+    inventory: Res<PlayerInventory>,
+    mut taxis: Option<ResMut<crate::taxi::Taxis>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+) {
+    let Some(overlay) = overlay else { return };
+    if let Some(npc) = crate::combat_input::take_vendor_open()
+        && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
+    {
+        let credits = taxis
+            .as_deref()
+            .map_or(crate::taxi::START_CREDITS, |t| t.credits());
+        vendor.open_npc(
+            &npc,
+            game.player_level,
+            &inst.0,
+            &cat.0,
+            &inventory,
+            credits,
+            &overlay.thread,
+        );
+    }
+
+    if !vendor.open {
+        return;
+    }
+
+    let close_for_distance = match game.world.unit(viewer::PLAYER) {
+        Some(me) => {
+            let max_reach = viewer::tune::Talk::current().interact_reach + 1.5;
+            let dist = viewer::to_bevy(me.position).distance(viewer::to_bevy(vendor.vendor_pos));
+            dist > max_reach
+        }
+        None => true,
+    };
+    if close_for_distance || game.talk.is_some() || crate::charselect::active() {
+        vendor.close(&overlay.thread);
+    }
+    let _ = &mut taxis;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taxi::Taxis;
+
+    fn sample_offer(unique_id: u32, name: &str, buy_price: u32, sell_value: u32) -> VendorOffer {
+        let ui_id = VENDOR_OFFER_ID_BASE | unique_id;
+        VendorOffer {
+            unique_id,
+            ui_id,
+            fqn: format!("itm.test.{name}"),
+            item: ItemEntry {
+                id: ui_id,
+                name: name.into(),
+                icon: "icn_chest".into(),
+                quality: 3,
+                item_rating: 10,
+                armor_rating: 25,
+                owner_id: super::super::PLAYER_ID as u32,
+                equip_slot: Some(inventory_ui::SLOT_CHEST),
+                stack_count: 1,
+                is_consumable: false,
+            },
+            buy_price,
+            sell_value,
+            armor_type: "Medium Armor".into(),
+            stack_size: 1,
+        }
+    }
+
+    fn open_session(offers: Vec<VendorOffer>) -> VendorSession {
+        VendorSession {
+            open: true,
+            vendor_record: "npc.test.vendor".into(),
+            vendor_name: "Test Vendor".into(),
+            vendor_pos: [0, 0, 0],
+            can_repair: true,
+            offers,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn buy_deducts_credits_adds_fresh_bag_item_and_rejects_poor_or_full() {
+        let mut session = open_session(vec![
+            sample_offer(1, "Initiate Vest", 200, 40),
+            sample_offer(2, "Expensive Saber", 50_000, 500),
+        ]);
+        let mut inv = PlayerInventory::default();
+        let mut taxis = Taxis::default();
+        taxis.set_credits(1_000);
+
+        // Buying an affordable offer deducts credits and inserts a fresh item.
+        assert!(session.buy_offer(
+            VENDOR_OFFER_ID_BASE | 1,
+            1,
+            -1,
+            &mut inv,
+            &mut taxis,
+            None,
+            None,
+        ));
+        assert_eq!(taxis.credits(), 800);
+        assert_eq!(inv.bag_used(), 1);
+        assert!(inv.dirty);
+        let first_id = inv.bag[0].as_ref().unwrap().id;
+        assert!(session.bought_this_session.contains_key(&first_id));
+
+        // Buying the same offer again gets a distinct item ID (no stack merge).
+        assert!(session.buy_offer(
+            VENDOR_OFFER_ID_BASE | 1,
+            1,
+            -1,
+            &mut inv,
+            &mut taxis,
+            None,
+            None,
+        ));
+        assert_eq!(taxis.credits(), 600);
+        assert_eq!(inv.bag_used(), 2);
+        let second_id = inv.bag[1].as_ref().unwrap().id;
+        assert_ne!(first_id, second_id);
+
+        // Insufficient credits leaves credits and bag unchanged.
+        assert!(!session.buy_offer(
+            VENDOR_OFFER_ID_BASE | 2,
+            2,
+            -1,
+            &mut inv,
+            &mut taxis,
+            None,
+            None,
+        ));
+        assert_eq!(taxis.credits(), 600);
+        assert_eq!(inv.bag_used(), 2);
+
+        // Full bag leaves credits and bag unchanged.
+        for slot in inv.bag.iter_mut().take(inv.bag_capacity) {
+            slot.get_or_insert_with(ItemEntry::default);
+        }
+        assert!(!session.buy_offer(
+            VENDOR_OFFER_ID_BASE | 1,
+            1,
+            -1,
+            &mut inv,
+            &mut taxis,
+            None,
+            None,
+        ));
+        assert_eq!(taxis.credits(), 600);
+    }
+
+    #[test]
+    fn sell_handles_stack_value_same_session_refund_and_buyback_cap() {
+        let mut session = open_session(vec![sample_offer(1, "Refundable Vest", 300, 60)]);
+        let mut inv = PlayerInventory::default();
+        let mut taxis = Taxis::default();
+        taxis.set_credits(1_000);
+
+        // Buy item and sell it in the same session -> full 300 refund, no buyback.
+        assert!(session.buy_offer(
+            VENDOR_OFFER_ID_BASE | 1,
+            1,
+            -1,
+            &mut inv,
+            &mut taxis,
+            None,
+            None,
+        ));
+        assert_eq!(taxis.credits(), 700);
+        let bought_id = inv.bag[0].as_ref().unwrap().id;
+        assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, None));
+        assert_eq!(taxis.credits(), 1_000);
+        assert!(inv.bag[0].is_none());
+        assert!(session.buyback.is_empty());
+
+        // Selling a pre-owned stacked item grants sell_value * stack_count and enters buyback.
+        for i in 0..14 {
+            let slot = inv
+                .put_in_bag(
+                    ItemEntry {
+                        name: format!("Looted Item {i}"),
+                        quality: 2,
+                        item_rating: 8,
+                        stack_count: 3,
+                        ..Default::default()
+                    },
+                    Some(&format!("itm.loot.{i}")),
+                )
+                .unwrap();
+            let id = inv.bag[slot as usize - 1].as_ref().unwrap().id;
+            inv.set_item_meta(id, 25, String::new());
+            let before = taxis.credits();
+            assert!(session.sell_bag_item(id, &mut inv, &mut taxis, None));
+            assert_eq!(taxis.credits(), before + 75);
+        }
+        assert_eq!(session.buyback.len(), MAX_BUYBACK);
+        assert_eq!(session.buyback[0].item.name, "Looted Item 13");
+
+        // Buying back slot 0 deducts price and restores item to bag.
+        let before_bb = taxis.credits();
+        assert!(
+            session.buyback_item(VENDOR_BUYBACK_ID_BASE, -1, &mut inv, &mut taxis, None, None,)
+        );
+        assert_eq!(taxis.credits(), before_bb - 75);
+        assert_eq!(session.buyback.len(), MAX_BUYBACK - 1);
+        assert_eq!(inv.bag[0].as_ref().unwrap().name, "Looted Item 13");
+        assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 3);
+    }
+
+    #[test]
+    fn sell_junk_sells_only_cheap_items_and_keeps_gear() {
+        let mut session = open_session(Vec::new());
+        let mut inv = PlayerInventory::default();
+        let mut taxis = Taxis::default();
+        taxis.set_credits(500);
+
+        let j1_slot = inv
+            .put_in_bag(
+                ItemEntry {
+                    name: "Tattered Pelt".into(),
+                    quality: QUALITY_CHEAP,
+                    stack_count: 2,
+                    ..Default::default()
+                },
+                Some("itm.loot.global.junk.beast.level_002"),
+            )
+            .unwrap();
+        let j1_id = inv.bag[j1_slot as usize - 1].as_ref().unwrap().id;
+        inv.set_item_meta(j1_id, 12, String::new());
+
+        let gear_slot = inv
+            .put_in_bag(
+                ItemEntry {
+                    name: "Knight Chest".into(),
+                    quality: 3,
+                    item_rating: 12,
+                    stack_count: 1,
+                    ..Default::default()
+                },
+                Some("itm.eq.random.chest"),
+            )
+            .unwrap();
+        let gear_id = inv.bag[gear_slot as usize - 1].as_ref().unwrap().id;
+        inv.set_item_meta(gear_id, 100, "Heavy Armor".into());
+
+        let j2_slot = inv
+            .put_in_bag(
+                ItemEntry {
+                    name: "Broken Circuit".into(),
+                    quality: 0,
+                    stack_count: 1,
+                    ..Default::default()
+                },
+                Some("itm.loot.global.junk.droid.level_002"),
+            )
+            .unwrap();
+        let j2_id = inv.bag[j2_slot as usize - 1].as_ref().unwrap().id;
+        inv.set_item_meta(j2_id, 8, String::new());
+
+        let sold = session.sell_junk(&mut inv, &mut taxis, None);
+        assert_eq!(sold, 2);
+        assert_eq!(taxis.credits(), 500 + 24 + 8);
+        assert!(inv.bag[j1_slot as usize - 1].is_none());
+        assert!(inv.bag[j2_slot as usize - 1].is_none());
+        assert_eq!(
+            inv.bag[gear_slot as usize - 1].as_ref().unwrap().id,
+            gear_id
+        );
+        assert_eq!(session.buyback.len(), 2);
+    }
+
+    #[test]
+    fn vendor_items_args_match_21_element_contract() {
+        let offers = vec![sample_offer(1, "Starter Vest", 250, 50)];
+        let args = build_vendor_items_args(&offers, 100);
+        assert_eq!(args.len(), 21);
+        assert_eq!(args[0], Value::Number(f64::from(VENDOR_OFFER_ID_BASE | 1)));
+        assert_eq!(args[1], Value::Number(1.0));
+        assert_eq!(args[6], Value::Bool(false));
+        assert_eq!(args[16], Value::Number(1.0));
+        assert_eq!(args[17], Value::Number(250.0));
+        assert_eq!(args[18], Value::String("Credits".into()));
+        assert_eq!(args[19], Value::String("credits".into()));
+        assert_eq!(args[20], Value::Bool(false));
+    }
+}

@@ -22,8 +22,8 @@ pub(crate) fn read_input(
         Res<AccumulatedMouseMotion>,
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
-    pads: Query<&Gamepad>,
-    (time, overlay): (Res<Time>, Option<Res<flash::Overlay>>),
+    (pads, time): (Query<&Gamepad>, Res<Time>),
+    #[cfg(feature = "flash_hud")] overlay: Option<Res<flash::Overlay>>,
 ) {
     let g = &mut *game;
     // Keep the ability queue window synced to the options menu (`gameplay.txt`).
@@ -74,13 +74,19 @@ pub(crate) fn read_input(
     // walk or steer it, as with the HUD's preferences window open.
     // A HUD text field with the focus (a search box, a rename box, chat)
     // takes every key: none of them is a keybind until Enter/Escape end it.
-    let typing = overlay.as_ref().is_some_and(|o| o.thread.text_focused());
-    if g.flash_prefs_open || charselect::active() || typing {
+    #[cfg(feature = "flash_hud")]
+    let (typing, charselect_active) = (
+        overlay.as_ref().is_some_and(|o| o.thread.text_focused()),
+        charselect::active(),
+    );
+    #[cfg(not(feature = "flash_hud"))]
+    let (typing, charselect_active) = (false, false);
+    if g.flash_prefs_open || charselect_active || typing {
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
         // Escape closes the preferences window, as SWTOR's does.
         let escape = keys.just_pressed(KeyCode::Escape) || released.pressed.contains(&Action::Menu);
-        if escape && g.flash_prefs_open && !charselect::active() && !typing {
+        if escape && g.flash_prefs_open && !charselect_active && !typing {
             g.flash_prefs_open = false;
         }
         act(
@@ -995,6 +1001,31 @@ fn use_near_object(
     }
 }
 
+static PENDING_VENDOR_OPENS: std::sync::Mutex<Option<Npc>> = std::sync::Mutex::new(None);
+
+/// Enqueues a vendor NPC whose shop window should open on the next HUD sync.
+pub(crate) fn request_vendor_open(npc: Npc) {
+    if let Ok(mut slot) = PENDING_VENDOR_OPENS.lock() {
+        *slot = Some(npc);
+    }
+}
+
+/// Takes any pending vendor NPC request for the HUD vendor module to open.
+pub(crate) fn take_vendor_open() -> Option<Npc> {
+    PENDING_VENDOR_OPENS
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
+/// Returns true when interacting with `npc` should open a vendor shop rather
+/// than dialogue.
+pub(crate) fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
+    !npc.vendor_packages.is_empty()
+        && !is_taxi_droid(npc)
+        && !story::has_pending_intro(&npc.name)
+}
+
 pub(crate) fn near_npc(g: &Game) -> Option<&Npc> {
     let me = g.world.unit(PLAYER)?;
     // The sim counts in centimetres.
@@ -1005,18 +1036,19 @@ pub(crate) fn near_npc(g: &Game) -> Option<&Npc> {
             .sum();
         d2 <= reach * reach
     };
+    let interactive =
+        |n: &Npc| (n.conversation.is_some() || !n.vendor_packages.is_empty()) && !n.phased_out;
     // The one the player clicked goes first, when it is in reach.
     // One a mission's step has phased out isn't there to talk to.
     if let Some(n) = g.picked_npc.and_then(|i| g.npcs.get(i))
-        && n.conversation.is_some()
-        && !n.phased_out
+        && interactive(n)
         && within(n)
     {
         return Some(n);
     }
     g.npcs
         .iter()
-        .filter(|n| n.conversation.is_some() && !n.phased_out)
+        .filter(|n| interactive(n))
         .filter_map(|n| {
             let dx = i64::from(n.position[0]) - i64::from(me.position[0]);
             let dy = i64::from(n.position[1]) - i64::from(me.position[1]);
@@ -1238,11 +1270,15 @@ pub(crate) fn click_target(
             let dz = pos[2] - player_pos[2];
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
             let reach = viewer::tune::Talk::current().interact_reach;
-            let taxi = g.npcs.get(i).is_some_and(is_taxi_droid);
+            let npc = g.npcs.get(i);
+            let taxi = npc.is_some_and(is_taxi_droid);
+            let vendor = npc.is_some_and(|n| !n.vendor_packages.is_empty() && !is_taxi_droid(n));
             play::interact::HoverResult {
                 id: i as u64,
                 action: if taxi {
                     play::interact::CursorAction::Taxi
+                } else if vendor {
+                    play::interact::CursorAction::Vendor
                 } else {
                     play::interact::CursorAction::Talk
                 },
@@ -1887,21 +1923,8 @@ pub(crate) fn report_mission_changes_in_area(
                 let line = format!("mission {}: complete", label(mission));
                 info!("{line}");
                 g.log.push(line);
-                // Its experience, as the game's table gives it for its
-                // level and difficulty.
                 if let Some(m) = missions.by_index(mission) {
-                    let level = m.level.unwrap_or(i64::from(g.player_level)).max(1);
-                    let amount = missions.rewards.experience(level, m.difficulty);
-                    crate::experience::grant(g, &missions.rewards, amount, m.label());
-                    let credits =
-                        crate::story::mission_credits_reward(m, &missions.rewards, g.player_level);
-                    if credits > 0 {
-                        let credit_line = format!("credits: +{credits} ({})", m.label());
-                        info!("{credit_line}");
-                        g.log.push(credit_line);
-                        #[cfg(feature = "flash_hud")]
-                        crate::taxi::queue_credits(credits);
-                    }
+                    crate::story::complete_mission_reward(g, m, missions, (0, 0));
                 }
                 continue;
             }
@@ -1961,6 +1984,14 @@ pub(crate) fn interact(
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
     ) {
+        return;
+    }
+    if npc_opens_vendor(&game, &npc)
+        && !index
+            .loaded()
+            .is_some_and(|m| m.current_use_target(&game.world.quests, &npc.record))
+    {
+        request_vendor_open(npc.clone());
         return;
     }
     // A "speak to" task no conversation can test (it has no state) is done
@@ -4698,5 +4729,43 @@ mod respawn_tests {
             crate::story::mission_credits_reward(&hidden_mission, &rewards, 10),
             0
         );
+    }
+
+    #[test]
+    fn vendor_npcs_are_detected_by_near_npc_and_queued_for_open() {
+        static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap();
+        let _ = take_vendor_open();
+
+        let mut g = crate::new_game(false);
+        let pos = g.world.unit(PLAYER).expect("player").position;
+        let vendor = Npc {
+            name: "vendor_medium_armor".into(),
+            record: "spn.tython.vendor_medium_armor".into(),
+            position: [pos[0] + 100, pos[1], pos[2]],
+            conversation: None,
+            screen_name: Some("Armor Vendor".into()),
+            phased_out: false,
+            vendor_packages: vec!["pkg.vendor.tier01.armor.medium".into()],
+            vendor_repair: true,
+        };
+        let taxi = Npc {
+            name: "taxi_droid".into(),
+            record: "spn.tython.taxi.droid".into(),
+            vendor_packages: vec!["pkg.vendor.unused".into()],
+            ..vendor.clone()
+        };
+        g.npcs.push(vendor.clone());
+        g.npcs.push(taxi.clone());
+
+        let found = near_npc(&g).expect("vendor npc in reach");
+        assert_eq!(found.record, vendor.record);
+        assert!(npc_opens_vendor(&g, &vendor));
+        assert!(!npc_opens_vendor(&g, &taxi));
+
+        request_vendor_open(vendor.clone());
+        let taken = take_vendor_open().expect("queued vendor");
+        assert_eq!(taken.record, vendor.record);
+        assert!(take_vendor_open().is_none());
     }
 }

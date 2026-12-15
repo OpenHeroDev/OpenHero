@@ -30,12 +30,14 @@ mod live_trace_tests;
 mod map_markers;
 mod maps;
 mod menubar_ui;
+pub(crate) mod mission_reward;
 pub(crate) mod outfitter;
 mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
 mod sync;
+pub(crate) mod vendor;
 mod worn_look;
 
 use bevy::prelude::*;
@@ -489,9 +491,12 @@ impl Plugin for FlashHudPlugin {
         if render::flash_hud_disabled() {
             return;
         }
+        crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
         app.init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
+            .init_resource::<vendor::VendorSession>()
+            .init_resource::<mission_reward::PendingRewards>()
             .init_resource::<outfitter::Outfits>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
@@ -526,6 +531,8 @@ impl Plugin for FlashHudPlugin {
                     death_window::sync,
                     holocom::sync,
                     loot_ui::sync,
+                    vendor::sync,
+                    mission_reward::sync,
                     portraits::update_portraits,
                     render::show,
                     docks::menubar_dock,

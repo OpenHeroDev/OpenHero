@@ -134,6 +134,8 @@ pub struct EmitterSim {
     facing: bool,
     /// Optional per-weapon-color `TextureNumber` override for 2x2 atlas selection.
     texture_number_override: Option<u32>,
+    /// The emitter's own `LifeSpan` in seconds (`0.0` = infinite).
+    emitter_life: f32,
 }
 
 /// The emitter's frame in effect units.
@@ -163,6 +165,12 @@ impl EmitterSim {
         life_mod: f32,
         tint: [f32; 4],
     ) -> Self {
+        let mut emitter_seed = seed | 1;
+        let emitter_life = tree
+            .spec
+            .life_span
+            .as_ref()
+            .map_or(0.0, |p| p.get(0.0, &mut emitter_seed, clock as f32).max(0.0));
         Self {
             start: clock,
             acc: 0.0,
@@ -185,6 +193,7 @@ impl EmitterSim {
             trail_decay_mod: 1.0,
             facing: true,
             texture_number_override: None,
+            emitter_life,
             tree,
         }
     }
@@ -287,7 +296,8 @@ impl EmitterSim {
         }
         let mut c = clock - f64::from(self.acc);
         if !self.started {
-            if !stopped {
+            let expired = self.emitter_life > 0.0 && (c - self.start) as f32 >= self.emitter_life;
+            if !stopped && !expired {
                 self.emit(c, frame, cam);
             }
             self.next_emit = c + f64::from(self.interval(c, frame, cam));
@@ -295,7 +305,8 @@ impl EmitterSim {
         }
         while self.acc >= step {
             self.step_particles(step, c, frame, cam, chase_pos_fx, &floor_at);
-            if !stopped {
+            let expired = self.emitter_life > 0.0 && (c - self.start) as f32 >= self.emitter_life;
+            if !stopped && !expired {
                 self.emit(c, frame, cam);
             }
             c += f64::from(step);
@@ -3156,5 +3167,38 @@ mod tests {
             core_bias > glow_bias && (core_bias - glow_bias) >= 0.04,
             "saber core (draw_order=0, bias={core_bias}) must sort on top of glow (draw_order=1, bias={glow_bias})"
         );
+    }
+
+    #[test]
+    fn emitter_lifespan_stops_new_emissions_while_existing_particles_finish() {
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.1"), ("LifeSpan", "0.25")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "1.0"),
+                ("Size2D", "1"),
+            ],
+        );
+        let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
+        for step in 1..=6 {
+            sim.update(0.1, f64::from(step) * 0.1, frame(), Vec3::Z * 10.0, false);
+        }
+        let limited = sim.live_count();
+        assert_eq!(limited, 2);
+
+        // Without an emitter LifeSpan, the same emitter keeps spawning past 0.25s.
+        let inf = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.1")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "1.0"),
+                ("Size2D", "1"),
+            ],
+        );
+        let mut sim_inf = EmitterSim::new(inf, 0.0, 1, 1.0, [1.0; 4]);
+        for step in 1..=6 {
+            sim_inf.update(0.1, f64::from(step) * 0.1, frame(), Vec3::Z * 10.0, false);
+        }
+        assert!(sim_inf.live_count() > limited);
     }
 }

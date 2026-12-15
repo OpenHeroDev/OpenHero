@@ -42,6 +42,8 @@ pub struct RewardItemEntry {
     /// How many it gives; 0 for an item that does not stack, whose icon
     /// shows no number.
     pub count: u32,
+    /// `true` for a Provided ("All") reward; `false` for a Selectable ("Choose one") reward.
+    pub is_provided: bool,
 }
 
 /// One task line of a mission's current step.
@@ -146,7 +148,7 @@ impl MissionRewards {
             out.push(Value::Number(0.0)); // containerID
             out.push(Value::Number(0.0)); // timerID
             out.push(Value::Number(0.0)); // rangeEnum
-            out.push(Value::Bool(false)); // selectable
+            out.push(Value::Bool(!item.is_provided)); // selectable
         }
     }
 }
@@ -562,6 +564,7 @@ mod tests {
                     icon: "minormedpac".into(),
                     quality: 2,
                     count: 1,
+                    is_provided: true,
                 }],
             },
             ..Default::default()
@@ -622,5 +625,39 @@ mod tests {
                 crate::hsl_enums::QUEST_ICON_STORY
             )))
         );
+    }
+
+    #[test]
+    fn mission_rewards_push_values_marks_provided_vs_selectable_items() {
+        let rewards = MissionRewards {
+            experience: 120,
+            credits: 50,
+            items: vec![
+                RewardItemEntry {
+                    id: 10,
+                    name: "Provided Armor".into(),
+                    icon: "chest_icon".into(),
+                    quality: 2,
+                    count: 1,
+                    is_provided: true,
+                },
+                RewardItemEntry {
+                    id: 11,
+                    name: "Selectable Saber".into(),
+                    icon: "saber_icon".into(),
+                    quality: 3,
+                    count: 0,
+                    is_provided: false,
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        rewards.push_values(&mut out);
+        assert_eq!(out.len(), 3 + 2 * 10);
+        // First item is provided -> selectable = false.
+        assert_eq!(out[12], Value::Bool(false));
+        // Second item is selectable -> selectable = true, and count 0 omits text.
+        assert_eq!(out[17], Value::String(String::new()));
+        assert_eq!(out[22], Value::Bool(true));
     }
 }

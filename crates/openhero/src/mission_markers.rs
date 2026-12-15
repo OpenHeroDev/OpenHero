@@ -401,6 +401,7 @@ pub(crate) fn apply_phasing(
 /// place to arrive at: a task pointing there waits for its event. Looked at
 /// again whenever the page or the log changes, so a step that starts with
 /// the player already inside is done too.
+#[cfg(feature = "flash_hud")]
 pub(crate) fn arrive_on_pages(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,

@@ -510,7 +510,6 @@ fn main() {
             .in_set(Stage::Input),
     )
     .add_systems(Update, mission_markers::apply_phasing.after(sync))
-    .add_systems(Update, mission_markers::arrive_on_pages.after(sync))
     .add_systems(Update, area_triggers::walk_into_triggers.after(sync))
     .add_systems(
         PostUpdate,
@@ -723,7 +722,8 @@ fn main() {
             Update,
             charselect::back_to_select.run_if(resource_exists::<charselect::BackToSelect>),
         )
-        .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World));
+        .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World))
+        .add_systems(Update, mission_markers::arrive_on_pages.after(sync));
     #[cfg(unix)]
     if let Some(socket_path) = control::socket_path_from_env() {
         app.add_plugins(control::ControlPlugin { socket_path });

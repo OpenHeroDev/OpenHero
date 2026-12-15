@@ -178,6 +178,7 @@ impl Bridge {
                 Value::String(hex)
             }
             "guiIsPreferencesWindowEnabled" => Value::Bool(true),
+            "guiIsVendorEnabled" => Value::Bool(self.game.vendor_open()),
             "cmdActivateVirtualRoom" => {
                 let id = match args.first() {
                     Some(Value::String(s)) if s.eq_ignore_ascii_case("rtt_csheet_pc") => 1.0,
@@ -624,5 +625,46 @@ impl ExternalInterfaceProvider for Game {
 
     fn get_id(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_is_vendor_enabled_reflects_game_vendor_open_state() {
+        let dir = std::env::temp_dir().join("openhero_bridge_vendor_test");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let install = tor_vfs::Install::open(&dir).expect("empty test install");
+        let game = GameData::new(install);
+        let mut bridge = Bridge {
+            game: game.clone(),
+            options: OpenHeroOptions::default(),
+            colours: None,
+            in_conversation: false,
+            profile_edits: std::collections::BTreeMap::new(),
+            pending_gui_options: Vec::new(),
+            pending_profile_saved: None,
+            pending_profile_load: None,
+            language: "en-us".to_string(),
+            nameplates_screen_scale: 1.0,
+            cached_vars: HashMap::new(),
+            pending_var_sets: Vec::new(),
+            fs_commands: Vec::new(),
+            to_load: None,
+            loaded: 0,
+            calls: HashMap::new(),
+            commands: Vec::new(),
+            drag_begun: false,
+            game_mouse_interest: false,
+            drag_ended: false,
+        };
+
+        assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(false));
+        game.set_vendor_open(true);
+        assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(true));
+        game.set_vendor_open(false);
+        assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(false));
     }
 }

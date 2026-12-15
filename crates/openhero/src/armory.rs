@@ -749,6 +749,10 @@ pub(crate) struct SpawnerWalk {
     pub(crate) conversations: Vec<Option<String>>,
     /// Each spawner's on-screen NPC name, in the same order.
     pub(crate) screen_names: Vec<Option<String>>,
+    /// Each spawner's vendor packages (`npcVendorPackages`), in the same order.
+    pub(crate) vendor_packages: Vec<Vec<String>>,
+    /// Whether each spawner offers equipment repair (`npcVendorRepair`), in the same order.
+    pub(crate) vendor_repair: Vec<bool>,
     /// The creature spawners' heads, resolved on the worker too.
     pub(crate) heads: std::sync::Arc<viewer::appearance::Heads>,
     /// The music bank and the area's zone music (by the area's name), read
@@ -799,6 +803,57 @@ pub(crate) fn screen_names(
         }
     }
     names
+}
+
+/// Reads vendor package names and repair capability for a single spawner from its
+/// spawned NPC or placeable record.
+pub(crate) fn spawner_vendor_info(
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    install: &tor_vfs::Install,
+    spawner: &viewer::model::Spawner,
+) -> (Vec<String>, bool) {
+    use swtor_world::catalog::PrototypeSource;
+    if let Ok(records) = catalog.spawned_records(install, spawner) {
+        for (_, fields) in records {
+            let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
+            if !npc.vendor_packages.is_empty() || npc.vendor_repair {
+                return (npc.vendor_packages, npc.vendor_repair);
+            }
+        }
+    }
+    if spawner.kind == viewer::model::SpawnerKind::Placeable {
+        let source = swtor_world::catalog::InstallSource { catalog, install };
+        if let Ok(spawner_fields) = swtor_world::catalog::spawner_fields_from(&source, spawner)
+            && let Some(rows_val) =
+                swtor_world::catalog::field(&spawner_fields, swtor_world::catalog::SPAWNER_ROWS)
+        {
+            for row in swtor_world::catalog::rows(rows_val) {
+                let Some(record_name) =
+                    swtor_world::catalog::object_field(row, swtor_world::catalog::SPAWNED_FQN)
+                        .and_then(swtor_world::catalog::as_text)
+                        .filter(|name| name.starts_with("npc."))
+                else {
+                    continue;
+                };
+                let record_id =
+                    swtor_world::catalog::object_field(row, swtor_world::catalog::SPAWNED_ID)
+                        .and_then(swtor_world::catalog::as_id);
+                let fields = match record_id {
+                    Some(id) if id != 0 => source
+                        .fields_by_id(id)
+                        .or_else(|_| source.fields_by_name(record_name)),
+                    _ => source.fields_by_name(record_name),
+                };
+                if let Ok(fields) = fields {
+                    let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
+                    if !npc.vendor_packages.is_empty() || npc.vendor_repair {
+                        return (npc.vendor_packages, npc.vendor_repair);
+                    }
+                }
+            }
+        }
+    }
+    (Vec::new(), false)
 }
 
 #[derive(Resource)]
@@ -859,6 +914,13 @@ pub(crate) fn start_spawner_walk(
             .map(|s| catalog.conversation_spec_for_spawner(&install, s).ok())
             .collect();
         let screen_names = screen_names(&catalog, &install, &spawners);
+        let mut vendor_packages = Vec::with_capacity(spawners.len());
+        let mut vendor_repair = Vec::with_capacity(spawners.len());
+        for s in &spawners {
+            let (pkgs, repair) = spawner_vendor_info(&catalog, &install, s);
+            vendor_packages.push(pkgs);
+            vendor_repair.push(repair);
+        }
         let head_index = viewer::appearance::head_index(&install);
         let heads = std::sync::Arc::new(viewer::appearance::creature_heads(
             &install,
@@ -888,6 +950,8 @@ pub(crate) fn start_spawner_walk(
             area_id: parsed.area_id.clone(),
             conversations,
             screen_names,
+            vendor_packages,
+            vendor_repair,
             heads,
             music: std::sync::Mutex::new(music),
         }
@@ -3454,6 +3518,55 @@ pub(crate) fn kit_of(class: &str, discipline: &str) -> swtor_world::arsenal::Cla
     swtor_world::arsenal::advanced_kit(class, advanced)
 }
 
+/// Returns the player's armor proficiency weight constant for adaptive armor
+/// rating calculation based on their active loadout and discipline.
+pub(crate) fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
+    let Some(&(class, _)) = input::options::LOADOUTS.get(loadout) else {
+        return fmt_swtor::gom::known::ARMOR_LIGHT;
+    };
+    let advanced = input::options::disciplines_of(class)
+        .iter()
+        .find(|d| d.key.eq_ignore_ascii_case(discipline) || d.name.eq_ignore_ascii_case(discipline))
+        .or_else(|| {
+            input::options::disciplines_of(class).iter().find(|d| {
+                d.advanced.eq_ignore_ascii_case(discipline)
+                    || d.advanced_name.eq_ignore_ascii_case(discipline)
+            })
+        })
+        .or_else(|| {
+            let lower = discipline.to_ascii_lowercase();
+            input::options::disciplines_of(class).iter().find(|d| {
+                lower.contains(&d.advanced_name.to_ascii_lowercase())
+                    || lower.contains(&d.advanced.to_ascii_lowercase())
+            })
+        })
+        .map_or("", |d| d.advanced);
+    let kit = swtor_world::arsenal::advanced_kit(class, advanced);
+    match kit.advanced {
+        "guardian" | "juggernaut" | "specialist" | "powertech" => {
+            fmt_swtor::gom::known::ARMOR_HEAVY_STANDARD
+        }
+        "sentinel" | "marauder" | "commando" | "mercenary" | "gunslinger" | "scoundrel"
+        | "operative" | "sniper" => fmt_swtor::gom::known::ARMOR_MEDIUM,
+        _ => fmt_swtor::gom::known::ARMOR_LIGHT,
+    }
+}
+
+static LAST_ARMOR_RATING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ARMOR_SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Updates `PLAYER`'s `sim::Unit.stats.armour` damage reduction in per mille from
+/// the equipped gear's total armor rating and the player's level.
+pub(crate) fn sync_player_armor(game: &mut Game, total_armor_rating: u32, level: u8) {
+    LAST_ARMOR_RATING.store(total_armor_rating, std::sync::atomic::Ordering::Release);
+    ARMOR_SYNCED.store(true, std::sync::atomic::Ordering::Release);
+    let reduction =
+        sim::resolve::armour_reduction(i64::from(total_armor_rating), i64::from(level.max(1)));
+    if let Some(me) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.stats.armour = reduction;
+    }
+}
+
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first.
@@ -3563,6 +3676,10 @@ pub(crate) fn arm_player(
         Err(error) => g.log.push(format!("abilities: rotation: {error:?}")),
     }
     g.stats_level = level;
+    if ARMOR_SYNCED.load(std::sync::atomic::Ordering::Acquire) {
+        let rating = LAST_ARMOR_RATING.load(std::sync::atomic::Ordering::Acquire);
+        sync_player_armor(g, rating, level);
+    }
     g.log.push(format!(
         "loadout: {} {}, {} abilities on the bar, level {level}",
         swtor_world::arsenal::display_name(class.class),
@@ -3953,5 +4070,40 @@ mod script_selection_tests {
         assert_eq!(damage.start, Start::Hit);
         assert!(plays(damage, &State::default(), 1));
         assert!(!plays(damage, &State::default(), 30));
+    }
+
+    #[test]
+    fn player_armor_weight_matches_advanced_class_proficiency() {
+        use fmt_swtor::gom::known::{ARMOR_HEAVY_STANDARD, ARMOR_LIGHT, ARMOR_MEDIUM};
+
+        assert_eq!(player_armor_weight(0, "defense"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(player_armor_weight(0, "Defense (Guardian)"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(player_armor_weight(0, "combat"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(0, "Combat (Sentinel)"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(1, "shield_specialist"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(player_armor_weight(1, "gunnery"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(2, "immortal"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(player_armor_weight(2, "carnage"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(3, "shield_tech"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(player_armor_weight(3, "arsenal"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(4, "telekinetics"), ARMOR_LIGHT);
+        assert_eq!(player_armor_weight(5, "sharpshooter"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(6, "deception"), ARMOR_LIGHT);
+        assert_eq!(player_armor_weight(7, "marksmanship"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(99, ""), ARMOR_LIGHT);
+    }
+
+    #[test]
+    fn sync_player_armor_updates_player_unit_armour_stat() {
+        let mut g = crate::new_game(false);
+        sync_player_armor(&mut g, 500, 10);
+        let me = g.world.unit(PLAYER).expect("player");
+        assert_eq!(me.stats.armour, sim::resolve::armour_reduction(500, 10));
+        assert!(me.stats.armour > 0);
+
+        sync_player_armor(&mut g, 0, 10);
+        let me = g.world.unit(PLAYER).expect("player");
+        assert_eq!(me.stats.armour, 0);
+        ARMOR_SYNCED.store(false, std::sync::atomic::Ordering::Release);
     }
 }

@@ -64,6 +64,7 @@ pub(crate) const JUNK_PREFIX: &str = "itm.loot.global.junk.";
 /// Puts a looted item in the bag: onto a stack of the same record when one
 /// has room (junk stacks, `itmStackSize`), else in the first free slot.
 /// False when the bag is full or the record can't be read.
+#[cfg(feature = "flash_hud")]
 pub(crate) fn put_in_bag(
     inventory: &mut crate::flash::inventory_ui::PlayerInventory,
     install: &tor_vfs::Install,
@@ -83,6 +84,7 @@ pub(crate) fn put_in_bag(
 }
 
 /// Adds one to a bag stack of `record` holding fewer than `most`.
+#[cfg(feature = "flash_hud")]
 pub(crate) fn stack_onto(
     inventory: &mut crate::flash::inventory_ui::PlayerInventory,
     record: &str,
@@ -590,7 +592,9 @@ fn take_without_hud(
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    #[cfg(feature = "flash_hud")]
     mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
+    #[cfg(feature = "flash_hud")]
     mut taxis: Option<ResMut<crate::taxi::Taxis>>,
 ) {
     if game.flash_hud {
@@ -603,13 +607,17 @@ fn take_without_hud(
         return;
     };
     let credits = take_credits(&mut game, &mut loot, corpse);
+    #[cfg(feature = "flash_hud")]
     if let Some(t) = taxis.as_deref_mut() {
         t.set_credits(t.credits() + i64::from(credits));
     }
+    #[cfg(not(feature = "flash_hud"))]
+    let _ = credits;
     let held = loot.corpses.get(&corpse).cloned().unwrap_or_default();
     for h in held {
         let name = match (&h, install.as_deref(), catalog.as_deref()) {
             (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
+            #[cfg(feature = "flash_hud")]
             (Held::Item(r), Some(i), Some(c)) => {
                 let Some(bag) = inventory.as_deref_mut() else {
                     continue;
@@ -619,6 +627,8 @@ fn take_without_hud(
                 }
                 r.clone()
             }
+            #[cfg(not(feature = "flash_hud"))]
+            (Held::Item(r), _, _) => r.clone(),
             (h, _, _) => format!("{h:?}"),
         };
         take(&mut game, missions, &mut loot, corpse, &h, &name);

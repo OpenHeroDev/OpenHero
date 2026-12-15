@@ -68,7 +68,7 @@ pub(crate) fn view_camera<T>(cameras: impl IntoIterator<Item = (T, bool)>) -> Op
 
 // Internal cross-submodule re-exports (not part of the public crate API).
 use attach::*;
-use graph::{ActiveTransformer, FxEvent, spawn_cue_effect};
+use graph::{FxEvent, spawn_cue_effect};
 use lightning::spawn_lightning_node;
 use materials::{client_hue_stops, curve_to_four_hue_stops};
 use projectors_lights::{spawn_light_node, spawn_projector_node};

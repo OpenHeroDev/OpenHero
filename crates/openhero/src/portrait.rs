@@ -89,11 +89,18 @@ fn log_preview_rates(active: bool) {
     if !active || std::env::var_os("OPENHERO_PREVIEW_STATS").is_none() {
         return;
     }
+    #[cfg(feature = "flash_hud")]
+    let (images_in, frames_drawn) = (
+        flash_hud::PREVIEW_IMAGES_IN.load(Relaxed),
+        flash_hud::HUD_FRAMES_DRAWN.load(Relaxed),
+    );
+    #[cfg(not(feature = "flash_hud"))]
+    let (images_in, frames_drawn) = (0, 0);
     let now = [
         PREVIEW_RENDERS.load(Relaxed),
         PREVIEW_READBACKS.load(Relaxed),
-        flash_hud::PREVIEW_IMAGES_IN.load(Relaxed),
-        flash_hud::HUD_FRAMES_DRAWN.load(Relaxed),
+        images_in,
+        frames_drawn,
     ];
     let Ok(mut last) = LAST.lock() else { return };
     match *last {

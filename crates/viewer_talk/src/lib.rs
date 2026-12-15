@@ -1960,15 +1960,19 @@ pub fn film(
                             .push((fqn.clone(), Vec3::from(pose.position)));
                     }
                     let entity = find_target(&other, cutscene.primary_npc, &actors);
+                    if let Some(entity) = entity {
+                        cutscene.scene_hidden.remove(&entity);
+                    }
                     if let Some(entity) = entity
                         && actors.get(entity).is_err()
                     {
                         // Newly spawned temporary cast actor whose components
                         // have not been flushed by `ApplyDeferred` yet.
-                        commands.entity(entity).insert(
+                        commands.entity(entity).insert((
                             Transform::from_translation(Vec3::from(pose.position))
                                 .with_rotation(Quat::from_rotation_y(pose.model_yaw())),
-                        );
+                            Visibility::Inherited,
+                        ));
                     } else if let Some(entity) = entity
                         && let Ok((_, body, _, mut transform, mut vis)) = actors.get_mut(entity)
                     {
@@ -1986,12 +1990,22 @@ pub fn film(
                             .or_insert((*transform, *vis));
                         // A conversation brings its own cast: one the
                         // player's missions keep out of the area (hidden by
-                        // phasing) is shown while the scene uses it, unless
-                        // the scene hid it itself. Closing the conversation
-                        // puts its saved visibility back.
-                        if *vis == Visibility::Hidden && !cutscene.scene_hidden.contains(&entity) {
+                        // phasing) or an earlier node's `Hide Actor true`
+                        // is shown when a stage group places it on a mark.
+                        if *vis == Visibility::Hidden {
                             println!("cutscene show: {who} (placed by the scene)");
                             *vis = Visibility::Inherited;
+                        }
+                        let melee = !body.melee_pieces.is_empty();
+                        for piece in &body.melee_pieces {
+                            commands.entity(*piece).insert(Visibility::Inherited);
+                        }
+                        for piece in &body.ranged_pieces {
+                            commands.entity(*piece).insert(if melee {
+                                Visibility::Hidden
+                            } else {
+                                Visibility::Inherited
+                            });
                         }
                         placed_now.push((Some(entity), Vec3::from(pose.position)));
                         transform.translation = Vec3::from(pose.position);

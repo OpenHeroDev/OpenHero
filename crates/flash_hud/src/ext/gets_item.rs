@@ -56,6 +56,29 @@ fn is_weapon_slot(slot: u8) -> bool {
     matches!(slot, EQUIP_SLOT_MAIN_HAND | EQUIP_SLOT_OFFHAND)
 }
 
+/// Map SWTOR's `itmArmorSpec` enum ID and target equipment slot to the HUD's
+/// `getsItemArmorType` display label.
+pub fn armor_type_from_spec(armor_spec: Option<i64>, equip_slot: Option<u8>) -> &'static str {
+    if !equip_slot.is_some_and(is_armor_slot) {
+        return "";
+    }
+    match armor_spec {
+        Some(5_763_611_092_890_301_551) => "Light Armor",
+        Some(589_686_270_506_543_030) => "Medium Armor",
+        Some(1_138_086_775_958_122_321 | -8_622_546_409_652_942_944) => "Heavy Armor",
+        Some(-335_583_520_315_957_829) => "Adaptive Armor",
+        _ => "",
+    }
+}
+
+fn default_armor_type(item: Option<&crate::panels::ItemEntry>) -> String {
+    if item.and_then(|it| it.equip_slot).is_some_and(is_armor_slot) {
+        "Adaptive Armor".to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// Handle any of the 98 `as.GetsItem` ExternalInterface queries.
 /// Returns `None` if `name` does not belong to `as.GetsItem`.
 pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
@@ -112,15 +135,8 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             None => Value::List(Vec::new()),
         },
         "getsItemArmorType" => Value::String(
-            if item
-                .as_ref()
-                .and_then(|it| it.equip_slot)
-                .is_some_and(is_armor_slot)
-            {
-                "Adaptive Armor".to_string()
-            } else {
-                String::new()
-            },
+            id.and_then(|i| game.item_armor_type(i))
+                .unwrap_or_else(|| default_armor_type(item.as_ref())),
         ),
         "getsItemDescription" => Value::String(match item {
             Some(it) if it.is_consumable => "Restores 35% of maximum health on use.".to_string(),
@@ -137,7 +153,19 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             _ => String::new(),
         }),
         "getsItemLevel" | "getsItemRequiredLevel" => Value::Number(1.0),
-        "getsItemCost" => Value::Number(item.map_or(0.0, |it| f64::from(it.item_rating * 10))),
+        "getsItemCost" => match (id, item.as_ref()) {
+            (Some(item_id), Some(it)) => {
+                let sell_price = game
+                    .item_sell_value(item_id)
+                    .unwrap_or_else(|| it.item_rating * 10);
+                Value::List(vec![
+                    Value::Number(f64::from(sell_price)),
+                    Value::String("Credits".into()),
+                    Value::String("credits".into()),
+                ])
+            }
+            _ => Value::List(Vec::new()),
+        },
         "getsItemBindInformation" => Value::String("Bound".to_string()),
         "getsItemWeaponInfo" => match item {
             Some(it) if it.equip_slot.is_some_and(is_weapon_slot) => {
@@ -147,6 +175,8 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             }
             _ => Value::List(Vec::new()),
         },
+
+        "getsItemIsBuyBack" => Value::Bool(id.is_some_and(|i| game.is_buyback_item(i))),
 
         // Boolean item capability/flag queries.
         "getsEnhancementIsArmorEnhancement"
@@ -158,7 +188,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemHasUnlockedInCollections"
         | "getsItemInCollections"
         | "getsItemIsBindToLegacy"
-        | "getsItemIsBuyBack"
         | "getsItemIsCartel"
         | "getsItemIsCurrency"
         | "getsItemIsDecoration"
@@ -236,4 +265,163 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
     };
 
     Some(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::panels::ItemEntry;
+
+    fn test_game_data(tag: &str) -> std::sync::Arc<GameData> {
+        let dir = std::env::temp_dir().join(format!("openhero_gets_item_test_{tag}"));
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let install = tor_vfs::Install::open(&dir).expect("empty test install");
+        GameData::new(install)
+    }
+
+    #[test]
+    fn gets_item_cost_returns_sell_tuple_with_stored_or_fallback_price() {
+        let game = test_game_data("cost");
+        game.set_item(ItemEntry {
+            id: 100,
+            name: "Starter Chest".into(),
+            item_rating: 12,
+            equip_slot: Some(EQUIP_SLOT_CHEST),
+            ..Default::default()
+        });
+        game.set_item(ItemEntry {
+            id: 101,
+            name: "Valued Chest".into(),
+            item_rating: 12,
+            equip_slot: Some(EQUIP_SLOT_CHEST),
+            ..Default::default()
+        });
+        game.set_item_sell_value(101, 475);
+
+        // Fallback uses item_rating * 10 when no explicit sell value was set.
+        assert_eq!(
+            handle(&game, "getsItemCost", &[Value::Number(100.0)]),
+            Some(Value::List(vec![
+                Value::Number(120.0),
+                Value::String("Credits".into()),
+                Value::String("credits".into()),
+            ]))
+        );
+        // Stored sell value overrides the rating fallback.
+        assert_eq!(
+            handle(&game, "getsItemCost", &[Value::Number(101.0)]),
+            Some(Value::List(vec![
+                Value::Number(475.0),
+                Value::String("Credits".into()),
+                Value::String("credits".into()),
+            ]))
+        );
+        // Unknown item IDs return an empty list.
+        assert_eq!(
+            handle(&game, "getsItemCost", &[Value::Number(999.0)]),
+            Some(Value::List(Vec::new()))
+        );
+        assert_eq!(
+            handle(&game, "getsItemCost", &[]),
+            Some(Value::List(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn gets_item_is_buy_back_reflects_buyback_set() {
+        let game = test_game_data("buyback");
+        game.set_buyback_items(HashSet::from([501, 502]));
+
+        assert_eq!(
+            handle(&game, "getsItemIsBuyBack", &[Value::Number(501.0)]),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            handle(&game, "getsItemIsBuyBack", &[Value::Number(503.0)]),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(
+            handle(&game, "getsItemIsBuyBack", &[]),
+            Some(Value::Bool(false))
+        );
+
+        game.set_buyback_items(HashSet::new());
+        assert_eq!(
+            handle(&game, "getsItemIsBuyBack", &[Value::Number(501.0)]),
+            Some(Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn gets_item_armor_type_uses_stored_label_and_slot_fallback() {
+        let game = test_game_data("armor_type");
+        game.set_item(ItemEntry {
+            id: 200,
+            name: "Light Robe".into(),
+            equip_slot: Some(EQUIP_SLOT_CHEST),
+            ..Default::default()
+        });
+        game.set_item_armor_type(200, "Light Armor".into());
+
+        game.set_item(ItemEntry {
+            id: 201,
+            name: "Fallback Chest".into(),
+            equip_slot: Some(EQUIP_SLOT_CHEST),
+            ..Default::default()
+        });
+        game.set_item(ItemEntry {
+            id: 202,
+            name: "Saber".into(),
+            equip_slot: Some(EQUIP_SLOT_MAIN_HAND),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            handle(&game, "getsItemArmorType", &[Value::Number(200.0)]),
+            Some(Value::String("Light Armor".into()))
+        );
+        assert_eq!(
+            handle(&game, "getsItemArmorType", &[Value::Number(201.0)]),
+            Some(Value::String("Adaptive Armor".into()))
+        );
+        assert_eq!(
+            handle(&game, "getsItemArmorType", &[Value::Number(202.0)]),
+            Some(Value::String(String::new()))
+        );
+        assert_eq!(
+            handle(&game, "getsItemArmorType", &[Value::Number(999.0)]),
+            Some(Value::String(String::new()))
+        );
+
+        assert_eq!(
+            armor_type_from_spec(Some(5_763_611_092_890_301_551), Some(EQUIP_SLOT_HEAD)),
+            "Light Armor"
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(589_686_270_506_543_030), Some(EQUIP_SLOT_CHEST)),
+            "Medium Armor"
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(1_138_086_775_958_122_321), Some(EQUIP_SLOT_LEGS)),
+            "Heavy Armor"
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(-8_622_546_409_652_942_944), Some(EQUIP_SLOT_FEET)),
+            "Heavy Armor"
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(-335_583_520_315_957_829), Some(EQUIP_SLOT_WRISTS)),
+            "Adaptive Armor"
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(5_763_611_092_890_301_551), Some(EQUIP_SLOT_MAIN_HAND)),
+            ""
+        );
+        assert_eq!(
+            armor_type_from_spec(Some(12345), Some(EQUIP_SLOT_CHEST)),
+            ""
+        );
+    }
 }

@@ -1006,9 +1006,10 @@ fn dress_part_shapes(
             });
         *material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
         let shader = library.character_shader(&material);
+        let invisible_mesh = part.mesh.to_ascii_lowercase().contains("_invisible_");
         pieces.push(OutfitPiece {
             weapon_fx: None,
-            mesh: Some(shape.mesh),
+            mesh: (!invisible_mesh).then_some(shape.mesh),
             has_skin: shape.has_skin,
             used_bones: shape.used_bones,
             material,

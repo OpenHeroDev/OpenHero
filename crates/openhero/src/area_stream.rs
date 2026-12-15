@@ -3926,13 +3926,25 @@ pub(crate) fn show_area_people(
                         .conversation_spec_for_spawner(&install, spawner)
                         .ok(),
                 };
+                let (vendor_packages, vendor_repair) = match walked {
+                    Some(w)
+                        if w.vendor_packages.len() == spawners.len()
+                            && w.vendor_repair.len() == spawners.len() =>
+                    {
+                        (w.vendor_packages[at].clone(), w.vendor_repair[at])
+                    }
+                    _ => crate::armory::spawner_vendor_info(&catalog, &install, spawner),
+                };
                 linked += usize::from(conversation.is_some());
                 if spawner.kind == viewer::model::SpawnerKind::Creature {
                     creatures += 1;
-                } else if conversation.is_some() {
+                } else if conversation.is_some() || !vendor_packages.is_empty() {
                     placeables += 1;
                 }
-                if spawner.kind == viewer::model::SpawnerKind::Creature || conversation.is_some() {
+                if spawner.kind == viewer::model::SpawnerKind::Creature
+                    || conversation.is_some()
+                    || !vendor_packages.is_empty()
+                {
                     let placeable = spawner.kind == viewer::model::SpawnerKind::Placeable;
                     if placeable && conversation.is_some() {
                         spawn_placeable_marker(&mut commands, &mut meshes, &mut materials, spawner);
@@ -3945,6 +3957,8 @@ pub(crate) fn show_area_people(
                         conversation,
                         screen_name: screen_names[at].clone(),
                         phased_out: false,
+                        vendor_packages,
+                        vendor_repair,
                     });
                 }
             }

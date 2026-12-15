@@ -615,18 +615,6 @@ pub(super) fn spawn_projector_node(
         color1: p.layer1.as_ref().map(|l| l.color.clone()),
         material: mat.clone(),
     });
-    if let Some(tr) = &p.transformer {
-        inst.transformers.push(ActiveTransformer {
-            entity: if is_attached_volume { placed.entity } else { ent },
-            tr: tr.clone(),
-            age: 0.0,
-            last_cycle: 0,
-            base_pos: Vec3::ZERO,
-            base_rot: Quat::IDENTITY,
-            base_scale: Vec3::ONE,
-            initialized: false,
-        });
-    }
     let shape_upper = p.projection_shape.to_ascii_uppercase();
     if shape_upper == "DUAL_PLANAR" || shape_upper == "CYLINDER" {
         let vert_pos = base_pos + Vec3::Y * (base_scale.y * 0.35);

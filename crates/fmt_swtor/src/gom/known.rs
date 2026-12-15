@@ -1154,6 +1154,8 @@ pub const ARMOR_TABLE_MAP: u64 = 0x4000_0048_a2f9_99a8;
 pub const ARMOR_LIGHT: i64 = 5_763_611_092_890_301_551;
 pub const ARMOR_MEDIUM: i64 = 589_686_270_506_543_030;
 pub const ARMOR_HEAVY: i64 = 1_138_086_775_958_122_321;
+pub const ARMOR_HEAVY_STANDARD: i64 = -8_622_546_409_652_942_944;
+pub const ARMOR_ADAPTIVE: i64 = -335_583_520_315_957_829;
 /// The seven armour slots, as an armour set's items name them: wrists,
 /// waist, chest, head, feet, hands and legs.
 pub const ARMOR_SLOTS: [i64; 7] = [5, 6, 7, 9, 10, 11, 13];
@@ -1222,6 +1224,49 @@ impl ArmorTable {
                 .map(|(_, rating)| *rating)
                 .sum(),
         )
+    }
+
+    /// One armour piece's rating for `weight`, `quality`, `level`, and `slot`.
+    ///
+    /// Treats `ARMOR_HEAVY` and `ARMOR_HEAVY_STANDARD` equivalently if one is
+    /// requested and missing, falls back to quality `3` or the nearest
+    /// available quality row if exact `quality` is absent, picks the highest
+    /// level row at or below `level.max(1)` (falling back to the first row),
+    /// and returns `None` for non-armour slots.
+    pub fn piece_rating(&self, weight: i64, quality: i64, level: i64, slot: i64) -> Option<i64> {
+        if !ARMOR_SLOTS.contains(&slot) {
+            return None;
+        }
+        let qualities = &self
+            .by_weight
+            .iter()
+            .find(|(w, _)| *w == weight)
+            .or_else(|| {
+                if weight == ARMOR_HEAVY {
+                    self.by_weight
+                        .iter()
+                        .find(|(w, _)| *w == ARMOR_HEAVY_STANDARD)
+                } else if weight == ARMOR_HEAVY_STANDARD {
+                    self.by_weight.iter().find(|(w, _)| *w == ARMOR_HEAVY)
+                } else {
+                    None
+                }
+            })?
+            .1;
+        let rows = &qualities
+            .iter()
+            .find(|(q, _)| *q == quality)
+            .or_else(|| qualities.iter().find(|(q, _)| *q == 3))
+            .or_else(|| qualities.iter().min_by_key(|(q, _)| (q - quality).abs()))?
+            .1;
+        let target_level = level.max(1);
+        let slots = &rows
+            .iter()
+            .filter(|(l, _)| *l <= target_level)
+            .max_by_key(|(l, _)| *l)
+            .or_else(|| rows.first())?
+            .1;
+        slots.iter().find(|(s, _)| *s == slot).map(|(_, r)| *r)
     }
 }
 
@@ -1701,6 +1746,68 @@ mod table_tests {
         assert_eq!(t.set_rating(ARMOR_MEDIUM, 3, 1), Some(61));
         assert_eq!(t.set_rating(ARMOR_MEDIUM, 3, 60), Some(761));
         assert_eq!(t.set_rating(ARMOR_HEAVY, 3, 60), None);
+    }
+
+    #[test]
+    fn the_armor_table_looks_up_piece_ratings_with_fallbacks() {
+        let slots = |base: i64| {
+            Value::Map(vec![
+                (Value::Enum(7), Value::Int(base + 7)),
+                (Value::Enum(9), Value::Int(base + 9)),
+                (Value::Enum(14), Value::Int(999)),
+            ])
+        };
+        let f = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: ARMOR_TABLE_MAP,
+                kind: 8,
+                value: Value::Map(vec![
+                    (
+                        Value::Int(ARMOR_LIGHT),
+                        Value::Map(vec![(
+                            Value::Enum(2),
+                            Value::Map(vec![(Value::Int(5), slots(20))]),
+                        )]),
+                    ),
+                    (
+                        Value::Int(ARMOR_MEDIUM),
+                        Value::Map(vec![(
+                            Value::Enum(3),
+                            Value::Map(vec![
+                                (Value::Int(1), slots(10)),
+                                (Value::Int(10), slots(100)),
+                            ]),
+                        )]),
+                    ),
+                    (
+                        Value::Int(ARMOR_HEAVY_STANDARD),
+                        Value::Map(vec![(
+                            Value::Enum(3),
+                            Value::Map(vec![(Value::Int(1), slots(200))]),
+                        )]),
+                    ),
+                ]),
+            }],
+        };
+        let t = ArmorTable::from_fields(&f);
+        // Exact weight, quality, level, and slot.
+        assert_eq!(t.piece_rating(ARMOR_MEDIUM, 3, 10, 7), Some(107));
+        // Level between rows picks the highest row <= level.
+        assert_eq!(t.piece_rating(ARMOR_MEDIUM, 3, 15, 9), Some(109));
+        // Missing quality falls back to quality 3 when present.
+        assert_eq!(t.piece_rating(ARMOR_MEDIUM, 4, 1, 7), Some(17));
+        // Missing quality and missing quality 3 falls back to nearest quality.
+        assert_eq!(t.piece_rating(ARMOR_LIGHT, 5, 10, 7), Some(27));
+        // Level below the first row falls back to the first row.
+        assert_eq!(t.piece_rating(ARMOR_LIGHT, 2, 0, 9), Some(29));
+        // ARMOR_HEAVY and ARMOR_HEAVY_STANDARD are interchangeable when one is absent.
+        assert_eq!(t.piece_rating(ARMOR_HEAVY_STANDARD, 3, 1, 7), Some(207));
+        assert_eq!(t.piece_rating(ARMOR_HEAVY, 3, 1, 7), Some(207));
+        // Non-armour slots and unknown weights return None.
+        assert_eq!(t.piece_rating(ARMOR_MEDIUM, 3, 10, 14), None);
+        assert_eq!(t.piece_rating(ARMOR_ADAPTIVE, 3, 10, 7), None);
     }
 
     #[test]
@@ -3214,8 +3321,8 @@ pub struct Npc {
     pub species_scale_id: Option<i64>,
     /// Idle animation class name (`npcIdleAnimationClass`).
     pub idle_animation_class: Option<String>,
-    /// Vendor package references (`npcVendorPackages`).
-    pub vendor_packages: Vec<u64>,
+    /// Vendor package names (`npcVendorPackages`).
+    pub vendor_packages: Vec<String>,
     /// Whether this NPC offers gear repair (`npcVendorRepair`).
     pub vendor_repair: bool,
     /// Loot package references (`npcLootPackages`).
@@ -3246,7 +3353,13 @@ impl Npc {
                     npc.idle_animation_class = Some(s.clone())
                 }
                 (NPC_VENDOR_PACKAGES, Value::List(items)) => {
-                    npc.vendor_packages = items.iter().filter_map(ref_id).collect();
+                    npc.vendor_packages = items
+                        .iter()
+                        .filter_map(|v| match v {
+                            Value::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect();
                 }
                 (NPC_VENDOR_REPAIR, Value::Bool(b)) => npc.vendor_repair = *b,
                 (NPC_LOOT_PACKAGES, Value::List(items)) => {
@@ -3667,6 +3780,38 @@ mod combat_movement_tests {
             npc.idle_animation_class.as_deref(),
             Some("Droid - Assassin")
         );
+
+        let vendor_npc = Npc::from_fields(&Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                fl(
+                    NPC_VENDOR_PACKAGES,
+                    Value::List(vec![
+                        Value::Str("pkg.vendor.tier01.armor.medium".into()),
+                        Value::Str("pkg.vendor.tier01.armor.medium_tyt".into()),
+                        Value::Int(42),
+                    ]),
+                ),
+                fl(NPC_VENDOR_REPAIR, Value::Bool(true)),
+            ],
+        });
+        assert_eq!(
+            vendor_npc.vendor_packages,
+            vec![
+                "pkg.vendor.tier01.armor.medium".to_string(),
+                "pkg.vendor.tier01.armor.medium_tyt".to_string(),
+            ]
+        );
+        assert!(vendor_npc.vendor_repair);
+
+        let non_vendor_npc = Npc::from_fields(&Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![],
+        });
+        assert!(non_vendor_npc.vendor_packages.is_empty());
+        assert!(!non_vendor_npc.vendor_repair);
 
         let enc_fields = Fields {
             header_ids: vec![],

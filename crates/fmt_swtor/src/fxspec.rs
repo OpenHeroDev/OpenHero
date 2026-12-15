@@ -1323,6 +1323,7 @@ pub struct FxModel {
     pub gate: StartGate,
     pub owner_name: String,
     pub resource: String,
+    pub critical: bool,
     pub attach_to: String,
     pub attach_bone: String,
     pub start_loc: String,
@@ -2210,6 +2211,9 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                         name: str_field(&m, "_fxName"),
                         owner_name: str_field(&m, "_fxOwnerName"),
                         resource: str_field(&m, "_fxResourceName"),
+                        critical: m
+                            .get("_fxCritical")
+                            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
                         attach_to: str_field(&m, "_fxAttachTo"),
                         attach_bone: str_field(&m, "_fxAttachBone"),
                         start_loc: str_field(&m, "_fxStartLoc"),

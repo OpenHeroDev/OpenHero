@@ -129,6 +129,27 @@ pub(super) fn bone_on(
     find("Bip01").unwrap_or(object)
 }
 
+/// Returns `true` when `joint` is `object`'s `Bip01` joint entity.
+///
+/// Because [`viewer::model::joint_transforms_into`] multiplies each joint by
+/// `HALF_TURN_Y` for skinning while `.jba` clips leave `Bip01` unturned, the
+/// `Bip01` joint faces 180 degrees opposite to the actor's `+Z` facing.
+pub(super) fn is_bip01_joint(
+    object: Entity,
+    joint: Entity,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> bool {
+    let Ok((_, _, Some(skinned), _)) = bodies.get(object) else {
+        return false;
+    };
+    skinned
+        .set
+        .compiled
+        .bip01
+        .and_then(|i| skinned.joint(i))
+        .is_some_and(|e| e == joint)
+}
+
 /// The bone list for `CASTER` or `TARGET`, after the script's bone
 /// overrides (which the client puts in the effect's caster and target
 /// blocks, and which win over the node's own bone).
@@ -375,6 +396,7 @@ pub(super) fn spawn_placed_scaled(
     // aside and down. A node on it stays upright over the character, above
     // its name, so it hangs from the body at a fixed height instead.
     let mut on_nameplate = false;
+    let mut on_bip01 = false;
     let parent: Option<Entity> = match &place.attach {
         NodeRef::None => None,
         r @ (NodeRef::Caster | NodeRef::Target) => {
@@ -389,7 +411,9 @@ pub(super) fn spawn_placed_scaled(
                         on_nameplate = true;
                         Some(e)
                     } else {
-                        Some(bone_on(e, &bones, bodies))
+                        let p = bone_on(e, &bones, bodies);
+                        on_bip01 = is_bip01_joint(e, p, bodies);
+                        Some(p)
                     }
                 }
                 _ => None,
@@ -416,15 +440,24 @@ pub(super) fn spawn_placed_scaled(
             };
             let scaled_attach_pos =
                 Vec3::from_array(place.attach_position) * body_scale * att_effect_scale;
+            // Named child nodes inherit their parent node's `_fxScale`
+            // (e.g. `dum_Master` scaling a whole vehicle VFX); only body/bone
+            // attachments divide by `ps` so body-type scaling stays local.
+            let parent_scale_div = if is_named_node { Vec3::ONE } else { ps };
             let mut local = Transform {
-                translation: scaled_attach_pos / ps,
+                translation: scaled_attach_pos / parent_scale_div,
                 rotation: rot_deg(place.attach_rotation),
-                scale: scale / ps,
+                scale: scale / parent_scale_div,
             };
             if on_nameplate {
                 // The body's scale carries the height, as it does the name.
                 local.translation.y +=
                     super::attach::NAMEPLATE_HEIGHT + super::attach::ABOVE_NAMEPLATE;
+            }
+            if on_bip01 {
+                let half_turn = Quat::from_rotation_y(std::f32::consts::PI);
+                local.translation = half_turn * local.translation;
+                local.rotation = half_turn * local.rotation;
             }
             (local, pw.mul_transform(local))
         }
@@ -1071,6 +1104,133 @@ mod tests {
         assert!(
             (world_z - Vec3::NEG_Z).length() < 1e-4,
             "world Z={world_z:?}"
+        );
+    }
+
+    #[test]
+    fn spawn_placed_on_bip01_undoes_skinning_half_turn() {
+        use std::collections::{HashMap, HashSet};
+
+        use bevy::ecs::system::SystemState;
+        use swtor_world::fx::{NodeRef, Placement};
+
+        let mut world = World::new();
+        let set = test_animation_set(&["Root", "Bip01"]);
+        let actor_yaw = 111.0_f32.to_radians();
+        let actor_rot = Quat::from_rotation_y(actor_yaw);
+        let root_ent = world
+            .spawn((
+                Transform::from_rotation(actor_rot),
+                GlobalTransform::from_rotation(actor_rot),
+            ))
+            .id();
+        let bip01_rot = actor_rot * Quat::from_rotation_y(std::f32::consts::PI);
+        let bip01_ent = world
+            .spawn((
+                Transform::from_rotation(bip01_rot),
+                GlobalTransform::from_rotation(bip01_rot),
+            ))
+            .id();
+
+        let skinned = test_skinned_body(set, vec![root_ent, bip01_ent], None);
+        world
+            .entity_mut(root_ent)
+            .insert((FxId(EntityId(42)), skinned));
+
+        let spec = std::sync::Arc::new(swtor_world::fx::ResolvedFx {
+            name: "test_bip01".into(),
+            ..Default::default()
+        });
+        let mut inst = FxInstance {
+            spec,
+            owner_caster: EntityId(42),
+            caster: EntityId(42),
+            target: Some(EntityId(42)),
+            extra_targets: Vec::new(),
+            ability: play::AbilityId(0),
+            appearance: None,
+            saw_arrival: false,
+            anchor_override: None,
+            ground_pos: None,
+            age: 0.0,
+            master_next_fire: f32::NAN,
+            tick_count: 0,
+            oneshot_fired: false,
+            sounds_started: HashSet::new(),
+            start_delay: 0.0,
+            started: true,
+            implicit_applied: true,
+            lost_target_fired: false,
+            max_age: f32::INFINITY,
+            effect_scale: Vec3::ONE,
+            target_bone_override: None,
+            target_entity: None,
+            nodes: HashMap::new(),
+            caster_bone_override: None,
+            carrier: None,
+            carrier_flight: None,
+            launch: None,
+            spawn_world: HashMap::new(),
+            node_emitters: HashMap::new(),
+            node_materials: HashMap::new(),
+            fired: HashSet::new(),
+            group_names: Vec::new(),
+            events: Vec::new(),
+            group_timeouts: Vec::new(),
+            group_fire: Vec::new(),
+            groups_stopped: HashSet::new(),
+            master_stop_fired: false,
+            master_stopped: false,
+            master_destroy_at: None,
+            master_timed_out: false,
+            remove_once_started: false,
+            pending: Vec::new(),
+            movers: Vec::new(),
+            transformers: Vec::new(),
+            arcs: Vec::new(),
+            faders: Vec::new(),
+            owned: Vec::new(),
+            overrides: super::graph::FxInstanceOverrides::default(),
+        };
+        let place = Placement {
+            attach: NodeRef::Caster,
+            attach_bones: Vec::new(),
+            attach_position: [0.0, 0.0, 1.0],
+            attach_rotation: [0.0, -18.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            ..Default::default()
+        };
+
+        let mut state: SystemState<(
+            Commands,
+            Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+            Query<&GlobalTransform>,
+        )> = SystemState::new(&mut world);
+        let (mut commands, bodies, places) = state.get_mut(&mut world).unwrap();
+        let placed = spawn_placed(
+            &mut commands,
+            &mut inst,
+            "dum_Master",
+            &place,
+            (),
+            &bodies,
+            &places,
+        );
+        state.apply(&mut world);
+
+        let expected_rot = Quat::from_rotation_y((111.0_f32 - 18.0).to_radians());
+        let world_tf = placed.world.compute_transform();
+        assert!(
+            world_tf.rotation.abs_diff_eq(expected_rot, 1e-4)
+                || world_tf.rotation.abs_diff_eq(-expected_rot, 1e-4),
+            "expected {expected_rot:?}, got {:?}",
+            world_tf.rotation
+        );
+        let expected_offset = actor_rot * Vec3::Z;
+        assert!(
+            (world_tf.translation - expected_offset).length() < 1e-4,
+            "expected offset {expected_offset:?}, got {:?}",
+            world_tf.translation
         );
     }
 }

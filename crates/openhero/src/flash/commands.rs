@@ -55,6 +55,62 @@ fn closed_window_toggle(key: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct CommandContext<'w> {
+    pub virtual_room: Option<ResMut<'w, crate::portrait::VirtualRoomState>>,
+    pub vendor: ResMut<'w, super::vendor::VendorSession>,
+    pub pending_rewards: ResMut<'w, super::mission_reward::PendingRewards>,
+    pub taxis: Option<ResMut<'w, crate::taxi::Taxis>>,
+    pub quest_index: Option<ResMut<'w, crate::QuestIndex>>,
+    pub install: Option<Res<'w, viewer::SharedInstall>>,
+    pub catalog: Option<Res<'w, viewer::SharedCatalog>>,
+}
+
+fn arg_u32(v: &Value) -> Option<u32> {
+    match v {
+        Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u32),
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+fn arg_i32(v: &Value) -> Option<i32> {
+    match v {
+        Value::Number(n) if n.is_finite() => Some(*n as i32),
+        Value::String(s) => s.trim().parse::<i32>().ok(),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VendorUseRoute {
+    Buyback(u32),
+    SellBag(u32),
+}
+
+fn vendor_use_route(
+    vendor: &super::vendor::VendorSession,
+    inventory: &inventory_ui::PlayerInventory,
+    item_id: u32,
+) -> Option<VendorUseRoute> {
+    if !vendor.open {
+        return None;
+    }
+    if vendor.is_buyback_ui_id(item_id) {
+        Some(VendorUseRoute::Buyback(item_id))
+    } else if inventory
+        .bag
+        .iter()
+        .take(inventory.bag_capacity.min(inventory_ui::BAG_STORAGE))
+        .flatten()
+        .any(|it| it.id == item_id)
+    {
+        Some(VendorUseRoute::SellBag(item_id))
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn drain_hud_commands(
     commands: &mut Commands,
@@ -63,7 +119,7 @@ pub(super) fn drain_hud_commands(
     profiles: Option<&SavedProfiles>,
     flytext: &mut flytext_ui::FlytextState,
     inventory: &mut inventory_ui::PlayerInventory,
-    virtual_room: &mut Option<ResMut<crate::portrait::VirtualRoomState>>,
+    ctx: &mut CommandContext,
 ) {
     // Slot clicks and preference changes the HUD sent back.
     for (name, args) in o.thread.take_commands() {
@@ -119,7 +175,7 @@ pub(super) fn drain_hud_commands(
                 let unopened_sheet = rtt.eq_ignore_ascii_case("rtt_csheet_pc") && !o.sheet_opened;
                 if unopened_sheet {
                     info!("virtual room: the closed character sheet's preview is not drawn");
-                } else if let Some(vr) = virtual_room {
+                } else if let Some(vr) = &mut ctx.virtual_room {
                     let size = match (args.get(1), args.get(2)) {
                         (Some(Value::Number(w)), Some(Value::Number(h)))
                             if w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0 =>
@@ -148,7 +204,7 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdDeactivateVirtualRoom", _) => {
                 o.char_sheet_open = false;
-                if let Some(vr) = virtual_room {
+                if let Some(vr) = &mut ctx.virtual_room {
                     vr.deactivate();
                     // A weapon drawn for the preview is put away with it.
                     if std::mem::take(&mut vr.weapon_drawn) {
@@ -157,14 +213,14 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdRotateVirtualCamera", _) => {
-                if let Some(vr) = virtual_room
+                if let Some(vr) = &mut ctx.virtual_room
                     && let Some(Value::Number(delta)) = args.get(1)
                 {
                     vr.rotate(*delta as f32);
                 }
             }
             ("cmdPreviewerLeftMouseDrag", _) => {
-                if let Some(vr) = virtual_room {
+                if let Some(vr) = &mut ctx.virtual_room {
                     let dx = match args.get(1) {
                         Some(Value::Number(n)) => *n as f32,
                         _ => 0.0,
@@ -177,23 +233,60 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdPreviewerMouseScroll", _) => {
-                if let Some(vr) = virtual_room
+                if let Some(vr) = &mut ctx.virtual_room
                     && let Some(Value::Number(delta)) = args.get(1)
                 {
                     vr.scroll_zoom(*delta as f32);
                 }
             }
             ("cmdPreviewerResetTransforms", _) => {
-                if let Some(vr) = virtual_room {
+                if let Some(vr) = &mut ctx.virtual_room {
                     vr.reset();
                 }
             }
             ("cmdPreviewerToggleWeapon", _) => {
                 // The character draws or puts away their weapon, and keeps
                 // it so while the preview turns, zooms or changes outfit.
-                if let Some(vr) = virtual_room {
+                if let Some(vr) = &mut ctx.virtual_room {
                     vr.weapon_drawn = !vr.weapon_drawn;
                     game.holster = true;
+                }
+            }
+            ("cmdDragIconBeginWithAdditionalID", Some(additional_id)) => {
+                let item_spec = args.get(1).and_then(arg_u32).unwrap_or(additional_id as u32);
+                let src_target = args.get(2).and_then(arg_u32).unwrap_or(0);
+                let id_u32 = additional_id as u32;
+                o.drag_begun_at = Some(std::time::Instant::now());
+                if src_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_SALE {
+                    if let Some(offer) = ctx
+                        .vendor
+                        .find_offer(item_spec)
+                        .or_else(|| ctx.vendor.find_offer(id_u32))
+                    {
+                        o.drag_source = Some((offer.ui_id, src_target));
+                        o.thread.invoke(
+                            "setDragger",
+                            inventory_ui::PlayerInventory::dragger_args_for_item(&offer.item),
+                        );
+                    } else {
+                        o.drag_source = Some((id_u32, src_target));
+                    }
+                } else if src_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_BUYBACK {
+                    if let Some(item) = ctx
+                        .vendor
+                        .find_buyback(item_spec)
+                        .or_else(|| ctx.vendor.find_buyback(id_u32))
+                    {
+                        o.drag_source = Some((item.id, src_target));
+                        o.thread.invoke(
+                            "setDragger",
+                            inventory_ui::PlayerInventory::dragger_args_for_item(&item),
+                        );
+                    } else {
+                        o.drag_source = Some((id_u32, src_target));
+                    }
+                } else {
+                    o.drag_source = Some((id_u32, src_target));
                 }
             }
             ("cmdDragIconBegin", Some(src)) => {
@@ -226,6 +319,20 @@ pub(super) fn drain_hud_commands(
                 } else if target_enum == flash_hud::hsl_enums::CON_DRAGGER_INVENTORY_QUEST {
                     // A MISSION ITEMS tab item (it can only be destroyed).
                     if let Some((item, _, _)) = super::destroy::mission_item(src_id) {
+                        o.thread.invoke(
+                            "setDragger",
+                            inventory_ui::PlayerInventory::dragger_args_for_item(&item),
+                        );
+                    }
+                } else if target_enum == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_SALE {
+                    if let Some(offer) = ctx.vendor.find_offer(src_id) {
+                        o.thread.invoke(
+                            "setDragger",
+                            inventory_ui::PlayerInventory::dragger_args_for_item(&offer.item),
+                        );
+                    }
+                } else if target_enum == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_BUYBACK {
+                    if let Some(item) = ctx.vendor.find_buyback(src_id) {
                         o.thread.invoke(
                             "setDragger",
                             inventory_ui::PlayerInventory::dragger_args_for_item(&item),
@@ -279,7 +386,42 @@ pub(super) fn drain_hud_commands(
                         .then(|| inventory.bag_slot_of(src))
                         .flatten()
                         .unwrap_or(src);
-                    if src_target == inventory_ui::CON_DRAGGER_INVENTORY
+                    if src_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_SALE
+                        && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
+                    {
+                        if let Some(ref mut t) = ctx.taxis {
+                            let target_slot = if dst >= 1.0 { dst as i32 } else { -1 };
+                            ctx.vendor.buy_offer(
+                                src,
+                                src,
+                                target_slot,
+                                inventory,
+                                t,
+                                Some(&o.thread),
+                                ctx.install.as_deref().map(|i| &*i.0),
+                            );
+                        }
+                    } else if src_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_BUYBACK
+                        && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
+                    {
+                        if let Some(ref mut t) = ctx.taxis {
+                            let target_slot = if dst >= 1.0 { dst as i32 } else { -1 };
+                            ctx.vendor.buyback_item(
+                                src,
+                                target_slot,
+                                inventory,
+                                t,
+                                Some(&o.thread),
+                                ctx.install.as_deref().map(|i| &*i.0),
+                            );
+                        }
+                    } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
+                        && dst_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_SALE
+                    {
+                        if let Some(ref mut t) = ctx.taxis {
+                            ctx.vendor.sell_bag_item(src, inventory, t, Some(&o.thread));
+                        }
+                    } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
                     {
                         inventory.move_bag_to_bag(bag_src, dst_id);
@@ -366,6 +508,90 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdUseItem", Some(id)) if o.loot_window_items.contains(&(id as u32)) => {
                 o.loot_commands.push(("take".into(), Some(id as u32)));
+            }
+            ("cmdUseItem", Some(id))
+                if vendor_use_route(&ctx.vendor, inventory, id as u32).is_some() =>
+            {
+                match vendor_use_route(&ctx.vendor, inventory, id as u32) {
+                    Some(VendorUseRoute::Buyback(item_id)) => {
+                        if let Some(ref mut t) = ctx.taxis {
+                            ctx.vendor.buyback_item(
+                                item_id,
+                                -1,
+                                inventory,
+                                t,
+                                Some(&o.thread),
+                                ctx.install.as_deref().map(|i| &*i.0),
+                            );
+                        }
+                    }
+                    Some(VendorUseRoute::SellBag(item_id)) => {
+                        if let Some(ref mut t) = ctx.taxis {
+                            ctx.vendor.sell_bag_item(item_id, inventory, t, Some(&o.thread));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ("cmdVendorBuyItem", Some(item_spec)) => {
+                let unique_id = args.get(1).and_then(arg_u32).unwrap_or(0);
+                let target_slot = args.get(2).and_then(arg_i32).unwrap_or(-1);
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor.buy_offer(
+                        item_spec as u32,
+                        unique_id,
+                        target_slot,
+                        inventory,
+                        t,
+                        Some(&o.thread),
+                        ctx.install.as_deref().map(|i| &*i.0),
+                    );
+                }
+            }
+            ("cmdRequestVendorClose", _) => {
+                ctx.vendor.close(&o.thread);
+            }
+            ("cmdRequestVendorSellJunk", _) => {
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor.sell_junk(inventory, t, Some(&o.thread));
+                }
+            }
+            ("cmdAcceptPendingReward", Some(mission_id)) => {
+                let item_spec = args.get(1).and_then(arg_u32).unwrap_or(0);
+                let missions = ctx
+                    .quest_index
+                    .as_deref_mut()
+                    .and_then(|qi| qi.loaded());
+                ctx.pending_rewards.accept_front(
+                    mission_id as u32,
+                    item_spec,
+                    game,
+                    inventory,
+                    missions,
+                    ctx.install.as_deref().map(|i| &*i.0),
+                    ctx.catalog.as_deref().map(|c| &*c.0),
+                    Some(&o.thread),
+                );
+            }
+            ("cmdNextPendingReward", _) => {
+                ctx.pending_rewards.open_next(
+                    &o.thread,
+                    ctx.install.as_deref().map(|i| &*i.0),
+                    ctx.catalog.as_deref().map(|c| &*c.0),
+                );
+            }
+            ("cmdSetMissionRewardWindowVisible", _) => {
+                let visible = match args.first() {
+                    Some(Value::Bool(b)) => *b,
+                    Some(Value::Number(n)) => *n != 0.0,
+                    _ => false,
+                };
+                ctx.pending_rewards.set_visible(
+                    visible,
+                    &o.thread,
+                    ctx.install.as_deref().map(|i| &*i.0),
+                    ctx.catalog.as_deref().map(|c| &*c.0),
+                );
             }
             ("cmdLootTakeAll", _) | ("cmdCloseLootWindow", _) => {
                 o.loot_commands.push((name.clone(), None));
@@ -1004,6 +1230,7 @@ pub(super) fn drain_hud_commands(
                         game.world.quests = sim::quests::Log::default();
                         crate::story::save_quests(game);
                         o.clear_missions_cache();
+                        ctx.pending_rewards.clear(Some(&o.thread));
                         let msg = "quests: reset all quest states".to_string();
                         println!("{msg}");
                         game.log.push(msg);
@@ -1105,5 +1332,63 @@ pub(super) fn drain_hud_commands(
             }
             _ => debug!("SWTOR HUD sent {name} {args:?}, which nothing answers yet"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flash::vendor::{BuybackEntry, VENDOR_BUYBACK_ID_BASE, VendorSession};
+    use flash_hud::panels::ItemEntry;
+
+    #[test]
+    fn vendor_use_route_intercepts_buyback_and_bag_ids_but_lets_equipped_fall_through() {
+        let mut inv = inventory_ui::PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 1, None, None);
+
+        let mut vendor = VendorSession::default();
+        vendor.open = true;
+        vendor.buyback = vec![BuybackEntry {
+            item: ItemEntry {
+                id: 55_001,
+                name: "Sold Belt".into(),
+                ..Default::default()
+            },
+            record: None,
+            price: 50,
+            sell_value: 50,
+            armor_type: String::new(),
+        }];
+
+        // Buyback UI ID routes to buyback.
+        assert_eq!(
+            vendor_use_route(&vendor, &inv, VENDOR_BUYBACK_ID_BASE),
+            Some(VendorUseRoute::Buyback(VENDOR_BUYBACK_ID_BASE))
+        );
+
+        // Bag item ID (9102 in slot 2) routes to sell.
+        assert_eq!(
+            vendor_use_route(&vendor, &inv, 9102),
+            Some(VendorUseRoute::SellBag(9102))
+        );
+
+        // Raw slot number 1..=50 is never treated as a bag item ID.
+        assert_eq!(vendor_use_route(&vendor, &inv, 1), None);
+
+        // Equipped item ID (9003 in chest slot) is NOT intercepted while vendor is open,
+        // so cmdUseItem falls through to inventory.use_item_by_id to unequip it.
+        assert_eq!(vendor_use_route(&vendor, &inv, 9003), None);
+        assert_eq!(
+            inv.use_item_by_id(9003),
+            inventory_ui::UseItemOutcome::Unequipped {
+                item_name: "Initiate's Tunic".into(),
+                bag_slot: 7,
+            }
+        );
+
+        // Closed vendor never intercepts.
+        vendor.open = false;
+        assert_eq!(vendor_use_route(&vendor, &inv, VENDOR_BUYBACK_ID_BASE), None);
+        assert_eq!(vendor_use_route(&vendor, &inv, 9102), None);
     }
 }

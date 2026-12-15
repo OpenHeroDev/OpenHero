@@ -2254,6 +2254,13 @@ impl Director {
     }
 
     fn apply_action(&mut self, action: &TimelineAction) -> Option<CutsceneEvent> {
+        // Field 0x4000_0003_b970_d7ce (`hydIgnore`) marks a timeline action as
+        // disabled/muted in the cutscene editor (such as the old
+        // `opening_drop_ship` animations replaced by the VFX shuttle in the
+        // Sith Inquisitor intro).
+        if action.flag == Some(true) {
+            return None;
+        }
         // A personal holocom call keeps its own stage's cameras and marks: the
         // conversation's camera cuts and marks belong to its in-person scenes.
         if self.holocall.is_some()
@@ -4387,5 +4394,13 @@ mod tests {
         let mut dir = plain_director(None);
         dir.apply_action(&act("Enable Continuous Cameras", "Enable", 0, ""));
         assert!(dir.continuous_cameras);
+    }
+
+    #[test]
+    fn muted_actions_with_hyd_ignore_flag_are_skipped() {
+        let mut dir = plain_director(None);
+        let mut muted = act("Play Animation", "vehicle.rep.repdropship.mv_fly_in_high_center", 0, "");
+        muted.flag = Some(true);
+        assert!(dir.apply_action(&muted).is_none());
     }
 }

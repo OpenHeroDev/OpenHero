@@ -42,7 +42,7 @@ pub(super) fn pointer(
     gpu_bridge: Res<SharedHudGpuBridge>,
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
-    mut virtual_room: Option<ResMut<crate::portrait::VirtualRoomState>>,
+    mut cmd_ctx: hud_commands::CommandContext,
 ) {
     let opts_hash = options_fingerprint(&game, overlay.bevy_char_sheet_enabled);
     if overlay.last_options_hash != Some(opts_hash) {
@@ -169,7 +169,7 @@ pub(super) fn pointer(
             let open = overlay.char_sheet_open;
             overlay.sheet_opened |= open;
             overlay.open_panel("onChangedCharacterSheetEnabled", vec![Value::Bool(open)]);
-            if let Some(ref mut vr) = virtual_room {
+            if let Some(ref mut vr) = cmd_ctx.virtual_room {
                 if overlay.char_sheet_open {
                     vr.activate("rtt_csheet_pc", None, 1.0);
                 } else {
@@ -253,7 +253,7 @@ pub(super) fn pointer(
         profiles.as_deref(),
         &mut flytext,
         &mut inventory,
-        &mut virtual_room,
+        &mut cmd_ctx,
     );
     if o.synthetic_mouse_until
         .is_some_and(|t| std::time::Instant::now() < t)
@@ -406,6 +406,8 @@ pub(super) fn escape(
     mut game: ResMut<crate::Game>,
     taxi: Option<Res<crate::taxi::TaxiWindow>>,
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
+    mut vendor: Option<ResMut<super::vendor::VendorSession>>,
+    mut pending_rewards: Option<ResMut<super::mission_reward::PendingRewards>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
@@ -436,6 +438,18 @@ pub(super) fn escape(
     }
     if elevator.is_some() {
         crate::elevators::shut_window(o);
+        closed = true;
+    }
+    if let Some(ref mut v) = vendor
+        && v.open
+    {
+        v.close(&o.thread);
+        closed = true;
+    }
+    if let Some(ref mut pr) = pending_rewards
+        && pr.window_open
+    {
+        pr.dismiss(&o.thread);
         closed = true;
     }
     if closed {

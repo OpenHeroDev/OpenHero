@@ -844,7 +844,14 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
     .unwrap_or("-")
     .trim()
     .to_string();
-    m.interact = near_npc(g).map(|npc| format!("{interact_key}   Talk to {}", npc.name));
+    m.interact = near_npc(g).map(|npc| {
+        if crate::combat_input::npc_opens_vendor(g, npc) {
+            let name = npc.screen_name.as_deref().unwrap_or(&npc.name);
+            format!("{interact_key}   Shop with {name}")
+        } else {
+            format!("{interact_key}   Talk to {}", npc.name)
+        }
+    });
 
     let mode = match g.rig.mode {
         Mode::Classic => "Classic (tab targeting)",

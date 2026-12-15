@@ -7,10 +7,12 @@
 //! shuttle's floor event uses "Travel To" instead and loads another area.
 //!
 //! The floors come from the panel's elevator package
-//! ([`swtor_world::elevators`]). The game's floor names live in a string
-//! table nobody has found yet, so each floor is named after the map page
-//! its panel stands on. `docs/ELEVATOR-PANELS-SPEC.md` describes the data,
-//! the HUD window and every inference made here.
+//! ([`swtor_world::elevators`]). Floor names and window titles come from
+//! the install's string tables via [`swtor_world::elevators::ElevatorStrings`],
+//! falling back to map page display names, map notes, destination area names,
+//! or the record name when an entry is missing or empty.
+//! `docs/ELEVATOR-PANELS-SPEC.md` describes the data, the HUD window, and
+//! every fallback made here.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -73,6 +75,12 @@ fn packages(
         info!("elevators: {} packages", all.len());
         all
     })
+}
+
+/// The elevator floor names and window titles from the install, read once.
+fn elevator_strings(install: &tor_vfs::Install) -> &'static elevators::ElevatorStrings {
+    static STRINGS: OnceLock<elevators::ElevatorStrings> = OnceLock::new();
+    STRINGS.get_or_init(|| elevators::ElevatorStrings::load(install))
 }
 
 /// How black the screen is for an elevator, from 0 to 1.
@@ -152,6 +160,53 @@ fn title_from_record(record: &str) -> String {
     }
 }
 
+/// Resolves the window title for an elevator panel from the `.stb` title
+/// table first, then a matching map note, and finally the record name.
+fn resolve_panel_title(
+    strings: &elevators::ElevatorStrings,
+    package: &Package,
+    notes: &[swtor_world::map_notes::AreaNote],
+    record: &str,
+) -> String {
+    package
+        .title_string
+        .and_then(|id| strings.title(id))
+        .map(str::to_string)
+        .or_else(|| {
+            notes
+                .iter()
+                .filter(|n| n.metadata_int == Some(package.id))
+                .find_map(|n| n.text.clone())
+                .filter(|t| !t.trim().is_empty())
+        })
+        .unwrap_or_else(|| title_from_record(record))
+}
+
+/// Resolves each floor's display label from `.stb` floor names first, then
+/// map page display names, then destination area names, and finally `"Floor N"`.
+/// Identical labels on the same panel are numbered via [`label_floors`].
+fn resolve_floor_names(
+    strings: &elevators::ElevatorStrings,
+    package: &Package,
+    page_name: &dyn Fn(usize) -> Option<String>,
+    dest_name: &dyn Fn(usize) -> Option<String>,
+) -> Vec<String> {
+    let raw: Vec<Option<String>> = package
+        .floors
+        .iter()
+        .enumerate()
+        .map(|(i, floor)| {
+            floor
+                .name_string
+                .and_then(|id| strings.floor_name(id))
+                .map(str::to_string)
+                .or_else(|| page_name(i).filter(|s| !s.trim().is_empty()))
+                .or_else(|| dest_name(i).filter(|s| !s.trim().is_empty()))
+        })
+        .collect();
+    label_floors(&raw)
+}
+
 /// The elevator panels among area `here`'s placeables (`infos`, in the
 /// order the area's interactables are made from them), each with its
 /// placeable's index in `infos`. A panel needs a package with at least two
@@ -165,6 +220,7 @@ pub(crate) fn read(
     infos: &[swtor_world::placeables::PlaceableInfo],
 ) -> Vec<(usize, Panel)> {
     let all = packages(install, catalog);
+    let strings = elevator_strings(install);
     let found: Vec<(usize, &swtor_world::placeables::PlaceableInfo, &Package, Arc<Script>)> = infos
         .iter()
         .enumerate()
@@ -224,31 +280,25 @@ pub(crate) fn read(
         .and_then(|n| swtor_world::minimap::AreaMaps::load(install, catalog, n));
     let mut out = Vec::new();
     for (index, info, package, script) in found {
-        let title = notes
-            .iter()
-            .filter(|n| n.metadata_int == Some(package.id))
-            .find_map(|n| n.text.clone())
-            .unwrap_or_else(|| title_from_record(&info.record));
+        let title = resolve_panel_title(strings, package, &notes, &info.record);
         let panel_at: Vec<Option<[f32; 3]>> = package
             .floors
             .iter()
             .map(|f| f.panel.and_then(|id| places.get(&id).copied()))
             .collect();
-        // A floor is named after the map page its panel stands on, else,
-        // for a shuttle's stop in another area, after that area.
-        let pages: Vec<Option<String>> = panel_at
-            .iter()
-            .enumerate()
-            .map(|(i, at)| {
-                let page = (*at).and_then(|at| {
+        let names = resolve_floor_names(
+            strings,
+            package,
+            &|i| {
+                panel_at.get(i).copied().flatten().and_then(|at| {
                     let maps = maps.as_ref()?;
                     let page = maps.page_at(fmt_swtor::math::V3::from_array(at), None)?;
                     maps.pages.get(page)?.display_name.clone()
-                });
-                page.or_else(|| destination_area_name(install, catalog, &script, i + 1, here))
-            })
-            .collect();
-        let floors = label_floors(&pages)
+                })
+            },
+            &|i| destination_area_name(install, catalog, &script, i + 1, here),
+        );
+        let floors = names
             .into_iter()
             .zip(panel_at)
             .map(|(name, panel_at)| FloorLabel { name, panel_at })
@@ -387,7 +437,17 @@ pub(crate) fn install_panels(
 /// Whether the player is a Republic character, from character select.
 pub(crate) fn player_is_republic() -> Option<bool> {
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
-    Some(crate::charselect::class_info(&class).republic)
+    #[cfg(feature = "flash_hud")]
+    {
+        Some(crate::charselect::class_info(&class).republic)
+    }
+    #[cfg(not(feature = "flash_hud"))]
+    {
+        Some(matches!(
+            class.as_str(),
+            "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
+        ))
+    }
 }
 
 /// The first group of `script`'s event `event` whose conditions hold for
@@ -786,5 +846,158 @@ mod tests {
             &resolve,
             &exists,
         ));
+    }
+
+    fn build_stb(rows: &[(u64, &str)]) -> Vec<u8> {
+        let header_size = 7usize;
+        let entry_size = 26usize;
+        let mut out = vec![1, 0, 0];
+        out.extend((rows.len() as u32).to_le_bytes());
+        let mut offset = header_size + rows.len() * entry_size;
+        for (id, text) in rows {
+            out.extend(id.to_le_bytes());
+            out.extend([65u8, 1u8]);
+            out.extend(1.0f32.to_le_bytes());
+            let len = text.len() as u32;
+            out.extend(len.to_le_bytes());
+            out.extend((offset as u32).to_le_bytes());
+            out.extend(len.to_le_bytes());
+            offset += text.len();
+        }
+        for (_, text) in rows {
+            out.extend(text.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn panel_title_and_floors_resolve_stb_first_then_fall_back() {
+        let floors_stb = build_stb(&[
+            ((0x2f638u64 << 32) | 11, "Trooper Airlock"),
+            ((0x2f638u64 << 32) | 83, "Okara Droid Factory"),
+            ((0x2f638u64 << 32) | 99, "   "),
+        ]);
+        let titles_stb = build_stb(&[
+            ((0x361bdu64 << 32) | 3, "Airlock"),
+            ((0x361bdu64 << 32) | 5, ""),
+        ]);
+        let strings =
+            elevators::ElevatorStrings::from_stb_bytes(Some(&floors_stb), Some(&titles_stb));
+
+        let pkg = Package {
+            id: 42,
+            title_string: Some(3),
+            floors: vec![
+                elevators::Floor {
+                    name_string: Some(11),
+                    description_string: Some(1),
+                    panel: None,
+                },
+                elevators::Floor {
+                    name_string: Some(99),
+                    description_string: None,
+                    panel: None,
+                },
+                elevators::Floor {
+                    name_string: Some(5000),
+                    description_string: None,
+                    panel: None,
+                },
+                elevators::Floor {
+                    name_string: None,
+                    description_string: None,
+                    panel: None,
+                },
+            ],
+        };
+        let notes = vec![swtor_world::map_notes::AreaNote {
+            id: 1,
+            at: [0.0; 3],
+            pages: vec![],
+            record: "mpn.test".into(),
+            icon: String::new(),
+            hidden: false,
+            hidden_on_minimap: false,
+            offmap_arrow: false,
+            breadcrumb_only: false,
+            text: Some("Note Lift".into()),
+            taxi: None,
+            link_area: None,
+            link_map: None,
+            metadata_int: Some(42),
+            metadata_id: None,
+        }];
+        assert_eq!(
+            resolve_panel_title(&strings, &pkg, &notes, "plc.x.wonka_hangar"),
+            "Airlock"
+        );
+
+        let missing_title_pkg = Package {
+            title_string: Some(5),
+            ..pkg.clone()
+        };
+        assert_eq!(
+            resolve_panel_title(&strings, &missing_title_pkg, &notes, "plc.x.wonka_hangar"),
+            "Note Lift"
+        );
+        assert_eq!(
+            resolve_panel_title(&strings, &missing_title_pkg, &[], "plc.x.wonka_hangar"),
+            "Hangar"
+        );
+
+        let resolved = resolve_floor_names(
+            &strings,
+            &pkg,
+            &|i| match i {
+                0 => Some("Ignored Page".into()),
+                1 => Some("Command Deck".into()),
+                _ => None,
+            },
+            &|i| match i {
+                2 => Some("The Esseles".into()),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            resolved,
+            vec![
+                "Trooper Airlock",
+                "Command Deck",
+                "The Esseles",
+                "Floor 4",
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_stb_floor_names_are_numbered_only_when_repeated() {
+        let floors_stb = build_stb(&[
+            ((0x2f638u64 << 32) | 1, "Level 1"),
+            ((0x2f638u64 << 32) | 2, "Level 2"),
+        ]);
+        let strings = elevators::ElevatorStrings::from_stb_bytes(Some(&floors_stb), None);
+        let pkg = Package {
+            id: 7,
+            title_string: None,
+            floors: vec![
+                elevators::Floor {
+                    name_string: Some(1),
+                    description_string: None,
+                    panel: None,
+                },
+                elevators::Floor {
+                    name_string: Some(2),
+                    description_string: None,
+                    panel: None,
+                },
+                elevators::Floor {
+                    name_string: Some(1),
+                    description_string: None,
+                    panel: None,
+                },
+            ],
+        };
+        let resolved = resolve_floor_names(&strings, &pkg, &|_| None, &|_| None);
+        assert_eq!(resolved, vec!["Level 1 (1)", "Level 2", "Level 1 (2)"]);
     }
 }
