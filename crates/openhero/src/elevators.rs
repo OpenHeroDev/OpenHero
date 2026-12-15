@@ -320,7 +320,7 @@ pub(crate) fn read(
 
 /// The names of the areas `data/areas.txt` lists, by id, without the
 /// "(Republic) " or "(Empire) " the list puts before some.
-fn area_names() -> &'static HashMap<String, String> {
+pub(crate) fn area_names() -> &'static HashMap<String, String> {
     static NAMES: OnceLock<HashMap<String, String>> = OnceLock::new();
     NAMES.get_or_init(|| {
         swtor_world::arealist::listed(&swtor_world::arealist::path())

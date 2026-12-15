@@ -52,7 +52,8 @@ pub(crate) struct ClassInfo {
     pub room: &'static str,
 }
 
-/// The eight classes in the Origin Stories panel's order.
+/// The eight classes in the Origin Stories panel's order: the Republic's
+/// down its left side, then the Empire's down its right.
 pub(crate) const CLASSES: [ClassInfo; 8] = [
     ClassInfo {
         key: "jedi_knight",
@@ -108,21 +109,11 @@ pub(crate) const CLASSES: [ClassInfo; 8] = [
         key: "sith_sorcerer",
         label: "Sith Inquisitor",
         ship: "4611686051284477465",
-        icon: "sorcerer",
+        icon: "sithsorcerer",
         planet: "Korriban",
         republic: false,
         stand: (90.0, 0.0),
         room: "Inquisitor",
-    },
-    ClassInfo {
-        key: "bounty_hunter",
-        label: "Bounty Hunter",
-        ship: "4611686051849071023",
-        icon: "bountyhunter",
-        planet: "Hutta",
-        republic: false,
-        stand: (180.0, 0.0),
-        room: "BountyHunter",
     },
     ClassInfo {
         key: "spy",
@@ -133,6 +124,16 @@ pub(crate) const CLASSES: [ClassInfo; 8] = [
         republic: false,
         stand: (270.0, 0.0),
         room: "Agent",
+    },
+    ClassInfo {
+        key: "bounty_hunter",
+        label: "Bounty Hunter",
+        ship: "4611686051849071023",
+        icon: "bountyhunter",
+        planet: "Hutta",
+        republic: false,
+        stand: (180.0, 0.0),
+        room: "BountyHunter",
     },
 ];
 
@@ -347,30 +348,63 @@ impl Toon {
         Some(toon)
     }
 
-    /// The fourteen values the movie's `createCharacterButtons` reads for
-    /// one character: name, id, Republic or not, where they are, the class
-    /// icon, level, the "Level n Class" line, refundable, boosted, needs a
-    /// new name, origin server, active, pending, and origin season.
+    /// The sixteen values the movie's `createCharacterButtons` reads for one
+    /// character: name, id, Republic or not, where they are, their origin
+    /// story's icon, level, the "Level n Style" line, refundable, boosted,
+    /// needs a new name, origin server, active, character type, preferred
+    /// difficulty, pending, and season character.
     fn row(&self) -> Vec<Value> {
         let info = self.info();
         vec![
             Value::String(self.name.clone()),
             Value::Number(f64::from(self.id)),
             Value::Bool(info.republic),
-            Value::String(self.planet.clone()),
+            Value::String(self.location(crate::elevators::area_names())),
             Value::String(format!("larger/{}", info.icon)),
             Value::Number(f64::from(self.level)),
-            Value::String(format!("Level {} {}", self.level, info.label)),
+            Value::String(format!("Level {} {}", self.level, self.style_name())),
             Value::Bool(false),
             Value::Bool(false),
             Value::Bool(false),
             Value::String(String::new()),
             Value::Bool(true),
+            Value::Number(CHARACTER_TYPE_STANDARD),
+            Value::Number(DIFFICULTY_STORY),
             Value::Bool(false),
             Value::Bool(false),
         ]
     }
+
+    /// Where they are, as the list shows it: the area they were last in,
+    /// else the planet they start on.
+    fn location(&self, names: &std::collections::HashMap<String, String>) -> String {
+        self.area
+            .as_ref()
+            .and_then(|id| names.get(id))
+            .unwrap_or(&self.planet)
+            .clone()
+    }
+
+    /// The combat style they fight with ("Sentinel"), as the list names it
+    /// under an origin story's icon; their origin's name for a character
+    /// saved before kits were.
+    fn style_name(&self) -> &'static str {
+        self.kit
+            .as_ref()
+            .and_then(|(loadout, discipline)| {
+                input::options::disciplines_of(loadout)
+                    .iter()
+                    .find(|d| d.key == discipline.as_str())
+            })
+            .map_or(self.info().label, |d| d.advanced_name)
+    }
 }
+
+/// `CharacterData.CHARACTER_TYPE_STANDARD`: a character on no Venture.
+const CHARACTER_TYPE_STANDARD: f64 = 1.0;
+/// `CharacterCreateDataProvider.GAMEMODE_NONE`: the preferred difficulty of
+/// a character on no Venture.
+const DIFFICULTY_STORY: f64 = 1.0;
 
 /// The folder the characters are kept in.
 fn roster_dir() -> Option<PathBuf> {
@@ -1098,8 +1132,7 @@ pub(crate) fn shot(
 }
 
 /// How many characters the account may have on this server ("15/50
-/// Active Characters"). The movie turns away Create at this many and pages
-/// the list six at a time.
+/// Active Characters"). The movie turns away Create at this many.
 const MAX_CHARACTERS: u32 = 50;
 
 /// The account as the movie is told it: the legacy is named after the
@@ -1115,7 +1148,7 @@ fn front_end(toons: &[Toon]) -> flash_hud::FrontEnd {
         max_characters: MAX_CHARACTERS,
         stories: CLASSES
             .iter()
-            .map(|c| (c.icon.to_string(), false))
+            .map(|c| (c.icon.to_string(), [false; 3]))
             .collect(),
     }
 }
@@ -1124,6 +1157,11 @@ fn send_roster(overlay: &Overlay, toons: &[Toon]) {
     flash_hud::set_front_end(front_end(toons));
     let rows: Vec<Value> = toons.iter().flat_map(Toon::row).collect();
     overlay.thread.invoke("createCharacterButtons", rows);
+    // How many boosted characters may still be made: none without a server
+    // to buy them from.
+    overlay
+        .thread
+        .invoke("onCharacterBoostCount", vec![Value::Number(0.0)]);
     overlay.thread.call(
         "_global",
         "setShardName",
@@ -1131,37 +1169,29 @@ fn send_roster(overlay: &Overlay, toons: &[Toon]) {
     );
     overlay.thread.invoke("guiLocaleStringTableLoaded", vec![]);
     let shown = SHOWN.lock().ok().and_then(|s| *s);
-    if let Some((index, id, gone)) = selection(toons, shown) {
-        // The list shows a page of characters at a time: turn to the one
-        // that holds the character shown, so its row is the lit one.
-        for _ in 0..index / PER_PAGE {
-            overlay.thread.call(SELECTION_PANEL, "onNextPage", vec![]);
-        }
+    if let Some((id, gone)) = selection(toons, shown) {
+        overlay
+            .thread
+            .invoke("setSelectedCharacter", vec![Value::Number(f64::from(id))]);
         // When the character shown was deleted the first one is picked in
-        // their place, and the movie says so (`cssSelect`) so they stand
-        // there instead.
-        overlay.thread.invoke(
-            "setSelectedCharacter",
-            vec![Value::Number(f64::from(id)), Value::Bool(gone)],
-        );
+        // their place, and stands there instead.
+        if gone && let Ok(mut inbox) = INBOX.lock() {
+            inbox.push(("cssSelect".into(), vec![Value::Number(f64::from(id))]));
+        }
     }
 }
 
 /// Which row of `toons` is lit after the list is sent: the character
 /// `shown`, else (they were deleted) the first one, which is then picked
 /// (`true`). `None` when nothing is shown or the list is empty.
-fn selection(toons: &[Toon], shown: Option<u32>) -> Option<(usize, u32, bool)> {
+fn selection(toons: &[Toon], shown: Option<u32>) -> Option<(u32, bool)> {
     let shown = shown?;
-    match toons.iter().position(|t| t.id == shown) {
-        Some(index) => Some((index, shown, false)),
-        None => toons.first().map(|t| (0, t.id, true)),
+    if toons.iter().any(|t| t.id == shown) {
+        Some((shown, false))
+    } else {
+        toons.first().map(|t| (t.id, true))
     }
 }
-
-/// The character select movie's list panel, and how many characters a page
-/// of it holds (`CharacterSelect.SelectionPanel.MAX_CHARACTER_PER_PAGE`).
-const SELECTION_PANEL: &str = "_global.as.CharacterSelect.SelectionPanel.m_selectionPanelInstance";
-const PER_PAGE: usize = 6;
 
 fn number(v: Option<&Value>) -> Option<f64> {
     match v? {
@@ -1409,6 +1439,7 @@ pub(crate) fn script(
     mut state: Local<(usize, f32, bool)>,
     mut drag: Local<Option<(f64, f64, f64, f64, u32)>>,
     mut game: Option<ResMut<Game>>,
+    loading: Query<(), With<crate::LoadingScreen>>,
 ) {
     let Ok(text) = std::env::var("OPENHERO_CHARSELECT_SCRIPT") else {
         return;
@@ -1484,6 +1515,12 @@ pub(crate) fn script(
             return;
         }
         *since = None;
+    }
+    // `ready`: waits until no loading screen is up.
+    if verb == "ready" && !loading.is_empty() {
+        *step -= 1;
+        *until = now + 0.1;
+        return;
     }
     eprintln!("character select script: {cmd}");
     match verb {
@@ -2354,8 +2391,8 @@ mod origin_tests {
     #[test]
     fn the_shown_character_stays_lit_and_a_deleted_one_gives_way_to_the_first() {
         let toons: Vec<Toon> = (1..=9).map(toon).collect();
-        assert_eq!(selection(&toons, Some(8)), Some((7, 8, false)));
-        assert_eq!(selection(&toons, Some(42)), Some((0, 1, true)));
+        assert_eq!(selection(&toons, Some(8)), Some((8, false)));
+        assert_eq!(selection(&toons, Some(42)), Some((1, true)));
         assert_eq!(selection(&toons, None), None);
         assert_eq!(selection(&[], Some(3)), None);
     }
@@ -2391,6 +2428,35 @@ mod origin_tests {
         remove_toon_files(&dir, 6);
         assert_eq!(next_id(&dir, &[toon(3)]), 7);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_has_the_values_the_list_reads_in_their_places() {
+        let mut t = toon(7);
+        t.level = 52;
+        t.kit = kit_of_style("sorcerer");
+        let row = t.row();
+        assert_eq!(row.len(), 16);
+        assert_eq!(row[0], Value::String("T7".into()));
+        assert_eq!(row[1], Value::Number(7.0));
+        assert_eq!(row[2], Value::Bool(true));
+        assert_eq!(row[3], Value::String("Tython".into()));
+        assert_eq!(row[4], Value::String("larger/jediknight".into()));
+        assert_eq!(row[5], Value::Number(52.0));
+        assert_eq!(row[6], Value::String("Level 52 Sorcerer".into()));
+        // Active, on no Venture, not pending.
+        assert_eq!(row[11], Value::Bool(true));
+        assert_eq!(row[12], Value::Number(CHARACTER_TYPE_STANDARD));
+        assert_eq!(row[13], Value::Number(1.0));
+        assert_eq!(row[14], Value::Bool(false));
+        // Played since: where they were last, not where they started.
+        t.area = Some("4611686022825732973".into());
+        let names = [("4611686022825732973".to_string(), "Korriban".to_string())];
+        assert_eq!(t.location(&names.into()), "Korriban");
+        assert_eq!(t.location(&Default::default()), "Tython");
+        // No kit saved: the origin's own name.
+        t.kit = None;
+        assert_eq!(t.row()[6], Value::String("Level 52 Jedi Knight".into()));
     }
 
     #[test]
