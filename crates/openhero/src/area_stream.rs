@@ -538,6 +538,32 @@ fn arrival_dress_budget() -> std::time::Duration {
     )
 }
 
+/// Unique key for a placed spawner's look and prepared geometry maps.
+/// Multiple spawners in the same encounter can share `spawner.name` while
+/// resolving to different body types and outfits.
+pub(crate) fn spawner_look_key(spawner: &viewer::model::Spawner) -> String {
+    match &spawner.encounter {
+        Some(enc) => format!(
+            "{}|{}|{}|{}|{:#010x},{:#010x},{:#010x}",
+            spawner.name,
+            enc.fqn,
+            enc.slot,
+            spawner.encounter_instance.unwrap_or(0),
+            spawner.position[0].to_bits(),
+            spawner.position[1].to_bits(),
+            spawner.position[2].to_bits(),
+        ),
+        None => format!(
+            "{}|{}|{:#010x},{:#010x},{:#010x}",
+            spawner.name,
+            spawner.fqn,
+            spawner.position[0].to_bits(),
+            spawner.position[1].to_bits(),
+            spawner.position[2].to_bits(),
+        ),
+    }
+}
+
 /// One NPC's look, read on a worker, with its materials' decoded maps.
 pub(crate) struct NpcLookRead {
     pub(crate) look: Result<viewer_bodies::AreaLook, String>,
@@ -4285,19 +4311,20 @@ pub(crate) fn show_area_people(
                 look_library.add_prepared(std::mem::take(skins));
             }
             for spawner in &immediate_spawners {
+                let key = spawner_look_key(spawner);
                 let early = ahead
                     .as_mut()
-                    .and_then(|(looks, ..)| looks.remove(&spawner.name));
+                    .and_then(|(looks, ..)| looks.remove(&key));
                 let answer = match early {
                     Some(answer) => answer,
                     None => {
-                        read_here.push(spawner.name.clone());
+                        read_here.push(key.clone());
                         viewer_bodies::read_area_look(&install, &catalog, spawner)
                     }
                 };
                 match answer {
                     Ok(look) => {
-                        area_looks.insert(spawner.name.clone(), look);
+                        area_looks.insert(key, look);
                     }
                     Err(e) => game.log.push(format!("look {}: {e}", spawner.name)),
                 }
@@ -4332,10 +4359,11 @@ pub(crate) fn show_area_people(
             let dress_budget = arrival_dress_budget();
             let mut leftover: Vec<viewer::model::Spawner> = Vec::new();
             for spawner in &immediate_spawners {
+                let key = spawner_look_key(spawner);
                 if looks
                     && use_streaming
                     && dress_started.elapsed() >= dress_budget
-                    && area_looks.contains_key(&spawner.name)
+                    && area_looks.contains_key(&key)
                 {
                     leftover.push((*spawner).clone());
                     continue;
@@ -4345,10 +4373,11 @@ pub(crate) fn show_area_people(
                 // idle. Anything that cannot be dressed falls back to
                 // the stand-in below.
                 if looks {
-                    let outcome = if let (Some(look), Some(prep)) = (
-                        area_looks.get(&spawner.name),
-                        area_prepared.remove(&spawner.name),
-                    ) {
+                    let look = area_looks.get(&key);
+                    let prep = area_prepared
+                        .remove(&key)
+                        .filter(|p| look.is_some_and(|l| p.body_type == l.outfit.body_type));
+                    let outcome = if let (Some(look), Some(prep)) = (look, prep) {
                         viewer_bodies::dress_area_npc_prepared(
                             &mut commands,
                             &mut game,
@@ -4372,7 +4401,7 @@ pub(crate) fn show_area_people(
                             &install,
                             &catalog,
                             spawner,
-                            area_looks.get(&spawner.name),
+                            look,
                             &mut sets,
                             &mut clip_names,
                             &mut placed_looks,
@@ -4508,14 +4537,16 @@ pub(crate) fn show_area_people(
                     leftover.iter().map(|s| s.name.clone()).collect();
                 let read = leftover
                     .iter()
-                    .filter_map(|s| area_looks.remove(&s.name).map(|look| (s.name.clone(), Ok(look))))
+                    .filter_map(|s| {
+                        let key = spawner_look_key(s);
+                        area_looks.remove(&key).map(|look| (key, Ok(look)))
+                    })
                     .collect();
                 let prepared = leftover
                     .iter()
                     .filter_map(|s| {
-                        area_prepared
-                            .remove(&s.name)
-                            .map(|geo| (s.name.clone(), Some(geo)))
+                        let key = spawner_look_key(s);
+                        area_prepared.remove(&key).map(|geo| (key, Some(geo)))
                     })
                     .collect();
                 let mut pending = leftover;
@@ -5432,14 +5463,15 @@ pub(crate) fn stream_area_npcs(
         let cached_mesh_keys = mesh_cache.mesh_keys();
         for (idx, _) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
-            if reading.contains_key(&spawner.name) || reading.len() >= 3 {
+            let key = spawner_look_key(spawner);
+            if reading.contains_key(&key) || reading.len() >= 3 {
                 continue;
             }
-            if let Some(existing) = read.get(&spawner.name) {
+            if let Some(existing) = read.get(&key) {
                 let Ok(existing_look) = existing else {
                     continue;
                 };
-                if prepared.contains_key(&spawner.name) {
+                if prepared.contains_key(&key) {
                     continue;
                 }
                 let install = install.clone();
@@ -5452,7 +5484,7 @@ pub(crate) fn stream_area_npcs(
                 let known_body = sets.contains_key(&look_clone.outfit.body_type);
                 let names = shared_clip_names.clone();
                 reading.insert(
-                    spawner.name.clone(),
+                    key,
                     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                         if look_clone.prefetched_models.is_empty() {
                             viewer_bodies::prefetch_look_models(&install, &mut look_clone);
@@ -5499,7 +5531,7 @@ pub(crate) fn stream_area_npcs(
             let names = shared_clip_names.clone();
             let cached_keys = cached_mesh_keys.clone();
             reading.insert(
-                spawner.name.clone(),
+                key,
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                     let mut look = viewer_bodies::read_area_look(&install, &catalog, &spawner);
                     if let Ok(ref mut l) = look {
@@ -5561,17 +5593,20 @@ pub(crate) fn stream_area_npcs(
             break;
         }
         let spawner = &list[idx];
+        let key = spawner_look_key(spawner);
         // Its look or geometry is still being prepared: dressed in a later frame.
         if *looks_enabled
             && !sync_materials()
-            && (!read.contains_key(&spawner.name)
-                || (read.get(&spawner.name).is_some_and(|r| r.is_ok())
-                    && !prepared.contains_key(&spawner.name)))
+            && (!read.contains_key(&key)
+                || (read.get(&key).is_some_and(|r| r.is_ok()) && !prepared.contains_key(&key)))
         {
             continue;
         }
-        let early = read.get(&spawner.name).and_then(|r| r.as_ref().ok());
-        let prep = prepared.remove(&spawner.name).flatten();
+        let early = read.get(&key).and_then(|r| r.as_ref().ok());
+        let prep = prepared
+            .remove(&key)
+            .flatten()
+            .filter(|p| early.is_some_and(|l| p.body_type == l.outfit.body_type));
         let outcome = if *looks_enabled {
             match (early, prep) {
                 (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
@@ -5661,9 +5696,10 @@ pub(crate) fn stream_area_npcs(
     to_remove.sort_unstable_by(|a, b| b.cmp(a));
     for idx in to_remove {
         let gone = list.swap_remove(idx);
+        let key = spawner_look_key(&gone);
         arrival.remove(&gone.name);
-        read.remove(&gone.name);
-        prepared.remove(&gone.name);
+        read.remove(&key);
+        prepared.remove(&key);
     }
 }
 
@@ -7263,9 +7299,9 @@ mod m4_tests {
         }
 
         let mut reading = std::collections::HashMap::new();
-        reading.insert(spawner_armor.name.clone(), armor_task);
+        reading.insert(spawner_look_key(&spawner_armor), armor_task);
         let mut read = std::collections::HashMap::new();
-        read.insert(spawner_cloth.name.clone(), Ok(cloth_look));
+        read.insert(spawner_look_key(&spawner_cloth), Ok(cloth_look));
         let arrival = [spawner_cloth.name.clone()].into_iter().collect();
 
         app.insert_resource(PendingAreaNpcs {
@@ -7833,7 +7869,7 @@ mod m4_tests {
             while !task.is_finished() {
                 std::thread::yield_now();
             }
-            reading.insert(spn.name.clone(), task);
+            reading.insert(spawner_look_key(&spn), task);
         }
 
         app.insert_resource(PendingAreaNpcs {
@@ -7917,6 +7953,29 @@ mod m4_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn spawner_look_key_distinguishes_shared_encounter_names() {
+        let make = |slot: &str, pos: [f32; 3]| viewer::model::Spawner {
+            name: "e01_gnarls_sf01".into(),
+            path: "enc.location.tython.world.e01_gnarls".into(),
+            fqn: "enc.location.tython.world.e01_gnarls".into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: Some(swtor_world::spawners::EncounterSlot {
+                fqn: "enc.location.tython.world.e01_gnarls".into(),
+                slot: slot.into(),
+            }),
+            encounter_instance: Some(12345),
+            position: pos,
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let a = make("bantha_slot", [1.0, 2.0, 3.0]);
+        let b = make("flesh_raider_slot", [1.0, 2.0, 3.0]);
+        let c = make("bantha_slot", [4.0, 2.0, 3.0]);
+        assert_ne!(spawner_look_key(&a), spawner_look_key(&b));
+        assert_ne!(spawner_look_key(&a), spawner_look_key(&c));
+        assert_eq!(spawner_look_key(&a), spawner_look_key(&a));
     }
 }
 
@@ -8079,6 +8138,7 @@ mod med_center_tests {
                 tangent: [0.0; 4],
                 bones: [0; 4],
                 weights: [0.0; 4],
+                colour: [0; 4],
             };
             std::sync::Arc::new(Model {
                 kind: Kind::Model,

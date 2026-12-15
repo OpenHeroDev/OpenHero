@@ -398,6 +398,7 @@ pub struct PreparedClothPiece {
 /// Worker-built NPC geometry, skinned meshes, cloth simulations, and weapon
 /// meshes ready for main-thread material resolution and ECS attachment.
 pub struct PreparedNpcGeometry {
+    pub body_type: String,
     pub set: std::sync::Arc<AnimationSet>,
     pub parts: Vec<PreparedOutfitPart>,
     pub cloth: Vec<PreparedClothPiece>,
@@ -1675,6 +1676,7 @@ pub fn prepare_npc_geometry_with_set(
         .collect();
 
     PreparedNpcGeometry {
+        body_type: look.outfit.body_type.clone(),
         set,
         parts,
         cloth,
@@ -2961,12 +2963,20 @@ pub fn dress_area_npc_prepared(
         );
     }
     let PreparedNpcGeometry {
+        body_type: prepared_body_type,
         set,
         parts: prepared_parts,
         cloth,
         cloth_inverse_binds,
         notes: _,
     } = prepared;
+    if prepared_body_type != outfit.body_type {
+        game.log.push(format!(
+            "look {}: prepared geometry body type {prepared_body_type} does not match look body type {}",
+            spawner.name, outfit.body_type
+        ));
+        return DressAreaOutcome::Failed;
+    }
     sets.entry(outfit.body_type.clone())
         .or_insert_with(|| Some(set.clone()));
 
