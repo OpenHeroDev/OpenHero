@@ -1465,6 +1465,38 @@ pub fn zone_at(zones: &[RoomZone], point: [f32; 3]) -> Option<usize> {
     zone_at_iter(zones.iter(), point)
 }
 
+/// Whether a room some lighting names as its skyscene is a place of its own:
+/// it has no camera to see it from, and its own lighting puts it under
+/// another sky. The front end lights one room with the Imperial hangar the
+/// character creator stands in as its sky.
+pub fn place_not_sky(parsed: &crate::areas::ParsedArea, zones: &[RoomZone], room: &str) -> bool {
+    let under_another = zones.iter().any(|zone| {
+        zone.room.eq_ignore_ascii_case(room)
+            && zone
+                .lighting
+                .skyscene_room
+                .as_deref()
+                .is_some_and(|sky| !sky.eq_ignore_ascii_case(room))
+    });
+    under_another && !has_sky_camera(parsed, room)
+}
+
+fn has_sky_camera(parsed: &crate::areas::ParsedArea, room: &str) -> bool {
+    let assets = parsed.area.asset_map();
+    parsed
+        .rooms
+        .iter()
+        .find(|(r, _)| r.eq_ignore_ascii_case(room))
+        .and_then(|(_, instances)| instances.as_ref()?.as_ref().ok())
+        .is_some_and(|instances| {
+            instances.iter().any(|inst| {
+                assets
+                    .get(&inst.asset)
+                    .is_some_and(|a| a.to_ascii_lowercase().ends_with(".cam"))
+            })
+        })
+}
+
 /// Computes a skyscene room's camera anchor from an already-parsed area.
 pub fn sky_anchor_from(parsed: &crate::areas::ParsedArea, room: &str) -> Option<[f32; 3]> {
     let (_, instances) = parsed
@@ -2443,5 +2475,27 @@ mod tests {
         assert_eq!(s.mask_tile_rate, 5.0);
         assert_eq!(s.mask_v_speed, -0.2);
         assert_eq!(s.final_brightness, 0.0);
+    }
+
+    /// The front end's Imperial hangar, which one of its lightings names as a
+    /// sky, is a room to stand in; its starfield is a sky.
+    #[test]
+    fn the_creator_s_hangar_is_a_place_and_its_stars_a_sky() {
+        let Some(root) = Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = Install::open(&root).expect("open SWTOR install");
+        let front_end = "livecontent/systemgenerated/3758002374";
+        let parsed = crate::areas::ParsedArea::read(&install, front_end).expect("the front end");
+        let zones = room_zones_from(&parsed).expect("its lighting");
+        assert!(
+            zones
+                .iter()
+                .any(|z| z.lighting.skyscene_room.as_deref() == Some("imperial_char_create")),
+            "a lighting names the hangar as its sky"
+        );
+        assert!(place_not_sky(&parsed, &zones, "imperial_char_create"));
+        assert!(!place_not_sky(&parsed, &zones, "skyscene_space"));
     }
 }

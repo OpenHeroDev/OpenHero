@@ -1617,11 +1617,15 @@ pub(crate) fn load_area_play(
             register_sky(room);
         }
     }
-    let mut zones = Vec::with_capacity(raw_zones.len());
-    for zone in raw_zones {
-        if let Some(sky) = zone.lighting.skyscene_room.as_deref() {
+    for zone in &raw_zones {
+        if let Some(sky) = zone.lighting.skyscene_room.as_deref()
+            && !swtor_world::lighting::place_not_sky(&parsed, &raw_zones, sky)
+        {
             register_sky(sky);
         }
+    }
+    let mut zones = Vec::with_capacity(raw_zones.len());
+    for zone in raw_zones {
         let z_ramp_pair = zone
             .lighting
             .illumination_map
