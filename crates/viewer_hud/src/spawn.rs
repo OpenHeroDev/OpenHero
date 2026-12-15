@@ -869,7 +869,7 @@ fn menu_row(p: &mut ChildSpawnerCommands, art: &uiart::Art, i: usize) {
     .with_children(|row| {
         let plates = [
             (
-                "row.grid",
+                "row.strip",
                 Kind::MenuRowPlate(i),
                 Color::srgba(0.82, 0.88, 1.0, 0.10),
             ),
