@@ -960,12 +960,8 @@ fn n(v: impl Into<f64>) -> Value {
 fn answer(name: &str, args: &[Value]) -> Option<Value> {
     let first = number(args.first()).map(|v| v as u32);
     match name {
-        "cmdGetFactionsInfo" => Some(Value::List(vec![
-            n(REPUBLIC),
-            Value::Bool(true),
-            n(EMPIRE),
-            Value::Bool(true),
-        ])),
+        // The two buttons' factions, the Republic's first.
+        "cmdGetFactionsInfo" => Some(Value::List(vec![n(REPUBLIC), n(EMPIRE)])),
         "cmdGetGendersInfo" => Some(Value::List(vec![
             n(picks().gender),
             n(MALE),
@@ -1201,7 +1197,9 @@ fn name_error(overlay: Option<&Overlay>, fault: u64) {
     let Some(overlay) = overlay else { return };
     // Title, message, then each button: text, command, how many values go
     // with it; then modal, and whether closing presses the last button.
-    overlay.thread.invoke(
+    // The dialogs answer with their number: the movie's own function, not an
+    // event, opens one.
+    overlay.thread.invoke_function(
         "displayErrorDialog",
         vec![
             s("loc:311:dialog"),
@@ -2495,6 +2493,14 @@ mod tests {
                 n(EXPERT),
                 n(CUSTOMIZE)
             ]
+        );
+    }
+
+    #[test]
+    fn the_second_faction_button_is_the_empire_s() {
+        assert_eq!(
+            answer("cmdGetFactionsInfo", &[]),
+            Some(Value::List(vec![n(REPUBLIC), n(EMPIRE)]))
         );
     }
 
