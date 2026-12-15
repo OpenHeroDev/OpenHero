@@ -69,6 +69,8 @@ pub struct EvaluatedFlytext {
     pub screen_offset_x: f32,
     pub screen_offset_y: f32,
     pub font_size: f32,
+    pub base_font_size: f32,
+    pub pop_scale: f32,
     pub color: [f32; 4],
 }
 
@@ -161,6 +163,8 @@ impl FlytextQueue {
                     screen_offset_x: e.horizontal_offset,
                     screen_offset_y: rise,
                     font_size: e.kind.base_size() * scale,
+                    base_font_size: e.kind.base_size(),
+                    pop_scale: scale,
                     color,
                 }
             })
@@ -188,5 +192,22 @@ mod tests {
         assert!(faded[0].color[3] < 0.5);
         q.tick(0.5);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn flytext_base_font_size_stays_constant_during_pop() {
+        let mut q = FlytextQueue::new();
+        q.spawn("500", FlytextKind::Damage, [0.0, 2.0, 0.0]);
+        let mut scales = Vec::new();
+        let mut base_sizes = Vec::new();
+        for _ in 0..5 {
+            q.tick(0.05);
+            let items = q.evaluate();
+            assert_eq!(items.len(), 1);
+            scales.push(items[0].pop_scale);
+            base_sizes.push(items[0].base_font_size);
+        }
+        assert!(base_sizes.windows(2).all(|w| w[0] == w[1]));
+        assert!(scales.windows(2).any(|w| (w[0] - w[1]).abs() > 1e-4));
     }
 }
