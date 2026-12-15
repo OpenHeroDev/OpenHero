@@ -245,6 +245,10 @@ pub(crate) struct Toon {
     /// combat style for each character apart from their origin story. None
     /// for a character saved before kits were (see [`Toon::kit_indices`]).
     pub kit: Option<(String, String)>,
+    /// The game mode picked as they were made, as the creator's movie
+    /// numbers it (`GAMEMODE_*`): 1 the full campaign, 2 and 3 a Classic
+    /// and an Expert Venture.
+    pub mode: u32,
 }
 
 impl Toon {
@@ -297,6 +301,9 @@ impl Toon {
         if let Some((loadout, discipline)) = &self.kit {
             out.push_str(&format!("kit {loadout} {discipline}\n"));
         }
+        if self.mode != MODE_CAMPAIGN {
+            out.push_str(&format!("mode {}\n", self.mode));
+        }
         out
     }
 
@@ -313,6 +320,7 @@ impl Toon {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         };
         for line in text.lines() {
             let line = line.trim();
@@ -331,6 +339,7 @@ impl Toon {
                 "played" => toon.played = value.parse().unwrap_or(0),
                 "area" if !value.is_empty() => toon.area = Some(value.to_string()),
                 "at" if !value.is_empty() => toon.at = Some(value.to_string()),
+                "mode" => toon.mode = value.parse().unwrap_or(MODE_CAMPAIGN),
                 "kit" => {
                     if let Some((l, d)) = value.split_once(' ') {
                         toon.kit = Some((l.trim().to_string(), d.trim().to_string()));
@@ -368,8 +377,12 @@ impl Toon {
             Value::Bool(false),
             Value::String(String::new()),
             Value::Bool(true),
-            Value::Number(CHARACTER_TYPE_STANDARD),
-            Value::Number(DIFFICULTY_STORY),
+            Value::Number(if self.mode == MODE_CAMPAIGN {
+                CHARACTER_TYPE_STANDARD
+            } else {
+                CHARACTER_TYPE_VENTURE
+            }),
+            Value::Number(f64::from(self.mode)),
             Value::Bool(false),
             Value::Bool(false),
         ]
@@ -402,9 +415,12 @@ impl Toon {
 
 /// `CharacterData.CHARACTER_TYPE_STANDARD`: a character on no Venture.
 const CHARACTER_TYPE_STANDARD: f64 = 1.0;
-/// `CharacterCreateDataProvider.GAMEMODE_NONE`: the preferred difficulty of
-/// a character on no Venture.
-const DIFFICULTY_STORY: f64 = 1.0;
+/// `CharacterData.CHARACTER_TYPE_DIFFICULTY_CHALLENGE`: one on a Venture,
+/// whose row has the frame of its difficulty.
+const CHARACTER_TYPE_VENTURE: f64 = 2.0;
+/// `CharacterCreateDataProvider.GAMEMODE_NONE`: on no Venture, which is also
+/// the preferred difficulty such a character is listed with.
+pub(crate) const MODE_CAMPAIGN: u32 = 1;
 
 /// The folder the characters are kept in.
 fn roster_dir() -> Option<PathBuf> {
@@ -439,6 +455,7 @@ pub(crate) fn roster() -> Vec<Toon> {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         };
         save(&toon);
         toons.push(toon);
@@ -599,6 +616,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         area: None,
         at: None,
         kit: None,
+        mode: MODE_CAMPAIGN,
     });
     Some(id)
 }
@@ -1215,8 +1233,14 @@ fn text(v: Option<&Value>) -> Option<String> {
 /// Adds a character made in the creator to the list, under `name`, with
 /// `look` (a saved look's text) as theirs. Answers their id.
 /// `style` is the combat style picked on the Origin page (an advanced
-/// class, `sorcerer`), which becomes their kit.
-pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> Result<u32, String> {
+/// class, `sorcerer`), which becomes their kit; `mode` the game mode.
+pub(crate) fn create_toon(
+    name: &str,
+    class: &str,
+    style: &str,
+    mode: u32,
+    look: &str,
+) -> Result<u32, String> {
     let dir = roster_dir().ok_or("no settings folder")?;
     let toons = roster();
     if toons.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1250,6 +1274,7 @@ pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> R
         area: None,
         at: None,
         kit: kit_of_style(style),
+        mode,
     };
     save(&toon);
     eprintln!(
@@ -1258,6 +1283,11 @@ pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> R
         path.display()
     );
     Ok(id)
+}
+
+/// Whether a listed character has this name.
+pub(crate) fn name_taken(name: &str) -> bool {
+    roster().iter().any(|t| t.name.eq_ignore_ascii_case(name))
 }
 
 /// Moves character select to `class`'s room in the front end at once: the
@@ -2385,6 +2415,7 @@ mod origin_tests {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         }
     }
 
@@ -2449,6 +2480,12 @@ mod origin_tests {
         assert_eq!(row[12], Value::Number(CHARACTER_TYPE_STANDARD));
         assert_eq!(row[13], Value::Number(1.0));
         assert_eq!(row[14], Value::Bool(false));
+        // A Classic Venture character, as saved and read back.
+        t.mode = 2;
+        let saved = Toon::read(7, &t.write()).unwrap();
+        assert_eq!(saved, t);
+        assert_eq!(saved.row()[12], Value::Number(CHARACTER_TYPE_VENTURE));
+        assert_eq!(saved.row()[13], Value::Number(2.0));
         // Played since: where they were last, not where they started.
         t.area = Some("4611686022825732973".into());
         let names = [("4611686022825732973".to_string(), "Korriban".to_string())];
