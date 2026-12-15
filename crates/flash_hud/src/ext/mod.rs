@@ -85,6 +85,7 @@ mod tests {
             equip_slot: Some(EQUIP_SLOT_MAIN_HAND),
             stack_count: 1,
             is_consumable: false,
+            weapon: None,
         };
         game.set_item(item.clone());
         game.set_equipped_slots(vec![(EQUIP_SLOT_MAIN_HAND, item)]);

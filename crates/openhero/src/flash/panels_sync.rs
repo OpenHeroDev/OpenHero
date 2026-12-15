@@ -1221,7 +1221,7 @@ pub(super) fn sync_panels(
             for (field, value) in super::alignment::player_fields(tiers, points.0, points.1) {
                 overlay
                     .thread
-                    .set_variable("as.VariablesPlayer", field, value);
+                    .set_variable("as.VariablesPlayer.alignmentData", field, value);
             }
             overlay.thread.invoke("onChangedPlayerAlignment", Vec::new());
             overlay
@@ -1255,8 +1255,8 @@ pub(super) fn sync_panels(
                 );
             }
             overlay.thread.set_variable(
-                "as.VariablesPlayer",
-                "m_advClassId",
+                "as.VariablesPlayer.playerClass",
+                "advClassId",
                 Value::Number(styles.active),
             );
             overlay.last_discipline = Some(pick);
@@ -1387,7 +1387,7 @@ pub(super) fn sync_panels(
             for (field, value) in super::char_stats::detail_fields(&inputs) {
                 overlay
                     .thread
-                    .set_variable("as.VariablesPlayer", &format!("m_{field}"), value);
+                    .set_variable(super::char_stats::field_home(&field), &field, value);
                 if field != "maxHealth" {
                     let mut name = String::from("onChangedPlayer");
                     let mut chars = field.chars();

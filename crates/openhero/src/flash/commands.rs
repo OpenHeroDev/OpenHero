@@ -1136,7 +1136,7 @@ pub(super) fn drain_hud_commands(
                 o.thread
                     .invoke("onChangedShipSheetEnabled", vec![Value::Bool(o.ship_open)]);
             }
-            ("cmdToggleCrewSkillWindow", _) => {
+            ("cmdToggleCrewSkillsWindow", _) => {
                 o.crew_skills_open = !o.crew_skills_open;
                 o.thread.invoke(
                     "onChangedGuiCrewSkillsEnabled",

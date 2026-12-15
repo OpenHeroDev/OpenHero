@@ -1203,6 +1203,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
         equip_slot: Some(inventory_ui::SLOT_CHEST),
         stack_count: 1,
         is_consumable: false,
+        weapon: None,
     };
     session.open = true;
     session.vendor_record = "npc.test.vendor_a".into();

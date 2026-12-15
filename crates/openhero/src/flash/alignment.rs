@@ -197,20 +197,17 @@ pub(super) fn tiers(
     })
 }
 
-/// The `as.VariablesPlayer` fields the ring reads, for `light` and `dark`
+/// The `as.VariablesPlayer.alignmentData` fields the ring reads, for `light` and `dark`
 /// points.
 pub(super) fn player_fields(tiers: &Tiers, light: i64, dark: i64) -> Vec<(&'static str, Value)> {
     let s = tiers.standing(light, dark);
     let n = |v: i64| Value::Number(v as f64);
     vec![
-        ("m_alignment", n(s.net)),
-        ("m_alignmentLight", n(light)),
-        ("m_alignmentDark", n(dark)),
-        ("m_alignmentTierId", n(s.tier_id)),
-        ("m_alignmentTier", Value::String(s.tier)),
-        ("m_alignmentTierMax", n(s.next)),
-        // The ring's tooltip reads `alignmentMax`, which the movie's
-        // `VariablesPlayer` does not define: the next tier goes there too.
+        ("alignment", n(s.net)),
+        ("alignmentLight", n(light)),
+        ("alignmentDark", n(dark)),
+        ("alignmentTierId", n(s.tier_id)),
+        ("alignmentTier", Value::String(s.tier)),
         ("alignmentMax", n(s.next)),
     ]
 }

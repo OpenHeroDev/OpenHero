@@ -268,6 +268,41 @@ pub(crate) fn armor_table(
     })
 }
 
+/// A weapon's damage by its kind, quality and rating, as its tooltip shows
+/// it; `None` for anything else.
+fn weapon_stats(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    record: &fmt_swtor::gom::known::ItemRecord,
+) -> Option<flash_hud::panels::WeaponStats> {
+    use fmt_swtor::gom::known;
+    static TABLES: std::sync::OnceLock<(known::WeaponTable, Vec<u64>)> = std::sync::OnceLock::new();
+    let spec = record.weapon_spec?;
+    let (damage, energy) = TABLES.get_or_init(|| {
+        let read = |name: &str| catalog.fields_by_name(install, name).ok();
+        (
+            read(known::WEAPON_TABLE)
+                .map(|f| known::WeaponTable::from_fields(&f))
+                .unwrap_or_default(),
+            read(known::WEAPON_KINDS)
+                .map(|f| known::energy_weapons(&f))
+                .unwrap_or_default(),
+        )
+    });
+    let level = record.effective_rating.or(record.base_level).unwrap_or(1);
+    let d = damage.damage(spec, record.base_quality.unwrap_or(1), level)?;
+    Some(flash_hud::panels::WeaponStats {
+        min: d.min.round() as u32,
+        max: d.max.round() as u32,
+        damage_type: if energy.contains(&spec) {
+            "Energy"
+        } else {
+            "Kinetic"
+        }
+        .into(),
+    })
+}
+
 /// Decoded item entry plus economy/tooltip metadata from an `itm.*` record.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedItem {
@@ -379,6 +414,7 @@ pub(crate) fn items_with_meta_from_records(
                 is_consumable: equip_slot.is_none()
                     && stack > 1
                     && !fqn.starts_with(crate::loot::JUNK_PREFIX),
+                weapon: weapon_stats(install, catalog, &record),
             };
             Some(ResolvedItem {
                 entry,
@@ -690,6 +726,7 @@ impl PlayerInventory {
             equip_slot: Some(slot),
             stack_count: 1,
             is_consumable: false,
+            weapon: None,
         };
 
         // Starter equipped gear so the Character Sheet starts populated.
@@ -1260,16 +1297,7 @@ impl PlayerInventory {
         );
         thread.invoke_function(
             "setPlayerLevel",
-            vec![
-                Value::Number(f64::from(level)),
-                Value::Bool(false),
-                Value::Bool(false),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(f64::from(level)),
-            ],
+            super::sync::player_level_args(level),
         );
         thread.invoke_function(
             "setPlayerClass",

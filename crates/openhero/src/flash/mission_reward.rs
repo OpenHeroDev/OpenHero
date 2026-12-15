@@ -95,6 +95,7 @@ impl ResolvedRewardItem {
             equip_slot: None,
             stack_count: self.count.max(1),
             is_consumable: self.max_stack > 1,
+            weapon: None,
         }
     }
 }
