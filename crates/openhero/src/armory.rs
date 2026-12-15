@@ -821,7 +821,8 @@ pub(crate) fn start_spawner_walk(
         .unwrap_or_default();
     let (parsed, catalog, install) = (parsed.0.clone(), catalog.0.clone(), install.0.clone());
     // The looks of the NPCs by the arrival point, and their materials,
-    // read on a worker too (`LookPrefetch`).
+    // wait until `AreaGeometryBuild` finishes (`PendingLookPrefetch`) so
+    // the two heavy workers do not spike RAM and I/O at the same time.
     if let Some(arrival) = area_play
         .as_deref()
         .and_then(|play| {
@@ -832,13 +833,12 @@ pub(crate) fn start_spawner_walk(
         })
         .filter(|_| std::env::var("OPENHERO_LOOKS").map_or(true, |v| v != "0"))
     {
-        start_look_prefetch(
-            &mut commands,
-            parsed.clone(),
-            catalog.clone(),
-            install.clone(),
-            Vec3::from(arrival) * viewer::model::GR2_TO_METRES,
-        );
+        commands.insert_resource(PendingLookPrefetch {
+            parsed: parsed.clone(),
+            catalog: catalog.clone(),
+            install: install.clone(),
+            arrival: Vec3::from(arrival) * viewer::model::GR2_TO_METRES,
+        });
     }
     // The area's models and meshes, on a worker of their own.
     {
@@ -917,6 +917,16 @@ pub(crate) struct LookPrefetch {
 
 #[derive(Resource)]
 pub(crate) struct LookPrefetchBuild(pub(crate) bevy::tasks::Task<LookPrefetch>);
+
+/// Queued arguments for `start_look_prefetch`, held until `AreaGeometryBuild`
+/// finishes so heavy geometry and NPC-look decoding do not spike RAM together.
+#[derive(Resource)]
+pub(crate) struct PendingLookPrefetch {
+    pub(crate) parsed: std::sync::Arc<swtor_world::areas::ParsedArea>,
+    pub(crate) catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
+    pub(crate) install: std::sync::Arc<tor_vfs::Install>,
+    pub(crate) arrival: Vec3,
+}
 
 pub(crate) fn start_look_prefetch(
     commands: &mut Commands,
@@ -1230,11 +1240,28 @@ fn build_area_geometry(
 pub(crate) fn finish_area_geometry(
     mut commands: Commands,
     build: Option<ResMut<AreaGeometryBuild>>,
+    pending_looks: Option<Res<PendingLookPrefetch>>,
 ) {
-    let Some(mut build) = build else { return };
+    let start_pending = |commands: &mut Commands, pending: Option<Res<PendingLookPrefetch>>| {
+        if let Some(pending) = pending {
+            start_look_prefetch(
+                commands,
+                pending.parsed.clone(),
+                pending.catalog.clone(),
+                pending.install.clone(),
+                pending.arrival,
+            );
+            commands.remove_resource::<PendingLookPrefetch>();
+        }
+    };
+    let Some(mut build) = build else {
+        start_pending(&mut commands, pending_looks);
+        return;
+    };
     if let Some(done) = bevy::tasks::block_on(bevy::tasks::poll_once(&mut build.0)) {
         commands.insert_resource(done);
         commands.remove_resource::<AreaGeometryBuild>();
+        start_pending(&mut commands, pending_looks);
     }
 }
 

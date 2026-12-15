@@ -1888,6 +1888,7 @@ pub(crate) fn area_build_ready(
     pending: Option<Res<PendingAreaBuild>>,
     walk: Option<Res<SpawnerWalkBuild>>,
     looks: Option<Res<LookPrefetchBuild>>,
+    pending_looks: Option<Res<crate::armory::PendingLookPrefetch>>,
     geometry: Option<Res<crate::armory::AreaGeometryBuild>>,
     people: Option<Res<AreaPeople>>,
 ) -> bool {
@@ -1896,6 +1897,7 @@ pub(crate) fn area_build_ready(
     pending.is_some_and(|p| p.wait_frames == 0)
         && walk.is_none()
         && looks.is_none()
+        && pending_looks.is_none()
         && geometry.is_none()
         && people.is_none()
         && !viewer_bodies::body_sets_building()

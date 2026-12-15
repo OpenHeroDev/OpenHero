@@ -404,6 +404,55 @@ impl Kinds {
     }
 }
 
+const CLIPS_MAGIC: &str = "# OHCLIPS01 ";
+
+fn clip_names_file(root: &Path) -> Option<PathBuf> {
+    let dir = dir()?;
+    let key = crate::fnv(0xcbf2_9ce4_8422_2325, root.to_string_lossy().as_bytes());
+    Some(dir.join(format!("clip-names-{key:016x}.txt")))
+}
+
+fn format_clip_names(stamp: u64, text: &str) -> String {
+    format!("{CLIPS_MAGIC}{stamp:016x}\n{text}")
+}
+
+fn parse_clip_names(content: &str, stamp: u64) -> Option<String> {
+    let (first_line, rest) = content.split_once('\n')?;
+    let first_line = first_line.strip_suffix('\r').unwrap_or(first_line);
+    let expected = format!("{CLIPS_MAGIC}{stamp:016x}");
+    (first_line == expected).then(|| rest.to_string())
+}
+
+fn load_clip_names_from(path: &Path, stamp: u64) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    parse_clip_names(&content, stamp)
+}
+
+fn save_clip_names_to(path: &Path, stamp: u64, text: &str) {
+    let body = format_clip_names(stamp, text);
+    let _ = store::write_atomically(path, body.as_bytes());
+}
+
+/// Reads the cached clip-name list for `root` if `stamp` matches and `OPENHERO_NO_CACHE` is unset.
+pub fn load_clip_names(root: &Path, stamp: u64) -> Option<String> {
+    if std::env::var_os("OPENHERO_NO_CACHE").is_some() {
+        return None;
+    }
+    let path = clip_names_file(root)?;
+    load_clip_names_from(&path, stamp)
+}
+
+/// Writes the clip-name list cache for `root` with `stamp` unless `OPENHERO_NO_CACHE` is set.
+pub fn save_clip_names(root: &Path, stamp: u64, text: &str) {
+    if std::env::var_os("OPENHERO_NO_CACHE").is_some() {
+        return;
+    }
+    let Some(path) = clip_names_file(root) else {
+        return;
+    };
+    save_clip_names_to(&path, stamp, text);
+}
+
 fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -520,5 +569,26 @@ mod tests {
             error: "Cannot allocate memory (os error 12)".into(),
         };
         assert!(!worth_keeping(&[read(), lost]));
+    }
+
+    #[test]
+    fn clip_names_cache_round_trips_and_checks_stamp() {
+        let dir = std::env::temp_dir().join(format!("oh-clip-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("clip-names.txt");
+        let sample = "/resources/anim/humanoid/idle.jba\n/resources/anim/humanoid/walk.jba\n";
+        save_clip_names_to(&path, 0x1234_5678_9abc_def0, sample);
+
+        assert_eq!(
+            load_clip_names_from(&path, 0x1234_5678_9abc_def0).as_deref(),
+            Some(sample)
+        );
+        assert_eq!(load_clip_names_from(&path, 0xdead_beef), None);
+
+        let crlf = format!("# OHCLIPS01 000000000000002a\r\n{sample}");
+        assert_eq!(parse_clip_names(&crlf, 42).as_deref(), Some(sample));
+        assert_eq!(parse_clip_names("corrupt header\nfoo\n", 42), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

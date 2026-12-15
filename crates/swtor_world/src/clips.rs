@@ -132,6 +132,9 @@ pub fn resolve(
 /// Every file is asked for its first four bytes, which the install
 /// remembers between runs, and only the animation lists are read whole.
 pub fn game_clip_names(install: &Install) -> String {
+    if let Some(cached) = install.load_clip_names_cache() {
+        return cached;
+    }
     let mut anim_hashes: Vec<(usize, u64, u64)> = install
         .iter()
         .filter(|(_, l)| {
@@ -176,6 +179,8 @@ pub fn game_clip_names(install: &Install) -> String {
         out.push_str(&path);
         out.push('\n');
     }
+    install.save_kinds();
+    install.save_clip_names_cache(&out);
     out
 }
 

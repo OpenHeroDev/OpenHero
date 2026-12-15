@@ -3302,20 +3302,24 @@ pub fn cached_body_set(
     .clone()
 }
 
-/// Builds the animation sets of `body_types` into the run's cache, one
-/// worker each, so a loading screen pays for them instead of the frame that
-/// dresses the first character of each body type.
+/// Builds the animation sets of `body_types` into the run's cache on a
+/// single sequential worker, so a loading screen pays for them instead of
+/// the frame that dresses the first character of each body type without
+/// spiking memory and I/O across parallel workers.
 pub fn prefetch_body_sets(install: std::sync::Arc<tor_vfs::Install>, body_types: Vec<String>) {
-    let pool = bevy::tasks::AsyncComputeTaskPool::get();
-    for body_type in body_types {
-        let install = install.clone();
-        BODY_SETS_BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        pool.spawn(async move {
-            let _ = cached_body_set(&install, &body_type);
-            BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        })
-        .detach();
+    if body_types.is_empty() {
+        return;
     }
+    let pool = bevy::tasks::AsyncComputeTaskPool::get();
+    BODY_SETS_BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    pool.spawn(async move {
+        let _ = cached_clip_names(&install);
+        for body_type in body_types {
+            let _ = cached_body_set(&install, &body_type);
+        }
+        BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .detach();
 }
 
 /// How many [`prefetch_body_sets`] builds are still running.

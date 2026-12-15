@@ -372,13 +372,24 @@ pub fn write_crash(
     Ok(())
 }
 
-/// Mirrors stdout and stderr into `log.txt` inside `folder` while preserving
-/// live terminal output. Safe to call once per process; no-op on non-Unix.
+/// Mirrors stdout and stderr (on Unix) or Bevy's log stream (on non-Unix) into
+/// `log.txt` inside `folder`, syncing to disk so a hard freeze keeps recent lines.
+/// Safe to call once per process.
 pub fn start_run_log(folder: &Path) {
-    #[cfg(unix)]
     run_log::start(folder);
+}
+
+/// Returns a Bevy `LogPlugin` layer that writes log events to `log.txt` on
+/// platforms without `tee_fd` stdout/stderr mirroring (such as Windows).
+pub fn log_layer(_app: &mut App) -> Option<bevy::log::BoxedLayer> {
+    #[cfg(unix)]
+    {
+        None
+    }
     #[cfg(not(unix))]
-    let _ = folder;
+    {
+        run_log::shared().map(build_file_log_layer)
+    }
 }
 
 /// Installs async-signal-safe handlers for fatal OS signals (`SIGSEGV`,
@@ -391,6 +402,70 @@ pub fn install_signal_handlers(folder: &Path) {
     let _ = folder;
 }
 
+struct SyncedLog {
+    file: std::fs::File,
+    last_sync: std::time::Instant,
+}
+
+impl SyncedLog {
+    fn new(file: std::fs::File) -> Self {
+        Self {
+            file,
+            last_sync: std::time::Instant::now(),
+        }
+    }
+
+    fn write_and_sync(&mut self, bytes: &[u8], force_sync: bool) {
+        use std::io::Write;
+        let _ = self.file.write_all(bytes);
+        let _ = self.file.flush();
+        if force_sync || self.last_sync.elapsed() >= Duration::from_millis(200) {
+            let _ = self.file.sync_data();
+            self.last_sync = std::time::Instant::now();
+        }
+    }
+}
+
+struct RunLogMakeWriter(std::sync::Arc<Mutex<SyncedLog>>);
+
+struct RunLogWriter(std::sync::Arc<Mutex<SyncedLog>>);
+
+impl<'a> bevy::log::tracing_subscriber::fmt::MakeWriter<'a> for RunLogMakeWriter {
+    type Writer = RunLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RunLogWriter(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl std::io::Write for RunLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let force_sync = buf
+            .windows(5)
+            .any(|w| w == b"ERROR" || w == b"WARN " || w == b"perf:");
+        if let Ok(mut log) = self.0.lock() {
+            log.write_and_sync(buf, force_sync);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Ok(mut log) = self.0.lock() {
+            let _ = std::io::Write::flush(&mut log.file);
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn build_file_log_layer(log: std::sync::Arc<Mutex<SyncedLog>>) -> bevy::log::BoxedLayer {
+    Box::new(
+        bevy::log::tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(RunLogMakeWriter(log)),
+    )
+}
+
 #[cfg(unix)]
 mod run_log {
     use std::fs::OpenOptions;
@@ -399,7 +474,7 @@ mod run_log {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::{LOG, facts};
+    use super::{LOG, SyncedLog, facts};
 
     static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -413,7 +488,8 @@ mod run_log {
         };
         let _ = write!(file, "=== OpenHero run log ===\n{}\n", facts());
         let _ = file.flush();
-        let shared = Arc::new(Mutex::new(file));
+        let _ = file.sync_data();
+        let shared = Arc::new(Mutex::new(SyncedLog::new(file)));
         tee_fd(
             libc::STDOUT_FILENO,
             Arc::clone(&shared),
@@ -422,7 +498,7 @@ mod run_log {
         tee_fd(libc::STDERR_FILENO, shared, "openhero-stderr-log");
     }
 
-    fn tee_fd(target_fd: libc::c_int, log_file: Arc<Mutex<std::fs::File>>, thread_name: &str) {
+    fn tee_fd(target_fd: libc::c_int, log_file: Arc<Mutex<SyncedLog>>, thread_name: &str) {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: `fds` is a valid 2-element array for `pipe`.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -507,8 +583,7 @@ mod run_log {
                         }
                     }
                     if let Ok(mut f) = log_file.lock() {
-                        let _ = f.write_all(chunk);
-                        let _ = f.flush();
+                        f.write_and_sync(chunk, false);
                     }
                 }
                 unsafe {
@@ -516,6 +591,40 @@ mod run_log {
                     libc::close(orig_fd);
                 }
             });
+    }
+}
+
+#[cfg(not(unix))]
+mod run_log {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::{LOG, SyncedLog, facts};
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static LOG_STATE: Mutex<Option<Arc<Mutex<SyncedLog>>>> = Mutex::new(None);
+
+    pub fn start(folder: &Path) {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let log_path = folder.join(LOG);
+        let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) else {
+            return;
+        };
+        let _ = write!(file, "=== OpenHero run log ===\n{}\n", facts());
+        let _ = file.flush();
+        let _ = file.sync_all();
+        if let Ok(mut state) = LOG_STATE.lock() {
+            *state = Some(Arc::new(Mutex::new(SyncedLog::new(file))));
+        }
+    }
+
+    pub fn shared() -> Option<Arc<Mutex<SyncedLog>>> {
+        LOG_STATE.lock().ok().and_then(|s| s.clone())
     }
 }
 
@@ -951,5 +1060,32 @@ mod tests {
             b"0xdeadbeef"
         );
         assert_eq!(signal_crash::signal_name(libc::SIGSEGV), b"SIGSEGV");
+    }
+
+    #[test]
+    fn synced_log_and_make_writer_flush_lines_to_disk() {
+        use bevy::log::tracing_subscriber::fmt::MakeWriter;
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("openhero-runlog-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(LOG);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let make = RunLogMakeWriter(std::sync::Arc::new(Mutex::new(SyncedLog::new(file))));
+        let mut writer = make.make_writer();
+        writer.write_all(b"INFO test line\n").unwrap();
+        writer.write_all(b"ERROR urgent line\n").unwrap();
+        writer.flush().unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("INFO test line"));
+        assert!(text.contains("ERROR urgent line"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

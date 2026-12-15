@@ -905,13 +905,72 @@ impl Install {
         let l = self.index.get(&h)?;
         Some(myp::read_prefix(&self.archives[l.archive].map, &l.entry, n))
     }
+    /// Flushes any pending entries in the archive-prefix (`kinds-*.bin`) cache to disk.
+    pub fn save_kinds(&self) {
+        if let Ok(mut kinds) = self.kinds.lock() {
+            kinds.save();
+        }
+    }
+
+    fn clip_names_stamp(&self) -> u64 {
+        let mut entries: Vec<(&str, u64, u64, u64)> = self
+            .archives
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().contains("anim"))
+            .map(|a| {
+                (
+                    a.name.as_str(),
+                    a.fingerprint.len,
+                    a.fingerprint.modified,
+                    a.fingerprint.tables,
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            entries = self
+                .archives
+                .iter()
+                .map(|a| {
+                    (
+                        a.name.as_str(),
+                        a.fingerprint.len,
+                        a.fingerprint.modified,
+                        a.fingerprint.tables,
+                    )
+                })
+                .collect();
+        }
+        entries.sort_unstable();
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for (name, len, modified, tables) in entries {
+            h = fnv(h, name.as_bytes());
+            h = fnv(h, &len.to_le_bytes());
+            h = fnv(h, &modified.to_le_bytes());
+            h = fnv(h, &tables.to_le_bytes());
+        }
+        h
+    }
+
+    /// Loads the cached `game_clip_names` list if the animation archives are unchanged and no overrides are active.
+    pub fn load_clip_names_cache(&self) -> Option<String> {
+        if !self.overrides.is_empty() {
+            return None;
+        }
+        cache::load_clip_names(&self.root, self.clip_names_stamp())
+    }
+
+    /// Saves the `game_clip_names` list for future launches unless overrides are active.
+    pub fn save_clip_names_cache(&self, text: &str) {
+        if !self.overrides.is_empty() {
+            return;
+        }
+        cache::save_clip_names(&self.root, self.clip_names_stamp(), text);
+    }
 }
 
 impl Drop for Install {
     fn drop(&mut self) {
-        if let Ok(mut kinds) = self.kinds.lock() {
-            kinds.save();
-        }
+        self.save_kinds();
     }
 }
 

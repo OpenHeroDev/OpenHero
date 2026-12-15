@@ -289,6 +289,10 @@ fn main() {
     app.add_plugins(
         DefaultPlugins
             .set(render_plugin())
+            .set(bevy::log::LogPlugin {
+                custom_layer: viewer::crash::log_layer,
+                ..default()
+            })
             .set(task_pools)
             .set(WindowPlugin {
                 primary_window: Some(Window {
