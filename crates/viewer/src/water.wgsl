@@ -74,10 +74,17 @@ fn fragment(
     // Dual-scrolling domain-warped normal maps (`Water#firstPass`).
     var N = vec3<f32>(0.0, 1.0, 0.0);
 #ifdef STANDARD_MATERIAL_NORMAL_MAP
+    let t = view_bindings::globals.time;
+    let nm_offsets = vec4<f32>(
+        fract(t * 0.018),
+        fract(t * 0.011),
+        fract(-t * 0.014),
+        fract(t * 0.016),
+    );
     let base_uv = world_xz * uv_scale;
     let warp_n = textureSample(normal_map_texture, normal_map_sampler, base_uv).xy * 2.0 - vec2<f32>(1.0);
-    let uv1 = base_uv + water_ext.nm_offsets.xy + warp_n * 0.2;
-    let uv2 = base_uv * 1.37 + water_ext.nm_offsets.zw + warp_n * 0.2;
+    let uv1 = base_uv + nm_offsets.xy + warp_n * 0.2;
+    let uv2 = base_uv * 1.37 + nm_offsets.zw + warp_n * 0.2;
     let n1 = textureSample(normal_map_texture, normal_map_sampler, uv1).xy;
     let n2 = textureSample(normal_map_texture, normal_map_sampler, uv2).xy;
     let sum_xy = (n1 + n2 - vec2<f32>(1.0)) * normal_scale;

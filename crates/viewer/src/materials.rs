@@ -637,7 +637,7 @@ impl Library {
                     if prepared.as_ref().is_some_and(|p| p.base.is_some()) {
                         scar_baked = face.is_some_and(|f| f.scar.is_some());
                         let mut base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
-                        if self.track_upscale {
+                        if track {
                             base.asset_usage = RenderAssetUsages::default();
                         }
                         add_image(base, images, resolved.sampler)
@@ -686,7 +686,7 @@ impl Library {
                             }
                         }
                         let t3 = std::time::Instant::now();
-                        let usages = if self.track_upscale {
+                        let usages = if track {
                             RenderAssetUsages::default()
                         } else {
                             RenderAssetUsages::RENDER_WORLD
@@ -705,12 +705,18 @@ impl Library {
                         handle
                     }
                 } else {
-                    self.image_with_policy(
+                    let usages = if track {
+                        RenderAssetUsages::default()
+                    } else {
+                        RenderAssetUsages::RENDER_WORLD
+                    };
+                    self.image_with_policy_usages(
                         diffuse,
                         images,
                         diffuse_linear,
                         diffuse_policy,
                         resolved.sampler,
+                        usages,
                     )
                 };
                 pair.base_1x = Some(handle.clone());
@@ -1170,15 +1176,8 @@ impl Library {
             } else if let Some(fade) = resolved.opacity_fade {
                 self.opacity_fades.insert(handle.id(), fade);
             }
-            // World shaders (`Uber`, glass, ice and the rest) read the raw
-            // `_s` gloss map: colour in RGB and the specular exponent in
-            // alpha. Character shaders keep their own copy above.
-            if !resolved.shader.is_character()
-                && let Some(g) = resolved.gloss.as_ref()
-            {
-                let gloss = self.image(g, images, true, None);
-                crate::uber::register_gloss(handle.id(), gloss);
-            }
+            // World shaders (`Uber`, glass, ice and the rest) no longer upload a
+            // duplicate `_s` gloss map via `uber::register_gloss`.
             if resolved.uv_scroll.is_some() || resolved.uv_rotation.is_some() {
                 let scroll = resolved
                     .uv_scroll
@@ -1257,31 +1256,48 @@ impl Library {
         policy: MipPolicy,
         sampler: Option<SamplerSpec>,
     ) -> Handle<Image> {
+        self.image_with_policy_usages(
+            decoded,
+            images,
+            linear,
+            policy,
+            sampler,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    }
+
+    fn image_with_policy_usages(
+        &mut self,
+        decoded: &Arc<Decoded>,
+        images: &mut Assets<Image>,
+        linear: bool,
+        policy: MipPolicy,
+        sampler: Option<SamplerSpec>,
+        usages: RenderAssetUsages,
+    ) -> Handle<Image> {
         let key = (decoded_key(decoded), linear);
-        if let Some(cached) = self.images.get(&key) {
+        let need_cpu = usages.contains(RenderAssetUsages::MAIN_WORLD);
+        if let Some(cached) = self.images.get(&key)
+            && (!need_cpu
+                || images
+                    .get(cached)
+                    .is_some_and(|img| img.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)))
+        {
             return cached.clone();
         }
+        let max_aniso = policy.max_anisotropy();
         if let Some(mut built) = self.prebuilt.remove(&key) {
-            if self.track_upscale {
-                built.asset_usage = RenderAssetUsages::default();
-            }
-            let made = add_image(built, images, sampler);
+            built.asset_usage = usages;
+            let made = add_image_aniso(built, images, sampler, max_aniso);
             self.images.insert(key, made.clone());
             return made;
         }
         let at = std::time::Instant::now();
-        // World/prop textures do not need a permanent CPU pixel copy after GPU
-        // upload; character textures tracked for 2x conversation upscaling keep
-        // CPU data so `upscale_image_2x` can read them.
-        let usages = if self.track_upscale {
-            RenderAssetUsages::default()
-        } else {
-            RenderAssetUsages::RENDER_WORLD
-        };
-        let made = add_image(
+        let made = add_image_aniso(
             build_image_with_usages(decoded, linear, policy, usages),
             images,
             sampler,
+            max_aniso,
         );
         if std::env::var_os("OPENHERO_LOOK_TIMING").is_some() {
             eprintln!(
@@ -1555,7 +1571,7 @@ pub fn prepare_skin(
 /// The sampler a texture's `.tex` names, in Bevy's terms. A texture with no
 /// `.tex` beside it repeats and filters linearly on both axes, which is what
 /// every texture did before.
-fn sampler_descriptor(spec: Option<SamplerSpec>) -> ImageSamplerDescriptor {
+fn sampler_descriptor(spec: Option<SamplerSpec>, max_aniso: u16) -> ImageSamplerDescriptor {
     let spec = spec.unwrap_or_default();
     let address = |address: Address| match address {
         Address::Repeat => ImageAddressMode::Repeat,
@@ -1584,7 +1600,7 @@ fn sampler_descriptor(spec: Option<SamplerSpec>) -> ImageSamplerDescriptor {
         // Surfaces seen at a slant (leaf cards, floors, walls) keep their
         // detail instead of taking a blurred level. Only allowed when every
         // filter is linear.
-        anisotropy_clamp: if all_linear { 16 } else { 1 },
+        anisotropy_clamp: if all_linear { max_aniso } else { 1 },
         ..default()
     }
 }
@@ -1599,6 +1615,15 @@ enum MipPolicy {
     LinearData,
     /// Tangent-space RGB normal map: renormalizes each CPU mip level.
     Normal,
+}
+
+impl MipPolicy {
+    fn max_anisotropy(self) -> u16 {
+        match self {
+            Self::WorldColor | Self::CharacterColor => 16,
+            Self::LinearData | Self::Normal => 8,
+        }
+    }
 }
 
 #[inline]
@@ -1741,11 +1766,20 @@ pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Ima
 
 /// `image` with its sampler, added to the image assets.
 fn add_image(
-    mut image: Image,
+    image: Image,
     images: &mut Assets<Image>,
     sampler: Option<SamplerSpec>,
 ) -> Handle<Image> {
-    image.sampler = ImageSampler::Descriptor(sampler_descriptor(sampler));
+    add_image_aniso(image, images, sampler, 16)
+}
+
+fn add_image_aniso(
+    mut image: Image,
+    images: &mut Assets<Image>,
+    sampler: Option<SamplerSpec>,
+    max_aniso: u16,
+) -> Handle<Image> {
+    image.sampler = ImageSampler::Descriptor(sampler_descriptor(sampler, max_aniso));
     images.add(image)
 }
 
@@ -1755,18 +1789,94 @@ fn build_image_with_policy(decoded: &Decoded, linear: bool, policy: MipPolicy) -
     build_image_with_usages(decoded, linear, policy, RenderAssetUsages::default())
 }
 
+/// Encodes a 4x4 block of single-channel `u8` values into an 8-byte BC4 block.
+fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
+    let mut min_v = 255u8;
+    let mut max_v = 0u8;
+    for &v in values {
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    let mut out = [0u8; 8];
+    out[0] = max_v;
+    out[1] = min_v;
+    if max_v == min_v {
+        return out;
+    }
+    let a0 = i32::from(max_v);
+    let a1 = i32::from(min_v);
+    let palette = [
+        a0,
+        a1,
+        (6 * a0 + a1 + 3) / 7,
+        (5 * a0 + 2 * a1 + 3) / 7,
+        (4 * a0 + 3 * a1 + 3) / 7,
+        (3 * a0 + 4 * a1 + 3) / 7,
+        (2 * a0 + 5 * a1 + 3) / 7,
+        (a0 + 6 * a1 + 3) / 7,
+    ];
+    let mut bits = 0u64;
+    for (i, &v) in values.iter().enumerate() {
+        let vi = i32::from(v);
+        let mut best_idx = 0u64;
+        let mut best_err = i32::MAX;
+        for (idx, &p) in palette.iter().enumerate() {
+            let err = (vi - p).abs();
+            if err < best_err {
+                best_err = err;
+                best_idx = idx as u64;
+            }
+        }
+        bits |= best_idx << (3 * i);
+    }
+    out[2..8].copy_from_slice(&bits.to_le_bytes()[..6]);
+    out
+}
+
+/// Encodes an RGBA8 mip chain into a `Bc5RgUnorm` mip chain (R -> BC4 block 0,
+/// G -> BC4 block 1) so normal maps use 4x less VRAM.
+fn encode_rgba_mips_to_bc5(width: u32, height: u32, levels: u32, rgba_mips: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    let mut mw = width.max(1);
+    let mut mh = height.max(1);
+    for _ in 0..levels {
+        let level_bytes = (mw as usize) * (mh as usize) * 4;
+        let level = &rgba_mips[offset..offset + level_bytes];
+        let bx_count = mw.div_ceil(4) as usize;
+        let by_count = mh.div_ceil(4) as usize;
+        for by in 0..by_count {
+            for bx in 0..bx_count {
+                let mut rx = [0u8; 16];
+                let mut gy = [0u8; 16];
+                for py in 0..4usize {
+                    let y = (by * 4 + py).min(mh as usize - 1);
+                    for px in 0..4usize {
+                        let x = (bx * 4 + px).min(mw as usize - 1);
+                        let p = (y * mw as usize + x) * 4;
+                        let idx = py * 4 + px;
+                        rx[idx] = level[p];
+                        gy[idx] = level[p + 1];
+                    }
+                }
+                out.extend_from_slice(&encode_bc4_block(&rx));
+                out.extend_from_slice(&encode_bc4_block(&gy));
+            }
+        }
+        offset += level_bytes;
+        mw = (mw / 2).max(1);
+        mh = (mh / 2).max(1);
+    }
+    out
+}
+
 fn build_image_with_usages(
     decoded: &Decoded,
     linear: bool,
     policy: MipPolicy,
     usages: RenderAssetUsages,
 ) -> Image {
-    let format = if linear {
-        TextureFormat::Rgba8Unorm
-    } else {
-        TextureFormat::Rgba8UnormSrgb
-    };
-    let (data, levels) = if !decoded.mips.is_empty() {
+    let (rgba_data, levels) = if !decoded.mips.is_empty() {
         decoded.mip_chain_bytes()
     } else {
         match policy {
@@ -1781,6 +1891,21 @@ fn build_image_with_usages(
                 crate::mips::chain(decoded.width, decoded.height, &decoded.rgba, false)
             }
         }
+    };
+    let (data, format) = if policy == MipPolicy::Normal
+        && decoded.width >= 4
+        && decoded.height >= 4
+        && decoded.width.is_multiple_of(4)
+        && decoded.height.is_multiple_of(4)
+    {
+        (
+            encode_rgba_mips_to_bc5(decoded.width, decoded.height, levels, &rgba_data),
+            TextureFormat::Bc5RgUnorm,
+        )
+    } else if linear {
+        (rgba_data, TextureFormat::Rgba8Unorm)
+    } else {
+        (rgba_data, TextureFormat::Rgba8UnormSrgb)
     };
     let mut image = Image::new(
         Extent3d {
@@ -1935,11 +2060,27 @@ mod tests {
             lib.prebuilt.insert(k, img);
         }
         let mut images = Assets::<Image>::default();
-        let handle =
-            lib.image_with_policy(&map, &mut images, true, MipPolicy::CharacterColor, None);
+        let handle = lib.image_with_policy_usages(
+            &map,
+            &mut images,
+            true,
+            MipPolicy::CharacterColor,
+            None,
+            RenderAssetUsages::default(),
+        );
         let stored = images.get(&handle).expect("image added");
         assert_eq!(stored.asset_usage, RenderAssetUsages::default());
         assert!(upscale_image_2x(stored).is_some());
+
+        let normal = Arc::new(Decoded::new(4, 4, [128u8, 128, 255, 255].repeat(16)));
+        let normal_handle =
+            lib.image_with_policy(&normal, &mut images, true, MipPolicy::Normal, None);
+        let normal_img = images.get(&normal_handle).expect("normal added");
+        assert_eq!(normal_img.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(
+            normal_img.texture_descriptor.format,
+            TextureFormat::Bc5RgUnorm
+        );
     }
 
     #[test]

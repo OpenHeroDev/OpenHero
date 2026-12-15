@@ -5,6 +5,7 @@
 // of going pitch-black on their shaded side.
 
 #import bevy_pbr::{
+    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 }
@@ -26,8 +27,8 @@
 struct VegetationMaterialUniform {
     translucency: f32,
     wrap_strength: f32,
-    _pad0: f32,
-    _pad1: f32,
+    fade_start: f32,
+    fade_end: f32,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -43,6 +44,11 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    if veg_ext.fade_end > veg_ext.fade_start {
+        let cam_dist = distance(view.world_position, vertex_output.world_position.xyz);
+        let grass_fade = 1.0 - smoothstep(veg_ext.fade_start, veg_ext.fade_end, cam_dist);
+        pbr_input.material.base_color.a = pbr_input.material.base_color.a * grass_fade;
+    }
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE

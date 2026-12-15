@@ -8,6 +8,7 @@
 //! (`hover_glow.wgsl`).
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
+use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -49,6 +50,8 @@ struct GlowMaterial {
     mask: Handle<Image>,
     #[uniform(2)]
     color: LinearRgba,
+    #[uniform(3)]
+    uv_rect: Vec4,
 }
 
 impl UiMaterial for GlowMaterial {
@@ -67,7 +70,10 @@ impl Plugin for HoverGlowPlugin {
             .add_systems(Update, (fit, mark).chain().after(viewer::Stage::Input))
             .add_systems(
                 PostUpdate,
-                follow.before(bevy::transform::TransformSystems::Propagate),
+                (
+                    follow.before(bevy::transform::TransformSystems::Propagate),
+                    project_glow_rect.after(bevy::transform::TransformSystems::Propagate),
+                ),
             );
     }
 }
@@ -127,6 +133,7 @@ fn setup(
             MaterialNode(materials.add(GlowMaterial {
                 mask: mask.clone(),
                 color: RIM,
+                uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
             })),
             // Under the nameplates (-3) and the HUD (-1).
             GlobalZIndex(-4),
@@ -141,15 +148,19 @@ fn setup(
     });
 }
 
-/// Keeps the mask the window's size.
+/// Keeps the mask at half the window's physical resolution.
 fn fit(
     mut glow: ResMut<Glow>,
     mut images: ResMut<Assets<Image>>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let Ok(window) = windows.single() else { return };
-    let size = UVec2::new(window.physical_width(), window.physical_height());
-    if size == glow.size || size.x == 0 || size.y == 0 {
+    let phys = UVec2::new(window.physical_width(), window.physical_height());
+    if phys.x == 0 || phys.y == 0 {
+        return;
+    }
+    let size = UVec2::new((phys.x / 2).max(1), (phys.y / 2).max(1));
+    if size == glow.size {
         return;
     }
     glow.size = size;
@@ -236,13 +247,141 @@ fn mark(
 /// Keeps the mask camera where the main camera is, with its lens.
 fn follow(
     main: Query<(&Transform, &Projection), (With<MainCamera>, Without<GlowCamera>)>,
-    mut glow: Query<(&mut Transform, &mut Projection), With<GlowCamera>>,
+    mut glow: Query<(&Camera, &mut Transform, &mut Projection), With<GlowCamera>>,
 ) {
+    let Ok((cam, mut t, mut p)) = glow.single_mut() else {
+        return;
+    };
+    if !cam.is_active {
+        return;
+    }
     let Ok((at, lens)) = main.single() else {
         return;
     };
-    for (mut t, mut p) in &mut glow {
-        *t = *at;
-        *p = lens.clone();
+    *t = *at;
+    *p = lens.clone();
+}
+
+/// Projects the hovered entity's world bounds to a tight screen-space UI `Node`
+/// rect so the rim fragment shader only runs over the character's bounding box.
+#[allow(clippy::too_many_arguments)]
+fn project_glow_rect(
+    glow: Res<Glow>,
+    main: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    bounds: Query<(&GlobalTransform, Option<&Aabb>)>,
+    mut nodes: Query<(&mut Node, &MaterialNode<GlowMaterial>)>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+) {
+    let Some((root, pieces)) = &glow.on else {
+        return;
+    };
+    let Ok((cam, cam_tf)) = main.single() else {
+        return;
+    };
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let win_w = window.width();
+    let win_h = window.height();
+    if win_w <= 0.0 || win_h <= 0.0 {
+        return;
+    }
+
+    let mut min_w = Vec3::splat(f32::INFINITY);
+    let mut max_w = Vec3::splat(f32::NEG_INFINITY);
+    let mut has_bounds = false;
+    for &(piece, _) in pieces {
+        if let Ok((gtf, Some(aabb))) = bounds.get(piece) {
+            let center = Vec3::from(aabb.center);
+            let half = Vec3::from(aabb.half_extents);
+            for sx in [-1.0f32, 1.0] {
+                for sy in [-1.0f32, 1.0] {
+                    for sz in [-1.0f32, 1.0] {
+                        let p = gtf.transform_point(center + half * Vec3::new(sx, sy, sz));
+                        min_w = min_w.min(p);
+                        max_w = max_w.max(p);
+                        has_bounds = true;
+                    }
+                }
+            }
+        }
+    }
+    if !has_bounds && let Ok((gtf, _)) = bounds.get(*root) {
+        let p = gtf.translation();
+        min_w = p + Vec3::new(-1.0, -0.2, -1.0);
+        max_w = p + Vec3::new(1.0, 2.4, 1.0);
+        has_bounds = true;
+    }
+
+    let (left, top, width, height, uv_rect) = if !has_bounds {
+        (0.0, 0.0, win_w, win_h, Vec4::new(0.0, 0.0, 1.0, 1.0))
+    } else {
+        let mut min_vp = Vec2::splat(f32::INFINITY);
+        let mut max_vp = Vec2::splat(f32::NEG_INFINITY);
+        let mut all_ok = true;
+        for x in [min_w.x, max_w.x] {
+            for y in [min_w.y, max_w.y] {
+                for z in [min_w.z, max_w.z] {
+                    match cam.world_to_viewport(cam_tf, Vec3::new(x, y, z)) {
+                        Ok(vp) => {
+                            min_vp = min_vp.min(vp);
+                            max_vp = max_vp.max(vp);
+                        }
+                        Err(_) => {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !all_ok {
+                    break;
+                }
+            }
+            if !all_ok {
+                break;
+            }
+        }
+        if !all_ok {
+            (0.0, 0.0, win_w, win_h, Vec4::new(0.0, 0.0, 1.0, 1.0))
+        } else {
+            let pad = 12.0;
+            let l = (min_vp.x - pad).clamp(0.0, win_w);
+            let t = (min_vp.y - pad).clamp(0.0, win_h);
+            let r = (max_vp.x + pad).clamp(0.0, win_w);
+            let b = (max_vp.y + pad).clamp(0.0, win_h);
+            let w = (r - l).max(0.0);
+            let h = (b - t).max(0.0);
+            (
+                l,
+                t,
+                w,
+                h,
+                Vec4::new(l / win_w, t / win_h, w / win_w, h / win_h),
+            )
+        }
+    };
+
+    if let Ok((mut node, mat_node)) = nodes.get_mut(glow.node) {
+        let new_left = Val::Px(left);
+        let new_top = Val::Px(top);
+        let new_width = Val::Px(width);
+        let new_height = Val::Px(height);
+        if node.left != new_left
+            || node.top != new_top
+            || node.width != new_width
+            || node.height != new_height
+        {
+            node.left = new_left;
+            node.top = new_top;
+            node.width = new_width;
+            node.height = new_height;
+        }
+        if let Some(mat) = materials.get(&mat_node.0)
+            && mat.uv_rect != uv_rect
+            && let Some(mut mat) = materials.get_mut(&mat_node.0)
+        {
+            mat.uv_rect = uv_rect;
+        }
     }
 }

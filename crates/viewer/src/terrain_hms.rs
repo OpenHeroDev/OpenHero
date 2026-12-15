@@ -85,6 +85,10 @@ impl MaterialExtension for HmsTerrainExt {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/terrain_hms.wgsl".into()
     }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Marker attached to `.hms` terrain tile entities so `HmsTerrainPlugin`

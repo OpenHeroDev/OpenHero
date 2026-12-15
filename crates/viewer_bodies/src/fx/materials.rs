@@ -902,6 +902,14 @@ impl From<&SoftParticleExt> for SoftParticleUniform {
 }
 
 impl MaterialExtension for SoftParticleExt {
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/soft_particle.wgsl".into()
     }
@@ -1094,6 +1102,14 @@ impl From<&ProjectorDecalExt> for ProjectorDecalUniform {
 }
 
 impl MaterialExtension for ProjectorDecalExt {
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/projector_decal.wgsl".into()
     }

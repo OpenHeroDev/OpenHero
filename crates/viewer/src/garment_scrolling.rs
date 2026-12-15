@@ -35,7 +35,21 @@ pub struct GarmentScrollingUniform {
     pub reflection_params: Vec4,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GarmentScrollingMaterialKey {
+    pub dissolve_active: bool,
+}
+
+impl From<&GarmentScrollingMaterialExt> for GarmentScrollingMaterialKey {
+    fn from(ext: &GarmentScrollingMaterialExt) -> Self {
+        Self {
+            dissolve_active: ext.dissolve_factor > 0.001,
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(GarmentScrollingMaterialKey)]
 #[uniform(100, GarmentScrollingUniform)]
 pub struct GarmentScrollingMaterialExt {
     pub flags: u32,
@@ -87,9 +101,14 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialExtensionKey<Self>,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
+        if key.bind_group_data.dissolve_active
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+        }
         Ok(())
     }
 
@@ -115,14 +134,14 @@ pub struct GarmentScrollingMesh {
 #[derive(Resource, Default)]
 struct UpgradedGarmentScrolling(
     HashMap<
-        (AssetId<StandardMaterial>, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
         Handle<GarmentScrollingMaterial>,
     >,
 );
 
 impl crate::upgrades::ForgetMaterials for UpgradedGarmentScrolling {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
-        self.0.retain(|(id, _, _), _| !gone.contains(id));
+        self.0.retain(|(id, _, _, _), _| !gone.contains(id));
     }
 }
 
@@ -179,10 +198,9 @@ fn upgrade_garment_scrolling_materials(
                 });
         let (no_self_shadow, shadow_id) =
             find_shadow_mask(entity, &disable_self, &shadow_ids, &parents);
-        let key = (id, ramp_handle.id(), lighting_handle.id());
-        let handle = if !no_self_shadow && shadow_id == 0
-            && let Some(cached) = cache.0.get(&key)
-        {
+        let shadow_key = (u32::from(no_self_shadow) << 16) | (shadow_id & 0x7fff);
+        let key = (id, shadow_key, ramp_handle.id(), lighting_handle.id());
+        let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
             let mut flags = 0u32;
@@ -218,9 +236,7 @@ fn upgrade_garment_scrolling_materials(
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                 },
             });
-            if !no_self_shadow && shadow_id == 0 {
-                cache.0.insert(key, handle.clone());
-            }
+            cache.0.insert(key, handle.clone());
             handle
         } else {
             continue;

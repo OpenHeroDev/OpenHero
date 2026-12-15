@@ -14,8 +14,10 @@
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
 struct ForceGhostBlurUniform {
-    /// `.xy` = texel step direction `(1/w, 0)` or `(0, 1/h)`, `.z` = `gaussian_sigma`, `.w` = `sample_count`.
-    step_and_kernel: vec4<f32>,
+    /// `.xy` = texel step direction `(1/w, 0)` or `(0, 1/h)`, `.z` = `radius`, `.w` = center weight `w0`.
+    step_and_center: vec4<f32>,
+    /// Precomputed normalized Gaussian weights for offsets `1..=16`.
+    weights: array<vec4<f32>, 4>,
 }
 
 struct ForceGhostCompositeUniform {
@@ -32,27 +34,24 @@ struct ForceGhostCompositeUniform {
 @group(0) @binding(4) var<uniform> comp_params: ForceGhostCompositeUniform;
 
 fn eval_separable_gaussian(uv: vec2<f32>) -> vec4<f32> {
-    let step_uv = blur_params.step_and_kernel.xy;
-    let sigma = max(blur_params.step_and_kernel.z, 0.25);
-    let radius = i32(clamp(blur_params.step_and_kernel.w, 1.0, 16.0));
-    let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
-
-    var acc = textureSample(src_tex, linear_sampler, uv);
-    var w_sum = 1.0;
+    let step_uv = blur_params.step_and_center.xy;
+    let radius = i32(clamp(blur_params.step_and_center.z, 1.0, 16.0));
+    var acc = textureSample(src_tex, linear_sampler, uv) * blur_params.step_and_center.w;
 
     for (var i: i32 = 1; i <= 16; i = i + 1) {
         if i > radius {
             break;
         }
-        let fi = f32(i);
-        let w = exp(-(fi * fi) * inv_two_sigma_sq);
-        let off = step_uv * fi;
-        acc = acc + textureSample(src_tex, linear_sampler, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0))) * w;
-        acc = acc + textureSample(src_tex, linear_sampler, clamp(uv - off, vec2<f32>(0.0), vec2<f32>(1.0))) * w;
-        w_sum = w_sum + 2.0 * w;
+        let idx = i - 1;
+        let w = blur_params.weights[idx / 4][idx % 4];
+        let off = step_uv * f32(i);
+        acc = acc + (
+            textureSample(src_tex, linear_sampler, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)))
+            + textureSample(src_tex, linear_sampler, clamp(uv - off, vec2<f32>(0.0), vec2<f32>(1.0)))
+        ) * w;
     }
 
-    return acc / max(w_sum, 0.0001);
+    return acc;
 }
 
 @fragment

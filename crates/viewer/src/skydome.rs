@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use bevy::asset::embedded_asset;
+use bevy::light::NotShadowCaster;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
@@ -55,6 +56,14 @@ impl MaterialExtension for SkydomeMaterialExt {
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/skydome.wgsl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
     }
 }
 
@@ -108,7 +117,7 @@ fn upgrade_skydome_materials(
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(handle));
+            .insert((MeshMaterial3d(handle), NotShadowCaster));
     }
 }
 

@@ -60,7 +60,21 @@ pub struct AtlasCharUniform {
     pub reflection_params: Vec4,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AtlasCharMaterialKey {
+    pub dissolve_active: bool,
+}
+
+impl From<&AtlasCharMaterialExt> for AtlasCharMaterialKey {
+    fn from(ext: &AtlasCharMaterialExt) -> Self {
+        Self {
+            dissolve_active: ext.wrinkle_params.w > 0.001,
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(AtlasCharMaterialKey)]
 #[uniform(100, AtlasCharUniform)]
 pub struct AtlasCharMaterialExt {
     pub mode: AtlasCharMode,
@@ -136,9 +150,14 @@ impl MaterialExtension for AtlasCharMaterialExt {
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialExtensionKey<Self>,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
+        if key.bind_group_data.dissolve_active
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+        }
         Ok(())
     }
 
@@ -209,14 +228,14 @@ impl Default for AtlasCharMesh {
 #[derive(Resource, Default)]
 struct UpgradedAtlasChars(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, u32, AssetId<Image>, AssetId<ShaderBuffer>),
         Handle<AtlasCharMaterial>,
     >,
 );
 
 impl crate::upgrades::ForgetMaterials for UpgradedAtlasChars {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
-        self.0.retain(|(id, _, _, _), _| !gone.contains(id));
+        self.0.retain(|(id, _, _, _, _), _| !gone.contains(id));
     }
 }
 
@@ -239,16 +258,47 @@ impl Plugin for AtlasCharPlugin {
             .init_resource::<UpgradedAtlasChars>()
             .add_systems(
                 PostUpdate,
-                (upgrade_atlas_char_materials, sync_character_dissolve),
+                (upgrade_atlas_char_materials, sync_character_dissolve).chain(),
             )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedAtlasChars>);
     }
 }
 
+/// Marks an entity whose character material has been cloned for per-actor
+/// dissolve so subsequent fade updates mutate the unique handle in place.
+#[derive(Component)]
+struct DissolveUnique;
+
+fn set_dissolve<M: Asset + Clone + Material>(
+    commands: &mut Commands,
+    entity: Entity,
+    handle: &Handle<M>,
+    is_unique: bool,
+    fade: f32,
+    assets: &mut Assets<M>,
+    mut set_field: impl FnMut(&mut M, f32),
+) {
+    if is_unique {
+        if let Some(mut mat) = assets.get_mut(handle) {
+            set_field(&mut mat, fade);
+        }
+    } else if fade > 0.001
+        && let Some(mut cloned) = assets.get(handle).cloned()
+    {
+        set_field(&mut cloned, fade);
+        let new_handle = assets.add(cloned);
+        commands
+            .entity(entity)
+            .insert((MeshMaterial3d(new_handle), DissolveUnique));
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_character_dissolve(
+    mut commands: Commands,
     actors: Query<(Entity, &CharacterDissolve), Changed<CharacterDissolve>>,
     children: Query<&Children>,
+    unique: Query<(), With<DissolveUnique>>,
     char_meshes: Query<(
         Option<&MeshMaterial3d<crate::skin::SkinMaterial>>,
         Option<&MeshMaterial3d<crate::hair::HairMaterial>>,
@@ -274,45 +324,46 @@ fn sync_character_dissolve(
             let Ok((skin, hair, eye, gar, gs, creature, uh, atlas)) = char_meshes.get(entity) else {
                 continue;
             };
-            if let Some(m) = skin
-                && let Some(mut mat) = skins.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            let is_unique = unique.contains(entity);
+            if let Some(m) = skin {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut skins, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = hair
-                && let Some(mut mat) = hairs.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = hair {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut hairs, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = eye
-                && let Some(mut mat) = eyes.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = eye {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut eyes, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = gar
-                && let Some(mut mat) = garments.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = gar {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut garments, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = gs
-                && let Some(mut mat) = gs_mats.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = gs {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut gs_mats, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = creature
-                && let Some(mut mat) = creatures.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = creature {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut creatures, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = uh
-                && let Some(mut mat) = hueables.get_mut(&m.0)
-            {
-                mat.extension.dissolve_factor = fade;
+            if let Some(m) = uh {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut hueables, |mat, f| {
+                    mat.extension.dissolve_factor = f;
+                });
             }
-            if let Some(m) = atlas
-                && let Some(mut mat) = atlas_mats.get_mut(&m.0)
-            {
-                mat.extension.wrinkle_params.w = fade;
+            if let Some(m) = atlas {
+                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut atlas_mats, |mat, f| {
+                    mat.extension.wrinkle_params.w = f;
+                });
             }
         }
     }
@@ -352,10 +403,9 @@ fn upgrade_atlas_char_materials(
                 });
         let (no_self_shadow, shadow_id) =
             find_shadow_mask(entity, &disable_self, &shadow_ids, &parents);
-        let key = (id, atlas.mode as u32, ramp_handle.id(), lighting_handle.id());
-        let handle = if !no_self_shadow && shadow_id == 0
-            && let Some(cached) = cache.0.get(&key)
-        {
+        let shadow_key = (u32::from(no_self_shadow) << 16) | (shadow_id & 0x7fff);
+        let key = (id, atlas.mode as u32, shadow_key, ramp_handle.id(), lighting_handle.id());
+        let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
             let mut flags = 0u32;
@@ -418,9 +468,7 @@ fn upgrade_atlas_char_materials(
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                 },
             });
-            if !no_self_shadow && shadow_id == 0 {
-                cache.0.insert(key, handle.clone());
-            }
+            cache.0.insert(key, handle.clone());
             handle
         } else {
             continue;
@@ -428,6 +476,7 @@ fn upgrade_atlas_char_materials(
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
+            .remove::<DissolveUnique>()
             .insert(crate::upgrades::SourceMaterial(mat.0.clone()))
             .insert(MeshMaterial3d(handle));
     }

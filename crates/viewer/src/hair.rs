@@ -30,7 +30,21 @@ pub struct HairMaterialUniform {
     pub reflection_params: Vec4,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HairMaterialKey {
+    pub dissolve_active: bool,
+}
+
+impl From<&HairMaterialExt> for HairMaterialKey {
+    fn from(ext: &HairMaterialExt) -> Self {
+        Self {
+            dissolve_active: ext.dissolve_factor > 0.001,
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(HairMaterialKey)]
 #[uniform(100, HairMaterialUniform)]
 pub struct HairMaterialExt {
     pub rim_width: f32,
@@ -86,9 +100,14 @@ impl MaterialExtension for HairMaterialExt {
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialExtensionKey<Self>,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
+        if key.bind_group_data.dissolve_active
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+        }
         Ok(())
     }
 

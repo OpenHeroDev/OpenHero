@@ -52,4 +52,12 @@ impl MaterialExtension for DistortionExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/distortion.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }

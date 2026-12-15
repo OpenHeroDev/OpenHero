@@ -430,14 +430,15 @@ pub(crate) fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
     )
 }
 
-/// One placed `.hms` terrain tile with a fine (LOD 0) mesh and an optional
-/// coarser LOD mesh for distant outdoor sightlines.
+/// One placed `.hms` terrain tile with a fine (LOD 0) mesh and optional
+/// mid (LOD 1) and coarse (LOD 2) meshes for distant outdoor sightlines.
 #[derive(Component)]
 pub(crate) struct TerrainTile {
     pub(crate) bounds: Box3,
     pub(crate) fine: Handle<Mesh>,
+    pub(crate) mid: Option<Handle<Mesh>>,
     pub(crate) coarse: Option<Handle<Mesh>>,
-    pub(crate) using_coarse: bool,
+    pub(crate) lod: u8,
 }
 
 /// Default distance in metres from the player within which creature spawners
@@ -558,26 +559,6 @@ pub(crate) struct NpcLookRead {
 /// Builds a tiled ground material for outdoor `.hms` terrain tiles, preferring
 /// the area's first non-blank `.emt` environment blend texture when present
 /// and falling back to an earthy matte surface.
-/// One of an area's water surfaces (`swtor_world::water`), with the
-/// material its ripples scroll on.
-#[derive(Component)]
-pub(crate) struct WaterSurface(pub(crate) Handle<StandardMaterial>);
-
-/// Scrolls each water surface's normal map slowly, so it ripples.
-pub(crate) fn animate_water(
-    time: Res<Time>,
-    water: Query<&WaterSurface>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let _slow = SlowSystem::new("animate_water");
-    let t = time.elapsed_secs();
-    for surface in &water {
-        if let Some(mut m) = materials.get_mut(&surface.0) {
-            m.uv_transform = bevy::math::Affine2::from_translation(Vec2::new(t * 0.011, t * 0.007));
-        }
-    }
-}
-
 /// Spawns an area's water bodies as flat, translucent, glossy surfaces in
 /// each body's own deep colour, rippled by the normal map the body names
 /// (`rt\water\water_bump_map_n.dds`), scrolled by [`animate_water`]. The
@@ -625,7 +606,7 @@ pub(crate) fn spawn_area_water(
         let n = points.len();
         let mut mesh = Mesh::new(
             bevy::render::render_resource::PrimitiveTopology::TriangleList,
-            bevy::asset::RenderAssetUsages::default(),
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
         );
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_POSITION,
@@ -665,11 +646,11 @@ pub(crate) fn spawn_area_water(
         let material = materials.add(material);
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
+            MeshMaterial3d(material),
             Transform::IDENTITY,
             bevy::camera::primitives::Aabb::from_min_max(min - Vec3::Y * 0.1, max + Vec3::Y * 0.1),
+            bevy::camera::visibility::NoAutoAabb,
             bevy::light::NotShadowCaster,
-            WaterSurface(material),
             viewer::water::WaterMesh {
                 shallow: body.shallow,
                 deep: body.deep,
@@ -725,7 +706,7 @@ pub(crate) fn terrain_image(
         bevy::render::render_resource::TextureDimension::D2,
         data,
         format,
-        bevy::asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = levels;
     img.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
@@ -734,6 +715,7 @@ pub(crate) fn terrain_image(
         mag_filter: bevy::image::ImageFilterMode::Linear,
         min_filter: bevy::image::ImageFilterMode::Linear,
         mipmap_filter: bevy::image::ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
         ..default()
     });
     Some(img)
@@ -931,7 +913,8 @@ pub(crate) fn terrain_layer_pixels(
     let palette = swtor_world::terrain::area_terrain_materials(install, area_id);
     let side = TERRAIN_LAYER_SIDE;
     let mut layers: Vec<Vec<u8>> = Vec::new();
-    let mut gloss_layers: Vec<Vec<u8>> = Vec::new();
+    let mut raw_gloss: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut any_gloss = false;
     let mut by_path: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
     let mut slot = std::collections::HashMap::new();
     for m in &palette {
@@ -952,9 +935,9 @@ pub(crate) fn terrain_layer_pixels(
                 .and_then(|g| install.read(g))
                 .and_then(Result::ok)
                 .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
-                .map(|g| resample_layer(&g, side))
-                .unwrap_or_else(|| vec![0u8; (side * side * 4) as usize]);
-            gloss_layers.push(gloss);
+                .map(|g| resample_layer(&g, side));
+            any_gloss |= gloss.is_some();
+            raw_gloss.push(gloss);
             let i = (layers.len() - 1) as i32;
             by_path.insert(path.clone(), i);
             i
@@ -976,7 +959,15 @@ pub(crate) fn terrain_layer_pixels(
     );
     let array = viewer::terrain_splat::layer_array(side, &layers, true);
     // Gloss maps hold data, not colour, so they are read without the sRGB curve.
-    let gloss_array = viewer::terrain_splat::layer_array(side, &gloss_layers, false);
+    let gloss_array = if any_gloss {
+        let gloss_layers: Vec<Vec<u8>> = raw_gloss
+            .into_iter()
+            .map(|g| g.unwrap_or_else(|| vec![0u8; (side * side * 4) as usize]))
+            .collect();
+        viewer::terrain_splat::layer_array(side, &gloss_layers, false)
+    } else {
+        viewer::terrain_splat::empty_layer_array(layers.len() as u32, false)
+    };
     Some(TerrainLayerPixels {
         array,
         gloss_array,
@@ -1017,6 +1008,7 @@ pub(crate) struct BuiltTile {
     pub(crate) bounds: Box3,
     pub(crate) fine: Mesh,
     pub(crate) triangles: usize,
+    pub(crate) mid: Option<Mesh>,
     pub(crate) coarse: Option<Mesh>,
     pub(crate) weights: Option<Image>,
 }
@@ -1032,13 +1024,24 @@ pub(crate) fn build_terrain_tiles(
         let t = &tiles[i];
         let (low, high) = t.bounds()?;
         let fine = t.to_mesh_lod(0);
-        let coarse = (!t.tile.lod_triangles.is_empty())
-            .then(|| t.to_mesh_lod(t.tile.lod_triangles.len()));
+        let mid = if t.tile.field.is_some() || !t.tile.lod_triangles.is_empty() {
+            Some(t.to_mesh_lod(1))
+        } else {
+            None
+        };
+        let coarse = if t.tile.field.is_some() {
+            Some(t.to_mesh_lod(2))
+        } else if t.tile.lod_triangles.len() >= 2 {
+            Some(t.to_mesh_lod(t.tile.lod_triangles.len()))
+        } else {
+            None
+        };
         Some(BuiltTile {
             index: i,
             bounds: Box3::new(low.to_array(), high.to_array()),
             triangles: fine.indices.len() / 3,
             fine: viewer::terrain::terrain_bevy_mesh(&fine),
+            mid: mid.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
             coarse: coarse.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
             weights: t.tile.field.as_ref().map(tile_weights),
         })
@@ -3237,6 +3240,10 @@ pub(crate) fn show_area(
                 &str,
                 (String, Option<Vec3>, viewer::uber::SwtorRoomHandle),
             > = Default::default();
+            let mut sky_mat_cache: std::collections::HashMap<
+                AssetId<StandardMaterial>,
+                Handle<StandardMaterial>,
+            > = Default::default();
             for part in parts {
                 let placement = &placed[part.placement];
                 let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
@@ -3259,15 +3266,20 @@ pub(crate) fn show_area(
                     // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
                     // and must not be washed out by directional sunlight or
                     // DistanceFog.
-                    let material = if let Some(mat) = materials.get(&base_mat).cloned() {
-                        if mat.fog_enabled || !mat.unlit {
+                    let base_id = base_mat.id();
+                    let material = if let Some(cached) = sky_mat_cache.get(&base_id) {
+                        cached.clone()
+                    } else if let Some(mat) = materials.get(&base_mat).cloned() {
+                        let h = if mat.fog_enabled || !mat.unlit {
                             let mut sky_mat = mat;
                             sky_mat.fog_enabled = false;
                             sky_mat.unlit = true;
                             materials.add(sky_mat)
                         } else {
                             base_mat
-                        }
+                        };
+                        sky_mat_cache.insert(base_id, h.clone());
+                        h
                     } else {
                         base_mat
                     };
@@ -3323,6 +3335,24 @@ pub(crate) fn show_area(
                 let transform = Transform::from_translation(Vec3::from(placement.position))
                     .with_rotation(viewer::model::placement_rotation(placement.rotation))
                     .with_scale(Vec3::from(placement.scale));
+                let b = &part.bounds;
+                let dx = (b.max[0] - b.min[0]).max(0.0);
+                let dy = (b.max[1] - b.min[1]).max(0.0);
+                let dz = (b.max[2] - b.min[2]).max(0.0);
+                let diag_sq = dx * dx + dy * dy + dz * dz;
+                let no_shadow_caster = diag_sq < 2.5 * 2.5
+                    || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
+                let effective_lod_range = lod_range.clone().or_else(|| {
+                    if diag_sq < 1.5 * 1.5 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0))
+                    } else if diag_sq < 3.0 * 3.0 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 110.0))
+                    } else if diag_sq < 6.0 * 6.0 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 160.0))
+                    } else {
+                        None
+                    }
+                });
                 // A placeable the player can destroy is drawn on its own, so
                 // its use takes it out of the scene.
                 if part.placement >= first_placeable
@@ -3343,6 +3373,9 @@ pub(crate) fn show_area(
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3365,6 +3398,9 @@ pub(crate) fn show_area(
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3394,8 +3430,11 @@ pub(crate) fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = lod_range {
+                    if let Some(range) = &effective_lod_range {
                         ent.insert(range.clone());
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3414,17 +3453,14 @@ pub(crate) fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = lod_range {
+                    if let Some(range) = &effective_lod_range {
                         ent.insert(range.clone());
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
-                let b = &part.bounds;
-                let dx = (b.max[0] - b.min[0]).max(0.0);
-                let dy = (b.max[1] - b.min[1]).max(0.0);
-                let dz = (b.max[2] - b.min[2]).max(0.0);
-                let diag_sq = dx * dx + dy * dy + dz * dz;
-                let no_shadow_caster = diag_sq < 2.5 * 2.5;
                 let prop_ramp = room_ramp.clone();
                 if use_prop_chunks && diag_sq < LANDMARK_PROP_DIAG * LANDMARK_PROP_DIAG {
                     let bp = PropBlueprint {
@@ -3435,7 +3471,7 @@ pub(crate) fn show_area(
                         occluder: part.occluder,
                         material_name: part.material,
                         no_shadow_caster,
-                        lod_range: lod_range.clone(),
+                        lod_range: effective_lod_range,
                         room_ramp: prop_ramp,
                     };
                     if diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG {
@@ -3470,11 +3506,10 @@ pub(crate) fn show_area(
                 if let Some(aabb) = *mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                 }
-                if let Some(range) = lod_range {
-                    spawned.insert(range.clone());
+                if let Some(range) = effective_lod_range {
+                    spawned.insert(range);
                 }
-                let tiny_clutter = mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
-                if no_shadow_caster || tiny_clutter {
+                if no_shadow_caster {
                     spawned.insert(bevy::light::NotShadowCaster);
                 }
                 if defer_materials && let Some(name) = &part.material {
@@ -3632,15 +3667,20 @@ fn spawn_area_ground(
                 bounds,
                 fine,
                 triangles,
+                mid,
                 coarse,
                 weights,
             } = tile;
             terrain_tris += triangles;
             // Its box is set below, so the main world keeps no copy of
-            // either mesh once the renderer has them.
+            // any LOD mesh once the renderer has them.
             let mut fine = fine;
             fine.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
             let fine = meshes.add(fine);
+            let mid = mid.map(|mut m| {
+                m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                meshes.add(m)
+            });
             let coarse = coarse.map(|mut m| {
                 m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
                 meshes.add(m)
@@ -3682,8 +3722,9 @@ fn spawn_area_ground(
                 TerrainTile {
                     bounds,
                     fine,
+                    mid,
                     coarse,
-                    using_coarse: false,
+                    lod: 0,
                 },
                 // Terrain receives shadows from buildings and
                 // characters but does not cast 2.4M triangles into
@@ -5150,7 +5191,8 @@ pub(crate) fn update_terrain_lod(
     } else {
         None
     };
-    const COARSE_LOD_DIST_SQ: f32 = 100.0 * 100.0;
+    const MID_LOD_DIST_SQ: f32 = 80.0 * 80.0;
+    const COARSE_LOD_DIST_SQ: f32 = 200.0 * 200.0;
     let eye_arr = eye.to_array();
     for (mut tile, mut mesh, mut vis) in &mut tiles {
         let d2 = tile.bounds.distance_sq(eye_arr);
@@ -5166,14 +5208,20 @@ pub(crate) fn update_terrain_lod(
         if !visible {
             continue;
         }
-        let want_coarse = d2 > COARSE_LOD_DIST_SQ && tile.coarse.is_some();
-        if want_coarse != tile.using_coarse {
-            if let Some(coarse) = tile.coarse.as_ref().filter(|_| want_coarse) {
-                mesh.0 = coarse.clone();
-            } else {
-                mesh.0 = tile.fine.clone();
-            }
-            tile.using_coarse = want_coarse;
+        let wanted_lod = if d2 > COARSE_LOD_DIST_SQ && tile.coarse.is_some() {
+            2
+        } else if d2 > MID_LOD_DIST_SQ && tile.mid.is_some() {
+            1
+        } else {
+            0
+        };
+        if wanted_lod != tile.lod {
+            mesh.0 = match wanted_lod {
+                2 => tile.coarse.as_ref().unwrap_or(&tile.fine).clone(),
+                1 => tile.mid.as_ref().unwrap_or(&tile.fine).clone(),
+                _ => tile.fine.clone(),
+            };
+            tile.lod = wanted_lod;
         }
     }
 }

@@ -139,17 +139,20 @@ fn fragment(
     // The diffuse map is an sRGB image, decoded as it is sampled: back to
     // the stored values. Layer 1, layer 2, and fresnel upload linearly.
     let d = textureSample(base_color_texture, base_color_sampler, in.uv0 + fract(layers.scroll01.xy * t));
-    let one = textureSample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
-    let two = textureSample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
 
     var d_rgb = pow(max(d.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     if layers.flags.y > 0.5 {
         d_rgb = eval_particle_hue(d_rgb);
     }
     let c = vec4<f32>(d_rgb, d.a) * layers.tint0;
-    var rgb = c.rgb * layers.flat_colour.rgb * material.base_color.rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
+    var rgb = c.rgb * layers.flat_colour.rgb * material.base_color.rgb;
+    if abs(layers.tint1.x) > 0.0001 {
+        let one = textureSample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
+        rgb = rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
+    }
     var layer2_a = 1.0;
     if layers.flags.z > 0.5 {
+        let two = textureSample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
         if layers.flags.x > 0.5 {
             let l2 = two * layers.tint2;
             rgb = rgb * l2.rgb;

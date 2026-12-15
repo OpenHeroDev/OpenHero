@@ -420,6 +420,20 @@ impl NameplateMovie {
         Some((w, h, tex, view))
     }
 
+    pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {
+        let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = self.player.lock().ok()?;
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        let target = renderer.target();
+        let (w, h) = (target.size.width, target.size.height);
+        blitter.blit_into(&target.texture, target_view);
+        self.dirty = false;
+        Some((w, h))
+    }
+
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
         let mut player = self.player.lock().ok()?;
         player.render();

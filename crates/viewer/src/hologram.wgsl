@@ -8,8 +8,7 @@
 // - Output alpha `tex.a * 0.6`.
 
 #import bevy_pbr::{
-    pbr_bindings::{base_color_texture, base_color_sampler},
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::alpha_discard,
     pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
@@ -60,9 +59,8 @@ fn hue_ramp(max_c: f32) -> vec3<f32> {
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
+    @builtin(front_facing) _is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     let y_px = vertex_output.position.y;
     let time = globals.time;
 
@@ -75,14 +73,14 @@ fn fragment(
     let glitch_u = glitch_gate * (s_a * 0.02 - 0.01);
     let static_band = select(vec3<f32>(0.0), holo_ext.scanline_color.rgb, s_b >= 0.99937);
 
-    var tex_sample = pbr_input.material.base_color;
+    var tex_sample = material.base_color;
 #ifdef VERTEX_UVS
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv_glitched = vec2<f32>(vertex_output.uv.x + glitch_u, vertex_output.uv.y);
         tex_sample = textureSample(base_color_texture, base_color_sampler, uv_glitched);
     }
 #endif
-    let base = alpha_discard(pbr_input.material, tex_sample);
+    let base = alpha_discard(material, tex_sample);
 
     let tex_rgb = pow(clamp(base.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
     if dot(tex_rgb, vec3<f32>(0.3333)) < 0.0001 {

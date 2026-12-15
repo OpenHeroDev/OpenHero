@@ -203,6 +203,14 @@ impl MaterialExtension for AnimatedUvExt {
         "embedded://viewer/animated_uv.wgsl".into()
     }
 
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     /// Reads each UV set the mesh has, so each layer tiles on its own; one
     /// it lacks falls back to the first.
     fn specialize(

@@ -23,13 +23,13 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    AddressMode, AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode,
-    FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    UniformBuffer,
+    AddressMode, AsBindGroup, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntries, BlendState, BufferId, CachedRenderPipelineId, ColorTargetState,
+    ColorWrites, DynamicUniformBuffer, Extent3d, FilterMode, FragmentState, LoadOp, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
+    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{GpuImage, TextureCache};
@@ -117,6 +117,14 @@ impl MaterialExtension for ForceGhostMaterialExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/force_ghost.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Global Force Ghost overlay parameters applied to active [`ForceGhostActor`]s
@@ -175,9 +183,10 @@ pub struct ForceGhostCache(HashMap<bevy::asset::UntypedAssetId, Handle<ForceGhos
 
 impl crate::upgrades::ForgetMaterials for ForceGhostCache {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        let big_unload = gone.len() >= 32 || self.0.len() > 256;
         self.0.retain(|id, _| {
             id.try_typed::<StandardMaterial>()
-                .map_or(true, |id| !gone.contains(&id))
+                .map_or(!big_unload, |id| !gone.contains(&id))
         });
     }
 }
@@ -187,9 +196,10 @@ pub struct StealthCache(HashMap<bevy::asset::UntypedAssetId, Handle<ForceGhostMa
 
 impl crate::upgrades::ForgetMaterials for StealthCache {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        let big_unload = gone.len() >= 32 || self.0.len() > 256;
         self.0.retain(|id, _| {
             id.try_typed::<StandardMaterial>()
-                .map_or(true, |id| !gone.contains(&id))
+                .map_or(!big_unload, |id| !gone.contains(&id))
         });
     }
 }
@@ -218,7 +228,8 @@ pub struct ForceGhostPostComposite {
 
 #[derive(Clone, Copy, Default, ShaderType)]
 struct ForceGhostBlurUniform {
-    step_and_kernel: Vec4,
+    step_and_center: Vec4,
+    weights: [Vec4; 4],
 }
 
 #[derive(Clone, Copy, Default, ShaderType)]
@@ -807,7 +818,10 @@ fn sync_force_ghost_capture_camera(
     mut commands: Commands,
     settings: Res<ForceGhostSettings>,
     ghost_actors: Query<(), With<ForceGhostActor>>,
-    main_cam: Query<(Entity, &Camera, &Transform, &Projection), With<MainCamera>>,
+    main_cam: Query<
+        (Entity, &Camera, &Transform, &Projection, Has<ForceGhostPostComposite>),
+        With<MainCamera>,
+    >,
     mut capture_cam: Query<
         (&mut Camera, &mut Transform, &mut Projection),
         (With<ForceGhostCaptureCamera>, Without<MainCamera>),
@@ -815,7 +829,7 @@ fn sync_force_ghost_capture_camera(
     mut target: ResMut<ForceGhostOverlayTarget>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let Ok((main_ent, main_camera, main_tf, main_proj)) = main_cam.single() else {
+    let Ok((main_ent, main_camera, main_tf, main_proj, has_comp)) = main_cam.single() else {
         return;
     };
     let active = !ghost_actors.is_empty();
@@ -864,15 +878,19 @@ fn sync_force_ghost_capture_camera(
         ));
     }
 
-    commands.entity(main_ent).insert(ForceGhostPostComposite {
-        overlay: target.image.clone(),
-        active,
-        hue: settings.hue,
-        blend_control: settings.blend_control,
-        transparency: settings.transparency,
-        gaussian_sigma: settings.gaussian_sigma,
-        sample_count: settings.gaussian_kernel_sample_count,
-    });
+    if active {
+        commands.entity(main_ent).insert(ForceGhostPostComposite {
+            overlay: target.image.clone(),
+            active: true,
+            hue: settings.hue,
+            blend_control: settings.blend_control,
+            transparency: settings.transparency,
+            gaussian_sigma: settings.gaussian_sigma,
+            sample_count: settings.gaussian_kernel_sample_count,
+        });
+    } else if has_comp {
+        commands.entity(main_ent).remove::<ForceGhostPostComposite>();
+    }
 }
 
 #[derive(Resource)]
@@ -960,7 +978,7 @@ fn init_force_ghost_post_pipeline(
             (
                 (0, texture_2d(TextureSampleType::Float { filterable: true })),
                 (1, sampler(SamplerBindingType::Filtering)),
-                (2, uniform_buffer::<ForceGhostBlurUniform>(false)),
+                (2, uniform_buffer::<ForceGhostBlurUniform>(true)),
             ),
         ),
     );
@@ -972,7 +990,7 @@ fn init_force_ghost_post_pipeline(
                 (0, texture_2d(TextureSampleType::Float { filterable: true })),
                 (1, sampler(SamplerBindingType::Filtering)),
                 (3, texture_2d(TextureSampleType::Float { filterable: true })),
-                (4, uniform_buffer::<ForceGhostCompositeUniform>(false)),
+                (4, uniform_buffer::<ForceGhostCompositeUniform>(true)),
             ),
         ),
     );
@@ -1040,9 +1058,41 @@ fn prepare_force_ghost_post_pipelines(
     }
 }
 
+#[derive(Default)]
+struct ForceGhostPostCache {
+    blur_uniforms: DynamicUniformBuffer<ForceGhostBlurUniform>,
+    comp_uniforms: DynamicUniformBuffer<ForceGhostCompositeUniform>,
+    blur_bgs: HashMap<(TextureViewId, Option<BufferId>), BindGroup>,
+    last_blur_buf: Option<BufferId>,
+    last_size: (u32, u32),
+    comp_bgs: [(Option<(TextureViewId, TextureViewId, Option<BufferId>)>, Option<BindGroup>); 2],
+    comp_next: usize,
+}
+
+fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, [Vec4; 4]) {
+    let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
+    let mut raw = [0.0f32; 17];
+    raw[0] = 1.0;
+    let mut w_sum = 1.0f32;
+    for i in 1..=radius {
+        let fi = i as f32;
+        let w = (-(fi * fi) * inv_two_sigma_sq).exp();
+        raw[i] = w;
+        w_sum += 2.0 * w;
+    }
+    let inv_sum = 1.0 / w_sum.max(0.0001);
+    let w0 = raw[0] * inv_sum;
+    let mut weights = [Vec4::ZERO; 4];
+    for i in 1..=radius {
+        weights[(i - 1) / 4][(i - 1) % 4] = raw[i] * inv_sum;
+    }
+    (w0, weights)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_force_ghost_composite(
     view: ViewQuery<(
+        Entity,
         &ViewTarget,
         &ViewForceGhostPostPipelines,
         &ForceGhostPostComposite,
@@ -1052,9 +1102,10 @@ fn apply_force_ghost_composite(
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
+    mut caches: Local<HashMap<Entity, ForceGhostPostCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, view_pipelines, comp) = view.into_inner();
+    let (entity, target, view_pipelines, comp) = view.into_inner();
     if !comp.active {
         return;
     }
@@ -1069,16 +1120,21 @@ fn apply_force_ghost_composite(
         return;
     };
 
-    let w = overlay_gpu.texture_descriptor.size.width.max(1);
-    let h = overlay_gpu.texture_descriptor.size.height.max(1);
-    let inv_w = 1.0 / w as f32;
-    let inv_h = 1.0 / h as f32;
+    let full_w = overlay_gpu.texture_descriptor.size.width.max(1);
+    let full_h = overlay_gpu.texture_descriptor.size.height.max(1);
+    let inv_full_w = 1.0 / full_w as f32;
+    let inv_full_h = 1.0 / full_h as f32;
+
+    let blur_w = (full_w / 2).max(1);
+    let blur_h = (full_h / 2).max(1);
+    let inv_blur_w = 1.0 / blur_w as f32;
+    let inv_blur_h = 1.0 / blur_h as f32;
 
     let desc = TextureDescriptor {
         label: Some("openhero_force_ghost_blur_tex"),
         size: Extent3d {
-            width: w,
-            height: h,
+            width: blur_w,
+            height: blur_h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -1092,23 +1148,63 @@ fn apply_force_ghost_composite(
     let blur_final = texture_cache.get(ctx.render_device(), desc);
 
     let sigma = comp.gaussian_sigma.max(0.25);
-    let taps = (comp.sample_count.clamp(1, 16)) as f32;
+    let radius = comp.sample_count.clamp(1, 16) as usize;
+    let (w0, weights) = precompute_gaussian_weights(sigma, radius);
 
-    // Pass 1: horizontal 1D separable Gaussian blur.
-    let mut u_h = UniformBuffer::from(ForceGhostBlurUniform {
-        step_and_kernel: Vec4::new(inv_w, 0.0, sigma, taps),
+    let cache = caches.entry(entity).or_default();
+    cache.blur_uniforms.clear();
+    cache.comp_uniforms.clear();
+
+    let off_h = cache.blur_uniforms.push(&ForceGhostBlurUniform {
+        step_and_center: Vec4::new(inv_blur_w, 0.0, radius as f32, w0),
+        weights,
     });
-    u_h.write_buffer(ctx.render_device(), &render_queue);
-    if let Some(u_h_bind) = u_h.binding() {
-        let bg_h = ctx.render_device().create_bind_group(
-            "openhero_force_ghost_blur_h_bg",
-            &pipeline_cache.get_bind_group_layout(&fg_pipeline.blur_layout),
-            &BindGroupEntries::with_indices((
-                (0, &overlay_gpu.texture_view),
-                (1, &fg_pipeline.sampler),
-                (2, u_h_bind),
-            )),
-        );
+    let off_v = cache.blur_uniforms.push(&ForceGhostBlurUniform {
+        step_and_center: Vec4::new(0.0, inv_blur_h, radius as f32, w0),
+        weights,
+    });
+    let off_c = cache.comp_uniforms.push(&ForceGhostCompositeUniform {
+        hue: comp.hue,
+        controls: Vec4::new(
+            comp.blend_control,
+            comp.transparency,
+            inv_full_w,
+            inv_full_h,
+        ),
+    });
+
+    let device = ctx.render_device().clone();
+    cache.blur_uniforms.write_buffer(&device, &render_queue);
+    cache.comp_uniforms.write_buffer(&device, &render_queue);
+
+    let (Some(blur_binding), Some(comp_binding)) =
+        (cache.blur_uniforms.binding(), cache.comp_uniforms.binding())
+    else {
+        return;
+    };
+    let blur_buf_id = cache.blur_uniforms.buffer().map(|b| b.id());
+    let comp_buf_id = cache.comp_uniforms.buffer().map(|b| b.id());
+
+    if cache.last_blur_buf != blur_buf_id || cache.last_size != (full_w, full_h) {
+        cache.blur_bgs.clear();
+        cache.last_blur_buf = blur_buf_id;
+        cache.last_size = (full_w, full_h);
+    }
+
+    // Pass 1: horizontal 1D separable Gaussian blur at half resolution.
+    {
+        let key_h = (overlay_gpu.texture_view.id(), blur_buf_id);
+        let bg_h = cache.blur_bgs.entry(key_h).or_insert_with(|| {
+            device.create_bind_group(
+                "openhero_force_ghost_blur_h_bg",
+                &pipeline_cache.get_bind_group_layout(&fg_pipeline.blur_layout),
+                &BindGroupEntries::with_indices((
+                    (0, &overlay_gpu.texture_view),
+                    (1, &fg_pipeline.sampler),
+                    (2, blur_binding.clone()),
+                )),
+            )
+        });
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("openhero_force_ghost_blur_h_pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -1126,25 +1222,24 @@ fn apply_force_ghost_composite(
             multiview_mask: None,
         });
         pass.set_pipeline(p_blur_h);
-        pass.set_bind_group(0, &bg_h, &[]);
+        pass.set_bind_group(0, bg_h, &[off_h]);
         pass.draw(0..3, 0..1);
     }
 
-    // Pass 2: vertical 1D separable Gaussian blur.
-    let mut u_v = UniformBuffer::from(ForceGhostBlurUniform {
-        step_and_kernel: Vec4::new(0.0, inv_h, sigma, taps),
-    });
-    u_v.write_buffer(ctx.render_device(), &render_queue);
-    if let Some(u_v_bind) = u_v.binding() {
-        let bg_v = ctx.render_device().create_bind_group(
-            "openhero_force_ghost_blur_v_bg",
-            &pipeline_cache.get_bind_group_layout(&fg_pipeline.blur_layout),
-            &BindGroupEntries::with_indices((
-                (0, &blur_temp.default_view),
-                (1, &fg_pipeline.sampler),
-                (2, u_v_bind),
-            )),
-        );
+    // Pass 2: vertical 1D separable Gaussian blur at half resolution.
+    {
+        let key_v = (blur_temp.default_view.id(), blur_buf_id);
+        let bg_v = cache.blur_bgs.entry(key_v).or_insert_with(|| {
+            device.create_bind_group(
+                "openhero_force_ghost_blur_v_bg",
+                &pipeline_cache.get_bind_group_layout(&fg_pipeline.blur_layout),
+                &BindGroupEntries::with_indices((
+                    (0, &blur_temp.default_view),
+                    (1, &fg_pipeline.sampler),
+                    (2, blur_binding),
+                )),
+            )
+        });
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("openhero_force_ghost_blur_v_pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -1162,27 +1257,36 @@ fn apply_force_ghost_composite(
             multiview_mask: None,
         });
         pass.set_pipeline(p_blur_v);
-        pass.set_bind_group(0, &bg_v, &[]);
+        pass.set_bind_group(0, bg_v, &[off_v]);
         pass.draw(0..3, 0..1);
     }
 
     // Pass 3: alpha-blended screen-space composite onto ViewTarget.
-    let mut u_c = UniformBuffer::from(ForceGhostCompositeUniform {
-        hue: comp.hue,
-        controls: Vec4::new(comp.blend_control, comp.transparency, inv_w, inv_h),
-    });
-    u_c.write_buffer(ctx.render_device(), &render_queue);
-    if let Some(u_c_bind) = u_c.binding() {
-        let bg_c = ctx.render_device().create_bind_group(
-            "openhero_force_ghost_composite_bg",
-            &pipeline_cache.get_bind_group_layout(&fg_pipeline.composite_layout),
-            &BindGroupEntries::with_indices((
-                (0, &overlay_gpu.texture_view),
-                (1, &fg_pipeline.sampler),
-                (3, &blur_final.default_view),
-                (4, u_c_bind),
-            )),
+    {
+        let key_c = (
+            overlay_gpu.texture_view.id(),
+            blur_final.default_view.id(),
+            comp_buf_id,
         );
+        let slot = if let Some(idx) = cache.comp_bgs.iter().position(|(k, _)| *k == Some(key_c)) {
+            idx
+        } else {
+            let idx = cache.comp_next;
+            cache.comp_next = (idx + 1) & 1;
+            let bg = device.create_bind_group(
+                "openhero_force_ghost_composite_bg",
+                &pipeline_cache.get_bind_group_layout(&fg_pipeline.composite_layout),
+                &BindGroupEntries::with_indices((
+                    (0, &overlay_gpu.texture_view),
+                    (1, &fg_pipeline.sampler),
+                    (3, &blur_final.default_view),
+                    (4, comp_binding),
+                )),
+            );
+            cache.comp_bgs[idx] = (Some(key_c), Some(bg));
+            idx
+        };
+        let bg_c = cache.comp_bgs[slot].1.as_ref().unwrap();
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("openhero_force_ghost_composite_pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -1200,7 +1304,7 @@ fn apply_force_ghost_composite(
             multiview_mask: None,
         });
         pass.set_pipeline(p_comp);
-        pass.set_bind_group(0, &bg_c, &[]);
+        pass.set_bind_group(0, bg_c, &[off_c]);
         pass.draw(0..3, 0..1);
     }
 }

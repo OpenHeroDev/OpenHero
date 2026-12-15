@@ -283,7 +283,7 @@ impl SwtorLightingUniform {
             ),
             fog_near_min: Vec4::new(fog.near[0], fog.near[1], fog.near[2], fog.min),
             fog_far_max: Vec4::new(fog.far[0], fog.far[1], fog.far[2], fog.max),
-            fog_sky: Vec4::new(fog.sky[0], fog.sky[1], fog.sky[2], 0.0),
+            fog_sky: Vec4::new(fog.sky[0], fog.sky[1], fog.sky[2], 1.0),
             fog_distances: Vec4::new(
                 fog.start_m,
                 fog.ramp_m,
@@ -395,6 +395,12 @@ impl SwtorLightingUniform {
         self.cloud_flags.y = cine.shadow_dither_mult.clamp(0.05, 4.0);
         self.cloud_flags.z = cine.shadow_dither_offset_x as f32;
         self.cloud_flags.w = cine.shadow_dither_offset_y as f32;
+    }
+
+    /// Encodes the shadow quality tier (`0` = Low, `1` = Medium, `2` = High)
+    /// into `fog_sky.w` for character shaders.
+    pub fn set_shadow_quality_tier(&mut self, tier: u32) {
+        self.fog_sky.w = tier.min(2) as f32;
     }
 
     /// Packs this uniform into a [`ShaderBuffer`] for GPU upload.
@@ -808,9 +814,8 @@ pub type UberMaterial = ExtendedMaterial<StandardMaterial, UberMaterialExt>;
 pub struct UberMaterialUniform {
     pub spec_power_scale: f32,
     pub apply_contrast_gamma: u32,
-    pub disable_self_shadowing: u32,
-    pub shadow_id: u32,
-    pub has_gloss_map: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
 }
 
 /// Raw `_s` gloss maps of world materials, by the `StandardMaterial` they
@@ -837,31 +842,9 @@ pub fn world_gloss(material: AssetId<StandardMaterial>) -> Option<Handle<Image>>
 pub struct UberMaterialExt {
     pub spec_power_scale: f32,
     pub apply_contrast_gamma: u32,
-    pub disable_self_shadowing: u32,
-    pub shadow_id: u32,
-    pub has_gloss_map: u32,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
-    /// Raw `_s` gloss map, sampled with the material's UVs. It repeats and
-    /// filters linearly. When the material has none, `has_gloss_map` is 0
-    /// and this holds an unused placeholder.
-    #[texture(103)]
-    #[sampler(104)]
-    pub gloss_map_texture: Handle<Image>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
-    #[texture(121)]
-    #[sampler(122)]
-    pub cloud_texture: Handle<Image>,
-    #[texture(123)]
-    pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
-    #[texture(126)]
-    pub gobo_atlas_texture: Handle<Image>,
-    #[texture(127)]
-    pub falloff_ramp_texture: Handle<Image>,
 }
 
 impl From<&UberMaterialExt> for UberMaterialUniform {
@@ -869,9 +852,8 @@ impl From<&UberMaterialExt> for UberMaterialUniform {
         Self {
             spec_power_scale: ext.spec_power_scale,
             apply_contrast_gamma: ext.apply_contrast_gamma,
-            disable_self_shadowing: ext.disable_self_shadowing,
-            shadow_id: ext.shadow_id,
-            has_gloss_map: ext.has_gloss_map,
+            _pad0: 0,
+            _pad1: 0,
         }
     }
 }
@@ -899,18 +881,7 @@ impl MaterialExtension for UberMaterialExt {
 }
 
 #[derive(Resource, Default)]
-struct UpgradedUbers(
-    HashMap<
-        (
-            AssetId<StandardMaterial>,
-            AssetId<Image>,
-            AssetId<ShaderBuffer>,
-            bool,
-            u32,
-        ),
-        Handle<UberMaterial>,
-    >,
-);
+struct UpgradedUbers(HashMap<(AssetId<StandardMaterial>, AssetId<Image>), Handle<UberMaterial>>);
 
 impl crate::upgrades::ForgetMaterials for UpgradedUbers {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
@@ -1035,8 +1006,6 @@ fn upgrade_uber_materials(
         ),
     >,
     room_lights: Query<&RoomLighting>,
-    disable_self: Query<&DisableSelfShadowing>,
-    shadow_ids: Query<&ShadowId>,
     parents: Query<&ChildOf>,
     standard: Res<Assets<StandardMaterial>>,
     mut ubers: ResMut<Assets<UberMaterial>>,
@@ -1045,56 +1014,22 @@ fn upgrade_uber_materials(
 ) {
     for (entity, mat) in &query {
         let id = mat.0.id();
-        let (ramp_handle, lighting_handle, cloud_texture, cloud_mask_texture) =
-            find_room_lighting(entity, &room_lights, &parents)
-                .map(|r| {
-                    (
-                        r.0.ramp.clone(),
-                        r.0.lighting.clone(),
-                        r.0.cloud_texture.clone(),
-                        r.0.cloud_mask_texture.clone(),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    (
-                        ramp.handle.clone(),
-                        ramp.lighting.clone(),
-                        ramp.cloud_texture.clone(),
-                        ramp.cloud_mask_texture.clone(),
-                    )
-                });
-        let (no_self_shadow, shadow_id) =
-            find_shadow_mask(entity, &disable_self, &shadow_ids, &parents);
-        let key = (
-            id,
-            ramp_handle.id(),
-            lighting_handle.id(),
-            no_self_shadow,
-            shadow_id,
-        );
+        let ramp_handle = find_room_lighting(entity, &room_lights, &parents)
+            .map(|r| r.0.ramp.clone())
+            .unwrap_or_else(|| ramp.handle.clone());
+        let key = (id, ramp_handle.id());
         let uber_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
             if base.unlit {
                 continue;
             }
-            let gloss = world_gloss(id);
             let handle = ubers.add(UberMaterial {
                 base: base.clone(),
                 extension: UberMaterialExt {
                     spec_power_scale: 63.0,
                     apply_contrast_gamma: 1,
-                    disable_self_shadowing: u32::from(no_self_shadow),
-                    shadow_id,
-                    has_gloss_map: u32::from(gloss.is_some()),
-                    gloss_map_texture: gloss.unwrap_or_else(|| ramp.cloud_texture.clone()),
                     ramp_texture: ramp_handle,
-                    lighting_buffer: lighting_handle,
-                    cloud_texture,
-                    cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
-                    gobo_atlas_texture: ramp.gobo_atlas.clone(),
-                    falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                 },
             });
             cache.0.insert(key, handle.clone());

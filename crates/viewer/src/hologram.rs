@@ -8,32 +8,12 @@
 //! composite (`hologram_post.wgsl`) is kept below but not scheduled: its
 //! composite never reached the frame.
 
-use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::asset::embedded_asset;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget};
-use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
-use bevy::render::render_resource::{
-    AddressMode, AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode,
-    FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, UniformBuffer,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::shader::{Shader, ShaderRef};
-
-use crate::MainCamera;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
 use crate::atlas_char::AtlasCharMaterial;
 use crate::creature::CreatureMaterial;
 use crate::eye::EyeMaterial;
@@ -213,18 +193,27 @@ impl MaterialExtension for HologramMaterialExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/hologram.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Marker placed on an actor root entity while hologram mode is active.
 #[derive(Component, Default, Clone, Copy)]
 pub struct HologramActor;
 
-/// Original material handle and render layer saved on a descendant mesh while
-/// its actor is in hologram mode.
+/// Original material handle, render layer, and shadow-caster state saved on a
+/// descendant mesh while its actor is in hologram mode.
 #[derive(Component)]
 struct SavedFromHologram {
     material: SavedHoloMat,
     layers: Option<RenderLayers>,
+    had_not_shadow_caster: bool,
 }
 
 enum SavedHoloMat {
@@ -247,91 +236,23 @@ pub struct HologramCache(
 
 impl crate::upgrades::ForgetMaterials for HologramCache {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        let big_unload = gone.len() >= 32 || self.0.len() > 256;
         self.0.retain(|id, _| {
             id.try_typed::<StandardMaterial>()
-                .map_or(true, |id| !gone.contains(&id))
+                .map_or(!big_unload, |id| !gone.contains(&id))
         });
     }
 }
 
-/// Offscreen hologram capture camera marker.
-#[derive(Component)]
-struct HologramCaptureCamera;
-
-/// Resource holding the offscreen RGBA16F overlay image used for screen-space
-/// hologram compositing.
-#[derive(Resource)]
-struct HologramOverlayTarget {
-    image: Handle<Image>,
-    size: UVec2,
-}
-
-/// Component attached to [`MainCamera`] and extracted to the render world so
-/// `apply_hologram_composite` knows when and what to composite.
-#[derive(Component, Clone, ExtractComponent)]
-pub struct HologramPostComposite {
-    pub overlay: Handle<Image>,
-    pub active: bool,
-    pub projector_hue0: Vec4,
-    pub projector_hue1: Vec4,
-    pub projector_hue3: Vec4,
-    pub clock: f32,
-    pub scanline_sharpness: f32,
-    pub intensity: f32,
-    pub flicker_amount: f32,
-    pub core_intensity: f32,
-}
-
-#[derive(Clone, Copy, Default, ShaderType)]
-struct HologramPostUniform {
-    projector_hue0: Vec4,
-    projector_hue1: Vec4,
-    projector_hue3: Vec4,
-    timing_and_inv_size: Vec4,
-    visual_params: Vec4,
-}
-
-fn make_overlay_image(size: UVec2) -> Image {
-    let w = size.x.max(1);
-    let h = size.y.max(1);
-    let mut img = Image::new_fill(
-        Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        &[0u8; 8],
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    img.texture_descriptor.usage =
-        TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
-    img
-}
-
-/// Registers the hologram capture material, offscreen capture camera, actor
-/// swap systems, and `Core3d` screen-space post-composite pass.
+/// Registers the hologram material, actor swap systems, and cache pruning.
 pub struct HologramPlugin;
 
 impl Plugin for HologramPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "hologram.wgsl");
-        embedded_asset!(app, "hologram_post.wgsl");
-        let overlay = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(make_overlay_image(UVec2::new(64, 64)));
         app.init_resource::<HologramSettings>()
             .init_resource::<HologramCache>()
-            .insert_resource(HologramOverlayTarget {
-                image: overlay,
-                size: UVec2::new(64, 64),
-            })
-            .add_plugins((
-                MaterialPlugin::<HologramMaterial>::default(),
-                ExtractComponentPlugin::<HologramPostComposite>::default(),
-            ))
+            .add_plugins(MaterialPlugin::<HologramMaterial>::default())
             .add_systems(
                 PostUpdate,
                 (
@@ -341,23 +262,6 @@ impl Plugin for HologramPlugin {
                 ),
             )
             .add_systems(PostUpdate, crate::upgrades::prune::<HologramCache>);
-
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
-            return;
-        };
-        render_app
-            .init_resource::<SpecializedRenderPipelines<HologramPostPipeline>>()
-            .add_systems(RenderStartup, init_hologram_post_pipeline)
-            .add_systems(
-                Render,
-                prepare_hologram_post_pipelines.in_set(RenderSystems::Prepare),
-            )
-            .add_systems(
-                Core3d,
-                apply_hologram_composite
-                    .after(Core3dSystems::PostProcess)
-                    .before(crate::colorcube::ColorCubePass),
-            );
     }
 }
 
@@ -380,6 +284,7 @@ fn apply_hologram_mode(
         Option<&MeshMaterial3d<UberHueableMaterial>>,
         Option<&MeshMaterial3d<AtlasCharMaterial>>,
         Option<&RenderLayers>,
+        Has<bevy::light::NotShadowCaster>,
     )>,
     standard: Res<Assets<StandardMaterial>>,
     skins: Res<Assets<SkinMaterial>>,
@@ -437,6 +342,7 @@ fn apply_hologram_mode(
                 uh_m,
                 atlas_m,
                 layers,
+                had_not_shadow_caster,
             )) = meshes.get(entity)
             else {
                 continue;
@@ -579,9 +485,13 @@ fn apply_hologram_mode(
                 SavedFromHologram {
                     material: saved_mat,
                     layers: layers.cloned(),
+                    had_not_shadow_caster,
                 },
                 MeshMaterial3d(holo_handle),
             ));
+            if !had_not_shadow_caster {
+                ec.insert(bevy::light::NotShadowCaster);
+            }
         }
     }
 }
@@ -599,6 +509,9 @@ fn restore_hologram_mode(
             };
             let mut ec = commands.entity(entity);
             ec.remove::<(MeshMaterial3d<HologramMaterial>, SavedFromHologram)>();
+            if !saved.had_not_shadow_caster {
+                ec.remove::<bevy::light::NotShadowCaster>();
+            }
             if let Some(orig_layers) = &saved.layers {
                 ec.insert(orig_layers.clone());
             } else {
@@ -663,253 +576,3 @@ fn sync_hologram_settings(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-// The offscreen capture and its screen-space composite are kept for a later
-// look, but holograms now draw in the main pass (`hologram.wgsl`).
-#[allow(dead_code)]
-fn sync_hologram_capture_camera(
-    mut commands: Commands,
-    time: Res<Time>,
-    settings: Res<HologramSettings>,
-    holo_actors: Query<(), With<HologramActor>>,
-    main_cam: Query<(Entity, &Camera, &Transform, &Projection), With<MainCamera>>,
-    mut capture_cam: Query<
-        (&mut Camera, &mut Transform, &mut Projection),
-        (With<HologramCaptureCamera>, Without<MainCamera>),
-    >,
-    mut target: ResMut<HologramOverlayTarget>,
-    mut images: ResMut<Assets<Image>>,
-) {
-    let Ok((main_ent, main_camera, main_tf, main_proj)) = main_cam.single() else {
-        return;
-    };
-    let active = !holo_actors.is_empty();
-
-    if active
-        && let Some(vp) = main_camera.physical_viewport_size()
-        && vp.x > 0
-        && vp.y > 0
-        && vp != target.size
-    {
-        if let Some(mut img) = images.get_mut(&target.image) {
-            img.resize(Extent3d {
-                width: vp.x,
-                height: vp.y,
-                depth_or_array_layers: 1,
-            });
-            target.size = vp;
-        }
-    }
-
-    if let Ok((mut cam, mut tf, mut proj)) = capture_cam.single_mut() {
-        cam.is_active = active;
-        if active {
-            *tf = *main_tf;
-            *proj = main_proj.clone();
-        }
-    } else if active {
-        commands.spawn((
-            HologramCaptureCamera,
-            Camera3d::default(),
-            Camera {
-                order: -10,
-                is_active: true,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                ..default()
-            },
-            RenderTarget::Image(ImageRenderTarget {
-                handle: target.image.clone(),
-                scale_factor: 1.0,
-            }),
-            *main_tf,
-            main_proj.clone(),
-            RenderLayers::layer(HOLOGRAM_RENDER_LAYER),
-            Msaa::Off,
-            Tonemapping::None,
-        ));
-    }
-
-    commands.entity(main_ent).insert(HologramPostComposite {
-        overlay: target.image.clone(),
-        active,
-        projector_hue0: settings.projector_hue0,
-        projector_hue1: settings.projector_hue1,
-        projector_hue3: settings.projector_hue3,
-        clock: time.elapsed_secs(),
-        scanline_sharpness: (settings.scanline_density * 0.02).clamp(1.0, 6.0),
-        intensity: settings.intensity,
-        flicker_amount: settings.flicker_amount,
-        core_intensity: settings.core_intensity,
-    });
-}
-
-#[derive(Resource)]
-struct HologramPostPipeline {
-    layout: BindGroupLayoutDescriptor,
-    sampler: Sampler,
-    fullscreen_shader: FullscreenShader,
-    fragment_shader: Handle<Shader>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct HologramPostPipelineKey {
-    target_format: TextureFormat,
-}
-
-impl SpecializedRenderPipeline for HologramPostPipeline {
-    type Key = HologramPostPipelineKey;
-
-    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("openhero_hologram_post_pipeline".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen_shader.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: self.fragment_shader.clone(),
-                entry_point: Some("fs_main".into()),
-                targets: vec![Some(ColorTargetState {
-                    format: key.target_format,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        }
-    }
-}
-
-#[derive(Component)]
-struct ViewHologramPostPipeline(CachedRenderPipelineId);
-
-fn init_hologram_post_pipeline(
-    mut commands: Commands,
-    render_device: Res<RenderDevice>,
-    fullscreen_shader: Res<FullscreenShader>,
-    asset_server: Res<AssetServer>,
-) {
-    let layout = BindGroupLayoutDescriptor::new(
-        "openhero_hologram_post_bind_group_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<HologramPostUniform>(false),
-            ),
-        ),
-    );
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
-    commands.insert_resource(HologramPostPipeline {
-        layout,
-        sampler,
-        fullscreen_shader: fullscreen_shader.clone(),
-        fragment_shader: load_embedded_asset!(asset_server.as_ref(), "hologram_post.wgsl"),
-    });
-}
-
-fn prepare_hologram_post_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<HologramPostPipeline>>,
-    holo_pipeline: Res<HologramPostPipeline>,
-    views: Query<(Entity, &ExtractedView, Option<&HologramPostComposite>), With<ViewTarget>>,
-) {
-    for (entity, view, comp) in &views {
-        if comp.is_none() {
-            commands.entity(entity).remove::<ViewHologramPostPipeline>();
-            continue;
-        }
-        let id = pipelines.specialize(
-            &pipeline_cache,
-            &holo_pipeline,
-            HologramPostPipelineKey {
-                target_format: view.target_format,
-            },
-        );
-        commands.entity(entity).insert(ViewHologramPostPipeline(id));
-    }
-}
-
-fn apply_hologram_composite(
-    view: ViewQuery<(
-        &ViewTarget,
-        &ViewHologramPostPipeline,
-        &HologramPostComposite,
-    )>,
-    pipeline_cache: Res<PipelineCache>,
-    holo_pipeline: Res<HologramPostPipeline>,
-    gpu_images: Res<RenderAssets<GpuImage>>,
-    render_queue: Res<RenderQueue>,
-    mut ctx: RenderContext,
-) {
-    let (target, view_pipeline, comp) = view.into_inner();
-    if !comp.active {
-        return;
-    }
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(view_pipeline.0) else {
-        return;
-    };
-    let Some(overlay_gpu) = gpu_images.get(&comp.overlay) else {
-        return;
-    };
-
-    let size = overlay_gpu.texture_descriptor.size;
-    let inv_w = 1.0 / size.width.max(1) as f32;
-    let inv_h = 1.0 / size.height.max(1) as f32;
-
-    let mut uniform = UniformBuffer::from(HologramPostUniform {
-        projector_hue0: comp.projector_hue0,
-        projector_hue1: comp.projector_hue1,
-        projector_hue3: comp.projector_hue3,
-        timing_and_inv_size: Vec4::new(comp.clock, inv_w, inv_h, comp.scanline_sharpness),
-        visual_params: Vec4::new(
-            comp.intensity,
-            comp.flicker_amount,
-            comp.core_intensity,
-            1.0,
-        ),
-    });
-    uniform.write_buffer(ctx.render_device(), &render_queue);
-    let Some(uniform_binding) = uniform.binding() else {
-        return;
-    };
-
-    let bind_group = ctx.render_device().create_bind_group(
-        "openhero_hologram_post_bind_group",
-        &pipeline_cache.get_bind_group_layout(&holo_pipeline.layout),
-        &BindGroupEntries::sequential((
-            &overlay_gpu.texture_view,
-            &holo_pipeline.sampler,
-            uniform_binding,
-        )),
-    );
-
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some("openhero_hologram_post_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: target.main_texture_view(),
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..3, 0..1);
-}

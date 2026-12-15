@@ -87,9 +87,14 @@ impl PlacedTile {
         // trailing mesh's heights disagree with it at a quarter of the
         // points, by up to 130 m on Tython, and drew those as spikes.
         if let Some(field) = &self.tile.field {
-            // LOD 0 is the field's own 2 m grid; distant tiles use every
-            // other point (4 m cells), which keeps cliffs and ridges.
-            return self.field_mesh(field, if lod == 0 { 1 } else { 2 });
+            // LOD 0: step 1 (2 m cells); LOD 1: step 2 (4 m cells);
+            // LOD 2+: step 4 (8 m cells).
+            let step = match lod {
+                0 => 1,
+                1 => 2,
+                _ => 4,
+            };
+            return self.field_mesh(field, step);
         }
         self.sample_mesh_lod(lod)
     }

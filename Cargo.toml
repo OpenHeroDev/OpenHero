@@ -47,6 +47,8 @@ bevy = { version = "0.19.1", default-features = false, features = [
     "bevy_pbr",
     "bevy_post_process",
     "bevy_anti_alias",
+    "smaa_luts",
+    "zstd_rust",
     "bevy_ui",
     "bevy_ui_render",
     "bevy_text",

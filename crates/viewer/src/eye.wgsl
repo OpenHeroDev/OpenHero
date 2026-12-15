@@ -118,9 +118,11 @@ fn fragment(
 #ifdef PREPASS_PIPELINE
     return deferred_output(in, pbr_input);
 #else
+#ifdef PLAYER_DISSOLVE
     if swtor_player_dissolve_should_discard(pbr_input.frag_coord.xy, eye_ext.dissolve_factor) {
         discard;
     }
+#endif
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
@@ -187,17 +189,23 @@ fn fragment(
         let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
         let resolved = swtor_resolve_character_light(swtor_lighting, normalize((*key).direction_to_light), global_shadows);
         L = resolved.xyz;
-        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5 {
+        let ndotl_inv_raw = dot(N_inv, L);
+        let ndotl_inv_pre = mix(ndotl_inv_raw, ndotl_inv_raw * 0.5 + 0.5, 0.35);
+        let term_pre = clamp((ndotl_inv_pre + 0.1) * 6.0, 0.0, 1.0);
+        let geom_ndotl = dot(geom_N, L);
+        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
+            && term_pre > 0.0 && geom_ndotl > -0.4
+        {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,
                 swtor_lighting, disable_self, shadow_id,
             );
         }
-        key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
+        if room_params.w > 0.5 {
+            key_col = swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25);
+        } else {
+            key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
+        }
     }
 
     // 35% half-Lambert wrap on both forward and inverted normals.

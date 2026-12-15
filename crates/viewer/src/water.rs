@@ -4,6 +4,8 @@
 //! reflection and alpha formula, shallow-to-deep water color blending,
 //! ramp-mapped lighting, and specular highlights.
 
+use std::collections::HashMap;
+
 use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -55,6 +57,14 @@ impl MaterialExtension for WaterMaterialExt {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/water.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Marker attached to area water body meshes so [`WaterPlugin`] upgrades their
@@ -66,14 +76,26 @@ pub struct WaterMesh {
     pub deep: [f32; 4],
 }
 
+#[derive(Resource, Default)]
+struct UpgradedWater(
+    HashMap<(AssetId<StandardMaterial>, AssetId<Image>, [u32; 4], [u32; 4]), Handle<WaterMaterial>>,
+);
+
+impl crate::upgrades::ForgetMaterials for UpgradedWater {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|(id, _, _, _), _| !gone.contains(id));
+    }
+}
+
 pub struct WaterPlugin;
 
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "water.wgsl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+            .init_resource::<UpgradedWater>()
             .add_systems(PostUpdate, upgrade_water_materials)
-            .add_systems(Update, animate_water_uniforms);
+            .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedWater>);
     }
 }
 
@@ -90,40 +112,41 @@ fn upgrade_water_materials(
     >,
     standard: Res<Assets<StandardMaterial>>,
     mut waters: ResMut<Assets<WaterMaterial>>,
+    mut cache: ResMut<UpgradedWater>,
     ramp: Res<SwtorRampTexture>,
 ) {
     for (entity, mat, water, room_light) in &query {
-        let Some(base) = standard.get(mat.0.id()) else {
-            continue;
-        };
+        let id = mat.0.id();
         let ramp_handle = room_light
             .map(|r| r.0.ramp.clone())
             .unwrap_or_else(|| ramp.handle.clone());
-        let handle = waters.add(WaterMaterial {
-            base: base.clone(),
-            extension: WaterMaterialExt {
-                shallow_color: Vec4::from_array(water.shallow),
-                deep_color: Vec4::from_array(water.deep),
-                nm_offsets: Vec4::ZERO,
-                water_params: Vec4::new(0.125, 0.45, 48.0, 0.9),
-                ramp_texture: ramp_handle,
-            },
-        });
+        let key = (
+            id,
+            ramp_handle.id(),
+            water.shallow.map(f32::to_bits),
+            water.deep.map(f32::to_bits),
+        );
+        let handle = if let Some(cached) = cache.0.get(&key) {
+            cached.clone()
+        } else if let Some(base) = standard.get(id) {
+            let h = waters.add(WaterMaterial {
+                base: base.clone(),
+                extension: WaterMaterialExt {
+                    shallow_color: Vec4::from_array(water.shallow),
+                    deep_color: Vec4::from_array(water.deep),
+                    nm_offsets: Vec4::ZERO,
+                    water_params: Vec4::new(0.125, 0.45, 48.0, 0.9),
+                    ramp_texture: ramp_handle,
+                },
+            });
+            cache.0.insert(key, h.clone());
+            h
+        } else {
+            continue;
+        };
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(handle));
-    }
-}
-
-fn animate_water_uniforms(time: Res<Time>, mut waters: ResMut<Assets<WaterMaterial>>) {
-    let t = time.elapsed_secs();
-    for (_, mat) in waters.iter_mut() {
-        mat.extension.nm_offsets = Vec4::new(
-            (t * 0.018).fract(),
-            (t * 0.011).fract(),
-            (-t * 0.014).fract(),
-            (t * 0.016).fract(),
-        );
     }
 }

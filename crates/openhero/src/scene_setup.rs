@@ -28,7 +28,7 @@ pub(crate) fn setup_base(
         Tonemapping::None,
         default_color_grading(),
         DebandDither::Enabled,
-        // FXAA keeps edges smooth at low cost with MSAA off. The explicit
+        // SMAA keeps edges smooth at low cost with MSAA off. The explicit
         // `DepthPrepass` gives soft particles and depth-tested distortion
         // live scene depth.
         //
@@ -39,7 +39,7 @@ pub(crate) fn setup_base(
         // while it is off.
         Msaa::Off,
         bevy::core_pipeline::prepass::DepthPrepass,
-        Fxaa::default(),
+        Smaa::default(),
         // Bevy builds the light cluster grid from the previous frame's
         // contents unless it is told otherwise: the far plane follows the
         // farthest light seen and `dynamic_resizing` follows the index
@@ -147,27 +147,64 @@ pub(crate) fn directional_shadow_cascades(
     directional_shadow_cascades_for(maximum_distance, 4)
 }
 
-/// Keeps `DirectionalLightShadowMap`, `LampShadowLimit`, and every
-/// `DirectionalLight` entity's `CascadeShadowConfig` in sync with the
-/// player's Graphics Shadow Distance and Shadow Quality preferences.
+/// Keeps `DirectionalLightShadowMap`, `PointLightShadowMap`, `LampShadowLimit`,
+/// `ShadowQualityTier`, `DepthPrepass`, and every `DirectionalLight` entity's
+/// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance and
+/// Shadow Quality preferences.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_shadow_settings(
+    mut commands: Commands,
     game: Res<Game>,
     mut shadow_map: Option<ResMut<bevy::light::DirectionalLightShadowMap>>,
+    mut point_shadow_map: Option<ResMut<bevy::light::PointLightShadowMap>>,
     mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
+    mut quality_tier: Option<ResMut<viewer_lighting::ShadowQualityTier>>,
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
     added_lights: Query<(), Added<DirectionalLight>>,
     mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
+    main_cam: Query<(Entity, Has<bevy::core_pipeline::prepass::DepthPrepass>), With<MainCamera>>,
 ) {
     let spec = game.menu.gameplay.shadow_quality_spec();
+    let tier = game.menu.gameplay.shadow_quality.min(2) as u32;
+    let point_size = match tier {
+        0 => 512,
+        1 => 1024,
+        _ => 2048,
+    };
     if let Some(map) = shadow_map.as_deref_mut()
         && map.size != spec.shadow_map_size
     {
         map.size = spec.shadow_map_size;
     }
+    if let Some(map) = point_shadow_map.as_deref_mut()
+        && map.size != point_size
+    {
+        map.size = point_size;
+    }
     if let Some(limit) = lamp_limit.as_deref_mut()
         && limit.0 != Some(spec.lamp_shadows_near)
     {
         limit.0 = Some(spec.lamp_shadows_near);
+    }
+    if let Some(qt) = quality_tier.as_deref_mut()
+        && qt.0 != tier
+    {
+        qt.0 = tier;
+    }
+
+    let force_disable_prepass =
+        std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0");
+    let need_prepass = !force_disable_prepass && tier >= 1;
+    for (cam_ent, has_prepass) in &main_cam {
+        if need_prepass && !has_prepass {
+            commands
+                .entity(cam_ent)
+                .insert(bevy::core_pipeline::prepass::DepthPrepass);
+        } else if !need_prepass && has_prepass {
+            commands
+                .entity(cam_ent)
+                .remove::<bevy::core_pipeline::prepass::DepthPrepass>();
+        }
     }
     let target_distance = game.menu.gameplay.shadow_distance.clamp(
         input::options::SHADOW_DISTANCE_MIN,
@@ -796,33 +833,55 @@ pub(crate) fn light_focus(
     // Drive SWTOR conversation Depth-of-Field from active camera focus state
 }
 
-/// Scrolls and rotates `uv_transform` on all `AnimatedUV` displays and holograms.
+/// Scrolls and rotates `uv_transform` on active, un-upgraded `AnimatedUV`
+/// `StandardMaterial`s.
 pub(crate) fn animate_materials(
     time: Res<Time>,
     area: Option<Res<AreaMaterials>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    std_meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+    added_std: Query<(), Added<MeshMaterial3d<StandardMaterial>>>,
+    mut removed_std: RemovedComponents<MeshMaterial3d<StandardMaterial>>,
+    mut active_ids: Local<std::collections::HashSet<AssetId<StandardMaterial>>>,
 ) {
     let Some(area) = area else { return };
     if area.library.animated.is_empty() {
         return;
     }
+    let had_removed = removed_std.read().count() > 0;
+    if area.is_changed() || !added_std.is_empty() || had_removed {
+        active_ids.clear();
+        active_ids.extend(std_meshes.iter().map(|m| m.0.id()));
+    }
     let elapsed = time.elapsed_secs();
     for anim in &area.library.animated {
+        if anim.scroll.length_squared() <= 1e-10 && anim.rotation_speed.abs() <= 1e-5 {
+            continue;
+        }
+        if !active_ids.contains(&anim.handle.id()) {
+            continue;
+        }
+        let offset = Vec2::new(
+            (anim.scroll.x * elapsed).fract(),
+            (anim.scroll.y * elapsed).fract(),
+        );
+        let scale = bevy::math::Affine2::from_scale(anim.scale);
+        let translate = bevy::math::Affine2::from_translation(offset);
+        let next_transform = if anim.rotation_speed.abs() > 1e-5 {
+            let to_origin = bevy::math::Affine2::from_translation(-anim.pivot);
+            let rot = bevy::math::Affine2::from_angle(anim.rotation_speed * elapsed);
+            let from_origin = bevy::math::Affine2::from_translation(anim.pivot);
+            translate * from_origin * rot * to_origin * scale
+        } else {
+            translate * scale
+        };
+        if let Some(existing) = materials.get(&anim.handle)
+            && existing.uv_transform == next_transform
+        {
+            continue;
+        }
         if let Some(mut mat) = materials.get_mut(&anim.handle) {
-            let offset = Vec2::new(
-                (anim.scroll.x * elapsed).fract(),
-                (anim.scroll.y * elapsed).fract(),
-            );
-            let scale = bevy::math::Affine2::from_scale(anim.scale);
-            let translate = bevy::math::Affine2::from_translation(offset);
-            mat.uv_transform = if anim.rotation_speed.abs() > 1e-5 {
-                let to_origin = bevy::math::Affine2::from_translation(-anim.pivot);
-                let rot = bevy::math::Affine2::from_angle(anim.rotation_speed * elapsed);
-                let from_origin = bevy::math::Affine2::from_translation(anim.pivot);
-                translate * from_origin * rot * to_origin * scale
-            } else {
-                translate * scale
-            };
+            mat.uv_transform = next_transform;
         }
     }
 }

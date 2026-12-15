@@ -1844,6 +1844,11 @@ fn billboard_material_for(
     })
 }
 
+/// Marker for model-particle root entities so `step_particle_systems` can
+/// update their transform and visibility directly via `Query`.
+#[derive(Component)]
+pub struct FxModelParticleRoot;
+
 /// Steps every particle system, draws its particles and starts or stops its
 /// nested effects.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1854,6 +1859,7 @@ pub fn step_particle_systems(
     cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
     nodes: Query<&GlobalTransform, Without<FxParticleSystem>>,
     mut systems: Query<(Entity, &mut FxParticleSystem)>,
+    mut model_roots: Query<(&mut Transform, &mut Visibility), (With<FxModelParticleRoot>, Without<FxParticleSystem>)>,
     mut instances: Query<(&mut super::FxInstance, Option<&mut FxParticleEffect>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1918,20 +1924,24 @@ pub fn step_particle_systems(
             sys.stopped = true;
         }
         if let Some(bm) = &sys.billboard_material
+            && let Some(atr) = &sys.sim.particle().alpha_test_reference
             && let Some(sm) = soft_materials.as_deref_mut()
-            && let Some(mut mat) = sm.get_mut(bm)
         {
             let p = sys.sim.particle();
-            if let Some(atr) = &p.alpha_test_reference {
-                let mut seed = 1u32;
-                let (age, span) = if p.alpha_ref_uses_emitter_lifespan {
-                    ((clock - sys.sim.start) as f32, 1.0)
-                } else if let Some(first) = sys.sim.parts.first() {
-                    ((clock - first.birth) as f32, first.life)
-                } else {
-                    (0.0, 1.0)
-                };
-                mat.extension.erode_threshold = atr.read_ranged(age, 0.0, span, &mut seed, clock as f32);
+            let mut seed = 1u32;
+            let (age, span) = if p.alpha_ref_uses_emitter_lifespan {
+                ((clock - sys.sim.start) as f32, 1.0)
+            } else if let Some(first) = sys.sim.parts.first() {
+                ((clock - first.birth) as f32, first.life)
+            } else {
+                (0.0, 1.0)
+            };
+            let next_erode = atr.read_ranged(age, 0.0, span, &mut seed, clock as f32);
+            let changed = sm
+                .get(bm)
+                .is_some_and(|mat| (mat.extension.erode_threshold - next_erode).abs() > 1e-4);
+            if changed && let Some(mut mat) = sm.get_mut(bm) {
+                mat.extension.erode_threshold = next_erode;
             }
         }
         let (born, died) = sys.sim.take_events();
@@ -2025,6 +2035,7 @@ pub fn step_particle_systems(
                         Transform::IDENTITY,
                         Visibility::Hidden,
                         super::FxNode,
+                        FxModelParticleRoot,
                         ChildOf(entity),
                     ))
                     .id();
@@ -2094,13 +2105,25 @@ pub fn step_particle_systems(
                 let Some((root, mats)) = sys.live.get(&d.id) else {
                     continue;
                 };
-                commands
-                    .entity(*root)
-                    .try_insert((d.transform, Visibility::Visible));
+                if let Ok((mut tr, mut vis)) = model_roots.get_mut(*root) {
+                    if *tr != d.transform {
+                        *tr = d.transform;
+                    }
+                    if *vis != Visibility::Visible {
+                        *vis = Visibility::Visible;
+                    }
+                } else {
+                    commands
+                        .entity(*root)
+                        .try_insert((d.transform, Visibility::Visible));
+                }
+                let next_color = Color::srgba(d.color[0], d.color[1], d.color[2], d.color[3]);
                 for (_, m) in mats {
-                    if let Some(mut mat) = materials.get_mut(m) {
-                        mat.base_color =
-                            Color::srgba(d.color[0], d.color[1], d.color[2], d.color[3]);
+                    let changed = materials
+                        .get(m)
+                        .is_some_and(|mat| mat.base_color != next_color);
+                    if changed && let Some(mut mat) = materials.get_mut(m) {
+                        mat.base_color = next_color;
                     }
                 }
             }

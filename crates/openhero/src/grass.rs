@@ -42,7 +42,7 @@ fn reach() -> f32 {
         std::env::var("OPENHERO_GRASS_DISTANCE")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(60.0f32)
+            .unwrap_or(50.0f32)
             .clamp(10.0, 300.0)
     })
 }
@@ -59,8 +59,8 @@ struct Kind {
 /// A chunk: tile index and chunk column and row.
 type ChunkKey = (usize, usize, usize);
 
-/// The built geometry of one chunk, one mesh per kind.
-struct ChunkMeshes(Vec<(usize, Mesh)>);
+/// The built geometry of one chunk, one mesh and precomputed AABB per kind.
+struct ChunkMeshes(Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>);
 
 /// The area's grass, and which chunks are drawn.
 #[derive(Resource)]
@@ -69,6 +69,8 @@ pub struct GrassField {
     kinds: Arc<Vec<Kind>>,
     /// Each chunk's centre on the ground plane (x, z), metres.
     centres: Vec<(ChunkKey, Vec2)>,
+    /// Persistent lookup table for chunk centres (avoids per-frame rebuild).
+    centres_map: HashMap<ChunkKey, Vec2>,
     loaded: HashMap<ChunkKey, Vec<Entity>>,
     pending: HashMap<ChunkKey, Task<ChunkMeshes>>,
     /// Outdoor room lighting bound to every spawned grass chunk.
@@ -156,10 +158,12 @@ pub fn setup(
         density(),
         reach()
     );
+    let centres_map: HashMap<ChunkKey, Vec2> = centres.iter().copied().collect();
     commands.insert_resource(GrassField {
         tiles: Arc::new(tiles.to_vec()),
         kinds: Arc::new(kinds),
         centres,
+        centres_map,
         loaded: HashMap::new(),
         pending: HashMap::new(),
         ramp: outdoor_ramp,
@@ -190,23 +194,30 @@ pub fn stream(
         .iter_mut()
         .filter_map(|(key, task)| block_on(poll_once(task)).map(|built| (*key, built)))
         .collect();
+    let fade_end = reach();
+    let fade_start = (fade_end - 10.0).max(5.0);
+    let grass_fade = viewer::vegetation::VegetationDistanceFade {
+        start: fade_start,
+        end: fade_end,
+    };
     for (key, built) in done {
         field.pending.remove(&key);
         let mut entities = Vec::new();
-        for (kind, mesh) in built.0 {
+        for (kind, mesh, aabb) in built.0 {
             let material = field.kinds[kind].material.clone();
-            entities.push(
-                commands
-                    .spawn((
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(material),
-                        Transform::IDENTITY,
-                        bevy::light::NotShadowCaster,
-                        viewer::vegetation::VegetationMesh,
-                        viewer::uber::RoomLighting(field.ramp.clone()),
-                    ))
-                    .id(),
-            );
+            let mut ent = commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                bevy::light::NotShadowCaster,
+                viewer::vegetation::VegetationMesh,
+                grass_fade,
+                viewer::uber::RoomLighting(field.ramp.clone()),
+            ));
+            if let Some(aabb) = aabb {
+                ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+            }
+            entities.push(ent.id());
         }
         if entities.is_empty() {
             field.empty.insert(key);
@@ -217,12 +228,12 @@ pub fn stream(
 
     // Chunks left behind.
     let far_sq = far * far;
-    let centres: HashMap<ChunkKey, Vec2> = field.centres.iter().copied().collect();
     let gone: Vec<ChunkKey> = field
         .loaded
         .keys()
         .filter(|k| {
-            centres
+            field
+                .centres_map
                 .get(k)
                 .is_none_or(|c| c.distance_squared(eye) > far_sq)
         })
@@ -273,7 +284,8 @@ fn build_chunk(tile: &PlacedTile, kinds: &[Kind], cx: usize, cy: usize) -> Chunk
         if blades.is_empty() {
             continue;
         }
-        out.push((k, blade_mesh(&blades, kind)));
+        let (mesh, aabb) = blade_mesh(&blades, kind);
+        out.push((k, mesh, aabb));
     }
     ChunkMeshes(out)
 }
@@ -291,7 +303,7 @@ fn srgb_to_linear(v: f32) -> f32 {
 }
 
 /// Three crossed cards a blade, standing on its foot.
-fn blade_mesh(blades: &[Blade], kind: &Kind) -> Mesh {
+fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
     const CARDS: usize = 3;
     let n = blades.len() * CARDS * 4;
     let mut positions = Vec::with_capacity(n);
@@ -299,6 +311,8 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> Mesh {
     let mut uvs = Vec::with_capacity(n);
     let mut colours = Vec::with_capacity(n);
     let mut indices = Vec::with_capacity(blades.len() * CARDS * 6);
+    let mut min_pt = Vec3::splat(f32::INFINITY);
+    let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
     let (cols, rows) = (kind.detail.cells.0.max(1), kind.detail.cells.1.max(1));
     for b in blades {
         let half = b.height * kind.aspect * 0.5;
@@ -323,12 +337,12 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> Mesh {
             let side = Vec3::new(yaw.cos(), 0.0, yaw.sin()) * half;
             let up = Vec3::Y * b.height;
             let base = positions.len() as u32;
-            positions.extend([
-                (foot - side).to_array(),
-                (foot + side).to_array(),
-                (foot + side + up).to_array(),
-                (foot - side + up).to_array(),
-            ]);
+            let corners = [foot - side, foot + side, foot + side + up, foot - side + up];
+            for p in corners {
+                min_pt = min_pt.min(p);
+                max_pt = max_pt.max(p);
+                positions.push(p.to_array());
+            }
             normals.extend([normal, normal, normal, normal]);
             uvs.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
             colours.extend([
@@ -340,6 +354,11 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> Mesh {
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
+    let aabb = if positions.is_empty() {
+        None
+    } else {
+        Some(bevy::camera::primitives::Aabb::from_min_max(min_pt, max_pt))
+    };
     let mut mesh = Mesh::new(
         bevy::render::render_resource::PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
@@ -348,6 +367,11 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
-    mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-    mesh
+    if n <= u16::MAX as usize {
+        let u16_indices: Vec<u16> = indices.into_iter().map(|i| i as u16).collect();
+        mesh.insert_indices(bevy::mesh::Indices::U16(u16_indices));
+    } else {
+        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+    }
+    (mesh, aabb)
 }

@@ -26,6 +26,7 @@ fn bevy_submesh(
     counter_clockwise: bool,
     skin_joints: Option<&[[u16; 4]]>,
     skin_weights: Option<&[[f32; 4]]>,
+    needs_tangents: bool,
 ) -> (Mesh, Vec<u16>) {
     let mut remap = vec![u32::MAX; m.vertices.len()];
     let mut used_count = 0usize;
@@ -60,10 +61,12 @@ fn bevy_submesh(
         .iter()
         .map(|&i| m.vertices[i].position.map(|x| x * GR2_TO_METRES))
         .collect();
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
+    let usages = if skin_joints.is_none() && skin_weights.is_none() {
+        RenderAssetUsages::RENDER_WORLD
+    } else {
+        RenderAssetUsages::default()
+    };
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usages);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     if m.vertex_size >= 24 {
         let normals: Vec<[f32; 3]> = used_vertices
@@ -137,9 +140,9 @@ fn bevy_submesh(
         // Bevy computes flat normals only on unshared vertices.
         mesh.duplicate_vertices();
         mesh.compute_flat_normals();
-    } else {
-        // Generate MikkTSpace tangents so Bevy's PBR shader samples normal
-        // maps on every prop and character mesh.
+    } else if needs_tangents && used_vertices.iter().any(|&i| m.vertices[i].uv[0] != [0.0, 0.0]) {
+        // Generate MikkTSpace tangents only when the piece has UVs and a
+        // material that can sample normal maps.
         let _ = mesh.generate_tangents();
     }
     (mesh, used_bones)
@@ -179,7 +182,14 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
             }
             let counter_clockwise = swtor_world::models::winds(m, &part.indices);
             let bounds = part_bounds(m, &part.indices);
-            let (mesh, _) = bevy_submesh(m, &part.indices, counter_clockwise, None, None);
+            let (mesh, _) = bevy_submesh(
+                m,
+                &part.indices,
+                counter_clockwise,
+                None,
+                None,
+                part.material.is_some(),
+            );
             out.push(ModelMesh {
                 name: if i == 0 {
                     m.name.clone()
@@ -823,6 +833,7 @@ pub fn skinned_with(
                 counter_clockwise,
                 Some(&joints),
                 Some(&weights),
+                sub.material.is_some(),
             );
             // Each joint's share of the mesh, so the piece's culling box can
             // follow its joints wherever a clip takes them (a cutscene's
@@ -947,6 +958,7 @@ fn skinned_gpu_inner(
                 counter_clockwise,
                 Some(&joints),
                 Some(&weights),
+                sub.material.is_some(),
             );
             if let Err(error) = mesh.generate_skinned_mesh_bounds() {
                 bevy::log::warn!("{}: no skinned bounds ({error:?})", m.name);
