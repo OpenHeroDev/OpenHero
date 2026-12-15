@@ -23,7 +23,7 @@ use swtor_world::pop::{
 use viewer::{Game, Walk, area_to_bevy, bevy_to_area};
 use viewer_bodies::{
     ActiveGesture, AnimationSet, AreaLook, AreaNpc, GestureCache, NpcLocomotion, SkinnedBody,
-    attach_outfit, cached_body_set, cached_clip_names, decode_look_materials, load_gesture_clip,
+    attach_outfit, cached_body_set, cached_clip_names, decode_look_materials_capped, load_gesture_clip,
     outfit_assets_cached, prepare_look_skins,
 };
 use viewer_lighting::{AreaLighting, resolve_npc_room_handle};
@@ -297,7 +297,7 @@ fn build_pop_npc_worker(
 
     let (libraries, skins, images) = if need_decode {
         let jobs = look.material_jobs();
-        let libs = decode_look_materials(&install, &jobs);
+        let libs = decode_look_materials_capped(&install, &jobs, viewer::materials::PROP_MAX_SIDE);
         let skins = prepare_look_skins(&install, &look);
         let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);

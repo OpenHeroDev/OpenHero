@@ -534,7 +534,7 @@ fn dress(
         ..
     } = builder;
     let started = std::time::Instant::now();
-    screen.library.track_upscale = true;
+    screen.library.track_upscale = false;
     let Some(entity) = dress_player_as(
         commands,
         g,

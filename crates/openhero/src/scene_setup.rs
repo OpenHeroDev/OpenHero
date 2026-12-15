@@ -691,115 +691,14 @@ pub(crate) fn set_where<A: Asset>(
     ids.len()
 }
 
-/// Updates the opt-in conversation CAS sharpen uniform and 2x texture swaps
-/// across player and NPC materials when entering or leaving conversations.
-#[allow(clippy::too_many_arguments)]
+/// Updates skin normal strength across character materials.
 pub(crate) fn sync_character_texture_options(
     game: Res<Game>,
-    mut builder: Option<ResMut<TestBodyBuilder>>,
-    mut creator: Option<ResMut<creator::CreatorScreen>>,
-    mut pairs: Option<ResMut<CharacterUpscalePairs>>,
-    mut images: ResMut<Assets<Image>>,
-    mut standard: ResMut<Assets<StandardMaterial>>,
-    mut skins: ResMut<Assets<viewer::skin::SkinMaterial>>,
-    mut hairs: ResMut<Assets<viewer::hair::HairMaterial>>,
-    mut garments: ResMut<Assets<viewer::garment::GarmentMaterial>>,
     mut skin_normal_strength: ResMut<viewer::skin::SkinNormalStrength>,
-    mut upscaled_cache: Local<std::collections::HashMap<AssetId<Image>, Handle<Image>>>,
-    mut last_upscale: Local<Option<bool>>,
 ) {
     let desired_skin_normal = game.menu.subtitle.skin_normal_strength_value();
     if (skin_normal_strength.0 - desired_skin_normal).abs() > f32::EPSILON {
         skin_normal_strength.0 = desired_skin_normal;
-    }
-
-    if let Some(builder) = builder.as_deref_mut()
-        && !builder.library.upscale_pairs.is_empty()
-        && let Some(pairs) = pairs.as_deref_mut()
-    {
-        pairs.0.append(&mut builder.library.upscale_pairs);
-        *last_upscale = None;
-    }
-    if let Some(creator) = creator.as_deref_mut()
-        && !creator.library.upscale_pairs.is_empty()
-        && let Some(pairs) = pairs.as_deref_mut()
-    {
-        pairs.0.append(&mut creator.library.upscale_pairs);
-        *last_upscale = None;
-    }
-
-    let in_closeup = game.talk.is_some() || game.creating;
-
-    let upscale_active = (in_closeup && game.menu.subtitle.character_upscale_2x)
-        || std::env::var_os("OPENHERO_CHAR_UPSCALE").is_some_and(|v| v == "1");
-    if let Some(pairs) = pairs.as_deref_mut()
-        && (*last_upscale != Some(upscale_active)
-            || skins.is_changed()
-            || hairs.is_changed()
-            || garments.is_changed())
-    {
-        if upscale_active {
-            let mut ensure_2x = |h1: &Handle<Image>| -> Option<Handle<Image>> {
-                if let Some(cached) = upscaled_cache.get(&h1.id()) {
-                    return Some(cached.clone());
-                }
-                let src = images.get(h1)?;
-                let up = viewer::materials::upscale_image_2x(src)?;
-                let h2 = images.add(up);
-                upscaled_cache.insert(h1.id(), h2.clone());
-                Some(h2)
-            };
-            for pair in &mut pairs.0 {
-                if pair.base_2x.is_none()
-                    && let Some(h1) = &pair.base_1x
-                {
-                    pair.base_2x = ensure_2x(h1);
-                }
-            }
-        }
-        let changed_mode = *last_upscale != Some(upscale_active);
-        *last_upscale = Some(upscale_active);
-        let swaps: TextureSwaps = pairs
-            .0
-            .iter()
-            .filter_map(|p| {
-                let (one, two) = (p.base_1x.as_ref()?, p.base_2x.as_ref()?);
-                Some(if upscale_active {
-                    (one.id(), two.clone())
-                } else {
-                    (two.id(), one.clone())
-                })
-            })
-            .collect();
-        let mut swapped = 0usize;
-        if !swaps.is_empty() {
-            swapped += set_where(
-                &mut standard,
-                |m| wants_swap(m, &swaps),
-                |m| swap_textures(m, &swaps),
-            );
-            swapped += set_where(
-                &mut skins,
-                |m| wants_swap(&m.base, &swaps),
-                |m| swap_textures(&mut m.base, &swaps),
-            );
-            swapped += set_where(
-                &mut hairs,
-                |m| wants_swap(&m.base, &swaps),
-                |m| swap_textures(&mut m.base, &swaps),
-            );
-            swapped += set_where(
-                &mut garments,
-                |m| wants_swap(&m.base, &swaps),
-                |m| swap_textures(&mut m.base, &swaps),
-            );
-        }
-        if changed_mode && swapped > 0 {
-            println!(
-                "character 2x upscale: swapped {swapped} material(s) to {}",
-                if upscale_active { "2x" } else { "1x" }
-            );
-        }
     }
 }
 

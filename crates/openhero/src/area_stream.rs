@@ -4002,7 +4002,7 @@ pub(crate) fn show_area_people(
             // same size as the props' one. Sharing the props' left
             // the looks shrunk to a texel or two, drawn flat.
             let mut look_library =
-                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET * 4);
+                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
             look_library.track_upscale = false;
             let player_prefetch = look_prefetch
                 .as_deref_mut()
@@ -4078,7 +4078,7 @@ pub(crate) fn show_area_people(
                 }
             }
             marks.mark("foe looks");
-            look_library.track_upscale = true;
+            look_library.track_upscale = false;
             // On large hubs and planets with many creature spawners,
             // dress only the NPCs near the arrival point up front and
             // stream the rest as the player walks toward them.
@@ -5367,7 +5367,11 @@ pub(crate) fn stream_area_npcs(
                         viewer_bodies::prefetch_look_models(&install, l);
                     }
                     let jobs: Vec<_> = look.as_ref().map(|l| l.material_jobs()).unwrap_or_default();
-                    let libraries = viewer_bodies::decode_look_materials(&install, &jobs);
+                    let libraries = viewer_bodies::decode_look_materials_capped(
+                        &install,
+                        &jobs,
+                        viewer::materials::PROP_MAX_SIDE,
+                    );
                     let skins = look
                         .as_ref()
                         .map(|l| viewer_bodies::prepare_look_skins(&install, l))

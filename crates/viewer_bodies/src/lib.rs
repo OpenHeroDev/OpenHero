@@ -2505,6 +2505,16 @@ pub fn decode_look_materials(
     install: &tor_vfs::Install,
     jobs: &[MaterialJob],
 ) -> Vec<(swtor_world::materials::Library, usize)> {
+    decode_look_materials_capped(install, jobs, viewer::materials::HEAD_MAX_SIDE)
+}
+
+/// Same as [`decode_look_materials`], with an explicit maximum texture side
+/// (`PROP_MAX_SIDE` for streamed area/crowd NPCs to keep VRAM bounded).
+pub fn decode_look_materials_capped(
+    install: &tor_vfs::Install,
+    jobs: &[MaterialJob],
+    max_side: u32,
+) -> Vec<(swtor_world::materials::Library, usize)> {
     if jobs.is_empty() {
         return Vec::new();
     }
@@ -2520,7 +2530,7 @@ pub fn decode_look_materials(
             handles.push(scope.spawn(|| {
                 tor_vfs::priority::inherit(prio);
                 let mut mine = swtor_world::materials::Library::with_budget(
-                    viewer::materials::TEXEL_BUDGET * 4,
+                    viewer::materials::TEXEL_BUDGET,
                 );
                 let mut read = 0;
                 loop {
@@ -2532,7 +2542,7 @@ pub fn decode_look_materials(
                         .capped_maps_dyed_hair(
                             install,
                             path,
-                            viewer::materials::HEAD_MAX_SIDE,
+                            max_side,
                             swtor_world::materials::Maps::All,
                             *dye,
                             *hair,
@@ -4104,7 +4114,7 @@ pub fn dress_env_player(
         }
     }
     let mut library = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
-    library.track_upscale = true;
+    library.track_upscale = false;
     // The saved character's maps, skins and images, made on the loading
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
