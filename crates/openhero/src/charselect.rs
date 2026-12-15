@@ -149,71 +149,139 @@ pub(crate) struct Spot {
     pub facing: Vec3,
 }
 
-/// Each class's spot in the front end's "Character Selection" area, read
-/// once from its room (`Char_Select_<room>`). SWTOR names no spot outright:
-/// each room has a design marker over the place (`dbo_class_<class>`, a
-/// sign, set at no particular height) and the class's companion droid
-/// (C2-N2 or 2V-R8) on the floor behind. The character stands at the
-/// marker on the droid's floor, facing away from the droid, so the droid is
-/// in the picture behind them as in the game.
+/// A class's spot in the front end's "Character Selection" area, read once
+/// from its room (`Char_Select_<room>`). SWTOR names no spot outright: each
+/// room has a design marker (`dbo_class_<class>`, a sign that only labels
+/// the room and hangs outside four of them) and the class's companion droid
+/// (C2-N2 or 2V-R8), on the room's floor or, for the Knight, in the lounge
+/// before it. The character stands on that floor on the way from the droid
+/// to the sign ([`steps_out`]), facing away from the droid, so the room's
+/// far end is the picture behind them as in the game.
 pub(crate) fn spot(class: &str) -> Option<Spot> {
-    static SPOTS: std::sync::OnceLock<std::collections::HashMap<&'static str, Spot>> =
+    static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
+        Mutex::new(None);
+    let info = CLASSES.iter().find(|c| c.key == class)?;
+    let mut spots = SPOTS.lock().ok()?;
+    let spots = spots.get_or_insert_with(Default::default);
+    *spots.entry(info.key).or_insert_with(|| {
+        let started = std::time::Instant::now();
+        let spot = read_spot(info);
+        eprintln!(
+            "character select: {} stands at {:?} ({:.0} ms)",
+            info.label,
+            spot.map(|s| s.at),
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+        spot
+    })
+}
+
+fn read_spot(info: &ClassInfo) -> Option<Spot> {
+    use fmt_swtor::math::V3;
+    static AREA: std::sync::OnceLock<Option<(tor_vfs::Install, fmt_swtor::area::Area)>> =
         std::sync::OnceLock::new();
-    SPOTS
+    let base = swtor_world::areas::area_folder(crate::ccs::FRONT_END_AREA);
+    let (install, area) = AREA
         .get_or_init(|| {
-            let mut out = std::collections::HashMap::new();
-            let Some(root) = tor_vfs::Install::find() else {
-                return out;
-            };
-            let Ok(install) = tor_vfs::Install::open(&root) else {
-                return out;
-            };
-            let base = swtor_world::areas::area_folder(crate::ccs::FRONT_END_AREA);
-            let Some(Ok(dat)) = install.read(&format!("{base}/area.dat")) else {
-                return out;
-            };
-            let Ok(area) = fmt_swtor::area::read_area(&dat) else {
-                return out;
-            };
-            let assets = area.asset_map();
-            for info in &CLASSES {
-                let room = format!("Char_Select_{}", info.room);
-                let Some(Ok(bytes)) = install.read(&format!("{base}/{room}.dat")) else {
-                    continue;
-                };
-                let Ok(objects) = fmt_swtor::area::read_room(&bytes) else {
-                    continue;
-                };
-                let find = |want: &dyn Fn(&str) -> bool| {
-                    objects
-                        .iter()
-                        .find(|o| {
-                            assets
-                                .get(&o.asset)
-                                .is_some_and(|a| want(&a.to_ascii_lowercase()))
-                        })
-                        .and_then(|o| o.position())
-                };
-                let (Some(mark), Some(droid)) = (
-                    find(&|a| a.contains("dbo_class_")),
-                    find(&|a| a.ends_with(".cos") && a.contains(r"\companion\")),
-                ) else {
-                    continue;
-                };
-                let to_m = viewer::model::GR2_TO_METRES;
-                let at = Vec3::new(mark[0], droid[1], mark[2]) * to_m;
-                let away =
-                    Vec3::new(mark[0] - droid[0], 0.0, mark[2] - droid[2]).normalize_or(Vec3::Z);
-                out.insert(info.key, Spot { at, facing: away });
-            }
-            eprintln!(
-                "character select: {} class spots in the front end",
-                out.len()
-            );
-            out
+            let install = tor_vfs::Install::open(&tor_vfs::Install::find()?).ok()?;
+            let dat = install.read(&format!("{base}/area.dat"))?.ok()?;
+            let area = fmt_swtor::area::read_area(&dat).ok()?;
+            Some((install, area))
         })
-        .get(class)
-        .copied()
+        .as_ref()?;
+    let assets = area.asset_map();
+    let room = install
+        .read(&format!("{base}/Char_Select_{}.dat", info.room))?
+        .ok()?;
+    let objects = fmt_swtor::area::read_room(&room).ok()?;
+    let find = |want: &dyn Fn(&str) -> bool| {
+        objects.iter().find_map(|o| {
+            let path = assets.get(&o.asset)?;
+            want(&path.to_ascii_lowercase()).then_some((o, path))
+        })
+    };
+    let to_m = viewer::model::GR2_TO_METRES;
+    let place = |at: [f32; 3]| Vec3::from(at) * to_m;
+    let sign = place(find(&|a| a.contains("dbo_class_"))?.0.position()?);
+    let droid = find(&|a| a.ends_with(".cos") && a.contains(r"\companion\"))?;
+    let droid = place(droid.0.position()?);
+    let way = (sign - droid).with_y(0.0);
+    let facing = way.normalize_or(Vec3::Z);
+    // The room itself: one model, placed on its own.
+    let floor = find(&|a| a.contains(r"\character_select\") && a.ends_with("_int.gr2")).and_then(
+        |(o, path)| {
+            let model = swtor_world::areas::read_model(install, path).ok()?;
+            let at = place(o.position()?);
+            let turn = swtor_world::spawners::placement_turn(o.rotation().unwrap_or_default());
+            let scale = o.scale().unwrap_or([1.0; 3]);
+            let mut room = viewer::collision::Collision::default();
+            room.add_placed(
+                &viewer::collision::from_model(&model),
+                V3::new(at.x, at.y, at.z),
+                turn,
+                V3::new(scale[0], scale[1], scale[2]),
+            );
+            Some(room)
+        },
+    );
+    // The floor so many metres out, near the height it was before.
+    let floor_at = |step: f32, near: f32| match &floor {
+        Some(room) => {
+            let p = droid + facing * step;
+            room.floor_y_near(V3::new(p.x, near, p.z), 1.0)
+        }
+        None => Some(droid.y),
+    };
+    let (out, height) = steps_out(way.length(), droid.y, &floor_at).unwrap_or((0.0, droid.y));
+    Some(Spot {
+        at: (droid + facing * out).with_y(height),
+        facing,
+    })
+}
+
+/// Where a character stands between the droid and the sign: how many metres
+/// out, and the height of the floor there. From where the room's floor
+/// begins (at the droid, or past it) they are up to 12 metres along it,
+/// what the rooms with the sign inside have, no further than the sign, and a
+/// metre and a half short of where it ends. `floor` gives its height so far
+/// out, near the one before. `None` with no floor on the way.
+fn steps_out(
+    sign: f32,
+    droid: f32,
+    floor: &impl Fn(f32, f32) -> Option<f32>,
+) -> Option<(f32, f32)> {
+    const MOST: f32 = 12.0;
+    const EDGE: f32 = 1.5;
+    const STEP: f32 = 0.5;
+    let steps = |from: f32, to: f32| {
+        (0..)
+            .map(move |i| from + i as f32 * STEP)
+            .take_while(move |at| *at < to)
+    };
+    // The floor's height at each step of it, from where it begins.
+    let begin = steps(0.0, sign).find(|at| floor(*at, droid).is_some())?;
+    let far = sign.min(begin + MOST);
+    let mut walked: Vec<(f32, f32)> = vec![];
+    let mut height = droid;
+    for at in steps(begin, far).chain([far]) {
+        match floor(at, height) {
+            // A step up or down at most: not through to a floor below.
+            Some(y) if walked.is_empty() || (y - height).abs() < 1.0 => {
+                height = y;
+                walked.push((at, y));
+            }
+            _ => {
+                let back = at - STEP - EDGE;
+                return walked
+                    .iter()
+                    .rev()
+                    .find(|(at, _)| *at <= back)
+                    .or(walked.first())
+                    .copied();
+            }
+        }
+    }
+    walked.last().copied()
 }
 
 /// The spot shown now (the selected character's class), when character
@@ -2494,6 +2562,22 @@ mod origin_tests {
         // No kit saved: the origin's own name.
         t.kit = None;
         assert_eq!(t.row()[6], Value::String("Level 52 Jedi Knight".into()));
+    }
+
+    #[test]
+    fn a_character_stands_on_the_room_s_floor_before_the_droid() {
+        let level = |end: f32| move |at: f32, _: f32| (at <= end).then_some(3.0);
+        // The sign inside the room: there, or 12 metres out.
+        assert_eq!(steps_out(10.1, 3.0, &level(40.0)), Some((10.1, 3.0)));
+        assert_eq!(steps_out(43.0, 3.0, &level(40.0)), Some((12.0, 3.0)));
+        // The floor ends 4 metres out: a metre and a half before that.
+        assert_eq!(steps_out(43.0, 3.0, &level(4.0)), Some((2.5, 3.0)));
+        assert_eq!(steps_out(43.0, 3.0, &level(1.0)), Some((0.0, 3.0)));
+        // The Knight's: the room begins 12 metres past the droid, down
+        // steps to a landing, where they stand.
+        let steps = |at: f32, _: f32| (at >= 12.0).then(|| (5.0 - (at - 12.0) * 0.5).max(2.5));
+        assert_eq!(steps_out(53.0, 6.0, &steps), Some((24.0, 2.5)));
+        assert_eq!(steps_out(53.0, 6.0, &|_, _| None), None);
     }
 
     #[test]
