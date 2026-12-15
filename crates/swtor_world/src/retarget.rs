@@ -291,10 +291,38 @@ fn reanchor_head_and_face_bones(clip: &mut Jba, skeleton: &Model, map: &[Option<
     }
 }
 
+/// Returns true when at least three quarters of `clip`'s bones have near-zero
+/// first-frame translation, matching `viewer::blend::is_additive`.
+fn is_additive(clip: &Jba) -> bool {
+    if clip.bones.is_empty() {
+        return false;
+    }
+    let still = clip
+        .bones
+        .iter()
+        .filter(|b| {
+            b.translations
+                .first()
+                .is_none_or(|t| t.x * t.x + t.y * t.y + t.z * t.z < 1e-6)
+        })
+        .count();
+    still * 4 >= clip.bones.len() * 3
+}
+
 /// [`measure`], then [`retarget`] when the clip does not fit. Always
 /// re-anchors neck, head, and `fc_*` facial bone translations to `skeleton`'s
-/// own rest pose. Returns the fit that was measured, so a caller can log it.
+/// own rest pose. Additive clips (`cineaction.ad_*`) are left untouched so
+/// their zero-offset tracks are not overwritten with rest translations.
 pub fn fit_to(clip: &mut Jba, skeleton: &Model, map: &[Option<usize>]) -> Fit {
+    if is_additive(clip) {
+        return Fit {
+            driven: 0,
+            off: 0,
+            length_ratio: 1.0,
+            off_length_ratio: 1.0,
+            has_leg: false,
+        };
+    }
     let fit = measure(clip, skeleton, map);
     if !fit.fits() {
         retarget(clip, skeleton, map, &fit);
@@ -448,5 +476,24 @@ mod tests {
             later[0].1
         );
         assert!((c.root_motion.translations[1].x - 40.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fit_to_preserves_additive_clip_even_with_outlier_bones() {
+        let offsets = offsets();
+        let model = skeleton(&offsets);
+        let mut c = clip(&offsets, 1.0, 0.0);
+        // Zero all bones except one (80%+ still -> additive), with a non-zero
+        // translation on one bone (like bfanew eye bones in ad_face_* clips).
+        for b in &mut c.bones {
+            for t in &mut b.translations {
+                *t = V3::new(0.0, 0.0, 0.0);
+            }
+        }
+        c.bones[1].translations[0] = V3::new(0.5, 0.5, 0.5);
+        let before = c.clone();
+        let fit = fit_to(&mut c, &model, &map(offsets.len()));
+        assert!(fit.fits());
+        assert_eq!(c, before);
     }
 }

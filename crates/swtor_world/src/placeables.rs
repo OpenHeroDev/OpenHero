@@ -95,6 +95,7 @@ pub fn is_barrier_record(record_name: &str) -> bool {
         || lower.contains("forcefield")
         || lower.contains("phase_wall")
         || lower.contains("story_gate")
+        || lower.contains("lasergate")
 }
 
 /// Returns true when a `plc.` prototype carries loot container fields
@@ -348,8 +349,8 @@ pub fn state_is_closed_for(record_name: &str, state: &str) -> Option<bool> {
             Some(false)
         }
         "closed" | "locked" | "active" => Some(true),
-        "off" if is_barrier_record(record_name) => Some(false),
-        "on" if is_barrier_record(record_name) => Some(true),
+        "off" if is_barrier_record(record_name) || is_door_record(record_name) => Some(false),
+        "on" if is_barrier_record(record_name) || is_door_record(record_name) => Some(true),
         _ => None,
     }
 }
@@ -1118,5 +1119,26 @@ mod tests {
         assert_eq!(state_is_closed_for("plc.door.x", "Active"), Some(true));
         assert_eq!(state_is_closed_for("plc.barrier.x", "On"), Some(true));
         assert_eq!(state_is_closed_for("plc.barrier.x", "Off"), Some(false));
+        assert_eq!(
+            state_is_closed_for(
+                "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge",
+                "On"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            state_is_closed_for(
+                "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge",
+                "Off"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            state_is_closed_for(
+                "plc.location.flashpoint.republic.act_one.capital.object.repship_largedoor_lasergate",
+                "Off"
+            ),
+            Some(false)
+        );
     }
 }

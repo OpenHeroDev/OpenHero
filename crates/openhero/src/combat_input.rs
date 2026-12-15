@@ -4606,11 +4606,28 @@ mod respawn_tests {
             assert!(!g.interactables[0].closed, "{open_state} must open door");
             assert!(!g.interactables[0].restricted);
         }
-        for closed_state in ["Closed", "Active"] {
+        for closed_state in ["Closed", "Active", "On"] {
             apply_state_string_to_interactable(&mut g.interactables[0], closed_state, true);
             assert!(g.interactables[0].closed, "{closed_state} must close door");
             assert!(!g.interactables[0].restricted);
         }
+        let mut lounge_door = play::interact::Interactable {
+            id: 1_000_012,
+            name: "Lounge Door".into(),
+            record: "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge".into(),
+            kind: play::interact::InteractableKind::Door,
+            position: [0.0, 0.0, 0.0],
+            reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            closed: true,
+            restricted: true,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        };
+        apply_state_string_to_interactable(&mut lounge_door, "Off", true);
+        assert!(!lounge_door.closed, "Off must open repship_smalldoor_lounge");
+        assert!(!lounge_door.restricted);
 
         // Locked WITH an unlock script restricts the door; WITHOUT an unlock script it stays openable.
         let can_unlock_0 = crate::area_stream::door_has_unlock_script(

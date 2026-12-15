@@ -1135,13 +1135,7 @@ impl EmitterSim {
             };
             // Facing.
             let (mut r, mut u) = match p.orientation {
-                Orientation::Xyz => {
-                    if self.facing {
-                        (cam_right, cam_up)
-                    } else {
-                        (frame.rot * Vec3::X, frame.rot * Vec3::Y)
-                    }
-                }
+                Orientation::Xyz => (cam_right, cam_up),
                 Orientation::None => {
                     if p.lie_flat {
                         (frame.rot * Vec3::X, frame.rot * Vec3::NEG_Z)
@@ -1184,10 +1178,8 @@ impl EmitterSim {
                 part.uv_rect
             };
             let base = out.positions.len() as u32;
-            let normal = if matches!(p.orientation, Orientation::None)
-                || (!self.facing && matches!(p.orientation, Orientation::Xyz))
-            {
-                let n = if matches!(p.orientation, Orientation::None) && p.lie_flat {
+            let normal = if matches!(p.orientation, Orientation::None) {
+                let n = if p.lie_flat {
                     Vec3::Y
                 } else {
                     Vec3::Z
@@ -2722,6 +2714,67 @@ mod tests {
         assert_eq!(
             r1.positions, r2.positions,
             "non-facing quads must stay in emitter local space regardless of camera rotation"
+        );
+    }
+
+    #[test]
+    fn non_facing_orientation_xyz_billboards_to_camera() {
+        use fmt_swtor::fxparam::ScalarParam;
+        use fmt_swtor::fxparticle::ParticleType;
+        use fmt_swtor::fxspec::Range;
+
+        let mut child = ParticleSpec::default();
+        child.particle_type = ParticleType::BillboardPoint;
+        child.life_span = Some(ScalarParam::Value(Range::fixed(1.0)));
+        child.size_2d = Some(ScalarParam::Value(Range::fixed(0.1)));
+        child.orientation = Orientation::Xyz;
+
+        let mut root = ParticleSpec::default();
+        root.particle_type = ParticleType::BasicEmitter;
+        root.emit_frequency = Some(ScalarParam::Value(Range::fixed(10.0)));
+        root.number_to_emit = 1;
+        root.link_children = true;
+
+        let tree = Arc::new(ParticleTree {
+            path: "test_xyz_non_facing".to_string(),
+            spec: root,
+            child: Some(Arc::new(ParticleTree {
+                path: "test_xyz_non_facing_p".to_string(),
+                spec: child,
+                child: None,
+            })),
+        });
+
+        let mut sim = EmitterSim::new(tree, 0.0, 1, 1.0, [1.0; 4]).with_facing(false);
+        let f = Frame {
+            pos: Vec3::ZERO,
+            rot: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        sim.update(0.1, 0.1, f, Vec3::new(0.0, 0.0, 5.0), false);
+
+        let mut r1 = Ribbon::default();
+        sim.draw(
+            0.1,
+            0.1,
+            f,
+            Vec3::new(0.0, 0.0, 5.0),
+            Quat::IDENTITY,
+            &mut r1,
+        );
+        let mut r2 = Ribbon::default();
+        sim.draw(
+            0.1,
+            0.1,
+            f,
+            Vec3::new(5.0, 0.0, 0.0),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            &mut r2,
+        );
+        assert_eq!(r1.positions.len(), 4);
+        assert_ne!(
+            r1.positions, r2.positions,
+            "Orientation::Xyz quads must billboard toward the camera even when _fxFacing=false"
         );
     }
 

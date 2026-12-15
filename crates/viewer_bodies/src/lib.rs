@@ -870,6 +870,33 @@ fn outfit_assets_cached_with_models(
     assets
 }
 
+/// Returns true when a `hair`-slot part belongs to a Twi'lek lekku mesh or
+/// material, whose `Garment` palette 1 masks the lekku skin rather than hair.
+fn is_twilek_hair_slot(slot: &str, mesh: &str, mat_path: &str) -> bool {
+    slot == "hair"
+        && (mesh.to_ascii_lowercase().contains("twilek")
+            || mat_path.to_ascii_lowercase().contains("twilek"))
+}
+
+/// Builds a `Garment` dye that paints palette 1 of a Twi'lek lekku material
+/// with the character's skin colour or authored `SurfacePalette`.
+fn twilek_lekku_dye(
+    skin: Option<[u8; 3]>,
+    skin_palette: Option<fmt_swtor::mat::SurfacePalette>,
+    hair_dye: Option<viewer::materials::Dye>,
+) -> Option<viewer::materials::Dye> {
+    if let Some(pal) = skin_palette {
+        let primary = skin.unwrap_or([255, 255, 255]);
+        let secondary = hair_dye.map_or(primary, |d| d.1);
+        let pal2 = hair_dye.and_then(|d| d.2).map_or(pal, |p| p[1]);
+        return Some(viewer::materials::Dye(primary, secondary, Some([pal, pal2])));
+    }
+    skin.map(|rgb| {
+        let secondary = hair_dye.map_or(rgb, |d| d.1);
+        viewer::materials::Dye::colours(rgb, secondary)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dress_part_shapes(
     install: &tor_vfs::Install,
@@ -939,6 +966,8 @@ fn dress_part_shapes(
             eye_dye
         } else if bare {
             None
+        } else if path.is_some_and(|p| is_twilek_hair_slot(&part.slot, &part.mesh, p)) {
+            twilek_lekku_dye(skin, skin_palette, part_hair).or(part_dye)
         } else {
             part_dye
         };
@@ -10724,6 +10753,133 @@ mod m1_tests {
         );
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn twilek_hair_slot_garment_tints_lekku_with_skin_color() {
+        fn make_dds_pixels(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+            let mut out = vec![0u8; 128];
+            out[0..4].copy_from_slice(b"DDS ");
+            out[4..8].copy_from_slice(&124u32.to_le_bytes());
+            out[12..16].copy_from_slice(&height.to_le_bytes());
+            out[16..20].copy_from_slice(&width.to_le_bytes());
+            out[76..80].copy_from_slice(&32u32.to_le_bytes());
+            out[88..92].copy_from_slice(&32u32.to_le_bytes());
+            for (i, mask) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+                .iter()
+                .enumerate()
+            {
+                out[92 + i * 4..96 + i * 4].copy_from_slice(&mask.to_le_bytes());
+            }
+            for rgba in pixels {
+                out.extend_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+            }
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!("openhero-twilek-lekku-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("resources/art")).unwrap();
+        let twilek_mat = b"<Material><Derived>Garment</Derived><AlphaMode>None</AlphaMode>\
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\twilek_d</value></input>\
+            <input><semantic>GlossMap</semantic><type>texture</type><value>\\art\\twilek_s</value></input>\
+            <input><semantic>PaletteMap</semantic><type>texture</type><value>\\art\\twilek_pal</value></input>\
+            <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\twilek_pm</value></input>\
+            </Material>";
+        std::fs::write(dir.join("resources/art/hair_twilek_non_a03.mat"), twilek_mat).unwrap();
+        std::fs::write(dir.join("resources/art/band_non_twilek.mat"), twilek_mat).unwrap();
+        std::fs::write(
+            dir.join("resources/art/twilek_d.dds"),
+            make_dds_pixels(2, 1, &[[180, 150, 130, 255], [40, 40, 45, 255]]),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("resources/art/twilek_s.dds"),
+            make_dds_pixels(2, 1, &[[128, 128, 128, 255], [128, 128, 128, 255]]),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("resources/art/twilek_pal.dds"),
+            make_dds_pixels(2, 1, &[[200, 140, 140, 200], [40, 40, 45, 200]]),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("resources/art/twilek_pm.dds"),
+            make_dds_pixels(2, 1, &[[255, 0, 0, 255], [0, 0, 0, 255]]),
+        )
+        .unwrap();
+        let install = tor_vfs::Install::from_loose(&dir).unwrap();
+
+        let twilek_part = viewer::appearance::Part {
+            slot: "hair".into(),
+            model: 1,
+            mesh: "/resources/art/hair_twilek_bfa_non_a03.gr2".into(),
+            material: Some("/resources/art/hair_twilek_non_a03.mat".into()),
+            overrides: vec![],
+            attachments: vec![],
+            skin_group: None,
+        };
+        let band_part = viewer::appearance::Part {
+            slot: "hair".into(),
+            model: 2,
+            mesh: "/resources/art/band.gr2".into(),
+            material: Some("/resources/art/band_non_twilek.mat".into()),
+            overrides: vec![],
+            attachments: vec![],
+            skin_group: None,
+        };
+
+        let mut dyes = std::collections::HashMap::new();
+        dyes.insert(
+            "hair".to_string(),
+            viewer::materials::Dye::colours([60, 50, 40], [20, 20, 20]),
+        );
+        let skin_pal = fmt_swtor::mat::SurfacePalette {
+            hue: 0.45,
+            saturation: 0.7,
+            brightness: -0.1,
+            contrast: 1.0,
+            ..Default::default()
+        };
+
+        let mut dress_bytes = |part: &viewer::appearance::Part| -> Vec<u8> {
+            let mut lib = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+            let mut materials = Assets::<StandardMaterial>::default();
+            let mut images = Assets::<Image>::default();
+            let mut untextured = None;
+            let mut mat_ms = 0.0;
+            let out = dress_part_shapes(
+                &install,
+                part,
+                vec![PieceMesh {
+                    mesh: Handle::default(),
+                    has_skin: true,
+                    group: None,
+                    used_bones: vec![],
+                }],
+                Some([63, 106, 109]),
+                Some(skin_pal),
+                &dyes,
+                &viewer::materials::FaceLayers::default(),
+                &mut lib,
+                &mut materials,
+                &mut images,
+                &mut untextured,
+                &mut mat_ms,
+            );
+            let mat = materials.get(&out.pieces[0].material).unwrap();
+            let tex = mat.base_color_texture.as_ref().unwrap();
+            images.get(tex).unwrap().data.as_ref().unwrap().clone()
+        };
+
+        let twilek_bytes = dress_bytes(&twilek_part);
+        let band_bytes = dress_bytes(&band_part);
+        // Pixel 0 (mask red=255): Twi'lek lekku must be tinted differently from untinted Garment.
+        assert_ne!(&twilek_bytes[0..4], &band_bytes[0..4]);
+        // Pixel 1 (mask=0): unmasked headband must remain untouched.
+        assert_eq!(&twilek_bytes[4..8], &band_bytes[4..8]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
