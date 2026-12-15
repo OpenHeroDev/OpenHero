@@ -3925,7 +3925,7 @@ pub(crate) fn sync(
 ) {
     let g = &mut *game;
     let moving = g.movement != (0.0, 0.0);
-    if g.talk.is_none() && !g.steered {
+    if g.talk.is_none() && !g.steered && !g.creating {
         if g.rig.character_follows(moving) && g.rig.mode == Mode::Action {
             g.facing = g.rig.yaw;
         } else if moving {

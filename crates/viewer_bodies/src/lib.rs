@@ -8112,13 +8112,33 @@ fn drive_weapon_fx(
     );
 }
 
+/// Whether a driven body's lightsaber blades should be lit right now.
+///
+/// Outside a conversation, `DrawnForShow` (such as on the character creator's
+/// Origin page) keeps the blades lit alongside the combat stance.
+fn driven_saber_lit(
+    stance: swtor_world::clipset::Stance,
+    dead: bool,
+    for_show: bool,
+) -> bool {
+    for_show || (matches!(stance, swtor_world::clipset::Stance::Combat(_)) && !dead)
+}
+
+/// Whether `holster_weapons` owns weapon FX and stowing for this body.
+///
+/// Driven bodies outside conversations are owned exclusively by `stow_weapons`
+/// and `saber_blades` so the two systems never fight over `DrawnForShow`.
+fn holster_owns_body(fights: bool, talking: bool) -> bool {
+    !fights || talking
+}
+
 /// Drives a body's weapon `.fxspec` (such as `all_lightsaber_dynamic`) on
 /// combat draw and stow. Conversations keep their own weapon handling.
 pub fn saber_blades(
     mut commands: Commands,
     game: Res<Game>,
     install: Option<Res<SharedInstall>>,
-    bodies: Query<(&SkinnedBody, Option<&fx::FxId>, &driven::Driven)>,
+    bodies: Query<(&SkinnedBody, Option<&fx::FxId>, &driven::Driven, Has<DrawnForShow>)>,
     mut anchors: Query<&mut driven::WeaponFxAnchor>,
 ) {
     if game.talk.is_some() {
@@ -8128,9 +8148,8 @@ pub fn saber_blades(
         return;
     };
     let hue_table = fx::hue_table(&install.0);
-    for (body, fx_id, d) in &bodies {
-        let on = matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
-            && !d.driver.dead();
+    for (body, fx_id, d, for_show) in &bodies {
+        let on = driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show);
         let caster = fx_id.map_or(EntityId(0), |f| f.0);
         for piece in &body.melee_pieces {
             if let Ok(mut anchor) = anchors.get_mut(*piece) {
@@ -8273,7 +8292,7 @@ pub fn holster_weapons(
     let talking = game.talk.is_some();
     let hue_table = install.as_ref().map(|i| fx::hue_table(&i.0));
     for (mut body, fx_id, fights, shown, for_show) in &mut bodies {
-        if fights && !talking && !for_show {
+        if !holster_owns_body(fights, talking) {
             continue;
         }
         let in_hand = for_show || (talking && body.weapon_drawn);
@@ -10808,7 +10827,9 @@ mod m1_tests {
             make_dds_pixels(2, 1, &[[255, 0, 0, 255], [0, 0, 0, 255]]),
         )
         .unwrap();
-        let install = tor_vfs::Install::from_loose(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let mut install = tor_vfs::Install::open(&dir).unwrap();
+        install.set_override_dir(Some(dir.clone()));
 
         let twilek_part = viewer::appearance::Part {
             slot: "hair".into(),
@@ -11372,5 +11393,25 @@ mod m1_tests {
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn drawn_for_show_ownership_between_saber_blades_and_holster_weapons() {
+        use swtor_world::clipset::{Stance, Weapon};
+
+        // Driven + DrawnForShow outside conversation: saber_blades lights, holster_weapons skips.
+        assert!(driven_saber_lit(Stance::Normal, false, true));
+        assert!(!holster_owns_body(true, false));
+
+        // Driven without DrawnForShow outside conversation and not in combat: saber_blades extinguishes, holster_weapons skips.
+        assert!(!driven_saber_lit(Stance::Normal, false, false));
+        assert!(driven_saber_lit(Stance::Combat(Weapon::Saber), false, false));
+        assert!(!holster_owns_body(true, false));
+
+        // Driven during conversation: holster_weapons owns it (saber_blades returns early on game.talk.is_some()).
+        assert!(holster_owns_body(true, true));
+
+        // Non-driven + DrawnForShow: holster_weapons owns it.
+        assert!(holster_owns_body(false, false));
     }
 }

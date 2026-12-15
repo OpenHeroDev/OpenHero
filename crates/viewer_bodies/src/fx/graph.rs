@@ -1280,6 +1280,14 @@ pub fn step_fx_instances(
         {
             destroy_now = true;
         }
+        // An effect bound to a target entity (such as a weapon anchor) has no
+        // finite lifetime of its own, so tear it down once that entity is gone.
+        if let Some(anchor) = inst.target_entity
+            && prev_age > 0.0
+            && places.get(anchor).is_err()
+        {
+            destroy_now = true;
+        }
         if destroy_now || inst.age >= inst.max_age {
             super::appearance::remove_instance(
                 &mut commands,
@@ -3138,6 +3146,104 @@ mod timer_tests {
         assert!(
             (shared_spec.transformers[0].duration - 99.0).abs() < 1e-4,
             "shared ResolvedFx was mutated!"
+        );
+    }
+
+    #[test]
+    fn step_fx_instances_destroys_orphaned_target_entity_fx() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(Assets::<Image>::default());
+
+        let anchor = world.spawn(GlobalTransform::IDENTITY).id();
+        let spec = Arc::new(ResolvedFx::default());
+        let inst_ent = world
+            .spawn(FxInstance {
+                spec: Arc::clone(&spec),
+                owner_caster: EntityId(1),
+                caster: EntityId(1),
+                target: Some(EntityId(1)),
+                extra_targets: Vec::new(),
+                ability: AbilityId(0),
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: None,
+                ground_pos: None,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: true,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                effect_scale: Vec3::ONE,
+                target_bone_override: None,
+                target_entity: Some(anchor),
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                nodes: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names: Vec::new(),
+                events: Vec::new(),
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                overrides: FxInstanceOverrides::default(),
+            })
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_fx_instances);
+
+        for _ in 0..2 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(&mut world);
+            assert!(
+                world.get::<FxInstance>(inst_ent).is_some(),
+                "instance must stay alive while anchor exists"
+            );
+        }
+
+        world.entity_mut(anchor).despawn();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+        schedule.run(&mut world);
+
+        assert!(
+            world.get::<FxInstance>(inst_ent).is_none(),
+            "orphaned target_entity FxInstance must be despawned"
         );
     }
 }
