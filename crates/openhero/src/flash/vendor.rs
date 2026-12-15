@@ -967,6 +967,7 @@ mod tests {
                 equip_slot: Some(inventory_ui::SLOT_CHEST),
                 stack_count: 1,
                 is_consumable: false,
+                weapon: None,
             },
             buy_price,
             sell_value,

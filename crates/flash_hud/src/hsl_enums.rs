@@ -50,6 +50,14 @@ pub const ICONBUTTONID_TYPE_ABILITY: f64 = 4.0;
 pub const ICONBUTTONID_TYPE_EFFECT: f64 = 5.0;
 pub const ICONBUTTONID_TYPE_ITEM: f64 = 6.0;
 
+/// The numbers of the stats an item's tooltip lists first (`CBTDAMAGEMAX`,
+/// `CBTDAMAGEMIN`, `RTG_ARMOR`, `CBT_MELEE_GLANCE_*`).
+pub const CBT_DAMAGE_MAX: u32 = 12;
+pub const CBT_DAMAGE_MIN: u32 = 13;
+pub const RTG_ARMOR: u32 = 48;
+pub const CBT_MELEE_GLANCE_CHANCE: u32 = 118;
+pub const CBT_MELEE_GLANCE_ABSORB: u32 = 119;
+
 /// Combat cast-end outcome enums (`CBT_OUTCOME_*`).
 pub const CBT_OUTCOME_STOP_CAST: f64 = 2.0;
 pub const CBT_OUTCOME_CANCELLED: f64 = 4.0;

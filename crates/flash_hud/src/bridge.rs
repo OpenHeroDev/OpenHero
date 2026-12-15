@@ -100,7 +100,6 @@ pub const FORWARDED: &[&str] = &[
     "cmdToggleDisciplinesWindow",
     "cmdToggleAbilitiesWindow",
     "cmdToggleShipSheet",
-    "cmdToggleCrewSkillWindow",
     "cmdToggleCrewSkillsWindow",
     "cmdToggleGalaxyMapWindow",
     "cmdInventoryWindowOpened",
@@ -162,20 +161,6 @@ impl Bridge {
             "getsGUIColorTable" => {
                 let colours = self.colours.get_or_insert_with(|| self.game.colour_table());
                 Value::List(colours.iter().cloned().map(Value::String).collect())
-            }
-            // The target frame reads `parseInt("0x" + this)` for its level's
-            // colour: a hex colour from the colour table.
-            "getsRelativeLevelColorToTarget" => {
-                let name = crate::game::relative_level_colour_name(
-                    self.game.target_level_gap().unwrap_or(0),
-                );
-                let colours = self.colours.get_or_insert_with(|| self.game.colour_table());
-                let hex = colours
-                    .chunks(2)
-                    .find(|p| p[0] == name)
-                    .and_then(|p| p.get(1).cloned())
-                    .unwrap_or_else(|| "F7F55A".to_string());
-                Value::String(hex)
             }
             "guiIsPreferencesWindowEnabled" => Value::Bool(true),
             "guiIsVendorEnabled" => Value::Bool(self.game.vendor_open()),
@@ -277,12 +262,6 @@ impl Bridge {
                 .map_or(Value::Undefined, |m| m.journal_details_value()),
             "getsQuestCanAbandon" => Value::Bool(true),
             "getsQuestCanReset" => Value::Bool(false),
-            // `JournalTop.populateDifficultyDropDown`: the drop-down shows
-            // `difficulty - 1`, so 0 left it blank; a mission is played at
-            // story difficulty.
-            "getsScaledQuestDifficultyForMember" => {
-                Value::Number(crate::hsl_enums::QST_DIFFICULTY_STORY)
-            }
             "getsQuestRelativeDifficulty" => Value::Number(0.0),
             "getsQuestTimer" => Value::Number(0.0),
             // World Map (`HudWorldMap.getMapInfoText` / `getMapPageName`).

@@ -11,7 +11,7 @@
 # the inset is where the alpha stops being the border's own value and starts
 # being the inside. They are in the decoded picture's texels, which is what
 # Bevy holds: `dds::read_capped` halves anything over 1024 texels a side and
-# the widget atlas is 1024 by 512, so it arrives at its own size.
+# the widget atlases are 1024 a side, so they arrive at their own size.
 #
 # `tile` after the four numbers makes the sides repeat rather than stretch,
 # for art whose edge is a pattern; the middle always stretches. No row uses
@@ -21,12 +21,9 @@
 # to 519 by 708, so the game itself treats it as a nine-slice plate.
 window.body   9 9 9 9
 
-# A list row: the hollow cell `LeaderboardShortDataGridItem` draws, and the
-# solid bar `bwaui_layout_log_story` draws a log line in.
-row.grid      4 4 4 4
+# A list row: the solid bar `bwaui_layout_log_story` draws a log line in.
 row.strip     6 6 6 6
 
 # Buttons: the plate `bwaui_character_server_select_buttonbar` draws its
-# buttons from, and the three-slot frame `btnWithIcon` names.
+# buttons from.
 btn.frame     9 9 9 9
-btn.icon.frame 9 9 9 9

@@ -1,5 +1,6 @@
-//! Binary-verified `as.InvokeFunctions` methods that mutate `as.Variables*`
-//! state before dispatching to `m_invokes` (extracted from `ui_hud.swf`).
+//! The `as.InvokeFunctions` methods that set state before they dispatch to
+//! `m_invokes`: `as.Variables*`, or for `onChangedTargetId` the target that
+//! `onChangedTargetLevel` writes to.
 //!
 //! Calling these through `as.Invokes.dispatchInvokeEvent` skips the
 //! `as.VariablesPlayer` / `as.VariablesTarget` updates; routing them through
@@ -31,6 +32,7 @@ pub fn mutates_variables(name: &str) -> bool {
             | "onChangedSoloHighestElo"
             | "onChangedSoloLosses"
             | "onChangedSoloWins"
+            | "onChangedTargetId"
             | "onChangedTotalPVPWins"
             | "onCompanionQuickbarToggle"
             | "onGroupPvPChallengeCreateStateDataUpdated"

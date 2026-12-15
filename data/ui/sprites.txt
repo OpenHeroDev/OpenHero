@@ -1,55 +1,37 @@
-# The interface's sprites, cut at the movies' own rectangles.
+# The interface's sprites, cut where the movies cut them.
 #
-# Each line is `name hash x y width height`: the rectangle is cut from the
-# picture the hash names, in that picture's own texels. A name is what the HUD
-# asks for, and the rectangle is what a Scaleform movie cuts, so a widget drawn
-# from this table is drawn at the game's own coordinates rather than at a
-# guess about where the art sits.
-#
-# The line below comes from `tor gfx bwaui_lib_textboxes --layout`, which prints
-# `cut 491,194 28x28` for `bwa_uitexture_41.dds`, drawn on the movie's stage at
-# 34,27. `tor gfx --link` joins that picture name to hash 321332dba40eb4d8,
-# the only 1024 by 512 picture in the interface archives. The crop is the
-# rounded frame the movie draws there.
-# The rows below are the widget atlas's own cuts, read from the movies that
-# draw them rather than guessed at. Every rectangle is on `bwa_uitexture_41.dds`,
-# the 1024 by 512 atlas that `tor gfx --layout` links to
-# `321332dba40eb4d8`, and the movie named in each comment is the one that
-# cut it there.
+# Each line is `name movie part`. The name is what the HUD asks for, and the
+# part is what the movie calls the piece: a symbol it exports (`hueable`), or
+# the size of a cut it places (`27x27`) when it exports none. Which atlas
+# holds a piece and where is read from the movie when the HUD loads, because a
+# game update packs the atlases anew (`tor gfx <movie> --layout` prints both).
+# A widget drawn from this table is drawn from the game's own arithmetic
+# rather than a guess about where the art sits.
 #
 # A window body: `bwaui_alliance_window` stretches this 27 by 27 cut across
 # 519 by 708, and `slices.txt` gives it nine-slice insets so ours can do the
 # same at any size.
-window.body 321332dba40eb4d8 629 254 27 27
+window.body bwaui_alliance_window 27x27
 
-# A row: the hollow cell `bwaui_leaderboard` names
-# `LeaderboardShortDataGridItem`, and the solid bar `bwaui_layout_log_story`
-# draws a log line in.
-row.grid 321332dba40eb4d8 0 283 559 24
-row.strip 321332dba40eb4d8 181 100 170 30
+# A row: the solid bar `bwaui_layout_log_story` draws a log line in.
+row.strip bwaui_layout_log_story 170x30
 
-# Buttons: the plate `bwaui_character_server_select_buttonbar` draws every
-# button from, the three-slot frame `bwaui_activities_window` names
-# `btnWithIcon`, and the face `bwaui_pull_down` names
-# `PullDownCharacterSheet`.
-btn.frame 321332dba40eb4d8 650 132 84 28
-btn.icon.frame 321332dba40eb4d8 585 100 82 30
-btn.pulldown 321332dba40eb4d8 714 254 25 25
+# The button plate `bwaui_character_server_select_buttonbar` draws every
+# button from.
+btn.frame bwaui_character_server_select_buttonbar 84x28
 
-# The tab `bwaui_guildperk_tab` names `guildPerkTab`: a plate that comes to
-# a point, which is what the window puts beside the row the cursor is on.
-tab.point 321332dba40eb4d8 398 164 33 28
+# The red warning triangle `bwaui_guildperk_tab` draws, beside the row the
+# cursor is on here.
+tab.point bwaui_guildperk_tab 33x28
 
-slot.frame 321332dba40eb4d8 491 194 28 28
+# The rounded frame of a text box, around an ability slot here.
+slot.frame bwaui_lib_textboxes 28x28
 
 # The player frame's own parts. The portrait ring is the 151 by 144 metal
-# frame `bwaui_portrait` draws at sprite 44, around the 128 by 127 portrait
-# disc that the same movie cuts from the class icons. The bars are the named
+# frame `bwaui_portrait` draws around the portrait. The bars are the named
 # regions of `bwaui_bars`: `greenLabeled` is the health fill, and `hueable` is
-# the white strip the bar component tints, since `bwaui_as3_bars` multiplies
-# a colour onto its art rather than drawing a coloured strip per class. The
-# fills are cut at their own sizes, which are the sizes the game draws them
-# at on a 1920 by 1080 screen.
-frame.portrait cf6366d79f33fc1a 768 0 151 144
-bar.health 69508de17db06280 514 1011 185 6
-bar.hueable 0a2f83a8cdced424 993 991 16 8
+# the white strip the bar component tints, since it multiplies a colour onto
+# its art rather than drawing a coloured strip per class.
+frame.portrait bwaui_portrait 151x144
+bar.health bwaui_bars greenLabeled
+bar.hueable bwaui_bars hueable
