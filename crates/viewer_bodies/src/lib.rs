@@ -10811,7 +10811,7 @@ mod m1_tests {
             <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\twilek_pm</value></input>\
             </Material>";
         std::fs::write(dir.join("resources/art/hair_twilek_non_a03.mat"), twilek_mat).unwrap();
-        std::fs::write(dir.join("resources/art/band_non_twilek.mat"), twilek_mat).unwrap();
+        std::fs::write(dir.join("resources/art/band_plain.mat"), twilek_mat).unwrap();
         std::fs::write(
             dir.join("resources/art/twilek_d.dds"),
             make_dds_pixels(2, 1, &[[180, 150, 130, 255], [40, 40, 45, 255]]),
@@ -10849,7 +10849,7 @@ mod m1_tests {
             slot: "hair".into(),
             model: 2,
             mesh: "/resources/art/band.gr2".into(),
-            material: Some("/resources/art/band_non_twilek.mat".into()),
+            material: Some("/resources/art/band_plain.mat".into()),
             overrides: vec![],
             attachments: vec![],
             skin_group: None,

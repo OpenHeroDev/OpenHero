@@ -1149,8 +1149,24 @@ pub(crate) mod alloc_counter {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-    unsafe extern "C" {
-        fn pthread_self() -> usize;
+    /// The current thread's id, read without TLS lazy init or allocation.
+    #[cfg(not(windows))]
+    fn thread_id() -> u64 {
+        unsafe extern "C" {
+            fn pthread_self() -> usize;
+        }
+        // SAFETY: `pthread_self` has no preconditions and never allocates.
+        unsafe { pthread_self() as u64 }
+    }
+
+    /// The current thread's id, read without TLS lazy init or allocation.
+    #[cfg(windows)]
+    fn thread_id() -> u64 {
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        // SAFETY: `GetCurrentThreadId` has no preconditions and never allocates.
+        u64::from(unsafe { GetCurrentThreadId() })
     }
 
     struct CountingAlloc;
@@ -1170,9 +1186,7 @@ pub(crate) mod alloc_counter {
         if !ACTIVE.load(Ordering::Relaxed) {
             return false;
         }
-        // SAFETY: `pthread_self` reads the current thread ID without TLS lazy init or allocation.
-        let tid = unsafe { pthread_self() as u64 };
-        OWNER_TID.load(Ordering::Relaxed) == tid
+        OWNER_TID.load(Ordering::Relaxed) == thread_id()
     }
 
     unsafe impl GlobalAlloc for CountingAlloc {
@@ -1207,9 +1221,7 @@ pub(crate) mod alloc_counter {
 
     pub(crate) fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize, usize) {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: `pthread_self` has no preconditions and never allocates.
-        let tid = unsafe { pthread_self() as u64 };
-        OWNER_TID.store(tid, Ordering::SeqCst);
+        OWNER_TID.store(thread_id(), Ordering::SeqCst);
         ALLOC_COUNT.store(0, Ordering::SeqCst);
         REALLOC_COUNT.store(0, Ordering::SeqCst);
         ALLOC_BYTES.store(0, Ordering::SeqCst);
