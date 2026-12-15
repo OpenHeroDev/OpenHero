@@ -20,8 +20,8 @@ row.strip bwaui_layout_log_story 170x30
 # button from.
 btn.frame bwaui_character_server_select_buttonbar 84x28
 
-# The tab `bwaui_guildperk_tab` puts beside the row the cursor is on: a plate
-# that comes to a point.
+# The red warning triangle `bwaui_guildperk_tab` draws, beside the row the
+# cursor is on here.
 tab.point bwaui_guildperk_tab 33x28
 
 # The rounded frame of a text box, around an ability slot here.
