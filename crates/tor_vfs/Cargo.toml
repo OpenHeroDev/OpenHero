@@ -9,5 +9,5 @@ publish.workspace = true
 [dependencies]
 miniz_oxide.workspace = true
 memmap2.workspace = true
-ruzstd.workspace = true
+zstd.workspace = true
 store.workspace = true

@@ -159,14 +159,9 @@ impl Node<'_> {
             return Ok(std::borrow::Cow::Borrowed(self.raw));
         }
         if self.raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-            use std::io::Read;
-            let mut decoder = ruzstd::decoding::StreamingDecoder::new(self.raw)
-                .map_err(|e| Error::Inflate(format!("zstd: {e}")))?;
-            let mut out = Vec::with_capacity(self.raw.len().saturating_mul(2));
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|e| Error::Inflate(format!("zstd: {e}")))?;
-            return Ok(std::borrow::Cow::Owned(out));
+            return crate::unzstd(self.raw, usize::MAX)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|e| Error::Inflate(format!("zstd: {e}")));
         }
         miniz_oxide::inflate::decompress_to_vec_zlib(self.raw)
             .map(std::borrow::Cow::Owned)

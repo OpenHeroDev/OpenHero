@@ -550,16 +550,8 @@ fn strip_bounds(stream: &[u8], header: usize, indices: usize) -> Vec<usize> {
 /// The blob's compressed stream, zlib or zstd, as its own magic says.
 fn inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
     if raw.starts_with(&ZSTD_MAGIC) {
-        use std::io::Read;
-        let mut decoder = ruzstd::decoding::StreamingDecoder::new(raw)
-            .map_err(|e| Error::Inflate(format!("zstd: {e}")))?;
-        let mut out = Vec::new();
-        decoder
-            .by_ref()
-            .take(MAX_DECOMPRESSED as u64)
-            .read_to_end(&mut out)
-            .map_err(|e| Error::Inflate(format!("zstd: {e}")))?;
-        return Ok(out);
+        return crate::unzstd(raw, MAX_DECOMPRESSED)
+            .map_err(|e| Error::Inflate(format!("zstd: {e}")));
     }
     miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, MAX_DECOMPRESSED)
         .map_err(|e| Error::Inflate(format!("{e:?}")))
@@ -622,10 +614,7 @@ mod tests {
     #[test]
     fn reads_a_zstd_tile() {
         let stream = tile_stream([0.0; 9]);
-        let z = ruzstd::encoding::compress_to_vec(
-            &stream[..],
-            ruzstd::encoding::CompressionLevel::Fastest,
-        );
+        let z = zstd::bulk::compress(&stream, 1).unwrap();
         let tile = read(&z).unwrap();
         assert_eq!(tile.samples.len(), 9);
         assert_eq!(tile.triangles.len(), 2);
