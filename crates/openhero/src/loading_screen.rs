@@ -7,6 +7,8 @@
 //! (`tor gfx bwaui_loading_screen --layout` lists every cut). The movie
 //! itself is not run: its script needs the game's loading callbacks. The
 //! pieces are placed where its layout puts them, scaled with the window.
+//! Which atlas holds a piece, and where, is read from the movie: a game
+//! update packs the atlases anew.
 
 use bevy::prelude::*;
 
@@ -21,14 +23,43 @@ const TIP_LINE_HEIGHT: f32 = 1.486;
 /// The stage the pieces are laid out on.
 const STAGE: (f32, f32) = (1600.0, 1200.0);
 
-/// One cut: atlas, its rectangle there (x, y, w, h), where it goes on the
-/// stage (x, y, w, h), and whether it is mirrored across and down.
+/// One piece: where the movie puts it on the stage (x, y, w, h), which tells
+/// it from the movie's others, where it goes on ours, and whether it is
+/// mirrored across and down.
 struct Cut {
-    atlas: &'static str,
-    from: [f32; 4],
+    movie: [f32; 4],
     to: [f32; 4],
     flip: (bool, bool),
 }
+
+/// The movie with the screen's pieces.
+const MOVIE: &str = "/resources/gfx/gfx_production/bwaui_loading_screen.gfx";
+
+/// A piece's atlas file and its rectangle there.
+type Source = (String, Rect);
+
+/// Where each of the movie's pieces is cut from.
+fn read_movie(install: &tor_vfs::Install) -> Option<fmt_swtor::gfx::Movie> {
+    let bytes = install.read(MOVIE)?.ok()?;
+    fmt_swtor::gfx::read(&bytes).ok()
+}
+
+/// The atlas and the rectangle `movie` cuts the piece it puts at `stage`
+/// from; `None` when it puts nothing there (within two pixels).
+fn source_of(movie: &fmt_swtor::gfx::Movie, stage: [f32; 4]) -> Option<Source> {
+    let cut = movie.cuts.iter().find(|c| {
+        [c.stage.x, c.stage.y, c.stage.width, c.stage.height]
+            .iter()
+            .zip(stage)
+            .all(|(a, b)| (a - b).abs() <= 2.0)
+    })?;
+    let from = cut.source.rounded();
+    let rect = Rect::new(from.x, from.y, from.x + from.width, from.y + from.height);
+    Some((movie.image_of(cut)?.file.clone(), rect))
+}
+
+/// Where the movie puts the frame's strip, its top left.
+const STRIP: [f32; 4] = [-1.0, 227.0, 801.0, 51.0];
 
 /// The movie's frame: one 800-wide strip cut, laid four times, mirrored, to
 /// run the picture's full width along its top and its bottom (as the game
@@ -37,33 +68,28 @@ const CUTS: &[Cut] = &[
     // The halves overlap at the middle: the strip's inner end thins out,
     // and laid edge to edge they left a gap the game's frame does not have.
     Cut {
-        atlas: "bwa_uitexture_58",
-        from: [0.0, 973.0, 800.0, 51.0],
+        movie: STRIP,
         to: [0.0, 227.0, 820.0, 51.0],
         flip: (false, false),
     },
     Cut {
-        atlas: "bwa_uitexture_58",
-        from: [0.0, 973.0, 800.0, 51.0],
+        movie: STRIP,
         to: [780.0, 227.0, 820.0, 51.0],
         flip: (true, false),
     },
     Cut {
-        atlas: "bwa_uitexture_58",
-        from: [0.0, 973.0, 800.0, 51.0],
+        movie: STRIP,
         to: [0.0, 922.0, 820.0, 51.0],
         flip: (false, true),
     },
     Cut {
-        atlas: "bwa_uitexture_58",
-        from: [0.0, 973.0, 800.0, 51.0],
+        movie: STRIP,
         to: [780.0, 922.0, 820.0, 51.0],
         flip: (true, true),
     },
     // Header.
     Cut {
-        atlas: "bwa_uitexture_42",
-        from: [0.0, 390.0, 587.0, 190.0],
+        movie: [501.0, 21.0, 586.0, 190.0],
         to: [501.0, 21.0, 586.0, 190.0],
         flip: (false, false),
     },
@@ -71,29 +97,25 @@ const CUTS: &[Cut] = &[
 
 /// The spinner's ring, turned while the screen is up.
 const SPINNER: Cut = Cut {
-    atlas: "bwa_uitexture_40",
-    from: [945.0, 179.0, 77.0, 77.0],
+    movie: [1473.0, 1088.0, 77.0, 77.0],
     to: [1473.0, 1088.0, 77.0, 77.0],
     flip: (false, false),
 };
 /// The spinner's still layers: its glow behind the ring and the emblem in
 /// its middle (the movie's three spinner cuts, only the ring turning).
 const SPINNER_GLOW: Cut = Cut {
-    atlas: "bwa_uitexture_23",
-    from: [868.0, 927.0, 97.0, 97.0],
+    movie: [1463.0, 1078.0, 97.0, 97.0],
     to: [1463.0, 1078.0, 97.0, 97.0],
     flip: (false, false),
 };
 const SPINNER_EMBLEM: Cut = Cut {
-    atlas: "bwa_uitexture_3",
-    from: [43.0, 177.0, 41.0, 41.0],
+    movie: [1491.0, 1106.0, 41.0, 41.0],
     to: [1491.0, 1106.0, 41.0, 41.0],
     flip: (false, false),
 };
 /// The bar's fill, stretched to the bar's progress.
 const BAR_FILL: Cut = Cut {
-    atlas: "bwa_uitexture_63",
-    from: [733.0, 454.0, 262.0, 10.0],
+    movie: [454.0, 1156.0, 262.0, 10.0],
     to: [453.0, 1167.0, 703.0, 8.0],
     flip: (false, false),
 };
@@ -197,18 +219,28 @@ pub fn dress(
             nameplate.is_some()
         );
     }
-    let mut atlases: std::collections::HashMap<&str, Option<Handle<Image>>> = Default::default();
-    let mut atlas_for = |name: &'static str, images: &mut Assets<Image>| {
-        atlases
-            .entry(name)
-            .or_insert_with(|| {
+    let movie = read_movie(&install);
+    if movie.is_none() {
+        warn!("loading screen: {MOVIE} did not read; its frame is left out");
+    }
+    let mut atlases: std::collections::HashMap<String, Option<Handle<Image>>> = Default::default();
+    // A piece's atlas and its rectangle there.
+    let mut source_for = |cut: &Cut, images: &mut Assets<Image>| {
+        let Some((file, rect)) = source_of(movie.as_ref()?, cut.movie) else {
+            warn!("loading screen: the movie has no piece at {:?}", cut.movie);
+            return None;
+        };
+        let atlas = atlases
+            .entry(file)
+            .or_insert_with_key(|file| {
                 picture(
                     &install,
-                    &format!("/resources/gfx/gfx_production/{name}.dds"),
+                    &format!("/resources/gfx/gfx_production/{file}"),
                     images,
                 )
             })
-            .clone()
+            .clone()?;
+        Some((atlas, rect))
     };
     // The old text moves onto the stage, under the picture.
     for child in children.iter() {
@@ -251,10 +283,9 @@ pub fn dress(
                 .id(),
         );
     }
-    let cut_node = |cut: &Cut, atlas: Handle<Image>| {
-        let [x, y, w, h] = cut.from;
+    let cut_node = |cut: &Cut, (atlas, rect): (Handle<Image>, Rect)| {
         let mut node = ImageNode::new(atlas);
-        node.rect = Some(Rect::new(x, y, x + w, y + h));
+        node.rect = Some(rect);
         node.flip_x = cut.flip.0;
         node.flip_y = cut.flip.1;
         // Fill the box: the default keeps the cut's own shape and centres
@@ -263,10 +294,10 @@ pub fn dress(
         node
     };
     for cut in CUTS {
-        let Some(atlas) = atlas_for(cut.atlas, &mut images) else {
+        let Some(source) = source_for(cut, &mut images) else {
             continue;
         };
-        pieces.push(commands.spawn((place(cut.to), cut_node(cut, atlas))).id());
+        pieces.push(commands.spawn((place(cut.to), cut_node(cut, source))).id());
     }
     // The tip panel: dark, with a thin teal edge, as the game draws it.
     pieces.push(
@@ -309,42 +340,42 @@ pub fn dress(
             ))
             .id(),
     );
-    if let Some(atlas) = atlas_for(BAR_FILL.atlas, &mut images) {
+    if let Some(source) = source_for(&BAR_FILL, &mut images) {
         let mut node = place(BAR_FILL.to);
         node.width = Val::Percent(0.0);
         pieces.push(
             commands
                 .spawn((
                     node,
-                    cut_node(&BAR_FILL, atlas),
+                    cut_node(&BAR_FILL, source),
                     Progress(std::time::Instant::now()),
                 ))
                 .id(),
         );
     }
-    if let Some(atlas) = atlas_for(SPINNER_GLOW.atlas, &mut images) {
+    if let Some(source) = source_for(&SPINNER_GLOW, &mut images) {
         pieces.push(
             commands
-                .spawn((place(SPINNER_GLOW.to), cut_node(&SPINNER_GLOW, atlas)))
+                .spawn((place(SPINNER_GLOW.to), cut_node(&SPINNER_GLOW, source)))
                 .id(),
         );
     }
-    if let Some(atlas) = atlas_for(SPINNER.atlas, &mut images) {
+    if let Some(source) = source_for(&SPINNER, &mut images) {
         pieces.push(
             commands
                 .spawn((
                     place(SPINNER.to),
-                    cut_node(&SPINNER, atlas),
+                    cut_node(&SPINNER, source),
                     UiTransform::IDENTITY,
                     Spin,
                 ))
                 .id(),
         );
     }
-    if let Some(atlas) = atlas_for(SPINNER_EMBLEM.atlas, &mut images) {
+    if let Some(source) = source_for(&SPINNER_EMBLEM, &mut images) {
         pieces.push(
             commands
-                .spawn((place(SPINNER_EMBLEM.to), cut_node(&SPINNER_EMBLEM, atlas)))
+                .spawn((place(SPINNER_EMBLEM.to), cut_node(&SPINNER_EMBLEM, source)))
                 .id(),
         );
     }
@@ -406,5 +437,39 @@ pub fn animate(
     }
     for mut spin in &mut spinners {
         spin.rotation *= Rot2::radians(time.delta_secs() * 2.5);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every piece is in the install's own movie, on an atlas that reads and
+    /// holds its rectangle.
+    #[test]
+    fn the_movie_places_every_piece() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let movie = read_movie(&install).expect("the loading screen's movie");
+        let pieces = CUTS
+            .iter()
+            .chain([&SPINNER, &SPINNER_GLOW, &SPINNER_EMBLEM, &BAR_FILL]);
+        for cut in pieces {
+            let (file, rect) = source_of(&movie, cut.movie)
+                .unwrap_or_else(|| panic!("no piece at {:?}", cut.movie));
+            let bytes = install
+                .read(&format!("/resources/gfx/gfx_production/{file}"))
+                .unwrap_or_else(|| panic!("no {file}"))
+                .expect("read the atlas");
+            let atlas = fmt_swtor::dds::read(&bytes).expect("decode the atlas");
+            assert!(rect.width() > 0.0 && rect.height() > 0.0);
+            assert!(
+                rect.max.x <= atlas.width as f32 && rect.max.y <= atlas.height as f32,
+                "{file}: {rect:?} is outside it"
+            );
+        }
     }
 }
