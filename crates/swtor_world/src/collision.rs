@@ -695,10 +695,15 @@ impl Collision {
                     return true;
                 }
                 // Clip query to the instance's finite world bounds before
-                // inverse-transforming so queries with `-inf` Y stay finite.
+                // inverse-transforming so queries with `-inf` Y stay finite,
+                // and pad slightly so large world-space origins (e.g. 700..5000 m)
+                // cannot round flat local triangles outside `local_query`.
                 let clipped = query.intersect(&inst.bounds);
-                let local_query =
+                let mut local_query =
                     clipped.inverse_transform(inst.origin, inst.inv_turn, inst.inv_scale);
+                let pad = V3::new(1e-3, 1e-3, 1e-3);
+                local_query.min = local_query.min - pad;
+                local_query.max = local_query.max + pad;
                 let model = &self.models[inst.model_idx as usize];
                 model.bvh.visit_aabb(&local_query, |tri_idx| {
                     let local_tri = model.tris[tri_idx];
@@ -2649,5 +2654,66 @@ mod tests {
             CAMERA_COLLISION_RADIUS,
         );
         assert!(above.eye.y > 4.9, "terrain stops a camera above it: {above:?}");
+    }
+
+    #[test]
+    fn flat_floor_at_large_world_origin_stays_solid() {
+        use fmt_swtor::gr2::{Bounds, Kind, Mesh, Model, Vertex};
+
+        let v = |x: f32, y: f32, z: f32| Vertex {
+            position: [x * 0.1, y * 0.1, z * 0.1],
+            normal: [0.0, 1.0, 0.0],
+            uv: [[0.0, 0.0]; 3],
+            tangent: [0.0; 4],
+            bones: [0; 4],
+            weights: [0.0; 4],
+        };
+        let model = Arc::new(Model {
+            kind: Kind::Model,
+            meshes: vec![Mesh {
+                name: "floor".into(),
+                vertices: vec![
+                    v(-16.0, -3e-7, -16.0),
+                    v(-16.0, -3e-7, 16.0),
+                    v(16.0, -3e-7, 16.0),
+                    v(16.0, -3e-7, -16.0),
+                ],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                vertex_size: 24,
+                pieces: Vec::new(),
+                bones: Vec::new(),
+            }],
+            skeleton: Vec::new(),
+            attachments: Vec::new(),
+            materials: Vec::new(),
+            bounds: Bounds {
+                min: [-1.6, -3e-8, -1.6],
+                max: [1.6, 5.3, 1.6],
+            },
+        });
+        let placed = crate::areas::Placed {
+            room: "station_east_hall".into(),
+            path: "floor.gr2".into(),
+            position: [-4588.0, 702.0, -4700.0],
+            rotation: [0.0, 90.00001, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            model,
+            tint: None,
+        };
+        let col = Collision::from_placed(&[placed]);
+        let body = Body::default();
+        let mut motion = Motion {
+            feet: V3::new(-4588.0, 702.05, -4700.0),
+            grounded: true,
+            ..Default::default()
+        };
+        col.step(&body, &mut motion, V3::ZERO, 0.016);
+        assert!(motion.grounded, "player should stay grounded on the floor");
+        assert!(
+            (motion.feet.y - 702.0).abs() < 0.01,
+            "expected y ~ 702.0, got {}",
+            motion.feet.y
+        );
+        assert!(col.floor_y_near(V3::new(-4588.0, 702.05, -4700.0), 0.5).is_some());
     }
 }
