@@ -1010,6 +1010,8 @@ impl<'gc> MovieClip<'gc> {
         // code. Hence, we have to run them anyway.
         if goto_info.frame != self.current_frame() {
             self.run_goto(context, goto_info.frame, false);
+            let tracker = context.focus_tracker;
+            tracker.settle_moved(context, false);
         } else {
             self.no_op_goto(context);
         }

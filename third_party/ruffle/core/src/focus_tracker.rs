@@ -10,7 +10,7 @@ use crate::display_object::{EditText, InteractiveObject, TInteractiveObject};
 use crate::events::{ClipEvent, KeyCode};
 use either::Either;
 use gc_arena::barrier::unlock;
-use gc_arena::lock::Lock;
+use gc_arena::lock::{Lock, RefLock};
 use gc_arena::{Collect, Gc, Mutation};
 use ruffle_macros::istr;
 use std::cell::Cell;
@@ -21,6 +21,10 @@ use swf::{Color, Rectangle, Twips};
 #[collect(no_drop)]
 pub struct FocusTrackerData<'gc> {
     focus: Lock<Option<InteractiveObject<'gc>>>,
+    /// Text fields their clips' timelines took away, and whether each had the
+    /// focus, until those that stand in their places are found
+    /// ([`FocusTracker::settle_moved`]).
+    moved: RefLock<Vec<(EditText<'gc>, bool)>>,
     highlight: Cell<Highlight>,
 }
 
@@ -63,6 +67,7 @@ impl<'gc> FocusTracker<'gc> {
             mc,
             FocusTrackerData {
                 focus: Lock::new(None),
+                moved: RefLock::new(Vec::new()),
                 highlight: Cell::new(Highlight::Inactive),
             },
         ))
@@ -233,6 +238,80 @@ impl<'gc> FocusTracker<'gc> {
     /// Update selection on the newly focused text field.
     ///
     /// This applies even if the focused element hasn't changed.
+    /// A clip's timeline takes a text field away, often to put another of
+    /// the same name in its place, as SWTOR's text inputs do on their way to
+    /// their `focused` frame and back. To the movie they are one field: it
+    /// keeps the focus, and the place and size the script gave it. The field
+    /// going away is noted here; [`Self::settle_moved`] follows.
+    pub fn field_removed(self, field: EditText<'gc>, context: &mut UpdateContext<'gc>) {
+        let focused = field.has_focus();
+        let timeline = field
+            .parent()
+            .is_some_and(|p| p.as_movie_clip().is_some_and(|c| c.header_frames() > 1));
+        if field.movie().is_action_script_3() || field.name().is_none() || !timeline {
+            if focused {
+                self.set(None, context);
+            }
+            return;
+        }
+        if !focused && !field.transformed_by_script() {
+            return;
+        }
+        if focused {
+            field.set_has_focus(false);
+            unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, focus).set(None);
+        }
+        unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved)
+            .borrow_mut()
+            .push((field, focused));
+    }
+
+    /// Finds the fields now in the place of those their timelines took away
+    /// and gives them their place, size and focus, quietly. A focused field
+    /// with none in its place (at the `last` chance) is told to the movie.
+    pub fn settle_moved(self, context: &mut UpdateContext<'gc>, last: bool) {
+        if self.0.moved.borrow().is_empty() {
+            return;
+        }
+        let moved = std::mem::take(
+            &mut *unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved).borrow_mut(),
+        );
+        for (old, focused) in moved {
+            let stand_in = old
+                .parent()
+                .filter(|p| !p.avm1_removed())
+                .and_then(|p| p.as_container())
+                .zip(old.name())
+                .and_then(|(p, name)| p.child_by_name(&name, true))
+                .and_then(|d| d.as_edit_text())
+                .filter(|f| !DisplayObject::ptr_eq(f.as_displayobject(), old.as_displayobject()));
+            let Some(field) = stand_in else {
+                if !last {
+                    unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved)
+                        .borrow_mut()
+                        .push((old, focused));
+                } else if focused && self.get().is_none() {
+                    // As if it had the focus until now.
+                    unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, focus)
+                        .set(Some(old.into()));
+                    self.set(None, context);
+                }
+                continue;
+            };
+            if old.transformed_by_script() {
+                field.take_layout_of(old, context);
+            }
+            // Unless something else took the focus since.
+            if focused && self.get().is_none() {
+                unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, focus)
+                    .set(Some(field.into()));
+                field.set_has_focus(true);
+                self.update_edittext_selection();
+                self.update_virtual_keyboard(context);
+            }
+        }
+    }
+
     fn update_edittext_selection(self) {
         // Only key and programmatic focus change should trigger this, because
         // when focusing a text field with a mouse, a caret should be placed.
