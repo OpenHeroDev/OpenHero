@@ -1,9 +1,9 @@
 //! Dynamic player classes, advanced classes, and disciplines loaded from
 //! `class.*` and `dis.*` GOM objects and the install's string tables.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use fmt_swtor::gom::known::{ClassRecord, DisciplineRecord};
+use fmt_swtor::gom::known::{AdvancedClassRequirement, ClassRecord, DisciplineRecord};
 use fmt_swtor::stb;
 use tor_vfs::Install;
 
@@ -33,6 +33,16 @@ pub struct AdvancedClass {
     pub is_tank: bool,
     pub is_healer: bool,
     pub is_dps: bool,
+    /// The id of the advanced class with the same kit on the other faction.
+    pub mirror_advanced_class_id: Option<u64>,
+    /// The key of that mirror advanced class, such as `mercenary` for
+    /// `commando`. It is empty when the mirror is not in the roster.
+    pub mirror_advanced_class_key: String,
+    /// The picture path the character sheet shows for this advanced class.
+    pub class_image: Option<String>,
+    /// The story classes that may take this advanced class as a combat
+    /// style, and the legacy unlock each one needs, if any.
+    pub requirements: Vec<AdvancedClassRequirement>,
 }
 
 /// One of the 48 playable disciplines loaded from `dis.*` GOM records.
@@ -48,6 +58,26 @@ pub struct Discipline {
     pub ability_package_ids: Vec<u64>,
     pub is_ranged: bool,
     pub uses_tech: bool,
+    /// The `apc.*` package that holds the discipline's utility abilities.
+    pub utility_package_id: Option<u64>,
+    /// The three utility bits offered at each choice level, keyed by level.
+    pub unlock_level_to_utility_choices: BTreeMap<i64, Vec<i64>>,
+    /// The ability that each utility bit grants.
+    pub utility_bit_to_unlocked_asset: BTreeMap<i64, u64>,
+    /// The utility bit for each granted ability.
+    pub unlocked_asset_to_utility_bit: BTreeMap<u64, i64>,
+    /// The level at which each utility bit can be chosen.
+    pub utility_bit_to_unlock_level: BTreeMap<i64, i64>,
+    /// The utility bit used at each choice level when the player has not
+    /// picked one.
+    pub unlock_level_to_default_utility_bit: BTreeMap<i64, i64>,
+    /// The abilities this discipline upgrades.
+    pub upgraded_ability_ids: Vec<u64>,
+    /// The secondary role. It uses the same values as `role`, where 2 is
+    /// healer, 3 is tank and 4 is damage.
+    pub off_role: Option<i64>,
+    /// The string table id of the role description.
+    pub role_details_id: Option<u64>,
 }
 
 /// Complete class and discipline roster read dynamically from the install.
@@ -192,10 +222,26 @@ impl ClassRoster {
                     is_tank: rec.is_tank,
                     is_healer: rec.is_healer,
                     is_dps: rec.is_dps,
+                    mirror_advanced_class_id: rec.mirror_advanced_class_id,
+                    mirror_advanced_class_key: String::new(),
+                    class_image: rec.class_image.clone(),
+                    requirements: rec.requirements.clone(),
                 })
             })
             .collect();
         advanced_classes.sort_by(|a, b| a.key.cmp(&b.key));
+        let advanced_key_by_id: HashMap<u64, String> = advanced_classes
+            .iter()
+            .map(|a| (a.id, a.key.clone()))
+            .collect();
+        for advanced in &mut advanced_classes {
+            if let Some(key) = advanced
+                .mirror_advanced_class_id
+                .and_then(|id| advanced_key_by_id.get(&id))
+            {
+                advanced.mirror_advanced_class_key = key.clone();
+            }
+        }
 
         let mut disciplines: Vec<Discipline> = catalog
             .records_starting_with(install, "dis.")
@@ -217,6 +263,15 @@ impl ClassRoster {
                     ability_package_ids: rec.package_ids,
                     is_ranged: rec.is_ranged,
                     uses_tech: rec.uses_tech,
+                    utility_package_id: rec.utility_package_id,
+                    unlock_level_to_utility_choices: rec.unlock_level_to_utility_choices,
+                    utility_bit_to_unlocked_asset: rec.utility_bit_to_unlocked_asset,
+                    unlocked_asset_to_utility_bit: rec.unlocked_asset_to_utility_bit,
+                    utility_bit_to_unlock_level: rec.utility_bit_to_unlock_level,
+                    unlock_level_to_default_utility_bit: rec.unlock_level_to_default_utility_bit,
+                    upgraded_ability_ids: rec.upgraded_ability_ids,
+                    off_role: rec.off_role,
+                    role_details_id: rec.role_details_id,
                 }
             })
             .collect();
@@ -262,5 +317,33 @@ mod tests {
                 .iter()
                 .any(|a| a.key == "specialist" && a.display_name == "Vanguard")
         );
+        let commando = roster
+            .advanced_classes
+            .iter()
+            .find(|a| a.key == "commando")
+            .expect("commando");
+        assert_eq!(commando.mirror_advanced_class_key, "mercenary");
+        assert_eq!(
+            commando.class_image.as_deref(),
+            Some("characterdetails/disc_commando")
+        );
+        assert_eq!(commando.requirements.len(), 4);
+        assert!(
+            roster
+                .advanced_classes
+                .iter()
+                .all(|a| !a.mirror_advanced_class_key.is_empty())
+        );
+        for d in &roster.disciplines {
+            assert!(d.utility_package_id.is_some(), "{}", d.fqn);
+            assert_eq!(d.unlock_level_to_utility_choices.len(), 8, "{}", d.fqn);
+            assert_eq!(d.utility_bit_to_unlocked_asset.len(), 24, "{}", d.fqn);
+            assert_eq!(d.unlocked_asset_to_utility_bit.len(), 24, "{}", d.fqn);
+            assert_eq!(d.utility_bit_to_unlock_level.len(), 24, "{}", d.fqn);
+            assert_eq!(d.unlock_level_to_default_utility_bit.len(), 8, "{}", d.fqn);
+            assert_eq!(d.upgraded_ability_ids.len(), 1, "{}", d.fqn);
+            assert!(matches!(d.off_role, Some(2..=4)), "{}", d.fqn);
+            assert!(d.role_details_id.is_some(), "{}", d.fqn);
+        }
     }
 }

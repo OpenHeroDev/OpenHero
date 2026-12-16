@@ -8,6 +8,8 @@
 //! plausible values. Nothing from Jedipedia is copied; only which field
 //! holds which kind of number.
 
+use std::collections::BTreeMap;
+
 use super::fields::{Field, Fields, Value};
 
 /// (field id, our name, what it holds)
@@ -2137,6 +2139,25 @@ pub const CHR_ADV_CLASS_DATA_PUBLIC_NAME: u64 = 0x4000_004e_2b4a_ea98;
 pub const CHR_ADV_CLASS_DATA_HEALER: u64 = 0x4000_0108_3133_2741;
 pub const CHR_ADV_CLASS_DATA_TANK: u64 = 0x4000_0108_3133_2742;
 pub const CHR_ADV_CLASS_DATA_DPS: u64 = 0x4000_0108_3133_2743;
+/// `chrAdvancedClassMirrorAdvancedClassId`. It names the advanced class with
+/// the same kit on the other faction. Commando points at Mercenary, for one.
+pub const CHR_ADV_CLASS_MIRROR_ADVANCED_CLASS_ID: u64 = 0x4000_03d2_5f81_b760;
+/// `chrAdvancedClassDataClassImage`. It holds the path of the large picture
+/// the character sheet shows for the advanced class.
+pub const CHR_ADV_CLASS_DATA_CLASS_IMAGE: u64 = 0x4000_0041_fc3f_d580;
+/// `chrAdvancedClassRequirements`. It is a map keyed by story class id. Each
+/// value is an embedded object holding the requirement fields below.
+pub const CHR_ADV_CLASS_REQUIREMENTS: u64 = 0x4000_0044_b45a_ce77;
+/// `chrAdvancedClassRequirementStoryClassId`. It sits inside each
+/// requirement object and names the story class allowed to take the style.
+pub const CHR_ADV_CLASS_REQUIREMENT_STORY_CLASS_ID: u64 = 0x4000_0044_b45a_ce72;
+/// `chrAdvancedClassRequirementLegacyUnlock`. It sits inside a requirement
+/// object when that story class also needs a legacy unlock first.
+pub const CHR_ADV_CLASS_REQUIREMENT_LEGACY_UNLOCK: u64 = 0x4000_0044_badb_ff8c;
+/// A list of enum values inside each requirement object. Its name is not
+/// known. The install leaves it empty for the advanced class's own story
+/// class and puts a single 2 in it for every other story class.
+pub const CHR_ADV_CLASS_REQUIREMENT_UNNAMED_FLAGS: u64 = 0x4000_0046_4733_02c3;
 
 pub const DIS_DISCIPLINE_UI_ICON: u64 = 0x4000_0041_fc3c_7a20;
 pub const DIS_DISCIPLINE_ROLE: u64 = 0x4000_004d_7226_ad1b;
@@ -2145,6 +2166,33 @@ pub const DIS_DISCIPLINE_TAB_NAME: u64 = 0x4000_004f_86c3_668d;
 pub const DIS_DISCIPLINE_PACKAGE_IDS: u64 = 0x4000_004f_86c3_668e;
 pub const DIS_DISCIPLINE_IS_RANGED: u64 = 0x4000_0044_f527_8d32;
 pub const DIS_DISCIPLINE_USES_TECH: u64 = 0x4000_03d2_4eef_77c0;
+/// `disDisciplineUtilityPackageId`. It names the `apc.*` package that holds
+/// the discipline's utility abilities.
+pub const DIS_DISCIPLINE_UTILITY_PACKAGE_ID: u64 = 0x4000_004f_86c3_668f;
+/// `disDisciplineUnlockLevelToListOfUtilityChoices`. It maps each choice
+/// level to the three utility bits offered at that level.
+pub const DIS_DISCIPLINE_UNLOCK_LEVEL_TO_UTILITY_CHOICES: u64 = 0x4000_03d2_4eef_77c1;
+/// `disDisciplineUtilityBitToUnlockedAsset`. It maps each utility bit to the
+/// ability that the bit grants.
+pub const DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCKED_ASSET: u64 = 0x4000_03d2_4eef_77c2;
+/// `disDisciplineUnlockedAssetToUtilityBit`. It is the reverse of the map
+/// above, from ability id to utility bit.
+pub const DIS_DISCIPLINE_UNLOCKED_ASSET_TO_UTILITY_BIT: u64 = 0x4000_03d2_4eef_77c3;
+/// `disDisciplineUtilityBitToUnlockLevel`. It maps each utility bit to the
+/// level at which a player can choose it.
+pub const DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCK_LEVEL: u64 = 0x4000_03d2_4fe9_6820;
+/// `disDisciplineUnlockLevelToDefaultUtilityBit`. It maps each choice level
+/// to the utility bit chosen when the player has not picked one.
+pub const DIS_DISCIPLINE_UNLOCK_LEVEL_TO_DEFAULT_UTILITY_BIT: u64 = 0x4000_03d2_5f9e_1900;
+/// `disDisciplineUpgradedAbilities`. It lists the abilities the discipline
+/// upgrades.
+pub const DIS_DISCIPLINE_UPGRADED_ABILITIES: u64 = 0x4000_03d2_5f9e_1901;
+/// `disDisciplineOffRole`. It uses the same role enum as
+/// `DIS_DISCIPLINE_ROLE`, where 2 is healer, 3 is tank and 4 is damage.
+pub const DIS_DISCIPLINE_OFF_ROLE: u64 = 0x4000_0044_f527_8d30;
+/// `disDisciplineRoleDetailsId`. It is stored as a reference, but its value
+/// has the shape of a string table id rather than a game object id.
+pub const DIS_DISCIPLINE_ROLE_DETAILS_ID: u64 = 0x4000_0044_b8f3_9070;
 
 // --- World / area map container fields ---------------------------------
 
@@ -3259,6 +3307,57 @@ pub struct ClassRecord {
     pub is_tank: bool,
     pub is_healer: bool,
     pub is_dps: bool,
+    /// The advanced class with the same kit on the other faction, from
+    /// [`CHR_ADV_CLASS_MIRROR_ADVANCED_CLASS_ID`].
+    pub mirror_advanced_class_id: Option<u64>,
+    /// The character sheet picture path, from [`CHR_ADV_CLASS_DATA_CLASS_IMAGE`].
+    pub class_image: Option<String>,
+    /// The story classes allowed to take this advanced class as a combat
+    /// style, from [`CHR_ADV_CLASS_REQUIREMENTS`], in stored order.
+    pub requirements: Vec<AdvancedClassRequirement>,
+}
+
+/// One entry of an advanced class's requirement map. It says which story
+/// class may take the advanced class, and what that story class needs first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvancedClassRequirement {
+    /// The story class, from [`CHR_ADV_CLASS_REQUIREMENT_STORY_CLASS_ID`].
+    /// When the object leaves it out, the map key is used.
+    pub story_class_id: u64,
+    /// The legacy unlock that story class needs first, from
+    /// [`CHR_ADV_CLASS_REQUIREMENT_LEGACY_UNLOCK`].
+    pub legacy_unlock_id: Option<u64>,
+    /// The enum list from [`CHR_ADV_CLASS_REQUIREMENT_UNNAMED_FLAGS`]. Its
+    /// meaning is not known.
+    pub unnamed_flags: Vec<i64>,
+}
+
+impl AdvancedClassRequirement {
+    fn from_entry(key: &Value, value: &Value) -> Option<Self> {
+        let mut out = Self {
+            story_class_id: ref_id(key)?,
+            ..Self::default()
+        };
+        if let Value::Object(fields) = value {
+            for field in fields {
+                match (field.id, &field.value) {
+                    (CHR_ADV_CLASS_REQUIREMENT_STORY_CLASS_ID, v) => {
+                        if let Some(id) = ref_id(v) {
+                            out.story_class_id = id;
+                        }
+                    }
+                    (CHR_ADV_CLASS_REQUIREMENT_LEGACY_UNLOCK, v) => {
+                        out.legacy_unlock_id = ref_id(v)
+                    }
+                    (CHR_ADV_CLASS_REQUIREMENT_UNNAMED_FLAGS, Value::List(items)) => {
+                        out.unnamed_flags = items.iter().filter_map(int_value).collect();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    }
 }
 
 impl ClassRecord {
@@ -3285,6 +3384,18 @@ impl ClassRecord {
                 (CHR_ADV_CLASS_DATA_TANK, Value::Bool(b)) => out.is_tank = *b,
                 (CHR_ADV_CLASS_DATA_HEALER, Value::Bool(b)) => out.is_healer = *b,
                 (CHR_ADV_CLASS_DATA_DPS, Value::Bool(b)) => out.is_dps = *b,
+                (CHR_ADV_CLASS_MIRROR_ADVANCED_CLASS_ID, v) => {
+                    out.mirror_advanced_class_id = ref_id(v)
+                }
+                (CHR_ADV_CLASS_DATA_CLASS_IMAGE, Value::Str(s)) => {
+                    out.class_image = Some(s.clone())
+                }
+                (CHR_ADV_CLASS_REQUIREMENTS, Value::Map(entries)) => {
+                    out.requirements = entries
+                        .iter()
+                        .filter_map(|(k, v)| AdvancedClassRequirement::from_entry(k, v))
+                        .collect();
+                }
                 _ => {}
             }
         }
@@ -3302,6 +3413,45 @@ pub struct DisciplineRecord {
     pub package_ids: Vec<u64>,
     pub is_ranged: bool,
     pub uses_tech: bool,
+    /// The `apc.*` package of utility abilities, from
+    /// [`DIS_DISCIPLINE_UTILITY_PACKAGE_ID`].
+    pub utility_package_id: Option<u64>,
+    /// The utility bits offered at each choice level, in stored order, from
+    /// [`DIS_DISCIPLINE_UNLOCK_LEVEL_TO_UTILITY_CHOICES`].
+    pub unlock_level_to_utility_choices: BTreeMap<i64, Vec<i64>>,
+    /// The ability each utility bit grants, from
+    /// [`DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCKED_ASSET`].
+    pub utility_bit_to_unlocked_asset: BTreeMap<i64, u64>,
+    /// The utility bit for each granted ability, from
+    /// [`DIS_DISCIPLINE_UNLOCKED_ASSET_TO_UTILITY_BIT`].
+    pub unlocked_asset_to_utility_bit: BTreeMap<u64, i64>,
+    /// The level at which each utility bit can be chosen, from
+    /// [`DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCK_LEVEL`].
+    pub utility_bit_to_unlock_level: BTreeMap<i64, i64>,
+    /// The utility bit used at each choice level when the player has not
+    /// picked one, from [`DIS_DISCIPLINE_UNLOCK_LEVEL_TO_DEFAULT_UTILITY_BIT`].
+    pub unlock_level_to_default_utility_bit: BTreeMap<i64, i64>,
+    /// The abilities the discipline upgrades, from
+    /// [`DIS_DISCIPLINE_UPGRADED_ABILITIES`].
+    pub upgraded_ability_ids: Vec<u64>,
+    /// The secondary role, from [`DIS_DISCIPLINE_OFF_ROLE`]. It uses the same
+    /// values as `role`.
+    pub off_role: Option<i64>,
+    /// The role description id, from [`DIS_DISCIPLINE_ROLE_DETAILS_ID`].
+    pub role_details_id: Option<u64>,
+}
+
+/// Reads a GOM map whose keys and values both convert, skipping entries
+/// that do not.
+fn map_entries<K: Ord, V>(
+    entries: &[(Value, Value)],
+    key: impl Fn(&Value) -> Option<K>,
+    value: impl Fn(&Value) -> Option<V>,
+) -> BTreeMap<K, V> {
+    entries
+        .iter()
+        .filter_map(|(k, v)| Some((key(k)?, value(v)?)))
+        .collect()
 }
 
 impl DisciplineRecord {
@@ -3318,10 +3468,185 @@ impl DisciplineRecord {
                 (DIS_DISCIPLINE_PACKAGE_IDS, Value::List(items)) => {
                     out.package_ids = items.iter().filter_map(ref_id).collect();
                 }
+                (DIS_DISCIPLINE_UTILITY_PACKAGE_ID, v) => out.utility_package_id = ref_id(v),
+                (DIS_DISCIPLINE_UNLOCK_LEVEL_TO_UTILITY_CHOICES, Value::Map(m)) => {
+                    out.unlock_level_to_utility_choices = map_entries(m, int_value, |v| match v {
+                        Value::List(items) => Some(items.iter().filter_map(int_value).collect()),
+                        _ => None,
+                    });
+                }
+                (DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCKED_ASSET, Value::Map(m)) => {
+                    out.utility_bit_to_unlocked_asset = map_entries(m, int_value, ref_id);
+                }
+                (DIS_DISCIPLINE_UNLOCKED_ASSET_TO_UTILITY_BIT, Value::Map(m)) => {
+                    out.unlocked_asset_to_utility_bit = map_entries(m, ref_id, int_value);
+                }
+                (DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCK_LEVEL, Value::Map(m)) => {
+                    out.utility_bit_to_unlock_level = map_entries(m, int_value, int_value);
+                }
+                (DIS_DISCIPLINE_UNLOCK_LEVEL_TO_DEFAULT_UTILITY_BIT, Value::Map(m)) => {
+                    out.unlock_level_to_default_utility_bit = map_entries(m, int_value, int_value);
+                }
+                (DIS_DISCIPLINE_UPGRADED_ABILITIES, Value::List(items)) => {
+                    out.upgraded_ability_ids = items.iter().filter_map(ref_id).collect();
+                }
+                (DIS_DISCIPLINE_OFF_ROLE, v) => out.off_role = int_value(v),
+                (DIS_DISCIPLINE_ROLE_DETAILS_ID, v) => out.role_details_id = ref_id(v),
                 _ => {}
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod class_record_tests {
+    use super::*;
+
+    fn fl(id: u64, value: Value) -> Field {
+        Field { id, kind: 0, value }
+    }
+
+    fn fields(fields: Vec<Field>) -> Fields {
+        Fields {
+            header_ids: vec![],
+            class: 0,
+            fields,
+        }
+    }
+
+    /// The values below follow the shapes of the live `class.pc.advanced.sorcerer`
+    /// and `dis.commando.gunnery` records, cut down to a few entries.
+    #[test]
+    fn class_and_discipline_record_complete_decode() {
+        let own_story = 0xe000_0a96_0d20_ecc9;
+        let other_story = 0xe000_2331_f076_abca;
+        let class = ClassRecord::from_fields(&fields(vec![
+            fl(
+                CHR_ADV_CLASS_MIRROR_ADVANCED_CLASS_ID,
+                Value::Ref(0xe000_bf78_94ba_113c),
+            ),
+            fl(
+                CHR_ADV_CLASS_DATA_CLASS_IMAGE,
+                Value::Str("characterdetails/disc_sorc".into()),
+            ),
+            fl(
+                CHR_ADV_CLASS_REQUIREMENTS,
+                Value::Map(vec![
+                    (
+                        Value::Ref(own_story),
+                        Value::Object(vec![
+                            fl(
+                                CHR_ADV_CLASS_REQUIREMENT_STORY_CLASS_ID,
+                                Value::Ref(own_story),
+                            ),
+                            fl(CHR_ADV_CLASS_REQUIREMENT_UNNAMED_FLAGS, Value::List(vec![])),
+                        ]),
+                    ),
+                    (
+                        Value::Ref(other_story),
+                        Value::Object(vec![
+                            fl(
+                                CHR_ADV_CLASS_REQUIREMENT_STORY_CLASS_ID,
+                                Value::Ref(other_story),
+                            ),
+                            fl(
+                                CHR_ADV_CLASS_REQUIREMENT_LEGACY_UNLOCK,
+                                Value::Ref(0xe000_33de_33e7_1eb3),
+                            ),
+                            fl(
+                                CHR_ADV_CLASS_REQUIREMENT_UNNAMED_FLAGS,
+                                Value::List(vec![Value::Enum(2)]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]));
+        assert_eq!(class.mirror_advanced_class_id, Some(0xe000_bf78_94ba_113c));
+        assert_eq!(
+            class.class_image.as_deref(),
+            Some("characterdetails/disc_sorc")
+        );
+        assert_eq!(
+            class.requirements,
+            vec![
+                AdvancedClassRequirement {
+                    story_class_id: own_story,
+                    legacy_unlock_id: None,
+                    unnamed_flags: vec![],
+                },
+                AdvancedClassRequirement {
+                    story_class_id: other_story,
+                    legacy_unlock_id: Some(0xe000_33de_33e7_1eb3),
+                    unnamed_flags: vec![2],
+                },
+            ]
+        );
+
+        let int = Value::Int;
+        let dis = DisciplineRecord::from_fields(&fields(vec![
+            fl(
+                DIS_DISCIPLINE_UTILITY_PACKAGE_ID,
+                Value::Ref(0xe000_2884_2970_4af4),
+            ),
+            fl(
+                DIS_DISCIPLINE_UNLOCK_LEVEL_TO_UTILITY_CHOICES,
+                Value::Map(vec![
+                    (int(23), Value::List(vec![int(19), int(21), int(20)])),
+                    (int(27), Value::List(vec![int(1), int(2), int(3)])),
+                ]),
+            ),
+            fl(
+                DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCKED_ASSET,
+                Value::Map(vec![(int(1), Value::Ref(0xe000_4dbd_c91d_a510))]),
+            ),
+            fl(
+                DIS_DISCIPLINE_UNLOCKED_ASSET_TO_UTILITY_BIT,
+                Value::Map(vec![(Value::Ref(0xe000_4dbd_c91d_a510), int(1))]),
+            ),
+            fl(
+                DIS_DISCIPLINE_UTILITY_BIT_TO_UNLOCK_LEVEL,
+                Value::Map(vec![(int(1), int(27)), (int(19), int(23))]),
+            ),
+            fl(
+                DIS_DISCIPLINE_UNLOCK_LEVEL_TO_DEFAULT_UTILITY_BIT,
+                Value::Map(vec![(int(23), int(20)), (int(27), int(1))]),
+            ),
+            fl(
+                DIS_DISCIPLINE_UPGRADED_ABILITIES,
+                Value::List(vec![Value::Ref(0xe000_bb6c_7841_f4ca)]),
+            ),
+            fl(DIS_DISCIPLINE_OFF_ROLE, Value::Enum(2)),
+            fl(
+                DIS_DISCIPLINE_ROLE_DETAILS_ID,
+                Value::Ref(0x000b_fc49_0000_0135),
+            ),
+        ]));
+        assert_eq!(dis.utility_package_id, Some(0xe000_2884_2970_4af4));
+        assert_eq!(
+            dis.unlock_level_to_utility_choices,
+            BTreeMap::from([(23, vec![19, 21, 20]), (27, vec![1, 2, 3])])
+        );
+        assert_eq!(
+            dis.utility_bit_to_unlocked_asset,
+            BTreeMap::from([(1, 0xe000_4dbd_c91d_a510)])
+        );
+        assert_eq!(
+            dis.unlocked_asset_to_utility_bit,
+            BTreeMap::from([(0xe000_4dbd_c91d_a510, 1)])
+        );
+        assert_eq!(
+            dis.utility_bit_to_unlock_level,
+            BTreeMap::from([(1, 27), (19, 23)])
+        );
+        assert_eq!(
+            dis.unlock_level_to_default_utility_bit,
+            BTreeMap::from([(23, 20), (27, 1)])
+        );
+        assert_eq!(dis.upgraded_ability_ids, vec![0xe000_bb6c_7841_f4ca]);
+        assert_eq!(dis.off_role, Some(2));
+        assert_eq!(dis.role_details_id, Some(0x000b_fc49_0000_0135));
     }
 }
 
