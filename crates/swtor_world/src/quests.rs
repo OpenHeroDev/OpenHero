@@ -1620,10 +1620,24 @@ impl Missions {
     /// that place is in the terminal's name (`tax.tython.poi_gnarlsoutpost…`).
     /// The task may also name the pad to leave from as its object (the
     /// Consular's "Take the Taxi to the Gnarls" names the Jedi Retreat's
-    /// pad 2): the event is still the landing.
+    /// pad 2): the event is still the landing. When the pad it names is one
+    /// at that place, it is that one ("Take a Taxi to the Lower Wilds" names
+    /// the Wilds' first pad, not the field research station's).
     pub fn record_transport(&self, log: &mut Log, terminal: &str) -> Vec<Change> {
+        let objectives = self.transport_objectives(log, terminal);
+        self.tick(log, &objectives)
+    }
+
+    /// Whether a held mission's current task is to take a transport to the
+    /// terminal `terminal`, whose landing would do it.
+    pub fn sends_by_transport(&self, log: &Log, terminal: &str) -> bool {
+        !self.transport_objectives(log, terminal).is_empty()
+    }
+
+    fn transport_objectives(&self, log: &Log, terminal: &str) -> Vec<Objective> {
         let terminal = terminal.to_ascii_lowercase();
-        let goes_there = |hook: &str| {
+        let pad_of = |record: &str| record.rsplit('.').next().unwrap_or_default().to_string();
+        let goes_to = |hook: &str, place_name: &str| {
             let hook = hook.to_ascii_lowercase();
             let Some(place) = ["transport_to_", "taxi_to_", "speeder_to_", "shuttle_to_"]
                 .iter()
@@ -1635,7 +1649,17 @@ impl Missions {
                 .split('_')
                 .filter(|w| !w.is_empty() && *w != "the")
                 .collect();
-            !words.is_empty() && words.iter().all(|w| terminal.contains(w))
+            !words.is_empty() && words.iter().all(|w| place_name.contains(w))
+        };
+        // The pads a task names as its objects, where it goes to one.
+        let named_pads = |mission: usize, key: u32, hook: &str| -> Vec<String> {
+            self.talks_by_name
+                .iter()
+                .filter(|(_, found)| found.iter().any(|o| o.mission == mission && o.key == key))
+                .map(|(name, _)| name.to_ascii_lowercase())
+                .filter(|name| name.contains(".taxi.") && goes_to(hook, name))
+                .map(|name| pad_of(&name))
+                .collect()
         };
         let mut objectives = vec![];
         for (quest, _) in log.iter() {
@@ -1643,10 +1667,14 @@ impl Missions {
                 continue;
             };
             for t in self.missions[index].tasks_at(step) {
-                if t.kills.is_empty()
-                    && t.hook.as_deref().is_some_and(goes_there)
-                    && log.task_count(quest, t.key) < t.count
-                {
+                let Some(hook) = t.hook.as_deref().filter(|h| goes_to(h, &terminal)) else {
+                    continue;
+                };
+                if !t.kills.is_empty() || log.task_count(quest, t.key) >= t.count {
+                    continue;
+                }
+                let pads = named_pads(index, t.key, hook);
+                if pads.is_empty() || pads.contains(&pad_of(&terminal)) {
                     objectives.push(Objective {
                         mission: index,
                         step,
@@ -1656,7 +1684,7 @@ impl Missions {
                 }
             }
         }
-        self.tick(log, &objectives)
+        objectives
     }
 
     /// The quest variable `variable` of mission `quest` (by name) has been
@@ -3455,6 +3483,81 @@ mod tests {
         log.set_step(9, 3);
         missions.record_transport(&mut log, "tax.tython.poi_gnarlsoutpost_to_temple");
         assert_eq!(log.step(9), Some(4));
+    }
+
+    /// The Sith Warrior's "Take a Taxi to the Lower Wilds": both of the
+    /// Wilds' terminals have its event's words, and its object names one.
+    #[test]
+    fn a_taxi_task_goes_to_the_pad_it_names() {
+        let mut missions = Missions::from_list(vec![Mission {
+            id: 9,
+            name: "qst.beast".into(),
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, 2, 1),
+                        count: 1,
+                        talks: vec![77],
+                        hook: Some("hook_take_a_speeder_to_the_korriban_wilds".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }]);
+        missions.talks_by_name.insert(
+            "spn.location.korriban.taxi.taxi_wilds_poi01_wilds_taxi_pad_emp".into(),
+            vec![Objective {
+                mission: 0,
+                step: 2,
+                key: task_key(1, 2, 1),
+                count: 1,
+            }],
+        );
+        let wilds = "tax.korriban.taxi_wilds_poi01_wilds_taxi_pad_emp";
+        let research = "tax.korriban.taxi_wilds_poi02_field_research_emp";
+        let academy = "tax.korriban.taxi_valley_poi08_sith_academy_emp";
+        let mut log = Log::default();
+        assert!(!missions.sends_by_transport(&log, wilds));
+        log.take(9);
+        log.set_step(9, 2);
+        assert!(missions.sends_by_transport(&log, wilds));
+        assert!(!missions.sends_by_transport(&log, research));
+        assert!(!missions.sends_by_transport(&log, academy));
+        assert!(missions.record_transport(&mut log, research).is_empty());
+        missions.record_transport(&mut log, wilds);
+        assert_eq!(log.step(9), Some(3));
+        assert!(!missions.sends_by_transport(&log, wilds));
+    }
+
+    /// The same on the installed mission.
+    #[test]
+    fn the_sith_warrior_s_taxi_task_goes_to_the_lower_wilds() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let missions = Missions::load(&install, &catalog, "en-us");
+        let beast = missions
+            .find("qst.location.korriban.class.sith_warrior.slaying_the_beast")
+            .expect("slaying_the_beast");
+        let mut log = Log::default();
+        log.take(beast.id);
+        log.set_step(beast.id, 2);
+        let sent = |t: &str| missions.sends_by_transport(&log, t);
+        assert!(sent("tax.korriban.taxi_wilds_poi01_wilds_taxi_pad_emp"));
+        assert!(!sent("tax.korriban.taxi_wilds_poi02_field_research_emp"));
     }
 
     /// A mission shaped like the class ones: an empty first step, then a
