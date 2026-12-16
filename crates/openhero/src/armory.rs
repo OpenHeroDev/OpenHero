@@ -3593,12 +3593,17 @@ pub(crate) fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
         })
         .map_or("", |d| d.advanced);
     let kit = swtor_world::arsenal::advanced_kit(class, advanced);
+    // The advanced class records in the game data carry no armor
+    // proficiency field, so this table stands in for it. Commando and
+    // Mercenary wear heavy armor, the same as the two trooper and bounty
+    // hunter tank styles.
     match kit.advanced {
-        "guardian" | "juggernaut" | "specialist" | "powertech" => {
+        "guardian" | "juggernaut" | "specialist" | "powertech" | "commando" | "mercenary" => {
             fmt_swtor::gom::known::ARMOR_HEAVY_STANDARD
         }
-        "sentinel" | "marauder" | "commando" | "mercenary" | "gunslinger" | "scoundrel"
-        | "operative" | "sniper" => fmt_swtor::gom::known::ARMOR_MEDIUM,
+        "sentinel" | "marauder" | "gunslinger" | "scoundrel" | "operative" | "sniper" => {
+            fmt_swtor::gom::known::ARMOR_MEDIUM
+        }
         _ => fmt_swtor::gom::known::ARMOR_LIGHT,
     }
 }
@@ -4132,11 +4137,11 @@ mod script_selection_tests {
         assert_eq!(player_armor_weight(0, "combat"), ARMOR_MEDIUM);
         assert_eq!(player_armor_weight(0, "Combat (Sentinel)"), ARMOR_MEDIUM);
         assert_eq!(player_armor_weight(1, "shield_specialist"), ARMOR_HEAVY_STANDARD);
-        assert_eq!(player_armor_weight(1, "gunnery"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(1, "gunnery"), ARMOR_HEAVY_STANDARD);
         assert_eq!(player_armor_weight(2, "immortal"), ARMOR_HEAVY_STANDARD);
         assert_eq!(player_armor_weight(2, "carnage"), ARMOR_MEDIUM);
         assert_eq!(player_armor_weight(3, "shield_tech"), ARMOR_HEAVY_STANDARD);
-        assert_eq!(player_armor_weight(3, "arsenal"), ARMOR_MEDIUM);
+        assert_eq!(player_armor_weight(3, "arsenal"), ARMOR_HEAVY_STANDARD);
         assert_eq!(player_armor_weight(4, "telekinetics"), ARMOR_LIGHT);
         assert_eq!(player_armor_weight(5, "sharpshooter"), ARMOR_MEDIUM);
         assert_eq!(player_armor_weight(6, "deception"), ARMOR_LIGHT);
