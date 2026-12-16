@@ -1673,6 +1673,14 @@ impl<'gc> EditText<'gc> {
         self.0.selection.get()
     }
 
+    /// Takes the place and size a script gave another field.
+    pub fn take_layout_of(self, other: EditText<'gc>, context: &mut UpdateContext<'gc>) {
+        self.base().set_matrix(other.base().matrix());
+        self.0.bounds.set(other.0.bounds.get());
+        self.base().set_transformed_by_script(true);
+        self.relayout(context);
+    }
+
     pub fn set_selection(self, selection: Option<TextSelection>) {
         let old_selection = self.0.selection.get();
         if let Some(mut selection) = selection {
@@ -2953,7 +2961,8 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
     }
 
     fn avm1_unload(self, context: &mut UpdateContext<'gc>) {
-        self.drop_focus(context);
+        let tracker = context.focus_tracker;
+        tracker.field_removed(self, context);
 
         if let Some(node) = self.maskee() {
             node.set_masker(context.gc(), None, true);

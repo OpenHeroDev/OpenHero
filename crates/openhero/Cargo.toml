@@ -32,6 +32,8 @@ viewer_bodies.workspace = true
 viewer_talk.workspace = true
 viewer_hud.workspace = true
 flash_hud = { path = "../flash_hud", optional = true }
+# The first loading screen's picture, a JPEG beside the game's client.
+image.workspace = true
 # The SWTOR icon on the window and taskbar, read from the install's client.
 png = "0.18"
 # The allocator: keeps freed memory for reuse instead of handing large

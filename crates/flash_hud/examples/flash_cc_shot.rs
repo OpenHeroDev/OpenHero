@@ -2,7 +2,7 @@
 //! with no window, answer what it asks with sample data, and save a frame of
 //! one of its pages, listing the calls and commands it made.
 //!
-//! usage: flash_cc_shot <out.png> [state 1-3] [seconds]
+//! usage: flash_cc_shot <out.png> [state 1-4] [seconds]
 //!
 //! `CC_CLICK=x,y;x,y`: clicks (HUD pixels, 1920x1080) made one second apart
 //! once the page is up, to follow a step to the next page.
@@ -40,7 +40,7 @@ fn main() -> Result<(), String> {
             eprintln!("{:5.2}s command {name} {args:?}", frame as f32 / 60.0);
             if name == "ccsGuiOnIsReady" && !sent {
                 sent = true;
-                hud.invoke("ccsSendCurrentState", vec![Value::Number(state)]);
+                hud.invoke("ccsUpdateCCState", state_values(state));
             }
         }
         if frame % 60 == 0 {
@@ -49,10 +49,16 @@ fn main() -> Result<(), String> {
     }
     if !sent {
         eprintln!("no ccsGuiOnIsReady; sending the state anyway");
-        hud.invoke("ccsSendCurrentState", vec![Value::Number(state)]);
+        hud.invoke("ccsUpdateCCState", state_values(state));
         for _ in 0..120 {
             hud.tick(step);
         }
+    }
+    // `CC_AGAIN=1`: the sliders are sent again once the page is up, as the
+    // game does after every change of look.
+    if std::env::var_os("CC_AGAIN").is_some() {
+        hud.invoke("ccsSetSliders", vec![]);
+        pump(&mut hud, 30, &mut state);
     }
     if let Ok(clicks) = std::env::var("CC_CLICK") {
         for p in clicks.split(';') {
@@ -75,6 +81,26 @@ fn main() -> Result<(), String> {
             });
             pump(&mut hud, 360, &mut state);
         }
+    }
+    // `CC_ERROR=<text>`: the error dialog a refused name opens.
+    if let Ok(text) = std::env::var("CC_ERROR") {
+        let s = |v: &str| Value::String(v.into());
+        hud.invoke_function(
+            "displayErrorDialog",
+            vec![
+                s("loc:311:dialog"),
+                s(&text),
+                s("OK"),
+                s("ccsNameErrorRead"),
+                Value::Number(0.0),
+                s(""),
+                s(""),
+                Value::Number(0.0),
+                Value::Bool(true),
+                Value::Bool(false),
+            ],
+        );
+        pump(&mut hud, 90, &mut state);
     }
     // `CC_HOVER=x,y`: the cursor rests there before the frame is taken.
     if let Ok(at) = std::env::var("CC_HOVER") {
@@ -139,17 +165,32 @@ fn pump(hud: &mut FlashHud, frames: u32, state: &mut f64) {
             if name != "cmdPlaySound" {
                 eprintln!("command {name} {args:?}");
             }
-            if name == "ccsRequestNextPage" {
-                *state += 1.0;
-                hud.invoke("ccsSendCurrentState", vec![Value::Number(*state)]);
-            }
-            if name == "ccsSetCurrentState"
-                && let Some(Value::Number(n)) = args.first()
-            {
-                *state = *n;
-                hud.invoke("ccsSendCurrentState", vec![Value::Number(*state)]);
+            if name == "ccsUpdateState" {
+                let next = matches!(args.first(), Some(Value::Bool(true)));
+                *state = (*state + if next { 1.0 } else { -1.0 }).clamp(1.0, 4.0);
+                hud.invoke("ccsUpdateCCState", state_values(*state));
             }
         }
+    }
+}
+
+/// The creator's state on a page: faction, origin, style, species, gender,
+/// game mode and page, with the Republic's Smuggler picked from the Origin
+/// page on.
+fn state_values(page: f64) -> Vec<Value> {
+    let n = Value::Number;
+    if page < 3.0 {
+        vec![
+            n(1.0),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            n(1.0),
+            n(1.0),
+            n(page),
+        ]
+    } else {
+        vec![n(2.0), n(3.0), n(31.0), n(5.0), n(1.0), n(1.0), n(page)]
     }
 }
 
@@ -158,19 +199,34 @@ fn sample_answers() {
     let n = Value::Number;
     let s = |v: &str| Value::String(v.into());
     let b = Value::Bool;
-    // Republic id, enabled, Empire id, enabled.
-    set_answer(
-        "cmdGetFactionsInfo",
-        Value::List(vec![n(1.0), b(true), n(2.0), b(true)]),
-    );
+    set_answer("ccsGetGuiCCSState", Value::List(state_values(1.0)));
+    set_answer("getsBoostCount", n(0.0));
+    // Each game mode: number, name, text, picture, closed to the account.
+    let mut modes = vec![];
+    for (mode, name, image) in [
+        (1.0, "Story", "cnq_missions_1"),
+        (2.0, "Classic", "cnq_missions_2"),
+        (3.0, "Expert", "cnq_missions_3"),
+    ] {
+        modes.extend([
+            n(mode),
+            s(name),
+            s("Rise to greater challenges!"),
+            s(image),
+            b(false),
+        ]);
+    }
+    set_answer("getsGameDifficultyModes", Value::List(modes));
+    // The Republic's and the Empire's ids.
+    set_answer("cmdGetFactionsInfo", Value::List(vec![n(2.0), n(3.0)]));
     // Selected, then male and female: enum and enabled.
     set_answer(
         "cmdGetGendersInfo",
         Value::List(vec![n(1.0), n(1.0), b(true), n(2.0), b(true)]),
     );
-    // Default origin, style, species, gender; then each origin: id, icon,
-    // entitled, label, "You are a:...", origin, allegiance, description.
-    let mut classes = vec![n(3.0), n(31.0), n(1.0), n(1.0)];
+    // Each origin: id, icon, entitled, label, "You are a:...", origin,
+    // allegiance, description.
+    let mut classes = vec![];
     for (id, icon, label, line) in [
         (1.0, "jediknight", "Jedi Knight", "Jedi Knight"),
         (2.0, "jediconsular", "Jedi Consular", "Jedi Consular"),
@@ -188,10 +244,10 @@ fn sample_answers() {
             s("Quick, clever, and answering to no one."),
         ]);
     }
-    set_answer("cmdGetClassesInfo", Value::List(classes));
-    // Default origin, style, species; then each style: id, label, icon,
-    // description, 12 discipline values, a count and that many values.
-    let mut styles = vec![n(3.0), n(31.0), n(1.0)];
+    set_answer("getsOriginData", Value::List(classes));
+    // Each style: id, label, icon, description, 12 discipline values, a
+    // count and that many values.
+    let mut styles = vec![];
     for (id, label, icon) in [
         (11.0, "Gunslinger", "gunslinger"),
         (31.0, "Operative", "operative"),
@@ -206,14 +262,14 @@ fn sample_answers() {
         for d in 0..3 {
             styles.extend([
                 s(&format!("Discipline {d}")),
-                s("HEAL + MELEE"),
-                s("medicine"),
                 s(""),
+                n(2.0),
+                s("Heal + Melee"),
             ]);
         }
         styles.push(n(0.0));
     }
-    set_answer("cmdGetAdvancedClassesInfo", Value::List(styles));
+    set_answer("getsStyleData", Value::List(styles));
     // Default species, then each: id, name string, picture, lock state
     // (1 unlocked), tooltip.
     let mut species = vec![n(5.0)];
@@ -224,22 +280,27 @@ fn sample_answers() {
         (9.0, "species_zabrak_republic", "Zabrak"),
         (6.0, "species_mirialan", "Mirialan"),
     ] {
-        species.extend([n(id), n(0.0), s(image), n(1.0), s(name)]);
+        species.extend([n(id), n(50.0), s(image), n(1.0), s(name)]);
     }
     set_answer("cmdGetBackgroundsInfo", Value::List(species));
-    // Each slider: index, label, value, unlocked, one block of ticks.
+    // Each slider: index, label, value, locked, one block of ticks.
     let mut sliders = vec![];
     for (i, (label, ticks)) in [
         ("BODY TYPE", 4.0),
         ("HEAD", 9.0),
         ("SKIN COLOR", 12.0),
         ("EYE COLOR", 8.0),
+        ("SCARS", 17.0),
+        ("COMPLEXION", 60.0),
+        ("COSMETICS", 36.0),
+        ("HAIR", 46.0),
+        ("HAIR COLOR", 60.0),
     ]
     .iter()
     .enumerate()
     {
-        sliders.extend([n(i as f64), s(label), n(1.0), b(true), n(1.0)]);
-        sliders.extend([n(1.0), n(*ticks), b(false), n(16777215.0), n(16777215.0)]);
+        sliders.extend([n(i as f64), s(label), n(1.0), b(false), n(1.0)]);
+        sliders.extend([n(1.0), n(*ticks), b(false), Value::Null, Value::Null]);
     }
     set_answer("getsCCSSliderSelections", Value::List(sliders));
 }

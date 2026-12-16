@@ -69,8 +69,9 @@ bevy = { version = "0.19.1", default-features = false, features = [
 ww2ogg = "0.1.0"
 # Same zlib inflater kjk uses.
 miniz_oxide = "0.9.1"
-# zstd, which newer game archives may use: pure Rust, no C toolchain needed.
-ruzstd = "0.8"
+# zstd, which every game archive uses since the game's December 2026 update.
+# The reference library: the pure Rust decoders are several times slower.
+zstd = { version = "0.13", default-features = false }
 # Archives are mapped, not read into memory or extracted.
 memmap2 = "0.9"
 

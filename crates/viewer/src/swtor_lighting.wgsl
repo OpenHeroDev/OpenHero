@@ -291,9 +291,8 @@ fn swtor_evaluate_local_lights(
     );
     let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
     var total = vec3<f32>(0.0);
-    // How many lamps reach this pixel, each counted by its falloff here
-    // (1 at the lamp, 0 at the edge of its range), for the fill-lamp cap
-    // below.
+    // How many lamps reach this pixel, each counting from 0 at the edge of
+    // its range to 1 a little way in, for the fill-lamp cap below.
     var reach: f32 = 0.0;
 
     // Point lights.
@@ -312,7 +311,7 @@ fn swtor_evaluate_local_lights(
         if atten < 0.0078125 {
             continue;
         }
-        reach = reach + atten;
+        reach = reach + smoothstep(0.0, 0.1, atten);
         let L = to_light * inverseSqrt(max(dist_sq, 1e-6));
         var shadow: f32 = 1.0;
         if !fully_fogged
@@ -361,7 +360,7 @@ fn swtor_evaluate_local_lights(
         if atten < 0.0078125 {
             continue;
         }
-        reach = reach + atten;
+        reach = reach + smoothstep(0.0, 0.1, atten);
 
         var shadow: f32 = 1.0;
         if !fully_fogged
@@ -391,8 +390,10 @@ fn swtor_evaluate_local_lights(
     // their plain sum: past six lamps on one pixel their share is scaled so
     // the sum stays that of six. [verify] against the game's own lamp cap.
     //
-    // The count is the lamps that reach this pixel, weighted by their
-    // falloff, not the lamps listed for the pixel's light cluster. A
+    // The count is the lamps that reach this pixel, not the lamps listed for
+    // the pixel's light cluster, and not their summed falloff either: the
+    // atrium's lamps each reach its floor at a third of their strength, so
+    // their falloffs never add up to six and nothing was scaled. A
     // cluster's list holds every lamp whose range touches any part of the
     // cluster's screen tile, so it changes from tile to tile, and scaling by
     // it drew the tile grid as bright and dark squares on interior walls.
@@ -774,6 +775,37 @@ fn apply_swtor_uber_lighting(
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
 ) -> vec4<f32> {
+    return swtor_uber_lighting(
+        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, true, vec3<f32>(0.0),
+    );
+}
+
+/// [`apply_swtor_uber_lighting`] with the local lamps' light, in sRGB, worked
+/// out by the caller.
+fn apply_swtor_uber_lighting_with_lamps(
+    in: PbrInput,
+    ramp_tex: texture_2d<f32>,
+    ramp_samp: sampler,
+    spec_power_scale: f32,
+    apply_contrast_gamma: bool,
+    local_srgb: vec3<f32>,
+) -> vec4<f32> {
+    return swtor_uber_lighting(
+        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, false, local_srgb,
+    );
+}
+
+/// The two above: the local lamps are worked out here when `clustered_lamps`,
+/// and are `lamps_srgb` otherwise.
+fn swtor_uber_lighting(
+    in: PbrInput,
+    ramp_tex: texture_2d<f32>,
+    ramp_samp: sampler,
+    spec_power_scale: f32,
+    apply_contrast_gamma: bool,
+    clustered_lamps: bool,
+    lamps_srgb: vec3<f32>,
+) -> vec4<f32> {
     let N = normalize(in.N);
     let V = normalize(in.V);
     let max_spec_power = swtor_specular_aa_max_power(N);
@@ -856,10 +888,14 @@ fn apply_swtor_uber_lighting(
         }
 
         // Additive local point and spot lights.
-        lit_srgb = lit_srgb + swtor_evaluate_local_lights(
-            in, N, V, diffuse_srgb, gloss, view_z,
-            spec_power_scale, max_spec_power, apply_contrast_gamma, fully_fogged, ramp_tex, ramp_samp,
-        );
+        if clustered_lamps {
+            lit_srgb = lit_srgb + swtor_evaluate_local_lights(
+                in, N, V, diffuse_srgb, gloss, view_z,
+                spec_power_scale, max_spec_power, apply_contrast_gamma, fully_fogged, ramp_tex, ramp_samp,
+            );
+        } else {
+            lit_srgb = lit_srgb + lamps_srgb;
+        }
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.

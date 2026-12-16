@@ -126,7 +126,7 @@ pub(crate) fn host_answer(name: &str, args: &[Value]) -> Option<Value> {
             .or_else(|| map.get(name))
             .cloned()
     });
-    set.or_else(|| select_answer(name))
+    set.or_else(|| select_answer(name, args))
 }
 
 /// What the front end's character select asks the game for besides its
@@ -140,8 +140,9 @@ pub struct FrontEnd {
     pub characters: u32,
     pub max_characters: u32,
     /// Each origin story's icon under `gfx/icons/larger/` and whether it
-    /// was finished, in the panel's order.
-    pub stories: Vec<(String, bool)>,
+    /// was finished, in the panel's order: at any difficulty, as a Classic
+    /// Venture character and as an Expert one.
+    pub stories: Vec<(String, [bool; 3])>,
 }
 
 static FRONT_END: std::sync::Mutex<Option<FrontEnd>> = std::sync::Mutex::new(None);
@@ -161,10 +162,27 @@ fn front_end() -> FrontEnd {
         .unwrap_or_default()
 }
 
+/// The origin stories panel's three buttons, by the number the movie asks
+/// for each one's stories with, and their names in the game's `tooltips`
+/// strings: Origin, Veteran and Master Status.
+const STORY_STATUSES: [(f64, &str); 3] = [
+    (1.0, "loc:818:tooltips:u"),
+    (2.0, "loc:817:tooltips:u"),
+    (3.0, "loc:816:tooltips:u"),
+];
+
+/// `Enums.SUB_SUBSCRIPTION_LEVEL_PREMIUM`: with no account behind the game,
+/// the player is a subscriber, and nothing offers a subscription.
+const SUBSCRIBER: f64 = 3.0;
+
 /// Character select's questions about the account, answered from
 /// [`FrontEnd`] while it is up.
-fn select_answer(name: &str) -> Option<Value> {
-    if chosen_root() != CHARACTER_SELECT_ROOT {
+fn select_answer(name: &str, args: &[Value]) -> Option<Value> {
+    let root = chosen_root();
+    if name == "getsSubscriptionLevel" && root != HUD_ROOT {
+        return Some(Value::Number(SUBSCRIBER));
+    }
+    if root != CHARACTER_SELECT_ROOT {
         return None;
     }
     Some(match name {
@@ -184,14 +202,32 @@ fn select_answer(name: &str) -> Option<Value> {
             ])
         }
         "getsLegacySurname" => Value::String(front_end().legacy),
-        // The origin stories: icon and finished, in turn.
-        "cmdGetClassStoryCompletionData" => Value::List(
-            front_end()
-                .stories
-                .into_iter()
-                .flat_map(|(icon, done)| [Value::String(icon), Value::Bool(done)])
+        // The panel's buttons: number and name, in turn.
+        "cmdGetClassStoryMetaData" => Value::List(
+            STORY_STATUSES
+                .iter()
+                .flat_map(|(id, name)| [Value::Number(*id), Value::String((*name).into())])
                 .collect(),
         ),
+        // One button's origin stories: icon and finished, in turn.
+        "cmdGetClassStoryCompletionData" => {
+            let asked = match args.first() {
+                Some(Value::Number(n)) => Some(*n),
+                Some(Value::String(s)) => s.parse().ok(),
+                _ => None,
+            };
+            let status = STORY_STATUSES
+                .iter()
+                .position(|(id, _)| Some(*id) == asked)
+                .unwrap_or(0);
+            Value::List(
+                front_end()
+                    .stories
+                    .into_iter()
+                    .flat_map(|(icon, done)| [Value::String(icon), Value::Bool(done[status])])
+                    .collect(),
+            )
+        }
         "GetRotHCEnabled" | "cssIsCharacterLoggedIn" => Value::Bool(false),
         _ => return None,
     })

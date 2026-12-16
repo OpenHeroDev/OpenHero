@@ -32,7 +32,7 @@ fn main() {
         for (t, blob) in blobs.iter().enumerate() {
             let raw = if blob.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
                 let mut out = Vec::new();
-                let mut dec = ruzstd::decoding::StreamingDecoder::new(*blob).unwrap();
+                let mut dec = zstd::stream::read::Decoder::with_buffer(*blob).unwrap();
                 std::io::Read::read_to_end(&mut dec, &mut out).unwrap();
                 out
             } else {
@@ -151,7 +151,7 @@ fn main() {
     let stream = *blob;
     let raw = if stream.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         let mut out = Vec::new();
-        let mut dec = ruzstd::decoding::StreamingDecoder::new(stream).expect("zstd");
+        let mut dec = zstd::stream::read::Decoder::with_buffer(stream).expect("zstd");
         std::io::Read::read_to_end(&mut dec, &mut out).expect("zstd read");
         out
     } else {

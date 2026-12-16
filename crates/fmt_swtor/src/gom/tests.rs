@@ -71,8 +71,7 @@ fn reads_a_bucket() {
 #[test]
 fn reads_a_zstd_bucket_record() {
     let fields = b"zstd field values";
-    let z =
-        ruzstd::encoding::compress_to_vec(&fields[..], ruzstd::encoding::CompressionLevel::Fastest);
+    let z = zstd::bulk::compress(fields, 1).unwrap();
     let file = bucket(&[bucket_record_raw(9, "npc.test.zstd", &z)]);
     let nodes = bucket::read(&file).unwrap();
     assert_eq!(nodes.len(), 1);

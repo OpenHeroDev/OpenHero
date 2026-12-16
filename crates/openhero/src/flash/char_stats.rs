@@ -205,6 +205,15 @@ pub(crate) fn detail_fields(i: &Inputs) -> Vec<(String, Value)> {
     out
 }
 
+/// The object of `as.VariablesPlayer` that holds a [`detail_fields`] field.
+pub(crate) fn field_home(field: &str) -> &'static str {
+    match field {
+        "maxHealth" => "as.VariablesPlayer",
+        f if f.starts_with("attribute") => "as.VariablesPlayer.attributes",
+        _ => "as.VariablesPlayer.combat",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

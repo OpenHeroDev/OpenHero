@@ -278,14 +278,14 @@ pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud
 /// and Inventory capacity from live OpenHero state into `HudThread`.
 #[allow(clippy::too_many_arguments)]
 /// The mission log's reward items, read once each: an item's look, whether
-/// a reward's condition holds, and the player's class record. What is not
+/// a reward's condition holds, and who the player is. What is not
 /// known yet is read on a worker (the item names' string table alone is
 /// ~60 ms), and the log is filled again when it arrives.
 #[derive(Default)]
 pub(crate) struct RewardLooks {
     looks: std::collections::HashMap<u64, Option<swtor_world::quest_rewards::ItemLook>>,
     conditions: std::collections::HashMap<u64, bool>,
-    class: Option<(String, Option<u64>)>,
+    player: Option<(super::mission_reward::RewardPlayer, Option<u64>)>,
     /// What the missions asked for that is not known yet.
     wanted: RewardWants,
     task: Option<bevy::tasks::Task<RewardRead>>,
@@ -293,13 +293,13 @@ pub(crate) struct RewardLooks {
 
 #[derive(Default)]
 struct RewardWants {
-    class: Option<String>,
+    player: Option<super::mission_reward::RewardPlayer>,
     conditions: std::collections::BTreeSet<u64>,
     items: std::collections::BTreeSet<u64>,
 }
 
 struct RewardRead {
-    class: Option<(String, Option<u64>)>,
+    player: Option<(super::mission_reward::RewardPlayer, Option<u64>)>,
     conditions: Vec<(u64, bool)>,
     looks: Vec<(u64, Option<swtor_world::quest_rewards::ItemLook>)>,
 }
@@ -315,8 +315,10 @@ impl RewardLooks {
             return false;
         };
         self.task = None;
-        if let Some(class) = read.class {
-            self.class = Some(class);
+        if let Some(player) = read.player {
+            // The conditions were judged for who the player was.
+            self.conditions.clear();
+            self.player = Some(player);
         }
         self.conditions.extend(read.conditions);
         self.looks.extend(read.looks);
@@ -330,32 +332,29 @@ impl RewardLooks {
         catalog: &std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
     ) {
         if self.task.is_some()
-            || (self.wanted.class.is_none()
+            || (self.wanted.player.is_none()
                 && self.wanted.conditions.is_empty()
                 && self.wanted.items.is_empty())
         {
             return;
         }
         let wanted = std::mem::take(&mut self.wanted);
+        let judged_for = self.player.as_ref().map(|(p, _)| p.clone());
         let (install, catalog) = (install.clone(), catalog.clone());
         self.task = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-            let class = wanted.class.map(|class| {
-                let id = catalog.id_by_name(&install, &format!("class.pc.{class}"));
-                (class, id)
-            });
-            // A new character has no discipline yet, so a reward behind
-            // one goes to the damage role: the conditions that hold are the
-            // `…_dps_only` ones (the Jedi Knight's lightsaber is
-            // `is_weapon_mainhand_saber_dps_only`, its tank one
-            // `is_jugg_guard_tank`).
+            let ctx = wanted
+                .player
+                .as_ref()
+                .or(judged_for.as_ref())
+                .map(|p| p.context(&install, &catalog))
+                .unwrap_or_default();
+            let player = wanted.player.map(|p| (p, ctx.class_id));
             let conditions = wanted
                 .conditions
                 .into_iter()
                 .map(|c| {
-                    let met = catalog
-                        .name_by_id(&install, c)
-                        .is_some_and(|n| n.ends_with("_dps_only"));
-                    (c, met)
+                    let met = swtor_world::conditions::evaluate_by_id(&install, &catalog, c, &ctx);
+                    (c, met == Some(true))
                 })
                 .collect();
             let items: Vec<u64> = wanted.items.into_iter().collect();
@@ -369,7 +368,7 @@ impl RewardLooks {
                 .map(|id| (id, found.get(&id).cloned()))
                 .collect();
             RewardRead {
-                class,
+                player,
                 conditions,
                 looks,
             }
@@ -382,17 +381,18 @@ impl RewardLooks {
         &mut self,
         mission: &swtor_world::quests::Mission,
         tables: &swtor_world::quest_rewards::RewardTables,
-        class: &str,
+        player: &super::mission_reward::RewardPlayer,
     ) -> Vec<flash_hud::panels::RewardItemEntry> {
         let all = tables.items(mission.id);
         if all.is_empty() {
             return Vec::new();
         }
-        if self.class.as_ref().is_none_or(|(c, _)| c != class) {
-            self.wanted.class = Some(class.to_string());
+        if self.player.as_ref().is_none_or(|(p, _)| p != player) {
+            self.wanted.player = Some(player.clone());
+            self.wanted.conditions.clear();
             return Vec::new();
         }
-        let class_id = self.class.as_ref().and_then(|(_, id)| *id);
+        let class_id = self.player.as_ref().and_then(|(_, id)| *id);
         let level = mission.level.unwrap_or(1).max(1);
         let given: Vec<&swtor_world::quest_rewards::RewardItem> = all
             .iter()
@@ -779,6 +779,9 @@ pub(super) fn sync_panels(
         area.as_deref()
             .map_or("", |a| a.area.name.as_str())
             .hash(&mut h);
+        // The discipline picks which reward items are the player's.
+        game.menu.gameplay.advanced_key().hash(&mut h);
+        game.menu.gameplay.discipline_key().hash(&mut h);
         overlay.untracked_quests.len().hash(&mut h);
         let mut untracked_xor = 0u32;
         for &id in &overlay.untracked_quests {
@@ -825,8 +828,9 @@ pub(super) fn sync_panels(
                     Some(ms) => {
                         let tables = &ms.rewards;
                         let level = m.level.unwrap_or(1).max(1);
-                        let class = player_class(&game);
-                        let items = overlay.reward_looks.items(m, tables, &class);
+                        let player =
+                            super::mission_reward::RewardPlayer::new(&game, player_class(&game));
+                        let items = overlay.reward_looks.items(m, tables, &player);
                         (
                             m.image.clone().unwrap_or_default(),
                             flash_hud::panels::MissionRewards {
@@ -1217,7 +1221,7 @@ pub(super) fn sync_panels(
             for (field, value) in super::alignment::player_fields(tiers, points.0, points.1) {
                 overlay
                     .thread
-                    .set_variable("as.VariablesPlayer", field, value);
+                    .set_variable("as.VariablesPlayer.alignmentData", field, value);
             }
             overlay.thread.invoke("onChangedPlayerAlignment", Vec::new());
             overlay
@@ -1251,8 +1255,8 @@ pub(super) fn sync_panels(
                 );
             }
             overlay.thread.set_variable(
-                "as.VariablesPlayer",
-                "m_advClassId",
+                "as.VariablesPlayer.playerClass",
+                "advClassId",
                 Value::Number(styles.active),
             );
             overlay.last_discipline = Some(pick);
@@ -1383,7 +1387,7 @@ pub(super) fn sync_panels(
             for (field, value) in super::char_stats::detail_fields(&inputs) {
                 overlay
                     .thread
-                    .set_variable("as.VariablesPlayer", &format!("m_{field}"), value);
+                    .set_variable(super::char_stats::field_home(&field), &field, value);
                 if field != "maxHealth" {
                     let mut name = String::from("onChangedPlayer");
                     let mut chars = field.chars();

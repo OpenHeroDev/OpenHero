@@ -95,11 +95,13 @@ pub fn method<'gc>(
         // min/max without arguments returns +/-inf
         MIN if args.is_empty() => f64::INFINITY,
         MAX if args.is_empty() => f64::NEG_INFINITY,
-        // Note that Flash Main.min/max propagates NaNs in one argument,
-        // unlike Rust's f64::min/max which requires both arguments to be NaNs.
-        MIN | MAX if x.is_nan() || y.is_nan() => f64::NAN,
-        MIN => x.min(y),
-        MAX => x.max(y),
+        // Scaleform compares the two and answers the second when the first
+        // is not a number, where Flash answers NaN. SWTOR's lists count on
+        // it: `Math.min(undefined - rows, position)` with no data yet keeps
+        // the position, and a list hidden and shown again fills.
+        MIN if x < y => x,
+        MAX if x > y => x,
+        MIN | MAX => y,
         SIN => x.sin(),
         COS => x.cos(),
         ATAN2 => x.atan2(y),

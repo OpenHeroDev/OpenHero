@@ -1236,7 +1236,24 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
     }
 }
 
-/// Expand simple `<<N>>` and Lingoona conditional/plural `<<N[a/b]>>` tokens.
+/// A token's number, whatever markup it is in (`<font ...>3</font>`).
+fn token_number(token: &str) -> Option<f64> {
+    let mut text = String::new();
+    let mut inside = false;
+    for c in token.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            ',' => {}
+            c if !inside => text.push(c),
+            _ => {}
+        }
+    }
+    text.trim().parse().ok()
+}
+
+/// Expand simple `<<N>>` and Lingoona conditional/plural tokens:
+/// `<<N[one/many]>>` and `<<N[none/one/many]>>`.
 fn expand_lingoona_tokens(template: &str, tokens: &[String]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
@@ -1265,19 +1282,22 @@ fn expand_lingoona_tokens(template: &str, tokens: &[String]) -> String {
             .and_then(|i| tokens.get(i))
             .map(String::as_str)
             .unwrap_or("");
-        let suffix = &tag[digits..];
+        let suffix = tag[digits..].trim_start();
         if let Some(inner) = suffix.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let branches: Vec<&str> = inner.split('/').collect();
             let chosen = if branches.len() >= 2 {
-                let numeric = tok.trim().replace(',', "").parse::<f64>().ok();
-                if let Some(n) = numeric {
-                    if (n - 1.0).abs() < 1e-6 {
-                        branches[0]
-                    } else {
-                        branches[1]
+                let one = |n: f64| (n - 1.0).abs() < 1e-6;
+                match (token_number(tok), branches.as_slice()) {
+                    (Some(n), [none, ..]) if branches.len() > 2 && n.abs() < 1e-6 => *none,
+                    (Some(n), [_, single, many, ..]) => {
+                        if one(n) {
+                            *single
+                        } else {
+                            *many
+                        }
                     }
-                } else {
-                    branches[0]
+                    (Some(n), [_, many]) if !one(n) => *many,
+                    _ => branches[0],
                 }
             } else {
                 branches.first().copied().unwrap_or("")

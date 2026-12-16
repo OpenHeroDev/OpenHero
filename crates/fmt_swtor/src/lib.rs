@@ -73,3 +73,38 @@ pub mod tex;
 pub mod ui_xml;
 pub mod wtr;
 pub mod wwise;
+
+thread_local! {
+    /// This thread's zstd decoder, kept: making one costs more than decoding
+    /// a game object's few hundred bytes.
+    static ZSTD: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Decodes a zstd frame, stopping after `limit` bytes.
+pub(crate) fn unzstd(raw: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+    // A frame usually says how long its content is.
+    let size = zstd::zstd_safe::get_frame_content_size(raw)
+        .ok()
+        .flatten()
+        .and_then(|n| usize::try_from(n).ok())
+        // Not to be trusted far past what a frame can pack.
+        .filter(|n| *n <= limit && *n <= raw.len().saturating_mul(1024).max(1 << 20));
+    if let Some(size) = size {
+        return ZSTD.with_borrow_mut(|d| match d {
+            Some(d) => d.decompress(raw, size),
+            None => {
+                let mut new = zstd::bulk::Decompressor::new()?;
+                let out = new.decompress(raw, size);
+                *d = Some(new);
+                out
+            }
+        });
+    }
+    use std::io::Read;
+    let mut out = Vec::with_capacity(raw.len().saturating_mul(2).min(limit));
+    zstd::stream::read::Decoder::with_buffer(raw)?
+        .take(limit as u64)
+        .read_to_end(&mut out)?;
+    Ok(out)
+}

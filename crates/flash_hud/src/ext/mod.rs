@@ -85,6 +85,7 @@ mod tests {
             equip_slot: Some(EQUIP_SLOT_MAIN_HAND),
             stack_count: 1,
             is_consumable: false,
+            weapon: None,
         };
         game.set_item(item.clone());
         game.set_equipped_slots(vec![(EQUIP_SLOT_MAIN_HAND, item)]);
@@ -191,6 +192,10 @@ mod tests {
             panic!("expected ability list");
         };
         assert_eq!(ab_list.len(), 28);
+        // `ICONBUTTONID_TYPE_ABILITY`: the list reads no other kind, and never
+        // gets past a row of one it can't read.
+        assert_eq!(ab_list[1], Value::Number(1.0));
+        assert_eq!(ab_list[15], Value::Number(1.0));
 
         let Some(Value::List(slot_info)) =
             dispatch_query(&game, "getsPlayerEquipmentSlotInfo", &[])

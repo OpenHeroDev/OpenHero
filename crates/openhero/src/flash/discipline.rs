@@ -73,7 +73,7 @@ pub(super) fn active_info(
     key: &str,
 ) -> Option<Value> {
     let data = data(install, catalog)?;
-    let fqn = format!("dis.{advanced}.{key}");
+    let fqn = swtor_world::conditions::discipline_record(advanced, key);
     let d = data.roster.disciplines.iter().find(|d| d.fqn == fqn)?;
     Some(Value::List(vec![
         Value::Number(d.id as f64),

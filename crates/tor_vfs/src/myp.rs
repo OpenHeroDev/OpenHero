@@ -49,10 +49,30 @@ fn sniff(raw: &[u8]) -> Option<Codec> {
     }
 }
 
+thread_local! {
+    /// This thread's zstd decoder, kept: making one costs more than decoding
+    /// a small file.
+    static DECODER: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Decodes a zstd frame, stopping after `limit` bytes (a prefix).
 fn zstd(raw: &[u8], size: usize, limit: usize) -> Result<Vec<u8>, Error> {
     use std::io::Read;
-    let d = ruzstd::decoding::StreamingDecoder::new(raw)
+    if limit >= size {
+        return DECODER
+            .with_borrow_mut(|d| match d {
+                Some(d) => d.decompress(raw, size),
+                None => {
+                    let mut new = zstd::bulk::Decompressor::new()?;
+                    let out = new.decompress(raw, size);
+                    *d = Some(new);
+                    out
+                }
+            })
+            .map_err(|e| Error::Inflate(format!("zstd: {e}")));
+    }
+    let d = zstd::stream::read::Decoder::with_buffer(raw)
         .map_err(|e| Error::Inflate(format!("zstd: {e}")))?;
     let mut out = Vec::with_capacity(size.min(limit));
     d.take(limit as u64)
@@ -364,10 +384,7 @@ mod tests {
     #[test]
     fn zstd_by_content() {
         let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
-        let z = ruzstd::encoding::compress_to_vec(
-            &data[..],
-            ruzstd::encoding::CompressionLevel::Fastest,
-        );
+        let z = zstd::bulk::compress(&data, 1).unwrap();
         let junk = [0x13u8, 0x37, 0, 0];
         let bytes = build_coded(&[(1, &data, 7, z), (2, b"????", 9, junk.to_vec())]);
         let es = entries(&bytes).unwrap();

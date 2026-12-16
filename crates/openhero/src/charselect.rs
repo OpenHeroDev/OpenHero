@@ -52,7 +52,8 @@ pub(crate) struct ClassInfo {
     pub room: &'static str,
 }
 
-/// The eight classes in the Origin Stories panel's order.
+/// The eight classes in the Origin Stories panel's order: the Republic's
+/// down its left side, then the Empire's down its right.
 pub(crate) const CLASSES: [ClassInfo; 8] = [
     ClassInfo {
         key: "jedi_knight",
@@ -108,21 +109,11 @@ pub(crate) const CLASSES: [ClassInfo; 8] = [
         key: "sith_sorcerer",
         label: "Sith Inquisitor",
         ship: "4611686051284477465",
-        icon: "sorcerer",
+        icon: "sithsorcerer",
         planet: "Korriban",
         republic: false,
         stand: (90.0, 0.0),
         room: "Inquisitor",
-    },
-    ClassInfo {
-        key: "bounty_hunter",
-        label: "Bounty Hunter",
-        ship: "4611686051849071023",
-        icon: "bountyhunter",
-        planet: "Hutta",
-        republic: false,
-        stand: (180.0, 0.0),
-        room: "BountyHunter",
     },
     ClassInfo {
         key: "spy",
@@ -133,6 +124,16 @@ pub(crate) const CLASSES: [ClassInfo; 8] = [
         republic: false,
         stand: (270.0, 0.0),
         room: "Agent",
+    },
+    ClassInfo {
+        key: "bounty_hunter",
+        label: "Bounty Hunter",
+        ship: "4611686051849071023",
+        icon: "bountyhunter",
+        planet: "Hutta",
+        republic: false,
+        stand: (180.0, 0.0),
+        room: "BountyHunter",
     },
 ];
 
@@ -148,71 +149,151 @@ pub(crate) struct Spot {
     pub facing: Vec3,
 }
 
-/// Each class's spot in the front end's "Character Selection" area, read
-/// once from its room (`Char_Select_<room>`). SWTOR names no spot outright:
-/// each room has a design marker over the place (`dbo_class_<class>`, a
-/// sign, set at no particular height) and the class's companion droid
-/// (C2-N2 or 2V-R8) on the floor behind. The character stands at the
-/// marker on the droid's floor, facing away from the droid, so the droid is
-/// in the picture behind them as in the game.
+/// A class's spot in the front end's "Character Selection" area, read once
+/// from its room (`Char_Select_<room>`), by [`RIG_STAND`].
 pub(crate) fn spot(class: &str) -> Option<Spot> {
-    static SPOTS: std::sync::OnceLock<std::collections::HashMap<&'static str, Spot>> =
+    static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
+        Mutex::new(None);
+    let info = CLASSES.iter().find(|c| c.key == class)?;
+    let mut spots = SPOTS.lock().ok()?;
+    let spots = spots.get_or_insert_with(Default::default);
+    *spots.entry(info.key).or_insert_with(|| {
+        let started = std::time::Instant::now();
+        let spot = read_spot(info);
+        eprintln!(
+            "character select: {} stands at {:?} ({:.0} ms)",
+            info.label,
+            spot.map(|s| s.at),
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+        spot
+    })
+}
+
+/// Where a character stands in the rig of lights a room has for them, from
+/// its barrel in metres, and the way to the camera.
+///
+/// Each class room, and each hangar the character creator films in, holds
+/// the same rig: a hidden barrel (`zak_item_container_barrel_01`) and the
+/// lamps set up around it that light characters alone, a key (its ramp
+/// `255_255_255.tiny`) and fills (`fill_000_000_100`). No class room says
+/// where its character stands, but the creator's stages do: their mark is
+/// 11.5 m to the barrel's right and 0.9 m before it, at its height, in both
+/// hangars to within 5 cm. The same spot is where the class rooms' lamps
+/// cross, over a block of floor put there for it in seven of the eight.
+/// The way to the camera is the creator's too, from the mark to its first.
+const RIG_STAND: Vec3 = Vec3::new(11.5, 0.0, 0.9);
+const RIG_CAMERA: Vec3 = Vec3::new(-0.82, 0.0, -0.57);
+
+fn read_spot(info: &ClassInfo) -> Option<Spot> {
+    static AREA: std::sync::OnceLock<Option<(tor_vfs::Install, fmt_swtor::area::Area)>> =
         std::sync::OnceLock::new();
-    SPOTS
+    let base = swtor_world::areas::area_folder(crate::ccs::FRONT_END_AREA);
+    let (install, area) = AREA
         .get_or_init(|| {
-            let mut out = std::collections::HashMap::new();
-            let Some(root) = tor_vfs::Install::find() else {
-                return out;
-            };
-            let Ok(install) = tor_vfs::Install::open(&root) else {
-                return out;
-            };
-            let base = swtor_world::areas::area_folder(crate::ccs::FRONT_END_AREA);
-            let Some(Ok(dat)) = install.read(&format!("{base}/area.dat")) else {
-                return out;
-            };
-            let Ok(area) = fmt_swtor::area::read_area(&dat) else {
-                return out;
-            };
-            let assets = area.asset_map();
-            for info in &CLASSES {
-                let room = format!("Char_Select_{}", info.room);
-                let Some(Ok(bytes)) = install.read(&format!("{base}/{room}.dat")) else {
-                    continue;
-                };
-                let Ok(objects) = fmt_swtor::area::read_room(&bytes) else {
-                    continue;
-                };
-                let find = |want: &dyn Fn(&str) -> bool| {
-                    objects
-                        .iter()
-                        .find(|o| {
-                            assets
-                                .get(&o.asset)
-                                .is_some_and(|a| want(&a.to_ascii_lowercase()))
-                        })
-                        .and_then(|o| o.position())
-                };
-                let (Some(mark), Some(droid)) = (
-                    find(&|a| a.contains("dbo_class_")),
-                    find(&|a| a.ends_with(".cos") && a.contains(r"\companion\")),
-                ) else {
-                    continue;
-                };
-                let to_m = viewer::model::GR2_TO_METRES;
-                let at = Vec3::new(mark[0], droid[1], mark[2]) * to_m;
-                let away =
-                    Vec3::new(mark[0] - droid[0], 0.0, mark[2] - droid[2]).normalize_or(Vec3::Z);
-                out.insert(info.key, Spot { at, facing: away });
-            }
-            eprintln!(
-                "character select: {} class spots in the front end",
-                out.len()
-            );
-            out
+            let install = tor_vfs::Install::open(&tor_vfs::Install::find()?).ok()?;
+            let dat = install.read(&format!("{base}/area.dat"))?.ok()?;
+            let area = fmt_swtor::area::read_area(&dat).ok()?;
+            Some((install, area))
         })
-        .get(class)
-        .copied()
+        .as_ref()?;
+    let assets = area.asset_map();
+    let room = install
+        .read(&format!("{base}/Char_Select_{}.dat", info.room))?
+        .ok()?;
+    let objects = fmt_swtor::area::read_room(&room).ok()?;
+    let barrel = objects.iter().find(|o| {
+        assets
+            .get(&o.asset)
+            .is_some_and(|a| a.ends_with("zak_item_container_barrel_01.gr2"))
+    })?;
+    let turn = viewer::model::placement_rotation(barrel.rotation().unwrap_or_default());
+    Some(Spot {
+        at: Vec3::from(barrel.position()?) * viewer::model::GR2_TO_METRES + turn * RIG_STAND,
+        facing: (turn * RIG_CAMERA).with_y(0.0).normalize(),
+    })
+}
+
+/// Character select's lens in the front end: its vertical field of view in
+/// degrees. The data names none. It and the aim in [`frame`] are measured on
+/// a screenshot of SWTOR's Jedi Knight, by the window, the steps and the rail
+/// behind them, whose places are known.
+const LENS: f32 = 21.0;
+
+/// How high a body's head joint is when it has none to ask, in metres.
+const TALL: f32 = 1.72;
+
+/// The lens while character select stands in the front end, else 0, the
+/// viewer's own.
+pub(crate) fn lens() -> f32 {
+    if active() && SHOWN_SPOT.lock().is_ok_and(|s| s.is_some()) {
+        LENS
+    } else {
+        0.0
+    }
+}
+
+/// The room of the spot shown now, for its lighting. The front end's rooms lie
+/// within the bounds of others spread over the whole area, so where the
+/// character stands does not tell it.
+pub(crate) fn shown_room() -> Option<String> {
+    SHOWN_SPOT.lock().ok().and_then(|s| *s)?;
+    let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
+    Some(format!("Char_Select_{}", class_info(&class).room))
+}
+
+/// The effects of the front end's room on show (the Knight's reactor, steam,
+/// a holotable), played while it is: each rides an unseen marker turned and
+/// scaled as the room places it.
+pub(crate) fn room_effects(
+    mut commands: Commands,
+    parsed: Option<Res<crate::armory::ParsedAreaCache>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    lighting: Option<Res<viewer_lighting::AreaLighting>>,
+    transition: Option<Res<viewer_lighting::RoomTransition>>,
+    mut playing: Local<(Option<String>, Vec<(Entity, Entity)>)>,
+) {
+    let room = (active() || crate::ccs::active())
+        .then(|| {
+            let zone = transition.as_deref()?.active_zone?;
+            Some(lighting.as_deref()?.zones.get(zone)?.zone.room.clone())
+        })
+        .flatten();
+    if playing.0 == room {
+        return;
+    }
+    let (Some(parsed), Some(install)) = (parsed, install) else {
+        return;
+    };
+    for (marker, effect) in std::mem::take(&mut playing.1) {
+        // Another area may have taken them already.
+        if let Ok(mut e) = commands.get_entity(effect) {
+            e.try_insert(viewer_bodies::fx::FxStopNow);
+        }
+        if let Ok(mut e) = commands.get_entity(marker) {
+            e.try_despawn();
+        }
+    }
+    let placed = room.as_deref().map_or(vec![], |room| {
+        swtor_world::lighting::placed_effects_from(&parsed.0, room)
+    });
+    for fx in placed {
+        let Some(resolved) = swtor_world::fx::resolve(&install.0, &fx.spec, false) else {
+            eprintln!("character select: effect {} did not resolve", fx.spec);
+            continue;
+        };
+        let marker = commands
+            .spawn(
+                Transform::from_translation(Vec3::from(fx.position))
+                    .with_rotation(viewer::model::placement_rotation(fx.rotation))
+                    .with_scale(Vec3::from(fx.scale)),
+            )
+            .id();
+        let id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+        let effect = viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, id);
+        playing.1.push((marker, effect));
+    }
+    playing.0 = room;
 }
 
 /// The spot shown now (the selected character's class), when character
@@ -244,6 +325,10 @@ pub(crate) struct Toon {
     /// combat style for each character apart from their origin story. None
     /// for a character saved before kits were (see [`Toon::kit_indices`]).
     pub kit: Option<(String, String)>,
+    /// The game mode picked as they were made, as the creator's movie
+    /// numbers it (`GAMEMODE_*`): 1 the full campaign, 2 and 3 a Classic
+    /// and an Expert Venture.
+    pub mode: u32,
 }
 
 impl Toon {
@@ -296,6 +381,9 @@ impl Toon {
         if let Some((loadout, discipline)) = &self.kit {
             out.push_str(&format!("kit {loadout} {discipline}\n"));
         }
+        if self.mode != MODE_CAMPAIGN {
+            out.push_str(&format!("mode {}\n", self.mode));
+        }
         out
     }
 
@@ -312,6 +400,7 @@ impl Toon {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         };
         for line in text.lines() {
             let line = line.trim();
@@ -330,6 +419,7 @@ impl Toon {
                 "played" => toon.played = value.parse().unwrap_or(0),
                 "area" if !value.is_empty() => toon.area = Some(value.to_string()),
                 "at" if !value.is_empty() => toon.at = Some(value.to_string()),
+                "mode" => toon.mode = value.parse().unwrap_or(MODE_CAMPAIGN),
                 "kit" => {
                     if let Some((l, d)) = value.split_once(' ') {
                         toon.kit = Some((l.trim().to_string(), d.trim().to_string()));
@@ -347,30 +437,70 @@ impl Toon {
         Some(toon)
     }
 
-    /// The fourteen values the movie's `createCharacterButtons` reads for
-    /// one character: name, id, Republic or not, where they are, the class
-    /// icon, level, the "Level n Class" line, refundable, boosted, needs a
-    /// new name, origin server, active, pending, and origin season.
+    /// The sixteen values the movie's `createCharacterButtons` reads for one
+    /// character: name, id, Republic or not, where they are, their origin
+    /// story's icon, level, the "Level n Style" line, refundable, boosted,
+    /// needs a new name, origin server, active, character type, preferred
+    /// difficulty, pending, and season character.
     fn row(&self) -> Vec<Value> {
         let info = self.info();
         vec![
             Value::String(self.name.clone()),
             Value::Number(f64::from(self.id)),
             Value::Bool(info.republic),
-            Value::String(self.planet.clone()),
+            Value::String(self.location(crate::elevators::area_names())),
             Value::String(format!("larger/{}", info.icon)),
             Value::Number(f64::from(self.level)),
-            Value::String(format!("Level {} {}", self.level, info.label)),
+            Value::String(format!("Level {} {}", self.level, self.style_name())),
             Value::Bool(false),
             Value::Bool(false),
             Value::Bool(false),
             Value::String(String::new()),
             Value::Bool(true),
+            Value::Number(if self.mode == MODE_CAMPAIGN {
+                CHARACTER_TYPE_STANDARD
+            } else {
+                CHARACTER_TYPE_VENTURE
+            }),
+            Value::Number(f64::from(self.mode)),
             Value::Bool(false),
             Value::Bool(false),
         ]
     }
+
+    /// Where they are, as the list shows it: the area they were last in,
+    /// else the planet they start on.
+    fn location(&self, names: &std::collections::HashMap<String, String>) -> String {
+        self.area
+            .as_ref()
+            .and_then(|id| names.get(id))
+            .unwrap_or(&self.planet)
+            .clone()
+    }
+
+    /// The combat style they fight with ("Sentinel"), as the list names it
+    /// under an origin story's icon; their origin's name for a character
+    /// saved before kits were.
+    fn style_name(&self) -> &'static str {
+        self.kit
+            .as_ref()
+            .and_then(|(loadout, discipline)| {
+                input::options::disciplines_of(loadout)
+                    .iter()
+                    .find(|d| d.key == discipline.as_str())
+            })
+            .map_or(self.info().label, |d| d.advanced_name)
+    }
 }
+
+/// `CharacterData.CHARACTER_TYPE_STANDARD`: a character on no Venture.
+const CHARACTER_TYPE_STANDARD: f64 = 1.0;
+/// `CharacterData.CHARACTER_TYPE_DIFFICULTY_CHALLENGE`: one on a Venture,
+/// whose row has the frame of its difficulty.
+const CHARACTER_TYPE_VENTURE: f64 = 2.0;
+/// `CharacterCreateDataProvider.GAMEMODE_NONE`: on no Venture, which is also
+/// the preferred difficulty such a character is listed with.
+pub(crate) const MODE_CAMPAIGN: u32 = 1;
 
 /// The folder the characters are kept in.
 fn roster_dir() -> Option<PathBuf> {
@@ -405,6 +535,7 @@ pub(crate) fn roster() -> Vec<Toon> {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         };
         save(&toon);
         toons.push(toon);
@@ -565,6 +696,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         area: None,
         at: None,
         kit: None,
+        mode: MODE_CAMPAIGN,
     });
     Some(id)
 }
@@ -1098,8 +1230,7 @@ pub(crate) fn shot(
 }
 
 /// How many characters the account may have on this server ("15/50
-/// Active Characters"). The movie turns away Create at this many and pages
-/// the list six at a time.
+/// Active Characters"). The movie turns away Create at this many.
 const MAX_CHARACTERS: u32 = 50;
 
 /// The account as the movie is told it: the legacy is named after the
@@ -1115,7 +1246,7 @@ fn front_end(toons: &[Toon]) -> flash_hud::FrontEnd {
         max_characters: MAX_CHARACTERS,
         stories: CLASSES
             .iter()
-            .map(|c| (c.icon.to_string(), false))
+            .map(|c| (c.icon.to_string(), [false; 3]))
             .collect(),
     }
 }
@@ -1124,6 +1255,11 @@ fn send_roster(overlay: &Overlay, toons: &[Toon]) {
     flash_hud::set_front_end(front_end(toons));
     let rows: Vec<Value> = toons.iter().flat_map(Toon::row).collect();
     overlay.thread.invoke("createCharacterButtons", rows);
+    // How many boosted characters may still be made: none without a server
+    // to buy them from.
+    overlay
+        .thread
+        .invoke("onCharacterBoostCount", vec![Value::Number(0.0)]);
     overlay.thread.call(
         "_global",
         "setShardName",
@@ -1131,37 +1267,29 @@ fn send_roster(overlay: &Overlay, toons: &[Toon]) {
     );
     overlay.thread.invoke("guiLocaleStringTableLoaded", vec![]);
     let shown = SHOWN.lock().ok().and_then(|s| *s);
-    if let Some((index, id, gone)) = selection(toons, shown) {
-        // The list shows a page of characters at a time: turn to the one
-        // that holds the character shown, so its row is the lit one.
-        for _ in 0..index / PER_PAGE {
-            overlay.thread.call(SELECTION_PANEL, "onNextPage", vec![]);
-        }
+    if let Some((id, gone)) = selection(toons, shown) {
+        overlay
+            .thread
+            .invoke("setSelectedCharacter", vec![Value::Number(f64::from(id))]);
         // When the character shown was deleted the first one is picked in
-        // their place, and the movie says so (`cssSelect`) so they stand
-        // there instead.
-        overlay.thread.invoke(
-            "setSelectedCharacter",
-            vec![Value::Number(f64::from(id)), Value::Bool(gone)],
-        );
+        // their place, and stands there instead.
+        if gone && let Ok(mut inbox) = INBOX.lock() {
+            inbox.push(("cssSelect".into(), vec![Value::Number(f64::from(id))]));
+        }
     }
 }
 
 /// Which row of `toons` is lit after the list is sent: the character
 /// `shown`, else (they were deleted) the first one, which is then picked
 /// (`true`). `None` when nothing is shown or the list is empty.
-fn selection(toons: &[Toon], shown: Option<u32>) -> Option<(usize, u32, bool)> {
+fn selection(toons: &[Toon], shown: Option<u32>) -> Option<(u32, bool)> {
     let shown = shown?;
-    match toons.iter().position(|t| t.id == shown) {
-        Some(index) => Some((index, shown, false)),
-        None => toons.first().map(|t| (0, t.id, true)),
+    if toons.iter().any(|t| t.id == shown) {
+        Some((shown, false))
+    } else {
+        toons.first().map(|t| (t.id, true))
     }
 }
-
-/// The character select movie's list panel, and how many characters a page
-/// of it holds (`CharacterSelect.SelectionPanel.MAX_CHARACTER_PER_PAGE`).
-const SELECTION_PANEL: &str = "_global.as.CharacterSelect.SelectionPanel.m_selectionPanelInstance";
-const PER_PAGE: usize = 6;
 
 fn number(v: Option<&Value>) -> Option<f64> {
     match v? {
@@ -1185,8 +1313,14 @@ fn text(v: Option<&Value>) -> Option<String> {
 /// Adds a character made in the creator to the list, under `name`, with
 /// `look` (a saved look's text) as theirs. Answers their id.
 /// `style` is the combat style picked on the Origin page (an advanced
-/// class, `sorcerer`), which becomes their kit.
-pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> Result<u32, String> {
+/// class, `sorcerer`), which becomes their kit; `mode` the game mode.
+pub(crate) fn create_toon(
+    name: &str,
+    class: &str,
+    style: &str,
+    mode: u32,
+    look: &str,
+) -> Result<u32, String> {
     let dir = roster_dir().ok_or("no settings folder")?;
     let toons = roster();
     if toons.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1220,6 +1354,7 @@ pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> R
         area: None,
         at: None,
         kit: kit_of_style(style),
+        mode,
     };
     save(&toon);
     eprintln!(
@@ -1228,6 +1363,11 @@ pub(crate) fn create_toon(name: &str, class: &str, style: &str, look: &str) -> R
         path.display()
     );
     Ok(id)
+}
+
+/// Whether a listed character has this name.
+pub(crate) fn name_taken(name: &str) -> bool {
+    roster().iter().any(|t| t.name.eq_ignore_ascii_case(name))
 }
 
 /// Moves character select to `class`'s room in the front end at once: the
@@ -1409,6 +1549,7 @@ pub(crate) fn script(
     mut state: Local<(usize, f32, bool)>,
     mut drag: Local<Option<(f64, f64, f64, f64, u32)>>,
     mut game: Option<ResMut<Game>>,
+    loading: Query<(), With<crate::LoadingScreen>>,
 ) {
     let Ok(text) = std::env::var("OPENHERO_CHARSELECT_SCRIPT") else {
         return;
@@ -1484,6 +1625,12 @@ pub(crate) fn script(
             return;
         }
         *since = None;
+    }
+    // `ready`: waits until no loading screen is up.
+    if verb == "ready" && !loading.is_empty() {
+        *step -= 1;
+        *until = now + 0.1;
+        return;
     }
     eprintln!("character select script: {cmd}");
     match verb {
@@ -2094,7 +2241,7 @@ pub(crate) fn frame(
     joints: Query<&GlobalTransform, Without<MainCamera>>,
     mut camera: Query<&mut Transform, (With<MainCamera>, Without<KeyLight>)>,
     mut key: Query<&mut Transform, (With<KeyLight>, Without<MainCamera>)>,
-    mut held: Local<Option<(Vec3, Vec3, Quat)>>,
+    mut held: Local<Option<(Vec3, Vec3, Quat, f32)>>,
     mut stand: Local<Option<(f32, f32)>>,
     generation: Res<crate::area_switch::AreaGeneration>,
     mut seen: Local<Option<crate::area_switch::AreaGeneration>>,
@@ -2153,12 +2300,22 @@ pub(crate) fn frame(
     };
     // Once found, the framing holds still while the idle sways.
     // Kept from the first frame on: the body is moved below, and reading
-    // its place again would move it again.
-    let (feet, ahead, turned) = match *held {
+    // its place again would move it again. The body's turn is the one its
+    // joints were last placed with: `placed` already has this frame's, which
+    // on a body shown before is another, and left them facing away.
+    let (feet, ahead, turned, head) = match *held {
         Some(h) => h,
         None if ahead != Vec3::ZERO => {
-            *held = Some((feet, ahead, placed.rotation));
-            (feet, ahead, placed.rotation)
+            if std::env::var_os("OPENHERO_CHARSELECT_DEBUG").is_some() {
+                eprintln!(
+                    "character select: measured {entity}: ahead {ahead:?}, joints' turn {:.0}, this frame's {:.0}",
+                    root.rotation().to_euler(EulerRot::YXZ).0.to_degrees(),
+                    placed.rotation.to_euler(EulerRot::YXZ).0.to_degrees()
+                );
+            }
+            let head = joint("Head").map_or(TALL, |at| at.y - feet.y);
+            *held = Some((feet, ahead, root.rotation(), head));
+            (feet, ahead, root.rotation(), head)
         }
         _ => return,
     };
@@ -2198,7 +2355,7 @@ pub(crate) fn frame(
     // the camera stays.
     let spun = Quat::from_rotation_y(TURN.load(Ordering::Relaxed) as f32 / 1000.0);
     placed.rotation = spun * turn_q * turned;
-    // Their right hand, which is the picture's left.
+    // The picture's right, which is their left hand.
     let right = Vec3::Y.cross(ahead).normalize_or(Vec3::X);
     let feet = feet + ahead * step;
     placed.translation = feet;
@@ -2217,8 +2374,19 @@ pub(crate) fn frame(
     // the knees at the bottom, near the middle.
     let chest = feet + Vec3::Y * 1.3;
     let side = Quat::from_rotation_y(-6f32.to_radians()) * ahead;
-    let at = chest + side * 1.6 + Vec3::Y * 0.12;
-    let look = chest + Vec3::Y * 0.12 + right * 0.03;
+    let (at, look) = match shown_spot {
+        // In the front end: through a long lens from further off, level
+        // with the chest whatever their height, and aimed a little past
+        // their left, as SWTOR does.
+        Some(_) => {
+            let aim = feet + Vec3::Y * (head - 0.33);
+            (aim + side * 3.4 + Vec3::Y * 0.05, aim + right * 0.1)
+        }
+        None => (
+            chest + side * 1.6 + Vec3::Y * 0.12,
+            chest + Vec3::Y * 0.12 + right * 0.03,
+        ),
+    };
     let next_eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
     if *eye != next_eye {
         *eye = next_eye;
@@ -2355,14 +2523,36 @@ mod origin_tests {
             area: None,
             at: None,
             kit: None,
+            mode: MODE_CAMPAIGN,
         }
+    }
+
+    #[test]
+    fn the_class_rooms_stand_characters_where_their_lights_meet() {
+        if tor_vfs::Install::find().is_none() {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        }
+        for info in &CLASSES {
+            let spot = read_spot(info).unwrap_or_else(|| panic!("no spot for {}", info.label));
+            assert!((spot.facing.length() - 1.0).abs() < 1e-4);
+        }
+        // Over the block of floor at the end of the Knight's hall, facing
+        // away from the steps.
+        let knight = read_spot(class_info("jedi_knight")).unwrap();
+        assert!(
+            knight.at.distance(Vec3::new(299.4, 4.5, 14.8)) < 0.3,
+            "{:?}",
+            knight.at
+        );
+        assert!(knight.facing.z > 0.99, "{:?}", knight.facing);
     }
 
     #[test]
     fn the_shown_character_stays_lit_and_a_deleted_one_gives_way_to_the_first() {
         let toons: Vec<Toon> = (1..=9).map(toon).collect();
-        assert_eq!(selection(&toons, Some(8)), Some((7, 8, false)));
-        assert_eq!(selection(&toons, Some(42)), Some((0, 1, true)));
+        assert_eq!(selection(&toons, Some(8)), Some((8, false)));
+        assert_eq!(selection(&toons, Some(42)), Some((1, true)));
         assert_eq!(selection(&toons, None), None);
         assert_eq!(selection(&[], Some(3)), None);
     }
@@ -2398,6 +2588,41 @@ mod origin_tests {
         remove_toon_files(&dir, 6);
         assert_eq!(next_id(&dir, &[toon(3)]), 7);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_has_the_values_the_list_reads_in_their_places() {
+        let mut t = toon(7);
+        t.level = 52;
+        t.kit = kit_of_style("sorcerer");
+        let row = t.row();
+        assert_eq!(row.len(), 16);
+        assert_eq!(row[0], Value::String("T7".into()));
+        assert_eq!(row[1], Value::Number(7.0));
+        assert_eq!(row[2], Value::Bool(true));
+        assert_eq!(row[3], Value::String("Tython".into()));
+        assert_eq!(row[4], Value::String("larger/jediknight".into()));
+        assert_eq!(row[5], Value::Number(52.0));
+        assert_eq!(row[6], Value::String("Level 52 Sorcerer".into()));
+        // Active, on no Venture, not pending.
+        assert_eq!(row[11], Value::Bool(true));
+        assert_eq!(row[12], Value::Number(CHARACTER_TYPE_STANDARD));
+        assert_eq!(row[13], Value::Number(1.0));
+        assert_eq!(row[14], Value::Bool(false));
+        // A Classic Venture character, as saved and read back.
+        t.mode = 2;
+        let saved = Toon::read(7, &t.write()).unwrap();
+        assert_eq!(saved, t);
+        assert_eq!(saved.row()[12], Value::Number(CHARACTER_TYPE_VENTURE));
+        assert_eq!(saved.row()[13], Value::Number(2.0));
+        // Played since: where they were last, not where they started.
+        t.area = Some("4611686022825732973".into());
+        let names = [("4611686022825732973".to_string(), "Korriban".to_string())];
+        assert_eq!(t.location(&names.into()), "Korriban");
+        assert_eq!(t.location(&Default::default()), "Tython");
+        // No kit saved: the origin's own name.
+        t.kit = None;
+        assert_eq!(t.row()[6], Value::String("Level 52 Jedi Knight".into()));
     }
 
     #[test]

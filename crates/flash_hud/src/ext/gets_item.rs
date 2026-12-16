@@ -6,11 +6,13 @@
 use crate::Value;
 use crate::game::GameData;
 use crate::hsl_enums::{
+    CBT_DAMAGE_MAX, CBT_DAMAGE_MIN, CBT_MELEE_GLANCE_ABSORB, CBT_MELEE_GLANCE_CHANCE,
     EQUIP_SLOT_CHEST, EQUIP_SLOT_EAR, EQUIP_SLOT_FEET, EQUIP_SLOT_HANDS, EQUIP_SLOT_HEAD,
     EQUIP_SLOT_IMPLANT_1, EQUIP_SLOT_IMPLANT_2, EQUIP_SLOT_LEGS, EQUIP_SLOT_MAIN_HAND,
     EQUIP_SLOT_OFFHAND, EQUIP_SLOT_RELIC_1, EQUIP_SLOT_RELIC_2, EQUIP_SLOT_TACTICAL,
-    EQUIP_SLOT_WAIST, EQUIP_SLOT_WRISTS,
+    EQUIP_SLOT_WAIST, EQUIP_SLOT_WRISTS, RTG_ARMOR,
 };
+use crate::panels::ItemEntry;
 
 fn arg_u32(args: &[Value], idx: usize) -> Option<u32> {
     match args.get(idx) {
@@ -79,6 +81,42 @@ fn default_armor_type(item: Option<&crate::panels::ItemEntry>) -> String {
     }
 }
 
+/// What [`handle`] answers `getsItemStats` with: seven values a stat (its
+/// name, whether the item itself gives it, its value, how far that is above
+/// the compared item's, whether it is a key stat, its `HSLEnums` number and
+/// its place). The tooltip takes the first five, the key stats, by their
+/// place: least and most damage, armour, shield chance and shield
+/// absorption, each there even at 0.
+fn item_stats(item: &ItemEntry, compared: Option<&ItemEntry>) -> Vec<Value> {
+    let values = |it: &ItemEntry| {
+        let (min, max) = it.weapon.as_ref().map_or((0, 0), |w| (w.min, w.max));
+        [min, max, it.armor_rating, 0, 0].map(f64::from)
+    };
+    let own = values(item);
+    let other = compared.map(values);
+    [
+        ("Damage", CBT_DAMAGE_MIN),
+        ("Damage", CBT_DAMAGE_MAX),
+        ("Armor Rating", RTG_ARMOR),
+        ("Shield Chance", CBT_MELEE_GLANCE_CHANCE),
+        ("Shield Absorption", CBT_MELEE_GLANCE_ABSORB),
+    ]
+    .into_iter()
+    .enumerate()
+    .flat_map(|(at, (label, stat))| {
+        [
+            Value::String(label.into()),
+            Value::Bool(true),
+            Value::Number(own[at]),
+            Value::Number(other.map_or(0.0, |o| own[at] - o[at])),
+            Value::Bool(true),
+            Value::Number(f64::from(stat)),
+            Value::Number(at as f64),
+        ]
+    })
+    .collect()
+}
+
 /// Handle any of the 98 `as.GetsItem` ExternalInterface queries.
 /// Returns `None` if `name` does not belong to `as.GetsItem`.
 pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
@@ -145,13 +183,21 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             }
             _ => String::new(),
         }),
-        "getsItemStatDescription" => Value::String(match item {
-            Some(it) if it.armor_rating > 0 => format!("+{} Armor Rating", it.armor_rating),
-            Some(it) if it.equip_slot.is_some_and(is_weapon_slot) => {
-                format!("Item Rating {}", it.item_rating)
-            }
-            _ => String::new(),
+        // `GetsItem.getsItemStats(item, tier, mods, owner, compared item, ..)`:
+        // what the tooltip lists, the difference to the compared item beside it.
+        "getsItemStats" => item.map_or(Value::List(Vec::new()), |it| {
+            let compared = arg_u32(args, 4).and_then(|id| game.item(id));
+            Value::List(item_stats(&it, compared.as_ref()))
         }),
+        "getsItemWeaponDmgType" => Value::String(
+            item.and_then(|it| it.weapon)
+                .map_or_else(String::new, |w| w.damage_type),
+        ),
+        "getsItemStatDescription" => Value::List(Vec::new()),
+        // No item is bound to one kind of character (`ITM_REQUIRED_CHARACTER_TYPE_NONE`).
+        "getsRequiredCharacterType" => Value::Number(1.0),
+        // `[this rank, the last rank]` of an item the upgrade window takes.
+        "getItemUpgradeCurrentState" => Value::List(vec![Value::Number(0.0), Value::Number(0.0)]),
         "getsItemLevel" | "getsItemRequiredLevel" => Value::Number(1.0),
         "getsItemCost" => match (id, item.as_ref()) {
             (Some(item_id), Some(it)) => {
@@ -167,14 +213,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             _ => Value::List(Vec::new()),
         },
         "getsItemBindInformation" => Value::String("Bound".to_string()),
-        "getsItemWeaponInfo" => match item {
-            Some(it) if it.equip_slot.is_some_and(is_weapon_slot) => {
-                let min_dmg = f64::from(it.item_rating * 6);
-                let max_dmg = f64::from(it.item_rating * 9);
-                Value::List(vec![Value::Number(min_dmg), Value::Number(max_dmg)])
-            }
-            _ => Value::List(Vec::new()),
-        },
 
         "getsItemIsBuyBack" => Value::Bool(id.is_some_and(|i| game.is_buyback_item(i))),
 
@@ -194,6 +232,8 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemIsModifiable"
         | "getsItemIsReputation"
         | "getsItemIsUpgrade"
+        | "getsItemIsUpgradeable"
+        | "getsItemRequiresArtifactAuthorization"
         | "getsItemResearchAvailable"
         | "getsItemSlotIsEnhancement"
         | "getsDelayedForSellback" => Value::Bool(false),
@@ -205,8 +245,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemCartelRarity"
         | "getsItemCurrencyCount"
         | "getsItemCurrencyType"
-        | "getsItemSchematicArmorRating"
-        | "getsItemSchematicRating"
         | "getsItemShieldAbsorb"
         | "getsItemShieldChance"
         | "getsItemWeaponFlurryBlows"
@@ -223,11 +261,10 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemAbilityOnUse_Spec"
         | "getsItemAuctionSubcategory"
         | "getsItemDestinedOwner"
-        | "getsItemEnhancementStatDescription"
         | "getsItemGift"
         | "getsItemGiftReaction"
         | "getsItemMakersMark"
-        | "getsItemStatDelta"
+        | "getsItemUpgradeSchematicArt"
         | "getsItemTuningEnhancementDescription"
         | "getsItemPlotType" => Value::String(String::new()),
         // Read as a number: anything but 0 shows "Unique".
@@ -245,21 +282,26 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemAmplifiers"
         | "getsItemDecorationInfo"
         | "getsItemDecorationUnlockInfo"
-        | "getsItemEnhancementAmplifiers"
         | "getsItemEnhancementEligibleItemsList"
+        | "getsItemAugmentSlotData"
+        | "getsItemColorCrystalSlotData"
         | "getsItemEnhancementModificationSlots"
+        | "getsItemEnhancementModificationSlotsForItem"
+        | "getsItemEnhancementStatDescription"
         | "getsItemEnhancementStationItem"
         | "getsItemEnhancementUpgradesForSlotType"
-        | "getsItemKeyStatDelta"
         | "getsItemProperties"
         | "getsItemReputationInfo"
         | "getsItemRestrictions"
         | "getsItemReverseEngineerRequirements"
-        | "getsItemSchematicWeaponInfo"
         | "getsItemSetBonusInfo"
         | "getsItemSlotEnhancementFitsItems"
         | "getsItemSlotEnhancementSlots"
-        | "getsItemSources" => Value::List(Vec::new()),
+        | "getsItemSources"
+        | "getsItemStatDelta"
+        | "getsItemUpgradeItem"
+        | "getsItemUpgradeStats"
+        | "getsItemUpgradeTrack" => Value::List(Vec::new()),
 
         _ => return None,
     };
@@ -272,7 +314,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::panels::ItemEntry;
+    use crate::panels::WeaponStats;
 
     fn test_game_data(tag: &str) -> std::sync::Arc<GameData> {
         let dir = std::env::temp_dir().join(format!("openhero_gets_item_test_{tag}"));
@@ -326,6 +368,52 @@ mod tests {
         assert_eq!(
             handle(&game, "getsItemCost", &[]),
             Some(Value::List(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_tooltips_stats_hold_the_five_key_stats_and_the_difference() {
+        let game = test_game_data("stats");
+        let weapon = |id, min, max| ItemEntry {
+            id,
+            equip_slot: Some(EQUIP_SLOT_MAIN_HAND),
+            weapon: Some(WeaponStats {
+                min,
+                max,
+                damage_type: "Energy".into(),
+            }),
+            ..Default::default()
+        };
+        game.set_item(weapon(1, 10, 20));
+        game.set_item(weapon(2, 4, 25));
+        let n = Value::Number;
+        let mut asked = vec![n(1.0), Value::Null, n(0.0), n(0.0), Value::Undefined];
+        let Some(Value::List(alone)) = handle(&game, "getsItemStats", &asked) else {
+            panic!("a list");
+        };
+        assert_eq!(alone.len(), 5 * 7);
+        assert_eq!(
+            (&alone[2], &alone[3], &alone[4]),
+            (&n(10.0), &n(0.0), &Value::Bool(true))
+        );
+        assert_eq!(
+            (&alone[9], &alone[16]),
+            (&n(20.0), &n(0.0)),
+            "most damage, no armour"
+        );
+        asked[4] = n(2.0);
+        let Some(Value::List(beside)) = handle(&game, "getsItemStats", &asked) else {
+            panic!("a list");
+        };
+        assert_eq!((&beside[3], &beside[10]), (&n(6.0), &n(-5.0)));
+        assert_eq!(
+            handle(&game, "getsItemWeaponDmgType", &asked),
+            Some(Value::String("Energy".into()))
+        );
+        // Nothing that is not a weapon names a damage type.
+        assert_eq!(
+            handle(&game, "getsItemWeaponDmgType", &[n(9.0)]),
+            Some(Value::String(String::new()))
         );
     }
 

@@ -1063,6 +1063,36 @@ impl WeaponItem {
     }
 }
 
+/// Every weapon kind's own settings, `cbtWeaponPrototype`: a map by the same
+/// kinds [`WeaponTable`] has.
+pub const WEAPON_KINDS: &str = "cbtWeaponPrototype";
+const WEAPON_KINDS_MAP: u64 = 0x4000_0027_8630_6131;
+/// What a weapon kind's hits are: absent for kinetic, the enum's default.
+const WEAPON_KIND_DAMAGE: u64 = 0x4000_0006_80b8_8ce6;
+const DAMAGE_ENERGY: i64 = 2;
+
+/// The weapon kinds that deal energy damage (lightsabers, blasters); the rest
+/// (vibroblades, electrostaffs, shotguns) deal kinetic.
+pub fn energy_weapons(f: &Fields) -> Vec<u64> {
+    let Some(Value::Map(kinds)) = f
+        .fields
+        .iter()
+        .find(|field| field.id == WEAPON_KINDS_MAP)
+        .map(|field| &field.value)
+    else {
+        return Vec::new();
+    };
+    kinds
+        .iter()
+        .filter(|(_, kind)| {
+            matches!(kind, Value::Object(fields) if fields.iter().any(|field| {
+                field.id == WEAPON_KIND_DAMAGE && int_value(&field.value) == Some(DAMAGE_ENERGY)
+            }))
+        })
+        .filter_map(|(kind, _)| ref_id(kind))
+        .collect()
+}
+
 /// One weapon's damage at one item level: the range a hit with it rolls.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WeaponDamage {

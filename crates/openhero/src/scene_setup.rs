@@ -749,11 +749,20 @@ pub(crate) fn light_focus(
     cutscene: Res<CutsceneState>,
     creating: Option<Res<creator::CreatorScreen>>,
     camera: Query<&Transform, With<MainCamera>>,
-    mut focus: ResMut<LightFocus>,
+    (mut focus, mut room): (ResMut<LightFocus>, ResMut<viewer_lighting::LightRoom>),
     mut studio: ResMut<viewer_lighting::StudioLighting>,
     mut cinematic: ResMut<viewer_lighting::CinematicLighting>,
 ) {
-    studio.active = creating.is_some();
+    // The creator's stage: where the character stands on it, or where it is
+    // filmed from with no one on it.
+    let on_stage = creating.as_deref().and_then(|s| {
+        s.stand
+            .or(s.shot.map(|(t, _)| t.translation))
+            .filter(|_| s.shot.is_some() && crate::ccs::stage_in_place())
+    });
+    // A stage in the front end is lit by its room, which has lamps for the
+    // character as the class rooms have. Elsewhere the studio lights them.
+    studio.active = creating.is_some() && on_stage.is_none();
     if let Some(screen) = creating.as_deref() {
         studio.facing = screen.yaw;
     }
@@ -821,7 +830,13 @@ pub(crate) fn light_focus(
                 .find(|u| u.id == PLAYER)
                 .map(|player| viewer::to_bevy(player.position))
         });
-    let active_pos = if in_cutscene {
+    room.0 = creating
+        .is_none()
+        .then(crate::charselect::shown_room)
+        .flatten();
+    let active_pos = if let Some(at) = on_stage {
+        Some(at)
+    } else if in_cutscene {
         cutscene_shot_eye
             .or_else(|| camera.single().ok().map(|tf| tf.translation))
             .or(player_pos)

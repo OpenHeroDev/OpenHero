@@ -1672,11 +1672,15 @@ pub(crate) fn load_area_play(
             register_sky(room);
         }
     }
-    let mut zones = Vec::with_capacity(raw_zones.len());
-    for zone in raw_zones {
-        if let Some(sky) = zone.lighting.skyscene_room.as_deref() {
+    for zone in &raw_zones {
+        if let Some(sky) = zone.lighting.skyscene_room.as_deref()
+            && !swtor_world::lighting::place_not_sky(&parsed, &raw_zones, sky)
+        {
             register_sky(sky);
         }
+    }
+    let mut zones = Vec::with_capacity(raw_zones.len());
+    for zone in raw_zones {
         let z_ramp_pair = zone
             .lighting
             .illumination_map
@@ -2304,6 +2308,15 @@ pub(crate) fn spawn_loading_screen(
     camera: Entity,
     title: String,
 ) -> Entity {
+    // The run's first load shows the game's key art instead.
+    if crate::loading_screen::booting() {
+        return crate::loading_screen::spawn_boot(commands, camera, title);
+    }
+    spawn_usual_screen(commands, camera, title)
+}
+
+/// The loading screen every load after the run's first shows.
+pub(crate) fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String) -> Entity {
     commands
         .spawn((
             LoadingScreen,
@@ -2475,6 +2488,7 @@ pub(crate) fn reveal_area(
         reveal.since.elapsed().as_secs_f32()
     );
     commands.remove_resource::<RevealArea>();
+    crate::loading_screen::boot_over();
     for entity in &screens {
         commands.entity(entity).despawn();
     }

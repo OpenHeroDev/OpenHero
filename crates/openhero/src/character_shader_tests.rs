@@ -112,6 +112,7 @@ const STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT: u32 = 2u;
 struct StandardMaterial {
     base_color: vec4<f32>,
     emissive: vec4<f32>,
+    uv_transform: mat3x3<f32>,
     perceptual_roughness: f32,
     metallic: f32,
     flags: u32,
@@ -175,6 +176,7 @@ struct VertexOutput {
     @location(2) uv: vec2<f32>,
     @location(3) world_tangent: vec4<f32>,
     @location(4) uv_b: vec2<f32>,
+    @location(5) @interpolate(flat) instance_index: u32,
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -289,6 +291,20 @@ fn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return 0.5; 
 "#,
         ),
         (
+            "bevy_pbr::mesh_functions",
+            r#"
+#define_import_path bevy_pbr::mesh_functions
+fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 1.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 1.0),
+    );
+}
+"#,
+        ),
+        (
             "bevy_pbr::view_transformations",
             r#"
 #define_import_path bevy_pbr::view_transformations
@@ -370,6 +386,7 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         &[
             ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
             ShaderDefVal::Bool("VERTEX_UVS".into(), true),
+            ShaderDefVal::Bool("VERTEX_UVS_A".into(), true),
             ShaderDefVal::Bool("VERTEX_UVS_B".into(), true),
             ShaderDefVal::Bool("VERTEX_TANGENTS".into(), true),
         ],

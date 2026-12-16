@@ -6,9 +6,9 @@
 //! - Credits are a row of `qstrewardscreditsData` (the row the mission's
 //!   `qstRewardsCredits` names) at its level, times the difficulty's factor
 //!   in `qstrewardscreditsdifficultyscale`.
-//! - Items are the mission's list in `qstRewardsInfoPrototype`: each item
-//!   for some classes (or all), maybe behind a condition such as the
-//!   player's discipline, and for a range of levels.
+//! - Items are the mission's lists in `qstRewardsInfoPrototype`, which many
+//!   missions share: each item for some classes (or all), maybe behind
+//!   conditions such as the player's discipline, and for a range of levels.
 //!
 //! The live game can add its own boosts on top (experience events and the
 //! like); none of those are in these tables.
@@ -39,11 +39,19 @@ const CREDITS_SCALE_ROWS: u64 = 0x4000_0000_0069_c692;
 /// Difficulty's name to its number.
 const CREDITS_SCALE_NAMES: u64 = 0x4000_0000_0069_c693;
 const ITEMS: &str = "qstRewardsInfoPrototype";
-/// Mission to its list of items.
+/// Mission to (branch to the ids of its lists); branch 0 is a mission that
+/// ends one way.
+const LISTS_BY_MISSION: u64 = 0x4000_03d4_43ff_41e0;
+/// A list's id to its items.
+const ITEMS_BY_LIST: u64 = 0x4000_0046_4990_53b2;
+/// Mission to its own list of items, as the table was before December 2026.
 const ITEMS_BY_MISSION: u64 = 0x4000_0042_e146_d0c0;
 const ITEM: u64 = 0x4000_0010_d9f3_5ee6;
 const ITEM_CLASSES: u64 = 0x4000_0010_d9f3_5ee9;
 const ITEM_COUNT: u64 = 0x4000_0011_0795_8075;
+/// The conditions on an item, a list.
+const ITEM_CONDITIONS: u64 = 0x4000_03d4_1a7c_1f02;
+/// The one condition on an item before December 2026.
 const ITEM_CONDITION: u64 = 0x4000_0043_3a9c_8933;
 const ITEM_MIN_LEVEL: u64 = 0x4000_0049_b300_6cb8;
 const ITEM_MAX_LEVEL: u64 = 0x4000_0049_b300_6cb9;
@@ -58,8 +66,8 @@ pub struct RewardItem {
     pub item: u64,
     /// The classes (`class.pc.`) it is for; empty for every class.
     pub classes: Vec<u64>,
-    /// A `cnd.` record the player must meet, such as a discipline.
-    pub condition: Option<u64>,
+    /// The `cnd.` records the player must meet, such as a discipline.
+    pub conditions: Vec<u64>,
     pub count: i64,
     pub min_level: i64,
     pub max_level: i64,
@@ -72,11 +80,16 @@ pub struct RewardItem {
 impl RewardItem {
     /// Whether a player of `class` at `level` gets it, `met` telling
     /// whether a condition holds.
-    pub fn is_for(&self, class: Option<u64>, level: i64, met: impl FnMut(u64) -> bool) -> bool {
+    pub fn is_for(
+        &self,
+        class: Option<u64>,
+        level: i64,
+        mut met: impl FnMut(u64) -> bool,
+    ) -> bool {
         (self.classes.is_empty() || class.is_some_and(|c| self.classes.contains(&c)))
             && (self.min_level <= 0 || level >= self.min_level)
             && (self.max_level <= 0 || level <= self.max_level)
-            && self.condition.is_none_or(met)
+            && self.conditions.iter().all(|c| met(*c))
     }
 }
 
@@ -107,7 +120,10 @@ impl RewardTables {
             out.credits_factor = credits_factors(&f);
         }
         if let Some(f) = read(ITEMS) {
-            out.items = items(field(&f, ITEMS_BY_MISSION));
+            out.items = match field(&f, LISTS_BY_MISSION) {
+                Some(missions) => shared_items(missions, field(&f, ITEMS_BY_LIST)),
+                None => items(field(&f, ITEMS_BY_MISSION)),
+            };
         }
         out
     }
@@ -328,6 +344,44 @@ fn credits_factors(f: &Fields) -> HashMap<i64, f64> {
         .collect()
 }
 
+/// Each mission's items from the lists it names. A mission that ends in
+/// more than one way names lists for each branch; the first branch's are
+/// its items (7 of 2,718 missions, as the branch taken is not known here).
+fn shared_items(missions: &Value, lists: Option<&Value>) -> HashMap<u64, Vec<RewardItem>> {
+    let (Value::Map(missions), Some(Value::Map(lists))) = (missions, lists) else {
+        return HashMap::new();
+    };
+    let lists: HashMap<i64, Vec<RewardItem>> = lists
+        .iter()
+        .filter_map(|(id, list)| {
+            let Value::List(list) = list else {
+                return None;
+            };
+            Some((int(id)?, list.iter().filter_map(item).collect()))
+        })
+        .collect();
+    missions
+        .iter()
+        .filter_map(|(mission, branches)| {
+            let mission = crate::catalog::as_id(mission)?;
+            let Value::Map(branches) = branches else {
+                return None;
+            };
+            let (_, named) = branches.iter().min_by_key(|(b, _)| int(b))?;
+            let Value::List(named) = named else {
+                return None;
+            };
+            let items = named
+                .iter()
+                .filter_map(|id| lists.get(&int(id)?))
+                .flatten()
+                .cloned()
+                .collect();
+            Some((mission, items))
+        })
+        .collect()
+}
+
 fn items(value: Option<&Value>) -> HashMap<u64, Vec<RewardItem>> {
     let Some(Value::Map(entries)) = value else {
         return HashMap::new();
@@ -364,7 +418,10 @@ fn item(value: &Value) -> Option<RewardItem> {
                 .collect(),
             _ => Vec::new(),
         },
-        condition: id_of(get(ITEM_CONDITION)),
+        conditions: match get(ITEM_CONDITIONS) {
+            Some(Value::List(list)) => list.iter().filter_map(|c| id_of(Some(c))).collect(),
+            _ => id_of(get(ITEM_CONDITION)).into_iter().collect(),
+        },
         count: get(ITEM_COUNT).and_then(int).unwrap_or(1),
         min_level: get(ITEM_MIN_LEVEL).and_then(int).unwrap_or(0),
         max_level: get(ITEM_MAX_LEVEL).and_then(int).unwrap_or(0),
@@ -474,6 +531,57 @@ mod tests {
         assert!(!tables.items(1)[0].is_for(Some(99), 1, |_| true));
         assert!(!tables.items(1)[0].is_for(Some(KNIGHT), 81, |_| true));
         assert_eq!(tables.items(1)[1].count, 3);
+    }
+
+    #[test]
+    fn a_mission_gets_the_items_of_every_list_it_names() {
+        const HEALER: u64 = 30;
+        let lists = Value::Map(vec![
+            (
+                Value::Int(-5),
+                Value::List(vec![obj(&[
+                    (ITEM, Value::Ref(100)),
+                    (ITEM_CONDITIONS, Value::List(vec![Value::Ref(HEALER)])),
+                ])]),
+            ),
+            (
+                Value::Int(6),
+                Value::List(vec![obj(&[
+                    (ITEM, Value::Ref(200)),
+                    (ITEM_CONDITIONS, Value::List(vec![])),
+                ])]),
+            ),
+            (
+                Value::Int(7),
+                Value::List(vec![obj(&[(ITEM, Value::Ref(300))])]),
+            ),
+        ]);
+        let ids = |ids: &[i64]| Value::List(ids.iter().map(|i| Value::Int(*i)).collect());
+        let missions = Value::Map(vec![
+            (
+                Value::Ref(1),
+                Value::Map(vec![(Value::Int(0), ids(&[-5, 6]))]),
+            ),
+            (
+                Value::Ref(2),
+                Value::Map(vec![(Value::Int(3), ids(&[7])), (Value::Int(2), ids(&[6]))]),
+            ),
+        ]);
+        let tables = RewardTables {
+            items: shared_items(&missions, Some(&lists)),
+            ..Default::default()
+        };
+        let given = |mission: u64, healer: bool| -> Vec<u64> {
+            tables
+                .items(mission)
+                .iter()
+                .filter(|i| i.is_for(None, 1, |c| healer && c == HEALER))
+                .map(|i| i.item)
+                .collect()
+        };
+        assert_eq!(given(1, true), vec![100, 200]);
+        assert_eq!(given(1, false), vec![200]);
+        assert_eq!(given(2, false), vec![200], "the first branch's lists only");
     }
 
     #[test]

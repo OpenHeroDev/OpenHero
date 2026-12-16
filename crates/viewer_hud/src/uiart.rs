@@ -5,10 +5,10 @@
 //! name, so the names are the only thing this module needs to know: the table
 //! is compiled in, and the pixels come from the install at start-up.
 //!
-//! `data/ui/sprites.txt` does the same for a *part* of a picture: a rectangle
-//! cut out of it at the coordinates a Scaleform movie draws. The movies place
-//! the interface, so a widget cut this way uses the game's own arithmetic
-//! instead of a guess about where the art sits inside an atlas.
+//! `data/ui/sprites.txt` does the same for a *part* of a picture: a piece a
+//! Scaleform movie cuts out of one. The table names the movie and the piece,
+//! and the movie says where the art sits, so a game update that packs the
+//! atlases anew moves the cut with it.
 //!
 //! `data/ui/slices.txt` says how far in from each edge a picture or a cut
 //! stops being its own corner. A name with insets is drawn nine-sliced, so a
@@ -180,14 +180,22 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
         art.pictures.insert(name, texture(images, &picture));
     }
     let whole = art.pictures.len();
-    let mut sheets: HashMap<u64, Option<fmt_swtor::dds::Decoded>> = HashMap::new();
-    for (name, hash, rect) in sprites {
-        let picture = sheets.entry(hash).or_insert_with(|| {
-            install
-                .read_hash(hash)
-                .and_then(Result::ok)
-                .and_then(|bytes| fmt_swtor::dds::read(&bytes).ok())
-        });
+    let read = |file: &str| install.read(&format!("{MOVIES}/{file}"))?.ok();
+    let mut movies: HashMap<&str, Option<fmt_swtor::gfx::Movie>> = HashMap::new();
+    let mut sheets: HashMap<String, Option<fmt_swtor::dds::Decoded>> = HashMap::new();
+    for (name, movie, part) in sprites {
+        let source = movies
+            .entry(movie)
+            .or_insert_with(|| fmt_swtor::gfx::read(&read(&format!("{movie}.gfx"))?).ok())
+            .as_ref()
+            .and_then(|movie| find_part(movie, &part));
+        let Some((file, rect)) = source else {
+            warn!("ui art: {movie} has no {part:?} for `{name}`");
+            continue;
+        };
+        let picture = sheets
+            .entry(file)
+            .or_insert_with_key(|file| fmt_swtor::dds::read(&read(file)?).ok());
         let Some(picture) = picture.as_ref() else {
             continue;
         };
@@ -222,10 +230,44 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
     art
 }
 
-/// One sprite table line: the name the HUD asks for, the picture's hash and
-/// the rectangle to cut, in that picture's texels.
-pub fn read_sprites(text: &str) -> Result<Vec<(&str, u64, Rect)>, String> {
-    let mut sprites: Vec<(&str, u64, Rect)> = Vec::new();
+/// Where the install keeps the movies and the atlases they cut.
+const MOVIES: &str = "/resources/gfx/gfx_production";
+
+/// What a movie calls the piece a sprite line wants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Piece<'a> {
+    /// The symbol it exports the piece as.
+    Symbol(&'a str),
+    /// The size of a cut it places, in texels.
+    Size(f32, f32),
+}
+
+/// The atlas `movie` has a piece in and the piece's rectangle there; `None`
+/// when the movie holds no such piece.
+pub fn find_part(movie: &fmt_swtor::gfx::Movie, piece: &Piece) -> Option<(String, Rect)> {
+    let (image, rect) = match *piece {
+        Piece::Symbol(name) => {
+            let region = movie
+                .regions
+                .iter()
+                .find(|region| movie.symbol_of(region) == Some(name))?;
+            (movie.image_of_region(region)?, region.source)
+        }
+        Piece::Size(width, height) => {
+            let cut = movie.cuts.iter().find(|cut| {
+                let source = cut.source.rounded();
+                (source.width, source.height) == (width, height)
+            })?;
+            (movie.image_of(cut)?, cut.source)
+        }
+    };
+    Some((image.file.clone(), rect.rounded()))
+}
+
+/// One sprite table line: the name the HUD asks for, the movie that cuts it
+/// and what the movie calls the piece.
+pub fn read_sprites(text: &str) -> Result<Vec<(&str, &str, Piece<'_>)>, String> {
+    let mut sprites: Vec<(&str, &str, Piece)> = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() {
@@ -233,9 +275,9 @@ pub fn read_sprites(text: &str) -> Result<Vec<(&str, u64, Rect)>, String> {
         }
         let line_number = number + 1;
         let words: Vec<&str> = line.split_whitespace().collect();
-        if words.len() != 6 {
+        if words.len() != 3 {
             return Err(format!(
-                "line {line_number}: a sprite is a name, a hash and four numbers"
+                "line {line_number}: a sprite is a name, a movie and a piece of it"
             ));
         }
         let name = words[0];
@@ -250,30 +292,17 @@ pub fn read_sprites(text: &str) -> Result<Vec<(&str, u64, Rect)>, String> {
         if sprites.iter().any(|sprite| sprite.0 == name) {
             return Err(format!("line {line_number}: `{name}` is named twice"));
         }
-        let hash = words[1];
-        if hash.len() != 16 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!("line {line_number}: `{hash}` is not 16 hex digits"));
-        }
-        let hash = u64::from_str_radix(hash, 16).unwrap_or_default();
-        let mut numbers = [0.0f32; 4];
-        for (slot, word) in numbers.iter_mut().zip(&words[2..]) {
-            let Ok(value) = word.parse::<f32>() else {
-                return Err(format!(
-                    "line {line_number}: `{word}` is not a whole number of texels"
-                ));
-            };
-            *slot = value;
-        }
-        let rect = Rect {
-            x: numbers[0],
-            y: numbers[1],
-            width: numbers[2],
-            height: numbers[3],
+        let size = words[2]
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)));
+        let piece = match size {
+            Some((0, _) | (_, 0)) => {
+                return Err(format!("line {line_number}: `{name}` has no area"));
+            }
+            Some((width, height)) => Piece::Size(width.into(), height.into()),
+            None => Piece::Symbol(words[2]),
         };
-        if rect.is_empty() {
-            return Err(format!("line {line_number}: `{name}` has no area"));
-        }
-        sprites.push((name, hash, rect));
+        sprites.push((name, words[1], piece));
     }
     Ok(sprites)
 }
@@ -408,12 +437,40 @@ mod tests {
     fn the_shipped_sprite_table_reads() {
         let sprites = read_sprites(SPRITES).expect("the shipped table reads");
         assert!(!sprites.is_empty(), "the shipped table cuts nothing");
-        for (name, _, rect) in &sprites {
+        for (name, ..) in &sprites {
             assert!(
                 !PICTURES.contains(name),
                 "`{name}` is both a whole picture and a sprite"
             );
-            assert!(!rect.is_empty(), "`{name}` has no area");
+        }
+    }
+
+    /// The installed movies hold every piece the table names, at the size it
+    /// says. Needs the install.
+    #[test]
+    fn the_installed_movies_hold_every_sprite() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            eprintln!("no install; skipped");
+            return;
+        };
+        for (name, movie, piece) in read_sprites(SPRITES).expect("the shipped table reads") {
+            let read = |file: &str| {
+                install
+                    .read(&format!("{MOVIES}/{file}"))
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| panic!("`{name}`: no {file}"))
+            };
+            let movie = fmt_swtor::gfx::read(&read(&format!("{movie}.gfx"))).expect("a movie");
+            let (file, rect) =
+                find_part(&movie, &piece).unwrap_or_else(|| panic!("`{name}`: no {piece:?}"));
+            let atlas = fmt_swtor::dds::read(&read(&file)).expect("an atlas");
+            let cut = crop(&atlas, rect).unwrap_or_else(|| panic!("`{name}` is off {file}"));
+            assert!(
+                cut.rgba.iter().skip(3).step_by(4).any(|alpha| *alpha > 0),
+                "`{name}` is empty in {file} at {rect:?}"
+            );
         }
     }
 
@@ -491,35 +548,31 @@ mod tests {
     }
 
     #[test]
-    fn a_sprite_line_reads_its_rectangle() {
-        let sprites = read_sprites("slot.frame 321332dba40eb4d8 491 194 28 28\n").unwrap();
+    fn a_sprite_line_reads_its_movie_and_piece() {
+        let sprites = read_sprites(
+            "slot.frame bwaui_lib_textboxes 28x28  # a size\nbar.hueable bwaui_bars hueable\n",
+        )
+        .unwrap();
         assert_eq!(
             sprites,
-            vec![(
-                "slot.frame",
-                0x3213_32db_a40e_b4d8,
-                Rect {
-                    x: 491.0,
-                    y: 194.0,
-                    width: 28.0,
-                    height: 28.0
-                }
-            )]
+            vec![
+                ("slot.frame", "bwaui_lib_textboxes", Piece::Size(28.0, 28.0)),
+                ("bar.hueable", "bwaui_bars", Piece::Symbol("hueable")),
+            ]
         );
+        assert!(read_sprites("slot.frame bwaui_lib_textboxes 0x28\n").is_err());
     }
 
     #[test]
     fn a_sprite_line_with_a_word_missing_is_reported_with_its_line() {
-        let err = read_sprites("slot.frame 321332dba40eb4d8 491 194 28\n").unwrap_err();
+        let err = read_sprites("slot.frame bwaui_lib_textboxes\n").unwrap_err();
         assert!(err.contains("line 1"), "{err}");
     }
 
     #[test]
     fn two_sprites_cannot_share_a_name() {
-        let err = read_sprites(
-            "a 0000000000000001 0 0 4 4\nb 0000000000000002 0 0 4 4\na 0000000000000003 0 0 4 4\n",
-        )
-        .unwrap_err();
+        let err = read_sprites("a bwaui_bars hueable\nb bwaui_bars notch\na bwaui_portrait 4x4\n")
+            .unwrap_err();
         assert!(err.contains("named twice"), "{err}");
     }
 

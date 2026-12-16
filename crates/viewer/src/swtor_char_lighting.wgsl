@@ -1327,6 +1327,13 @@ fn swtor_uber_local_light(
     return lit;
 }
 
+/// Whether a local light's box can reach a point, before anything is sampled.
+fn swtor_local_light_reaches(light: GpuSwtorLocalLight, world_position: vec3<f32>) -> bool {
+    let to_light = light.pos_range.xyz - world_position;
+    let reach = light.extents_rear.xyz;
+    return dot(to_light, to_light) <= max(dot(reach, reach) * 4.0, light.pos_range.w * light.pos_range.w);
+}
+
 /// Evaluates one active SWTOR-native local light for `Uber` / world surfaces.
 fn swtor_eval_uber_local_light_one(
     in: PbrInput,

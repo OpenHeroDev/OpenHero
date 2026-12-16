@@ -923,6 +923,13 @@ pub struct UberMaterialExt {
     #[texture(105)]
     #[sampler(106)]
     pub env_normal: Handle<Image>,
+    /// The area's placed lamps, their projected maps and their ramps.
+    #[storage(125, read_only)]
+    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(126)]
+    pub gobo_atlas_texture: Handle<Image>,
+    #[texture(127)]
+    pub falloff_ramp_texture: Handle<Image>,
     pub env_params1: Vec4,
     pub env_params2: Vec4,
     pub env_extra: Vec4,
@@ -1148,6 +1155,9 @@ fn upgrade_uber_materials(
                     ramp_texture: ramp_handle,
                     env_diffuse,
                     env_normal,
+                    local_lights_buffer: ramp.local_lights.clone(),
+                    gobo_atlas_texture: ramp.gobo_atlas.clone(),
+                    falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                     env_params1,
                     env_params2,
                     env_extra,

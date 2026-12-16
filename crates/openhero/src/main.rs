@@ -216,6 +216,8 @@ fn main() {
         return;
     }
 
+    // The picture the first loading screen shows is decoded meanwhile.
+    loading_screen::read_boot();
     // Before anything reads the environment: a plain run opens on
     // character select, standing the last played character on their ship.
     #[cfg(feature = "flash_hud")]
@@ -462,7 +464,7 @@ fn main() {
             .after(tick_loading_screen)
             .before(reveal_area),
     )
-    .add_systems(Update, (loading_screen::dress, loading_screen::animate).in_set(Stage::Loading).before(run_area_startup))
+    .add_systems(Update, (loading_screen::dress, loading_screen::dress_boot, loading_screen::animate, loading_screen::animate_boot).in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, (finish_catalog_build, finish_clips_build, start_arm_build, finish_arm_build).chain().in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, area_stream::start_lighting_prefetch.in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, (start_pending_sounds, finish_sounds_build))
@@ -726,6 +728,7 @@ fn main() {
         .add_systems(Update, charselect::hold_still.before(sync))
         .add_systems(Update, charselect::theme.before(MusicSet))
         .add_systems(Update, charselect::autosave)
+        .add_systems(Update, charselect::room_effects)
         .add_systems(Update, charselect::logout_after)
         .add_systems(
             Update,

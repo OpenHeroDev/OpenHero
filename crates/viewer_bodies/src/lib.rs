@@ -1007,10 +1007,9 @@ fn dress_part_shapes(
             });
         *material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
         let shader = library.character_shader(&material);
-        let invisible_mesh = part.mesh.to_ascii_lowercase().contains("_invisible_");
         pieces.push(OutfitPiece {
             weapon_fx: None,
-            mesh: (!invisible_mesh).then_some(shape.mesh),
+            mesh: Some(shape.mesh),
             has_skin: shape.has_skin,
             used_bones: shape.used_bones,
             material,
@@ -1340,6 +1339,18 @@ fn weapon_assets_with_model(
     })
 }
 
+/// Whether a model is only the anchor of a garment that is built from its
+/// attachments: `chest_invisible_[bt]_archetype` and its leg, hand and bracer
+/// sisters are a few triangles about a millimetre wide, and the top or
+/// trousers hang from the slot's attachment list.
+pub fn is_anchor_model(model: &fmt_swtor::gr2::Model) -> bool {
+    !model.meshes.is_empty()
+        && model.meshes.iter().all(|mesh| {
+            let name = mesh.name.to_ascii_lowercase();
+            name.contains("_invisible_") && name.ends_with("_archetype")
+        })
+}
+
 /// Builds CPU-side [`PreparedMesh`] entries for `model` without touching Bevy
 /// `Assets<Mesh>` so it can run on worker threads.
 pub fn prepared_piece_meshes(
@@ -1347,6 +1358,9 @@ pub fn prepared_piece_meshes(
     set: &AnimationSet,
     cloth_at: &std::collections::HashMap<String, usize>,
 ) -> Vec<PreparedMesh> {
+    if is_anchor_model(model) {
+        return Vec::new();
+    }
     let skinned = viewer::model::skinned_gpu_with_compiled(model, &set.compiled, cloth_at);
     if skinned.is_empty() {
         return viewer::model::meshes(model)
@@ -8738,6 +8752,40 @@ mod m3_tests {
         })
     }
 
+    /// A garment built from its attachments draws them: only the speck that
+    /// stands for its model is left out.
+    #[test]
+    fn an_anchor_model_draws_nothing_and_its_attachment_does() {
+        let set = make_animation_set(make_skeleton_20());
+        let model = |name: &str| Model {
+            kind: Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![GMesh {
+                name: name.into(),
+                vertex_size: 24,
+                vertices: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+                    .map(|[x, y]| Vertex {
+                        position: [x, y, 0.0],
+                        weights: [1.0, 0.0, 0.0, 0.0],
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                indices: vec![0, 1, 2],
+                pieces: vec![],
+                bones: vec!["Chest".into()],
+            }],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        let pieces = |name: &str| {
+            prepared_piece_meshes(&model(name), &set, &std::collections::HashMap::new()).len()
+        };
+        assert_eq!(pieces("chest_invisible_bfa_archetype"), 0);
+        assert_eq!(pieces("chest_invisible_bfa_light_ss_mtx20_body"), 1);
+        assert_eq!(pieces("chest_capetight_bfa_archetype"), 1);
+    }
+
     #[test]
     fn piece_mesh_has_no_skin_and_attach_outfit_reduces_joints_with_global_transform() {
         let skeleton = make_skeleton_20();
@@ -10967,7 +11015,7 @@ mod m1_tests {
             <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\twilek_pm</value></input>\
             </Material>";
         std::fs::write(dir.join("resources/art/hair_twilek_non_a03.mat"), twilek_mat).unwrap();
-        std::fs::write(dir.join("resources/art/band_non_twilek.mat"), twilek_mat).unwrap();
+        std::fs::write(dir.join("resources/art/band_plain.mat"), twilek_mat).unwrap();
         std::fs::write(
             dir.join("resources/art/twilek_d.dds"),
             make_dds_pixels(2, 1, &[[180, 150, 130, 255], [40, 40, 45, 255]]),
@@ -11005,7 +11053,7 @@ mod m1_tests {
             slot: "hair".into(),
             model: 2,
             mesh: "/resources/art/band.gr2".into(),
-            material: Some("/resources/art/band_non_twilek.mat".into()),
+            material: Some("/resources/art/band_plain.mat".into()),
             overrides: vec![],
             attachments: vec![],
             skin_group: None,

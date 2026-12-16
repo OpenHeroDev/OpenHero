@@ -2670,6 +2670,7 @@ mod tests {
             tangent: [0.0; 4],
             bones: [0; 4],
             weights: [0.0; 4],
+            colour: [0; 4],
         };
         let model = Arc::new(Model {
             kind: Kind::Model,

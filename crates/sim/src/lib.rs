@@ -3469,7 +3469,16 @@ mod m1_tests {
         unsafe { pthread_self() as u64 }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    #[inline]
+    fn current_tid() -> u64 {
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        u64::from(unsafe { GetCurrentThreadId() })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     #[inline]
     fn current_tid() -> u64 {
         1
