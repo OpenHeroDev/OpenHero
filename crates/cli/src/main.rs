@@ -1128,8 +1128,14 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
             Some(swtor_prep::combat::Activation::Cast { ms }) => {
                 format!("cast {:.1} s", ms as f32 / 1000.0)
             }
-            Some(swtor_prep::combat::Activation::Channel { interval, ticks }) => {
-                format!("channel {ticks} x {interval} ms")
+            Some(swtor_prep::combat::Activation::Channel {
+                interval,
+                ticks,
+                ms,
+                at_once,
+            }) => {
+                let first = if at_once { "first at once" } else { "first one interval in" };
+                format!("channel {ms} ms, {ticks} x {interval} ms, {first}")
             }
         };
         println!(
@@ -1476,9 +1482,16 @@ fn print_definition(name: &str, def: &sim::AbilityDef, as_json: bool) {
     let (activation, activation_json) = match def.activation {
         None => ("instant".to_string(), "null".to_string()),
         Some(Activation::Cast { ms }) => (format!("cast {ms} ms"), format!("{{\"cast_ms\":{ms}}}")),
-        Some(Activation::Channel { interval, ticks }) => (
-            format!("channel every {interval} ms, {ticks} ticks"),
-            format!("{{\"channel_ms\":{interval},\"ticks\":{ticks}}}"),
+        Some(Activation::Channel {
+            interval,
+            ticks,
+            ms,
+            at_once,
+        }) => (
+            format!("channel {ms} ms, every {interval} ms, {ticks} ticks, first at once {at_once}"),
+            format!(
+                "{{\"channel_ms\":{interval},\"ticks\":{ticks},\"length_ms\":{ms},\"first_at_once\":{at_once}}}"
+            ),
         ),
     };
     if as_json {

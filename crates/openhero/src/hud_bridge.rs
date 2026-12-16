@@ -461,9 +461,8 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                                     (ms as f64 / 1000.0, 0.0)
                                 }
                                 Some(swtor_prep::combat::Activation::Channel {
-                                    interval,
-                                    ticks,
-                                }) => (0.0, (interval * u64::from(ticks)) as f64 / 1000.0),
+                                    ms, ..
+                                }) => (0.0, ms as f64 / 1000.0),
                                 None => (0.0, 0.0),
                             };
                             let dtype = match d.damage_type {

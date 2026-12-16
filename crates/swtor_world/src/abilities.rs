@@ -620,13 +620,17 @@ impl Ability {
             && secs > 0.0
         {
             let duration_ms = (secs * 1000.0).round() as u64;
-            let interval = self
-                .meta
-                .tick_interval_ms
-                .filter(|&t| t > 0)
-                .map_or(1_000, |t| t as u64);
-            let ticks = (duration_ms / interval).max(1) as u32;
-            Some(Activation::Channel { interval, ticks })
+            let (interval, at_once) = match self.channel_ticking() {
+                Some((interval, at_once)) => (interval, at_once),
+                None => (
+                    self.meta
+                        .tick_interval_ms
+                        .filter(|&t| t > 0)
+                        .map_or(1_000, |t| t as u64),
+                    true,
+                ),
+            };
+            Some(Activation::channel(duration_ms, interval, at_once))
         } else if let Some(secs) = self.numbers.casting_seconds
             && secs > 0.0
         {
@@ -646,6 +650,33 @@ impl Ability {
             activation,
             interruptible: activation.is_some() && !self.uninterruptible,
         }
+    }
+
+    /// How a channel's ticks fall, from the first of its effect records
+    /// that ticks (`effTickInterval`) with sub-effects that fire on a tick:
+    /// that record's interval, and whether those sub-effects also fire when
+    /// the effect is applied, which is a tick at the channel's start.
+    /// Telekinetic Throw's fire on apply and on each tick, so its 3 second
+    /// channel hits 4 times; Forcequake's fire on ticks only, so it hits 3
+    /// times. The abilities' tooltips multiply one tick's damage by the
+    /// same counts. `None` when no effect record says.
+    pub fn channel_ticking(&self) -> Option<(u64, bool)> {
+        use fmt_swtor::gom::effect::{TRIGGER_ON_APPLY, TRIGGER_ON_TICK};
+        self.effect_records.iter().find_map(|(_, _, r)| {
+            let interval = r.tick_ms.filter(|&t| t > 0)?;
+            let ticking: Vec<_> = r
+                .subs
+                .iter()
+                .filter(|s| s.triggers.contains(&TRIGGER_ON_TICK))
+                .collect();
+            if ticking.is_empty() {
+                return None;
+            }
+            let at_once = ticking
+                .iter()
+                .any(|s| s.triggers.contains(&TRIGGER_ON_APPLY));
+            Some((interval as u64, at_once))
+        })
     }
 
     /// True when this ability is an instant out-of-combat movement toggle such

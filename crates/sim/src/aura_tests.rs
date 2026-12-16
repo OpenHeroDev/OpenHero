@@ -1186,10 +1186,7 @@ fn execute_and_cancel_from_reactions() {
     assert_eq!(100_000 - hp(&w, FOE), 2_000);
     // A channel stops when its cast is cancelled.
     let mut channel = strike("t.channel", 100, vec![]);
-    channel.activation = Some(Activation::Channel {
-        interval: 1_000,
-        ticks: 3,
-    });
+    channel.activation = Some(Activation::channel(3_000, 1_000, false));
     w.abilities.push(channel);
     use_(&mut w, ME, "t.channel");
     assert!(w.unit(ME).unwrap().caster.activating.is_some());

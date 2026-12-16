@@ -809,10 +809,7 @@ fn a_guard_adds_defence_and_cuts_damage_until_it_ends() {
 fn breaking_a_channel_by_moving_releases_the_global_cooldown() {
     let mut w = world();
     let mut chan = AbilityDef::instant(ability("t.channel"), 1_000, 3_000);
-    chan.activation = Some(Activation::Channel {
-        interval: 1_000,
-        ticks: 3,
-    });
+    chan.activation = Some(Activation::channel(3_000, 1_000, false));
     w.abilities.push(chan);
     use_(&mut w, "t.channel");
     assert!(w.unit(ME).unwrap().gcd_until > w.now);
@@ -1400,10 +1397,7 @@ fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
 fn channel_survives_small_settle_step_and_breaks_on_jump_releasing_gcd() {
     let mut w = world();
     let mut chan = AbilityDef::instant(ability("t.chan"), 1_000, 3_000);
-    chan.activation = Some(Activation::Channel {
-        ticks: 3,
-        interval: 1_000,
-    });
+    chan.activation = Some(Activation::channel(3_000, 1_000, false));
     w.abilities.push(chan);
     use_(&mut w, "t.chan");
     assert!(w.unit(ME).unwrap().caster.activating.is_some());
@@ -1600,7 +1594,6 @@ fn dual_wield_offhand_hit_and_damage() {
         amount_modifier: 1.08 * (1.0 - OFF_HAND_DAMAGE_CUT) - 1.0,
         standard_health: 0.0,
         weapon: (371.0, 557.0),
-        ticks: 1,
         percent: 100,
     }];
     slash.cooldown = 0;

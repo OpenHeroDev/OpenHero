@@ -575,7 +575,6 @@ pub fn damage_formula(
         amount_modifier: w.action.amount_modifier,
         standard_health: w.standard_health,
         weapon: (w.weapon_min, w.weapon_max),
-        ticks: 1,
         percent: 100,
     })
 }
@@ -1012,7 +1011,6 @@ pub fn definition(
                 amount_modifier: scale - 1.0,
                 standard_health: 0.0,
                 weapon: (w.min, w.max),
-                ticks: 1,
                 percent: 100,
             });
         }
@@ -1030,8 +1028,8 @@ pub fn definition(
             def.slow = None;
         }
         def.guard = None;
-        // A channel's ticks are its own damage already (`definition`
-        // shares the strike over them), so its auras add none.
+        // A channel's ticks are its own damage already (each tick lands
+        // the strike), so the ticking effect read as an aura adds none.
         if matches!(
             def.activation,
             Some(swtor_prep::combat::Activation::Channel { .. })

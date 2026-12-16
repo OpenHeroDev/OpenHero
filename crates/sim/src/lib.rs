@@ -420,8 +420,6 @@ pub struct DamageFormula {
     pub standard_health: f32,
     /// The weapon's damage range (0 and 0 for no weapon).
     pub weapon: (f32, f32),
-    /// How many ticks a channel shares the amount over (1 for a strike).
-    pub ticks: u32,
     /// A percentage applied last (100: none), such as the practice
     /// settings' scale on enemy damage.
     pub percent: i64,
@@ -442,7 +440,7 @@ impl DamageFormula {
             self.weapon.1,
             roll,
         );
-        raw * self.percent / 100 / i64::from(self.ticks.max(1))
+        raw * self.percent / 100
     }
 
     /// The middle of its range for an attacker with no bonus damage.

@@ -169,9 +169,35 @@ impl OverTimes {
 pub enum Activation {
     /// A cast bar: the ability fires when it fills (Disturbance).
     Cast { ms: Ms },
-    /// A channel: it fires every `interval` while it runs (Telekinetic
-    /// Throw, Healing Trance), `ticks` times in all, the first at once.
-    Channel { interval: Ms, ticks: u32 },
+    /// A channel: it runs for `ms` and fires every `interval` while it runs
+    /// (Telekinetic Throw, Healing Trance), `ticks` times in all. With
+    /// `at_once` the first tick falls the moment it starts and the rest
+    /// one interval apart; without it the first falls one interval in. The
+    /// game's channel effects say which: Telekinetic Throw's ticking
+    /// sub-effect fires on apply and on every tick, so its 3 second channel
+    /// at 1 second ticks hits at 0, 1, 2 and 3 seconds. Forcequake's fires
+    /// on ticks only, so it hits at 1, 2 and 3 seconds.
+    Channel {
+        interval: Ms,
+        ticks: u32,
+        ms: Ms,
+        at_once: bool,
+    },
+}
+
+impl Activation {
+    /// A channel of `ms` ticking every `interval`: one tick at each whole
+    /// interval up to its end, and one more at its start with `at_once`.
+    pub fn channel(ms: Ms, interval: Ms, at_once: bool) -> Activation {
+        let interval = interval.max(1);
+        let ticks = (ms / interval) as u32 + u32::from(at_once);
+        Activation::Channel {
+            interval,
+            ticks: ticks.max(1),
+            ms,
+            at_once,
+        }
+    }
 }
 
 /// An activation under way.
@@ -291,9 +317,7 @@ impl Caster {
         let ends = now
             + match activation {
                 Activation::Cast { ms } => paced(ms, pace_percent),
-                Activation::Channel { interval, ticks } => {
-                    paced(interval, pace_percent) * u64::from(ticks.saturating_sub(1))
-                }
+                Activation::Channel { ms, .. } => paced(ms, pace_percent),
             };
         self.activating = Some(Activating {
             ability,
@@ -327,10 +351,18 @@ impl Caster {
                     self.activating = None;
                 }
             }
-            Activation::Channel { interval, ticks } => {
+            Activation::Channel {
+                interval,
+                ticks,
+                at_once,
+                ..
+            } => {
                 let step = paced(interval, a.pace_percent);
+                let skip = u64::from(!at_once);
                 while a.fired < ticks {
-                    let at = a.started + step * u64::from(a.fired);
+                    // Paced ticks and a paced length can round apart, so no
+                    // tick falls after the channel's end.
+                    let at = (a.started + step * (u64::from(a.fired) + skip)).min(a.ends);
                     if at > now {
                         break;
                     }
@@ -343,7 +375,9 @@ impl Caster {
                     });
                     a.fired += 1;
                 }
-                self.activating = (a.fired < ticks).then_some(a);
+                // The channel runs its whole length, even when its last
+                // tick fell before the end.
+                self.activating = (a.fired < ticks || now < a.ends).then_some(a);
             }
         }
         events
@@ -872,10 +906,7 @@ mod tests {
             0,
             20,
             Some(5),
-            Activation::Channel {
-                interval: 1000,
-                ticks: 4,
-            },
+            Activation::channel(4000, 1000, true),
             true,
             100,
         )
@@ -883,7 +914,7 @@ mod tests {
         let first = c.advance(0);
         assert_eq!(first.len(), 1);
         assert_eq!(c.advance(2000).len(), 2);
-        assert_eq!(c.bar(1500), Some(500));
+        assert_eq!(c.bar(2000), Some(500));
         let broken = c.break_off(2500, Break::Moved).unwrap();
         assert!(matches!(
             broken,
@@ -893,6 +924,64 @@ mod tests {
             }
         ));
         assert!(c.advance(5000).is_empty());
+    }
+
+    fn tick_times(c: &mut Caster, until: Ms) -> Vec<Ms> {
+        let mut at = Vec::new();
+        for now in (0..=until).step_by(25) {
+            for e in c.advance(now) {
+                if let CastEvent::Ticked { at: t, .. } = e {
+                    at.push(t);
+                }
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn channel_full_duration_ticks() {
+        // Telekinetic Throw: 3 s, a tick every second, the first on apply.
+        let mut c = Caster::new(1);
+        let tt = Activation::channel(3000, 1000, true);
+        assert_eq!(
+            tt,
+            Activation::Channel {
+                interval: 1000,
+                ticks: 4,
+                ms: 3000,
+                at_once: true
+            }
+        );
+        c.start(0, 1, Some(5), tt, true, 100).unwrap();
+        assert_eq!(c.activating.unwrap().ends, 3000);
+        assert_eq!(tick_times(&mut c, 2975), vec![0, 1000, 2000]);
+        assert!(c.activating.is_some(), "still channelling before 3 s");
+        assert_eq!(tick_times(&mut c, 3000), vec![3000]);
+        assert!(c.activating.is_none());
+
+        // Forcequake: 3 s, ticks only, so the first falls one second in.
+        let mut c = Caster::new(1);
+        c.start(0, 2, None, Activation::channel(3000, 1000, false), true, 100)
+            .unwrap();
+        assert_eq!(tick_times(&mut c, 3000), vec![1000, 2000, 3000]);
+        assert!(c.activating.is_none());
+
+        // A 1.5 s channel at 1 s ticks hits at 0 and 1 s and still runs
+        // to 1.5 s.
+        let mut c = Caster::new(1);
+        c.start(0, 3, Some(5), Activation::channel(1500, 1000, true), true, 100)
+            .unwrap();
+        assert_eq!(tick_times(&mut c, 1475), vec![0, 1000]);
+        assert!(c.activating.is_some());
+        assert!(c.advance(1500).is_empty());
+        assert!(c.activating.is_none());
+
+        // With 25% alacrity the whole channel shrinks to 2.4 s and keeps
+        // its four ticks.
+        let mut c = Caster::new(1);
+        c.start(0, 1, Some(5), tt, true, 125).unwrap();
+        assert_eq!(c.activating.unwrap().ends, 2400);
+        assert_eq!(tick_times(&mut c, 2400), vec![0, 800, 1600, 2400]);
     }
 
     #[test]

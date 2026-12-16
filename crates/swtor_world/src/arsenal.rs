@@ -15,7 +15,7 @@ use crate::loadout;
 use fmt_swtor::gom::fields::Fields;
 use fmt_swtor::gom::known;
 use play::AbilityId;
-use swtor_prep::combat::{Activation, Centi};
+use swtor_prep::combat::Centi;
 use swtor_prep::stats::NpcRank;
 
 /// How long an interrupt locks the interrupted ability, in milliseconds.
@@ -527,7 +527,6 @@ pub fn display_name(name: &str) -> String {
 
 /// One ability as the sim's definition, with the fixes the records leave to
 /// the caller:
-/// - a channel's damage is shared out over its ticks;
 /// - an area ability with no range of its own reaches as far as a melee
 ///   swing (5 m), so the sim does not read it as self-only;
 /// - an interrupt locks the target's cast for [`INTERRUPT_LOCK_MS`].
@@ -539,14 +538,9 @@ fn build(
     interrupt: bool,
 ) -> Result<sim::AbilityDef, String> {
     let mut def = combat::definition_from_record(a, tables, keys, caster)?;
-    if let Some(Activation::Channel { ticks, .. }) = def.activation {
-        def.damage /= i64::from(ticks.max(1));
-        // The whole channel's damage is spread evenly over its ticks: the
-        // first hit's formula and the off-hand strikes alike.
-        for f in def.formula.iter_mut().chain(def.off_hand.iter_mut()) {
-            f.ticks = ticks.max(1);
-        }
-    }
+    // A channel's damage is not shared out over its ticks: the record's
+    // amount is one tick's. Force Lightning's tooltip multiplies its 0.69
+    // coefficient by its 4 ticks.
     if def.range == 0 && (!a.meta.areas.is_empty() || !a.damage.is_empty()) {
         def.range = sim::MELEE_REACH;
     }
