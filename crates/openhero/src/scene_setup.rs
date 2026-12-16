@@ -560,8 +560,11 @@ pub(crate) fn setup(
         // Spawn dynamic `_fxLightList` point lights declared by area
         // `\engine\fxplaceable.fxp` nodes (torches, braziers, holo consoles).
         for fx_light in &lighting.fx_lights {
-            let base_intensity =
-                (fx_light.intensity * 180_000.0 * lamp_light()).clamp(5_000.0, 2_500_000.0);
+            // An effect light uses the world lamps' brightness scale, because
+            // the client hands both to the same light object.
+            let base_intensity = viewer::tune::Lighting::current().lamp_lumens
+                * fx_light.intensity.max(0.0)
+                * lamp_light();
             let fx_flags = viewer::swtor_lights::SwtorLocalLightSource::build_flags(
                 true, true, true, true, true, true, true, true, false, false, false, false,
             );

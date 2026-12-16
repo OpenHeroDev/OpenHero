@@ -1187,7 +1187,6 @@ pub(super) fn spawn_light_node(
     let light_eval = crate::fx_eval::eval_light_params(
         l.intensity.sample_at(0.0, l.duration),
         l.range_he,
-        l.falloff_map.is_some() || l.illum_map.is_some() || l.ramp_map.is_some(),
         l.inner_angle,
         l.outer_angle,
     );

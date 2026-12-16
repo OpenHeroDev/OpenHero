@@ -263,7 +263,7 @@ pub fn step_fx(
             }
         }
         let curve_intensity = l.intensity_curve.sample_at(elapsed, l.duration).max(0.0);
-        let curve_lumens = (curve_intensity * 600.0).clamp(0.0, 4000.0);
+        let curve_lumens = crate::fx_eval::fx_light_lumens(curve_intensity);
         let base_lumens = if l.intensity_curve.keys.is_empty() {
             l.base_intensity
         } else {

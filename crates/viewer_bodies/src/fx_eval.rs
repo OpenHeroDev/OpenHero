@@ -1002,18 +1002,33 @@ pub struct LightEvalParams {
     pub outer_angle_rad: f32,
 }
 
-/// Converts authored FX light parameters (intensity, range in decameters,
-/// profile-map presence, and inner/outer cone angles) into Bevy light units.
+/// The brightness of an FX light in lumens. The client hands an FX light's
+/// intensity to the same light object as a world lamp, so an FX light uses
+/// the world lamps' scale: `lamp_lumens` times the intensity, times the
+/// `OPENHERO_LAMP_LIGHT` multiplier.
+pub fn fx_light_lumens(intensity: f32) -> f32 {
+    use viewer::tune::Tunable;
+    static LAMP_LIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let lamp_light = *LAMP_LIGHT.get_or_init(|| {
+        std::env::var("OPENHERO_LAMP_LIGHT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v: &f32| v.is_finite() && *v >= 0.0)
+            .unwrap_or(1.0)
+    });
+    viewer::tune::Lighting::current().lamp_lumens * lamp_light * intensity.max(0.0)
+}
+
+/// Converts authored FX light parameters (intensity, range in decameters and
+/// inner and outer cone angles) into Bevy light units.
 #[inline]
 pub fn eval_light_params(
     intensity: f32,
     range_he: f32,
-    has_profile: bool,
     inner_angle: f32,
     outer_angle: f32,
 ) -> LightEvalParams {
-    let profile_gain = if has_profile { 1.15 } else { 1.0 };
-    let lumens = (intensity.max(0.0) * 600.0 * profile_gain).clamp(0.0, 4000.0);
+    let lumens = fx_light_lumens(intensity);
     let range_m = (range_he * 10.0).clamp(0.5, 40.0);
     let outer_angle_rad = if outer_angle > std::f32::consts::FRAC_PI_2 {
         outer_angle.to_radians()
