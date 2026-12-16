@@ -27,6 +27,16 @@ pub const TIME_PARAMS: u64 = known::TIME_PARAMS;
 pub const CONDITIONS: u64 = known::EFF_CONDITIONS;
 pub const CONDITION_NAME: u64 = 0x4000_0004_e251_d1cd;
 
+/// Effect record fields beside its initializers. `effStackLimit` repeats
+/// the `SetStackLimit` initializer's count on most records; the other four
+/// say whose applications share the stacks.
+pub const EFF_IGNORE_ALACRITY: u64 = 0x4000_0027_a21f_1b4e;
+pub const EFF_STACK_LIMIT: u64 = 0x4000_0000_2f5d_7058;
+pub const EFF_STACK_LIMIT_IS_BY_CASTER: u64 = 0x4000_0000_2f5d_705b;
+pub const EFF_STACK_LIMIT_IS_BY_TAG: u64 = 0x4000_0000_2f5d_7059;
+pub const EFF_STACK_LIMIT_RELEVANT_TAGS: u64 = 0x4000_0003_28de_a650;
+pub const EFF_STACK_LIMIT_IS_MULTI_TARGET: u64 = 0x4000_0001_d1e4_984e;
+
 /// `effInitializer_*`.
 pub const INIT_SET_TYPE: i64 = 2;
 pub const INIT_SET_HIDDEN: i64 = 3;
@@ -269,6 +279,23 @@ pub struct EffectRecord {
     pub duration_ms: Option<i64>,
     pub tick_ms: Option<i64>,
     pub max_stacks: Option<i64>,
+    /// Alacrity does not shorten its duration or ticks
+    /// (`effIgnoreAlacrity`).
+    pub ignore_alacrity: bool,
+    /// Each caster's applications stack apart from other casters'
+    /// (`effStackLimitIsByCaster`). Without it, every caster's applications
+    /// share one set of stacks on the target.
+    pub stack_by_caster: bool,
+    /// The stack limit counts every effect on the target that carries one
+    /// of [`EffectRecord::stack_tags`], not only this record
+    /// (`effStackLimitIsByTag`).
+    pub stack_by_tag: bool,
+    /// The tags a by-tag stack limit counts (`effStackLimitRelevantTags`:
+    /// each tag's hash).
+    pub stack_tags: Vec<i64>,
+    /// The stack limit counts the effect across all its targets rather than
+    /// per target (`effStackLimitIsMultiTarget`).
+    pub stack_multi_target: bool,
     /// Initial and maximum charges (`SetCharges`).
     pub charges: Option<(i64, i64)>,
     /// It keeps at no charges left (`SetPersistAtZeroCharge`).
@@ -521,6 +548,28 @@ pub fn record(fields: &[Field]) -> EffectRecord {
     let mut r = EffectRecord {
         name_id: field(fields, 0x4000_000d_7af8_a259).and_then(int_of),
         description_id: field(fields, 0x4000_000d_7af8_a25a).and_then(int_of),
+        max_stacks: field(fields, EFF_STACK_LIMIT).and_then(int_of),
+        ignore_alacrity: matches!(field(fields, EFF_IGNORE_ALACRITY), Some(Value::Bool(true))),
+        stack_by_caster: matches!(
+            field(fields, EFF_STACK_LIMIT_IS_BY_CASTER),
+            Some(Value::Bool(true))
+        ),
+        stack_by_tag: matches!(
+            field(fields, EFF_STACK_LIMIT_IS_BY_TAG),
+            Some(Value::Bool(true))
+        ),
+        stack_tags: match field(fields, EFF_STACK_LIMIT_RELEVANT_TAGS) {
+            Some(Value::Map(m)) => m
+                .iter()
+                .filter(|(_, v)| matches!(v, Value::Bool(true)))
+                .filter_map(|(k, _)| int_of(k))
+                .collect(),
+            _ => vec![],
+        },
+        stack_multi_target: matches!(
+            field(fields, EFF_STACK_LIMIT_IS_MULTI_TARGET),
+            Some(Value::Bool(true))
+        ),
         ..EffectRecord::default()
     };
     for sub in objects(field(fields, SUB_EFFECTS)) {
@@ -709,6 +758,130 @@ mod tests {
             ]),
         ];
         vec![f(SUB_EFFECTS, Value::List(subs))]
+    }
+
+    /// Every combat flag WP-1.5 decodes, on an ability record and on an
+    /// effect record, laid out as the install holds them: top-level fields
+    /// of each record (`combat_flags_probe` found every one at the top).
+    #[test]
+    fn gom_combat_flags_and_stack_limit_decode() {
+        use crate::gom::fields::Fields;
+        // Backstab's ability record: two timers, its own and one it shares
+        // with Lethal Strike, Back Blast and Point Blank Shot.
+        let own = 0xe000_0000_0000_0001;
+        let shared = 0xe000_c914_d010_db85;
+        let ability = Fields {
+            header_ids: vec![],
+            class: 64,
+            fields: vec![
+                f(0x4000_0027_a21e_57ff, Value::Bool(true)),
+                f(0x4000_0041_c8b3_1e21, Value::Bool(true)),
+                f(0x4000_0040_ec7a_b6c6, Value::Bool(true)),
+                f(0x4000_004c_bb27_9988, Value::Bool(true)),
+                f(0x4000_0041_f90f_5611, Value::Bool(true)),
+                f(0x4000_0001_97d6_d791, Value::Bool(true)),
+                f(0x4000_0044_bbf3_b15d, Value::Bool(true)),
+                f(0x4000_0000_3d2e_4222, Value::Float(270.0)),
+                f(0x4000_0003_a372_5986, Value::Float(-90.0)),
+                f(0x4000_004e_41cd_db6c, Value::Float(8.0)),
+                f(0x4000_0009_ae2f_555c, Value::Ref(own)),
+                f(
+                    0x4000_0009_ae2f_555d,
+                    Value::List(vec![Value::Ref(own), Value::Ref(shared)]),
+                ),
+            ],
+        };
+        let a = known::Ability::from_fields(&ability);
+        assert!(a.ignore_alacrity);
+        assert!(a.can_cast_while_moving);
+        assert!(a.requires_grounded_caster);
+        assert!(a.useable_while_stunned);
+        assert!(a.useable_while_silenced);
+        assert!(a.breaks_stealth);
+        assert!(a.has_shared_cooldown);
+        assert_eq!(a.target_arc_degrees, Some(270.0));
+        assert_eq!(a.target_arc_offset_degrees, Some(-90.0));
+        assert_eq!(a.ground_reticule_radius_metres, Some(8.0));
+        assert_eq!(a.self_id, Some(own));
+        assert_eq!(a.cooldown_timer_specs, vec![own, shared]);
+        // A record that sets none of them reads as all off.
+        let bare = known::Ability::from_fields(&Fields {
+            header_ids: vec![],
+            class: 64,
+            fields: vec![],
+        });
+        assert!(!bare.ignore_alacrity && !bare.breaks_stealth && !bare.useable_while_stunned);
+        assert_eq!(bare.target_arc_degrees, None);
+
+        // An effect record: the stack-limit fields beside its initializers.
+        let mut fields = trauma();
+        fields.extend([
+            f(EFF_IGNORE_ALACRITY, Value::Bool(true)),
+            f(EFF_STACK_LIMIT, Value::Int(5)),
+            f(EFF_STACK_LIMIT_IS_BY_CASTER, Value::Bool(true)),
+            f(EFF_STACK_LIMIT_IS_BY_TAG, Value::Bool(true)),
+            f(
+                EFF_STACK_LIMIT_RELEVANT_TAGS,
+                Value::Map(vec![
+                    (Value::Int(4_919_071_148_768_030_210), Value::Bool(true)),
+                    (Value::Int(-8_464_778_859_468_429_058), Value::Bool(true)),
+                ]),
+            ),
+            f(EFF_STACK_LIMIT_IS_MULTI_TARGET, Value::Bool(true)),
+        ]);
+        let r = record(&fields);
+        assert!(r.ignore_alacrity);
+        assert!(r.stack_by_caster && r.stack_by_tag && r.stack_multi_target);
+        assert_eq!(
+            r.stack_tags,
+            vec![4_919_071_148_768_030_210, -8_464_778_859_468_429_058]
+        );
+        // The `SetStackLimit` initializer (1) wins over the field (5).
+        assert_eq!(r.max_stacks, Some(1));
+        // Without the initializer, the field gives the limit.
+        let plain = record(&[f(EFF_STACK_LIMIT, Value::Int(5))]);
+        assert_eq!(plain.max_stacks, Some(5));
+        assert!(!plain.stack_by_caster && !plain.ignore_alacrity);
+
+        // A knockback's knockdown, as the action holds it (int 47).
+        let push = Action {
+            kind: ACTION_BALLISTIC_IMPULSE,
+            ints: vec![(P_KNOCKDOWN, 2)],
+            floats: vec![(P_MOMENTUM, 1.5)],
+            ..Action::default()
+        };
+        assert_eq!(push.int(P_KNOCKDOWN), Some(2));
+
+        // Damage type, threat percent and a threat drop, from the actions.
+        let action = |kind: i64, ints: Vec<(i64, Value)>, floats: Vec<(i64, Value)>| {
+            Value::Object(vec![
+                f(known::ACTION_TYPE, Value::Enum(kind)),
+                f(known::INT_PARAMS, map(ints)),
+                f(known::FLOAT_PARAMS, map(floats)),
+            ])
+        };
+        let program = vec![f(
+            known::EFFECTS,
+            Value::List(vec![Value::Object(vec![f(
+                known::ACTIONS,
+                Value::List(vec![
+                    action(
+                        known::ACTION_THREAT,
+                        vec![],
+                        vec![(known::PARAM_MULTIPLIER, Value::Float(-0.99))],
+                    ),
+                    action(
+                        known::ACTION_DAMAGE,
+                        vec![(known::PARAM_DAMAGE_TYPE, Value::Int(known::DAMAGE_INTERNAL))],
+                        vec![(known::PARAM_THREAT_PERCENT, Value::Float(0.5))],
+                    ),
+                ]),
+            )])]),
+        )];
+        let meta = known::effect_meta(&program);
+        assert_eq!(meta.damage_type, Some(known::DAMAGE_INTERNAL));
+        assert_eq!(meta.threat_percent, Some(0.5));
+        assert_eq!(meta.threat_change, Some((0.0, -0.99)));
     }
 
     #[test]

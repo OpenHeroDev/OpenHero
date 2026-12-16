@@ -591,6 +591,9 @@ impl Ability {
                 own.spell_type = meta.spell_type;
             }
             own.areas.extend(meta.areas);
+            own.damage_type = own.damage_type.or(meta.damage_type);
+            own.threat_percent = own.threat_percent.or(meta.threat_percent);
+            own.threat_change = own.threat_change.or(meta.threat_change);
         }
         self
     }

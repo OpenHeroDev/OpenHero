@@ -108,6 +108,56 @@ pub const ABILITY_FIELDS: &[(u64, &str, &str)] = &[
         "charge_recharge",
         "seconds a charge takes to come back when not its cooldown (int; Shoulder Cannon 15)",
     ),
+    (
+        0x4000_0027_a21e_57ff,
+        "ignore_alacrity",
+        "bool: alacrity does not shorten its cast, channel, global cooldown or cooldown (ablIgnoreAlacrity)",
+    ),
+    (
+        0x4000_0041_c8b3_1e21,
+        "can_cast_while_moving",
+        "bool: its cast or channel goes on while its user moves (ablCanCastWhileMoving)",
+    ),
+    (
+        0x4000_0040_ec7a_b6c6,
+        "requires_grounded_caster",
+        "bool: its user must stand on the ground, not fall or leap (ablRequiresGroundedCaster)",
+    ),
+    (
+        0x4000_004c_bb27_9988,
+        "useable_while_stunned",
+        "bool: it can be used while its user is stunned (ablUseableWhileStunned)",
+    ),
+    (
+        0x4000_0041_f90f_5611,
+        "useable_while_silenced",
+        "bool: it can be used while its user is silenced (ablUseableWhileSilenced)",
+    ),
+    (
+        0x4000_0001_97d6_d791,
+        "breaks_stealth",
+        "bool: using it ends its user's stealth (ablBreaksStealth)",
+    ),
+    (
+        0x4000_0044_bbf3_b15d,
+        "has_shared_cooldown",
+        "bool: its cooldown timers include one other abilities also list (ablHasSharedCooldown)",
+    ),
+    (
+        0x4000_0000_3d2e_4222,
+        "target_arc",
+        "degrees (float, 3 to 360): how wide an arc in front of its user the target must stand in (ablTargetArc)",
+    ),
+    (
+        0x4000_0003_a372_5986,
+        "target_arc_offset",
+        "degrees (float, -180 to 180): how far the arc turns from its user's facing (ablTargetArcOffset)",
+    ),
+    (
+        0x4000_004e_41cd_db6c,
+        "ground_target_reticule_radius",
+        "metres (float): the radius of the circle shown while aiming it at the ground (ablGroundTargetReticuleRadius)",
+    ),
 ];
 
 /// A field's name, if known.
@@ -143,12 +193,47 @@ pub struct Ability {
     pub animation: Option<String>,
     pub effect_ids: Vec<u64>,
     pub root_effect: Option<u64>,
+    /// Its cooldown timers (`ablCooldownTimerSpecs`). Using it starts every
+    /// one of them, and it is not ready while any of them runs. Most
+    /// abilities list only their own id; an ability with
+    /// [`Ability::has_shared_cooldown`] also lists a timer id that other
+    /// abilities list too (Shiv and Veiled Strike share one).
     pub cooldown_timer_specs: Vec<u64>,
+    /// Its own record id (the field named `self`).
+    pub self_id: Option<u64>,
     /// Charges it starts with and holds at most, and the seconds one takes
     /// to come back when that is not its cooldown.
     pub charges_initial: Option<i64>,
     pub charges_max: Option<i64>,
     pub charge_recharge_seconds: Option<i64>,
+    /// Alacrity does not shorten its cast, channel, global cooldown or
+    /// cooldown (`ablIgnoreAlacrity`).
+    pub ignore_alacrity: bool,
+    /// Its cast or channel goes on while its user moves
+    /// (`ablCanCastWhileMoving`).
+    pub can_cast_while_moving: bool,
+    /// Its user must stand on the ground (`ablRequiresGroundedCaster`).
+    pub requires_grounded_caster: bool,
+    /// It can be used while its user is stunned (`ablUseableWhileStunned`).
+    pub useable_while_stunned: bool,
+    /// It can be used while its user is silenced
+    /// (`ablUseableWhileSilenced`).
+    pub useable_while_silenced: bool,
+    /// Using it ends its user's stealth (`ablBreaksStealth`).
+    pub breaks_stealth: bool,
+    /// One of its cooldown timers is shared with other abilities
+    /// (`ablHasSharedCooldown`). The shared timers are the entries of
+    /// [`Ability::cooldown_timer_specs`] other than the ability's own id.
+    pub has_shared_cooldown: bool,
+    /// How wide an arc in front of its user its target must stand in, in
+    /// degrees (`ablTargetArc`). The install holds values from 3 to 360.
+    pub target_arc_degrees: Option<f32>,
+    /// How far that arc is turned from its user's facing, in degrees
+    /// (`ablTargetArcOffset`). Only 12 abilities set it.
+    pub target_arc_offset_degrees: Option<f32>,
+    /// The radius of the ground circle shown while it is aimed, in metres
+    /// (`ablGroundTargetReticuleRadius`).
+    pub ground_reticule_radius_metres: Option<f32>,
 }
 
 fn ref_id(v: &Value) -> Option<u64> {
@@ -187,9 +272,26 @@ impl Ability {
                 (Some("effect_ids"), v) => a.effect_ids = ref_list(v),
                 (Some("root_effect"), v) => a.root_effect = ref_id(v),
                 (Some("cooldown_timer_specs"), v) => a.cooldown_timer_specs = ref_list(v),
+                (Some("self"), v) => a.self_id = ref_id(v),
                 (Some("charges_initial"), Value::Int(v)) => a.charges_initial = Some(*v),
                 (Some("charges_max"), Value::Int(v)) => a.charges_max = Some(*v),
                 (Some("charge_recharge"), Value::Int(v)) => a.charge_recharge_seconds = Some(*v),
+                (Some("ignore_alacrity"), Value::Bool(v)) => a.ignore_alacrity = *v,
+                (Some("can_cast_while_moving"), Value::Bool(v)) => a.can_cast_while_moving = *v,
+                (Some("requires_grounded_caster"), Value::Bool(v)) => {
+                    a.requires_grounded_caster = *v
+                }
+                (Some("useable_while_stunned"), Value::Bool(v)) => a.useable_while_stunned = *v,
+                (Some("useable_while_silenced"), Value::Bool(v)) => a.useable_while_silenced = *v,
+                (Some("breaks_stealth"), Value::Bool(v)) => a.breaks_stealth = *v,
+                (Some("has_shared_cooldown"), Value::Bool(v)) => a.has_shared_cooldown = *v,
+                (Some("target_arc"), Value::Float(v)) => a.target_arc_degrees = Some(*v),
+                (Some("target_arc_offset"), Value::Float(v)) => {
+                    a.target_arc_offset_degrees = Some(*v)
+                }
+                (Some("ground_target_reticule_radius"), Value::Float(v)) => {
+                    a.ground_reticule_radius_metres = Some(*v)
+                }
                 _ => {}
             }
         }
@@ -509,7 +611,31 @@ pub struct EffectMeta {
     pub pulls: bool,
     /// Whether it forces its target onto the caster (action 106).
     pub taunts: bool,
+    /// The damage type of its first damage action (`effParam_DamageType`,
+    /// int 13: a `cbtDamage` value, [`DAMAGE_KINETIC`] and the rest). A
+    /// weapon strike (action 8) carries none: its weapon's type applies.
+    pub damage_type: Option<i64>,
+    /// The threat its first damage or heal action adds, as a share added
+    /// to 1 (`effParam_ThreatPercent`, float 12): 0.5 is half again, and -1
+    /// is no threat at all (Shield Probe's absorb).
+    pub threat_percent: Option<f32>,
+    /// A direct change to the target's threat table (action 11,
+    /// `effAction_ModifyThreat`): its flat amount (float 3) and its share of
+    /// the current threat (float 5; Cloaking Screen's is -0.99).
+    pub threat_change: Option<(f32, f32)>,
 }
+
+/// `effParam_DamageType` (int 13) on a damage action.
+pub const PARAM_DAMAGE_TYPE: i64 = 13;
+/// `effParam_ThreatPercent` (float 12) on a damage or heal action.
+pub const PARAM_THREAT_PERCENT: i64 = 12;
+/// `cbtDamage_*`, the values of [`PARAM_DAMAGE_TYPE`] and of a weapon's
+/// `cbtWpnDataDamageType` (`client.gom` order, from 1).
+pub const DAMAGE_KINETIC: i64 = 1;
+pub const DAMAGE_ENERGY: i64 = 2;
+pub const DAMAGE_ELEMENTAL: i64 = 3;
+pub const DAMAGE_INTERNAL: i64 = 4;
+pub const DAMAGE_NONE: i64 = 5;
 
 /// Every action in a decoded object (an ability's rank), in order, whichever
 /// condition branch it is on.
@@ -815,9 +941,27 @@ pub fn effect_meta(fields: &[Field]) -> EffectMeta {
                     min_speed = Some(min_speed.map_or(pct, |cur| cur.min(pct)));
                 }
             }
-            ACTION_WEAPON_DAMAGE | ACTION_DAMAGE if meta.spell_type == SpellType::None => {
-                let dt = action.int(PARAM_SPELL_TYPE).unwrap_or(0);
-                meta.spell_type = spell_type_of_damage(dt, action.kind);
+            ACTION_WEAPON_DAMAGE | ACTION_DAMAGE => {
+                if meta.spell_type == SpellType::None {
+                    let dt = action.int(PARAM_SPELL_TYPE).unwrap_or(0);
+                    meta.spell_type = spell_type_of_damage(dt, action.kind);
+                }
+                if meta.damage_type.is_none() && action.kind == ACTION_DAMAGE {
+                    meta.damage_type = action.int(PARAM_DAMAGE_TYPE);
+                }
+                if meta.threat_percent.is_none() {
+                    meta.threat_percent = action.float(PARAM_THREAT_PERCENT);
+                }
+            }
+            ACTION_HEAL if meta.threat_percent.is_none() => {
+                meta.threat_percent = action.float(PARAM_THREAT_PERCENT);
+            }
+            ACTION_THREAT if meta.threat_change.is_none() => {
+                let flat = action.float(PARAM_AMOUNT).unwrap_or(0.0);
+                let share = action.float(PARAM_MULTIPLIER).unwrap_or(0.0);
+                if flat != 0.0 || share != 0.0 {
+                    meta.threat_change = Some((flat, share));
+                }
             }
             _ => {}
         }
@@ -1071,7 +1215,6 @@ pub const WEAPON_KINDS: &str = "cbtWeaponPrototype";
 const WEAPON_KINDS_MAP: u64 = 0x4000_0027_8630_6131;
 /// What a weapon kind's hits are: absent for kinetic, the enum's default.
 const WEAPON_KIND_DAMAGE: u64 = 0x4000_0006_80b8_8ce6;
-const DAMAGE_ENERGY: i64 = 2;
 
 /// The weapon kinds that deal energy damage (lightsabers, blasters); the rest
 /// (vibroblades, electrostaffs, shotguns) deal kinetic.

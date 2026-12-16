@@ -138,6 +138,54 @@ pub struct AuraDef {
     /// Stat changes that hold only against a unit carrying a tagged aura
     /// (`effAction_ApplyConditionalStatMod`, `...MetaStatMod`).
     pub conditional: Vec<Conditional>,
+    /// Alacrity does not shorten its duration or ticks
+    /// (`effIgnoreAlacrity`).
+    pub ignore_alacrity: bool,
+    /// Whether its knockback also knocks the wearer down
+    /// (`effParam_Knockdown`).
+    pub knockdown: Knockdown,
+    /// Whose applications share its stacks, and what the stack limit
+    /// counts (`effStackLimitIs*`).
+    pub stacking: Stacking,
+}
+
+/// Whether a knockback knocks its target down (`cbtKnockdown_*`). The
+/// install's knockbacks hold `Never` or `Immediately`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Knockdown {
+    /// No knockback, or one that leaves the target on their feet.
+    #[default]
+    Never,
+    Immediately,
+    Possibly,
+    Eventually,
+}
+
+impl Knockdown {
+    /// From the record's `cbtKnockdown` value (1 to 4).
+    pub fn from_gom(v: i64) -> Self {
+        match v {
+            2 => Knockdown::Immediately,
+            3 => Knockdown::Possibly,
+            4 => Knockdown::Eventually,
+            _ => Knockdown::Never,
+        }
+    }
+}
+
+/// How an aura's stacks are shared (`effStackLimitIsByCaster`,
+/// `effStackLimitIsByTag`, `effStackLimitRelevantTags` and
+/// `effStackLimitIsMultiTarget`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stacking {
+    /// Each caster's applications stack apart from other casters'.
+    pub by_caster: bool,
+    /// The limit counts every aura on the wearer that carries one of
+    /// `tags`, not only this one.
+    pub by_tag: bool,
+    pub tags: Vec<i64>,
+    /// The limit counts the aura across all its wearers.
+    pub multi_target: bool,
 }
 
 /// `effAction_RedirectDamage`: `share` per mille of each hit on the wearer
@@ -491,6 +539,9 @@ impl AuraDef {
             redirect: None,
             reflect: None,
             conditional: vec![],
+            ignore_alacrity: false,
+            knockdown: Knockdown::Never,
+            stacking: Stacking::default(),
         }
     }
 

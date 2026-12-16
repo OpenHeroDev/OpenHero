@@ -323,6 +323,57 @@ pub struct AbilityDef {
     pub ground_duration_ms: Ms,
     /// Tick interval of a `PersistentGround` zone in milliseconds (`0` uses default).
     pub ground_interval_ms: Ms,
+    /// The record's flags that say when it may be used and what it ignores
+    /// (`ablIgnoreAlacrity`, `ablUseableWhileStunned` and the rest).
+    pub flags: AbilityFlags,
+    /// The cooldown timers it shares with other abilities
+    /// (`ablCooldownTimerSpecs`, without its own id). Using it starts each
+    /// of them, and it is not ready while any of them runs. Empty for
+    /// almost every ability.
+    pub shared_timers: Vec<u64>,
+    /// How wide an arc in front of its user its target must stand in, in
+    /// degrees (`ablTargetArc`). 0 and 360 mean any direction.
+    pub target_arc_deg: u16,
+    /// How far that arc is turned from its user's facing, in degrees
+    /// (`ablTargetArcOffset`).
+    pub target_arc_offset_deg: i16,
+    /// The radius of the circle shown while it is aimed at the ground, in
+    /// centimetres (`ablGroundTargetReticuleRadius`; 0: none).
+    pub ground_reticule_cm: i32,
+    /// What it does to its target's threat table directly
+    /// (`effAction_ModifyThreat`), such as a threat drop.
+    pub threat_change: Option<ThreatChange>,
+}
+
+/// An ability record's yes-or-no rules (`abl*` booleans). All are off by
+/// default, as for a record that does not set them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AbilityFlags {
+    /// Alacrity does not shorten its cast, channel, global cooldown or
+    /// cooldown (`ablIgnoreAlacrity`).
+    pub ignore_alacrity: bool,
+    /// Its cast or channel goes on while its user moves
+    /// (`ablCanCastWhileMoving`).
+    pub cast_while_moving: bool,
+    /// Its user must stand on the ground (`ablRequiresGroundedCaster`).
+    pub requires_grounded: bool,
+    /// It can be used while its user is stunned (`ablUseableWhileStunned`).
+    pub useable_while_stunned: bool,
+    /// It can be used while its user is silenced
+    /// (`ablUseableWhileSilenced`).
+    pub useable_while_silenced: bool,
+    /// Using it ends its user's stealth (`ablBreaksStealth`).
+    pub breaks_stealth: bool,
+}
+
+/// A direct change to a threat table (`effAction_ModifyThreat`): a flat
+/// amount (`AmountMin` and `AmountMax`) and a share of the current threat
+/// (`AmountPercent`, per mille). Cloaking Screen's share is -990, a drop of
+/// 99% of its user's threat. Countermeasures' share is -250.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ThreatChange {
+    pub flat: Centi,
+    pub share: i32,
 }
 
 /// How a projectile reaches its target: in a fixed time
@@ -438,6 +489,12 @@ impl AbilityDef {
             travel: None,
             ground_duration_ms: 0,
             ground_interval_ms: 0,
+            flags: AbilityFlags::default(),
+            shared_timers: vec![],
+            target_arc_deg: 0,
+            target_arc_offset_deg: 0,
+            ground_reticule_cm: 0,
+            threat_change: None,
         }
     }
 

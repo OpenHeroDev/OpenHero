@@ -941,6 +941,40 @@ pub fn definition(
             share: (action.standard_health_min, action.standard_health_max),
         });
     }
+    // The record's own rules, carried for the checks that honour them.
+    let n = &a.numbers;
+    def.flags = sim::AbilityFlags {
+        ignore_alacrity: n.ignore_alacrity,
+        cast_while_moving: n.can_cast_while_moving,
+        requires_grounded: n.requires_grounded_caster,
+        useable_while_stunned: n.useable_while_stunned,
+        useable_while_silenced: n.useable_while_silenced,
+        breaks_stealth: n.breaks_stealth,
+    };
+    // Every timer id but its own: the ones it shares with other abilities.
+    def.shared_timers = n
+        .cooldown_timer_specs
+        .iter()
+        .copied()
+        .filter(|t| Some(*t) != n.self_id)
+        .collect();
+    def.target_arc_deg = n
+        .target_arc_degrees
+        .map_or(0, |d| d.clamp(0.0, 360.0).round() as u16);
+    def.target_arc_offset_deg = n
+        .target_arc_offset_degrees
+        .map_or(0, |d| d.clamp(-180.0, 180.0).round() as i16);
+    def.ground_reticule_cm = n
+        .ground_reticule_radius_metres
+        .map_or(0, |m| (m.max(0.0) * 100.0).round() as i32);
+    // Its damage or heal's threat share: 1 plus the record's percent.
+    if let Some(p) = a.meta.threat_percent {
+        def.threat_multiplier = ((1.0 + p).max(0.0) * 100.0).round() as i32;
+    }
+    def.threat_change = a.meta.threat_change.map(|(flat, share)| sim::ThreatChange {
+        flat: (flat * 100.0).round() as Centi,
+        share: (share * 1000.0).round() as i32,
+    });
     // A bolt or a thrown saber flies to its target (`InvokeProjectile`).
     def.travel = crate::auras::travel(a);
     // Charges, when it holds more than one; a single charge is its cooldown.

@@ -1008,7 +1008,15 @@ impl Build<'_> {
             _ => on_self,
         };
         def.hidden = r.hidden;
+        // The install's stack limits run from 1 to 30.
         def.max_stacks = r.max_stacks.unwrap_or(1).clamp(1, 99) as u32;
+        def.ignore_alacrity = r.ignore_alacrity;
+        def.stacking = sim::aura::Stacking {
+            by_caster: r.stack_by_caster,
+            by_tag: r.stack_by_tag,
+            tags: r.stack_tags.clone(),
+            multi_target: r.stack_multi_target,
+        };
         def.resolve = r
             .subs
             .first()
@@ -1075,6 +1083,9 @@ impl Build<'_> {
                     effect::ACTION_BALLISTIC_IMPULSE if immediate(&s.triggers) => {
                         let momentum = action.float(effect::P_MOMENTUM).unwrap_or(0.0);
                         def.knockback = (momentum * KNOCKBACK_CM_PER_MOMENTUM).round() as i32;
+                        def.knockdown = action
+                            .int(effect::P_KNOCKDOWN)
+                            .map_or(sim::aura::Knockdown::Never, sim::aura::Knockdown::from_gom);
                     }
                     effect::ACTION_IMMOBILIZE if immediate(&s.triggers) => def.root = true,
                     known::ACTION_HEAL if immediate(&s.triggers) => {
