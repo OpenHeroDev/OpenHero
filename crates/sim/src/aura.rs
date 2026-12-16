@@ -645,14 +645,23 @@ pub mod resolve_bar {
     use swtor_prep::combat::Ms;
     /// A full bar.
     pub const FULL: i32 = 1_000;
-    /// Points a stun adds per second it holds.
+    /// Points a hard stun adds per second it holds.
     pub const PER_STUN_SECOND: i32 = 200;
-    /// Points a root or a knockdown adds per second.
-    pub const PER_ROOT_SECOND: i32 = 100;
-    /// How long a full bar keeps the unit immune.
-    pub const IMMUNE_MS: Ms = 8_000;
+    /// Points a mezz or a knockdown adds per second it holds.
+    pub const PER_MEZZ_SECOND: i32 = 100;
+    /// Points a knockback or pull adds.
+    pub const KNOCKBACK_RESOLVE: i32 = 200;
+    /// How long a full bar holds before its white bar starts draining.
+    pub const GRACE_MS: Ms = 5_000;
     /// Points the bar loses each second while not full.
-    pub const DRAIN_PER_SECOND: i32 = 100;
+    pub const DRAIN_PER_SECOND: i32 = 25;
+    /// Points a full white bar loses each second after its grace.
+    pub const WHITE_BAR_DRAIN_PER_SECOND: i32 = 100;
+    /// How long a full bar with no overflow keeps the unit immune.
+    pub const IMMUNE_MS: Ms =
+        GRACE_MS + FULL as u64 * 1_000 / WHITE_BAR_DRAIN_PER_SECOND as u64;
+    /// A root under a full white bar slows by this percentage instead.
+    pub const ROOT_SLOW_PERCENT: u32 = 50;
 }
 
 impl World {
@@ -723,6 +732,23 @@ impl World {
         if !u.alive() {
             return;
         }
+        // A root under a full white bar slows by half instead of holding.
+        let softened;
+        let def = if def.root && !def.stun && self.resolve_immune(on) {
+            softened = AuraDef {
+                root: false,
+                slow: Some(
+                    def.slow
+                        .map_or(resolve_bar::ROOT_SLOW_PERCENT, |s| {
+                            s.min(resolve_bar::ROOT_SLOW_PERCENT)
+                        }),
+                ),
+                ..def.clone()
+            };
+            &softened
+        } else {
+            def
+        };
         let cc = def.stun || def.root;
         if cc && self.resolve_immune(on) {
             return;
@@ -865,39 +891,60 @@ impl World {
             });
         }
         if def.knockback > 0 && by != on {
-            self.knock_back(by, on, def.knockback);
+            let moved = self.knock_back(by, on, def.knockback);
+            if moved && def.knockdown != Knockdown::Never {
+                self.knock_down(by, on, def.id, duration);
+            }
         }
         if def.stun {
             self.stun(by, on, def.id, duration);
         }
-        if cc {
-            self.fill_resolve(on, duration, def.stun);
+        if def.stun || def.breaks_on_damage {
+            self.fill_resolve(on, duration, def.stun && !def.breaks_on_damage);
         }
     }
 
-    /// A stun or root fills `who`'s resolve bar; a full one makes it immune.
-    /// Only players carry resolve against NPCs' crowd control here.
-    pub(crate) fn fill_resolve(&mut self, who: EntityId, ms: Ms, stun: bool) {
-        let now = self.now;
-        let Some(u) = self.unit_mut(who) else { return };
-        if u.brain.is_some() || now < u.resolve_immune_until {
-            return;
-        }
-        let per = if stun {
+    /// A hard stun or a mezz fills `who`'s resolve bar; a full one makes it
+    /// immune.
+    pub(crate) fn fill_resolve(&mut self, who: EntityId, ms: Ms, hard_stun: bool) {
+        let per = if hard_stun {
             resolve_bar::PER_STUN_SECOND
         } else {
-            resolve_bar::PER_ROOT_SECOND
+            resolve_bar::PER_MEZZ_SECOND
         };
-        u.resolve = (u.resolve + per * ms as i32 / 1_000).min(resolve_bar::FULL);
-        if u.resolve >= resolve_bar::FULL {
-            // Immunity starts once the crowd control now on it ends.
-            let held = u.stunned_until.max(now);
-            u.resolve_immune_until = held + resolve_bar::IMMUNE_MS;
-            self.events.push(Event::ResolveFull {
-                who,
-                until: held + resolve_bar::IMMUNE_MS,
-            });
-        }
+        let points = per * ms as i32 / 1_000;
+        self.fill_resolve_points(who, points);
+    }
+
+    /// Adds `points` to `who`'s resolve bar. Overflow past a full bar
+    /// extends its white bar, and the bar makes the unit immune to crowd
+    /// control until the white bar drains away.
+    pub(crate) fn fill_resolve_points(&mut self, who: EntityId, points: i32) {
+        let now = self.now;
+        let until = {
+            let Some(u) = self.unit_mut(who) else { return };
+            if points <= 0 || now < u.resolve_immune_until {
+                return;
+            }
+            let total = u.resolve + points;
+            let overflow = (total - resolve_bar::FULL).max(0);
+            u.resolve = total.min(resolve_bar::FULL);
+            if u.resolve < resolve_bar::FULL {
+                return;
+            }
+            // Immunity starts once the crowd control now on it ends, and
+            // overflow adds to the white bar's length.
+            let held = u.stunned_until.max(u.knocked_down_until).max(now);
+            let overflow_ms =
+                overflow as u64 * 1_000 / resolve_bar::WHITE_BAR_DRAIN_PER_SECOND as u64;
+            let grace = held + resolve_bar::GRACE_MS + overflow_ms;
+            u.resolve_grace_until = u.resolve_grace_until.max(grace);
+            let drain = resolve_bar::FULL as u64 * 1_000
+                / resolve_bar::WHITE_BAR_DRAIN_PER_SECOND as u64;
+            u.resolve_immune_until = u.resolve_immune_until.max(u.resolve_grace_until + drain);
+            u.resolve_immune_until
+        };
+        self.events.push(Event::ResolveFull { who, until });
     }
 
     /// Takes off every aura of `id` on `who` (a break on damage, a cleanse).
@@ -1028,17 +1075,33 @@ impl World {
 
     /// Damage and healing over time, then the auras that ran out.
     pub(crate) fn tick_auras(&mut self, now: Ms) {
-        // Resolve drains while not full, and empties when immunity ends.
+        // Resolve drains at 25/s while not full; a full bar holds its 5 s
+        // grace, then its white bar drains at 100/s.
         for u in &mut self.units {
-            if u.resolve > 0 {
-                if now >= u.resolve_immune_until && u.resolve >= resolve_bar::FULL {
-                    if u.resolve_immune_until > 0 {
-                        u.resolve = 0;
+            if u.resolve <= 0 {
+                continue;
+            }
+            if u.resolve_grace_until > 0 {
+                if now >= u.resolve_grace_until {
+                    u.resolve_carry +=
+                        resolve_bar::WHITE_BAR_DRAIN_PER_SECOND * crate::TICK as i32;
+                    let loss = u.resolve_carry / 1_000;
+                    u.resolve_carry %= 1_000;
+                    u.resolve = (u.resolve - loss).max(0);
+                    if u.resolve == 0 {
+                        u.resolve_immune_until = 0;
+                        u.resolve_grace_until = 0;
+                        u.resolve_carry = 0;
                     }
-                } else if now >= u.resolve_immune_until && now >= u.stunned_until {
-                    // It drains only once the unit is free again.
-                    let loss = resolve_bar::DRAIN_PER_SECOND * crate::TICK as i32 / 1_000;
-                    u.resolve = (u.resolve - loss.max(1)).max(0);
+                }
+            } else if now >= u.stunned_until && now >= u.knocked_down_until {
+                // It drains only once the unit is free again.
+                u.resolve_carry += resolve_bar::DRAIN_PER_SECOND * crate::TICK as i32;
+                let loss = u.resolve_carry / 1_000;
+                u.resolve_carry %= 1_000;
+                u.resolve = (u.resolve - loss).max(0);
+                if u.resolve == 0 {
+                    u.resolve_carry = 0;
                 }
             }
         }
@@ -1306,23 +1369,28 @@ impl World {
 
 /// How long a knockback's flight takes ([estimate]).
 pub const KNOCKBACK_MS: Ms = 600;
+/// How long a knocked-down unit takes to stand up after its knockdown
+/// ends ([estimate]).
+pub const KNOCKDOWN_STAND_MS: Ms = 800;
 
 impl World {
     /// Throws `on` straight away from `by`, `cm` further off, along the
-    /// ground: a boss or a unit in cover stays put.
-    pub fn knock_back(&mut self, by: EntityId, on: EntityId, cm: i32) {
+    /// ground: a boss, a unit in cover or one with a full white bar stays
+    /// put. A knockback adds Resolve.
+    pub fn knock_back(&mut self, by: EntityId, on: EntityId, cm: i32) -> bool {
         let now = self.now;
         let (Some(from), Some(to)) = (
             self.unit(by).map(|u| u.position),
             self.unit(on)
                 .map(|u| (u.position, u.staggerable, u.in_cover)),
         ) else {
-            return;
+            return false;
         };
         let (at, staggerable, in_cover) = to;
-        if !staggerable || in_cover {
-            return;
+        if !staggerable || in_cover || self.resolve_immune(on) {
+            return false;
         }
+        self.fill_resolve_points(on, resolve_bar::KNOCKBACK_RESOLVE);
         let (dx, dy) = ((at[0] - from[0]) as i64, (at[1] - from[1]) as i64);
         let len = crate::isqrt(dx * dx + dy * dy).max(1);
         let end = [
@@ -1338,5 +1406,45 @@ impl World {
                 end: now + KNOCKBACK_MS,
             });
         }
+        true
+    }
+
+    /// Knocks `who` down for `ms`, plus a short stand-up delay: it cannot
+    /// act or move, and its cast breaks. A boss or a unit with a full white
+    /// bar shrugs it off.
+    pub fn knock_down(
+        &mut self,
+        by: EntityId,
+        who: EntityId,
+        ability: AbilityId,
+        ms: Ms,
+    ) -> bool {
+        let now = self.now;
+        let Some(u) = self.unit(who) else { return false };
+        if !u.staggerable || !u.alive() || self.resolve_immune(who) {
+            return false;
+        }
+        let until = (now + ms + KNOCKDOWN_STAND_MS).max(u.knocked_down_until);
+        let broken = {
+            let u = self.unit_mut(who).unwrap();
+            u.knocked_down_until = until;
+            u.blocking = false;
+            u.caster.break_off(now, swtor_prep::combat::Break::Held)
+        };
+        self.fill_resolve(who, ms, false);
+        self.events.push(Event::KnockedDown {
+            who,
+            by,
+            ability,
+            until,
+        });
+        if let Some(swtor_prep::combat::CastEvent::Broken { ability, .. }) = broken {
+            let id = self.abilities[ability as usize].id;
+            self.events.push(Event::CastBroken {
+                by: who,
+                ability: id,
+            });
+        }
+        true
     }
 }

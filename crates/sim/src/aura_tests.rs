@@ -156,8 +156,9 @@ fn stuns_fill_resolve_and_a_full_bar_turns_the_next_one_away() {
     );
     assert!(w.unit(ME).unwrap().staggered(w.now));
     assert_eq!(w.unit(ME).unwrap().resolve, 800);
-    run(&mut w, 4_000);
-    // It drains while not full; the second stun still holds, and fills it.
+    run(&mut w, 6_000);
+    // It drains while free and not full; the second stun still holds, and
+    // fills it.
     let after_one = w.unit(ME).unwrap().resolve;
     assert!(after_one < 800 && after_one > 300, "{after_one}");
     let events = use_(&mut w, FOE, "t.stasis_use");
@@ -176,10 +177,83 @@ fn stuns_fill_resolve_and_a_full_bar_turns_the_next_one_away() {
     let events = use_(&mut w, FOE, "t.stasis_use");
     assert!(!events.iter().any(|e| matches!(e, Event::Stunned { .. })));
     assert!(!w.unit(ME).unwrap().staggered(w.now));
-    // Immunity runs out and the bar empties.
-    run(&mut w, resolve_bar::IMMUNE_MS);
+    // Immunity runs out and the bar empties after the white bar drains.
+    run(&mut w, 30_000);
     assert_eq!(w.unit(ME).unwrap().resolve, 0);
     assert!(!w.resolve_immune(ME));
+}
+
+#[test]
+fn resolve_grace_and_drain_rates() {
+    let mut w = world(vec![]);
+    // Before full, the bar drains at 25 points a second.
+    w.units[0].resolve = 500;
+    run(&mut w, 2_000);
+    assert_eq!(w.unit(ME).unwrap().resolve, 450);
+    // A full bar holds for a 5 s grace, then its white bar drains at
+    // 100 points a second.
+    w.units[0].resolve = 0;
+    w.units[0].resolve_immune_until = 0;
+    w.units[0].resolve_grace_until = 0;
+    w.units[0].resolve_carry = 0;
+    w.fill_resolve_points(ME, resolve_bar::FULL);
+    assert!(w.resolve_immune(ME));
+    run(&mut w, 4_000);
+    assert_eq!(w.unit(ME).unwrap().resolve, resolve_bar::FULL);
+    run(&mut w, 2_000);
+    let after_grace = w.unit(ME).unwrap().resolve;
+    assert!(after_grace < resolve_bar::FULL, "white bar drains after the grace");
+    run(&mut w, 2_000);
+    assert_eq!(after_grace - w.unit(ME).unwrap().resolve, 200);
+    // Overflow past full extends the white bar.
+    w.units[0].resolve = 0;
+    w.units[0].resolve_immune_until = 0;
+    w.units[0].resolve_grace_until = 0;
+    w.units[0].resolve_carry = 0;
+    w.fill_resolve_points(ME, resolve_bar::FULL + 500);
+    assert_eq!(
+        w.unit(ME).unwrap().resolve_grace_until,
+        w.now + resolve_bar::GRACE_MS + 5_000
+    );
+}
+
+#[test]
+fn root_under_white_bar_becomes_a_slow() {
+    let mut root = AuraDef::new(ability("t.root"), 4_000);
+    root.root = true;
+    root.positive = false;
+    let mut w = world(vec![]);
+    w.fill_resolve_points(ME, resolve_bar::FULL);
+    w.apply_aura(FOE, ME, &root);
+    assert!(!w.rooted(ME), "a full white bar softens the root");
+    assert_eq!(w.aura_slow(ME), Some(resolve_bar::ROOT_SLOW_PERCENT));
+}
+
+#[test]
+fn knockback_grants_resolve_and_knockdown_lands() {
+    use crate::aura::Knockdown;
+    let mut push = AuraDef::new(ability("t.push"), 2_000);
+    push.knockback = 400;
+    push.knockdown = Knockdown::Immediately;
+    let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push.clone())])]);
+    let events = use_(&mut w, ME, "t.push_use");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::KnockedDown { who, .. } if *who == FOE))
+    );
+    assert!(w.unit(FOE).unwrap().staggered(w.now));
+    assert_eq!(
+        w.unit(FOE).unwrap().resolve,
+        resolve_bar::KNOCKBACK_RESOLVE + resolve_bar::PER_MEZZ_SECOND * 2
+    );
+    // Boss immunity blocks the throw and the knockdown.
+    let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push)])]);
+    w.units[1].staggerable = false;
+    let events = use_(&mut w, ME, "t.push_use");
+    assert!(!events.iter().any(|e| matches!(e, Event::KnockedDown { .. })));
+    assert_eq!(w.unit(FOE).unwrap().position, [0, 300, 0]);
+    assert_eq!(w.unit(FOE).unwrap().resolve, 0);
 }
 
 #[test]

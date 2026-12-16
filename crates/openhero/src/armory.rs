@@ -2933,9 +2933,10 @@ pub(crate) fn spawn_enemy(
     g.foe_names.insert(id, foe_label(&record));
     g.foe_levels.insert(id, level);
     g.foe_toughness.insert(id, toughness);
-    // Effects gate on the rank (`IfToughness`).
+    // Effects gate on the rank (`IfToughness`); Champions and Bosses carry
+    // Boss Immunity.
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-        u.toughness = toughness.clamp(0, 255) as u8;
+        u.set_rank(toughness.clamp(0, 255) as u8);
     }
     g.log.push(format!(
         "spawned {} ({:?}, level {level}, {} health, {} abilities)",
@@ -3224,9 +3225,10 @@ pub(crate) fn arm_area_enemies(
                 g.foe_names.insert(id, foe_label(&record));
                 g.foe_levels.insert(id, spec.fight.level);
                 g.foe_toughness.insert(id, spec.fight.toughness);
-                // Effects gate on the rank (`IfToughness`).
+                // Effects gate on the rank (`IfToughness`); Champions and
+                // Bosses carry Boss Immunity.
                 if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-                    u.toughness = spec.fight.toughness.clamp(0, 255) as u8;
+                    u.set_rank(spec.fight.toughness.clamp(0, 255) as u8);
                 }
                 g.foe_respawns.insert(id, respawns);
                 g.foe_spawners.insert(
@@ -3847,9 +3849,10 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install
         g.foe_records.insert(id, record.to_string());
         g.foe_levels.insert(id, fight.level);
         g.foe_toughness.insert(id, fight.toughness);
-        // Effects gate on the rank (`IfToughness`).
+        // Effects gate on the rank (`IfToughness`); Champions and Bosses
+        // carry Boss Immunity.
         if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-            u.toughness = fight.toughness.clamp(0, 255) as u8;
+            u.set_rank(fight.toughness.clamp(0, 255) as u8);
         }
     }
 }

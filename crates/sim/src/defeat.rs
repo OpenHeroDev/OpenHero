@@ -122,6 +122,27 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         .units
         .iter()
         .any(|u| !u.hostile && u.id != who && u.alive());
+    // Scrub every active aura on the revived unit and its Resolve state.
+    let mut removed = Vec::new();
+    world.auras.retain(|a| {
+        if a.target == who {
+            removed.push(a.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for a in removed {
+        if a.health_added != 0
+            && let Some(me) = world.units.iter_mut().find(|u| u.id == who)
+        {
+            me.max_hp = (me.max_hp - a.health_added).max(1);
+        }
+        world.events.push(crate::Event::AuraRemoved {
+            who,
+            aura: a.def.id,
+        });
+    }
     {
         let me = &mut world.units[me_idx];
         me.hp = me.max_hp;
@@ -131,6 +152,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.staggered_until = 0;
         me.stagger_immune_until = 0;
         me.stunned_until = 0;
+        me.knocked_down_until = 0;
         me.slowed = (100, 0);
         me.guarded = None;
         me.leaping = None;
@@ -139,6 +161,10 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.caster.activating = None;
         me.cast_origin = None;
         me.cast_pushbacks = 0;
+        me.resolve = 0;
+        me.resolve_immune_until = 0;
+        me.resolve_grace_until = 0;
+        me.resolve_carry = 0;
     }
     let mut reset_enemies: Vec<EntityId> = Vec::new();
     for enemy in world.units.iter_mut().filter(|u| u.hostile) {
@@ -332,6 +358,30 @@ mod tests {
         w.units.iter_mut().find(|u| u.id == FOE).unwrap().target = Some(ME);
         assert!(revive(&mut w, ME, [0, 0, 0]));
         assert_eq!(w.unit(FOE).unwrap().target, None, "the foe lets go");
+    }
+
+    #[test]
+    fn defeat_scrubs_auras_and_resolve() {
+        use crate::aura::AuraDef;
+        use play::rotation::ability;
+        let mut w = arena();
+        let mut debuff = AuraDef::new(ability("t.dot"), 10_000);
+        debuff.positive = false;
+        w.apply_aura(FOE, ME, &debuff);
+        let me = w.units.iter_mut().find(|u| u.id == ME).unwrap();
+        me.hp = 0;
+        me.resolve = 800;
+        me.resolve_immune_until = 5_000;
+        me.resolve_grace_until = 5_000;
+        me.knocked_down_until = 5_000;
+        assert!(revive(&mut w, ME, [0, 0, 0]));
+        let me = w.unit(ME).unwrap();
+        assert_eq!(w.auras_on(ME).count(), 0, "active auras are scrubbed");
+        assert_eq!(me.resolve, 0);
+        assert_eq!(me.resolve_immune_until, 0);
+        assert_eq!(me.resolve_grace_until, 0);
+        assert_eq!(me.knocked_down_until, 0);
+        assert!(!w.resolve_immune(ME));
     }
 
     #[test]

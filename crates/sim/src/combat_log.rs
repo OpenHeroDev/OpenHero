@@ -116,6 +116,17 @@ pub fn format_event(
             unit_name(who),
             ability_name(ability)
         ),
+        Event::KnockedDown {
+            who,
+            by,
+            ability,
+            ..
+        } => format!(
+            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Knockdown] ()",
+            unit_name(by),
+            unit_name(who),
+            ability_name(ability)
+        ),
         Event::Slowed {
             who,
             by,

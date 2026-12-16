@@ -63,6 +63,8 @@ pub struct Target {
     pub cast: Option<Cast>,
     /// Debuffs on it, one short line.
     pub debuffs: String,
+    /// True when it carries Boss Immunity.
+    pub boss_immunity: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

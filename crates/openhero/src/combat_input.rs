@@ -3562,6 +3562,17 @@ pub(crate) fn step(
                 name_of(ability),
                 until.saturating_sub(now) as f32 / 1000.0
             ),
+            Event::KnockedDown {
+                who,
+                ability,
+                until,
+                ..
+            } => format!(
+                "#{} KNOCKED DOWN by {} for {:.1} s",
+                who.0,
+                name_of(ability),
+                until.saturating_sub(now) as f32 / 1000.0
+            ),
             Event::Guarded {
                 who,
                 ability,

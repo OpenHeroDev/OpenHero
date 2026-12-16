@@ -933,6 +933,20 @@ fn a_stun_holds_the_target_and_breaks_its_cast() {
 }
 
 #[test]
+fn boss_staggerable_false_on_spawn() {
+    let mut boss = Unit::new(FOE, 100_000, [0, 0, 0], true);
+    boss.set_rank(11);
+    assert!(!boss.staggerable);
+    assert_eq!(boss.toughness, 11);
+    let mut champion = Unit::new(EntityId(3), 100_000, [0, 0, 0], true);
+    champion.set_rank(6);
+    assert!(!champion.staggerable);
+    let mut elite = Unit::new(EntityId(4), 100_000, [0, 0, 0], true);
+    elite.set_rank(5);
+    assert!(elite.staggerable);
+}
+
+#[test]
 fn a_boss_shrugs_off_a_stun() {
     let mut w = world();
     let mut stun = AbilityDef::instant(ability("t.stun"), 100, 400);

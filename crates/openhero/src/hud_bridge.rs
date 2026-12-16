@@ -210,6 +210,19 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 caster_is_player: u.id != PLAYER,
             });
         }
+        if u.knocked_down_until > w.now {
+            effects.push(flash::EffectSlot {
+                id: 0x7000_0004 ^ u.id.0,
+                name: "Knocked Down".into(),
+                description: "Knocked down and unable to act.".into(),
+                icon: "forcepush".into(),
+                positive: false,
+                quantity: 0,
+                ends: u.knocked_down_until as i64,
+                length: 2000,
+                caster_is_player: u.id != PLAYER,
+            });
+        }
         let cast_end_outcome = w.events.iter().find_map(|e| match *e {
             Event::Interrupted { who, ability, .. } if who == u.id => {
                 Some(((ability.0 as u32).max(1), flash::CAST_INTERRUPTED))
@@ -695,7 +708,12 @@ pub(crate) fn slot_model(
     let state = match w.check(PLAYER, id, me.and_then(|m| m.target)) {
         Err(Refusal::Cooling | Refusal::Locked) => hud::SlotState::Cooling,
         Err(Refusal::Cost) => hud::SlotState::Unaffordable,
-        Err(Refusal::OutOfRange) => hud::SlotState::OutOfRange,
+        Err(
+            Refusal::OutOfRange
+            | Refusal::InvalidTarget
+            | Refusal::OutOfArc
+            | Refusal::NoLineOfSight,
+        ) => hud::SlotState::OutOfRange,
         Err(Refusal::Gcd | Refusal::Busy) => hud::SlotState::Gcd,
         _ => hud::SlotState::Ready,
     };
@@ -789,6 +807,7 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
             distance: format!("{:.0} m", hud::distance(me.position, t.position)),
             cast: cast_of(w, t),
             debuffs: effects_line(w, t.id),
+            boss_immunity: !t.staggerable,
         })
         .or_else(|| {
             let npc = g.picked_npc.and_then(|i| g.npcs.get(i))?;
@@ -801,6 +820,7 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
                 distance: format!("{:.0} m", hud::distance(me.position, npc.position)),
                 cast: None,
                 debuffs: String::new(),
+                boss_immunity: false,
             })
         });
 

@@ -587,6 +587,8 @@ pub struct Unit {
     pub staggerable: bool,
     /// A stun holds the unit still and silent until this time.
     pub stunned_until: Ms,
+    /// A knockdown holds the unit prone until this time.
+    pub knocked_down_until: Ms,
     /// A slow: the percentage of normal speed, and when it ends.
     pub slowed: (u32, Ms),
     /// A guard on the unit, and when it ends.
@@ -631,6 +633,10 @@ pub struct Unit {
     /// makes the unit immune until this time.
     pub resolve: i32,
     pub resolve_immune_until: Ms,
+    /// When a full bar's grace ends and its white bar starts draining.
+    pub resolve_grace_until: Ms,
+    /// Fraction of a Resolve point carried between ticks, in thousandths.
+    pub resolve_carry: i32,
     /// Its rank (`cbtToughness_*`): 2 weak, 3 standard, 4 strong, 5 elite,
     /// 6 and 9-11 bosses, 7 player, 8 companion. Effects gate on it
     /// (`IfToughness`).
@@ -670,6 +676,7 @@ impl Unit {
             stagger_immune_until: 0,
             staggerable: true,
             stunned_until: 0,
+            knocked_down_until: 0,
             slowed: (100, 0),
             guarded: None,
             leaping: None,
@@ -697,6 +704,8 @@ impl Unit {
             own_damage: vec![],
             resolve: 0,
             resolve_immune_until: 0,
+            resolve_grace_until: 0,
+            resolve_carry: 0,
             toughness: if hostile { 3 } else { 7 },
             party: 0,
             companion: None,
@@ -715,10 +724,20 @@ impl Unit {
     pub fn alive(&self) -> bool {
         self.hp > 0
     }
-    /// Whether a stagger or a stun holds the unit at `now`: it cannot act
-    /// or move.
+    /// Whether a stagger, a stun or a knockdown holds the unit at `now`: it
+    /// cannot act or move.
     pub fn staggered(&self, now: Ms) -> bool {
-        now < self.staggered_until || now < self.stunned_until
+        now < self.staggered_until || now < self.stunned_until || now < self.knocked_down_until
+    }
+
+    /// Sets the unit's rank (`cbtToughness_*`). Champions and Bosses (`6`
+    /// and up) carry Boss Immunity: stuns, mezzes, knockbacks, pulls and
+    /// staggers do not hold them.
+    pub fn set_rank(&mut self, toughness: u8) {
+        self.toughness = toughness;
+        if toughness >= 6 {
+            self.staggerable = false;
+        }
     }
 
     /// Its speed at `now`, with any slow on it.
@@ -831,6 +850,14 @@ pub enum Event {
     },
     /// A stun landed: `who` cannot act or move until `until`.
     Stunned {
+        who: EntityId,
+        by: EntityId,
+        ability: AbilityId,
+        until: Ms,
+    },
+    /// A knockdown landed: `who` is prone and cannot act or move until
+    /// `until`.
+    KnockedDown {
         who: EntityId,
         by: EntityId,
         ability: AbilityId,
@@ -3382,6 +3409,10 @@ impl World {
     /// boss (not staggerable) shrugs it off.
     pub fn stun(&mut self, by: EntityId, who: EntityId, ability: AbilityId, ms: Ms) {
         let now = self.now;
+        let Some(u) = self.unit(who) else { return };
+        if !u.staggerable || !u.alive() {
+            return;
+        }
         // A full resolve bar keeps it off; otherwise the stun fills the bar.
         if self.resolve_immune(who) {
             return;
@@ -3394,9 +3425,6 @@ impl World {
             self.fill_resolve(who, ms, true);
         }
         let Some(u) = self.unit_mut(who) else { return };
-        if !u.staggerable || !u.alive() {
-            return;
-        }
         let until = (now + ms).max(u.stunned_until);
         u.stunned_until = until;
         u.blocking = false;
@@ -3478,6 +3506,9 @@ impl World {
             eat(u.blocking as i64);
             eat(u.staggered_until as i64);
             eat(u.stunned_until as i64);
+            eat(u.knocked_down_until as i64);
+            eat(u.resolve as i64);
+            eat(u.resolve_immune_until as i64);
             eat(i64::from(u.slowed.0) ^ (u.slowed.1 as i64));
             eat(u.leaping.map_or(-1, |l| {
                 (l.end as i64) ^ i64::from(l.to[0]) ^ i64::from(l.to[1])
