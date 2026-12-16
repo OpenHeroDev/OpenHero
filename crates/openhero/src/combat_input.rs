@@ -2284,18 +2284,38 @@ pub(crate) fn busy_until(w: &World) -> u64 {
     })
 }
 
-/// A press, through the ability queue: off-GCD abilities fire immediately,
-/// while GCD abilities are used now if free or held if the GCD is about to end.
+/// When the player is next free to use `p`. An ability off the global
+/// cooldown waits only for a cast or channel to end; the rest wait for the
+/// global cooldown too.
+pub(crate) fn busy_until_for(w: &World, p: Press) -> u64 {
+    match p {
+        Press::Ability(id) if w.ability(id).is_some_and(|d| !d.on_gcd) => w
+            .unit(PLAYER)
+            .map_or(0, |u| u.caster.activating.map_or(0, |a| a.ends)),
+        _ => busy_until(w),
+    }
+}
+
+/// A press, through the ability queue. An ability is used now if the
+/// player is free for it, or held if what keeps them busy is about to end:
+/// the global cooldown or a cast for an ability on it, a cast alone for an
+/// ability off it (an interrupt pressed as a cast finishes). A ground
+/// ability goes straight to its reticle.
 pub(crate) fn press(g: &mut Game, p: Press) {
     if let Press::Ability(id) = p
-        && g.world
-            .ability(id)
-            .is_some_and(|d| !d.on_gcd || is_ground_ability(d))
+        && g.world.ability(id).is_some_and(is_ground_ability)
     {
         fire(g, p);
         return;
     }
-    let (now, busy) = (g.world.now, busy_until(&g.world));
+    let (now, busy) = (g.world.now, busy_until_for(&g.world, p));
+    // An ability off the global cooldown used while free leaves a press
+    // held for the global cooldown where it is.
+    let off_gcd = matches!(p, Press::Ability(id) if g.world.ability(id).is_some_and(|d| !d.on_gcd));
+    if off_gcd && busy <= now {
+        fire(g, p);
+        return;
+    }
     if let Some(p) = g.queue.press(p, now, busy) {
         fire(g, p);
     }
@@ -3121,7 +3141,8 @@ pub(crate) fn step(
         .keys()
         .filter_map(|id| g.world.unit(*id).map(|u| (*id, u.position)))
         .collect();
-    if let Some(p) = g.queue.ready(now, busy) {
+    let held_busy = g.queue.held().map_or(busy, |p| busy_until_for(&g.world, p));
+    if let Some(p) = g.queue.ready(now, held_busy) {
         fire(g, p);
     }
     if g.menu.gameplay.autoplay {
