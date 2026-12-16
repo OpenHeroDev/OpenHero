@@ -8,13 +8,16 @@
 //!    target's defence; Force and tech attacks roll only against a resist
 //!    chance (none, without a buff that grants it). Accuracy over 100%
 //!    eats into defence or resist. Periodic ticks don't roll to hit.
-//! 2. **Critical**, if the ability can crit: the attacker's critical
-//!    chance; a critical adds the attacker's surge.
-//! 3. **Shield**, if the hit didn't crit and the target has a shield: the
-//!    target's shield chance; a shielded hit loses the absorb share.
-//!    [verify: whether a critical can also be shielded, and which attack
-//!    types shields apply to.]
-//! 4. **Armour** cuts kinetic and energy damage; internal and elemental
+//! 2. **Critical or shield**, on one roll from 0 to 100%. A critical hit
+//!    takes the start of the roll, as wide as the attacker's critical
+//!    chance. A shield takes the next stretch, as wide as the target's
+//!    shield chance, so a shield loses chance only when the two add up to
+//!    more than 100%. A critical adds the attacker's surge, and any
+//!    critical chance over 100% adds to the surge as well. A shielded hit
+//!    loses the absorb share. Shields apply only to kinetic and energy
+//!    damage, whatever the attack type. The single roll and the damage type
+//!    rule are swtor-dx12-emu's, which matches the game's own combat log.
+//! 3. **Armour** cuts kinetic and energy damage; internal and elemental
 //!    damage ignore it.
 //!
 //! All shares are in tenths of a percent (per mille) and rolls are integer,
@@ -283,6 +286,11 @@ impl Rng {
         z ^ (z >> 31)
     }
 
+    /// A roll from 0 to 999, for a table of chances in per mille.
+    pub fn roll(&mut self) -> i32 {
+        (self.next_u64() % 1000) as i32
+    }
+
     /// True with a chance of `per_mille` in 1000.
     pub fn chance(&mut self, per_mille: i32) -> bool {
         if per_mille <= 0 {
@@ -339,15 +347,33 @@ pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Ou
     }
     // A weapon blow can glance off: it cannot crit, and it loses a share.
     let glanced = s.attack.is_weapon() && !s.periodic && rng.chance(target.glance);
-    let critical = !glanced && s.can_crit && rng.chance(attacker.crit);
+    // Roll 2: critical hits first, then the shield, on one roll.
+    let crit_chance = if !glanced && s.can_crit {
+        attacker.crit.max(0)
+    } else {
+        0
+    };
+    let shield_chance = if s.damage_type.armour_applies() {
+        target.shield.clamp(0, 1000)
+    } else {
+        0
+    };
+    let (critical, shielded) = if crit_chance >= 1000 {
+        (true, false)
+    } else if crit_chance > 0 || shield_chance > 0 {
+        let roll = rng.roll();
+        (roll < crit_chance, roll >= crit_chance && roll < crit_chance + shield_chance)
+    } else {
+        (false, false)
+    };
     let mut amount = s.damage;
     if glanced {
         amount -= amount * crate::tuning::GLANCE_CUT as i64 / 1000;
     }
     if critical {
-        amount += amount * attacker.surge as i64 / 1000;
+        let overflow = (crit_chance - 1000).max(0);
+        amount += amount * (attacker.surge + overflow) as i64 / 1000;
     }
-    let shielded = !critical && target.shield > 0 && rng.chance(target.shield);
     if shielded {
         amount -= amount * target.absorb as i64 / 1000;
     }
@@ -478,11 +504,116 @@ mod tests {
         assert_eq!(
             resolve(internal, &never, &tank, &mut rng),
             Outcome::Hit {
-                amount: 700,
+                amount: 1000,
+                critical: false,
+                shielded: false
+            },
+            "internal damage ignores shields and armour"
+        );
+    }
+
+    /// Roll 2 is one table. With 30% critical chance and 50% shield, the
+    /// first 30% of rolls crit, the next 50% are shielded and the last 20%
+    /// are plain hits. With 70% and 50%, the shield only gets the last 30%.
+    #[test]
+    fn roll2_single_table_crit_pushes_shield() {
+        let attacker = |crit| Stats {
+            crit,
+            ..Stats::PLAYER
+        };
+        let tank = Stats {
+            shield: 500,
+            absorb: 300,
+            ..Stats::PLAYER
+        };
+        let s = Strike {
+            attack: Attack::Tech,
+            damage: 1000,
+            can_crit: true,
+            ..Default::default()
+        };
+        let tally = |crit: i32| {
+            let mut rng = Rng(11);
+            let (mut c, mut sh, mut plain) = (0, 0, 0);
+            for _ in 0..20_000 {
+                match resolve(s, &attacker(crit), &tank, &mut rng) {
+                    Outcome::Hit { critical: true, shielded, .. } => {
+                        assert!(!shielded, "a critical is never shielded");
+                        c += 1
+                    }
+                    Outcome::Hit { shielded: true, .. } => sh += 1,
+                    _ => plain += 1,
+                }
+            }
+            (c * 1000 / 20_000, sh * 1000 / 20_000, plain * 1000 / 20_000)
+        };
+        let (c, sh, plain) = tally(300);
+        assert!((285..=315).contains(&c), "{c}");
+        assert!((485..=515).contains(&sh), "{sh}");
+        assert!((185..=215).contains(&plain), "{plain}");
+        let (c, sh, plain) = tally(700);
+        assert!((685..=715).contains(&c), "{c}");
+        assert!((285..=315).contains(&sh), "{sh}");
+        assert!(plain <= 5, "{plain}");
+        // Critical chance over 100% adds its overflow to the surge.
+        let mut rng = Rng(1);
+        assert_eq!(
+            resolve(s, &attacker(1100), &tank, &mut rng),
+            Outcome::Hit {
+                amount: 1600,
+                critical: true,
+                shielded: false
+            }
+        );
+    }
+
+    /// Internal and elemental damage is never shielded and ignores armour.
+    #[test]
+    fn internal_elemental_bypass_armor_and_shield() {
+        let mut rng = Rng(3);
+        let tank = Stats {
+            shield: 1000,
+            absorb: 300,
+            armour: 400,
+            ..Stats::PLAYER
+        };
+        let never = Stats {
+            crit: 0,
+            ..Stats::PLAYER
+        };
+        for damage_type in [DamageType::Internal, DamageType::Elemental] {
+            let s = Strike {
+                attack: Attack::Tech,
+                damage_type,
+                damage: 1000,
+                can_crit: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve(s, &never, &tank, &mut rng),
+                Outcome::Hit {
+                    amount: 1000,
+                    critical: false,
+                    shielded: false
+                },
+                "{damage_type:?}"
+            );
+        }
+        // Energy is shielded and armoured, whatever the attack type.
+        let s = Strike {
+            attack: Attack::Force,
+            damage_type: DamageType::Energy,
+            damage: 1000,
+            can_crit: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve(s, &never, &tank, &mut rng),
+            Outcome::Hit {
+                amount: 420,
                 critical: false,
                 shielded: true
-            },
-            "internal damage ignores armour"
+            }
         );
     }
 

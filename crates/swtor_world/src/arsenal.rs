@@ -530,6 +530,9 @@ fn build(
     let mut def = combat::definition_from_record(a, tables, keys, caster)?;
     if let Some(Activation::Channel { ticks, .. }) = def.activation {
         def.damage /= i64::from(ticks.max(1));
+        if let Some(f) = &mut def.formula {
+            f.ticks = ticks.max(1);
+        }
     }
     if def.range == 0 && (!a.meta.areas.is_empty() || !a.damage.is_empty()) {
         def.range = sim::MELEE_REACH;
@@ -542,6 +545,18 @@ fn build(
         }
     }
     Ok(def)
+}
+
+/// Scales every strike of `def` by `percent` (the practice settings' enemy
+/// damage): its fixed amounts, its follow-ups and their formulas.
+fn scale_damage(def: &mut sim::AbilityDef, percent: i64) {
+    def.damage = def.damage * percent / 100;
+    for f in &mut def.follow_ups {
+        *f = *f * percent / 100;
+    }
+    for f in def.formula.iter_mut().chain(def.follow_up_formulas.iter_mut()) {
+        f.percent = f.percent * percent / 100;
+    }
 }
 
 /// How many attacks the player's bar holds. The keyboard bar has 12 slots,
@@ -1034,7 +1049,7 @@ pub fn npc_fight(
     {
         match build(a, tables, keys, caster, a.meta.interrupts) {
             Ok(mut def) => {
-                def.damage = def.damage * practice.npc_damage_percent / 100;
+                scale_damage(&mut def, practice.npc_damage_percent);
                 out.bar.push(def.id);
                 out.chances.push(entry.chance_percent());
                 // A guard or a heal with no threshold of its own waits until
@@ -1078,7 +1093,7 @@ pub fn npc_fight(
             .and_then(|a| build(&a, tables, keys, caster, false))
         {
             Ok(mut def) => {
-                def.damage = def.damage * practice.npc_damage_percent / 100;
+                scale_damage(&mut def, practice.npc_damage_percent);
                 out.bar.push(def.id);
                 out.chances.push(100);
                 out.thresholds.push(0);
@@ -1148,7 +1163,11 @@ mod tests {
     #[test]
     fn a_new_character_strikes_with_its_starter_weapon_then_levelling_gear() {
         const TRAINING: u64 = 0xe000_5423_10e1_2851;
-        let wd = |min: f32, max: f32| known::WeaponDamage { min, max };
+        let wd = |min: f32, max: f32| known::WeaponDamage {
+            min,
+            max,
+            energy: false,
+        };
         let mut tables = Tables::default();
         tables.weapon.by_spec = vec![
             (TRAINING, vec![(2, vec![(1, wd(22.0, 32.0))])]),

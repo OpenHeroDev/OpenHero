@@ -343,6 +343,59 @@ pub struct AbilityDef {
     /// What it does to its target's threat table directly
     /// (`effAction_ModifyThreat`), such as a threat drop.
     pub threat_change: Option<ThreatChange>,
+    /// How its first strike's damage is worked out when it lands, from the
+    /// attacker's bonus damage at that moment. `None` keeps `damage` as it
+    /// is. `damage` stays the formula's middle value, for the bar and the
+    /// rotation.
+    pub formula: Option<DamageFormula>,
+    /// The same for each of `follow_ups`, in the same order. Empty when
+    /// the follow-ups keep their fixed amounts.
+    pub follow_up_formulas: Vec<DamageFormula>,
+}
+
+/// An ability's damage formula, kept whole so each hit works it out anew
+/// (`resolve::ability_damage`): coefficient × bonus damage + standard-health
+/// share × standard health + (1 + amount modifier) × weapon damage. Each hit
+/// rolls its own point inside the share's and the weapon's ranges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamageFormula {
+    pub coefficient: f32,
+    /// The standard-health share, minimum and maximum.
+    pub share: (f32, f32),
+    pub amount_modifier: f32,
+    /// The standard health of the level the ability is read at.
+    pub standard_health: f32,
+    /// The weapon's damage range (0 and 0 for no weapon).
+    pub weapon: (f32, f32),
+    /// How many ticks a channel shares the amount over (1 for a strike).
+    pub ticks: u32,
+    /// A percentage applied last (100: none), such as the practice
+    /// settings' scale on enemy damage.
+    pub percent: i64,
+}
+
+impl DamageFormula {
+    /// The amount for an attacker with `bonus_damage` (hundredths), at
+    /// `roll` (0 to 1000) inside the ranges.
+    pub fn amount(&self, bonus_damage: Centi, roll: i32) -> Centi {
+        let raw = resolve::ability_damage(
+            self.coefficient,
+            self.share.0,
+            self.share.1,
+            self.amount_modifier,
+            bonus_damage as f32 / 100.0,
+            self.standard_health,
+            self.weapon.0,
+            self.weapon.1,
+            roll,
+        );
+        raw * self.percent / 100 / i64::from(self.ticks.max(1))
+    }
+
+    /// The middle of its range for an attacker with no bonus damage.
+    pub fn middle(&self) -> Centi {
+        (self.amount(0, 0) + self.amount(0, 1000)) / 2
+    }
 }
 
 /// An ability record's yes-or-no rules (`abl*` booleans). All are off by
@@ -495,6 +548,8 @@ impl AbilityDef {
             target_arc_offset_deg: 0,
             ground_reticule_cm: 0,
             threat_change: None,
+            formula: None,
+            follow_up_formulas: vec![],
         }
     }
 
@@ -2616,16 +2671,8 @@ impl World {
         def: &AbilityDef,
         guard: Option<Guard>,
     ) {
-        let scale = |amount: Centi, own: Centi| {
-            if def.damage > 0 {
-                amount * own / def.damage
-            } else {
-                amount
-            }
-        };
-        let own = self.unit(by).map_or(def.damage, |u| u.damage_of(def));
         let attacker = self.effective_stats(by, def.attack);
-        for &follow_up in &def.follow_ups {
+        for (i, &follow_up) in def.follow_ups.iter().enumerate() {
             if !self.unit(t).is_some_and(|u| u.alive()) {
                 return;
             }
@@ -2636,7 +2683,7 @@ impl World {
             let strike = Strike {
                 attack: def.attack,
                 damage_type: def.damage_type,
-                damage: scale(follow_up, own),
+                damage: self.follow_up_amount(by, def, i, follow_up),
                 can_crit: def.can_crit,
                 periodic: false,
             };
@@ -2694,6 +2741,53 @@ impl World {
                 absorbed,
             });
             self.after_hit(by, t, def.id, amount, critical);
+        }
+    }
+
+    /// What `by` strikes `def`'s first hit for now, with the unit: its own
+    /// fixed amount where it has one (`Unit::own_damage`), else the
+    /// ability's formula worked out with its bonus damage now and a fresh
+    /// roll, else the ability's fixed damage. `None` when `by` is gone.
+    /// The unit's forced target (a taunt on it) comes back with the amount.
+    fn strike_amount(
+        &mut self,
+        by: EntityId,
+        def: &AbilityDef,
+    ) -> Option<(Option<(EntityId, Ms)>, Centi)> {
+        let idx = self.unit_idx(by)?;
+        let own = self.units[idx]
+            .own_damage
+            .iter()
+            .any(|(id, _)| *id == def.id);
+        let amount = match def.formula {
+            Some(f) if !own => {
+                let roll = (self.rng.next_u64() % 1001) as i32;
+                f.amount(self.units[idx].stats.bonus_damage, roll)
+            }
+            _ => self.units[idx].damage_of(def),
+        };
+        let forced = self.units[idx].brain.as_ref().and_then(|b| b.forced);
+        Some((forced, amount))
+    }
+
+    /// The amount of `def`'s follow-up `i` (fixed at `fixed`) for `by` now:
+    /// worked out from its formula as [`World::strike_amount`] does, or
+    /// scaled as the unit's own first-hit amount is to the ability's.
+    fn follow_up_amount(&mut self, by: EntityId, def: &AbilityDef, i: usize, fixed: Centi) -> Centi {
+        let Some(idx) = self.unit_idx(by) else {
+            return fixed;
+        };
+        let u = &self.units[idx];
+        let own = u.own_damage.iter().find(|(id, _)| *id == def.id).map(|(_, a)| *a);
+        match (own, def.follow_up_formulas.get(i)) {
+            (None, Some(f)) => {
+                let f = *f;
+                let bonus = u.stats.bonus_damage;
+                let roll = (self.rng.next_u64() % 1001) as i32;
+                f.amount(bonus, roll)
+            }
+            (Some(own), _) if def.damage > 0 => fixed * own / def.damage,
+            _ => fixed,
         }
     }
 
@@ -2919,19 +3013,19 @@ impl World {
             }
         }
         // SWTOR's own resolution first: hit, critical, shield, armour.
+        let now = self.now;
+        let damage = match self.strike_amount(by, def) {
+            None => def.damage,
+            // A taunted unit deals less damage to anyone but its taunter.
+            Some((Some((on, until)), amount)) if now < until && on != t => {
+                amount * (100 - TAUNT_DAMAGE_CUT) / 100
+            }
+            Some((_, amount)) => amount,
+        };
         let strike = Strike {
             attack: def.attack,
             damage_type: def.damage_type,
-            damage: self.unit(by).map_or(def.damage, |u| {
-                // A taunted unit deals less damage to anyone but its taunter.
-                let amount = u.damage_of(def);
-                match u.brain.as_ref().and_then(|b| b.forced) {
-                    Some((on, until)) if self.now < until && on != t => {
-                        amount * (100 - TAUNT_DAMAGE_CUT) / 100
-                    }
-                    _ => amount,
-                }
-            }),
+            damage,
             can_crit: def.can_crit,
             periodic: false,
         };

@@ -254,9 +254,14 @@ impl Tables {
         // Without the weapon table, a weapon attack keeps the share that
         // stands in for its weapon (`PLAYER_WEAPON_SHARE`), so it is not a
         // problem.
-        let weapon = source
+        let mut weapon = source
             .fields_by_name(known::WEAPON_TABLE)
             .map(|fields| known::WeaponTable::from_fields(&fields))
+            .unwrap_or_default();
+        // Which weapon kinds hit with energy (lightsabers, blasters).
+        weapon.energy = source
+            .fields_by_name(known::WEAPON_KINDS)
+            .map(|fields| known::energy_weapons(&fields))
             .unwrap_or_default();
         let armor = source
             .fields_by_name(known::ARMOR_TABLE)
@@ -537,20 +542,52 @@ pub fn worked_with(
     )
 }
 
-/// As [`worked_with`], for one given action of the ability rather than its
-/// first: a follow-up strike (`Ability::follow_ups`) is worked the same way.
+/// One damage action's formula inputs, as [`worked_action`] reads them: the
+/// table's standard health at `level`, the weapon's range for a weapon
+/// strike, and the stand-in share a weapon attack gets when no weapon is
+/// known. The sim works each hit out from it ([`sim::DamageFormula`]).
 #[allow(clippy::too_many_arguments)]
-pub fn worked_action(
+pub fn damage_formula(
+    a: &Ability,
+    action: known::Damage,
+    tables: &Tables,
+    key: i64,
+    level: i64,
+    weapon_share: f32,
+    weapon: Option<known::WeaponDamage>,
+) -> Result<sim::DamageFormula, String> {
+    let w = worked_inputs(a, action, tables, Kind::Damage, key, level, weapon_share, weapon)?;
+    Ok(sim::DamageFormula {
+        coefficient: w.action.coefficient,
+        share: (w.action.standard_health_min, w.action.standard_health_max),
+        amount_modifier: w.action.amount_modifier,
+        standard_health: w.standard_health,
+        weapon: (w.weapon_min, w.weapon_max),
+        ticks: 1,
+        percent: 100,
+    })
+}
+
+/// What [`worked_action`] and [`damage_formula`] read before working the
+/// formula.
+struct Inputs {
+    action: known::Damage,
+    standard_health: f32,
+    weapon_min: f32,
+    weapon_max: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn worked_inputs(
     a: &Ability,
     mut action: known::Damage,
     tables: &Tables,
     kind: Kind,
     key: i64,
     level: i64,
-    bonus: f32,
     weapon_share: f32,
     weapon: Option<known::WeaponDamage>,
-) -> Result<Worked, String> {
+) -> Result<Inputs, String> {
     let object = match kind {
         Kind::Damage => known::STANDARD_DAMAGE,
         Kind::Healing => known::STANDARD_HEALING,
@@ -585,6 +622,34 @@ pub fn worked_action(
             (action.standard_health_min, action.standard_health_max) = (share, share);
         }
     }
+    Ok(Inputs {
+        action,
+        standard_health,
+        weapon_min,
+        weapon_max,
+    })
+}
+
+/// As [`worked_with`], for one given action of the ability rather than its
+/// first: a follow-up strike (`Ability::follow_ups`) is worked the same way.
+#[allow(clippy::too_many_arguments)]
+pub fn worked_action(
+    a: &Ability,
+    action: known::Damage,
+    tables: &Tables,
+    kind: Kind,
+    key: i64,
+    level: i64,
+    bonus: f32,
+    weapon_share: f32,
+    weapon: Option<known::WeaponDamage>,
+) -> Result<Worked, String> {
+    let Inputs {
+        action,
+        standard_health,
+        weapon_min,
+        weapon_max,
+    } = worked_inputs(a, action, tables, kind, key, level, weapon_share, weapon)?;
     let at = |roll: i32| -> Centi {
         match kind {
             Kind::Damage => sim::resolve::ability_damage(
@@ -841,6 +906,16 @@ pub fn definition(
             }
         }
     };
+    // Its damage type: the record's own on a Force, tech or standard-health
+    // strike, else the weapon's for a weapon strike.
+    def.damage_type = match a.meta.damage_type {
+        Some(known::DAMAGE_ENERGY) => sim::resolve::DamageType::Energy,
+        Some(known::DAMAGE_ELEMENTAL) => sim::resolve::DamageType::Elemental,
+        Some(known::DAMAGE_INTERNAL) => sim::resolve::DamageType::Internal,
+        Some(_) => sim::resolve::DamageType::Kinetic,
+        None if caster.weapon.is_some_and(|w| w.energy) => sim::resolve::DamageType::Energy,
+        None => sim::resolve::DamageType::Kinetic,
+    };
     def.defence = if !def.attack.is_weapon() || !a.meta.areas.is_empty() {
         sim::Defence::Unblockable
     } else {
@@ -863,6 +938,23 @@ pub fn definition(
             Attacker::Player => PLAYER_WEAPON_SHARE,
             Attacker::Rank(_) => NPC_WEAPON_SHARE,
         };
+        let key = keys.key(caster.attacker);
+        let level = read_level(a, caster.level);
+        // The formula itself, so each hit adds the attacker's bonus damage
+        // at that moment and rolls inside the ranges. Only an attacker with
+        // no bonus damage baked in uses it: a caller that bakes a bonus in
+        // keeps its fixed amount.
+        if caster.bonus_damage == 0.0 {
+            def.formula = Some(damage_formula(
+                a,
+                a.damage[0],
+                tables,
+                key,
+                level,
+                share,
+                caster.weapon,
+            )?);
+        }
         for strike in &a.follow_ups {
             let hit = worked_action(
                 a,
@@ -878,6 +970,17 @@ pub fn definition(
             let amount = (hit.min + hit.max) / 2;
             if amount > 0 {
                 def.follow_ups.push(amount);
+                if def.formula.is_some() {
+                    def.follow_up_formulas.push(damage_formula(
+                        a,
+                        *strike,
+                        tables,
+                        key,
+                        level,
+                        share,
+                        caster.weapon,
+                    )?);
+                }
             }
         }
     }

@@ -1243,6 +1243,9 @@ pub fn energy_weapons(f: &Fields) -> Vec<u64> {
 pub struct WeaponDamage {
     pub min: f32,
     pub max: f32,
+    /// Its hits are energy damage (`cbtWpnDataDamageType` 2: lightsabers
+    /// and blasters). Otherwise they are kinetic, the type's default.
+    pub energy: bool,
 }
 
 /// The install's weapon damage by kind, quality and item level.
@@ -1250,6 +1253,9 @@ pub struct WeaponDamage {
 pub struct WeaponTable {
     /// Weapon kind, then quality, then (level, damage) sorted by level.
     pub by_spec: Vec<(u64, Vec<(i64, Vec<(i64, WeaponDamage)>)>)>,
+    /// The weapon kinds whose hits are energy damage ([`energy_weapons`]),
+    /// from `cbtWeaponPrototype`. Empty until the caller fills it.
+    pub energy: Vec<u64>,
 }
 
 impl WeaponTable {
@@ -1287,7 +1293,14 @@ impl WeaponTable {
                             .and_then(|(_, v)| float(v))
                     };
                     if let (Some(min), Some(max)) = (stat(STAT_DAMAGE_MIN), stat(STAT_DAMAGE_MAX)) {
-                        rows.push((level, WeaponDamage { min, max }));
+                        rows.push((
+                            level,
+                            WeaponDamage {
+                                min,
+                                max,
+                                energy: false,
+                            },
+                        ));
                     }
                 }
                 rows.sort_by_key(|(level, _)| *level);
@@ -1297,7 +1310,10 @@ impl WeaponTable {
             by_spec.push((spec, by_quality));
         }
         by_spec.sort_by_key(|(spec, _)| *spec);
-        WeaponTable { by_spec }
+        WeaponTable {
+            by_spec,
+            energy: vec![],
+        }
     }
 
     /// A weapon's damage at `level`, or at the highest level below it the
@@ -1315,7 +1331,10 @@ impl WeaponTable {
             .filter(|(l, _)| *l <= level.max(1))
             .max_by_key(|(l, _)| *l)
             .or_else(|| rows.first())
-            .map(|(_, d)| *d)
+            .map(|(_, d)| WeaponDamage {
+                energy: self.energy.contains(&spec),
+                ..*d
+            })
     }
 }
 
@@ -2052,7 +2071,8 @@ mod table_tests {
             t.damage(saber, 1, 1),
             Some(WeaponDamage {
                 min: 22.0,
-                max: 34.0
+                max: 34.0,
+                energy: false,
             })
         );
         // Between levels the row below is read; a missing quality falls to

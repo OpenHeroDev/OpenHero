@@ -232,6 +232,15 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                     d.damage_type,
                     d.attack
                 );
+                if let Some(f) = d.formula {
+                    println!(
+                        "    formula {f:?}\n    at 0 bonus {}..{}, at 1000 bonus {}..{}",
+                        f.amount(0, 0),
+                        f.amount(0, 1000),
+                        f.amount(100_000, 0),
+                        f.amount(100_000, 1000)
+                    );
+                }
                 for u in &d.auras {
                     println!(
                         "    aura {:?} stacks {} ignore_alacrity {} knockback {} knockdown {:?} stacking {:?}",
