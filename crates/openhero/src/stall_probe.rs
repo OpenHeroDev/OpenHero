@@ -5,6 +5,10 @@
 //! each thread was, how much CPU it used in that frame (user and kernel),
 //! and how many page faults the process took. A thread that used little CPU
 //! was waiting; the stack says on what. Off unless the variable is set.
+//! With `OPENHERO_STALL_THREAD=<name>;<name>` (parts of thread names) it
+//! also samples those threads every millisecond and writes, every ten
+//! seconds, which functions each was in: by themselves, and with all they
+//! call.
 //! Windows only.
 
 use bevy::prelude::*;
@@ -563,16 +567,34 @@ mod imp {
         let mut ring: VecDeque<Sample> = VecDeque::new();
         let mut stats: VecDeque<(Instant, (u64, u64, u32))> = VecDeque::new();
         let mut tick: u64 = 0;
+        let mut profiles: Vec<(String, Profile)> = std::env::var("OPENHERO_STALL_THREAD")
+            .unwrap_or_default()
+            .split(';')
+            .filter(|name| !name.is_empty())
+            .map(|name| (name.to_string(), Profile::default()))
+            .collect();
         loop {
             if tick % 250 == 0 {
                 refresh(&mut threads, me);
             }
             let all = tick % 10 == 0;
             for t in &threads {
-                if (t.hot || all)
+                let profile = profiles.iter_mut().find(|(name, _)| t.name.contains(name));
+                if (t.hot || all || profile.is_some())
                     && let Some(s) = sample(t, &mut buf)
                 {
+                    if let Some((_, profile)) = profile {
+                        profile.add(&s);
+                    }
                     ring.push_back(s);
+                }
+            }
+            for (name, profile) in &mut profiles {
+                if profile.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
+                    refresh_symbols();
+                    profile.write(&mut out, name);
+                    let _ = out.flush();
+                    *profile = Profile::default();
                 }
             }
             stats.push_back((Instant::now(), proc_stats()));
@@ -599,6 +621,56 @@ mod imp {
             }
             tick += 1;
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// One thread's samples, gathered for ten seconds.
+    #[derive(Default)]
+    struct Profile {
+        since: Option<Instant>,
+        samples: usize,
+        /// Samples that end in an address, and samples an address is in.
+        alone: HashMap<u64, usize>,
+        stacks: HashMap<Vec<u64>, usize>,
+    }
+
+    impl Profile {
+        fn add(&mut self, s: &Sample) {
+            self.since.get_or_insert(s.at);
+            self.samples += 1;
+            let pcs = &s.pcs[..usize::from(s.n)];
+            if let Some(&first) = pcs.first() {
+                *self.alone.entry(first).or_default() += 1;
+            }
+            *self.stacks.entry(pcs.to_vec()).or_default() += 1;
+        }
+
+        fn write(&self, out: &mut impl Write, name: &str) {
+            let mut alone: HashMap<String, usize> = HashMap::new();
+            for (&pc, n) in &self.alone {
+                *alone.entry(symbol(pc)).or_default() += n;
+            }
+            let mut within: HashMap<String, usize> = HashMap::new();
+            for (pcs, n) in &self.stacks {
+                let names: std::collections::HashSet<String> = pcs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &pc)| symbol(if i == 0 { pc } else { pc - 1 }))
+                    .collect();
+                for name in names {
+                    *within.entry(name).or_default() += n;
+                }
+            }
+            let _ = writeln!(out, "== thread {name}: {} samples", self.samples);
+            for (what, counts) in [("by itself", alone), ("with what it calls", within)] {
+                let _ = writeln!(out, "-- {what}");
+                let mut v: Vec<_> = counts.into_iter().collect();
+                v.sort_by(|x, y| y.1.cmp(&x.1));
+                for (name, n) in v.iter().take(70) {
+                    let share = 100.0 * *n as f64 / self.samples.max(1) as f64;
+                    let _ = writeln!(out, "  {share:5.1}%  {name}");
+                }
+            }
         }
     }
 
