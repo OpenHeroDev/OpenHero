@@ -186,10 +186,6 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
     assert!(e0.do_child_emitter);
     assert_eq!(e0.how_to_stop, "HIDE");
     assert!(e0.emit_at_death_tree.is_some());
-    assert!(e0.has_x_scale && !e0.has_y_scale);
-    assert!((e0.x_scale.sample(0.5) - 1.0).abs() < 1e-6);
-    assert!((e0.y_scale.sample(0.5) - 1.0).abs() < 1e-6);
-    assert_eq!(e0.grid, [1, 1]);
     assert!(!e0.emitter_use_hue && e0.use_particle_hueing);
     assert!(e0.hue_ramp.is_some());
 
