@@ -38,7 +38,7 @@
     "divergences_in_scope": 110,
     "missing_features_in_scope": 73,
     "open_uncertainties_in_scope": 46,
-    "blocked_by_ssd2": 67
+    "blocked_by_ssd2": 60
   },
   "phases": [
     {
@@ -491,7 +491,7 @@
       "phase_id": "P1",
       "subsystem": "stats_and_math",
       "title": "Fix Tank Stance Multiplier Alignment Across Sim and Prep",
-      "description": "Align tank_stance multiplier to SWTOR's documented ~2.0x (+100%) rule, remove dead ThreatRules duplication in swtor_prep, and prevent multiplicative double-counting with Stat::Threat form auras.",
+      "description": "Align tank_stance multiplier to SWTOR GOM stat 81 = +2.0 (3.0x / +200% threat) rule, remove dead ThreatRules duplication in swtor_prep, and prevent multiplicative double-counting with Stat::Threat form auras.",
       "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
@@ -516,7 +516,7 @@
         "ThreatRules"
       ],
       "acceptance_criteria": [
-        "tank_stance applies +100% (2.0x) threat without double-multiplying form aura Stat::Threat",
+        "tank_stance applies +200% (3.0x) threat without double-multiplying form aura Stat::Threat",
         "Dead ThreatRules code in swtor_prep is removed or unified with sim"
       ],
       "verification": {
@@ -2880,7 +2880,7 @@
       "title": "Physical cover directional arc angle and mitigation formula",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 175,
-      "swtor_rule": "Community discussions (`reddit.com/r/swtor`) describe an approximate `90 deg` frontal immunity arc for natural world cover `[UNVERIFIED]`, but live tests are required to confirm exact cone half-angle and damage mitigation multipliers.",
+      "swtor_rule": "Community discussions (`reddit.com/r/swtor`) describe an approximate `90 deg` frontal immunity arc for natural world cover `[UNVERIFIED]`, but live tests are required to confirm exact cone half-angle and damage mitigation multipliers. Client binary inspection confirms world cover nodes store only cover-edge geometry (cvrType, cvrEdgePoint, cvrEdgeLength, cvrEdgeDirection) without computing cover mitigation in native code.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-ABILITY-EXECUTION.md line 175).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,
@@ -3697,14 +3697,14 @@
       "id": "SM-U01",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Authoritative Level 80 Diminishing Returns Divisors `[UNVERIFIED]`",
+      "title": "Authoritative Level 80 Diminishing Returns Divisors `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 299,
-      "swtor_rule": "Because live `SSD2` `.tor` archives are unmounted, exact level 80 `(C, D)` rows in `modDerivedStatModifiersList` for `Accuracy` (assuming `D = 3.20` beyond the `swtor_prep` unit-test baseline), `Critical` (chance and multiplier/surge), `Mastery Crit`, `Defense`, `Shield`, and `Absorb` cannot be verified directly against live game data.",
+      "swtor_rule": "Live GOM modDerivedStatModifiersList confirms level 80 (C, D) diminishing-returns parameters: Accuracy 0.30/3.2, Critical chance 0.30/2.41, Critical surge 0.30/2.41, Defense 0.30/5.0, Shield 0.50/2.079, Absorb 0.50/2.189, Alacrity 0.30/3.2, Mastery Crit 0.20/12.93, and Endurance 14 health per point at levels 71-85.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 299).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [
         "swtor_prep"
       ],
@@ -3712,45 +3712,45 @@
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U02",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Authoritative Level 80 Armor Constant and `cbtArmorPerLevel` Mapping `[UNVERIFIED]`",
+      "title": "Authoritative Level 80 Armor Constant and `cbtArmorPerLevel` Mapping `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 300,
-      "swtor_rule": "The exact level 80 `ArmourPerLevel` and `ArmourConstant` terms in `ArmorRating / (ArmorRating + ArmourPerLevel * AttackerLevel + ArmourConstant)` are unverified against live 7.x data (`level_75()` reports `0.0 * Level + 26,975.0`, whereas community models report `55 * Level + Constant`).",
+      "swtor_rule": "dcvCombatSystemsPerLevelPrototype defines armor damage reduction as clamp(R / (R + mult[L] * L + 800), 0, 0.75) using defender level L, where mult[L] is 200 for levels 1-50, 349 at level 75, and 389.99 for levels 80-85.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 300).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [],
       "files": [],
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U03",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Exact `cbtStandardDamageInfo` and `cbtStandardHealingInfo` Key Assignment `[UNVERIFIED]`",
+      "title": "Exact `cbtStandardDamageInfo` and `cbtStandardHealingInfo` Key Assignment `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 301,
-      "swtor_rule": "`data/combat/standard_keys.txt` (`player 10`, `weak 2`, `standard 3`, `strong 4`, `elite 5`, `champion 6`, `boss 7`) remains an unverified assumption until verified against live tooltip values in-game.",
+      "swtor_rule": "Both cbtStandardDamageInfo and cbtStandardHealingInfo index by the npcToughness enum (2 weak, 3 standard, 4 strong, 5 boss_1, 6 boss_raid, 7 player, 8 companion, 9-11 boss_2-4), so players use key 7 rather than 10.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 301).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [],
       "files": [],
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U04",
@@ -3775,39 +3775,39 @@
       "id": "SM-U05",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Dual-Wield Offhand Accuracy and Damage Coefficients Across Ability Types `[UNVERIFIED]`",
+      "title": "Dual-Wield Offhand Accuracy and Damage Coefficients Across Ability Types `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 303,
-      "swtor_rule": "Whether offhand accuracy starts at `66.67%` (`-33.33%` penalty) on basic attacks only or across all dual-wield special weapon abilities, and the exact offhand weapon damage scalar (`30%` versus class passive modifiers), remain unverified on retail servers.",
+      "swtor_rule": "cbtWeaponPrototype sets stat 126 = -0.22 (-22% accuracy) and stat 127 = -0.75 (25% offhand damage) on wpn.pc.lightsaber, wpn.pc.pistol, wpn.pc.vibroblade, wpn.pc.vibroblade_tech, and wpn.pc.trainingsaber, and 0.0 on all other weapon specs.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 303).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [],
       "files": [],
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U06",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Basic Weapon Attack `90%` vs `100%` Base Accuracy `[UNVERIFIED]`",
+      "title": "Basic Weapon Attack `90%` vs `100%` Base Accuracy `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 304,
-      "swtor_rule": "Community guides state basic free weapon attacks start at `90%` accuracy while special attacks start at `100%`. Live verification against `abl.flurry.*` effects is blocked while `SSD2` is unmounted.",
+      "swtor_rule": "cbtWeaponPrototype sets stat 11 = 1.0 (100% base accuracy) on every wpn.pc.* spec, and no 90% basic-attack accuracy penalty exists in GOM data.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 304).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [],
       "files": [],
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U07",
@@ -3870,20 +3870,20 @@
       "id": "SM-U10",
       "kind": "open_uncertainty",
       "subsystem": "stats_and_math",
-      "title": "Exact Tank Stance Threat Multiplier `[UNVERIFIED]`",
+      "title": "Exact Tank Stance Threat Multiplier `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 308,
-      "swtor_rule": "Community references cite `~2.0x` threat in tank stance whereas `ThreatRules::default()` uses `2.5x`. Exact 7.x server threat multipliers remain unverified.",
+      "swtor_rule": "All six tank stances add +2.0 to stat 81 (3.0x threat, matching their +200% tooltip text), alongside dcvThreatHealingMod = 0.5, dcvAITargetSwitchMeleeThreshold = 1.1, and dcvAITargetSwitchRangedThreshold = 1.3.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 308).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [],
       "files": [],
       "work_package_ids": [
         "WP-6.2"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "SM-U11",
@@ -5404,7 +5404,7 @@
       "title": "Server-side tank stance threat multiplier and discipline passive gating `[UNVERIFIED]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 267,
-      "swtor_rule": "Whether every 7.x tank discipline applies an identical `~2:1` / `2.5x` threat multiplier or ability-specific modifiers, and which secondary stack abilities validate stacks via server-only ability checks versus client `cnd.*` records, remain unverified without packet captures or live `.tor` inspection.",
+      "swtor_rule": "Whether every 7.x tank discipline applies an identical `~2:1` / `2.5x` threat multiplier or ability-specific modifiers, and which secondary stack abilities validate stacks via server-only ability checks versus client `cnd.*` records, remain unverified without packet captures or live `.tor` inspection. Phase 1 GOM data confirms all six tank stances add +2.0 to stat 81 (3.0x threat / +200%).",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 267).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,
@@ -6458,14 +6458,14 @@
       "id": "AI-U01",
       "kind": "open_uncertainty",
       "subsystem": "ai_and_threat",
-      "title": "Exact Tank Stance Threat Multiplier",
+      "title": "Exact Tank Stance Threat Multiplier `[VERIFIED - Phase 1 GOM]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AI-AND-THREAT.md",
       "source_line": 233,
-      "swtor_rule": "means OpenHero sets `stance_mult = 250` (`2.5x`) in `crates/sim/src/lib.rs`, whereas published Star Wars The Old Republic guides report roughly `+100%` (`2.0x`) threat bonus and exact GOM `STAT_cbt_threat` values across 7.x Soresu Form, Combat Technique, Dark Charge, and Ion Gas Cylinder must be verified from live `.tor` GOM effect records `[UNVERIFIED]`.",
+      "swtor_rule": "All six tank stances add +2.0 to stat 81 (3.0x threat, matching their +200% tooltip text), resolving the discrepancy between OpenHero 2.5x and older 2.0x community estimates.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-AI-AND-THREAT.md line 233).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [
         "sim"
       ],
@@ -6475,7 +6475,7 @@
       "work_package_ids": [
         "WP-6.5"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "AI-U02",
@@ -7303,7 +7303,7 @@
       "title": "Server-Side Ability Queue Window Duration and Alacrity Breakpoints",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 234,
-      "swtor_rule": "remain `[UNVERIFIED]` because `.tor` archives on `/run/media/system/SSD2/` are unmounted on this machine and live server packet timings cannot be inspected locally. Current `hud_bridge.rs` relies on client `sim::GCD` defaults rather than verified server queue window thresholds.",
+      "swtor_rule": "remain `[UNVERIFIED]` because `.tor` archives on `/run/media/system/SSD2/` are unmounted on this machine and live server packet timings cannot be inspected locally. Current `hud_bridge.rs` relies on client `sim::GCD` defaults rather than verified server queue window thresholds. Client binary inspection confirms the native character node treats CombatQueueDepth as a property stub while actual queue buffering lives in client script and server logic.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 234).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,
@@ -7362,7 +7362,7 @@
       "title": "Complete Audio Cue Coverage Across All Class Disciplines and `.acb` Voice Tables",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 237,
-      "swtor_rule": "cannot be traced end-to-end against live extracted `.tor` assets while `/run/media/system/SSD2/` is unmounted, leaving class-specific `.epp` sound names, `.acb` combat bark bindings, and dynamic `.bnk` `HIRC` switch IDs (`surface_type`, `combat_state`) partially `[UNVERIFIED]`.",
+      "swtor_rule": "cannot be traced end-to-end against live extracted `.tor` assets while `/run/media/system/SSD2/` is unmounted, leaving class-specific `.epp` sound names, `.acb` combat bark bindings, and dynamic `.bnk` `HIRC` switch IDs (`surface_type`, `combat_state`) partially `[UNVERIFIED]`. Client binary inspection confirms the native audio engine enforces a 100-call PostEvent limit per frame and dispatches RTPC and external VO calls.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 237).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,

@@ -32,10 +32,10 @@ This section was last updated on 2026-12-16. At that point, 10 of the 40 work pa
 
 Of the 229 in-scope findings:
 
-- 42 are `resolved`.
+- 49 are `resolved` (42 from Phase 1 and Phase 2 implementation, plus 7 uncertainty findings resolved by Phase 1 GOM data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, and `AI-U01`).
 - 13 are `in_progress`.
 - 128 are `open`.
-- 46 are `blocked_ssd2`.
+- 39 are `blocked_ssd2` (`60` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
 
