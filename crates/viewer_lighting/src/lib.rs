@@ -1911,6 +1911,7 @@ pub fn sync_swtor_local_lights(
     studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut images: ResMut<Assets<Image>>,
     mut sources: Query<(
         &GlobalTransform,
         Option<&RoomLamp>,
@@ -1929,7 +1930,11 @@ pub fn sync_swtor_local_lights(
             && let Some(mut buf) = buffers.get_mut(&res.buffer)
         {
             *last_uploaded = Some(Vec::new());
-            buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new()));
+            let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new());
+            if let Some(mut image) = images.get_mut(&res.texture) {
+                image.data = Some(list.texture_pixels());
+            }
+            buf.set_data(list);
         }
         return;
     }
@@ -1984,7 +1989,11 @@ pub fn sync_swtor_local_lights(
         && let Some(mut buf) = buffers.get_mut(&local_res.buffer)
     {
         *last_uploaded = Some(gpu_lights.clone());
-        buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights));
+        let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights);
+        if let Some(mut image) = images.get_mut(&local_res.texture) {
+            image.data = Some(list.texture_pixels());
+        }
+        buf.set_data(list);
     }
 }
 

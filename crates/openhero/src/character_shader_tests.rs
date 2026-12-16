@@ -4,6 +4,7 @@ use bevy::asset::AssetId;
 use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
 use bevy::render::render_resource::DownlevelFlags;
+use bevy::render::settings::WgpuFeatures;
 use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader};
 
 fn test_asset_id(n: u128) -> AssetId<Shader> {
@@ -305,6 +306,26 @@ fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
 "#,
         ),
         (
+            "bevy_pbr::mesh_bindings",
+            r#"
+#define_import_path bevy_pbr::mesh_bindings
+struct Mesh {
+    material_and_lightmap_bind_group_slot: u32,
+}
+@group(1) @binding(0) var<storage> mesh: array<Mesh>;
+"#,
+        ),
+        (
+            "bevy_render::bindless",
+            r#"
+#define_import_path bevy_render::bindless
+#ifdef BINDLESS
+@group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;
+#endif
+"#,
+        ),
+        (
             "bevy_pbr::view_transformations",
             r#"
 #define_import_path bevy_pbr::view_transformations
@@ -346,7 +367,13 @@ fn double_sided_hair_and_cloth_disable_backface_culling() {
 
 #[test]
 fn modified_character_wgsl_shaders_compile_and_validate() {
-    let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
+    let mut cache = ShaderCache::new(
+        (),
+        WgpuFeatures::TEXTURE_BINDING_ARRAY
+            | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+        DownlevelFlags::empty(),
+        load_stub,
+    );
     register_bevy_pbr_stubs(&mut cache);
 
     let lighting_src = include_str!("../../viewer/src/swtor_lighting.wgsl");
@@ -360,6 +387,18 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         test_asset_id(99),
         Shader::from_wgsl(char_lighting_src, "viewer/swtor_char_lighting.wgsl"),
     );
+
+    cache.set_shader(
+        test_asset_id(98),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_tex.wgsl"),
+            "viewer/swtor_tex.wgsl",
+        ),
+    );
+
+    // The materials that share a bind group where the graphics card can
+    // (`viewer::bindless`): their shaders must build both ways.
+    let shared = ["viewer/uber.wgsl"];
 
     let shaders: &[(&str, &str, u128)] = &[
         ("viewer/uber.wgsl", include_str!("../../viewer/src/uber.wgsl"), 1001),
@@ -402,6 +441,13 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         for (variant_idx, defs) in def_sets.iter().enumerate() {
             if let Err(err) = cache.get(0, id, defs) {
                 panic!("WGSL validation failed for {name} (variant {variant_idx}): {err:?}");
+            }
+            if shared.contains(&name) {
+                let mut defs = defs.to_vec();
+                defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                if let Err(err) = cache.get(0, id, &defs) {
+                    panic!("WGSL validation failed for {name} (shared, variant {variant_idx}): {err:?}");
+                }
             }
         }
     }

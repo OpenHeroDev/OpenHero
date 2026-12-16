@@ -89,6 +89,9 @@ pub struct GpuSwtorLocalLights {
 /// size change would keep the lights of that moment for good.
 pub const MAX_LOCAL_LIGHTS: usize = 1024;
 
+/// Rows of the light texture: a light's nine fields and the count.
+const LIGHT_TEXTURE_ROWS: usize = 10;
+
 impl GpuSwtorLocalLights {
     /// Builds the full-size light list from the lights in use. The entries
     /// past the last light are zeroed placeholders. Callers keep `lights` at
@@ -106,6 +109,57 @@ impl GpuSwtorLocalLights {
         }
     }
 
+    /// The list as the pixels of [`Self::empty_texture`]: a light a column,
+    /// its fields in rows 0 to 7, its type, flags and ramp height as numbers
+    /// and its shadow bias in row 8, and the count in row 9.
+    pub fn texture_pixels(&self) -> Vec<u8> {
+        let mut texels = vec![Vec4::ZERO; MAX_LOCAL_LIGHTS * LIGHT_TEXTURE_ROWS];
+        for (x, light) in self.lights.iter().take(MAX_LOCAL_LIGHTS).enumerate() {
+            let rows = [
+                light.pos_range,
+                light.color_intensity,
+                light.dir_cos_outer,
+                light.proj_right_cos_inner,
+                light.proj_up_tan_outer,
+                light.gobo_uv_rect,
+                light.map_and_shadow,
+                light.extents_rear,
+                Vec4::new(
+                    light.meta.x as f32,
+                    light.meta.y as f32,
+                    light.meta.z as f32,
+                    f32::from_bits(light.meta.w),
+                ),
+            ];
+            for (y, row) in rows.into_iter().enumerate() {
+                texels[y * MAX_LOCAL_LIGHTS + x] = row;
+            }
+        }
+        texels[(LIGHT_TEXTURE_ROWS - 1) * MAX_LOCAL_LIGHTS].x = self.count as f32;
+        texels
+            .iter()
+            .flat_map(|t| t.to_array())
+            .flat_map(f32::to_le_bytes)
+            .collect()
+    }
+
+    /// The light texture with no lights in use. Its size and format never
+    /// change, so Bevy writes a new list into the same GPU texture and every
+    /// material keeps seeing it.
+    pub fn empty_texture() -> Image {
+        Image::new(
+            Extent3d {
+                width: MAX_LOCAL_LIGHTS as u32,
+                height: LIGHT_TEXTURE_ROWS as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            Self::padded(Vec::new()).texture_pixels(),
+            TextureFormat::Rgba32Float,
+            RenderAssetUsages::default(),
+        )
+    }
+
     /// Creates the full-size light list with no lights in use.
     pub fn empty_buffer() -> ShaderBuffer {
         ShaderBuffer::from(Self::padded(Vec::new()))
@@ -116,6 +170,9 @@ impl GpuSwtorLocalLights {
 #[derive(Resource, Clone)]
 pub struct SwtorLocalLightsResource {
     pub buffer: Handle<ShaderBuffer>,
+    /// The same list as a texture, for the materials that share a bind group
+    /// (a bind group of many materials has no room for a buffer of one).
+    pub texture: Handle<Image>,
     pub gobo_atlas: Handle<Image>,
     pub falloff_ramp_atlas: Handle<Image>,
     pub gobo_rects: HashMap<String, [f32; 4]>,

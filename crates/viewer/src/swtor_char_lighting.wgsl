@@ -24,6 +24,16 @@
 }
 #endif
 #endif
+#import viewer::swtor_tex::{tex_level, tex_load}
+
+// A material's texture and sampler, as `swtor_tex.wgsl` takes them.
+#ifdef BINDLESS
+alias SwtorTexture = u32;
+alias SwtorSampler = u32;
+#else
+alias SwtorTexture = texture_2d<f32>;
+alias SwtorSampler = sampler;
+#endif
 
 const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
 
@@ -137,6 +147,40 @@ struct GpuSwtorLocalLights {
     lights: array<GpuSwtorLocalLight>,
 }
 
+// The same list as a texture (`GpuSwtorLocalLights::texture_pixels`), for the
+// materials that share one bind group: a light a column, a field a row, and
+// in row 9 how many lights are in use.
+
+/// How many lights the light texture lists.
+fn swtor_light_count(lights: SwtorTexture) -> u32 {
+    return u32(tex_load(lights, vec2<i32>(0, 9)).x);
+}
+
+/// [`swtor_local_light_reaches`] for light `index` of the light texture.
+fn swtor_listed_light_reaches(lights: SwtorTexture, index: u32, world_position: vec3<f32>) -> bool {
+    var light: GpuSwtorLocalLight;
+    light.pos_range = tex_load(lights, vec2<i32>(i32(index), 0));
+    light.extents_rear = tex_load(lights, vec2<i32>(i32(index), 7));
+    return swtor_local_light_reaches(light, world_position);
+}
+
+/// Light `index` of the light texture.
+fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
+    let x = i32(index);
+    let flags = tex_load(lights, vec2<i32>(x, 8));
+    return GpuSwtorLocalLight(
+        tex_load(lights, vec2<i32>(x, 0)),
+        tex_load(lights, vec2<i32>(x, 1)),
+        tex_load(lights, vec2<i32>(x, 2)),
+        tex_load(lights, vec2<i32>(x, 3)),
+        tex_load(lights, vec2<i32>(x, 4)),
+        tex_load(lights, vec2<i32>(x, 5)),
+        tex_load(lights, vec2<i32>(x, 6)),
+        tex_load(lights, vec2<i32>(x, 7)),
+        vec4<u32>(u32(flags.x), u32(flags.y), u32(flags.z), bitcast<u32>(flags.w)),
+    );
+}
+
 fn swtor_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
@@ -148,17 +192,17 @@ fn swtor_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 fn swtor_sample_cloud_shadow(
     lighting: SwtorLightingUniform,
     world_pos: vec3<f32>,
-    cloud_tex: texture_2d<f32>,
-    cloud_samp: sampler,
-    cloud_mask_tex: texture_2d<f32>,
+    cloud_tex: SwtorTexture,
+    cloud_samp: SwtorSampler,
+    cloud_mask_tex: SwtorTexture,
 ) -> f32 {
     if lighting.cloud_flags.x < 0.5 || swtor_preview_view() {
         return 1.0;
     }
     let uv_cloud = fract((world_pos.xz * lighting.cloud_params.x + lighting.cloud_offset.xy) * 0.0625) * 16.0;
     let uv_mask = fract((world_pos.xz * lighting.cloud_params.y + lighting.cloud_offset.zw) * 0.0625) * 16.0;
-    let cloud_rgba = textureSampleLevel(cloud_tex, cloud_samp, uv_cloud, 0.0);
-    var mask_w = textureSampleLevel(cloud_mask_tex, cloud_samp, uv_mask, 0.0) + vec4<f32>(0.00392157);
+    let cloud_rgba = tex_level(cloud_tex, cloud_samp, uv_cloud, 0.0);
+    var mask_w = tex_level(cloud_mask_tex, cloud_samp, uv_mask, 0.0) + vec4<f32>(0.00392157);
     mask_w = mask_w * mask_w;
     mask_w = mask_w / max(dot(mask_w, vec4<f32>(1.0)), 1e-5);
     let blended = dot(cloud_rgba, mask_w);
@@ -292,8 +336,8 @@ fn swtor_extract_gloss(pbr_input: PbrInput) -> vec4<f32> {
 /// Reads the shared 64x4 SWTOR ramp texture at the exact shader UV:
 /// `u = ndotl * 0.484375 + 0.5`, `v = shadow * 0.5 + 0.25`.
 fn swtor_sample_ramp(
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     ndotl: f32,
     shadow: f32,
 ) -> vec3<f32> {
@@ -302,7 +346,7 @@ fn swtor_sample_ramp(
     }
     let u = clamp(ndotl * 0.484375 + 0.5, 0.015625, 0.984375);
     let v = (clamp(shadow, 0.0, 1.0) * 2.0 + 0.5) / 4.0;
-    return textureSampleLevel(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
+    return tex_level(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
 }
 
 /// Reads room lighting parameters from `SwtorLightingUniform`.
@@ -891,8 +935,8 @@ fn swtor_uber_directional(
     sky_refl_scale: f32,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     bloom_params_zw: vec2<f32>,
 ) -> vec4<f32> {
     let ndotl = dot(N, L);
@@ -973,14 +1017,14 @@ fn swtor_sample_local_ramp(
     light: GpuSwtorLocalLight,
     ndotl: f32,
     shadow_term: f32,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     if (light.flags_meta.y & SWTOR_LIGHT_FLAG_HAS_RAMP) != 0u && light.map_and_shadow.y >= 0.0 {
         let u = clamp(ndotl * 0.484375 + 0.5, 0.015625, 0.984375);
         let row_step = 1.0 / f32(max(light.flags_meta.z, 1u));
         let v = light.map_and_shadow.y + clamp(shadow_term, 0.0, 1.0) * row_step;
-        return textureSampleLevel(falloff_ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
+        return tex_level(falloff_ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
     }
     return vec3<f32>(mix(0.10, 1.0, clamp(ndotl * 0.5 + 0.5, 0.0, 1.0)));
 }
@@ -1099,9 +1143,9 @@ fn swtor_sample_local_light(
     view_z: f32,
     light: GpuSwtorLocalLight,
     surface_bit: u32,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> SwtorLocalSample {
     if (light.flags_meta.y & surface_bit) == 0u || light.color_intensity.w <= 0.0001 {
         return SwtorLocalSample(false, vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
@@ -1157,7 +1201,7 @@ fn swtor_sample_local_light(
         if has_gobo {
             let atlas_uv = light.gobo_uv_rect.xy
                 + vec2<f32>(u_illum, v_illum) * light.gobo_uv_rect.zw;
-            illum_rgb = textureSampleLevel(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
+            illum_rgb = tex_level(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
         } else if has_falloff {
             let rf_xy = clamp(1.0 - (nx * nx + ny * ny), 0.0, 1.0);
             illum_rgb = vec3<f32>(rf_xy * rf_xy);
@@ -1165,7 +1209,7 @@ fn swtor_sample_local_light(
 
         if has_falloff {
             let u = clamp(u_falloff, 0.0078125, 0.9921875);
-            falloff_rgb = textureSampleLevel(
+            falloff_rgb = tex_level(
                 falloff_ramp_tex,
                 ramp_samp,
                 vec2<f32>(u, light.map_and_shadow.x),
@@ -1192,7 +1236,7 @@ fn swtor_sample_local_light(
         if has_falloff {
             // Falloff curves are centered at `u = 0.5` (origin) to `u = 1.0` (far plane).
             let u_falloff = clamp(0.5 + 0.5 * z_norm, 0.0078125, 0.9921875);
-            falloff_rgb = textureSampleLevel(
+            falloff_rgb = tex_level(
                 falloff_ramp_tex,
                 ramp_samp,
                 vec2<f32>(u_falloff, light.map_and_shadow.x),
@@ -1220,7 +1264,7 @@ fn swtor_sample_local_light(
             if has_gobo {
                 let atlas_uv = light.gobo_uv_rect.xy
                     + vec2<f32>(u_local, v_local) * light.gobo_uv_rect.zw;
-                illum_rgb = textureSampleLevel(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
+                illum_rgb = tex_level(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
             } else {
                 let edge = min(min(u_local, 1.0 - u_local), min(v_local, 1.0 - v_local));
                 illum_rgb = vec3<f32>(clamp(edge * 8.0, 0.0, 1.0));
@@ -1231,7 +1275,7 @@ fn swtor_sample_local_light(
             }
             let atlas_uv = light.gobo_uv_rect.xy
                 + vec2<f32>(u_local, v_local) * light.gobo_uv_rect.zw;
-            illum_rgb = textureSampleLevel(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
+            illum_rgb = tex_level(gobo_tex, ramp_samp, atlas_uv, 0.0).rgb;
         } else {
             let cd = dot(light.dir_cos_outer.xyz, -L);
             let cos_outer = light.dir_cos_outer.w;
@@ -1282,8 +1326,8 @@ fn swtor_uber_local_light(
     light: GpuSwtorLocalLight,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let ndotl = dot(N, L);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
@@ -1347,9 +1391,9 @@ fn swtor_eval_uber_local_light_one(
     apply_contrast_gamma: bool,
     surface_bit: u32,
     light: GpuSwtorLocalLight,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let s = swtor_sample_local_light(in, view_z, light, surface_bit, gobo_tex, falloff_ramp_tex, ramp_samp);
     if !s.valid {
@@ -1378,8 +1422,8 @@ fn swtor_skin_local_light(
     flesh_brightness: f32,
     gloss: vec4<f32>,
     light: GpuSwtorLocalLight,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let ndotl_raw = dot(N, L);
     let geom_raw = dot(geom_N, L);
@@ -1453,9 +1497,9 @@ fn swtor_eval_skin_local_light_one(
     gloss: vec4<f32>,
     view_z: f32,
     light: GpuSwtorLocalLight,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let s = swtor_sample_local_light(
         in, view_z, light, SWTOR_SURFACE_CHARACTER, gobo_tex, falloff_ramp_tex, ramp_samp,
@@ -1483,13 +1527,13 @@ fn swtor_eval_hair_local_light_one(
     gloss: vec4<f32>,
     palette_mask_b: f32,
     has_dir_map: bool,
-    dir_tex: texture_2d<f32>,
-    dir_samp: sampler,
+    dir_tex: SwtorTexture,
+    dir_samp: SwtorSampler,
     view_z: f32,
     light: GpuSwtorLocalLight,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let s = swtor_sample_local_light(
         in, view_z, light, SWTOR_SURFACE_CHARACTER, gobo_tex, falloff_ramp_tex, ramp_samp,
@@ -1517,7 +1561,7 @@ fn swtor_eval_hair_local_light_one(
     if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) != 0u {
         var aniso_spec = vec3<f32>(0.0);
         if has_dir_map {
-            let dir_lut = textureSampleLevel(
+            let dir_lut = tex_level(
                 dir_tex,
                 dir_samp,
                 vec2<f32>(clamp(ndotl, 0.0, 1.0), clamp(ndotv, 0.0, 1.0)),
@@ -1564,9 +1608,9 @@ fn swtor_eval_garment_local_light_one(
     metallic: f32,
     view_z: f32,
     light: GpuSwtorLocalLight,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let s = swtor_sample_local_light(
         in, view_z, light, SWTOR_SURFACE_CHARACTER, gobo_tex, falloff_ramp_tex, ramp_samp,
@@ -1644,9 +1688,9 @@ fn swtor_eval_eye_local_light_one(
     iris_mask: f32,
     view_z: f32,
     light: GpuSwtorLocalLight,
-    gobo_tex: texture_2d<f32>,
-    falloff_ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let s = swtor_sample_local_light(
         in, view_z, light, SWTOR_SURFACE_CHARACTER, gobo_tex, falloff_ramp_tex, ramp_samp,
@@ -1815,12 +1859,12 @@ fn swtor_apply_character_fog(
 /// + two-color sky-elevation fog + black-floor lift + post-fog HDR emissive).
 fn apply_swtor_uber_lighting(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     lighting: SwtorLightingUniform,
-    cloud_tex: texture_2d<f32>,
-    cloud_samp: sampler,
-    cloud_mask_tex: texture_2d<f32>,
+    cloud_tex: SwtorTexture,
+    cloud_samp: SwtorSampler,
+    cloud_mask_tex: SwtorTexture,
     local_lit_srgb: vec3<f32>,
     gloss: vec4<f32>,
     spec_power_scale: f32,
@@ -1928,12 +1972,12 @@ fn apply_swtor_uber_lighting(
 /// colour's red channel, which OpenHero takes as 1.
 fn apply_swtor_vegetation_lighting(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     lighting: SwtorLightingUniform,
-    cloud_tex: texture_2d<f32>,
-    cloud_samp: sampler,
-    cloud_mask_tex: texture_2d<f32>,
+    cloud_tex: SwtorTexture,
+    cloud_samp: SwtorSampler,
+    cloud_mask_tex: SwtorTexture,
     local_lit_srgb: vec3<f32>,
     translucency: f32,
 ) -> vec4<f32> {

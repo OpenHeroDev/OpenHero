@@ -18,6 +18,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use crate::atlas_char::AtlasCharMesh;
+use crate::bindless::{Bindless, BindlessPlugin};
 use crate::creature::CreatureMesh;
 use crate::eye::EyeMesh;
 use crate::garment::GarmentMesh;
@@ -160,6 +161,8 @@ pub struct SwtorRampTexture {
     pub cloud_texture: Handle<Image>,
     pub cloud_mask_texture: Handle<Image>,
     pub local_lights: Handle<ShaderBuffer>,
+    /// The same lights as a texture, for the materials that share a bind group.
+    pub local_lights_texture: Handle<Image>,
     pub gobo_atlas: Handle<Image>,
     pub falloff_ramp_atlas: Handle<Image>,
 }
@@ -808,7 +811,7 @@ pub fn update_swtor_ramp(
 }
 
 /// A `StandardMaterial` extended with SWTOR's `Uber` lighting shader.
-pub type UberMaterial = ExtendedMaterial<StandardMaterial, UberMaterialExt>;
+pub type UberMaterial = ExtendedMaterial<StandardMaterial, Bindless<UberMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct UberMaterialUniform {
@@ -907,7 +910,8 @@ pub fn world_gloss(
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, UberMaterialUniform)]
+#[data(100, UberMaterialUniform, binding_array(111))]
+#[bindless(index_table(range(100..110), binding(110)))]
 pub struct UberMaterialExt {
     pub spec_power_scale: f32,
     pub apply_contrast_gamma: u32,
@@ -924,11 +928,11 @@ pub struct UberMaterialExt {
     #[sampler(106)]
     pub env_normal: Handle<Image>,
     /// The area's placed lamps, their projected maps and their ramps.
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
-    #[texture(126)]
+    #[texture(107, filterable = false)]
+    pub local_lights_texture: Handle<Image>,
+    #[texture(108)]
     pub gobo_atlas_texture: Handle<Image>,
-    #[texture(127)]
+    #[texture(109)]
     pub falloff_ramp_texture: Handle<Image>,
     pub env_params1: Vec4,
     pub env_params2: Vec4,
@@ -1006,6 +1010,10 @@ const SWTOR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
 const SWTOR_CHAR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9c1b77-52a4-4a86-b5d9-6e0c7a1f2d84");
 
+/// Texture access for both ways of binding a material (`swtor_tex.wgsl`).
+const SWTOR_TEX_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("6b0d3a5e-91c7-4f0e-8a4d-c25e7f61b3a8");
+
 impl Plugin for UberPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(
@@ -1020,8 +1028,18 @@ impl Plugin for UberPlugin {
             "swtor_char_lighting.wgsl",
             Shader::from_wgsl
         );
+        load_internal_asset!(
+            app,
+            SWTOR_TEX_SHADER_HANDLE,
+            "swtor_tex.wgsl",
+            Shader::from_wgsl
+        );
         embedded_asset!(app, "uber.wgsl");
 
+        let local_lights_texture = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(crate::swtor_lights::GpuSwtorLocalLights::empty_texture());
         let (ramp_handle, cloud_texture, cloud_mask_texture, gobo_atlas, falloff_ramp_atlas) = {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();
             (
@@ -1049,6 +1067,7 @@ impl Plugin for UberPlugin {
 
         app.insert_resource(crate::swtor_lights::SwtorLocalLightsResource {
             buffer: local_lights_handle.clone(),
+            texture: local_lights_texture.clone(),
             gobo_atlas: gobo_atlas.clone(),
             falloff_ramp_atlas: falloff_ramp_atlas.clone(),
             gobo_rects: HashMap::new(),
@@ -1062,6 +1081,7 @@ impl Plugin for UberPlugin {
             cloud_texture,
             cloud_mask_texture,
             local_lights: local_lights_handle,
+            local_lights_texture,
             gobo_atlas,
             falloff_ramp_atlas,
         })
@@ -1071,7 +1091,7 @@ impl Plugin for UberPlugin {
             outdoor_uniform: default_uniform,
             by_room_uniform: HashMap::new(),
         })
-        .add_plugins(MaterialPlugin::<UberMaterial>::default())
+        .add_plugins((BindlessPlugin, MaterialPlugin::<UberMaterial>::default()))
         .init_resource::<UpgradedUbers>()
         .add_systems(PostUpdate, upgrade_uber_materials)
         .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedUbers>);
@@ -1149,19 +1169,19 @@ fn upgrade_uber_materials(
             };
             let handle = ubers.add(UberMaterial {
                 base: base.clone(),
-                extension: UberMaterialExt {
+                extension: Bindless(UberMaterialExt {
                     spec_power_scale: 63.0,
                     apply_contrast_gamma: 1,
                     ramp_texture: ramp_handle,
                     env_diffuse,
                     env_normal,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights_texture: ramp.local_lights_texture.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                     env_params1,
                     env_params2,
                     env_extra,
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle
