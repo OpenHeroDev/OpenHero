@@ -268,13 +268,32 @@ impl<'gc> LoadManager<'gc> {
             .any(|loader| DisplayObject::ptr_eq(loader.target_clip, clip))
     }
 
+    /// Calls off every load into `clip` that has not finished, because the
+    /// script unloaded the clip: without this the movie would still arrive,
+    /// with nobody listening for it, and stay on the stage. (OpenHero patch.)
+    pub fn cancel_loads_into(&mut self, clip: DisplayObject<'gc>) {
+        for loader in self.0.values_mut() {
+            if matches!(
+                loader.loader_status,
+                LoaderStatus::Pending | LoaderStatus::Parsing
+            ) && DisplayObject::ptr_eq(loader.target_clip, clip)
+            {
+                loader.loader_status = LoaderStatus::Failed;
+            }
+        }
+    }
+
+    /// Whether `handle`'s load was called off, or is already cleaned up.
+    fn is_cancelled(&self, handle: LoaderHandle) -> bool {
+        self.get_loader(handle)
+            .is_none_or(|loader| loader.loader_status == LoaderStatus::Failed)
+    }
+
     /// Checks if the target clip on the given handle's loader
     /// has been `avm1_removed()`. If so, it will set the `loader_status`
     /// to `Failed` and return `true`.
     /// This is used to prevent a loaded movie from executing
     /// if its target clip was removed before it finished loading.
-    // TODO: Does this need adjusted for clip unloading?
-    // (see the avm1/load_cancel_via_unloadclip and avm1/load_cancel_via_unloadmovie tests)
     pub fn load_cancelled_avm1(&mut self, handle: LoaderHandle) -> bool {
         match self.get_loader_mut(handle) {
             Some(MovieLoader {
@@ -470,7 +489,11 @@ impl<'gc> LoadManager<'gc> {
                 _ => None,
             };
 
-            if matches!(status, Some(LoaderStatus::Parsing)) {
+            // A window closed while its content was still being read takes
+            // that load with it. (OpenHero patch.)
+            if matches!(status, Some(LoaderStatus::Parsing))
+                && !context.load_manager.load_cancelled_avm1(handle)
+            {
                 match MovieLoader::preload_tick(handle, context, limit, 0, false) {
                     Ok(f) => did_finish = did_finish && f,
                     Err(e) => tracing::error!("Error encountered while preloading movie: {}", e),
@@ -674,6 +697,11 @@ impl<'gc> MovieLoader<'gc> {
             mc.compressed_total_bytes() as usize,
         )?;
 
+        // The script unloaded the clip from `onLoadProgress`.
+        if context.load_manager.is_cancelled(handle) {
+            return Ok(true);
+        }
+
         if did_finish {
             MovieLoader::movie_loader_complete(
                 handle,
@@ -705,6 +733,15 @@ impl<'gc> MovieLoader<'gc> {
         Box::pin(async move {
             let request_url = request.url().to_string();
             let resolved_url = player.lock().unwrap().navigator().resolve_url(&request_url);
+
+            let cancelled = || {
+                let mut player = player.lock().unwrap();
+                player.mutate_with_update_context(|uc| uc.load_manager.is_cancelled(handle))
+            };
+            // The script unloaded the clip before the load began.
+            if cancelled() {
+                return Ok(());
+            }
 
             let fetch = player.lock().unwrap().fetch(request, FetchReason::LoadSwf);
 
@@ -757,6 +794,10 @@ impl<'gc> MovieLoader<'gc> {
             })?;
 
             let response = wait_for_full_response(fetch).await;
+            // Or while its file was on the way.
+            if cancelled() {
+                return Ok(());
+            }
             let player = player.lock().unwrap();
             match response {
                 Ok((body, url, status, redirected)) if replacing_root_movie => {
@@ -2212,6 +2253,12 @@ impl<'gc> MovieLoader<'gc> {
                 {
                     mc.run_frame_avm1(uc);
                     mc.base().set_skip_next_enter_frame(true);
+                    // What that frame queued has run by then too: a tab bar
+                    // gets its listeners in that handler, and only its
+                    // constructor makes it able to take them, and the map
+                    // listens to its instance list there, whose `onLoad`
+                    // reports a change it must not hear.
+                    Player::run_actions(uc);
                 }
                 if let Some(broadcaster) = broadcaster {
                     Avm1::run_stack_frame_for_method(
@@ -3009,7 +3056,8 @@ pub fn upload_file<'gc>(
     })
 }
 
-/// When set, a movie loaded into an AVM1 clip runs its first frame before
+/// When set, a movie loaded into an AVM1 clip runs its first frame, with its
+/// children's constructors, `onLoad`s and frame scripts, before
 /// `onLoadComplete` is broadcast, as Scaleform does. Off by default, which is
 /// Flash Player's order.
 pub static SCALEFORM_LOAD_ORDER: std::sync::atomic::AtomicBool =
@@ -3078,3 +3126,7 @@ pub static SCALEFORM_MULTIPLY_TINT: std::sync::Mutex<Option<[f32; 3]>> =
 /// [`SCALEFORM_MULTIPLY_TINT`] when it is done.
 pub static SCALEFORM_MULTIPLY_PENDING: std::sync::Mutex<Option<[f32; 3]>> =
     std::sync::Mutex::new(None);
+
+#[cfg(test)]
+#[path = "loader_tests.rs"]
+mod tests;

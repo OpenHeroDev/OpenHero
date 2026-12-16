@@ -46,7 +46,7 @@ pub const TASK_TYPE_HIDECOUNT: u32 = 2;
 pub const TASK_TYPE_SHOWCOUNT: u32 = 3;
 
 /// `IconButtonIdBase` type enums (`ICONBUTTONID_TYPE_*`).
-pub const ICONBUTTONID_TYPE_ABILITY: f64 = 4.0;
+pub const ICONBUTTONID_TYPE_ABILITY: f64 = 1.0;
 pub const ICONBUTTONID_TYPE_EFFECT: f64 = 5.0;
 pub const ICONBUTTONID_TYPE_ITEM: f64 = 6.0;
 
