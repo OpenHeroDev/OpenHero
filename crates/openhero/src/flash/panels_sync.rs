@@ -1709,27 +1709,45 @@ pub(super) fn sync_panels(
         {
             // Each note's label (`getsMapNoteText`): a taxi pad's terminal name,
             // else the note's own text (an area label's name).
-            let note_labels = notes.iter().filter_map(|n| {
-                let terminal = n
-                    .taxi
-                    .and_then(|id| taxis.as_deref()?.name_of(id))
-                    .map(str::to_string);
-                let label = terminal.or_else(|| n.text.clone())?;
-                Some((map_markers::note_id(n.id), label))
-            });
-            // What the icons ask the game for: a hunting ground's radius
-            // (`getsMapNoteData(id).m_huntingArea`) and a note's label
-            // (`getsMapNoteText(id)`, a taxi's terminal name).
+            let note_labels: std::collections::HashMap<u32, String> = notes
+                .iter()
+                .filter_map(|n| {
+                    let terminal = n
+                        .taxi
+                        .and_then(|id| taxis.as_deref()?.name_of(id))
+                        .map(str::to_string);
+                    let label = terminal.or_else(|| n.text.clone())?;
+                    Some((map_markers::note_id(n.id), label))
+                })
+                .collect();
+            // What the icons ask the game for. Hovering an icon asks
+            // `getsMapNoteData(id)` for its tooltip, which `MapIcon` reads
+            // as an array: title, description and a timer (0, none). A
+            // hunting ground's radius travels with the note itself
+            // (`m_huntingArea`, `onSetMapNotes`). Area labels ask
+            // `getsMapNoteText(id)` for their text.
             let data_entries = locals.marker_cache.world.iter().map(|m| {
-                let mut data = std::collections::BTreeMap::new();
-                data.insert(
-                    "m_huntingArea".to_string(),
-                    Value::Number(f64::from(m.hunting_area)),
-                );
-                (format!("getsMapNoteData:{}", m.id), Value::Object(data))
+                let (title, detail) = m.tooltip.clone().unwrap_or_else(|| {
+                    (
+                        note_labels.get(&m.id).cloned().unwrap_or_default(),
+                        String::new(),
+                    )
+                });
+                (
+                    format!("getsMapNoteData:{}", m.id),
+                    Value::List(vec![
+                        Value::String(title),
+                        Value::String(detail),
+                        Value::Number(0.0),
+                    ]),
+                )
             });
-            let text_entries = note_labels
-                .map(|(id, label)| (format!("getsMapNoteText:{id}"), Value::String(label)));
+            let text_entries = note_labels.iter().map(|(id, label)| {
+                (
+                    format!("getsMapNoteText:{id}"),
+                    Value::String(label.clone()),
+                )
+            });
             flash_hud::set_answers_batch(data_entries.chain(text_entries));
             overlay.last_map_notes_hash = locals.marker_cache.notes_hash;
 

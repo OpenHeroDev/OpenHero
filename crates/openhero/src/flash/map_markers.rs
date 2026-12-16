@@ -167,6 +167,19 @@ fn hunting_radius(
     farthest.map_or(HUNTING_RADIUS_DEFAULT_M, |d| (d + 8.0).clamp(15.0, 120.0))
 }
 
+/// A mission's on-screen title, else its internal name.
+fn mission_title(m: &Mission) -> String {
+    m.title.clone().unwrap_or_else(|| m.name.clone())
+}
+
+/// The hover tooltip of a held mission's icon: its title and the task.
+fn task_tooltip(h: &Held<'_>, task: &MissionTask) -> Option<(String, String)> {
+    Some((
+        mission_title(h.mission),
+        task.text.clone().unwrap_or_default(),
+    ))
+}
+
 /// A taxi pad's frame: undiscovered or not, and a held mission's variant.
 fn taxi_frame(known: bool, quest: Option<bool>) -> &'static str {
     match (known, quest) {
@@ -335,6 +348,7 @@ pub(crate) fn collect_with_npcs(
                 note_type: 0,
                 hunting_area: 0.0,
                 quests: vec![],
+                tooltip: None,
             },
             !note.hidden_on_minimap,
         );
@@ -391,6 +405,7 @@ pub(crate) fn collect_with_npcs(
                 note_type: 0,
                 hunting_area: radius,
                 quests: vec![(h.mission.id as u32).max(1)],
+                tooltip: task_tooltip(h, task),
             },
             true,
         );
@@ -439,6 +454,7 @@ pub(crate) fn collect_with_npcs(
                         note_type: 0,
                         hunting_area: radius,
                         quests: vec![(h.mission.id as u32).max(1)],
+                        tooltip: task_tooltip(h, task),
                     },
                     true,
                 );
@@ -467,9 +483,15 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
                 |i| missions.by_index(i),
                 live.log,
             );
-            let frame = match talk {
-                Some(crate::mission_markers::Marker::Talk { class: true }) => "QuestNpcEndStory",
-                Some(crate::mission_markers::Marker::Talk { class: false }) => "QuestNpcEnd",
+            // An NPC's tooltip names them, and for a giver the first
+            // mission they offer.
+            let (frame, detail) = match talk {
+                Some(crate::mission_markers::Marker::Talk { class: true }) => {
+                    ("QuestNpcEndStory", String::new())
+                }
+                Some(crate::mission_markers::Marker::Talk { class: false }) => {
+                    ("QuestNpcEnd", String::new())
+                }
                 None => {
                     let offered: Vec<&Mission> = (live.offers)(npc)
                         .into_iter()
@@ -478,7 +500,12 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
                     let Some(frame) = giver_frame(&offered, live.level) else {
                         continue;
                     };
-                    frame
+                    let first = offered
+                        .iter()
+                        .find(|m| !m.hidden && m.min_level.is_none_or(|min| min <= live.level))
+                        .map(|m| mission_title(m))
+                        .unwrap_or_default();
+                    (frame, first)
                 }
             };
             next += 1;
@@ -490,6 +517,7 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
                 note_type: 0,
                 hunting_area: 0.0,
                 quests: vec![],
+                tooltip: Some((npc.name.clone(), detail)),
             });
         }
     }

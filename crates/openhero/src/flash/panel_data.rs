@@ -151,6 +151,10 @@ pub(crate) struct MapMarker {
     /// with: hovering one in the tracker lights its notes' areas up
     /// (`MapContainer.highlightMapNoteByQuestID`).
     pub quests: Vec<u32>,
+    /// The hover tooltip's title and line (`getsMapNoteData`): a mission's
+    /// title and the task the icon marks, an NPC's name. `None` uses the
+    /// note's own label.
+    pub tooltip: Option<(String, String)>,
 }
 
 /// Pack map markers into the flat 12-field argument list expected by
@@ -219,6 +223,7 @@ mod tests {
             note_type: 0,
             hunting_area: 25.0,
             quests: vec![],
+            tooltip: None,
         }];
         let args = build_map_notes_args(&markers);
         assert_eq!(args.len(), 12);
