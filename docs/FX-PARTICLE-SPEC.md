@@ -126,10 +126,18 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - While the particle lives, the strip ends with a pair at the particle's current points, coloured `TrailColor3` and `TrailColor4` with U 1.
 - `TrailTexture` is the trail's texture. With `SpecifyTrailTexturePerWeaponColor`, the texture named for the caster's lightsaber colour (`TrailTexture_Red` and the others) is used when there is one.
 
+## 8a. Run-up
+
+- An emitter runs up when `RunUp` is true or `RunUpCycles` is above 0. The cycle count has no other effect.
+- Run-up happens once, before the emitter's first frame. The emitter is stepped through one particle lifespan, read from its particle file at age 0 and capped at 60 seconds. Nothing happens when that lifespan is 0.
+- The step is the longer of 1% of the span and the emitter's emit interval at the start. The last step is cut so that the run-up ends exactly at the emitter's start time.
+- OpenHero raises no death effects for particles that die during run-up. This is inferred, because the client code for it was not read.
+- The client also skips run-up outside normal play. OpenHero does not model that state.
+
 ## 9. Known gaps
 
 - Floor collision (`COLLIDE_DIE`, `COLLIDE_STOP`, `COLLIDE_BOUNCE` and `COLLIDE_BOUNCEDIE`) is not implemented.
-- `EmitAtDeathSpec`, `DoChildEmitter`, `RunUp`, `LinkToCamera`, `UseChaseTarget`, `AlignToNormal`, the second texture, lit particles and `UseWeaponColor` colours are not implemented. `AlignToTrajectory` is not applied to model particles.
+- `EmitAtDeathSpec`, `DoChildEmitter`, `LinkToCamera`, `UseChaseTarget`, `AlignToNormal`, the second texture, lit particles and `UseWeaponColor` colours are not implemented. `AlignToTrajectory` is not applied to model particles.
 - The trail draw's blend is taken from the particle's own blend pair. The client's trail material was not read.
 - The client draws each trail's colours from a copy of the colour curves made for that trail. OpenHero reads the shared curves, so a colour with a random range picks the same value for every trail.
 - The Hermite tangents for trail smoothing are OpenHero's own choice.

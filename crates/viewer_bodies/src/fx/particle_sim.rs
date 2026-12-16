@@ -425,6 +425,38 @@ impl EmitterSim {
         }
     }
 
+    /// Run-up. The client steps a new emitter through one particle lifespan
+    /// (read at age 0, at most 60 seconds) before its first frame. The step is
+    /// the longer of 1% of that span and the emitter's emit interval, and the
+    /// last step is cut to fit. `RunUpCycles` above 0 only turns run-up on.
+    pub fn run_up(&mut self, start_frame: Frame) {
+        let mut s_tmp = 0;
+        let span = self
+            .tree
+            .child
+            .as_ref()
+            .and_then(|c| c.spec.life_span.as_ref())
+            .map_or(0.0, |s| s.get(0.0, &mut s_tmp, 0.0))
+            .min(60.0);
+        if span > 0.0 {
+            let sim_cam_m = start_frame.pos * FX_TO_METRES;
+            let mut pre_clock = -f64::from(span);
+            self.start = pre_clock;
+            self.next_emit = pre_clock;
+            let mut step = f64::from(span) * 0.01;
+            step = step.max(f64::from(self.interval(pre_clock, start_frame, sim_cam_m)));
+            while pre_clock < 0.0 {
+                let dt = step.min(-pre_clock);
+                pre_clock += dt;
+                self.update(dt as f32, pre_clock, start_frame, sim_cam_m, false);
+                step = dt;
+            }
+        }
+        self.died.clear();
+        self.died_positions.clear();
+        self.clock_rebase = true;
+    }
+
     fn interval(&mut self, c: f64, frame: Frame, cam: Vec3) -> f32 {
         let age = (c - self.start) as f32;
         let mut seed = self.seed;
@@ -1669,30 +1701,8 @@ pub(super) fn spawn_particle_system(
         .with_trail_decay_modifier(e.trail_decay_modifier)
         .with_facing(e.facing)
         .with_texture_number(tex_num_override);
-    if tree.spec.run_up {
-        let cycles = tree.spec.run_up_cycles.max(1).min(8);
-        let mut s_tmp = seed | 1;
-        let p_life = tree
-            .child
-            .as_ref()
-            .and_then(|c| c.spec.life_span.as_ref())
-            .map_or(1.0, |s| s.get(0.0, &mut s_tmp, 0.0))
-            .max(0.1);
-        let step_dt = tree.spec.update_rate.max(1.0 / 60.0);
-        let total_dur = (p_life * cycles as f32).min(10.0);
-        let steps = ((total_dur / step_dt).ceil() as u32).clamp(1, 256);
-        let start_frame = Frame::from_world(initial_world);
-        let sim_cam_m = start_frame.pos * FX_TO_METRES;
-        let mut pre_clock = -f64::from(steps as f32 * step_dt);
-        sim.start = pre_clock;
-        sim.next_emit = pre_clock;
-        for _ in 0..steps {
-            pre_clock += f64::from(step_dt);
-            sim.update(step_dt, pre_clock, start_frame, sim_cam_m, false);
-        }
-        sim.died.clear();
-        sim.died_positions.clear();
-        sim.clock_rebase = true;
+    if tree.spec.run_up || tree.spec.run_up_cycles != 0 {
+        sim.run_up(Frame::from_world(initial_world));
     }
     ent.insert(FxParticleSystem {
         sim,
@@ -2318,6 +2328,23 @@ mod tests {
             rot: Quat::IDENTITY,
             scale: Vec3::ONE,
         }
+    }
+
+    #[test]
+    fn run_up_fills_the_emitter_over_one_lifespan() {
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.1"), ("RunUpCycles", "8")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "1.0"),
+                ("Size2D", "0.1"),
+            ],
+        );
+        assert!(t.spec.run_up_cycles != 0);
+        let mut sim = EmitterSim::new(t, f64::NAN, 1, 1.0, [1.0; 4]);
+        sim.run_up(frame());
+        // One particle every 0.1 s, each living 1 s: about 10 are alive.
+        assert!((8..=11).contains(&sim.live_count()), "{}", sim.live_count());
     }
 
     #[test]
