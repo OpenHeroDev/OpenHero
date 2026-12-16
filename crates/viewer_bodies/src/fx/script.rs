@@ -91,6 +91,7 @@ fn effect_state(
     s.caster_alive = c.alive();
     s.caster_stealthed = c.stealthed;
     s.caster_in_cover = c.in_cover;
+    s.caster_dual_wielding = c.dual_wielding;
     s.caster_is_player = c.brain.is_none();
     match g.world.unit(t) {
         Some(u) => {

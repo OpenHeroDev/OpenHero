@@ -274,6 +274,11 @@ pub fn player_weapon(
 }
 
 impl Weapon {
+    /// Whether this weapon setup holds a second weapon in the off hand.
+    pub fn dual_wielding(self) -> bool {
+        matches!(self, Weapon::DualLightsabers | Weapon::DualBlasterPistols)
+    }
+
     /// The weapon kind the install's weapon items name in `cbtWeaponSpec`,
     /// which keys the weapon table: read from the items themselves (a
     /// `mainhand_lightsaber` names the first, a `mainhand_polesaber` the
@@ -1368,6 +1373,22 @@ mod tests {
             display_name("abl.npc.ability.rifle.rifle_shot"),
             "Rifle Shot"
         );
+    }
+
+    #[test]
+    fn two_weapon_styles_are_the_dual_wielding_ones() {
+        assert!(Weapon::DualLightsabers.dual_wielding());
+        assert!(Weapon::DualBlasterPistols.dual_wielding());
+        for weapon in [
+            Weapon::Lightsaber,
+            Weapon::DoubleBladedLightsaber,
+            Weapon::BlasterRifle,
+            Weapon::AssaultCannon,
+            Weapon::SniperRifle,
+            Weapon::BlasterPistol,
+        ] {
+            assert!(!weapon.dual_wielding());
+        }
     }
 
     #[test]

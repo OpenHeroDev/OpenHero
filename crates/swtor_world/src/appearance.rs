@@ -255,6 +255,13 @@ pub struct WeaponMeshes {
     pub melee_offhand_weapon_color: Option<String>,
 }
 
+impl WeaponMeshes {
+    /// Whether the equipment fills an off-hand weapon slot.
+    pub fn dual_wielding(&self) -> bool {
+        self.melee_offhand.is_some() || self.ranged_offhand.is_some()
+    }
+}
+
 /// The field a lightsaber item keeps its crystal colour in.
 const ITEM_COLOUR: u64 = 0x4000_03d3_13ce_5520;
 
@@ -1429,6 +1436,25 @@ mod tests {
             files: Vec::new(),
             names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_offhand_weapon_mesh_means_dual_wielding() {
+        let single = WeaponMeshes {
+            melee: Some("main".into()),
+            ..Default::default()
+        };
+        assert!(!single.dual_wielding());
+        let melee = WeaponMeshes {
+            melee_offhand: Some("off".into()),
+            ..single
+        };
+        assert!(melee.dual_wielding());
+        let ranged = WeaponMeshes {
+            ranged_offhand: Some("off".into()),
+            ..Default::default()
+        };
+        assert!(ranged.dual_wielding());
     }
 
     #[test]

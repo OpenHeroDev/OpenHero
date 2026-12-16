@@ -255,6 +255,7 @@ pub(crate) struct AreaEnemySpec {
     pub(crate) fight: swtor_world::arsenal::NpcFight,
     pub(crate) aggro_cm: i32,
     pub(crate) reach_cm: i32,
+    pub(crate) dual_wielding: bool,
 }
 
 /// Placed area NPC entities awaiting hostility check and `Brain::swtor` wiring.
@@ -1713,7 +1714,7 @@ pub(crate) fn arm(
         let discipline = game.menu.gameplay.discipline_key().to_string();
         let level = area.is_some().then_some(game.player_level);
         arm_player(&mut game, armory, &install.0, loadout, &discipline, level);
-        arm_foes(&mut game, armory);
+        arm_foes(&mut game, armory, &install.0);
         return;
     }
     let prep = match ready {
@@ -1749,7 +1750,7 @@ pub(crate) fn arm(
     commands.insert_resource(sounds);
     let level = area.is_some().then_some(game.player_level);
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
-    arm_foes(&mut game, &armory);
+    arm_foes(&mut game, &armory, &install);
     let line = format!(
         "abilities: {armed_count} player abilities and {} foe kits read in {:.1} s",
         armory.foes.len(),
@@ -2866,6 +2867,7 @@ pub(crate) fn spawn_enemy(
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
     unit.own_damage = own_damage(&kit);
+    unit.dual_wielding = weapons.dual_wielding();
     // The avoidance the install gives a fighter, from its own shield table
     // rather than the sim's default.
     if let Some(row) = armory.tables.shield.first() {
@@ -3128,6 +3130,7 @@ pub(crate) fn arm_area_enemies(
                 let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
                 let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, true);
                 unit.own_damage = own_damage(&spec.fight.kit);
+                unit.dual_wielding = spec.dual_wielding;
                 if let Some(row) = armory.tables.shield.first() {
                     unit.stats.defence = (row.melee_chance * 1000.0).round() as i32;
                     unit.stats.resist = (row.force_chance * 1000.0).round() as i32;
@@ -3380,6 +3383,7 @@ fn build_area_enemy_spec(
         fight,
         aggro_cm,
         reach_cm,
+        dual_wielding: weapons.dual_wielding(),
     }))
 }
 
@@ -3678,6 +3682,7 @@ pub(crate) fn arm_player(
     g.player_weapons = Some(weapon_record(class).to_string());
     let now = g.world.now;
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.dual_wielding = class.weapon.dual_wielding();
         me.max_hp = swtor_world::arsenal::player_health(
             &armory.tables,
             &armory.keys,
@@ -3776,7 +3781,7 @@ pub(crate) fn follow_player_level(
 /// Gives each practice foe a record to fight as, melee foes a melee record
 /// and ranged foes a ranged one in turn, with that record's abilities,
 /// health by rank, pull radius and reach.
-pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
+pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
     let ids: Vec<EntityId> = g
         .world
         .units
@@ -3801,6 +3806,19 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
         let Some((fight, aggro)) = armory.foes.get(record) else {
             continue;
         };
+        let dual_wielding = armory
+            .catalog
+            .fields_by_name(install, record)
+            .ok()
+            .is_some_and(|fields| {
+                viewer::appearance::weapon_meshes_for_record(
+                    install,
+                    &armory.catalog,
+                    &fields,
+                    "bmf",
+                )
+                .dual_wielding()
+            });
         let kit = &fight.kit;
         if kit.bar.is_empty() {
             continue;
@@ -3814,6 +3832,7 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
             u.hp = health;
             u.stats.armour = fight.armour;
             u.own_damage = own_damage(kit);
+            u.dual_wielding = dual_wielding;
             let mut brain = sim::ai::Brain::swtor(
                 home,
                 kit.bar.clone(),
@@ -3966,6 +3985,7 @@ mod event_pair_tests {
                 },
                 aggro_cm: 1200,
                 reach_cm: 500,
+                dual_wielding: false,
             })
         };
         cache.insert(open_key.clone(), make_spec(400_000));
