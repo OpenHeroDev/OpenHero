@@ -125,13 +125,14 @@ impl Default for Stats {
 }
 
 /// Armour's damage reduction, in per mille, from an armour rating and the
-/// attacker's level: rating / (rating + 240 x level + 800), the commonly
-/// cited formula. [verify]
+/// defender's level, by the game's own per-level numbers
+/// (`swtor_prep::stats::armour_reduction`), at most 75%.
 pub fn armour_reduction(rating: i64, level: i64) -> i32 {
     if rating <= 0 {
         return 0;
     }
-    (rating * 1000 / (rating + 240 * level + 800)) as i32
+    let level = level.clamp(1, i64::from(u8::MAX)) as u8;
+    (swtor_prep::stats::armour_reduction(rating as f32, level) * 10.0).round() as i32
 }
 
 /// An ability's direct damage before the attack roll, from its numbers in
@@ -678,7 +679,8 @@ mod tests {
     #[test]
     fn armour_formula() {
         assert_eq!(armour_reduction(0, 50), 0);
-        // 8000 armour against a level-50 attacker: 8000 / (8000 + 12000 + 800).
-        assert_eq!(armour_reduction(8_000, 50), 384);
+        // 8000 armour on a level 50 defender: 8000 / (8000 + 10000 + 800),
+        // 42.55%.
+        assert_eq!(armour_reduction(8_000, 50), 426);
     }
 }

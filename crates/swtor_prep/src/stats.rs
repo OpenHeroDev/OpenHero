@@ -204,13 +204,43 @@ pub fn diminishing(rating: f32, level: u8, cap: f32, coefficient: f32, level_flo
     100.0 * cap * (1.0 - base.powf((rating.max(0.0) / level) / coefficient.max(1e-6)))
 }
 
-/// Damage reduction from an armour rating, percent, in the early community
-/// formula's shape: `armor ÷ (armor + per_level × level + constant)`.
-/// [verify] against the build's `cbtArmorPerLevel` table, which likely
-/// replaces it.
-pub fn armour_reduction(armor: f32, level: u8, per_level: f32, constant: f32) -> f32 {
+/// The per-level multiplier in the armour formula, levels 1 to 85, from the
+/// game's `dcvCombatSystemsPerLevelPrototype`
+/// (`dcvArmorDamageReductionLevelMultiplier_2`). It is 200 for every level
+/// up to 50, and 389.99 from level 80 on.
+const ARMOUR_LEVEL_MULTIPLIER_51_TO_80: [f32; 30] = [
+    208.0, 216.0, 224.0, 232.0, 240.0, 244.0, 248.0, 252.0, 256.0, 260.0, // 51-60
+    268.0, 275.0, 283.0, 290.0, 298.0, 299.0, 301.0, 302.0, 304.0, 305.0, // 61-70
+    314.0, 323.0, 331.0, 340.0, 349.0, 357.8, 366.3, 374.45, 382.3, 389.99, // 71-80
+];
+
+/// The multiplier for `level` (see [`armour_reduction`]).
+pub fn armour_level_multiplier(level: u8) -> f32 {
+    match level {
+        0..=50 => 200.0,
+        51..=80 => ARMOUR_LEVEL_MULTIPLIER_51_TO_80[usize::from(level - 51)],
+        _ => 389.99,
+    }
+}
+
+/// The armour formula's constant term at every level
+/// (`dcvArmorDamageReductionAdditive_2`).
+pub const ARMOUR_ADDITIVE: f32 = 800.0;
+/// The most damage armour can take away, percent, at every level
+/// (`dcvArmorDamageReductionMax_2`, 0.75).
+pub const ARMOUR_REDUCTION_CAP: f32 = 75.0;
+
+/// Damage reduction from an armour rating, percent, at the defender's
+/// level: `armor ÷ (armor + multiplier × level + 800)`, at most 75%. The
+/// numbers are the game's own (`dcvCombatSystemsPerLevelPrototype`). The
+/// formula's shape and the use of the defender's level are the emulator's
+/// (swtor-dx12-emu), and they reproduce the level 75 constant the game was
+/// measured at, 26,975.
+pub fn armour_reduction(armor: f32, level: u8) -> f32 {
     let armor = armor.max(0.0);
-    100.0 * armor / (armor + per_level * f32::from(level) + constant).max(1e-6)
+    let level = level.max(1);
+    let divisor = armor + armour_level_multiplier(level) * f32::from(level) + ARMOUR_ADDITIVE;
+    (100.0 * armor / divisor.max(1e-6)).min(ARMOUR_REDUCTION_CAP)
 }
 
 /// SWTOR's NPC ranks (from the NPC classification and `npp` packages).
@@ -436,12 +466,21 @@ mod tests {
 
     #[test]
     fn armour_reduction_rises_and_stays_under_100() {
-        assert_eq!(armour_reduction(0.0, 50, 240.0, 800.0), 0.0);
-        let a = armour_reduction(3000.0, 50, 240.0, 800.0);
-        let b = armour_reduction(6000.0, 50, 240.0, 800.0);
+        assert_eq!(armour_reduction(0.0, 50), 0.0);
+        let a = armour_reduction(3000.0, 50);
+        let b = armour_reduction(6000.0, 50);
         assert!(a < b && b < 100.0);
-        // 3000 / (3000 + 240 × 50 + 800)
-        assert!((a - 18.987).abs() < 0.01, "{a}");
+        // 3000 / (3000 + 200 × 50 + 800)
+        assert!((a - 21.739).abs() < 0.01, "{a}");
+        // Level 75's divisor is the measured 26,975, and level 80's
+        // multiplier is 389.99.
+        let at_75 = armour_reduction(26_975.0, 75);
+        assert!((at_75 - 50.0).abs() < 0.01, "{at_75}");
+        assert_eq!(armour_level_multiplier(80), 389.99);
+        assert_eq!(armour_level_multiplier(85), 389.99);
+        assert_eq!(armour_level_multiplier(51), 208.0);
+        // Never more than 75%.
+        assert_eq!(armour_reduction(1e9, 10), 75.0);
     }
 
     #[test]
@@ -486,9 +525,6 @@ pub struct Curves {
     pub absorb: Curve,
     pub health_per_endurance: f32,
     pub base_health: f32,
-    /// [`armour_reduction`]'s two constants at this cap.
-    pub armour_per_level: f32,
-    pub armour_constant: f32,
 }
 
 impl Curves {
@@ -508,8 +544,6 @@ impl Curves {
             absorb: c(0.5, 0.18),
             health_per_endurance: 10.0,
             base_health: 2_500.0,
-            armour_per_level: 240.0,
-            armour_constant: 800.0,
         }
     }
 
@@ -528,8 +562,6 @@ impl Curves {
             health_per_endurance: 14.0,
             // 52,295 maximum health at 900 Endurance, less 900 x 14.
             base_health: 39_695.0,
-            armour_per_level: 0.0,
-            armour_constant: 26_975.0,
         }
     }
 
@@ -741,12 +773,7 @@ pub fn sheet(ratings: &Ratings, curves: &Curves) -> Sheet {
         defence_percent: BASE_DEFENCE + curves.percent(curves.defence, ratings.defence, level),
         shield_percent: curves.percent(curves.shield, ratings.shield, level),
         absorb_percent: curves.percent(curves.absorb, ratings.absorb, level),
-        damage_reduction_percent: armour_reduction(
-            ratings.armour,
-            level,
-            curves.armour_per_level,
-            curves.armour_constant,
-        ),
+        damage_reduction_percent: armour_reduction(ratings.armour, level),
         pace_percent: (100.0 + alacrity).round().clamp(1.0, 65_535.0) as u16,
     }
 }
