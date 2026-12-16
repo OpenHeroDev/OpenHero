@@ -149,6 +149,9 @@ pub(super) fn build_group_names(spec: &ResolvedFx) -> Vec<String> {
 /// so `FxInstance::spec` (`Arc<ResolvedFx>`) remains strictly immutable.
 #[derive(Default)]
 pub(super) struct FxInstanceOverrides {
+    /// The caster is a marker a room places the effect by, and its scale is
+    /// the effect's: nodes on it keep it, where those on a body undo it.
+    pub(super) takes_caster_scale: bool,
     pub(super) extra_conditions: Vec<(String, String)>,
     pub(super) start_delays: HashMap<(u8, usize), f32>,
     pub(super) stop_delays: HashMap<(u8, usize), f32>,
@@ -2739,6 +2742,18 @@ pub fn actor_fx_id(commands: &mut Commands, actor: Entity, body: Option<&Body>) 
 /// [`spawn_world_fx`] says.
 pub fn spawn_actor_fx(commands: &mut Commands, fx: ResolvedFx, actor: EntityId) -> Entity {
     spawn_on_actor(commands, fx, actor, None)
+}
+
+/// Starts an effect a room places, on the marker that stands for it: turned
+/// and scaled as the marker is. Runs as long as [`spawn_world_fx`] says.
+pub fn spawn_room_fx(commands: &mut Commands, fx: ResolvedFx, marker: EntityId) -> Entity {
+    let entity = spawn_on_actor(commands, fx, marker, None);
+    commands.entity(entity).queue(|mut e: EntityWorldMut| {
+        if let Some(mut inst) = e.get_mut::<FxInstance>() {
+            inst.overrides.takes_caster_scale = true;
+        }
+    });
+    entity
 }
 
 /// Starts an effect on an actor aimed at `target` (another [`FxId`]): what

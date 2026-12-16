@@ -210,6 +210,7 @@ pub fn build_tracked_quests_args(missions: &[MissionEntry]) -> Vec<Value> {
         args.push(Value::Number(f64::from(icon))); // questIconType
         args.push(Value::Number(0.0)); // deIndex
         args.push(Value::Number(0.0)); // deLevel
+        args.push(Value::String(String::new())); // deLevelLabel
         args.push(Value::Number(m.tracked_tasks().count() as f64)); // numTasks
         for task in m.tracked_tasks() {
             // A count the line shows after it ("Kill Flesh Raiders: 2/6"),
@@ -289,6 +290,16 @@ pub struct CharacterSheetInfo {
     pub dark_side_corruption: bool,
 }
 
+/// What a hit with a weapon does: its damage range and kind, as the item's
+/// tooltip names them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WeaponStats {
+    pub min: u32,
+    pub max: u32,
+    /// `Energy` or `Kinetic`.
+    pub damage_type: String,
+}
+
 /// One item in inventory or equipment, answered via `as.GetsItem`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemEntry {
@@ -303,6 +314,8 @@ pub struct ItemEntry {
     pub equip_slot: Option<u8>,
     pub stack_count: u32,
     pub is_consumable: bool,
+    /// Its damage, for a weapon.
+    pub weapon: Option<WeaponStats>,
 }
 
 /// `IconButtonId` type constant for items (`ICONBUTTONID_TYPE_ITEM`).
@@ -429,24 +442,24 @@ mod tests {
             ..Default::default()
         };
         let args = build_tracked_quests_args(&[speak.clone(), hidden]);
-        // 13 fields, then 5 a task; the untracked mission is left out.
-        assert_eq!(args.len(), 13 + 2 * 5);
+        // 14 fields, then 5 a task; the untracked mission is left out.
+        assert_eq!(args.len(), 14 + 2 * 5);
         assert_eq!(args[0], Value::Number(7.0));
         assert_eq!(args[4], Value::String("Attack of the Flesh Raiders".into()));
         assert_eq!(args[8], Value::Number(1.0), "the class bit");
-        assert_eq!(args[12], Value::Number(2.0), "two tasks");
+        assert_eq!(args[13], Value::Number(2.0), "two tasks");
         // The line alone, then a line with its count.
-        assert_eq!(args[16], Value::Number(2.0));
-        assert_eq!(args[17], Value::String("Speak to Derrin Weller".into()));
-        assert_eq!(&args[19..21], &[Value::Number(2.0), Value::Number(6.0)]);
-        assert_eq!(args[21], Value::Number(3.0));
+        assert_eq!(args[17], Value::Number(2.0));
+        assert_eq!(args[18], Value::String("Speak to Derrin Weller".into()));
+        assert_eq!(&args[20..22], &[Value::Number(2.0), Value::Number(6.0)]);
+        assert_eq!(args[22], Value::Number(3.0));
         // A task done leaves the tracker; the step's others stay.
         let mut done = speak;
         done.tasks[0].current = 1;
         let args = build_tracked_quests_args(&[done]);
-        assert_eq!(args.len(), 13 + 5);
-        assert_eq!(args[12], Value::Number(1.0), "one task left");
-        assert_eq!(args[17], Value::String("Kill Flesh Raiders".into()));
+        assert_eq!(args.len(), 14 + 5);
+        assert_eq!(args[13], Value::Number(1.0), "one task left");
+        assert_eq!(args[18], Value::String("Kill Flesh Raiders".into()));
     }
 
     #[test]
@@ -494,7 +507,7 @@ mod tests {
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].0, "onUpdateTrackedQuests");
         assert_eq!(calls[0].1[0], Value::Number(9.0));
-        assert_eq!(calls[0].1[12], Value::Number(3.0), "three tasks left");
+        assert_eq!(calls[0].1[13], Value::Number(3.0), "three tasks left");
         assert_eq!(
             lines(&calls[0].1),
             [
@@ -519,7 +532,7 @@ mod tests {
         let calls = tracker_calls(&[three], &[next.clone()]);
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(
-            calls[0].1[17],
+            calls[0].1[18],
             Value::String("Report to Master Yuon Par".into())
         );
 

@@ -1268,6 +1268,53 @@ pub struct FxAreaLight {
     pub range: f32,
 }
 
+/// An effect a room places (`\engine\fxplaceable.fxp`): its `.fxspec` and
+/// where it stands, in metres and degrees as a placed model's are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedEffect {
+    pub spec: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+/// The effects `room` places, in the order it lists them.
+pub fn placed_effects_from(parsed: &crate::areas::ParsedArea, room: &str) -> Vec<PlacedEffect> {
+    let assets = parsed.area.asset_map();
+    let Some(instances) = parsed
+        .rooms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(room))
+        .and_then(|(_, instances)| instances.as_ref()?.as_ref().ok())
+    else {
+        return vec![];
+    };
+    let objects: std::collections::HashMap<u64, &area::Instance> =
+        instances.iter().map(|i| (i.id, i)).collect();
+    instances
+        .iter()
+        .filter(|inst| {
+            assets
+                .get(&inst.asset)
+                .is_some_and(|asset| asset.to_ascii_lowercase().ends_with("fxplaceable.fxp"))
+        })
+        .filter_map(|inst| {
+            let spec = text_prop(inst, FX_PLACEABLE_SPEC)?;
+            let spec = spec.trim();
+            if spec.is_empty() {
+                return None;
+            }
+            let (at, turn, scale) = crate::spawners::world_placement(&objects, inst);
+            Some(PlacedEffect {
+                spec: spec.to_string(),
+                position: at.to_array().map(|v| v * GR2_TO_METRES),
+                rotation: crate::spawners::turn_degrees(turn),
+                scale,
+            })
+        })
+        .collect()
+}
+
 /// Resolves dynamic `_fxLightList` point lights from `\engine\fxplaceable.fxp`
 /// instances in `parsed`, caching each unique `.fxspec` once.
 pub fn area_fx_lights_from(
@@ -1463,6 +1510,38 @@ where
 
 pub fn zone_at(zones: &[RoomZone], point: [f32; 3]) -> Option<usize> {
     zone_at_iter(zones.iter(), point)
+}
+
+/// Whether a room some lighting names as its skyscene is a place of its own:
+/// it has no camera to see it from, and its own lighting puts it under
+/// another sky. The front end lights one room with the Imperial hangar the
+/// character creator stands in as its sky.
+pub fn place_not_sky(parsed: &crate::areas::ParsedArea, zones: &[RoomZone], room: &str) -> bool {
+    let under_another = zones.iter().any(|zone| {
+        zone.room.eq_ignore_ascii_case(room)
+            && zone
+                .lighting
+                .skyscene_room
+                .as_deref()
+                .is_some_and(|sky| !sky.eq_ignore_ascii_case(room))
+    });
+    under_another && !has_sky_camera(parsed, room)
+}
+
+fn has_sky_camera(parsed: &crate::areas::ParsedArea, room: &str) -> bool {
+    let assets = parsed.area.asset_map();
+    parsed
+        .rooms
+        .iter()
+        .find(|(r, _)| r.eq_ignore_ascii_case(room))
+        .and_then(|(_, instances)| instances.as_ref()?.as_ref().ok())
+        .is_some_and(|instances| {
+            instances.iter().any(|inst| {
+                assets
+                    .get(&inst.asset)
+                    .is_some_and(|a| a.to_ascii_lowercase().ends_with(".cam"))
+            })
+        })
 }
 
 /// Computes a skyscene room's camera anchor from an already-parsed area.
@@ -2443,5 +2522,27 @@ mod tests {
         assert_eq!(s.mask_tile_rate, 5.0);
         assert_eq!(s.mask_v_speed, -0.2);
         assert_eq!(s.final_brightness, 0.0);
+    }
+
+    /// The front end's Imperial hangar, which one of its lightings names as a
+    /// sky, is a room to stand in; its starfield is a sky.
+    #[test]
+    fn the_creator_s_hangar_is_a_place_and_its_stars_a_sky() {
+        let Some(root) = Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = Install::open(&root).expect("open SWTOR install");
+        let front_end = "livecontent/systemgenerated/3758002374";
+        let parsed = crate::areas::ParsedArea::read(&install, front_end).expect("the front end");
+        let zones = room_zones_from(&parsed).expect("its lighting");
+        assert!(
+            zones
+                .iter()
+                .any(|z| z.lighting.skyscene_room.as_deref() == Some("imperial_char_create")),
+            "a lighting names the hangar as its sky"
+        );
+        assert!(place_not_sky(&parsed, &zones, "imperial_char_create"));
+        assert!(!place_not_sky(&parsed, &zones, "skyscene_space"));
     }
 }

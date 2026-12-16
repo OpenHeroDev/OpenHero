@@ -2059,6 +2059,8 @@ impl Player {
             // TODO: Is this order correct?
             run_all_phases_avm2(context);
             Avm1::run_frame(context);
+            let focus_tracker = context.focus_tracker;
+            focus_tracker.settle_moved(context, true);
             AudioManager::update_sounds(context);
             LocalConnections::update_connections(context);
 

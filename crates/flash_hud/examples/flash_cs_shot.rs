@@ -37,21 +37,21 @@ fn main() -> Result<(), String> {
             "trooper",
             "smuggler",
             "sithwarrior",
-            "sorcerer",
-            "bountyhunter",
+            "sithsorcerer",
             "spy",
+            "bountyhunter",
         ]
         .iter()
         .enumerate()
-        .map(|(i, icon)| (icon.to_string(), i == 0))
+        .map(|(i, icon)| (icon.to_string(), [i == 0, false, false]))
         .collect(),
     });
     let n = |v: f64| Value::Number(v);
     let s = |v: &str| Value::String(v.into());
     let b = Value::Bool;
     // name, id, isRepublic, planet, class icon, level, "Level n Class",
-    // refundable, boosted, nameChange, originShard, active, pending,
-    // originSeason
+    // refundable, boosted, nameChange, originShard, active, character type,
+    // preferred difficulty, pending, season character
     let toon =
         |name: &str, id: f64, rep: bool, planet: &str, icon: &str, level: f64, line: &str| {
             vec![
@@ -67,11 +67,18 @@ fn main() -> Result<(), String> {
                 b(false),
                 s(""),
                 b(true),
+                n(1.0),
+                n(1.0),
                 b(false),
                 b(false),
             ]
         };
     let mut list = Vec::new();
+    // `CS_MORE=N`: that many more characters, to scroll through.
+    let more: u32 = std::env::var("CS_MORE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     list.extend(toon(
         "Thronefulx",
         1.0,
@@ -90,7 +97,19 @@ fn main() -> Result<(), String> {
         10.0,
         "Level 10 Bounty Hunter",
     ));
+    for i in 0..more {
+        list.extend(toon(
+            &format!("Extra {i}"),
+            f64::from(i + 3),
+            i % 2 == 0,
+            "Taris",
+            "larger/smuggler",
+            f64::from(i + 20),
+            &format!("Level {} Gunslinger", i + 20),
+        ));
+    }
     hud.invoke("createCharacterButtons", list);
+    hud.invoke("onCharacterBoostCount", vec![n(0.0)]);
     hud.invoke(
         "setSelectedCharacter",
         vec![n(std::env::var("CS_SELECT")
@@ -176,6 +195,25 @@ fn main() -> Result<(), String> {
                     eprintln!("  command {name} {args:?}");
                 }
             }
+        }
+    }
+    // `CS_TYPE=<text>`: typed into the focused field.
+    if let Ok(text) = std::env::var("CS_TYPE") {
+        for c in text.chars() {
+            hud.type_text(flash_hud::Typing::Char(c));
+            hud.tick(step);
+        }
+        for _ in 0..30 {
+            hud.tick(step);
+        }
+    }
+    // `CS_UI=<filter>`: the elements on screen whose path holds it.
+    if let Ok(filter) = std::env::var("CS_UI") {
+        for e in hud.inspect_ui(Some(&filter)) {
+            eprintln!(
+                "ui: {} [{}] {:.0},{:.0} {:.0}x{:.0} {:?}",
+                e.path, e.kind, e.x, e.y, e.width, e.height, e.text
+            );
         }
     }
     // The selected row's layout, as the movie measures it.

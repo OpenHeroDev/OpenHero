@@ -91,7 +91,7 @@ pub(super) fn send(
             if overlay.player_level != level {
                 overlay
                     .thread
-                    .invoke_function("setPlayerLevel", vec![Value::Number(f64::from(level))]);
+                    .invoke_function("setPlayerLevel", player_level_args(level));
                 overlay.thread.invoke(
                     "setCharacterLevel",
                     vec![Value::Number(PLAYER_ID), Value::Number(f64::from(level))],
@@ -145,10 +145,7 @@ pub(super) fn send(
             feed.clock,
         );
         if before.player.is_none() {
-            thread.invoke_function(
-                "setPlayerLevel",
-                vec![Value::Number(f64::from(overlay.player_level))],
-            );
+            thread.invoke_function("setPlayerLevel", player_level_args(overlay.player_level));
             thread.invoke_function(
                 "setPlayerXp",
                 vec![Value::Number(f64::from(overlay.player_xp))],
@@ -170,17 +167,16 @@ pub(super) fn send(
     match (&feed.target, &before.target) {
         (Some(target), old) => {
             let changed_target = old.as_ref().is_none_or(|o| o.sim_id != target.sim_id);
-            // The frame colours the target's level by how far it is from the
-            // player's, read when the level arrives: set it first.
-            if changed_target || old.as_ref().is_some_and(|o| o.level != target.level) {
-                let player_level = feed.player.as_ref().map_or(1, |p| p.level);
-                thread.set_target_level_gap(Some(target.level as i32 - player_level as i32));
-            }
             if changed_target {
                 thread.invoke("onChangedTargetId", vec![Value::Number(target_id(target))]);
             }
             let old = old.as_ref().filter(|_| !changed_target);
             send_unit(thread, target_id(target), target, old, feed.clock);
+            // The frame shows the level the target fights at, which only
+            // this call carries.
+            if old.is_none_or(|o| o.level != target.level) {
+                thread.invoke("onChangedTargetLevel", target_level_args(target.level));
+            }
             if let Some(d) = target.distance
                 && old
                     .and_then(|o| o.distance)
@@ -190,7 +186,6 @@ pub(super) fn send(
             }
         }
         (None, Some(_)) => {
-            thread.set_target_level_gap(None);
             thread.invoke("onChangedTargetId", vec![Value::Number(0.0)]);
         }
         (None, None) => {}
@@ -201,10 +196,7 @@ pub(super) fn send(
             let tid = target_id(tot);
             if changed {
                 thread.invoke("onChangedTargetOfTargetId", vec![Value::Number(tid)]);
-                thread.invoke(
-                    "onChangedTargetOfTargetLevel",
-                    vec![Value::Number(f64::from(tot.level))],
-                );
+                thread.invoke("onChangedTargetOfTargetLevel", target_level_args(tot.level));
             }
             if tid != PLAYER_ID && feed.target.as_ref().is_none_or(|t| t.sim_id != tot.sim_id) {
                 let old = old.as_ref().filter(|_| !changed);
@@ -276,6 +268,32 @@ pub(super) fn send(
     }
     // Field by field, so the strings `sent` already holds are reused.
     overlay.sent.copy_from(&feed);
+}
+
+/// `setPlayerLevel`'s arguments: the level, whether it was just gained and is
+/// the last, the four levels that colour a target's (the HUD works the colour
+/// out itself), and the level the player fights at, which is what the unit
+/// frames show.
+pub(super) fn player_level_args(level: u32) -> Vec<Value> {
+    let n = Value::Number;
+    let level = n(f64::from(level));
+    vec![
+        level.clone(),
+        Value::Bool(false),
+        Value::Bool(false),
+        n(0.0),
+        n(0.0),
+        n(0.0),
+        n(0.0),
+        level,
+    ]
+}
+
+/// `onChangedTargetLevel`'s arguments: the level, the one it fights at and
+/// whether that is the last.
+fn target_level_args(level: u32) -> Vec<Value> {
+    let level = Value::Number(f64::from(level));
+    vec![level.clone(), level, Value::Bool(false)]
 }
 
 /// The bar's proc glows (`as.EffectProcs`): each call takes groups of an

@@ -9,6 +9,13 @@
 //! pieces are placed where its layout puts them, scaled with the window.
 //! Which atlas holds a piece, and where, is read from the movie: a game
 //! update packs the atlases anew.
+//!
+//! The run's first load shows the game's key art instead, as SWTOR's does
+//! ([`spawn_boot`]).
+
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 
@@ -165,7 +172,10 @@ fn picture(
 /// the movie's frame around them.
 pub fn dress(
     mut commands: Commands,
-    screens: Query<(Entity, &Children), (With<crate::LoadingScreen>, Without<Dressed>)>,
+    screens: Query<
+        (Entity, &Children),
+        (With<crate::LoadingScreen>, Without<Dressed>, Without<Boot>),
+    >,
     titles: Query<&Text, With<crate::LoadingTitle>>,
     choice: Option<Res<crate::AreaChoice>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -440,6 +450,266 @@ pub fn animate(
     }
 }
 
+/// Where the first load's pictures are, loose files beside the client.
+const BOOT_FOLDER: &str = "swtor/retailclient/LoadingScreens";
+const BOOT_PICTURE: &str = "LoadingScreen.jpg";
+const BOOT_SPINNER: &str = "LoadingIconAnim.dds";
+
+/// The first load's pictures, decoded.
+struct BootArt {
+    picture: Image,
+    /// The spinner's parts ([`SPINNER_PARTS`]); without them the picture is
+    /// shown alone.
+    spinner: Option<Image>,
+}
+
+/// What [`read_boot`]'s thread made of them: `None` when they do not read.
+static BOOT_ART: OnceLock<std::sync::Mutex<Option<BootArt>>> = OnceLock::new();
+
+/// Whether the run's first load is still to come or on screen, and has its
+/// picture.
+static BOOTING: AtomicBool = AtomicBool::new(false);
+
+pub fn booting() -> bool {
+    BOOTING.load(Ordering::Relaxed)
+}
+
+/// The first load is done: every later one shows the usual screen.
+pub fn boot_over() {
+    BOOTING.store(false, Ordering::Relaxed);
+}
+
+/// Starts decoding the first load's pictures on a thread of their own, at
+/// the top of the run. With no picture in the install, the first load shows
+/// the usual screen.
+pub fn read_boot() {
+    let Some(folder) = tor_vfs::Install::find().map(|root| root.join(BOOT_FOLDER)) else {
+        return;
+    };
+    if !folder.join(BOOT_PICTURE).is_file() {
+        return;
+    }
+    BOOTING.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let art = boot_art(&folder);
+        eprintln!(
+            "loading screen: the first load's picture {} in {:.0} ms",
+            if art.is_ok() { "read" } else { "did not read" },
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+        if let Err(why) = &art {
+            eprintln!("loading screen: {why}");
+        }
+        let _ = BOOT_ART.set(std::sync::Mutex::new(art.ok()));
+    });
+}
+
+fn boot_art(folder: &Path) -> Result<BootArt, String> {
+    let bytes = std::fs::read(folder.join(BOOT_PICTURE)).map_err(|e| e.to_string())?;
+    let picture = image::load_from_memory(&bytes)
+        .map_err(|e| e.to_string())?
+        .into_rgba8();
+    let spinner = std::fs::read(folder.join(BOOT_SPINNER))
+        .ok()
+        .and_then(|b| fmt_swtor::dds::read(&b).ok())
+        .filter(|d| d.width == 1024 && d.height == 128)
+        .map(|d| ui_image(d.width, d.height, 1, d.rgba));
+    let (w, h) = picture.dimensions();
+    // Mipped, so the 4K key art stays smooth in a small window.
+    let (data, levels) = viewer::mips::chain(w, h, picture.as_raw(), false);
+    Ok(BootArt {
+        picture: ui_image(w, h, levels, data),
+        spinner,
+    })
+}
+
+fn ui_image(width: u32, height: u32, levels: u32, data: Vec<u8>) -> Image {
+    use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    let mut image = Image::new_uninit(
+        bevy::render::render_resource::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mipmap_filter: ImageFilterMode::Linear,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
+/// The picture's height the spinner is placed on, and the spinner's centre
+/// there, from the bottom right corner: measured on the real game at
+/// 1920x1080, where its parts are drawn at their own size.
+const BOOT_HEIGHT: f32 = 1080.0;
+const BOOT_SPINNER_AT: (f32, f32) = (144.0, 81.0);
+
+/// The spinner's parts in `LoadingIconAnim.dds`, back to front: x, size, and
+/// how fast each turns, radians a second. A dark disc, three rings and the
+/// emblem. The file holds no timing and the speeds are not known: estimates,
+/// each ring apart from the others, as their angles are in the real game.
+const SPINNER_PARTS: [(f32, f32, f32); 5] = [
+    (0.0, 128.0, 0.0),
+    (128.0, 128.0, 1.0),
+    (256.0, 128.0, -1.6),
+    (384.0, 128.0, 2.4),
+    (512.0, 64.0, 0.0),
+];
+
+/// Set on the first load's screen, with the title the usual one would have.
+#[derive(Component)]
+pub struct Boot(String);
+
+/// A part of the first load's spinner, and how fast it turns.
+#[derive(Component)]
+pub struct BootSpin(f32);
+
+/// Puts up the first load's screen: black until its picture is decoded.
+pub fn spawn_boot(commands: &mut Commands, camera: Entity, title: String) -> Entity {
+    commands
+        .spawn((
+            crate::LoadingScreen,
+            Boot(title),
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::BLACK),
+            GlobalZIndex(900),
+        ))
+        .id()
+}
+
+/// Puts the key art and its spinner into the first load's screen once they
+/// are decoded, whole and centred in the window: a window of another shape
+/// shows black beside it, so the art's own frame and logos are never cut.
+/// Art that does not read gives way to the usual screen.
+pub fn dress_boot(
+    mut commands: Commands,
+    screens: Query<(Entity, &Boot, &UiTargetCamera), Without<Dressed>>,
+    mut images: ResMut<Assets<Image>>,
+    mut shown: Local<Option<(Handle<Image>, Option<Handle<Image>>)>>,
+    windows: Query<&Window>,
+    ui_scale: Res<UiScale>,
+) {
+    if screens.is_empty() {
+        return;
+    }
+    let Some(art) = BOOT_ART.get() else { return };
+    if shown.is_none()
+        && let Some(art) = art.lock().ok().and_then(|mut a| a.take())
+    {
+        *shown = Some((images.add(art.picture), art.spinner.map(|s| images.add(s))));
+    }
+    for (screen, boot, camera) in &screens {
+        let Some((picture, spinner)) = shown.as_ref() else {
+            boot_over();
+            commands.entity(screen).despawn();
+            crate::area_stream::spawn_usual_screen(&mut commands, camera.0, boot.0.clone());
+            continue;
+        };
+        commands
+            .entity(screen)
+            .insert(Dressed)
+            .with_children(|parent| {
+                parent
+                    .spawn((
+                        ImageNode::new(picture.clone()),
+                        art_node(&windows, &ui_scale),
+                        BootPicture,
+                    ))
+                    .with_children(|art| {
+                        let Some(spinner) = spinner else { return };
+                        for (x, size, turn) in SPINNER_PARTS {
+                            art.spawn((
+                                ImageNode::new(spinner.clone()).with_rect(Rect::new(
+                                    x,
+                                    0.0,
+                                    x + size,
+                                    size,
+                                )),
+                                spinner_node(size),
+                                UiTransform::default(),
+                                BootSpin(turn),
+                            ));
+                        }
+                    });
+            });
+    }
+}
+
+/// The first load's picture, which follows the window's size.
+#[derive(Component)]
+pub struct BootPicture;
+
+/// The largest 16:9 box the window holds, in the interface's units.
+fn art_node(windows: &Query<&Window>, ui_scale: &UiScale) -> Node {
+    let (w, h) = windows
+        .iter()
+        .next()
+        .map_or((1920.0, 1080.0), |w| (w.width(), w.height()));
+    let (w, h) = art_size(w, h);
+    let scale = ui_scale.0.max(0.1);
+    Node {
+        width: Val::Px(w / scale),
+        height: Val::Px(h / scale),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+fn art_size(w: f32, h: f32) -> (f32, f32) {
+    let h = h.min(w * 9.0 / 16.0);
+    (h * 16.0 / 9.0, h)
+}
+
+/// Where a spinner part goes on the picture, as shares of it.
+fn spinner_node(size: f32) -> Node {
+    let width = BOOT_HEIGHT * 16.0 / 9.0;
+    Node {
+        position_type: PositionType::Absolute,
+        right: Val::Percent((BOOT_SPINNER_AT.0 - size / 2.0) / width * 100.0),
+        bottom: Val::Percent((BOOT_SPINNER_AT.1 - size / 2.0) / BOOT_HEIGHT * 100.0),
+        width: Val::Percent(size / width * 100.0),
+        height: Val::Percent(size / BOOT_HEIGHT * 100.0),
+        ..default()
+    }
+}
+
+/// Turns the first load's spinner and keeps its picture fitted to the
+/// window.
+pub fn animate_boot(
+    time: Res<Time>,
+    mut parts: Query<(&mut UiTransform, &BootSpin)>,
+    mut pictures: Query<&mut Node, With<BootPicture>>,
+    windows: Query<&Window>,
+    ui_scale: Res<UiScale>,
+) {
+    for (mut transform, spin) in &mut parts {
+        if spin.0 != 0.0 {
+            transform.rotation *= Rot2::radians(time.delta_secs() * spin.0);
+        }
+    }
+    for mut node in &mut pictures {
+        let want = art_node(&windows, &ui_scale);
+        if node.width != want.width || node.height != want.height {
+            *node = want;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,5 +741,56 @@ mod tests {
                 "{file}: {rect:?} is outside it"
             );
         }
+    }
+
+    /// With no picture, or one that does not read, there is no art and the
+    /// usual screen shows.
+    #[test]
+    fn a_missing_or_broken_picture_is_no_art() {
+        let dir = std::env::temp_dir().join(format!("oh-boot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(boot_art(&dir).is_err());
+        std::fs::write(dir.join(BOOT_PICTURE), b"not a picture").unwrap();
+        assert!(boot_art(&dir).is_err());
+        // A picture alone does: it is shown with no spinner.
+        image::RgbImage::from_pixel(32, 18, image::Rgb([200, 100, 50]))
+            .save(dir.join(BOOT_PICTURE))
+            .unwrap();
+        let art = boot_art(&dir).expect("a picture that reads");
+        assert!(art.spinner.is_none());
+        assert!(art.picture.texture_descriptor.mip_level_count > 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The key art is the run's first load's only; with it decoded or not,
+    /// a screen put up after that load is the usual one.
+    #[test]
+    fn only_the_first_load_shows_the_key_art() {
+        fn put_up(world: &mut World) -> Entity {
+            let camera = world.spawn_empty().id();
+            let screen = crate::area_stream::spawn_loading_screen(
+                &mut world.commands(),
+                camera,
+                "Loading Tython...".into(),
+            );
+            world.flush();
+            screen
+        }
+        let mut world = World::new();
+        BOOTING.store(true, Ordering::Relaxed);
+        let first = put_up(&mut world);
+        assert!(world.entity(first).contains::<Boot>());
+        boot_over();
+        let later = put_up(&mut world);
+        assert!(world.entity(later).contains::<crate::LoadingScreen>());
+        assert!(!world.entity(later).contains::<Boot>());
+        assert!(world.entity(later).contains::<Children>());
+    }
+
+    #[test]
+    fn the_key_art_is_never_stretched() {
+        assert_eq!(art_size(1920.0, 1080.0), (1920.0, 1080.0));
+        assert_eq!(art_size(2560.0, 1080.0), (1920.0, 1080.0));
+        assert_eq!(art_size(1600.0, 1200.0), (1600.0, 900.0));
     }
 }

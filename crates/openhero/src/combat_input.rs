@@ -4108,6 +4108,7 @@ pub(crate) fn sync(
         fov = shot_fov;
     } else if let Ok(mut c) = camera.single_mut() {
         *c = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        fov = crate::charselect::lens();
     }
     if let Ok(mut p) = projection.single_mut() {
         set_fov(&mut p, fov);
