@@ -12,6 +12,7 @@ tor_vfs.workspace = true
 fmt_swtor.workspace = true
 # The models, the material library and the skeleton, without a window.
 swtor_world.workspace = true
+glam.workspace = true
 # The settings folder OpenHero already uses, for the last save's folder.
 input.workspace = true
 store.workspace = true

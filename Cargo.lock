@@ -4104,6 +4104,7 @@ dependencies = [
  "eframe",
  "egui_glow",
  "fmt_swtor",
+ "glam 0.32.1",
  "input",
  "store",
  "swtor_world",

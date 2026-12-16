@@ -16,6 +16,8 @@
 //! - [`settings`] remembers the folder the last save went to.
 //! - [`zipw`] is the zip those files go in.
 
+pub mod anim;
+pub mod designer_state;
 pub mod gl;
 pub mod manager;
 pub mod modpkg;
@@ -24,6 +26,8 @@ pub mod preview;
 pub mod record;
 pub mod scene;
 pub mod settings;
+pub mod shaders;
 pub mod thumbcache;
 pub mod thumbs;
+pub mod url;
 pub mod zipw;

@@ -10,7 +10,7 @@
 //! frame.
 
 use eframe::egui::{Color32, ColorImage};
-use swtor_world::materials::Library;
+use swtor_world::materials::{Dye, Library, Maps};
 use tor_vfs::Install;
 
 use crate::scene::{self, Look, Piece, Texture};
@@ -65,6 +65,103 @@ pub fn image_at(
     };
     let pieces = scene::pieces_with(&model, "", &mut look_for);
     (!pieces.is_empty()).then(|| draw(&pieces))
+}
+
+/// Renders a thumbnail of a model with an optional [`Dye`] applied (for armor
+/// sets and dyed piece previews in the Outfit Designer browser).
+pub fn image_dyed(
+    install: &Install,
+    mesh: &str,
+    material: Option<&str>,
+    overrides: &[(i32, String)],
+    dye: Option<Dye>,
+    library: &mut Library,
+    cap: u32,
+) -> Option<ColorImage> {
+    let model = scene::read_model(install, mesh).ok()?;
+    let mut look_for = |group: Option<u32>| -> Look {
+        let Some(path) = scene::chosen_material(group, overrides, material) else {
+            return Look::default();
+        };
+        let Some(resolved) = library.capped_maps_dyed(install, path, cap, Maps::All, dye) else {
+            return Look::default();
+        };
+        Look {
+            texture: resolved.diffuse.clone(),
+            normal: resolved.normal.clone(),
+            roughness: resolved.roughness.clone(),
+            cut: match resolved.alpha {
+                swtor_world::materials::Alpha::Mask(cut) => Some(cut),
+                _ => None,
+            },
+            blended: resolved.alpha == swtor_world::materials::Alpha::Blend,
+            two_sided: resolved.two_sided,
+            unlit: resolved.unlit,
+        }
+    };
+    let pieces = scene::pieces_with(&model, "", &mut look_for);
+    (!pieces.is_empty()).then(|| draw(&pieces))
+}
+
+/// Renders a crisp split-diagonal dye swatch image (`side` x `side`) showing
+/// `primary` (upper-left) and `secondary` (lower-right) sRGB colors.
+pub fn dye_swatch(primary: [u8; 3], secondary: [u8; 3], side: usize) -> ColorImage {
+    let side = side.max(4);
+    let mut pixels = vec![BACKGROUND; side * side];
+    let pri = Color32::from_rgb(primary[0], primary[1], primary[2]);
+    let sec = Color32::from_rgb(secondary[0], secondary[1], secondary[2]);
+    let border = Color32::from_rgb(58, 62, 70);
+    for y in 0..side {
+        for x in 0..side {
+            let at = y * side + x;
+            if x == 0 || y == 0 || x + 1 == side || y + 1 == side {
+                pixels[at] = border;
+            } else if x + y < side {
+                pixels[at] = pri;
+            } else {
+                pixels[at] = sec;
+            }
+        }
+    }
+    ColorImage::new([side, side], pixels)
+}
+
+/// Renders a glowing lightsaber crystal swatch (`side` x `side`) with an inner
+/// `core` beam and outer `glow` aura over a dark backdrop.
+pub fn crystal_swatch(core: [u8; 3], glow: [u8; 3], side: usize) -> ColorImage {
+    let side = side.max(4);
+    let mut pixels = vec![BACKGROUND; side * side];
+    let border = Color32::from_rgb(58, 62, 70);
+    let inv_half = 2.0 / side as f32;
+    for y in 0..side {
+        for x in 0..side {
+            let at = y * side + x;
+            if x == 0 || y == 0 || x + 1 == side || y + 1 == side {
+                pixels[at] = border;
+                continue;
+            }
+            let nx = x as f32 * inv_half - 1.0;
+            let ny = y as f32 * inv_half - 1.0;
+            let dist = ((nx - ny) * std::f32::consts::FRAC_1_SQRT_2).abs();
+            let along = ((nx + ny) * std::f32::consts::FRAC_1_SQRT_2).abs();
+            let tip = (1.0 - (along - 0.55).max(0.0) * 3.0).clamp(0.0, 1.0);
+            let core_w = ((1.0 - dist / 0.14).clamp(0.0, 1.0)).powf(1.5) * tip;
+            let glow_w = ((1.0 - dist / 0.65).clamp(0.0, 1.0)).powf(2.0) * tip;
+            let mix_ch = |bg: u8, g: u8, c: u8| -> u8 {
+                let b = f32::from(bg);
+                let g = f32::from(g);
+                let c = f32::from(c);
+                let v = b * (1.0 - glow_w) + g * glow_w;
+                (v * (1.0 - core_w) + c * core_w).clamp(0.0, 255.0) as u8
+            };
+            pixels[at] = Color32::from_rgb(
+                mix_ch(BACKGROUND.r(), glow[0], core[0]),
+                mix_ch(BACKGROUND.g(), glow[1], core[1]),
+                mix_ch(BACKGROUND.b(), glow[2], core[2]),
+            );
+        }
+    }
+    ColorImage::new([side, side], pixels)
 }
 
 /// The picture of a model already read: the pieces in metres, turned and
@@ -339,5 +436,18 @@ mod tests {
         assert_eq!(shade(1.0, 2.0), 255);
         assert_eq!(shade(0.0, 2.0), 0);
         assert_eq!(shade(0.5, 1.0), 127);
+    }
+
+    #[test]
+    fn dye_and_crystal_swatches_render_expected_colors() {
+        let dye = dye_swatch([220, 20, 20], [15, 15, 18], 32);
+        assert_eq!(dye.size, [32, 32]);
+        assert_eq!(dye.pixels[2 * 32 + 2], Color32::from_rgb(220, 20, 20));
+        assert_eq!(dye.pixels[29 * 32 + 29], Color32::from_rgb(15, 15, 18));
+
+        let crystal = crystal_swatch([255, 255, 255], [40, 140, 255], 32);
+        assert_eq!(crystal.size, [32, 32]);
+        let center = crystal.pixels[16 * 32 + 16];
+        assert!(center.r() > 200 && center.g() > 200 && center.b() > 200);
     }
 }
