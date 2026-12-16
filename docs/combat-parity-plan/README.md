@@ -24,6 +24,8 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 ## Progress
 
+`docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
+
 This section was last updated on 2026-12-16. At that point, 13 of the 40 work packages had been started:
 
 - 11 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3 and WP-2.4).

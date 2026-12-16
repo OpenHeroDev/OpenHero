@@ -1,0 +1,204 @@
+# Handoff: combat parity, Phase 2
+
+This note records where the combat parity work stood on 16 December 2026.
+The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
+section is `docs/combat-parity-plan/README.md`. This note says what the
+last session did, what it inferred, and what the next session should pick
+up.
+
+## Where the plan stands
+
+- All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
+  implemented.
+- In Phase 2, WP-2.1, WP-2.2, WP-2.3 and WP-2.4 are implemented. WP-2.8
+  and WP-2.9 are in progress. WP-2.5, WP-2.6 and WP-2.7 are not started.
+- No work package is verified yet. A package is verified only after it
+  has been compared with combat in the live game.
+- Of the 229 in-scope findings, 54 are resolved, 13 are in progress, 125
+  are open and 37 are blocked on the retail install.
+
+The retail install is now mounted on SSD2. Findings marked
+`blocked_ssd2` that need only the game data can be worked on now.
+Findings that need live combat logs are still blocked.
+
+## Where the truth lives
+
+The game client's executable holds almost no combat rules. A search of the
+whole decompiled client found no pushback, cooldown, alacrity or queue
+logic. The client asks the game's compiled scripts whether a character is
+casting. For Phase 2, the reference is the game data: the ability and
+effect records, their flags, their tooltip tokens and the global combat
+table. The probes below read that data.
+
+## WP-2.3: channels, pushback and shared cooldowns
+
+These changes were merged into `main` from the `combat-p2/exec` branch.
+
+### Channels
+
+- A channel runs for its whole channel time (`ablChannelingTime`). It
+  ticks once at every whole tick interval (`effTickInterval`) up to its
+  end.
+- When the sub-effects that tick also fire on apply, the channel ticks
+  once more at its start. Telekinetic Throw and Force Lightning therefore
+  hit 4 times over 3 seconds, at 0, 1, 2 and 3 seconds. Forcequake and
+  Force Storm fire on ticks only, so they hit 3 times, at 1, 2 and 3
+  seconds.
+- Each tick lands the ticking effect's full amount. The old code divided
+  the amount by the number of ticks, so channels did a third to a ninth of
+  their damage. Force Lightning's tooltip multiplies its 0.69 coefficient
+  by 4, which shows the amount is one tick's.
+- The tooltip multipliers (`ablDescriptionTokenMultiplier`) match these
+  tick counts for 45 of the 56 player channels in the install.
+
+### Cast pushback
+
+- Damage pushes a cast back only when the ability sets
+  `ablUsesSpellPushback`. The install sets it on 65 player casts, such as
+  Disturbance, Snipe, Crushing Darkness and Power Shot, and on no player
+  channel.
+- One hit pushes the cast back 500 ms, and a cast can be pushed back
+  1000 ms in all. The game's global combat table holds both numbers, as
+  `ablPushbackBase` and `ablPushbackLimit`.
+- A caster in cover is not pushed back. Taking cover, Psychic Barrier,
+  Polarity Shift, Energy Shield and Reactive Shield all set the pushback
+  stat (`STAT_abl_time_pushback_modifier_percentage`, stat 249) to 1.0.
+  The sim reads the stat as the share of each push that is taken away.
+
+### Shared cooldowns and alacrity
+
+- Using an ability also cools every ability that lists one of its shared
+  cooldown timers (`ablCooldownTimerSpecs`), for the used ability's
+  cooldown. Shiv and Veiled Strike, Backstab and Lethal Strike, Crushing
+  Darkness and Demolish, Series of Shots and Penetrating Blasts, and
+  Unload and Blazing Bolts each hold the other.
+- An ability with `ablIgnoreAlacrity` keeps its base cast, channel, global
+  cooldown, cooldown and charge recharge at any alacrity. These include
+  the 15 second rests, Force Barrier, Force Speed and the interrupts.
+
+### The ability queue
+
+- A press of an ability that is off the global cooldown, such as an
+  interrupt, now goes through the ability queue.
+- When no cast or channel is running, the press fires at once, and a
+  press already held for the global cooldown stays held.
+- During a cast or channel, the press is held if the cast ends within the
+  queue window. It fires when the cast ends, and it never waits for the
+  global cooldown.
+
+### Inferences to confirm
+
+- A shared cooldown timer has no length of its own in the data. OpenHero
+  holds the linked abilities for the used ability's cooldown.
+- The pushback stat at 1.0 is read as full immunity to pushback. A QA test
+  record named `pushback_resist` sets the same 1.0, which supports that
+  reading.
+
+### Known gaps left by WP-2.3
+
+- Two kinds of channel disagree with their tooltips. The 1.5 second
+  discipline versions of Telekinetic Throw and Force Lightning count 2
+  ticks, but their tooltips say 4. Force Choke and Force Stasis tick on
+  their 4 second stun effect, and their tooltips say 3.
+- The sim never speeds aura durations or ticks up with alacrity. The
+  effect flag `effIgnoreAlacrity` therefore has nothing to switch off yet.
+  Finding `AE-D04` stays in progress for that reason.
+- A talent that shortens one ability's cooldown (`move_cooldown`) does not
+  shorten the cooldowns it holds on linked abilities.
+- A discipline's kit holds both the base ability and the discipline's
+  replacement, such as both Shiv and Veiled Strike. The shared timers keep
+  them consistent, but the bar should show only the replacement. WP-3.3
+  covers loading discipline packages properly.
+- Finding `AE-U02` stays in progress. The data answers the tick rule, but
+  live combat logs have not confirmed the server's tick offsets.
+
+### How it was checked
+
+- The unit tests for `sim`, `swtor_prep`, `play`, `fmt_swtor`,
+  `swtor_world` and `openhero` pass. New tests cover full-length channels,
+  pushback with and without the flag, cover and the pushback stat, shared
+  cooldown groups, and abilities that ignore alacrity.
+- The `swtor_world` test `live_dye_matte_black_vulcan_black_and_look_sliders`
+  fails, as it did before this work.
+- Real kits for the Sorcerer, Sage, Operative, Sniper and Mercenary were
+  built from the install with the game's own kit builder, loaded into the
+  sim, and used against a target. The traced hit times, pushback, cover
+  and shared cooldowns matched the rules above.
+
+## The probes
+
+`crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
+install. Run it with `OPENHERO_GAME_DIR` set to the install.
+
+- `--channels` lists every player channel with its tick interval, whether
+  its ticking sub-effects also fire on apply, its alacrity and pushback
+  flags, and its tooltip tokens.
+- `--pushback` counts the casts, channels and instants that set
+  `ablUsesSpellPushback`.
+- `--timers` lists the cooldown timers that more than one ability shares.
+
+Run probes under `systemd-run --user --scope -p MemoryMax=8G`. A virtual
+memory limit (`ulimit -v`) breaks opening the install, because its archive
+maps count against the limit.
+
+## What to pick up next
+
+Each remaining Phase 2 package has a worktree on its own branch. The
+branches still point at the commit before WP-2.3, so rebase each onto
+`main` before starting.
+
+### WP-2.6: projectile timing (worktree `OpenHero-p2-exec`)
+
+- `AE-D13` is open. The client's projectile timing and the sim's flights
+  are worked out separately, so a bolt's visual arrival and its hit can
+  disagree. The sim's flight should be the authority. WP-2.3 was this
+  package's only dependency.
+
+### WP-2.5: casting while moving and stun overrides (worktree `OpenHero-p2-cc`)
+
+- `AE-M04` is in progress. The flags `ablCanCastWhileMoving`,
+  `ablUseableWhileStunned` and `ablUseableWhileSilenced` are decoded, but
+  movement still breaks every channel beyond a 50 cm settle step.
+- `AE-M08` and `AC-M04` are open. Silence and pacify crowd control, and
+  the modal toggle groups, are missing.
+- `AE-D15` is open. The focus target keybind is missing.
+
+### WP-2.7: stealth and natural cover (worktree `OpenHero-p2-stealth`)
+
+- `AE-D10` is open. Every damaging ability breaks stealth, instead of only
+  the ones with `ablBreaksStealth`.
+- `AE-D11`, `AE-M06` and `AE-M07` are open. The cover rules, the world's
+  natural cover points, and stealth levels with detection are missing.
+
+### WP-2.8: Resolve and knockdowns (worktree `OpenHero-p2-auras`)
+
+- `AC-D08` is in progress. The knockback distance is still an estimate of
+  4 meters for each point of momentum.
+- `AC-D09` is open. The old slow and stun fields still exist beside the
+  aura system.
+- `AC-D15` is open. The optional action-style block and stagger rules
+  have not been reviewed.
+
+### WP-2.9: auras and Guard (worktree `OpenHero-p2-auras`)
+
+- `AC-D04` is in progress. Guard's damage split does not tell PvE from
+  PvP.
+- `AC-M09` is in progress. Guard has no tether line between the guard and
+  the ward.
+- `AC-D06`, `AC-D07` and `AC-M10` are open. Damage over time still guesses
+  its damage type, absorb shields still estimate their size, and effects
+  over time do not follow the caster's stat changes.
+
+## Building from a worktree
+
+- Build and test into main's build folder, so the outside crates are
+  reused: inside the `kjk-dev` container, set `CARGO_TARGET_DIR` to main's
+  `target-box`.
+- Building the `openhero` crate from a worktree recompiles the vendored
+  Ruffle crates once, which takes about 6 minutes. It does not recompile
+  Bevy.
+- The compiler crashed with segmentation faults several times on this
+  machine during this work. Build with 4 jobs and a larger stack
+  (`RUST_MIN_STACK=33554432`), and retry a crashed build. If a later build
+  reports that new items are missing from a crate, touch that crate's
+  sources and build again.
