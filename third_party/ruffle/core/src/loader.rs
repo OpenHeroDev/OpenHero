@@ -2212,6 +2212,12 @@ impl<'gc> MovieLoader<'gc> {
                 {
                     mc.run_frame_avm1(uc);
                     mc.base().set_skip_next_enter_frame(true);
+                    // What that frame queued has run by then too: a tab bar
+                    // gets its listeners in that handler, and only its
+                    // constructor makes it able to take them, and the map
+                    // listens to its instance list there, whose `onLoad`
+                    // reports a change it must not hear.
+                    Player::run_actions(uc);
                 }
                 if let Some(broadcaster) = broadcaster {
                     Avm1::run_stack_frame_for_method(
@@ -3009,7 +3015,8 @@ pub fn upload_file<'gc>(
     })
 }
 
-/// When set, a movie loaded into an AVM1 clip runs its first frame before
+/// When set, a movie loaded into an AVM1 clip runs its first frame, with its
+/// children's constructors, `onLoad`s and frame scripts, before
 /// `onLoadComplete` is broadcast, as Scaleform does. Off by default, which is
 /// Flash Player's order.
 pub static SCALEFORM_LOAD_ORDER: std::sync::atomic::AtomicBool =
@@ -3078,3 +3085,7 @@ pub static SCALEFORM_MULTIPLY_TINT: std::sync::Mutex<Option<[f32; 3]>> =
 /// [`SCALEFORM_MULTIPLY_TINT`] when it is done.
 pub static SCALEFORM_MULTIPLY_PENDING: std::sync::Mutex<Option<[f32; 3]>> =
     std::sync::Mutex::new(None);
+
+#[cfg(test)]
+#[path = "loader_tests.rs"]
+mod tests;

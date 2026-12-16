@@ -13,7 +13,7 @@ The copy was taken from Ruffle's `master` branch at commit `7c5551fc`, dated 1 D
 Each change is marked "OpenHero patch" in the code.
 
 - **Local imports load at once.** A movie that imports symbols from a local movie loads that movie immediately and preloads it to the end (`core/src/display_object/movie_clip.rs`). Flash Player and Scaleform behave this way for movies on disk. SWTOR's interface attaches imported symbols in `onLoadInit`, so they must exist by then.
-- **Scaleform load order.** When `loader::SCALEFORM_LOAD_ORDER` is set, a movie loaded into an ActionScript 2 clip builds its first frame before `onLoadComplete` is broadcast (`core/src/loader.rs`). SWTOR's windows look up their child clips by name in that handler.
+- **Scaleform load order.** When `loader::SCALEFORM_LOAD_ORDER` is set, a movie loaded into an ActionScript 2 clip builds its first frame, and runs its children's constructors, `onLoad`s and frame scripts, before `onLoadComplete` is broadcast (`core/src/loader.rs`). SWTOR's windows look up their child clips by name in that handler and add their listeners to them.
 - **Text translator.** `external::TEXT_TRANSLATOR` lets the host replace text when a text field is set, as Scaleform's Translator does (`core/src/display_object/edit_text.rs`). SWTOR writes keys such as `loc:5:targetbar` this way.
 - **Host-served files.** `backend::navigator::LOCAL_FILES` lets the host supply the bytes of a local file, so movies come straight from the game's archives.
 - **Host calls into ActionScript.** `external::call_avm1_path`, `set_avm1_path`, `get_avm1_path` and `dump_display_tree` let the host call a movie's functions and set its variables, as Scaleform's Invoke and SetVariable do.
