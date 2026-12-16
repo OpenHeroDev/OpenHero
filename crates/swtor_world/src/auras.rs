@@ -819,7 +819,9 @@ impl Build<'_> {
                 known::ACTION_DAMAGE | known::ACTION_WEAPON_DAMAGE => {
                     let share = match self.caster.attacker {
                         crate::combat::Attacker::Player => crate::combat::PLAYER_WEAPON_SHARE,
-                        crate::combat::Attacker::Rank(_) => crate::combat::NPC_WEAPON_SHARE,
+                        crate::combat::Attacker::Rank(_) | crate::combat::Attacker::Toughness(_) => {
+                            crate::combat::NPC_WEAPON_SHARE
+                        }
                     };
                     if let Ok(w) = crate::combat::worked_action(
                         self.a,
@@ -1025,7 +1027,9 @@ impl Build<'_> {
         let level = crate::combat::read_level(a, caster.level);
         let share = match caster.attacker {
             crate::combat::Attacker::Player => crate::combat::PLAYER_WEAPON_SHARE,
-            crate::combat::Attacker::Rank(_) => crate::combat::NPC_WEAPON_SHARE,
+            crate::combat::Attacker::Rank(_) | crate::combat::Attacker::Toughness(_) => {
+                            crate::combat::NPC_WEAPON_SHARE
+                        }
         };
         let standard_healing = tables.at(Kind::Healing, key, level).unwrap_or(0) as f32;
         for (s, ok) in r.subs.iter().zip(runs(&r.subs, &a.known_abilities)) {

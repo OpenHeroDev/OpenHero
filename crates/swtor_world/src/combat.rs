@@ -357,6 +357,9 @@ pub fn ability_level(name: &str) -> Option<i64> {
 pub enum Attacker {
     Player,
     Rank(NpcRank),
+    /// An enemy by its record's own toughness value (`cbtToughness`),
+    /// which is its table key (see [`Keys::key`]).
+    Toughness(i64),
 }
 
 /// Which standard-damage table key each kind of attacker uses.
@@ -389,6 +392,15 @@ impl Keys {
         match attacker {
             Attacker::Player => self.player,
             Attacker::Rank(rank) => self.ranks[rank as usize],
+            // An enemy reads the row of its own toughness, as the emulator
+            // (swtor-dx12-emu) does. Toughness 12 to 14 have no row and
+            // read the raid boss row, 6. A toughness the tables do not hold
+            // reads the standard row, 3.
+            Attacker::Toughness(t) => match t {
+                2..=11 => t,
+                12..=14 => 6,
+                _ => 3,
+            },
         }
     }
 
@@ -714,7 +726,7 @@ pub fn damage_with_weapon(
 ) -> Result<Worked, String> {
     let share = match attacker {
         Attacker::Player => PLAYER_WEAPON_SHARE,
-        Attacker::Rank(_) => NPC_WEAPON_SHARE,
+        Attacker::Rank(_) | Attacker::Toughness(_) => NPC_WEAPON_SHARE,
     };
     worked_with(
         a,
@@ -939,7 +951,7 @@ pub fn definition(
         // target, each rolled on its own (Slash, Cyclone Slash).
         let share = match caster.attacker {
             Attacker::Player => PLAYER_WEAPON_SHARE,
-            Attacker::Rank(_) => NPC_WEAPON_SHARE,
+            Attacker::Rank(_) | Attacker::Toughness(_) => NPC_WEAPON_SHARE,
         };
         let key = keys.key(caster.attacker);
         let level = read_level(a, caster.level);

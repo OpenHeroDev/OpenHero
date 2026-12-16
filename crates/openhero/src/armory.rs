@@ -2866,12 +2866,6 @@ pub(crate) fn spawn_enemy(
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
     unit.own_damage = own_damage(&kit);
-    // The avoidance the install gives a fighter, from its own shield table
-    // rather than the sim's default.
-    if let Some(row) = armory.tables.shield.first() {
-        unit.stats.defence = (row.melee_chance * 1000.0).round() as i32;
-        unit.stats.resist = (row.force_chance * 1000.0).round() as i32;
-    }
     unit.speed = 12;
     let mut brain = sim::ai::Brain::swtor(
         sim_at,
@@ -3128,10 +3122,6 @@ pub(crate) fn arm_area_enemies(
                 let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
                 let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, true);
                 unit.own_damage = own_damage(&spec.fight.kit);
-                if let Some(row) = armory.tables.shield.first() {
-                    unit.stats.defence = (row.melee_chance * 1000.0).round() as i32;
-                    unit.stats.resist = (row.force_chance * 1000.0).round() as i32;
-                }
                 unit.stats.armour = spec.fight.armour;
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
@@ -4311,6 +4301,26 @@ mod script_selection_tests {
         ));
         let prep = prepare_arm(install.clone(), catalog.clone(), 0, String::new(), Some(10));
         let armory = &prep.armory;
+        // The practice foes, built from their real records.
+        let mut foes: Vec<_> = armory.foes.iter().collect();
+        foes.sort_by_key(|(name, _)| name.as_str());
+        for (name, (fight, _)) in foes.iter().take(8) {
+            let strongest = fight
+                .kit
+                .abilities
+                .iter()
+                .map(|(d, n)| (d.damage, n.as_str()))
+                .max();
+            eprintln!(
+                "foe {name}: level {}, toughness {}, rank {:?}, health {}, armour {}, hardest hit {:?}",
+                fight.level,
+                fight.toughness,
+                fight.rank,
+                fight.max_hp / 100,
+                fight.armour,
+                strongest.map(|(d, n)| (d / 100, n))
+            );
+        }
         let mut g = crate::new_game(false);
         for level in [10u8, 75] {
             arm_player(&mut g, armory, &install, 0, "", Some(level));

@@ -97,11 +97,11 @@ impl Stats {
         bonus_healing: 0,
     };
 
-    /// A standard enemy: 100% accuracy and the install's own avoidance,
-    /// 5% against a weapon attack and 5% against a tech or Force one. Both
-    /// come from the client rather than from a guess: `cbtMeleeChance`,
-    /// `cbtRangeChance`, `cbtTechChance` and `cbtForceChance` in
-    /// `cbtShieldPerLevel` hold 0.05 at every level and every shield tier.
+    /// A standard enemy: 100% accuracy, 5% defense against a weapon attack
+    /// and 5% resistance against a tech or Force one. The emulator
+    /// (swtor-dx12-emu) captured live enemies with 5% or 10% melee and
+    /// ranged defense; 5% is the lower of the two ([verify] per enemy). No
+    /// enemy capture shows Force or tech resistance, so 5% there is a guess.
     /// No NPC record names a shield, so the shield chance stays 0 here, and
     /// nothing in the install carries a crit chance for an NPC.
     pub const STANDARD_ENEMY: Stats = Stats {

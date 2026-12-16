@@ -282,9 +282,9 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
                 &arsenal::player_ratings(level, [], 0.0),
             );
             println!(
-                "key {player_key} level {level}: sheet health {:.0}, practice health {}, standard healing {:?}, bonus damage {:.1}, crit {:.2}%, surge {:.2}%",
+                "key {player_key} level {level}: sheet health {:.0}, standard enemy health {}, standard healing {:?}, bonus damage {:.1}, crit {:.2}%, surge {:.2}%",
                 s.max_health,
-                arsenal::player_health(&tables, &keys, &practice, level),
+                arsenal::npc_base_health(&tables, &keys, &practice, level),
                 tables.at(swtor_world::combat::Kind::Healing, player_key, i64::from(level)),
                 s.bonus_damage,
                 s.crit_percent,
@@ -292,7 +292,7 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
             );
         }
     }
-    for key in [3, 7, 10] {
+    for key in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
         let row: Vec<_> = [10i64, 50, 75, 80]
             .iter()
             .map(|l| tables.at(swtor_world::combat::Kind::Damage, key, *l))

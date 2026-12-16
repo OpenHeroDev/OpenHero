@@ -141,6 +141,9 @@ pub fn rank_of_toughness(toughness: Option<i64>) -> NpcRank {
         3 => NpcRank::Standard,
         4 => NpcRank::Strong,
         5 => NpcRank::Elite,
+        // The player and companion toughness values: the emulator gives an
+        // enemy with one of them a standard enemy's health.
+        7 | 8 => NpcRank::Standard,
         6..=10 => NpcRank::Champion,
         _ => NpcRank::Boss,
     }
@@ -913,45 +916,6 @@ pub fn npc_level(record: &known::Npc, practice: &Practice) -> u8 {
     level.clamp(1, i64::from(MAX_LEVEL)) as u8
 }
 
-/// A player character's share of the standard health of their level, up to
-/// level 50: the original game's balance, where a fresh level-50 character
-/// had about four times a standard enemy's health (an estimate; the game
-/// keeps player health on its servers).
-pub const PLAYER_HEALTH_SHARE_LOW: f32 = 4.0;
-
-/// The level up to which [`PLAYER_HEALTH_SHARE_LOW`] holds. Past it the share
-/// eases toward the practice level's measured health, which sits near one
-/// standard health (52,295 against the table's 52,906 at level 75).
-pub const PLAYER_HEALTH_SHARE_LOW_UNTIL: u8 = 50;
-
-/// A player character's maximum health at `level`, in whole points: the
-/// standard health the install's table gives that level (the standard-rank
-/// row, as an enemy's), times the player's share of it. The share is
-/// [`PLAYER_HEALTH_SHARE_LOW`] up to [`PLAYER_HEALTH_SHARE_LOW_UNTIL`], the
-/// practice file's measured health at its own level from there on, and in
-/// between it moves from one to the other in step with the level. With no
-/// table, the practice file's health.
-pub fn player_health(tables: &Tables, keys: &Keys, practice: &Practice, level: u8) -> i64 {
-    let standard = |level: u8| {
-        tables.at(
-            combat::Kind::Damage,
-            keys.key(Attacker::Rank(NpcRank::Standard)),
-            i64::from(level.clamp(1, MAX_LEVEL)),
-        )
-    };
-    let (Some(here), Some(anchor)) = (standard(level), standard(practice.level)) else {
-        return practice.player_health;
-    };
-    let high = practice.player_health as f32 / anchor.max(1) as f32;
-    let (low_until, top) = (
-        f32::from(PLAYER_HEALTH_SHARE_LOW_UNTIL),
-        f32::from(practice.level.max(PLAYER_HEALTH_SHARE_LOW_UNTIL + 1)),
-    );
-    let t = ((f32::from(level) - low_until) / (top - low_until)).clamp(0.0, 1.0);
-    let share = PLAYER_HEALTH_SHARE_LOW + (high - PLAYER_HEALTH_SHARE_LOW) * t;
-    ((here as f32 * share).round() as i64).max(1)
-}
-
 /// A player character's own ratings before any gear, by level. These are
 /// server-side numbers the game data does not hold; the emulator
 /// (swtor-dx12-emu) records them from the live game: Endurance 45 + 3.6
@@ -1029,13 +993,49 @@ pub fn player_sheet(
     )
 }
 
-/// An NPC's maximum health from the game's own numbers: the standard
-/// health its level has in the install's table (the standard-rank row),
-/// times its rank's share of that, rounded to 5 the way the client's health
-/// field reads.
-///
-/// The practice file's base health is the fallback, for a level the table
-/// does not reach and for an install with no table.
+/// A standard enemy's health at levels 1 to 10. The emulator
+/// (swtor-dx12-emu) measured these as the median health of standard enemies
+/// in a live capture of 222 kills, and the rank factors in the practice
+/// settings reproduce its weak, strong, elite and boss samples.
+const NPC_STANDARD_HEALTH_1_TO_10: [f32; 10] = [
+    75.0, 88.0, 100.0, 115.0, 130.0, 158.0, 165.0, 230.0, 355.0, 450.0,
+];
+/// Above level 10, a standard enemy has this share of the player's base
+/// health row: 450 ÷ 1,270 at level 10, falling evenly to 0.22 at level 50
+/// and flat after it. The emulator uses this as an interim curve, because
+/// its capture has no enemy above level 10 ([verify]).
+const NPC_HEALTH_SHARE_AT_10: f32 = 450.0 / 1_270.0;
+const NPC_HEALTH_SHARE_FROM_50: f32 = 0.22;
+
+/// A standard enemy's health at `level`, before its rank: the measured
+/// health up to level 10, then the player's base health row (standard
+/// healing at the player's key) times a share that falls from 0.354 to
+/// 0.22 by level 50. It never drops from one level to the next. Without the
+/// table, the practice settings' base health stands in.
+pub fn npc_base_health(tables: &Tables, keys: &Keys, practice: &Practice, level: u8) -> i64 {
+    let level = level.clamp(1, MAX_LEVEL);
+    if let Some(h) = NPC_STANDARD_HEALTH_1_TO_10.get(usize::from(level) - 1) {
+        return *h as i64;
+    }
+    let mut best = NPC_STANDARD_HEALTH_1_TO_10[9];
+    for l in 11..=level {
+        let Some(row) = tables.at(
+            combat::Kind::Healing,
+            keys.key(Attacker::Player),
+            i64::from(l),
+        ) else {
+            return practice.npc_base_health;
+        };
+        let t = (f32::from(l - 10) / 40.0).min(1.0);
+        let share = NPC_HEALTH_SHARE_AT_10 - (NPC_HEALTH_SHARE_AT_10 - NPC_HEALTH_SHARE_FROM_50) * t;
+        best = best.max(row as f32 * share);
+    }
+    best.round() as i64
+}
+
+/// An NPC's maximum health: a standard enemy's health at its level
+/// ([`npc_base_health`]) times its rank's share of that, rounded to 5 the
+/// way the client's health field reads.
 pub fn npc_health(
     tables: &Tables,
     keys: &Keys,
@@ -1043,14 +1043,7 @@ pub fn npc_health(
     level: u8,
     rank: NpcRank,
 ) -> Centi {
-    let base = tables
-        .at(
-            combat::Kind::Damage,
-            keys.key(Attacker::Rank(NpcRank::Standard)),
-            i64::from(level),
-        )
-        .unwrap_or(practice.npc_base_health);
-    practice.health_at(base, rank)
+    practice.health_at(npc_base_health(tables, keys, practice, level), rank)
 }
 
 /// Percentage HP multiplier applied in solo Story Mode flashpoints (`100`
@@ -1111,7 +1104,7 @@ pub fn npc_fight(
     let level = npc_level(&record, practice);
     let caster = Caster {
         off_hand: None,
-        attacker: Attacker::Rank(rank),
+        attacker: Attacker::Toughness(record.toughness.unwrap_or(3)),
         level,
         bonus_damage: 0.0,
         weapon: None,
@@ -1335,10 +1328,11 @@ mod tests {
         assert_eq!(npc_level(&past, &p), MAX_LEVEL, "the tables stop at 80");
     }
 
+    /// An enemy's health follows its level and rank on the emulator's
+    /// curve, and its damage reads the table row of its own toughness.
     #[test]
-    fn an_npcs_health_is_the_installs_standard_health_for_its_level() {
-        // The install's table: a standard-rank row of 2,000 at level 20 and
-        // 4,000 at level 40.
+    fn npc_rank_and_difficulty_stat_scaling() {
+        // The player's base health row: 1,000 per level from level 11.
         let fields = Fields {
             header_ids: vec![],
             class: 0,
@@ -1346,94 +1340,58 @@ mod tests {
                 id: 1,
                 kind: 8,
                 value: Value::Map(vec![(
-                    Value::Int(3),
-                    Value::Map(vec![
-                        (Value::Int(20), Value::Int(2_000)),
-                        (Value::Int(40), Value::Int(4_000)),
-                    ]),
-                )]),
-            }],
-        };
-        let tables = Tables {
-            damage: fmt_swtor::gom::known::StandardTable::from_fields(&fields),
-            healing: Default::default(),
-            shield: Default::default(),
-            rating: Default::default(),
-            derived: Default::default(),
-            names: Default::default(),
-            weapon: Default::default(),
-            armor: Default::default(),
-        };
-        let (practice, keys) = (Practice::default(), Keys::default());
-        // The standard rank takes the whole row, a strong one 310% of it.
-        assert_eq!(
-            npc_health(&tables, &keys, &practice, 20, NpcRank::Standard),
-            200_000
-        );
-        assert_eq!(
-            npc_health(&tables, &keys, &practice, 20, NpcRank::Strong),
-            620_000
-        );
-        assert_eq!(
-            npc_health(&tables, &keys, &practice, 40, NpcRank::Standard),
-            400_000
-        );
-        // A level the table does not reach keeps the practice base.
-        assert_eq!(
-            npc_health(&tables, &keys, &practice, 5, NpcRank::Standard),
-            practice.health(NpcRank::Standard)
-        );
-    }
-
-    #[test]
-    fn a_players_health_follows_their_level() {
-        // The install's standard-rank row at the levels used here.
-        let row = [(1, 67), (50, 3_651), (60, 10_000), (75, 52_906)];
-        let fields = Fields {
-            header_ids: vec![],
-            class: 0,
-            fields: vec![Field {
-                id: 1,
-                kind: 8,
-                value: Value::Map(vec![(
-                    Value::Int(3),
+                    Value::Int(7),
                     Value::Map(
-                        row.iter()
-                            .map(|&(level, health)| (Value::Int(level), Value::Int(health)))
+                        (11..=60)
+                            .map(|l| (Value::Int(l), Value::Int(1_000 * l)))
                             .collect(),
                     ),
                 )]),
             }],
         };
         let tables = Tables {
-            damage: fmt_swtor::gom::known::StandardTable::from_fields(&fields),
-            healing: Default::default(),
-            shield: Default::default(),
-            rating: Default::default(),
-            derived: Default::default(),
-            names: Default::default(),
-            weapon: Default::default(),
-            armor: Default::default(),
+            healing: fmt_swtor::gom::known::StandardTable::from_fields(&fields),
+            ..Tables::default()
         };
         let (practice, keys) = (Practice::default(), Keys::default());
-        // Up to level 50, four standard healths.
-        assert_eq!(player_health(&tables, &keys, &practice, 1), 268);
-        assert_eq!(player_health(&tables, &keys, &practice, 50), 14_604);
-        // At the practice level, the practice file's measured health.
-        assert_eq!(player_health(&tables, &keys, &practice, 75), 52_295);
-        // In between, the share moves with the level: 40% of the way at 60.
-        assert_eq!(player_health(&tables, &keys, &practice, 60), 27_954);
-        // Between the rows, the row below.
-        assert_eq!(player_health(&tables, &keys, &practice, 5), 268);
-        // With no table, the practice health.
-        let empty = Tables {
-            damage: Default::default(),
-            ..tables
-        };
+        let health = |level, rank| npc_health(&tables, &keys, &practice, level, rank) / 100;
+        // The measured levels: 130 at level 5, an elite 6 times 230 at
+        // level 8, a boss 40 times 355 at level 9, a weak enemy 40% of 75.
+        assert_eq!(health(5, NpcRank::Standard), 130);
+        assert_eq!(health(8, NpcRank::Elite), 1_380);
+        assert_eq!(health(9, NpcRank::Boss), 14_200);
+        assert_eq!(health(1, NpcRank::Weak), 30);
+        // Level 50 is 22% of the player row's 50,000; a strong enemy 3.1
+        // times that.
+        assert_eq!(health(50, NpcRank::Standard), 11_000);
+        assert_eq!(health(50, NpcRank::Strong), 34_100);
+        // Level 30 is between: 30,000 at a share of 0.354 - 0.134 / 2.
+        let at_30 = health(30, NpcRank::Standard);
+        assert!((8_590..=8_640).contains(&at_30), "{at_30}");
+        // Never less than the level below.
+        for level in 11..60 {
+            assert!(health(level + 1, NpcRank::Standard) >= health(level, NpcRank::Standard));
+        }
+        // With no row above level 10, the practice base stands in.
+        let empty = Tables::default();
         assert_eq!(
-            player_health(&empty, &keys, &practice, 5),
-            practice.player_health
+            npc_health(&empty, &keys, &practice, 30, NpcRank::Standard),
+            practice.health(NpcRank::Standard)
         );
+        // Damage keys: an enemy's own toughness row, 12 to 14 the raid boss
+        // row, anything else the standard row.
+        let key = |t| keys.key(Attacker::Toughness(t));
+        assert_eq!(key(2), 2);
+        assert_eq!(key(5), 5);
+        assert_eq!(key(9), 9);
+        assert_eq!(key(11), 11);
+        assert_eq!(key(13), 6);
+        assert_eq!(key(1), 3);
+        assert_eq!(key(40), 3);
+        // A player or companion toughness on an enemy is a standard rank.
+        assert_eq!(rank_of_toughness(Some(7)), NpcRank::Standard);
+        assert_eq!(rank_of_toughness(Some(8)), NpcRank::Standard);
+        assert_eq!(rank_of_toughness(Some(11)), NpcRank::Boss);
     }
 
     #[test]
