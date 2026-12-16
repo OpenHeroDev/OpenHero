@@ -1086,6 +1086,137 @@ fn cover_blocks_leap_and_pull() {
 }
 
 #[test]
+fn target_rule_hostility_enforcement() {
+    let mut w = world();
+    let ally = EntityId(3);
+    w.units
+        .push(Unit::new(ally, 50_000, [0, 200, 0], false));
+    // An enemy ability refuses a friendly target.
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let ev = use_(&mut w, "t.builder");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::InvalidTarget,
+            ..
+        }
+    ));
+    // A friendly ability refuses a hostile target.
+    let mut buff = AbilityDef::instant(ability("t.buff"), 0, 400);
+    buff.target_rule = TargetRule::Friendly;
+    w.abilities.push(buff);
+    w.unit_mut(ME).unwrap().target = Some(FOE);
+    let ev = use_(&mut w, "t.buff");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::InvalidTarget,
+            ..
+        }
+    ));
+    // The same friendly ability accepts the ally.
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let ev = use_(&mut w, "t.buff");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn los_blocked_refusal() {
+    let mut w = world();
+    let mut shot = AbilityDef::instant(ability("t.shot"), 1_000, 2_000);
+    shot.flags.requires_line_of_sight = true;
+    w.abilities.push(shot);
+    w.unit_mut(FOE).unwrap().position = [0, 1_000, 0];
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| true));
+    let ev = use_(&mut w, "t.shot");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::NoLineOfSight,
+            ..
+        }
+    ));
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| false));
+    let ev = use_(&mut w, "t.shot");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn single_target_arc_check() {
+    let mut w = world();
+    let mut cleave = AbilityDef::instant(ability("t.cleave"), 1_000, 500);
+    cleave.target_arc_deg = 90;
+    w.abilities.push(cleave);
+    w.unit_mut(ME).unwrap().facing_deg = 0;
+    w.unit_mut(FOE).unwrap().position = [0, 300, 0];
+    let ev = use_(&mut w, "t.cleave");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+    run(&mut w, GCD);
+    w.unit_mut(ME).unwrap().facing_deg = 180;
+    let ev = use_(&mut w, "t.cleave");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::OutOfArc,
+            ..
+        }
+    ));
+    // The offset turns the arc from the caster's facing.
+    w.unit_mut(ME).unwrap().facing_deg = 0;
+    w.abilities
+        .iter_mut()
+        .find(|a| a.id == ability("t.cleave"))
+        .unwrap()
+        .target_arc_offset_deg = 90;
+    w.unit_mut(FOE).unwrap().position = [300, 0, 0];
+    let ev = use_(&mut w, "t.cleave");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn action_facing_honors_range_and_min_range() {
+    use crate::aura::{AuraDef, MetaMod, MetaStat, PERMANENT};
+    let mut w = world();
+    w.rules.action = true;
+    let mut jab = AbilityDef::instant(ability("t.jab"), 1_000, 400);
+    jab.min_range = 200;
+    w.abilities.push(jab);
+    let dir = [0.0, 1.0, 0.0];
+    // Inside min range: nothing is struck.
+    w.unit_mut(FOE).unwrap().position = [0, 150, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.jab"), Aim::Facing(dir)),
+        Ok(None)
+    );
+    // Inside the band: the foe is struck.
+    w.unit_mut(FOE).unwrap().position = [0, 300, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.jab"), Aim::Facing(dir)),
+        Ok(Some(FOE))
+    );
+    // A range talent extends the reach `reach_of` uses.
+    let short = AbilityDef::instant(ability("t.short"), 1_000, 200);
+    w.abilities.push(short);
+    w.unit_mut(FOE).unwrap().position = [0, 400, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.short"), Aim::Facing(dir)),
+        Ok(None)
+    );
+    let mut talent = AuraDef::new(ability("t.talent"), PERMANENT);
+    talent.meta = vec![MetaMod {
+        abilities: vec![ability("t.short")],
+        tags: vec![],
+        stat: MetaStat::Range,
+        value: 300,
+    }];
+    w.apply_aura(ME, ME, &talent);
+    assert_eq!(
+        w.check_aim(ME, ability("t.short"), Aim::Facing(dir)),
+        Ok(Some(FOE))
+    );
+}
+
+#[test]
 fn aoe_sphere_and_ground_circle_hit_multiple_targets() {
     let mut w = world();
     let foe2 = EntityId(3);

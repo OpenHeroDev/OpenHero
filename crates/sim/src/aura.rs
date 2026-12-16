@@ -479,6 +479,9 @@ pub enum Deed {
         ms: Ms,
         paced: bool,
     },
+    /// Does `then` only when every check holds at the moment it runs
+    /// (a land deed whose record's conditions depend on the moment).
+    When { checks: Vec<Check>, then: Box<Deed> },
 }
 
 /// One of an aura's reactions: when it runs, what it checks, whom its

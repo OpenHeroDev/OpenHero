@@ -343,6 +343,30 @@ pub fn toughness_checks(s: &SubEffect, who: Whom) -> Vec<Check> {
         .collect()
 }
 
+/// The runtime checks a record's own gate leaves for the sim, when the gate
+/// depends on the moment; `None` when the build rules the record out.
+fn record_gate_checks(
+    r: &EffectRecord,
+    known: &BTreeSet<u64>,
+    ability: Option<&Ability>,
+) -> Option<Vec<Check>> {
+    match r.subs.first() {
+        Some(s) if s.actions.is_empty() => match gates_with(
+            std::slice::from_ref(s),
+            known,
+            ability,
+        )
+        .into_iter()
+        .next()
+        {
+            Some(Gate::Never) => None,
+            Some(Gate::When(check)) => Some(vec![check]),
+            _ => Some(vec![]),
+        },
+        _ => Some(vec![]),
+    }
+}
+
 /// The record's gate (its first sub-effect when that holds no actions).
 fn gate_sub(r: &EffectRecord) -> Option<&SubEffect> {
     r.subs.first().filter(|s| s.actions.is_empty())
@@ -859,16 +883,25 @@ impl Build<'_> {
         // The records change an ability's cooldown and its recharge by the
         // same amount side by side (Threatening Focus); the sim keeps one
         // timer for both, so the pair moves it once.
+        fn unwrapped(d: &Deed) -> &Deed {
+            let mut d = d;
+            while let Deed::When { then, .. } = d {
+                d = then;
+            }
+            d
+        }
         let moved: Vec<(play::AbilityId, i64)> = out[from..]
             .iter()
-            .filter_map(|(_, d)| match d {
+            .filter_map(|(_, d)| match unwrapped(d) {
                 Deed::Cooldown(a, Some(ms)) => Some((*a, *ms)),
                 _ => None,
             })
             .collect();
         let mut i = from;
         while i < out.len() {
-            if matches!(&out[i].1, Deed::Recharge(a, ms) if moved.contains(&(*a, *ms))) {
+            if let Deed::Recharge(a, ms) = unwrapped(&out[i].1)
+                && moved.contains(&(*a, *ms))
+            {
                 out.remove(i);
             } else {
                 i += 1;
@@ -891,11 +924,14 @@ impl Build<'_> {
                         continue;
                     };
                     let (_, name, r) = &self.a.effect_records[j];
-                    if depth >= MAX_CALL_DEPTH
-                        || !gate_with(r, &self.a.known_abilities, Some(self.a))
-                    {
+                    if depth >= MAX_CALL_DEPTH {
                         continue;
                     }
+                    let Some(record_checks) =
+                        record_gate_checks(r, &self.a.known_abilities, Some(self.a))
+                    else {
+                        continue;
+                    };
                     let whom = if c.to_caster { Whom::Source } else { to };
                     if r.lasts() {
                         let on_self = whom != Whom::Other;
@@ -906,13 +942,34 @@ impl Build<'_> {
                     } else {
                         // A record that does its work at once: its own
                         // immediate sub-effects, where it was sent.
-                        for (inner, ok) in r.subs.iter().zip(runs_with(
-                            &r.subs,
-                            &self.a.known_abilities,
-                            Some(self.a),
-                        )) {
-                            if ok && immediate(&inner.triggers) {
-                                self.deeds(inner, whom_of(&inner.filters, whom), depth + 1, out);
+                        let gates = gates_with(&r.subs, &self.a.known_abilities, Some(self.a));
+                        for (inner, gate) in r.subs.iter().zip(gates) {
+                            if matches!(gate, Gate::Never) || !immediate(&inner.triggers) {
+                                continue;
+                            }
+                            let mut checks = record_checks.clone();
+                            if let Gate::When(check) = gate {
+                                checks.push(check);
+                            }
+                            let mut produced = Vec::new();
+                            self.deeds(
+                                inner,
+                                whom_of(&inner.filters, whom),
+                                depth + 1,
+                                &mut produced,
+                            );
+                            if checks.is_empty() {
+                                out.extend(produced);
+                            } else {
+                                for (w, d) in produced {
+                                    out.push((
+                                        w,
+                                        Deed::When {
+                                            checks: checks.clone(),
+                                            then: Box::new(d),
+                                        },
+                                    ));
+                                }
                             }
                         }
                     }
@@ -1583,35 +1640,56 @@ pub fn deeds_on_land(
     }
     let mut out = vec![];
     for (n, _, r) in records {
-        if *n < 1 || called.contains(n) || r.lasts() || !gate_with(r, &a.known_abilities, Some(a)) {
+        if *n < 1 || called.contains(n) || r.lasts() {
             continue;
         }
-        for (s, ok) in r
-            .subs
-            .iter()
-            .zip(runs_with(&r.subs, &a.known_abilities, Some(a)))
-        {
-            if ok && immediate(&s.triggers) {
-                cx.deeds(s, whom_of(&s.filters, Whom::Wearer), 0, &mut out);
+        let Some(record_checks) = record_gate_checks(r, &a.known_abilities, Some(a)) else {
+            continue;
+        };
+        let gates = gates_with(&r.subs, &a.known_abilities, Some(a));
+        for (s, gate) in r.subs.iter().zip(gates) {
+            if matches!(gate, Gate::Never) || !immediate(&s.triggers) {
+                continue;
+            }
+            let mut checks = record_checks.clone();
+            if let Gate::When(check) = gate {
+                checks.push(check);
+            }
+            let mut produced = Vec::new();
+            cx.deeds(s, whom_of(&s.filters, Whom::Wearer), 0, &mut produced);
+            if checks.is_empty() {
+                out.extend(produced);
+            } else {
+                for (whom, deed) in produced {
+                    out.push((
+                        whom,
+                        Deed::When {
+                            checks: checks.clone(),
+                            then: Box::new(deed),
+                        },
+                    ));
+                }
             }
         }
     }
     // Lasting records are `uses`'; strikes, heals and resource built are
     // the definition's.
-    out.retain(|(_, d)| {
-        matches!(
-            d,
+    fn kept(d: &Deed) -> bool {
+        match d {
+            Deed::When { then, .. } => kept(then),
             Deed::Remove(_)
-                | Deed::RemoveTagged(_)
-                | Deed::Charges { .. }
-                | Deed::Cooldown(..)
-                | Deed::CooldownShare(..)
-                | Deed::AbilityCharges(..)
-                | Deed::Recharge(..)
-                | Deed::Extend { .. }
-                | Deed::Execute(_)
-        )
-    });
+            | Deed::RemoveTagged(_)
+            | Deed::Charges { .. }
+            | Deed::Cooldown(..)
+            | Deed::CooldownShare(..)
+            | Deed::AbilityCharges(..)
+            | Deed::Recharge(..)
+            | Deed::Extend { .. }
+            | Deed::Execute(_) => true,
+            _ => false,
+        }
+    }
+    out.retain(|(_, d)| kept(d));
     out
 }
 
@@ -2412,6 +2490,44 @@ mod tests {
     /// A cooldown and a recharge change of the same amount side by side
     /// (Threatening Focus) move the sim's one timer once; a recharge change
     /// alone (Battlefield Command) still moves it.
+    #[test]
+    fn conditional_deeds_keep_runtime_checks() {
+        let mut a = bare("abl.test.deed");
+        let leap = play::rotation::ability("abl.test.leap");
+        a.ability_ids = std::sync::Arc::new([(900u64, leap)].into_iter().collect());
+        let cond = Condition {
+            key: 1,
+            kind: effect::COND_IS_DUAL_WIELDING,
+            ..Condition::default()
+        };
+        let rec = EffectRecord {
+            subs: vec![sub(
+                vec![cond],
+                vec![action(
+                    112,
+                    vec![(effect::P_ABILITY_SPEC, 900)],
+                    vec![(effect::P_META_AMOUNT, -5.0)],
+                )],
+            )],
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![(1, "abl.test.deed/1/1".into(), rec)];
+        let d = deeds_on_land(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(
+            d,
+            vec![(
+                Whom::Source,
+                Deed::When {
+                    checks: vec![Check::DualWielding {
+                        who: Whom::Wearer,
+                        negated: false,
+                    }],
+                    then: Box::new(Deed::Cooldown(leap, Some(-5_000))),
+                },
+            )]
+        );
+    }
+
     #[test]
     fn a_paired_recharge_change_moves_the_timer_once() {
         let mut a = bare("abl.test.focus");

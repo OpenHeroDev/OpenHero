@@ -227,7 +227,7 @@ pub struct Game {
 /// where the player walks.
 #[derive(Resource, Default)]
 pub struct Walk {
-    pub collision: crate::collision::Collision,
+    pub collision: std::sync::Arc<crate::collision::Collision>,
     pub body: crate::collision::Body,
     pub motion: crate::collision::Motion,
     /// Each hostile unit placed in the area walks on its own capsule, the

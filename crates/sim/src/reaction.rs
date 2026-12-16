@@ -394,6 +394,22 @@ impl World {
 
     fn perform_on(&mut self, a: &Aura, r: &Reaction, ctx: Ctx, to: EntityId) {
         for d in &r.deeds {
+            if let Deed::When { checks, then } = d {
+                let holds = checks
+                    .iter()
+                    .all(|c| self.eval_check(a.target, a.source, ctx, c, Some(a)));
+                if holds {
+                    let inner = Reaction {
+                        on: r.on,
+                        every: r.every,
+                        checks: vec![],
+                        to: r.to,
+                        deeds: vec![(**then).clone()],
+                    };
+                    self.perform_on(a, &inner, ctx, to);
+                }
+                continue;
+            }
             match d {
                 // Whoever put the aura on does what it does: the player
                 // whose passive procs, the caster whose debuff goes off.
@@ -562,6 +578,7 @@ impl World {
                     }
                     self.expire_now();
                 }
+                Deed::When { .. } => {}
             }
         }
     }

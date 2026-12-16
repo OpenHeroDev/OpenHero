@@ -375,6 +375,29 @@ fn a_damage_buff_raises_the_hit_and_shows_in_the_log() {
 
 use crate::aura::{Check, Deed, Immunity, MetaMod, MetaStat, On, PERMANENT, Reaction, Whom};
 
+#[test]
+fn conditional_land_deed_checks_runtime_state() {
+    let mut cast = AbilityDef::instant(ability("t.deed"), 0, 0);
+    cast.on_gcd = false;
+    cast.deeds = vec![(
+        Whom::Source,
+        Deed::When {
+            checks: vec![Check::DualWielding {
+                who: Whom::Source,
+                negated: false,
+            }],
+            then: Box::new(Deed::Resource(500)),
+        },
+    )];
+    let mut w = world(vec![cast]);
+    w.units[0].resource = Pool::new(0, 10_000, 0, 0);
+    use_(&mut w, ME, "t.deed");
+    assert_eq!(w.unit(ME).unwrap().resource.current, 0);
+    w.units[0].dual_wielding = true;
+    use_(&mut w, ME, "t.deed");
+    assert_eq!(w.unit(ME).unwrap().resource.current, 500);
+}
+
 fn reaction(on: On, checks: Vec<Check>, to: Whom, deeds: Vec<Deed>) -> Reaction {
     Reaction {
         on,

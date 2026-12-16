@@ -866,11 +866,12 @@ fn set_door_colliders_active(
     door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
 ) {
     if let Some(col_idx) = item.collider_index {
-        walk.collision.set_instance_active(col_idx, item.closed);
+        std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
     }
     if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
         for &col_idx in extras {
-            walk.collision.set_instance_active(col_idx, item.closed);
+            std::sync::Arc::make_mut(&mut walk.collision)
+                .set_instance_active(col_idx, item.closed);
         }
     }
 }
@@ -2876,6 +2877,23 @@ fn execute_placeable_use_ability(
     }
 }
 
+/// The area's collision as the sim's line-of-sight test: a weak handle, so
+/// the walk keeps sole ownership and can change doors without copying it.
+struct CollisionSight(std::sync::Weak<viewer::collision::Collision>);
+
+impl sim::Sight for CollisionSight {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let Some(collision) = self.0.upgrade() else {
+            return false;
+        };
+        let eye = |p: [i32; 3]| {
+            let v = viewer::to_bevy(p);
+            fmt_swtor::math::V3::new(v.x, v.y + 1.5, v.z)
+        };
+        collision.segment_blocked(eye(from), eye(to))
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step(
@@ -3059,6 +3077,11 @@ pub(crate) fn step(
             );
         }
     }
+    g.world.sight = (!walk.collision.is_empty()).then(|| {
+        sim::SightHook::new(CollisionSight(std::sync::Arc::downgrade(
+            &walk.collision,
+        )))
+    });
     g.world.step(&intents);
     let casting_or_channeling = g
         .world

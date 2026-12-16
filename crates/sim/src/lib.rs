@@ -36,6 +36,9 @@ pub mod tuning;
 
 pub use pop::{Alignment, PopArchetype, PopBehavior};
 
+use std::fmt;
+use std::sync::Arc;
+
 use play::{AbilityId, Aim, EntityId, Intent};
 use resolve::{Attack, DamageType, Outcome, Rng, Stats, Strike};
 use swtor_prep::combat::{self, Activation, Buffs, CastEvent, Caster, Centi, Ms, Pool};
@@ -209,6 +212,44 @@ pub struct Rules {
     pub action: bool,
 }
 
+/// A line-of-sight test between two sim positions, in centimetres. The
+/// viewer supplies one backed by the area's collision; a world without one
+/// treats every line as clear.
+pub trait Sight: Send + Sync {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool;
+}
+
+impl<F> Sight for F
+where
+    F: Fn([i32; 3], [i32; 3]) -> bool + Send + Sync,
+{
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self(from, to)
+    }
+}
+
+/// The sight checker on a `World`; clones share the same checker.
+#[derive(Clone)]
+pub struct SightHook(Arc<dyn Sight>);
+
+impl fmt::Debug for SightHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SightHook")
+    }
+}
+
+impl Sight for SightHook {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.0.blocked(from, to)
+    }
+}
+
+impl SightHook {
+    pub fn new(sight: impl Sight + 'static) -> Self {
+        SightHook(Arc::new(sight))
+    }
+}
+
 /// What blocking does against an ability (action style only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Defence {
@@ -364,6 +405,9 @@ pub struct AbilityFlags {
     pub useable_while_silenced: bool,
     /// Using it ends its user's stealth (`ablBreaksStealth`).
     pub breaks_stealth: bool,
+    /// Its target must be in its user's line of sight
+    /// (`ablIsLineOfSightChecked`).
+    pub requires_line_of_sight: bool,
 }
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
@@ -705,6 +749,9 @@ pub enum Refusal {
     OutOfRange,
     TooClose,
     TargetInCover,
+    InvalidTarget,
+    OutOfArc,
+    NoLineOfSight,
     InCombat,
     Cost,
     Staggered,
@@ -900,6 +947,8 @@ struct WorldScratch {
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub rules: Rules,
+    /// The area's line-of-sight test, when one is installed.
+    pub sight: Option<SightHook>,
     /// Every roll comes from here, in a fixed order: same seed and same
     /// intents, same world (`hash` includes it).
     pub rng: Rng,
@@ -1947,6 +1996,12 @@ impl World {
             if dist2(u.position, t.position) > (def.range as i64).pow(2) {
                 return Err(Refusal::OutOfRange);
             }
+            if !self.target_in_arc(u, t, def) {
+                return Err(Refusal::OutOfArc);
+            }
+            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+                return Err(Refusal::NoLineOfSight);
+            }
             return Ok(());
         }
         if def.stealth && !u.stealthed && self.in_combat(who) {
@@ -1967,6 +2022,11 @@ impl World {
                 .and_then(|t| self.unit(t))
                 .filter(|t| t.alive())
                 .ok_or(Refusal::NoTarget)?;
+            match def.target_rule {
+                TargetRule::Enemy if !u.opposes(t) => return Err(Refusal::InvalidTarget),
+                TargetRule::Friendly if u.opposes(t) => return Err(Refusal::InvalidTarget),
+                _ => {}
+            }
             let d2 = dist2(u.position, t.position);
             if d2 > (self.reach_of(who, def) as i64).pow(2) {
                 return Err(Refusal::OutOfRange);
@@ -1977,8 +2037,48 @@ impl World {
             if (def.leap || def.pull) && t.in_cover {
                 return Err(Refusal::TargetInCover);
             }
+            if t.id != who && !self.target_in_arc(u, t, def) {
+                return Err(Refusal::OutOfArc);
+            }
+            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+                return Err(Refusal::NoLineOfSight);
+            }
         }
         Ok(())
+    }
+
+    /// Whether `t` stands in the arc `def` allows in front of `u`
+    /// (`ablTargetArc`, turned by `ablTargetArcOffset`). 0 and 360 mean any
+    /// direction.
+    fn target_in_arc(&self, u: &Unit, t: &Unit, def: &AbilityDef) -> bool {
+        let arc = def.target_arc_deg;
+        if arc == 0 || arc >= 360 {
+            return true;
+        }
+        let dx = (t.position[0] - u.position[0]) as f32;
+        let dy = (t.position[1] - u.position[1]) as f32;
+        if dx == 0.0 && dy == 0.0 {
+            return true;
+        }
+        let bearing = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+        let center =
+            (u.facing_deg as f32 + f32::from(def.target_arc_offset_deg)).rem_euclid(360.0);
+        let mut rel = (bearing - center).rem_euclid(360.0);
+        if rel > 180.0 {
+            rel -= 360.0;
+        }
+        rel.abs() <= f32::from(arc) * 0.5 + 1e-3
+    }
+
+    /// Whether the world's sight checker says something blocks the line
+    /// between `who` and `target`.
+    fn sight_blocked(&self, who: EntityId, target: EntityId) -> bool {
+        let (Some(a), Some(b)) = (self.unit(who), self.unit(target)) else {
+            return false;
+        };
+        self.sight
+            .as_ref()
+            .is_some_and(|s| s.blocked(a.position, b.position))
     }
 
     /// Where an aimed ability goes: the target it would strike (`None` for
@@ -2026,7 +2126,18 @@ impl World {
                 if def.range == 0 {
                     return Ok(None);
                 }
-                Ok(self.along(who, def.range, d))
+                let reach = self.reach_of(who, def);
+                if reach <= 0 {
+                    return Ok(None);
+                }
+                let hit = self.along_with_min(who, reach, def.min_range, d);
+                if let Some(t) = hit
+                    && def.flags.requires_line_of_sight
+                    && self.sight_blocked(who, t)
+                {
+                    return Err(Refusal::NoLineOfSight);
+                }
+                Ok(hit)
             }
             Aim::Target(t) => self.check(who, ability, Some(t)).map(|_| Some(t)),
             Aim::Ground(pos) => {
@@ -2054,6 +2165,16 @@ impl World {
     /// any length) would strike within `reach`: in a wide arc for melee, a
     /// narrow line for ranged. Integer maths, so peers agree.
     pub fn along(&self, who: EntityId, reach: i32, dir: [f32; 3]) -> Option<EntityId> {
+        self.along_with_min(who, reach, 0, dir)
+    }
+
+    fn along_with_min(
+        &self,
+        who: EntityId,
+        reach: i32,
+        min_range: i32,
+        dir: [f32; 3],
+    ) -> Option<EntityId> {
         let me = self.unit(who)?;
         // The direction, flat and quantized to a length of 1000.
         let (fx, fy) = (dir[0], dir[1]);
@@ -2078,6 +2199,9 @@ impl World {
             );
             let d2 = ox * ox + oy * oy;
             if d2 > (reach as i64).pow(2) {
+                continue;
+            }
+            if min_range > 0 && d2 < (min_range as i64).pow(2) {
                 continue;
             }
             let dot = ox * dx + oy * dy; // |o| * 1000 * cos
@@ -3458,7 +3582,10 @@ impl play::rotation::View for View<'_> {
                 | Refusal::Cost
                 | Refusal::UnknownAbility
                 | Refusal::Dead
-                | Refusal::NoTarget)
+                | Refusal::NoTarget
+                | Refusal::InvalidTarget
+                | Refusal::OutOfArc
+                | Refusal::NoLineOfSight)
         )
     }
     fn in_range(&self, a: AbilityId) -> bool {
