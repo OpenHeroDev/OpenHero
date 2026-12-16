@@ -243,6 +243,10 @@ pub struct Ability {
     /// The weapon follow-ups its strike carries, record then effects
     /// (`known::follow_up_actions`): each lands after the first hit.
     pub follow_ups: Vec<Damage>,
+    /// Its off-hand weapon strikes, record then effects
+    /// (`known::off_hand_actions`): a dual-wielder lands each after the
+    /// main hand's.
+    pub off_hand: Vec<Damage>,
     /// Where its on-screen name is: a string table (`str.abl`) and an id
     /// whose variant 0 is the name. See [`english_name`].
     pub name_ref: Option<(String, u64)>,
@@ -493,6 +497,7 @@ impl Ability {
             name_ref: fmt_swtor::cnv::string_ref(&fields.fields),
             damage: effects.damage,
             follow_ups: known::follow_up_actions(&fields.fields),
+            off_hand: known::off_hand_actions(&fields.fields),
             heal: effects.heal,
             meta: known::effect_meta(&fields.fields),
             scripts: {
@@ -539,6 +544,8 @@ impl Ability {
             self.damage.extend(effects.damage);
             self.follow_ups
                 .extend(known::follow_up_actions(&fields.fields));
+            self.off_hand
+                .extend(known::off_hand_actions(&fields.fields));
             self.heal.extend(effects.heal);
             let meta = known::effect_meta(&fields.fields);
             self.controls.to_target |= meta.to_target;

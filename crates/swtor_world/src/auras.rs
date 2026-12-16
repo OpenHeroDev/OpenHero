@@ -1628,6 +1628,7 @@ mod tests {
 
     fn caster() -> Caster {
         Caster {
+            off_hand: None,
             attacker: crate::combat::Attacker::Player,
             level: 1,
             bonus_damage: 0.0,

@@ -351,7 +351,19 @@ pub struct AbilityDef {
     /// The same for each of `follow_ups`, in the same order. Empty when
     /// the follow-ups keep their fixed amounts.
     pub follow_up_formulas: Vec<DamageFormula>,
+    /// Its off-hand strikes, for a dual-wielder: each lands after the
+    /// main hand's strikes, rolls to hit [`OFF_HAND_ACCURACY_CUT`] lower,
+    /// and adds no bonus damage.
+    pub off_hand: Vec<DamageFormula>,
 }
+
+/// How much lower an off-hand strike's accuracy is, per mille. The game's
+/// dual-wield weapon kinds (lightsabers, pistols, vibroblades) carry -0.22
+/// in their weapon stats (`cbtWeaponPrototype`, stat 126).
+pub const OFF_HAND_ACCURACY_CUT: i32 = 220;
+/// The share of the off-hand weapon's damage an off-hand strike loses. The
+/// same weapon kinds carry -0.75 (stat 127, "Dual Wield Damage Penalty").
+pub const OFF_HAND_DAMAGE_CUT: f32 = 0.75;
 
 /// An ability's damage formula, kept whole so each hit works it out anew
 /// (`resolve::ability_damage`): coefficient × bonus damage + standard-health
@@ -550,6 +562,7 @@ impl AbilityDef {
             threat_change: None,
             formula: None,
             follow_up_formulas: vec![],
+            off_hand: vec![],
         }
     }
 
@@ -2676,72 +2689,115 @@ impl World {
             if !self.unit(t).is_some_and(|u| u.alive()) {
                 return;
             }
-            let mut target = self.effective_stats(t, def.attack);
-            if let Some(g) = guard {
-                target.defence += g.defence;
-            }
-            let strike = Strike {
-                attack: def.attack,
-                damage_type: def.damage_type,
-                damage: self.follow_up_amount(by, def, i, follow_up),
-                can_crit: def.can_crit,
-                periodic: false,
-            };
-            let (mut amount, critical, shielded) =
-                match resolve::resolve(strike, &attacker, &target, &mut self.rng) {
-                    Outcome::Hit {
-                        amount,
-                        critical,
-                        shielded,
-                    } => (amount, critical, shielded),
-                    Outcome::Defended => {
-                        self.events.push(Event::Defended {
-                            by,
-                            on: t,
-                            ability: def.id,
-                        });
-                        continue;
-                    }
-                    Outcome::Resisted => {
-                        self.events.push(Event::Resisted {
-                            by,
-                            on: t,
-                            ability: def.id,
-                        });
-                        continue;
-                    }
-                };
-            if let Some(g) = guard {
-                let cut = if def.attack.is_weapon() {
-                    g.weapon_cut
-                } else {
-                    g.force_cut
-                };
-                amount = amount * i64::from(1_000 - cut.clamp(0, 1_000)) / 1_000;
-            }
-            let scaled = self.aura_scaled_damage(by, t, amount, def.damage_type);
-            let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
-            let (amount, absorbed) = self.soak(t, scaled, def.attack);
-            let tu = self.unit_mut(t).unwrap();
-            if !tu.god_mode {
-                tu.hp = (tu.hp - amount).max(0);
-            }
-            if !tu.alive() {
-                tu.blocking = false;
-                tu.in_cover = false;
-            }
-            self.record_damage_threat(by, t, amount, def.threat_multiplier);
-            self.events.push(Event::Hit {
-                by,
-                on: t,
-                ability: def.id,
-                amount,
-                critical,
-                shielded,
-                absorbed,
-            });
-            self.after_hit(by, t, def.id, amount, critical);
+            let damage = self.follow_up_amount(by, def, i, follow_up);
+            self.extra_strike(by, t, def, guard, &attacker, damage);
         }
+        self.off_hand_strikes(by, t, def, guard);
+    }
+
+    /// A dual-wielder's off-hand strikes: each rolls to hit on its own, at
+    /// the off-hand accuracy penalty, whether the main hand hit or not.
+    fn off_hand_strikes(
+        &mut self,
+        by: EntityId,
+        t: EntityId,
+        def: &AbilityDef,
+        guard: Option<Guard>,
+    ) {
+        if def.off_hand.is_empty() {
+            return;
+        }
+        let attacker = self.effective_stats(by, def.attack);
+        let off_hand = Stats {
+            accuracy: attacker.accuracy - OFF_HAND_ACCURACY_CUT,
+            ..attacker
+        };
+        for f in &def.off_hand {
+            if !self.unit(t).is_some_and(|u| u.alive()) {
+                return;
+            }
+            let roll = (self.rng.next_u64() % 1001) as i32;
+            let damage = f.amount(0, roll);
+            self.extra_strike(by, t, def, guard, &off_hand, damage);
+        }
+    }
+
+    /// One strike after an ability's first hit on the same target (a
+    /// follow-up or an off-hand strike), rolled on its own.
+    fn extra_strike(
+        &mut self,
+        by: EntityId,
+        t: EntityId,
+        def: &AbilityDef,
+        guard: Option<Guard>,
+        attacker: &Stats,
+        damage: Centi,
+    ) {
+        let mut target = self.effective_stats(t, def.attack);
+        if let Some(g) = guard {
+            target.defence += g.defence;
+        }
+        let strike = Strike {
+            attack: def.attack,
+            damage_type: def.damage_type,
+            damage,
+            can_crit: def.can_crit,
+            periodic: false,
+        };
+        let (mut amount, critical, shielded) =
+            match resolve::resolve(strike, attacker, &target, &mut self.rng) {
+                Outcome::Hit {
+                    amount,
+                    critical,
+                    shielded,
+                } => (amount, critical, shielded),
+                Outcome::Defended => {
+                    self.events.push(Event::Defended {
+                        by,
+                        on: t,
+                        ability: def.id,
+                    });
+                    return;
+                }
+                Outcome::Resisted => {
+                    self.events.push(Event::Resisted {
+                        by,
+                        on: t,
+                        ability: def.id,
+                    });
+                    return;
+                }
+            };
+        if let Some(g) = guard {
+            let cut = if def.attack.is_weapon() {
+                g.weapon_cut
+            } else {
+                g.force_cut
+            };
+            amount = amount * i64::from(1_000 - cut.clamp(0, 1_000)) / 1_000;
+        }
+        let scaled = self.aura_scaled_damage(by, t, amount, def.damage_type);
+        let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
+        let (amount, absorbed) = self.soak(t, scaled, def.attack);
+        let tu = self.unit_mut(t).unwrap();
+        if !tu.god_mode {
+            tu.hp = (tu.hp - amount).max(0);
+        }
+        if !tu.alive() {
+            tu.blocking = false;
+            tu.in_cover = false;
+        }
+        self.record_damage_threat(by, t, amount, def.threat_multiplier);
+        self.events.push(Event::Hit {
+            by,
+            on: t,
+            ability: def.id,
+            amount,
+            critical,
+            shielded,
+            absorbed,
+        });
+        self.after_hit(by, t, def.id, amount, critical);
     }
 
     /// What `by` strikes `def`'s first hit for now, with the unit: its own
@@ -3062,6 +3118,8 @@ impl World {
                         ability: def.id,
                     });
                     self.after_avoided(by, t, def.id);
+                    // The off hand rolls on its own, hit or miss.
+                    self.off_hand_strikes(by, t, def, guard);
                     return;
                 }
                 Outcome::Resisted => {
@@ -3071,6 +3129,8 @@ impl World {
                         ability: def.id,
                     });
                     self.after_avoided(by, t, def.id);
+                    // The off hand rolls on its own, hit or miss.
+                    self.off_hand_strikes(by, t, def, guard);
                     return;
                 }
                 Outcome::Hit {

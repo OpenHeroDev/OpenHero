@@ -324,14 +324,15 @@ pub struct Strike {
 /// Resolves one attack. Rolls are drawn in a fixed order, only as needed.
 pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Outcome {
     if !s.periodic {
-        // Accuracy over 100% eats into the target's avoidance.
-        let over = (attacker.accuracy - 1000).max(0);
+        // The attack lands when the roll is under accuracy less avoidance:
+        // accuracy over 100% eats into the target's avoidance, and
+        // accuracy under 100% (an off-hand strike) misses more.
         let avoid = if s.attack.is_weapon() {
             target.defence
         } else {
             target.resist
         };
-        if rng.chance((avoid - over).max(0)) {
+        if rng.chance((1000 - (attacker.accuracy - avoid)).clamp(0, 1000)) {
             return if s.attack.is_weapon() {
                 Outcome::Defended
             } else {

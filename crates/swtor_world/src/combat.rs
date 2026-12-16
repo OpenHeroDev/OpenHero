@@ -783,6 +783,9 @@ pub struct Caster {
     pub bonus_damage: f32,
     /// The wielded weapon's damage range (`Tables::weapon`), if known.
     pub weapon: Option<known::WeaponDamage>,
+    /// The off-hand weapon's damage range, for a dual-wielder. Abilities
+    /// with off-hand strikes land them only when it is set.
+    pub off_hand: Option<known::WeaponDamage>,
 }
 
 /// The sim's own definition of an ability (`sim::AbilityDef`), built from the
@@ -982,6 +985,24 @@ pub fn definition(
                     )?);
                 }
             }
+        }
+    }
+    // A dual-wielder's off-hand strikes: the off-hand weapon's roll, times
+    // (1 + the strike's amount modifier), less the off-hand damage cut.
+    if let Some(w) = caster.off_hand
+        && !a.damage.is_empty()
+    {
+        for strike in &a.off_hand {
+            let scale = (1.0 + strike.amount_modifier).max(0.0) * (1.0 - sim::OFF_HAND_DAMAGE_CUT);
+            def.off_hand.push(sim::DamageFormula {
+                coefficient: 0.0,
+                share: (0.0, 0.0),
+                amount_modifier: scale - 1.0,
+                standard_health: 0.0,
+                weapon: (w.min, w.max),
+                ticks: 1,
+                percent: 100,
+            });
         }
     }
     // Its buffs and debuffs, from its effect records: they carry its stuns,
@@ -1680,6 +1701,7 @@ mod tests {
 
     fn player() -> Caster {
         Caster {
+            off_hand: None,
             attacker: Attacker::Player,
             level: 50,
             bonus_damage: 0.0,
@@ -1757,6 +1779,7 @@ mod tests {
         let (tables, _) = Tables::read(&fixture());
         let a = record("abl.fixture.hit/2/1", known::ACTION_DAMAGE, &[]);
         let caster = Caster {
+            off_hand: None,
             bonus_damage: 100.0,
             ..player()
         };

@@ -518,6 +518,7 @@ mod tests {
 
     fn player() -> Caster {
         Caster {
+            off_hand: None,
             attacker: combat::Attacker::Player,
             level: 50,
             bonus_damage: 0.0,
@@ -527,6 +528,7 @@ mod tests {
 
     fn foe() -> Caster {
         Caster {
+            off_hand: None,
             attacker: combat::Attacker::Rank(NpcRank::Standard),
             level: 50,
             bonus_damage: 0.0,

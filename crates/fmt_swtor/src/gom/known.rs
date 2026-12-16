@@ -509,7 +509,13 @@ pub struct Action {
     /// The effect tags it names (`effParam` tag sets: the keys of its
     /// tag map, each a tag's hash), as a `Dispel` or `GrantImmunity` does.
     pub tags: Vec<i64>,
+    /// Every integer-list parameter, by its key (`effIntListParams`), such
+    /// as the weapon slots a weapon strike uses ([`PARAM_WEAPON_SLOTS`]).
+    pub int_lists: Vec<(i64, Vec<i64>)>,
 }
+
+/// The map of an action's integer-list parameters (`effIntListParams`).
+pub const INT_LIST_PARAMS: u64 = 0x4000_0007_8c98_9d91;
 
 /// The map of an action's boolean parameters.
 pub const BOOL_PARAMS: u64 = 0x4000_0004_e251_d1d3;
@@ -688,17 +694,59 @@ pub fn damage_actions(fields: &[Field]) -> Vec<Damage> {
 /// after it are an alternative to the ones before it (Force Leap holds its
 /// damage twice, one on each side of it, and strikes once) ([verify]).
 pub const ACTION_BRANCH: i64 = 20;
-/// A damage action's weapon slot (1 main hand, 2 off hand).
-pub const PARAM_WEAPON_SLOT: i64 = 155;
+/// A weapon strike's fewest and most strikes (`effParam` ints 155 and 156;
+/// both 1 for one strike). The emulator reads them so.
+pub const PARAM_STRIKES_MIN: i64 = 155;
+pub const PARAM_STRIKES_MAX: i64 = 156;
+/// A weapon strike's weapon slots (`effIntListParams` key 167): `cbtSlot`
+/// values, [`SLOT_SECONDARY_MELEE`] and [`SLOT_SECONDARY_RANGED`] for an
+/// off-hand strike.
+pub const PARAM_WEAPON_SLOTS: i64 = 167;
+/// `cbtSlot_*` (`client.gom` order, from 1).
+pub const SLOT_PRIMARY_RANGED: i64 = 2;
+pub const SLOT_SECONDARY_MELEE: i64 = 3;
+pub const SLOT_SECONDARY_RANGED: i64 = 4;
+pub const SLOT_PRIMARY_MELEE: i64 = 5;
+
+impl Action {
+    /// Whether it is a weapon strike with the off-hand weapon: its one
+    /// weapon slot is a secondary one.
+    pub fn off_hand(&self) -> bool {
+        self.kind == ACTION_WEAPON_DAMAGE
+            && self
+                .int_lists
+                .iter()
+                .find(|(k, _)| *k == PARAM_WEAPON_SLOTS)
+                .is_some_and(|(_, slots)| {
+                    matches!(
+                        slots.as_slice(),
+                        [SLOT_SECONDARY_MELEE] | [SLOT_SECONDARY_RANGED]
+                    )
+                })
+    }
+}
+
+/// The off-hand weapon strikes of an effect (weapon slot secondary), as
+/// [`Damage`]: a dual-wielder strikes with these as well as the main hand.
+/// Only the amount modifier matters to one: its damage is the off-hand
+/// weapon's roll times (1 + amount modifier), less the off-hand penalty.
+pub fn off_hand_actions(fields: &[Field]) -> Vec<Damage> {
+    actions(fields)
+        .into_iter()
+        .take_while(|a| a.kind != ACTION_BRANCH)
+        .filter(Action::off_hand)
+        .map(|a| a.damage)
+        .collect()
+}
 
 /// The weapon follow-ups an effect lands after a strike: a main-hand
 /// weapon action with no coefficient and no share of its own (only an
 /// amount modifier) that comes after another damage action of the same
 /// branch, before any [`ACTION_BRANCH`]. Slash and Cyclone Slash carry one.
-/// Off-hand actions (weapon slot 2) are left out, as no off-hand weapon is
-/// wielded; other repeated damage actions are taken for alternatives, not
-/// further strikes, since the conditions that choose between them are not
-/// read ([verify]).
+/// Off-hand strikes are left out here ([`off_hand_actions`] reads them).
+/// Other repeated damage actions are taken for alternatives, not further
+/// strikes, since the conditions that choose between them are not read
+/// ([verify]).
 pub fn follow_up_actions(fields: &[Field]) -> Vec<Damage> {
     let mut out = vec![];
     let mut struck = false;
@@ -709,7 +757,7 @@ pub fn follow_up_actions(fields: &[Field]) -> Vec<Damage> {
         if action.kind != ACTION_DAMAGE && action.kind != ACTION_WEAPON_DAMAGE {
             continue;
         }
-        if action.int(PARAM_WEAPON_SLOT) == Some(2) {
+        if action.off_hand() {
             continue;
         }
         let d = action.damage;
@@ -801,6 +849,18 @@ fn collect_actions(fields: &[Field], out: &mut Vec<Action>) {
                 _ => vec![],
             },
             tags: tag_set(fields),
+            int_lists: match field(fields, INT_LIST_PARAMS) {
+                Some(Value::Map(m)) => m
+                    .iter()
+                    .filter_map(|(k, v)| match (int_value(k), v) {
+                        (Some(k), Value::List(items)) => {
+                            Some((k, items.iter().filter_map(int_value).collect()))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => vec![],
+            },
         });
     }
     for f in fields {

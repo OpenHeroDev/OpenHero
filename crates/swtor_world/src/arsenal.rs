@@ -274,6 +274,12 @@ pub fn player_weapon(
 }
 
 impl Weapon {
+    /// Whether it is a pair, one in each hand (Sentinel, Marauder,
+    /// Gunslinger, Mercenary).
+    pub fn dual(self) -> bool {
+        matches!(self, Weapon::DualLightsabers | Weapon::DualBlasterPistols)
+    }
+
     /// The weapon kind the install's weapon items name in `cbtWeaponSpec`,
     /// which keys the weapon table: read from the items themselves (a
     /// `mainhand_lightsaber` names the first, a `mainhand_polesaber` the
@@ -530,7 +536,9 @@ fn build(
     let mut def = combat::definition_from_record(a, tables, keys, caster)?;
     if let Some(Activation::Channel { ticks, .. }) = def.activation {
         def.damage /= i64::from(ticks.max(1));
-        if let Some(f) = &mut def.formula {
+        // The whole channel's damage is spread evenly over its ticks: the
+        // first hit's formula and the off-hand strikes alike.
+        for f in def.formula.iter_mut().chain(def.off_hand.iter_mut()) {
             f.ticks = ticks.max(1);
         }
     }
@@ -609,11 +617,15 @@ pub fn player_kit(
     if packages.is_empty() {
         return out;
     }
+    let weapon = player_weapon(source, tables, kit, level);
     let caster = Caster {
+        // A dual-wielder's off-hand weapon is the main hand's twin: the
+        // game's off-hand sabers and pistols share the main hand's table.
+        off_hand: weapon.filter(|_| kit.weapon.dual()),
         attacker: Attacker::Player,
         level,
         bonus_damage: 0.0,
-        weapon: player_weapon(source, tables, kit, level),
+        weapon,
     };
     let (mut read, unread) = loadout::read_packages(source, &packages);
     // The talents its packages hand over at its level (a discipline's
@@ -1017,6 +1029,7 @@ pub fn npc_fight(
     let rank = rank_of_toughness(record.toughness);
     let level = npc_level(&record, practice);
     let caster = Caster {
+        off_hand: None,
         attacker: Attacker::Rank(rank),
         level,
         bonus_damage: 0.0,

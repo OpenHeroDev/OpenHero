@@ -1595,6 +1595,7 @@ fn combat(install: &Install, spec: Option<&str>, as_json: bool, as_definition: b
         };
         if as_definition {
             let caster = numbers::Caster {
+                off_hand: None,
                 attacker: Attacker::Player,
                 level,
                 bonus_damage: bonus,

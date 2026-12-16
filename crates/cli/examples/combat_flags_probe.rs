@@ -201,12 +201,16 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
     let source = swtor_world::catalog::InstallSource { catalog, install };
     let (tables, _) = swtor_world::combat::Tables::read(&source);
     let keys = swtor_world::combat::Keys::default();
+    // A level 75 premium lightsaber in each hand.
+    let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
     let caster = swtor_world::combat::Caster {
+        off_hand: saber,
         attacker: swtor_world::combat::Attacker::Player,
         level: 75,
         bonus_damage: 0.0,
-        weapon: None,
+        weapon: saber,
     };
+    println!("saber: {saber:?}");
     for name in names {
         let fields = match catalog.fields_by_name(install, name) {
             Ok(f) => f,
@@ -232,6 +236,11 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                     d.damage_type,
                     d.attack
                 );
+                println!("    off-hand actions {:?}", a.off_hand);
+                for f in &d.off_hand {
+                    println!("    off-hand strike {}..{}", f.amount(0, 0), f.amount(0, 1000));
+                }
+                println!("    follow-ups {:?}", d.follow_ups);
                 if let Some(f) = d.formula {
                     println!(
                         "    formula {f:?}\n    at 0 bonus {}..{}, at 1000 bonus {}..{}",

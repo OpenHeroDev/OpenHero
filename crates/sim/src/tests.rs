@@ -1328,6 +1328,52 @@ fn a_follow_up_strike_lands_after_the_first() {
     assert_eq!(w.unit(FOE).unwrap().hp, 50_000 - 2_700);
 }
 
+/// A dual-wielder's off-hand strike lands after the main hand's, rolls to
+/// hit on its own at 22% less accuracy, and deals its own formula's
+/// damage: the off-hand weapon's roll times (1 + 0.08) times 25% for
+/// Slash, with no bonus damage.
+#[test]
+fn dual_wield_offhand_hit_and_damage() {
+    let mut w = world();
+    for u in &mut w.units {
+        u.stats.defence = 0;
+        u.stats.bonus_damage = 100_000;
+    }
+    w.units[1].hp = 100_000_000;
+    let mut slash = AbilityDef::instant(ability("t.slash"), 2_000, 400);
+    slash.damage_type = DamageType::Internal;
+    slash.off_hand = vec![DamageFormula {
+        coefficient: 0.0,
+        share: (0.0, 0.0),
+        amount_modifier: 1.08 * (1.0 - OFF_HAND_DAMAGE_CUT) - 1.0,
+        standard_health: 0.0,
+        weapon: (371.0, 557.0),
+        ticks: 1,
+        percent: 100,
+    }];
+    slash.cooldown = 0;
+    w.abilities.push(slash);
+    let (mut main, mut off, mut off_missed) = (0, 0, 0);
+    for _ in 0..2_000 {
+        w.units[0].gcd_until = 0;
+        for e in use_(&mut w, "t.slash") {
+            match e {
+                Event::Hit { amount, .. } if amount == 2_000 => main += 1,
+                Event::Hit { amount, .. } => {
+                    assert!((10_017..=15_039).contains(&amount), "{amount}");
+                    off += 1;
+                }
+                Event::Defended { .. } => off_missed += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(main, 2_000, "the main hand never misses at 100%");
+    assert_eq!(off + off_missed, 2_000, "one off-hand strike each time");
+    // 78% accuracy against no defence: about 22% of off-hand strikes miss.
+    assert!((340..=540).contains(&off_missed), "{off_missed}");
+}
+
 #[test]
 fn no_follow_up_strike_on_a_fallen_target() {
     let mut w = world();

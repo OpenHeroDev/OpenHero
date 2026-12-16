@@ -2611,6 +2611,7 @@ fn resolve_ability_def(
             let ability = swtor_world::abilities::Ability::from_record(abl_record, &fields)
                 .with_effects(&source);
             let caster = swtor_world::combat::Caster {
+                off_hand: None,
                 attacker: swtor_world::combat::Attacker::Player,
                 level: level.max(1),
                 bonus_damage: 0.0,
