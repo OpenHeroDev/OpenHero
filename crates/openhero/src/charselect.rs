@@ -150,13 +150,7 @@ pub(crate) struct Spot {
 }
 
 /// A class's spot in the front end's "Character Selection" area, read once
-/// from its room (`Char_Select_<room>`). SWTOR names no spot outright: each
-/// room has a design marker (`dbo_class_<class>`, a sign that only labels
-/// the room and hangs outside four of them) and the class's companion droid
-/// (C2-N2 or 2V-R8), on the room's floor or, for the Knight, in the lounge
-/// before it. The character stands on that floor on the way from the droid
-/// to the sign ([`steps_out`]), facing away from the droid, so the room's
-/// far end is the picture behind them as in the game.
+/// from its room (`Char_Select_<room>`), by [`RIG_STAND`].
 pub(crate) fn spot(class: &str) -> Option<Spot> {
     static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
         Mutex::new(None);
@@ -176,8 +170,22 @@ pub(crate) fn spot(class: &str) -> Option<Spot> {
     })
 }
 
+/// Where a character stands in the rig of lights a room has for them, from
+/// its barrel in metres, and the way to the camera.
+///
+/// Each class room, and each hangar the character creator films in, holds
+/// the same rig: a hidden barrel (`zak_item_container_barrel_01`) and the
+/// lamps set up around it that light characters alone, a key (its ramp
+/// `255_255_255.tiny`) and fills (`fill_000_000_100`). No class room says
+/// where its character stands, but the creator's stages do: their mark is
+/// 11.5 m to the barrel's right and 0.9 m before it, at its height, in both
+/// hangars to within 5 cm. The same spot is where the class rooms' lamps
+/// cross, over a block of floor put there for it in seven of the eight.
+/// The way to the camera is the creator's too, from the mark to its first.
+const RIG_STAND: Vec3 = Vec3::new(11.5, 0.0, 0.9);
+const RIG_CAMERA: Vec3 = Vec3::new(-0.82, 0.0, -0.57);
+
 fn read_spot(info: &ClassInfo) -> Option<Spot> {
-    use fmt_swtor::math::V3;
     static AREA: std::sync::OnceLock<Option<(tor_vfs::Install, fmt_swtor::area::Area)>> =
         std::sync::OnceLock::new();
     let base = swtor_world::areas::area_folder(crate::ccs::FRONT_END_AREA);
@@ -194,94 +202,35 @@ fn read_spot(info: &ClassInfo) -> Option<Spot> {
         .read(&format!("{base}/Char_Select_{}.dat", info.room))?
         .ok()?;
     let objects = fmt_swtor::area::read_room(&room).ok()?;
-    let find = |want: &dyn Fn(&str) -> bool| {
-        objects.iter().find_map(|o| {
-            let path = assets.get(&o.asset)?;
-            want(&path.to_ascii_lowercase()).then_some((o, path))
-        })
-    };
-    let to_m = viewer::model::GR2_TO_METRES;
-    let place = |at: [f32; 3]| Vec3::from(at) * to_m;
-    let sign = place(find(&|a| a.contains("dbo_class_"))?.0.position()?);
-    let droid = find(&|a| a.ends_with(".cos") && a.contains(r"\companion\"))?;
-    let droid = place(droid.0.position()?);
-    let way = (sign - droid).with_y(0.0);
-    let facing = way.normalize_or(Vec3::Z);
-    // The room itself: one model, placed on its own.
-    let floor = find(&|a| a.contains(r"\character_select\") && a.ends_with("_int.gr2")).and_then(
-        |(o, path)| {
-            let model = swtor_world::areas::read_model(install, path).ok()?;
-            let at = place(o.position()?);
-            let turn = swtor_world::spawners::placement_turn(o.rotation().unwrap_or_default());
-            let scale = o.scale().unwrap_or([1.0; 3]);
-            let mut room = viewer::collision::Collision::default();
-            room.add_placed(
-                &viewer::collision::from_model(&model),
-                V3::new(at.x, at.y, at.z),
-                turn,
-                V3::new(scale[0], scale[1], scale[2]),
-            );
-            Some(room)
-        },
-    );
-    // The floor so many metres out, near the height it was before.
-    let floor_at = |step: f32, near: f32| match &floor {
-        Some(room) => {
-            let p = droid + facing * step;
-            room.floor_y_near(V3::new(p.x, near, p.z), 1.0)
-        }
-        None => Some(droid.y),
-    };
-    let (out, height) = steps_out(way.length(), droid.y, &floor_at).unwrap_or((0.0, droid.y));
+    let barrel = objects.iter().find(|o| {
+        assets
+            .get(&o.asset)
+            .is_some_and(|a| a.ends_with("zak_item_container_barrel_01.gr2"))
+    })?;
+    let turn = viewer::model::placement_rotation(barrel.rotation().unwrap_or_default());
     Some(Spot {
-        at: (droid + facing * out).with_y(height),
-        facing,
+        at: Vec3::from(barrel.position()?) * viewer::model::GR2_TO_METRES + turn * RIG_STAND,
+        facing: (turn * RIG_CAMERA).with_y(0.0).normalize(),
     })
 }
 
-/// Where a character stands between the droid and the sign: how many metres
-/// out, and the height of the floor there. From where the room's floor
-/// begins (at the droid, or past it) they are up to 12 metres along it,
-/// what the rooms with the sign inside have, no further than the sign, and a
-/// metre and a half short of where it ends. `floor` gives its height so far
-/// out, near the one before. `None` with no floor on the way.
-fn steps_out(
-    sign: f32,
-    droid: f32,
-    floor: &impl Fn(f32, f32) -> Option<f32>,
-) -> Option<(f32, f32)> {
-    const MOST: f32 = 12.0;
-    const EDGE: f32 = 1.5;
-    const STEP: f32 = 0.5;
-    let steps = |from: f32, to: f32| {
-        (0..)
-            .map(move |i| from + i as f32 * STEP)
-            .take_while(move |at| *at < to)
-    };
-    // The floor's height at each step of it, from where it begins.
-    let begin = steps(0.0, sign).find(|at| floor(*at, droid).is_some())?;
-    let far = sign.min(begin + MOST);
-    let mut walked: Vec<(f32, f32)> = vec![];
-    let mut height = droid;
-    for at in steps(begin, far).chain([far]) {
-        match floor(at, height) {
-            // A step up or down at most: not through to a floor below.
-            Some(y) if walked.is_empty() || (y - height).abs() < 1.0 => {
-                height = y;
-                walked.push((at, y));
-            }
-            _ => {
-                let back = at - STEP - EDGE;
-                return walked
-                    .iter()
-                    .rev()
-                    .find(|(at, _)| *at <= back)
-                    .or(walked.first())
-                    .copied();
-            }
-        }
+/// Character select's lens in the front end: its vertical field of view in
+/// degrees. The data names none. It and the aim in [`frame`] are measured on
+/// a screenshot of SWTOR's Jedi Knight, by the window, the steps and the rail
+/// behind them, whose places are known.
+const LENS: f32 = 21.0;
+
+/// How high a body's head joint is when it has none to ask, in metres.
+const TALL: f32 = 1.72;
+
+/// The lens while character select stands in the front end, else 0, the
+/// viewer's own.
+pub(crate) fn lens() -> f32 {
+    if active() && SHOWN_SPOT.lock().is_ok_and(|s| s.is_some()) {
+        LENS
+    } else {
+        0.0
     }
-    walked.last().copied()
 }
 
 /// The room of the spot shown now, for its lighting. The front end's rooms lie
@@ -2238,7 +2187,7 @@ pub(crate) fn frame(
     joints: Query<&GlobalTransform, Without<MainCamera>>,
     mut camera: Query<&mut Transform, (With<MainCamera>, Without<KeyLight>)>,
     mut key: Query<&mut Transform, (With<KeyLight>, Without<MainCamera>)>,
-    mut held: Local<Option<(Vec3, Vec3, Quat)>>,
+    mut held: Local<Option<(Vec3, Vec3, Quat, f32)>>,
     mut stand: Local<Option<(f32, f32)>>,
     generation: Res<crate::area_switch::AreaGeneration>,
     mut seen: Local<Option<crate::area_switch::AreaGeneration>>,
@@ -2300,7 +2249,7 @@ pub(crate) fn frame(
     // its place again would move it again. The body's turn is the one its
     // joints were last placed with: `placed` already has this frame's, which
     // on a body shown before is another, and left them facing away.
-    let (feet, ahead, turned) = match *held {
+    let (feet, ahead, turned, head) = match *held {
         Some(h) => h,
         None if ahead != Vec3::ZERO => {
             if std::env::var_os("OPENHERO_CHARSELECT_DEBUG").is_some() {
@@ -2310,8 +2259,9 @@ pub(crate) fn frame(
                     placed.rotation.to_euler(EulerRot::YXZ).0.to_degrees()
                 );
             }
-            *held = Some((feet, ahead, root.rotation()));
-            (feet, ahead, root.rotation())
+            let head = joint("Head").map_or(TALL, |at| at.y - feet.y);
+            *held = Some((feet, ahead, root.rotation(), head));
+            (feet, ahead, root.rotation(), head)
         }
         _ => return,
     };
@@ -2351,7 +2301,7 @@ pub(crate) fn frame(
     // the camera stays.
     let spun = Quat::from_rotation_y(TURN.load(Ordering::Relaxed) as f32 / 1000.0);
     placed.rotation = spun * turn_q * turned;
-    // Their right hand, which is the picture's left.
+    // The picture's right, which is their left hand.
     let right = Vec3::Y.cross(ahead).normalize_or(Vec3::X);
     let feet = feet + ahead * step;
     placed.translation = feet;
@@ -2370,8 +2320,19 @@ pub(crate) fn frame(
     // the knees at the bottom, near the middle.
     let chest = feet + Vec3::Y * 1.3;
     let side = Quat::from_rotation_y(-6f32.to_radians()) * ahead;
-    let at = chest + side * 1.6 + Vec3::Y * 0.12;
-    let look = chest + Vec3::Y * 0.12 + right * 0.03;
+    let (at, look) = match shown_spot {
+        // In the front end: through a long lens from further off, level
+        // with the chest whatever their height, and aimed a little past
+        // their left, as SWTOR does.
+        Some(_) => {
+            let aim = feet + Vec3::Y * (head - 0.33);
+            (aim + side * 3.4 + Vec3::Y * 0.05, aim + right * 0.1)
+        }
+        None => (
+            chest + side * 1.6 + Vec3::Y * 0.12,
+            chest + Vec3::Y * 0.12 + right * 0.03,
+        ),
+    };
     *eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
     let lamp = chest + ahead * 2.2 + right * 1.6 + Vec3::Y * 1.3;
     let aim = Transform::from_translation(lamp).looking_at(chest, Vec3::Y);
@@ -2506,6 +2467,27 @@ mod origin_tests {
     }
 
     #[test]
+    fn the_class_rooms_stand_characters_where_their_lights_meet() {
+        if tor_vfs::Install::find().is_none() {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        }
+        for info in &CLASSES {
+            let spot = read_spot(info).unwrap_or_else(|| panic!("no spot for {}", info.label));
+            assert!((spot.facing.length() - 1.0).abs() < 1e-4);
+        }
+        // Over the block of floor at the end of the Knight's hall, facing
+        // away from the steps.
+        let knight = read_spot(class_info("jedi_knight")).unwrap();
+        assert!(
+            knight.at.distance(Vec3::new(299.4, 4.5, 14.8)) < 0.3,
+            "{:?}",
+            knight.at
+        );
+        assert!(knight.facing.z > 0.99, "{:?}", knight.facing);
+    }
+
+    #[test]
     fn the_shown_character_stays_lit_and_a_deleted_one_gives_way_to_the_first() {
         let toons: Vec<Toon> = (1..=9).map(toon).collect();
         assert_eq!(selection(&toons, Some(8)), Some((8, false)));
@@ -2580,22 +2562,6 @@ mod origin_tests {
         // No kit saved: the origin's own name.
         t.kit = None;
         assert_eq!(t.row()[6], Value::String("Level 52 Jedi Knight".into()));
-    }
-
-    #[test]
-    fn a_character_stands_on_the_room_s_floor_before_the_droid() {
-        let level = |end: f32| move |at: f32, _: f32| (at <= end).then_some(3.0);
-        // The sign inside the room: there, or 12 metres out.
-        assert_eq!(steps_out(10.1, 3.0, &level(40.0)), Some((10.1, 3.0)));
-        assert_eq!(steps_out(43.0, 3.0, &level(40.0)), Some((12.0, 3.0)));
-        // The floor ends 4 metres out: a metre and a half before that.
-        assert_eq!(steps_out(43.0, 3.0, &level(4.0)), Some((2.5, 3.0)));
-        assert_eq!(steps_out(43.0, 3.0, &level(1.0)), Some((0.0, 3.0)));
-        // The Knight's: the room begins 12 metres past the droid, down
-        // steps to a landing, where they stand.
-        let steps = |at: f32, _: f32| (at >= 12.0).then(|| (5.0 - (at - 12.0) * 0.5).max(2.5));
-        assert_eq!(steps_out(53.0, 6.0, &steps), Some((24.0, 2.5)));
-        assert_eq!(steps_out(53.0, 6.0, &|_, _| None), None);
     }
 
     #[test]
