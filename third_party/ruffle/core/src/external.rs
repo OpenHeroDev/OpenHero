@@ -1555,22 +1555,30 @@ fn avm1_get_obj<'gc>(
 }
 
 /// Projects and gutters circular minimap icons for a Scaleform `MapContainer`.
+/// `MapContainer.updateIconsRound()`: the HUD copies `_root.updateIconsRound`
+/// onto `MapContainer.prototype` and calls it as a method with no argument
+/// (`MapContainer.updateIcons`), so the container is `this`; a container
+/// passed as the first argument is taken too. The HUD's own stand-in returns
+/// `true`, and `updateIcons` keeps calling every tick until the call returns
+/// exactly `true`: this answers `true` once the icons are placed, and `false`
+/// while the container has no bounds yet (`setBounds` has not run).
 fn root_update_icons_round<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
-    _this: Avm1Object<'gc>,
+    this: Avm1Object<'gc>,
     args: &[Avm1Value<'gc>],
 ) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
-    let Some(container) = args.first().and_then(|v| v.as_object(activation)) else {
-        return Ok(Avm1Value::Undefined);
-    };
+    let container = args
+        .first()
+        .and_then(|v| v.as_object(activation))
+        .unwrap_or(this);
     let Some(id_list) = avm1_get_obj(activation, container, "m_distanceSortedMapIconIDList") else {
-        return Ok(Avm1Value::Undefined);
+        return Ok(Avm1Value::Bool(true));
     };
     let list_len = avm1_get_f64(activation, id_list, "length")
         .map(|n| n.max(0.0) as usize)
         .unwrap_or(0);
     if list_len == 0 {
-        return Ok(Avm1Value::Undefined);
+        return Ok(Avm1Value::Bool(true));
     }
 
     let quest_map = avm1_get_obj(activation, container, "m_questIconIDMap");
@@ -1586,8 +1594,8 @@ fn root_update_icons_round<'gc>(
     let scaled_h = avm1_get_f64(activation, container, "m_scaledHeight").unwrap_or(0.0);
     let x_range = avm1_get_f64(activation, container, "m_xRange").unwrap_or(0.0);
     let y_range = avm1_get_f64(activation, container, "m_yRange").unwrap_or(0.0);
-    if x_range.abs() < 1e-9 || y_range.abs() < 1e-9 {
-        return Ok(Avm1Value::Undefined);
+    if !(x_range.abs() >= 1e-9 && y_range.abs() >= 1e-9) {
+        return Ok(Avm1Value::Bool(false));
     }
     let min_x = avm1_get_f64(activation, container, "m_minX").unwrap_or(0.0);
     let min_y = avm1_get_f64(activation, container, "m_minY").unwrap_or(0.0);
@@ -1732,7 +1740,7 @@ fn root_update_icons_round<'gc>(
             }
         }
     }
-    Ok(Avm1Value::Undefined)
+    Ok(Avm1Value::Bool(true))
 }
 
 /// Bind the 13 standard SWTOR native `_root.*` host functions (GUI profile

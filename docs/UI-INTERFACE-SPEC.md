@@ -62,7 +62,7 @@ The host binds 13 native functions onto `_root` for every standard movie (follow
 | ActionScript Path | Scope | Arguments | Behavior |
 | --- | --- | --- | --- |
 | `_root.getTimerExt` | All movies | None | Returns high-resolution elapsed time since movie creation as a number. |
-| `_root.updateIconsRound` | All movies | `mapContainer: Object` | Updates circular minimap icon positions, visibility, rotation, and edge guttering. |
+| `_root.updateIconsRound` | All movies | None (called as a `MapContainer` method, the container is `this`) | Updates circular minimap icon positions, visibility, rotation, and edge guttering, and returns `true` when done. |
 | `_root.localizeStringWithTokens` | All movies | `tableName`, `locIndex`, `...tokens` | Resolves a localized string and applies variadic token formatting. |
 | `_root.verifyEmailFormat` | All movies | `email: String` | Validates an email address against `.+@.+\..+`. |
 | `_root.decodeHyperlink` | All movies | `payload: String` | Decodes a chat or UI hyperlink payload. |
@@ -78,7 +78,7 @@ The host binds 13 native functions onto `_root` for every standard movie (follow
 
 ### Minimap Contract for updateIconsRound
 
-`_root.updateIconsRound(mapContainer)` expects the following ActionScript object properties and callbacks.
+`MapContainer.setupCustomFunctions` copies `_root.updateIconsRound` onto `MapContainer.prototype`. `MapContainer.updateIcons` calls `this.updateIconsRound()` with no arguments, and keeps calling every tick until the call returns exactly `true`. The function expects the following ActionScript object properties and callbacks on the container, which is `this`.
 
 - **Properties read on `mapContainer`.** `m_distanceSortedMapIconIDList`, `m_questIconIDMap`, `m_mapIconIDMap`, `m_centerPoint`, `m_scaledWidth`, `m_scaledHeight`, `m_xRange`, `m_yRange`, `m_minX`, `m_minY`, `m_clipRadiusSquared`, `m_maxNumberOfIconsToGutter`, and `m_edgeRadius`.
 - **Properties read or written on each icon object.** `m_isFiltered`, `m_worldPositionX`, `m_worldPositionY`, `m_isOnScreen`, `m_position`, `m_movieClip`, `m_arrowIfOffScreen`, `m_isInGutter`, `m_shouldRotate`, and `m_rotation`.

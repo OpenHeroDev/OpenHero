@@ -89,10 +89,9 @@
       },
       {
         "as_path": "_root.updateIconsRound",
-        "parameters": [
-          { "index": 0, "name": "mapContainer", "type": "MovieClip" }
-        ],
-        "returns": "void",
+        "parameters": [],
+        "this": "MapContainer (called as MapContainer.prototype.updateIconsRound from MapContainer.updateIcons)",
+        "returns": "Boolean (true stops the per-tick listener of MapContainer.updateIcons)",
         "container_properties_read": [
           "m_distanceSortedMapIconIDList",
           "m_questIconIDMap",

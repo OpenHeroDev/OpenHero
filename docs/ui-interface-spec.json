@@ -88,9 +88,10 @@
     {
       "path": "_root.updateIconsRound",
       "scope": "all_movies",
-      "arguments": ["mapContainer: Object"],
-      "returns": "void",
-      "behavior": "Updates circular minimap icon screen coordinates, visibility, rotation, and edge guttering."
+      "arguments": [],
+      "this": "MapContainer",
+      "returns": "boolean",
+      "behavior": "Called as MapContainer.prototype.updateIconsRound with no arguments. Updates circular minimap icon screen coordinates, visibility, rotation, and edge guttering, and returns true when done. MapContainer.updateIcons repeats the call every tick until it returns true."
     },
     {
       "path": "_root.localizeStringWithTokens",

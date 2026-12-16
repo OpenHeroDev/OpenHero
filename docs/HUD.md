@@ -497,3 +497,24 @@ OpenHero draws the minimap from the tiles where they lie and from the page's
 world-map texture elsewhere. How far the game's minimap reaches at each zoom
 is not in the game's data, so the range (40 metres from the centre to the
 edge, divided by the zoom) is still an estimate.
+
+### Its icons
+
+- The game sends the icons with `onSetMiniMapNotes`. Each note has 12 fields
+  followed by its quest ids. `MapContainer.addMapNote` attaches a `MapIcon`
+  clip from `bwaui_map_container.swf` for each note.
+- The container places its icons only once it has a world rectangle. It takes
+  that rectangle only from `setMinimapBounds(minX, maxX, minZ, maxZ)`. The
+  `onSetMiniMapBounds` invoke does not reach it after it has loaded.
+- `MapContainer.updateIcons` calls `this.updateIconsRound()` every tick until
+  the call returns `true`. That function is the host's `_root.updateIconsRound`.
+- An icon outside the clip radius (95) is pinned to the rim (radius 100) as an
+  arrow only while fewer than `GUI_MiniMapGutterIconLimit` icons are pinned.
+  The container starts that limit at 0. OpenHero sends 10, which is an
+  estimate.
+- Hovering an icon asks `getsMapNoteData(noteId)`. `MapIcon` reads the answer
+  as an array of title, description and timer. A quest area's radius comes
+  with the note itself, not from this answer.
+- Quest icons (`QuestNpcEnd`, `QuestNpcGrant`, `QuestArea` and their variants)
+  are never hidden by a map filter. Service icons (taxis, vendors, trainers and
+  the rest) hide when their kind's bit is off in the container's filter.

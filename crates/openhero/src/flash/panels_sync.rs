@@ -1188,14 +1188,30 @@ pub(super) fn sync_panels(
             .and_then(|(cached, i)| cached.mini_window(i, player_feet, range));
         let image = render_minimap(page.as_ref(), mini.as_ref(), player_feet, range);
         overlay.thread.set_dynamic_image("img://rtt_minimap", image);
-        // The minimap's own rectangle (`MapDataProvider.setMiniMapBounds`).
+        let (min_x, min_z) = (player_feet.x - range, player_feet.z - range);
+        let (max_x, max_z) = (player_feet.x + range, player_feet.z + range);
+        // The world rectangle the picture covers. The minimap's container
+        // (`MapContainer`) takes its bounds only from the `Map` window's
+        // `setMinimapBounds(minX, maxX, minZ, maxZ)`, which passes them on
+        // as `setBounds(minX, minZ, maxX, maxZ)`; without them it cannot
+        // place a single icon. `MapDataProvider` keeps its own copy from
+        // `onSetMiniMapBounds(minX, minZ, maxX, maxZ)`.
+        overlay.thread.invoke_function(
+            "setMinimapBounds",
+            vec![
+                Value::Number(f64::from(min_x)),
+                Value::Number(f64::from(max_x)),
+                Value::Number(f64::from(min_z)),
+                Value::Number(f64::from(max_z)),
+            ],
+        );
         overlay.thread.invoke(
             "onSetMiniMapBounds",
             vec![
-                Value::Number(f64::from(player_feet.x - range)),
-                Value::Number(f64::from(player_feet.z - range)),
-                Value::Number(f64::from(player_feet.x + range)),
-                Value::Number(f64::from(player_feet.z + range)),
+                Value::Number(f64::from(min_x)),
+                Value::Number(f64::from(min_z)),
+                Value::Number(f64::from(max_x)),
+                Value::Number(f64::from(max_z)),
             ],
         );
         // The arrow's turn. The HUD's `MapContainer.setPlayerRotationY`

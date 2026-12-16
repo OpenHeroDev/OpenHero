@@ -162,6 +162,14 @@ const DEFAULT_GUI_OPTIONS: &[(&str, bool)] = &[("GUI_TrackerQuestVisible", true)
 const MAP_FILTER_ALL: f64 = ((1u32 << 18) - 1) as f64;
 const DEFAULT_MAP_FILTERS: &[&str] = &["GUI_AreaMapFilter", "GUI_WorldMapFilter"];
 
+/// How many off-screen icons the round minimap pins to its rim as arrows
+/// (`MapContainer.m_maxNumberOfIconsToGutter`, from the GUI option
+/// `GUI_MiniMapGutterIconLimit`). The container starts at 0, which pins
+/// none, and neither the game's interface movies, its shipped profiles nor
+/// the player's saved settings give the client's own value: 10 is an
+/// estimate.
+const DEFAULT_MINIMAP_GUTTER_ICONS: f64 = 10.0;
+
 /// What the HUD has done so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -1147,6 +1155,10 @@ impl FlashHud {
                     Value::Number(MAP_FILTER_ALL),
                 ]
             }))
+            .chain([
+                Value::String("GUI_MiniMapGutterIconLimit".to_string()),
+                Value::Number(DEFAULT_MINIMAP_GUTTER_ICONS),
+            ])
             .collect();
         // Its instance listens for the event; the HUD makes it on first use.
         self.call("as.UI.GUIOptions", "getGUIOptions", Vec::new());

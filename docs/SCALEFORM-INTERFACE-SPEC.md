@@ -45,7 +45,7 @@ Every standard UI movie expects 13 host-provided functions on `_root`. Once all 
 | ActionScript path | Parameters | Return type | Behavior |
 | --- | --- | --- | --- |
 | `_root.getTimerExt` | None | `Number` | Returns high-resolution elapsed time since movie initialization. |
-| `_root.updateIconsRound` | `mapContainer: MovieClip` | `void` | Projects and gutters circular minimap icons using the container and icon properties listed below. |
+| `_root.updateIconsRound` | None (the container is `this`) | `Boolean` | Projects and gutters circular minimap icons using the container and icon properties listed below. |
 | `_root.localizeStringWithTokens` | `tableName: String`, `locIndex: Integer`, `...tokens: String` | `String` | Looks up a localized string and expands grammar-aware token placeholders. |
 | `_root.verifyEmailFormat` | `email: String` | `Boolean` | Validates the input string against the regular expression `.+@.+\..+`. |
 | `_root.decodeHyperlink` | `encoded: String` | `String` | Decodes a chat or UI hyperlink payload. |
@@ -61,7 +61,11 @@ Every standard UI movie expects 13 host-provided functions on `_root`. Once all 
 
 ### Contract for `_root.updateIconsRound`
 
-When ActionScript invokes `_root.updateIconsRound(mapContainer)`, the host interacts with the following ActionScript properties and callbacks.
+`MapContainer.setupCustomFunctions` copies `_root.updateIconsRound` onto `MapContainer.prototype`. `MapContainer.updateIcons` then calls it as a method with no arguments, so the container is `this`. `updateIcons` runs every tick through `OnTickCallBackManager` until the call returns exactly `true`. The movie's own stand-in on the prototype returns `true`. A host should return `true` once it has placed the icons. OpenHero returns `false` while the container has no bounds yet, so the tick keeps running until `setBounds` arrives.
+
+The minimap container takes its world rectangle only from `setBounds`. The `Map` window calls it from the invoke `setMinimapBounds(minX, maxX, minZ, maxZ)`, passing the values on as `setBounds(minX, minZ, maxX, maxZ)`. The invoke `onSetMiniMapBounds(minX, minZ, maxX, maxZ)` only stores the rectangle on `MapDataProvider`, and the container reads that copy once, when it loads. The container's `m_maxNumberOfIconsToGutter` starts at 0 and follows the GUI option `GUI_MiniMapGutterIconLimit`.
+
+When the host's function runs, it interacts with the following ActionScript properties and callbacks.
 
 - **Container properties read.** `m_distanceSortedMapIconIDList`, `m_questIconIDMap`, `m_mapIconIDMap`, `m_centerPoint`, `m_scaledWidth`, `m_scaledHeight`, `m_xRange`, `m_yRange`, `m_minX`, `m_minY`, `m_clipRadiusSquared`, `m_maxNumberOfIconsToGutter`, and `m_edgeRadius`.
 - **Per-icon properties read or written.** `m_isFiltered`, `m_worldPositionX`, `m_worldPositionY`, `m_isOnScreen`, `m_position`, `m_movieClip`, `m_arrowIfOffScreen`, `m_isInGutter`, `m_shouldRotate`, and `m_rotation`.
