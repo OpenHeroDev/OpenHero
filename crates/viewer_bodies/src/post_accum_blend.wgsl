@@ -4,7 +4,6 @@
 // offsets weighted by the active accumulation decay rate and blend weight.
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
 }
@@ -23,9 +22,7 @@ var<uniform> accum_ext: PostAccumBlendUniform;
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let _pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     var out: FragmentOutput;
     if accum_ext.enabled == 0u || accum_ext.blend_weight <= 0.004 {
         discard;
@@ -38,9 +35,10 @@ fn fragment(
     var accum = vec3<f32>(0.0);
     var weight_sum = 0.0;
     let step_scale = 0.018 * w;
+    let decay = max(accum_ext.decay_rate, 0.1);
+    var tap_w = decay;
     for (var i = 1; i <= 5; i = i + 1) {
         let fi = f32(i);
-        let tap_w = pow(max(accum_ext.decay_rate, 0.1), fi);
         let tap_uv = clamp(
             screen_uv - from_center * (fi * step_scale),
             vec2<f32>(0.001, 0.001),
@@ -53,6 +51,7 @@ fn fragment(
             0.0,
         ).rgb * tap_w;
         weight_sum += tap_w;
+        tap_w *= decay;
     }
     let trail_rgb = (accum / max(weight_sum, 0.001)) * accum_ext.tint.rgb;
     let alpha = clamp(w * (0.28 + 0.52 * smoothstep(0.08, 0.65, radial)), 0.0, 0.85);

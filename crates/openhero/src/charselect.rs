@@ -2387,11 +2387,18 @@ pub(crate) fn frame(
             chest + Vec3::Y * 0.12 + right * 0.03,
         ),
     };
-    *eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
+    let next_eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
+    if *eye != next_eye {
+        *eye = next_eye;
+    }
     let lamp = chest + ahead * 2.2 + right * 1.6 + Vec3::Y * 1.3;
     let aim = Transform::from_translation(lamp).looking_at(chest, Vec3::Y);
     match key.single_mut() {
-        Ok(mut t) => *t = aim,
+        Ok(mut t) => {
+            if *t != aim {
+                *t = aim;
+            }
+        }
         Err(_) => {
             commands.spawn((
                 SpotLight {

@@ -80,7 +80,9 @@ struct ClusteredLights {
 struct View {
     view_from_world: mat4x4<f32>,
     clip_from_view: mat4x4<f32>,
+    clip_from_world: mat4x4<f32>,
     world_position: vec3<f32>,
+    viewport: vec4<f32>,
 }
 
 struct Globals {
@@ -247,6 +249,8 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
             "bevy_pbr::pbr_bindings",
             r#"
 #define_import_path bevy_pbr::pbr_bindings
+#import bevy_pbr::pbr_types::StandardMaterial
+@group(2) @binding(0) var<uniform> material: StandardMaterial;
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
 @group(2) @binding(3) var normal_map_texture: texture_2d<f32>;
@@ -275,6 +279,20 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
     out.material.flags = 0u;
     return out;
 }
+"#,
+        ),
+        (
+            "bevy_pbr::prepass_utils",
+            r#"
+#define_import_path bevy_pbr::prepass_utils
+fn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return 0.5; }
+"#,
+        ),
+        (
+            "bevy_pbr::view_transformations",
+            r#"
+#define_import_path bevy_pbr::view_transformations
+fn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -1.0; }
 "#,
         ),
     ];

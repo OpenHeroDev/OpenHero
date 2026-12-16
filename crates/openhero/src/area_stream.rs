@@ -383,6 +383,8 @@ pub(crate) struct PropBlueprint {
     pub(crate) lod_range: Option<bevy::camera::visibility::VisibilityRange>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
     pub(crate) room_ramp: viewer::uber::SwtorRoomHandle,
+    /// The environment blend its placement names (`Placed::env_blend`).
+    pub(crate) env_blend: Option<u32>,
 }
 
 /// The camera distances (metres) between which one level of detail of a
@@ -430,14 +432,15 @@ pub(crate) fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
     )
 }
 
-/// One placed `.hms` terrain tile with a fine (LOD 0) mesh and an optional
-/// coarser LOD mesh for distant outdoor sightlines.
+/// One placed `.hms` terrain tile with a fine (LOD 0) mesh and optional
+/// mid (LOD 1) and coarse (LOD 2) meshes for distant outdoor sightlines.
 #[derive(Component)]
 pub(crate) struct TerrainTile {
     pub(crate) bounds: Box3,
     pub(crate) fine: Handle<Mesh>,
+    pub(crate) mid: Option<Handle<Mesh>>,
     pub(crate) coarse: Option<Handle<Mesh>>,
-    pub(crate) using_coarse: bool,
+    pub(crate) lod: u8,
 }
 
 /// Default distance in metres from the player within which creature spawners
@@ -535,6 +538,32 @@ fn arrival_dress_budget() -> std::time::Duration {
     )
 }
 
+/// Unique key for a placed spawner's look and prepared geometry maps.
+/// Multiple spawners in the same encounter can share `spawner.name` while
+/// resolving to different body types and outfits.
+pub(crate) fn spawner_look_key(spawner: &viewer::model::Spawner) -> String {
+    match &spawner.encounter {
+        Some(enc) => format!(
+            "{}|{}|{}|{}|{:#010x},{:#010x},{:#010x}",
+            spawner.name,
+            enc.fqn,
+            enc.slot,
+            spawner.encounter_instance.unwrap_or(0),
+            spawner.position[0].to_bits(),
+            spawner.position[1].to_bits(),
+            spawner.position[2].to_bits(),
+        ),
+        None => format!(
+            "{}|{}|{:#010x},{:#010x},{:#010x}",
+            spawner.name,
+            spawner.fqn,
+            spawner.position[0].to_bits(),
+            spawner.position[1].to_bits(),
+            spawner.position[2].to_bits(),
+        ),
+    }
+}
+
 /// One NPC's look, read on a worker, with its materials' decoded maps.
 pub(crate) struct NpcLookRead {
     pub(crate) look: Result<viewer_bodies::AreaLook, String>,
@@ -558,32 +587,10 @@ pub(crate) struct NpcLookRead {
 /// Builds a tiled ground material for outdoor `.hms` terrain tiles, preferring
 /// the area's first non-blank `.emt` environment blend texture when present
 /// and falling back to an earthy matte surface.
-/// One of an area's water surfaces (`swtor_world::water`), with the
-/// material its ripples scroll on.
-#[derive(Component)]
-pub(crate) struct WaterSurface(pub(crate) Handle<StandardMaterial>);
-
-/// Scrolls each water surface's normal map slowly, so it ripples.
-pub(crate) fn animate_water(
-    time: Res<Time>,
-    water: Query<&WaterSurface>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let _slow = SlowSystem::new("animate_water");
-    let t = time.elapsed_secs();
-    for surface in &water {
-        if let Some(mut m) = materials.get_mut(&surface.0) {
-            m.uv_transform = bevy::math::Affine2::from_translation(Vec2::new(t * 0.011, t * 0.007));
-        }
-    }
-}
-
-/// Spawns an area's water bodies as flat, translucent, glossy surfaces in
-/// each body's own deep colour, rippled by the normal map the body names
-/// (`rt\water\water_bump_map_n.dds`), scrolled by [`animate_water`]. The
-/// game's water shader (shallow colour, its own scroll and wave numbers,
-/// the per-body byte map) is not reproduced. Returns a log line when the
-/// area has water.
+/// Spawns an area's water bodies. Each body draws with the game's water
+/// shader (`viewer::water`), fed with the body's own numbers, its two normal
+/// maps as the game packs them, and its stored depth map. Returns a log line
+/// when the area has water.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_area_water(
     commands: &mut Commands,
@@ -608,9 +615,18 @@ pub(crate) fn spawn_area_water(
     if bodies.is_empty() && problems.is_empty() {
         return None;
     }
-    // The bodies' ripple map, packed as the game packs normal maps.
+    // The bodies' normal maps, kept packed as the game packs them (x in
+    // alpha, y in green), because the water shader reads them that way.
     let mut normal_maps: std::collections::HashMap<String, Option<Handle<Image>>> =
         Default::default();
+    let mut normal_map = |path: &Option<String>, images: &mut Assets<Image>| {
+        path.as_ref().and_then(|path| {
+            normal_maps
+                .entry(path.clone())
+                .or_insert_with(|| load_terrain_image(install, path, false, false, images))
+                .clone()
+        })
+    };
     let mut tris = 0usize;
     for body in &bodies {
         let points = body.world_points();
@@ -619,13 +635,13 @@ pub(crate) fn spawn_area_water(
             continue;
         }
         tris += indices.len() / 3;
-        // World-space UVs, so a later wave texture tiles evenly across
-        // bodies (one repeat per 10 m [verify] against the game).
-        let uvs: Vec<[f32; 2]> = points.iter().map(|p| [p.x / 8.0, p.z / 8.0]).collect();
+        // The texture coordinates place the body's depth map over its
+        // surface. The normal maps tile from the world position instead.
+        let uvs = body.depth_uvs();
         let n = points.len();
         let mut mesh = Mesh::new(
             bevy::render::render_resource::PrimitiveTopology::TriangleList,
-            bevy::asset::RenderAssetUsages::default(),
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
         );
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_POSITION,
@@ -635,11 +651,13 @@ pub(crate) fn spawn_area_water(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0f32, 0.0, 0.0, 1.0]; n]);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-        let normal_map = body.normal_map.as_ref().and_then(|path| {
-            normal_maps
-                .entry(path.clone())
-                .or_insert_with(|| load_terrain_image(install, path, false, true, images))
-                .clone()
+        let rotation_maps = [
+            normal_map(&body.normal_map, images),
+            normal_map(&body.normal_map_2, images),
+        ];
+        let depth_map = body.depth.as_ref().and_then(|m| {
+            viewer::water::depth_map_image(m.width as u32, m.depth as u32, &m.values)
+                .map(|img| images.add(img))
         });
         let (min, max) = points.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -659,20 +677,20 @@ pub(crate) fn spawn_area_water(
             alpha_mode: AlphaMode::Blend,
             double_sided: true,
             cull_mode: None,
-            normal_map_texture: normal_map,
             ..default()
         };
         let material = materials.add(material);
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
+            MeshMaterial3d(material),
             Transform::IDENTITY,
             bevy::camera::primitives::Aabb::from_min_max(min - Vec3::Y * 0.1, max + Vec3::Y * 0.1),
+            bevy::camera::visibility::NoAutoAabb,
             bevy::light::NotShadowCaster,
-            WaterSurface(material),
             viewer::water::WaterMesh {
-                shallow: body.shallow,
-                deep: body.deep,
+                shading: body.shading,
+                rotation_maps,
+                depth_map,
             },
             viewer::uber::RoomLighting(outdoor_ramp.clone()),
         ));
@@ -725,7 +743,7 @@ pub(crate) fn terrain_image(
         bevy::render::render_resource::TextureDimension::D2,
         data,
         format,
-        bevy::asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = levels;
     img.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
@@ -734,6 +752,7 @@ pub(crate) fn terrain_image(
         mag_filter: bevy::image::ImageFilterMode::Linear,
         min_filter: bevy::image::ImageFilterMode::Linear,
         mipmap_filter: bevy::image::ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
         ..default()
     });
     Some(img)
@@ -931,7 +950,8 @@ pub(crate) fn terrain_layer_pixels(
     let palette = swtor_world::terrain::area_terrain_materials(install, area_id);
     let side = TERRAIN_LAYER_SIDE;
     let mut layers: Vec<Vec<u8>> = Vec::new();
-    let mut gloss_layers: Vec<Vec<u8>> = Vec::new();
+    let mut raw_gloss: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut any_gloss = false;
     let mut by_path: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
     let mut slot = std::collections::HashMap::new();
     for m in &palette {
@@ -952,9 +972,9 @@ pub(crate) fn terrain_layer_pixels(
                 .and_then(|g| install.read(g))
                 .and_then(Result::ok)
                 .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
-                .map(|g| resample_layer(&g, side))
-                .unwrap_or_else(|| vec![0u8; (side * side * 4) as usize]);
-            gloss_layers.push(gloss);
+                .map(|g| resample_layer(&g, side));
+            any_gloss |= gloss.is_some();
+            raw_gloss.push(gloss);
             let i = (layers.len() - 1) as i32;
             by_path.insert(path.clone(), i);
             i
@@ -976,7 +996,15 @@ pub(crate) fn terrain_layer_pixels(
     );
     let array = viewer::terrain_splat::layer_array(side, &layers, true);
     // Gloss maps hold data, not colour, so they are read without the sRGB curve.
-    let gloss_array = viewer::terrain_splat::layer_array(side, &gloss_layers, false);
+    let gloss_array = if any_gloss {
+        let gloss_layers: Vec<Vec<u8>> = raw_gloss
+            .into_iter()
+            .map(|g| g.unwrap_or_else(|| vec![0u8; (side * side * 4) as usize]))
+            .collect();
+        viewer::terrain_splat::layer_array(side, &gloss_layers, false)
+    } else {
+        viewer::terrain_splat::empty_layer_array(layers.len() as u32, false)
+    };
     Some(TerrainLayerPixels {
         array,
         gloss_array,
@@ -1017,6 +1045,7 @@ pub(crate) struct BuiltTile {
     pub(crate) bounds: Box3,
     pub(crate) fine: Mesh,
     pub(crate) triangles: usize,
+    pub(crate) mid: Option<Mesh>,
     pub(crate) coarse: Option<Mesh>,
     pub(crate) weights: Option<Image>,
 }
@@ -1032,13 +1061,24 @@ pub(crate) fn build_terrain_tiles(
         let t = &tiles[i];
         let (low, high) = t.bounds()?;
         let fine = t.to_mesh_lod(0);
-        let coarse = (!t.tile.lod_triangles.is_empty())
-            .then(|| t.to_mesh_lod(t.tile.lod_triangles.len()));
+        let mid = if t.tile.field.is_some() || !t.tile.lod_triangles.is_empty() {
+            Some(t.to_mesh_lod(1))
+        } else {
+            None
+        };
+        let coarse = if t.tile.field.is_some() {
+            Some(t.to_mesh_lod(2))
+        } else if t.tile.lod_triangles.len() >= 2 {
+            Some(t.to_mesh_lod(t.tile.lod_triangles.len()))
+        } else {
+            None
+        };
         Some(BuiltTile {
             index: i,
             bounds: Box3::new(low.to_array(), high.to_array()),
             triangles: fine.indices.len() / 3,
             fine: viewer::terrain::terrain_bevy_mesh(&fine),
+            mid: mid.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
             coarse: coarse.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
             weights: t.tile.field.as_ref().map(tile_weights),
         })
@@ -1329,6 +1369,7 @@ pub(crate) fn load_area_play(
     mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     mut local_lights_res: Option<ResMut<viewer::swtor_lights::SwtorLocalLightsResource>>,
     choice: Res<AreaChoice>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
     let started = std::time::Instant::now();
     let AreaChoice { id, spawn } = &*choice;
@@ -1417,6 +1458,20 @@ pub(crate) fn load_area_play(
     // cubemap it reflects. Each one is named by the profile the room reads.
     marks.mark("lighting");
     let mut lamps = swtor_world::lighting::lamps_from(&parsed);
+    // The lamps placeable records carry (floodlights, lit consoles) join the
+    // rooms' own, in the room whose spawner places them.
+    if let Some(catalog) = shared_catalog.as_deref() {
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog.0,
+            install: &install,
+        };
+        let (placed, _) = swtor_world::placeables::placeable_lamps_from(&parsed, &source);
+        if !placed.is_empty() {
+            game.log
+                .push(format!("lamps: {} more from placeables", placed.len()));
+        }
+        lamps.extend(placed);
+    }
     marks.mark("lamps");
     // Preload room zones, colour cubes, cubemaps, ramps and sky anchors so
     // walking between rooms transitions lighting smoothly without hitching.
@@ -3137,6 +3192,48 @@ pub(crate) fn show_area(
             let decode_budget = viewer::decode_budget();
             let manage_props = occlusion || draw_distance > 0.0 || prop_budget > 0;
             let defer_materials = occlusion || (manage_props && total > 2000);
+            // The area's environment blends (moss, sand, snow, grime), which
+            // `UberEnvBlend` materials lay over themselves. Only the blends
+            // some placed model names are loaded.
+            {
+                let wanted: std::collections::HashSet<u32> =
+                    placed.iter().filter_map(|p| p.env_blend).collect();
+                let mut layers = std::collections::HashMap::new();
+                if !wanted.is_empty() {
+                    let (blends, _) =
+                        swtor_world::materials::area_environment_blends(&install, &id);
+                    for blend in blends.into_iter().filter(|b| wanted.contains(&b.id)) {
+                        let (Some(diffuse), Some(normal)) = (
+                            blend
+                                .diffuse_dds
+                                .as_deref()
+                                .and_then(|p| load_terrain_image(&install, p, true, false, &mut images)),
+                            blend
+                                .normal_dds
+                                .as_deref()
+                                .and_then(|p| load_terrain_image(&install, p, false, false, &mut images)),
+                        ) else {
+                            continue;
+                        };
+                        layers.insert(
+                            blend.id,
+                            viewer::uber::EnvBlendAssets {
+                                diffuse,
+                                normal,
+                                params1: Vec4::from_array(blend.params1),
+                                params2: Vec4::from_array(blend.params2),
+                                crevice_map: blend.crevice_map,
+                            },
+                        );
+                    }
+                    game.log.push(format!(
+                        "environment blends: {} of {} named are drawn",
+                        layers.len(),
+                        wanted.len()
+                    ));
+                }
+                commands.insert_resource(viewer::uber::AreaEnvBlends(layers));
+            }
             // Build Bevy submeshes (including MikkTSpace tangents) in parallel
             // across unique `.gr2` models before inserting into `Assets<Mesh>`.
             marks.mark("arrival and texture library");
@@ -3251,6 +3348,10 @@ pub(crate) fn show_area(
                 &str,
                 (String, Option<Vec3>, viewer::uber::SwtorRoomHandle),
             > = Default::default();
+            let mut sky_mat_cache: std::collections::HashMap<
+                AssetId<StandardMaterial>,
+                Handle<StandardMaterial>,
+            > = Default::default();
             for part in parts {
                 let placement = &placed[part.placement];
                 let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
@@ -3273,15 +3374,20 @@ pub(crate) fn show_area(
                     // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
                     // and must not be washed out by directional sunlight or
                     // DistanceFog.
-                    let material = if let Some(mat) = materials.get(&base_mat).cloned() {
-                        if mat.fog_enabled || !mat.unlit {
+                    let base_id = base_mat.id();
+                    let material = if let Some(cached) = sky_mat_cache.get(&base_id) {
+                        cached.clone()
+                    } else if let Some(mat) = materials.get(&base_mat).cloned() {
+                        let h = if mat.fog_enabled || !mat.unlit {
                             let mut sky_mat = mat;
                             sky_mat.fog_enabled = false;
                             sky_mat.unlit = true;
                             materials.add(sky_mat)
                         } else {
                             base_mat
-                        }
+                        };
+                        sky_mat_cache.insert(base_id, h.clone());
+                        h
                     } else {
                         base_mat
                     };
@@ -3337,6 +3443,24 @@ pub(crate) fn show_area(
                 let transform = Transform::from_translation(Vec3::from(placement.position))
                     .with_rotation(viewer::model::placement_rotation(placement.rotation))
                     .with_scale(Vec3::from(placement.scale));
+                let b = &part.bounds;
+                let dx = (b.max[0] - b.min[0]).max(0.0);
+                let dy = (b.max[1] - b.min[1]).max(0.0);
+                let dz = (b.max[2] - b.min[2]).max(0.0);
+                let diag_sq = dx * dx + dy * dy + dz * dz;
+                let no_shadow_caster = diag_sq < 2.5 * 2.5
+                    || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
+                let effective_lod_range = lod_range.clone().or_else(|| {
+                    if diag_sq < 1.5 * 1.5 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0))
+                    } else if diag_sq < 3.0 * 3.0 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 110.0))
+                    } else if diag_sq < 6.0 * 6.0 {
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 160.0))
+                    } else {
+                        None
+                    }
+                });
                 // A placeable the player can destroy is drawn on its own, so
                 // its use takes it out of the scene.
                 if part.placement >= first_placeable
@@ -3357,6 +3481,9 @@ pub(crate) fn show_area(
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3379,6 +3506,9 @@ pub(crate) fn show_area(
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3408,8 +3538,11 @@ pub(crate) fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = lod_range {
+                    if let Some(range) = &effective_lod_range {
                         ent.insert(range.clone());
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
@@ -3428,17 +3561,14 @@ pub(crate) fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = lod_range {
+                    if let Some(range) = &effective_lod_range {
                         ent.insert(range.clone());
+                    }
+                    if no_shadow_caster {
+                        ent.insert(bevy::light::NotShadowCaster);
                     }
                     continue;
                 }
-                let b = &part.bounds;
-                let dx = (b.max[0] - b.min[0]).max(0.0);
-                let dy = (b.max[1] - b.min[1]).max(0.0);
-                let dz = (b.max[2] - b.min[2]).max(0.0);
-                let diag_sq = dx * dx + dy * dy + dz * dz;
-                let no_shadow_caster = diag_sq < 2.5 * 2.5;
                 let prop_ramp = room_ramp.clone();
                 if use_prop_chunks && diag_sq < LANDMARK_PROP_DIAG * LANDMARK_PROP_DIAG {
                     let bp = PropBlueprint {
@@ -3449,8 +3579,9 @@ pub(crate) fn show_area(
                         occluder: part.occluder,
                         material_name: part.material,
                         no_shadow_caster,
-                        lod_range: lod_range.clone(),
+                        lod_range: effective_lod_range,
                         room_ramp: prop_ramp,
+                        env_blend: placement.env_blend,
                     };
                     if diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG {
                         let key = prop_chunk_key(&part.bounds, PROP_CHUNK_SIZE);
@@ -3484,11 +3615,13 @@ pub(crate) fn show_area(
                 if let Some(aabb) = *mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                 }
-                if let Some(range) = lod_range {
-                    spawned.insert(range.clone());
+                if let Some(layer) = placement.env_blend {
+                    spawned.insert(viewer::uber::EnvBlendLayer(layer));
                 }
-                let tiny_clutter = mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
-                if no_shadow_caster || tiny_clutter {
+                if let Some(range) = effective_lod_range {
+                    spawned.insert(range);
+                }
+                if no_shadow_caster {
                     spawned.insert(bevy::light::NotShadowCaster);
                 }
                 if defer_materials && let Some(name) = &part.material {
@@ -3646,15 +3779,20 @@ fn spawn_area_ground(
                 bounds,
                 fine,
                 triangles,
+                mid,
                 coarse,
                 weights,
             } = tile;
             terrain_tris += triangles;
             // Its box is set below, so the main world keeps no copy of
-            // either mesh once the renderer has them.
+            // any LOD mesh once the renderer has them.
             let mut fine = fine;
             fine.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
             let fine = meshes.add(fine);
+            let mid = mid.map(|mut m| {
+                m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                meshes.add(m)
+            });
             let coarse = coarse.map(|mut m| {
                 m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
                 meshes.add(m)
@@ -3696,8 +3834,9 @@ fn spawn_area_ground(
                 TerrainTile {
                     bounds,
                     fine,
+                    mid,
                     coarse,
-                    using_coarse: false,
+                    lod: 0,
                 },
                 // Terrain receives shadows from buildings and
                 // characters but does not cast 2.4M triangles into
@@ -4186,19 +4325,20 @@ pub(crate) fn show_area_people(
                 look_library.add_prepared(std::mem::take(skins));
             }
             for spawner in &immediate_spawners {
+                let key = spawner_look_key(spawner);
                 let early = ahead
                     .as_mut()
-                    .and_then(|(looks, ..)| looks.remove(&spawner.name));
+                    .and_then(|(looks, ..)| looks.remove(&key));
                 let answer = match early {
                     Some(answer) => answer,
                     None => {
-                        read_here.push(spawner.name.clone());
+                        read_here.push(key.clone());
                         viewer_bodies::read_area_look(&install, &catalog, spawner)
                     }
                 };
                 match answer {
                     Ok(look) => {
-                        area_looks.insert(spawner.name.clone(), look);
+                        area_looks.insert(key, look);
                     }
                     Err(e) => game.log.push(format!("look {}: {e}", spawner.name)),
                 }
@@ -4233,10 +4373,11 @@ pub(crate) fn show_area_people(
             let dress_budget = arrival_dress_budget();
             let mut leftover: Vec<viewer::model::Spawner> = Vec::new();
             for spawner in &immediate_spawners {
+                let key = spawner_look_key(spawner);
                 if looks
                     && use_streaming
                     && dress_started.elapsed() >= dress_budget
-                    && area_looks.contains_key(&spawner.name)
+                    && area_looks.contains_key(&key)
                 {
                     leftover.push((*spawner).clone());
                     continue;
@@ -4246,10 +4387,11 @@ pub(crate) fn show_area_people(
                 // idle. Anything that cannot be dressed falls back to
                 // the stand-in below.
                 if looks {
-                    let outcome = if let (Some(look), Some(prep)) = (
-                        area_looks.get(&spawner.name),
-                        area_prepared.remove(&spawner.name),
-                    ) {
+                    let look = area_looks.get(&key);
+                    let prep = area_prepared
+                        .remove(&key)
+                        .filter(|p| look.is_some_and(|l| p.body_type == l.outfit.body_type));
+                    let outcome = if let (Some(look), Some(prep)) = (look, prep) {
                         viewer_bodies::dress_area_npc_prepared(
                             &mut commands,
                             &mut game,
@@ -4273,7 +4415,7 @@ pub(crate) fn show_area_people(
                             &install,
                             &catalog,
                             spawner,
-                            area_looks.get(&spawner.name),
+                            look,
                             &mut sets,
                             &mut clip_names,
                             &mut placed_looks,
@@ -4409,14 +4551,16 @@ pub(crate) fn show_area_people(
                     leftover.iter().map(|s| s.name.clone()).collect();
                 let read = leftover
                     .iter()
-                    .filter_map(|s| area_looks.remove(&s.name).map(|look| (s.name.clone(), Ok(look))))
+                    .filter_map(|s| {
+                        let key = spawner_look_key(s);
+                        area_looks.remove(&key).map(|look| (key, Ok(look)))
+                    })
                     .collect();
                 let prepared = leftover
                     .iter()
                     .filter_map(|s| {
-                        area_prepared
-                            .remove(&s.name)
-                            .map(|geo| (s.name.clone(), Some(geo)))
+                        let key = spawner_look_key(s);
+                        area_prepared.remove(&key).map(|geo| (key, Some(geo)))
                     })
                     .collect();
                 let mut pending = leftover;
@@ -4677,6 +4821,9 @@ pub(crate) fn stream_prop_tier(
             ));
             if let Some(aabb) = bp.aabb {
                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+            }
+            if let Some(layer) = bp.env_blend {
+                spawned.insert(viewer::uber::EnvBlendLayer(layer));
             }
             if let Some(range) = &bp.lod_range {
                 spawned.insert(range.clone());
@@ -5178,7 +5325,8 @@ pub(crate) fn update_terrain_lod(
     } else {
         None
     };
-    const COARSE_LOD_DIST_SQ: f32 = 100.0 * 100.0;
+    const MID_LOD_DIST_SQ: f32 = 80.0 * 80.0;
+    const COARSE_LOD_DIST_SQ: f32 = 200.0 * 200.0;
     let eye_arr = eye.to_array();
     for (mut tile, mut mesh, mut vis) in &mut tiles {
         let d2 = tile.bounds.distance_sq(eye_arr);
@@ -5194,14 +5342,20 @@ pub(crate) fn update_terrain_lod(
         if !visible {
             continue;
         }
-        let want_coarse = d2 > COARSE_LOD_DIST_SQ && tile.coarse.is_some();
-        if want_coarse != tile.using_coarse {
-            if let Some(coarse) = tile.coarse.as_ref().filter(|_| want_coarse) {
-                mesh.0 = coarse.clone();
-            } else {
-                mesh.0 = tile.fine.clone();
-            }
-            tile.using_coarse = want_coarse;
+        let wanted_lod = if d2 > COARSE_LOD_DIST_SQ && tile.coarse.is_some() {
+            2
+        } else if d2 > MID_LOD_DIST_SQ && tile.mid.is_some() {
+            1
+        } else {
+            0
+        };
+        if wanted_lod != tile.lod {
+            mesh.0 = match wanted_lod {
+                2 => tile.coarse.as_ref().unwrap_or(&tile.fine).clone(),
+                1 => tile.mid.as_ref().unwrap_or(&tile.fine).clone(),
+                _ => tile.fine.clone(),
+            };
+            tile.lod = wanted_lod;
         }
     }
 }
@@ -5323,14 +5477,15 @@ pub(crate) fn stream_area_npcs(
         let cached_mesh_keys = mesh_cache.mesh_keys();
         for (idx, _) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
-            if reading.contains_key(&spawner.name) || reading.len() >= 3 {
+            let key = spawner_look_key(spawner);
+            if reading.contains_key(&key) || reading.len() >= 3 {
                 continue;
             }
-            if let Some(existing) = read.get(&spawner.name) {
+            if let Some(existing) = read.get(&key) {
                 let Ok(existing_look) = existing else {
                     continue;
                 };
-                if prepared.contains_key(&spawner.name) {
+                if prepared.contains_key(&key) {
                     continue;
                 }
                 let install = install.clone();
@@ -5343,7 +5498,7 @@ pub(crate) fn stream_area_npcs(
                 let known_body = sets.contains_key(&look_clone.outfit.body_type);
                 let names = shared_clip_names.clone();
                 reading.insert(
-                    spawner.name.clone(),
+                    key,
                     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                         if look_clone.prefetched_models.is_empty() {
                             viewer_bodies::prefetch_look_models(&install, &mut look_clone);
@@ -5390,7 +5545,7 @@ pub(crate) fn stream_area_npcs(
             let names = shared_clip_names.clone();
             let cached_keys = cached_mesh_keys.clone();
             reading.insert(
-                spawner.name.clone(),
+                key,
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                     let mut look = viewer_bodies::read_area_look(&install, &catalog, &spawner);
                     if let Ok(ref mut l) = look {
@@ -5452,17 +5607,20 @@ pub(crate) fn stream_area_npcs(
             break;
         }
         let spawner = &list[idx];
+        let key = spawner_look_key(spawner);
         // Its look or geometry is still being prepared: dressed in a later frame.
         if *looks_enabled
             && !sync_materials()
-            && (!read.contains_key(&spawner.name)
-                || (read.get(&spawner.name).is_some_and(|r| r.is_ok())
-                    && !prepared.contains_key(&spawner.name)))
+            && (!read.contains_key(&key)
+                || (read.get(&key).is_some_and(|r| r.is_ok()) && !prepared.contains_key(&key)))
         {
             continue;
         }
-        let early = read.get(&spawner.name).and_then(|r| r.as_ref().ok());
-        let prep = prepared.remove(&spawner.name).flatten();
+        let early = read.get(&key).and_then(|r| r.as_ref().ok());
+        let prep = prepared
+            .remove(&key)
+            .flatten()
+            .filter(|p| early.is_some_and(|l| p.body_type == l.outfit.body_type));
         let outcome = if *looks_enabled {
             match (early, prep) {
                 (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
@@ -5552,9 +5710,10 @@ pub(crate) fn stream_area_npcs(
     to_remove.sort_unstable_by(|a, b| b.cmp(a));
     for idx in to_remove {
         let gone = list.swap_remove(idx);
+        let key = spawner_look_key(&gone);
         arrival.remove(&gone.name);
-        read.remove(&gone.name);
-        prepared.remove(&gone.name);
+        read.remove(&key);
+        prepared.remove(&key);
     }
 }
 
@@ -7154,9 +7313,9 @@ mod m4_tests {
         }
 
         let mut reading = std::collections::HashMap::new();
-        reading.insert(spawner_armor.name.clone(), armor_task);
+        reading.insert(spawner_look_key(&spawner_armor), armor_task);
         let mut read = std::collections::HashMap::new();
-        read.insert(spawner_cloth.name.clone(), Ok(cloth_look));
+        read.insert(spawner_look_key(&spawner_cloth), Ok(cloth_look));
         let arrival = [spawner_cloth.name.clone()].into_iter().collect();
 
         app.insert_resource(PendingAreaNpcs {
@@ -7724,7 +7883,7 @@ mod m4_tests {
             while !task.is_finished() {
                 std::thread::yield_now();
             }
-            reading.insert(spn.name.clone(), task);
+            reading.insert(spawner_look_key(&spn), task);
         }
 
         app.insert_resource(PendingAreaNpcs {
@@ -7808,6 +7967,29 @@ mod m4_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn spawner_look_key_distinguishes_shared_encounter_names() {
+        let make = |slot: &str, pos: [f32; 3]| viewer::model::Spawner {
+            name: "e01_gnarls_sf01".into(),
+            path: "enc.location.tython.world.e01_gnarls".into(),
+            fqn: "enc.location.tython.world.e01_gnarls".into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: Some(swtor_world::spawners::EncounterSlot {
+                fqn: "enc.location.tython.world.e01_gnarls".into(),
+                slot: slot.into(),
+            }),
+            encounter_instance: Some(12345),
+            position: pos,
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let a = make("bantha_slot", [1.0, 2.0, 3.0]);
+        let b = make("flesh_raider_slot", [1.0, 2.0, 3.0]);
+        let c = make("bantha_slot", [4.0, 2.0, 3.0]);
+        assert_ne!(spawner_look_key(&a), spawner_look_key(&b));
+        assert_ne!(spawner_look_key(&a), spawner_look_key(&c));
+        assert_eq!(spawner_look_key(&a), spawner_look_key(&a));
     }
 }
 
@@ -7970,6 +8152,7 @@ mod med_center_tests {
                 tangent: [0.0; 4],
                 bones: [0; 4],
                 weights: [0.0; 4],
+                colour: [0; 4],
             };
             std::sync::Arc::new(Model {
                 kind: Kind::Model,
@@ -8010,6 +8193,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: wall_model.clone(),
                 tint: None,
+                env_blend: None,
             },
             // 1: empty room mesh (in walkable filter, but skipped by ModelBvh::build because 0 tris)
             viewer::model::Placed {
@@ -8020,6 +8204,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: empty_model,
                 tint: None,
+                env_blend: None,
             },
             // 2: non-toggleable dyn prop (excluded by blocks_walking)
             viewer::model::Placed {
@@ -8030,6 +8215,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: wall_model.clone(),
                 tint: None,
+                env_blend: None,
             },
             // 3: toggleable door leaf (even with path containing "phase"/"door") -> walkable collider 0
             viewer::model::Placed {
@@ -8040,6 +8226,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: door_model,
                 tint: None,
+                env_blend: None,
             },
             // 4: translucent toggleable barrier (has PlacedPart with occluder: None, path contains "barrier") -> walkable collider 1
             viewer::model::Placed {
@@ -8050,6 +8237,7 @@ mod med_center_tests {
                 rotation: [0.0; 3],
                 model: barrier_model,
                 tint: None,
+                env_blend: None,
             },
         ];
 

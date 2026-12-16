@@ -273,6 +273,14 @@ impl MaterialExtension for AnimatedVfxExt {
         "embedded://viewer/animated_vfx.wgsl".into()
     }
 
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,

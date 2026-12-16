@@ -61,7 +61,9 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+#ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
 
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);

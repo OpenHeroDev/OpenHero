@@ -18,6 +18,37 @@ pub fn show(install: &Install, id: &str) {
             for line in report(&lamps) {
                 println!("{line}");
             }
+            // The lamps placeable records place (floodlights, lit
+            // terminals), which the viewer adds to the rooms' own.
+            if let Ok(parsed) = swtor_world::areas::ParsedArea::read(install, id) {
+                let catalog = swtor_world::catalog::PrototypeCatalog::new(install);
+                let source = swtor_world::catalog::InstallSource {
+                    catalog: &catalog,
+                    install,
+                };
+                let (placed, problems) =
+                    swtor_world::placeables::placeable_lamps_from(&parsed, &source);
+                println!("placeable lamps:");
+                for line in report(&placed) {
+                    println!("  {line}");
+                }
+                for lamp in &placed {
+                    println!(
+                        "    {} at ({:.1}, {:.1}, {:.1}) type {:?} shadows {} shadow angle {:?} characters {}",
+                        lamp.room,
+                        lamp.position[0],
+                        lamp.position[1],
+                        lamp.position[2],
+                        lamp.light_type,
+                        lamp.casts_shadows,
+                        lamp.shadow_angle,
+                        lamp.do_characters,
+                    );
+                }
+                if !problems.is_empty() {
+                    println!("  {} placeable spawners could not be read", problems.len());
+                }
+            }
         }
         Err(error) => {
             eprintln!("{error}");

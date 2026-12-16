@@ -331,6 +331,42 @@ pub fn terrain_palette(file: &[u8]) -> Result<Vec<(u32, String)>, Error> {
     Ok(out)
 }
 
+/// An area's environment blends (`area.dat` section 7): the second surface
+/// layers an `UberEnvBlend` material lays over itself, by id. A room's
+/// settings name one by its id (`envmaterial_index`), and a placed instance
+/// can name another.
+///
+/// ```text
+/// u32 count, then per entry: u32 id | u32 byte length | name, NUL-terminated
+/// ```
+///
+/// More settings follow the list (the area's name, the sky's turn and the
+/// skydome's id); they are not read here. Layout as Jedipedia's world viewer
+/// reads it.
+pub fn environment_blends(file: &[u8]) -> Result<Vec<(u32, String)>, Error> {
+    let s = section(file, 7)?;
+    let r = R { b: s };
+    if s.len() < 4 {
+        return Ok(vec![]);
+    }
+    let count = r.u32(0)? as usize;
+    let mut out = Vec::with_capacity(count.min(1024));
+    let mut at = 4;
+    for _ in 0..count {
+        let id = r.u32(at)?;
+        let len = r.u32(at + 4)? as usize;
+        at += 8;
+        let bytes = s.get(at..at + len).ok_or(Error::Short { at })?;
+        let name = bytes.split(|b| *b == 0).next().unwrap_or(&[]);
+        let name = String::from_utf8_lossy(name).trim().to_string();
+        if !name.is_empty() {
+            out.push((id, name));
+        }
+        at += len;
+    }
+    Ok(out)
+}
+
 /// An area's own name (`tython_blockout`, `story_flashpoint_tython`), from
 /// the section the header's last offset (0x3c) points at: the area's
 /// object id, then a u32 length and the name.

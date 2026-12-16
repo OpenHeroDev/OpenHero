@@ -78,6 +78,14 @@ impl MaterialExtension for BlasterBoltExt {
         "embedded://viewer_bodies/blaster_bolt.wgsl".into()
     }
 
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     /// Replaces Bevy's additive blend state and strips premultiply defs so
     /// `(One, One)` additive bolts do not square `base.a`.
     fn specialize(
@@ -325,7 +333,6 @@ struct BlasterBatch {
     material: Handle<BlasterBoltMaterial>,
     config: BlasterVisualConfig,
     was_visible: bool,
-    last_vert_count: usize,
 }
 
 /// Formats the canonical blaster material name (`BlasterMaterial_%d_%.1f`,
@@ -611,11 +618,16 @@ impl BlasterBatchSystem {
                         material: mat_handle,
                         config: cfg,
                         was_visible: true,
-                        last_vert_count: 3,
                     },
                 );
             }
         }
+
+        // Reuse scratch buffers across batches to avoid per-frame allocations.
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut normals: Vec<[f32; 3]> = Vec::new();
+        let mut uvs: Vec<[f32; 2]> = Vec::new();
+        let mut tris: Vec<u32> = Vec::new();
 
         // Rebuild crossed-quad geometry for each pooled batch.
         for (&cfg_id, batch) in &mut self.batches {
@@ -634,10 +646,14 @@ impl BlasterBatchSystem {
             }
             // Each bolt is 2 orthogonal crossed quads (8 vertices, 12 indices)
             // so it stays volumetric from every viewing angle.
-            let mut positions = Vec::with_capacity(indices.len() * 8);
-            let mut normals = Vec::with_capacity(indices.len() * 8);
-            let mut uvs = Vec::with_capacity(indices.len() * 8);
-            let mut tris = Vec::with_capacity(indices.len() * 12);
+            positions.clear();
+            normals.clear();
+            uvs.clear();
+            tris.clear();
+            positions.reserve(indices.len() * 8);
+            normals.reserve(indices.len() * 8);
+            uvs.reserve(indices.len() * 8);
+            tris.reserve(indices.len() * 12);
 
             let half_len = batch.config.length_m * 0.5;
             let half_w = batch.config.width_m * 0.5;
@@ -683,26 +699,37 @@ impl BlasterBatchSystem {
                 }
                 continue;
             }
-            if vert_count != batch.last_vert_count {
-                let mut new_mesh = Mesh::new(
-                    bevy::mesh::PrimitiveTopology::TriangleList,
-                    bevy::asset::RenderAssetUsages::MAIN_WORLD
-                        | bevy::asset::RenderAssetUsages::RENDER_WORLD,
-                );
-                new_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-                new_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-                new_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-                new_mesh.insert_indices(bevy::mesh::Indices::U32(tris));
-                batch.mesh = meshes.add(new_mesh);
-                batch.last_vert_count = vert_count;
-                commands
-                    .entity(batch.entity)
-                    .try_insert(Mesh3d(batch.mesh.clone()));
-            } else if let Some(mut mesh) = meshes.get_mut(&batch.mesh) {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-                mesh.insert_indices(bevy::mesh::Indices::U32(tris));
+            if let Some(mut mesh) = meshes.get_mut(&batch.mesh) {
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x3(dst)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                {
+                    dst.clear();
+                    dst.extend_from_slice(&positions);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
+                }
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x3(dst)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                {
+                    dst.clear();
+                    dst.extend_from_slice(&normals);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
+                }
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x2(dst)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                {
+                    dst.clear();
+                    dst.extend_from_slice(&uvs);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+                }
+                if let Some(bevy::mesh::Indices::U32(dst)) = mesh.indices_mut() {
+                    dst.clear();
+                    dst.extend_from_slice(&tris);
+                } else {
+                    mesh.insert_indices(bevy::mesh::Indices::U32(tris.clone()));
+                }
             }
         }
     }

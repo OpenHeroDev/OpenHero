@@ -101,9 +101,11 @@ fn fragment(
 #ifdef PREPASS_PIPELINE
     return deferred_output(in, pbr_input);
 #else
+#ifdef PLAYER_DISSOLVE
     if swtor_player_dissolve_should_discard(pbr_input.frag_coord.xy, garment_ext.dissolve_factor) {
         discard;
     }
+#endif
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
@@ -120,11 +122,15 @@ fn fragment(
     // Character diffuse maps upload as `Rgba8Unorm`, so GPU bilinear filtering
     // runs directly in gamma space without sRGB-to-linear round-tripping.
     let diffuse_srgb = pbr_input.material.base_color.rgb;
-    var gloss = swtor_extract_gloss(pbr_input);
+    var gloss: vec4<f32>;
 #ifdef VERTEX_UVS
     if (garment_ext.has_gloss_map & 1u) != 0u {
         gloss = textureSample(gloss_map_texture, gloss_map_sampler, in.uv);
+    } else {
+        gloss = swtor_extract_gloss(pbr_input);
     }
+#else
+    gloss = swtor_extract_gloss(pbr_input);
 #endif
     let uses_fur = (garment_ext.has_gloss_map & 2u) != 0u;
     if uses_fur {
@@ -159,10 +165,15 @@ fn fragment(
         let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
         let resolved = swtor_resolve_character_light(swtor_lighting, normalize((*key).direction_to_light), global_shadows);
         let L = resolved.xyz;
+        let ndotl = dot(N, L);
+        let ndotv = dot(N, V);
+        let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
         var shadow_vis: f32 = 1.0;
         let disable_self = (garment_ext.has_gloss_map & (1u << 16u)) != 0u;
         let shadow_id = (garment_ext.has_gloss_map >> 17u) & 0x7fffu;
-        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5 {
+        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
+            && term > 0.0
+        {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,
                 swtor_lighting, disable_self, shadow_id,
@@ -172,15 +183,12 @@ fn fragment(
             swtor_lighting, pbr_input.world_position.xyz,
             swtor_cloud_texture, swtor_cloud_sampler, swtor_cloud_mask_texture,
         );
-        let key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
-
-        let ndotl = dot(N, L);
-        let ndotv = dot(N, V);
-        let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
+        var key_col: vec3<f32>;
+        if room_params.w > 0.5 {
+            key_col = swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25);
+        } else {
+            key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
+        }
         let shadow_term = shadow_vis * term * cloud_shadow;
 
         // `Garment` forward `normalize(L + V)` and backward `normalize(V - L)` pow(7) sheens.

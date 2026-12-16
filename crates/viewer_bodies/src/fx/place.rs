@@ -953,6 +953,7 @@ mod tests {
             inverse_bind: Vec::new(),
             cloth: Vec::new(),
             snap_cloth_only: false,
+            cloth_skipped_secs: 0.0,
             scratch: Default::default(),
         }
     }

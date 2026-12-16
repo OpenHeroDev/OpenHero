@@ -147,9 +147,11 @@ fn fragment(
 #ifdef PREPASS_PIPELINE
     return deferred_output(in, pbr_input);
 #else
+#ifdef PLAYER_DISSOLVE
     if swtor_player_dissolve_should_discard(pbr_input.frag_coord.xy, atlas_ext.wrinkle_params.w) {
         discard;
     }
+#endif
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
@@ -165,7 +167,7 @@ fn fragment(
     let diffuse_a = pbr_input.material.base_color.a;
     let V = normalize(pbr_input.V);
 
-    var gloss = swtor_extract_gloss(pbr_input);
+    var gloss: vec4<f32>;
     var rot_sample = vec4<f32>(0.0, 0.5, 0.5, 0.5);
     var mask_sample = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     var N = normalize(pbr_input.N);
@@ -183,6 +185,8 @@ fn fragment(
 #ifdef VERTEX_UVS
     if has_gloss {
         gloss = textureSample(gloss_map_texture, gloss_map_sampler, in.uv);
+    } else {
+        gloss = swtor_extract_gloss(pbr_input);
     }
     if has_rot {
         rot_sample = textureSample(rotation_map_texture, rotation_map_sampler, in.uv);
@@ -243,6 +247,8 @@ fn fragment(
         }
         N = normalize(tbn * normalize(vec3<f32>(nx, -ny, nz)));
     }
+#else
+    gloss = swtor_extract_gloss(pbr_input);
 #endif
 
     if uses_fur {
@@ -317,10 +323,17 @@ fn fragment(
         let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
         let resolved = swtor_resolve_character_light(swtor_lighting, normalize((*key).direction_to_light), global_shadows);
         let L = resolved.xyz;
+        let ndotl_raw = dot(N, L);
+        let geom_ndotl = dot(geom_N, L);
+        let ndotv = dot(N, V);
+        let ndotl_gate = select(ndotl_raw, -ndotl_raw, eye_w > 0.5);
+        let shadow_gate = clamp((ndotl_gate + 0.5) * 6.0, 0.0, 1.0);
         var shadow_vis: f32 = 1.0;
         let disable_self = (atlas_ext.flags & (1u << 16u)) != 0u;
         let shadow_id = (atlas_ext.flags >> 17u) & 0x7fffu;
-        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5 {
+        if (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && resolved.w > 0.5
+            && shadow_gate > 0.0
+        {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,
                 swtor_lighting, disable_self, shadow_id,
@@ -330,16 +343,13 @@ fn fragment(
             swtor_lighting, pbr_input.world_position.xyz,
             swtor_cloud_texture, swtor_cloud_sampler, swtor_cloud_mask_texture,
         );
-        let key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
+        var key_col: vec3<f32>;
+        if room_params.w > 0.5 {
+            key_col = swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25);
+        } else {
+            key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
+        }
         let eff_ambient = select(ambient_srgb * ao, vec3<f32>(0.0), room_params.w > 0.5);
-
-        let ndotl_raw = dot(N, L);
-        let geom_ndotl = dot(geom_N, L);
-        let ndotv = dot(N, V);
 
         if eye_w > 0.5 {
             // `AtlasHead` Eye branch: dual-normal convex/concave iris + corneal glint.

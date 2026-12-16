@@ -50,6 +50,14 @@ impl MaterialExtension for PostAccumBlendExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_bodies/post_accum_blend.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Ensures a camera-attached [`PostAccumBlendOverlay`] quad exists and syncs

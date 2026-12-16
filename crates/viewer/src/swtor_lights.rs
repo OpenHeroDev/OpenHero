@@ -293,7 +293,7 @@ pub fn make_default_gobo_atlas() -> Image {
         TextureDimension::D2,
         vec![255, 255, 255, 255],
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -317,7 +317,7 @@ pub fn make_default_falloff_ramp_atlas() -> Image {
         TextureDimension::D2,
         vec![255u8; (FALLOFF_RAMP_ATLAS_WIDTH * 4 * 4) as usize],
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -386,7 +386,7 @@ pub fn pack_gobo_atlas(
         TextureDimension::D2,
         pixels,
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -459,7 +459,7 @@ pub fn pack_falloff_ramp_atlas(
         TextureDimension::D2,
         pixels,
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,

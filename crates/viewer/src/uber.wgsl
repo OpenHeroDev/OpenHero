@@ -4,6 +4,10 @@
 // 2D ramp lighting, Phong specular (`gloss.a * 63 + 1`), stylized rim light,
 // hemisphere sky reflection, per-pixel contrast curve (`1.08 - 0.13 * NdotL * shadow`),
 // and additive local lights.
+//
+// The same shader draws `UberEnvBlend`: an area's environment blend (moss,
+// sand, snow, grime) laid over the material by how much the surface faces
+// up, before the lighting runs.
 
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -21,10 +25,12 @@
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
+#import bevy_pbr::mesh_functions
 #import viewer::swtor_lighting::{
     apply_swtor_uber_lighting_with_lamps,
     swtor_extract_gloss,
     swtor_linear_to_srgb,
+    swtor_srgb_to_linear,
 }
 #import viewer::swtor_char_lighting::{
     GpuSwtorLocalLights,
@@ -40,6 +46,11 @@ struct UberMaterialUniform {
     apply_contrast_gamma: u32,
     _pad0: u32,
     _pad1: u32,
+    env_params1: vec4<f32>,
+    env_params2: vec4<f32>,
+    // x: the blend is drawn; y: its crevice-map switch; z: the material's
+    // `envBlendMaterialTileMult`.
+    env_extra: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -48,6 +59,14 @@ var<uniform> uber_ext: UberMaterialUniform;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var ramp_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var env_blend_diffuse: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var env_blend_diffuse_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var env_blend_normal: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var env_blend_normal_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
 var<storage, read> swtor_local_lights: GpuSwtorLocalLights;
@@ -63,12 +82,60 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+#ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
 
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
 #else
     var out: FragmentOutput;
+#ifdef VERTEX_UVS_A
+    if uber_ext.env_extra.x > 0.5 {
+        let p1 = uber_ext.env_params1;
+        let p2 = uber_ext.env_params2;
+        // The layer tiles by the material's first texture coordinates, the
+        // blend's own scale, the material's multiplier and the placed
+        // model's own x scale.
+        let world_from_local = mesh_functions::get_world_from_local(vertex_output.instance_index);
+        let x_scale = length(world_from_local[0].xyz);
+        let env_uv = vertex_output.uv * (p2.y * uber_ext.env_extra.z * x_scale);
+        let env_d = textureSample(env_blend_diffuse, env_blend_diffuse_sampler, env_uv);
+        let env_n = textureSample(env_blend_normal, env_blend_normal_sampler, env_uv);
+        let vn = normalize(pbr_input.world_normal);
+        let mapped = normalize(pbr_input.N);
+        // How much the layer covers: the upward part of the surface (mixed
+        // between the model's own normal and the mapped one), pushed by the
+        // layer's alpha. The crevice term needs the material's packed
+        // rotation map, which is not kept; it is left out.
+        var cover = clamp(p1.z * (mapped.y - vn.y) + vn.y + p1.w, 0.0, 1.0);
+        cover = clamp((cover - 0.5) * p2.x + env_d.a, 0.0, 1.0);
+        // The colour blends by `cover * p1.y`, in the game's sRGB terms.
+        let colour_mix = clamp(cover * p1.y, 0.0, 1.0);
+        let base_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+        let env_srgb = swtor_linear_to_srgb(env_d.rgb);
+        pbr_input.material.base_color = vec4<f32>(
+            swtor_srgb_to_linear(mix(base_srgb, env_srgb, colour_mix)),
+            pbr_input.material.base_color.a,
+        );
+        // The gloss exponent moves toward the blend's own (`p1.x`).
+        let gloss_a = clamp((1.0 - pbr_input.material.perceptual_roughness) / 0.85, 0.0, 1.0);
+        pbr_input.material.perceptual_roughness = 1.0 - 0.85 * mix(gloss_a, clamp(p1.x, 0.0, 1.0), cover);
+#ifdef VERTEX_TANGENTS
+        // The layer's normal, in the model's tangent frame. The game's y
+        // runs the other way from Bevy's bitangent, as for every unpacked
+        // normal map here.
+        let ex = env_n.a * 2.0 - 1.0;
+        let ey = env_n.g * 2.0 - 1.0;
+        let ez = sqrt(max(1.0 - ex * ex - ey * ey, 0.0));
+        let t = normalize(vertex_output.world_tangent.xyz);
+        let b = vertex_output.world_tangent.w * cross(vn, t);
+        let env_normal = normalize(t * ex - b * ey + vn * ez);
+        let normal_mix = clamp(cover - p2.z, 0.0, 1.0) * clamp(p1.y, 0.0, 1.0);
+        pbr_input.N = normalize(mix(mapped, env_normal, normal_mix));
+#endif
+    }
+#endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
     } else {

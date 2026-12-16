@@ -1041,9 +1041,12 @@ pub(crate) fn start_look_prefetch(
             .filter(|s| Vec3::from(s.position).distance_squared(arrival) <= radius * radius)
             .collect();
         let mut looks = std::collections::HashMap::new();
+        let mut near_by_key = std::collections::HashMap::new();
         for spawner in near {
+            let key = crate::area_stream::spawner_look_key(spawner);
+            near_by_key.entry(key.clone()).or_insert(spawner);
             looks
-                .entry(spawner.name.clone())
+                .entry(key)
                 .or_insert_with(|| viewer_bodies::read_area_look(&install, &catalog, spawner));
         }
         // The animation sets the arrival needs, each on a worker of its own:
@@ -1085,18 +1088,19 @@ pub(crate) fn start_look_prefetch(
         let prepared: std::collections::HashMap<_, _> = each_on_a_core(
             looks
                 .iter_mut()
-                .filter_map(|(name, l)| Some((name, l.as_mut().ok()?)))
+                .filter_map(|(key, l)| Some((key, l.as_mut().ok()?)))
                 .collect(),
-            |(name, look)| {
+            |(key, look)| {
                 viewer_bodies::prefetch_look_models(&install, look);
                 let geo =
                     viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys).ok()?;
-                Some((name.clone(), geo))
+                Some((key.clone(), geo))
             },
         )
         .into_iter()
         .flatten()
         .collect();
+        drop(near_by_key);
         let all_ms = started.elapsed().as_secs_f64() * 1000.0;
         info!(
             "perf: {} NPC looks ({} prepared) and {} materials read in {all_ms:.0} ms on a worker \

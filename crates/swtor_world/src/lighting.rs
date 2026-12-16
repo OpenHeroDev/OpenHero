@@ -779,27 +779,7 @@ impl Lamp {
         let scale = instance
             .scale()
             .filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
-        let half_extents = match (scale, range_he) {
-            (Some(s), Some(r)) => [
-                (s[0].abs() * r * GR2_TO_METRES).clamp(0.1, 200.0),
-                (s[1].abs() * r * GR2_TO_METRES).clamp(0.1, 200.0),
-                (s[2].abs() * r * GR2_TO_METRES).clamp(0.1, 200.0),
-            ],
-            (Some(s), None) => [
-                (s[0].abs() * GR2_TO_METRES).clamp(0.1, 200.0),
-                (s[1].abs() * GR2_TO_METRES).clamp(0.1, 200.0),
-                (s[2].abs() * GR2_TO_METRES).clamp(0.1, 200.0),
-            ],
-            (None, Some(r)) => {
-                let ext = (r * GR2_TO_METRES).clamp(0.1, 200.0);
-                [ext; 3]
-            }
-            (None, None) => [DEFAULT_LAMP_RANGE; 3],
-        };
-        let range = half_extents[0]
-            .max(half_extents[1])
-            .max(half_extents[2])
-            .clamp(0.1, 200.0);
+        let (half_extents, range) = lamp_reach(scale, range_he);
         let light_type = match prop(instance, LAMP_LIGHT_TYPE) {
             Some(area::Prop::Str(text)) => LightType::from_str_name(text),
             Some(area::Prop::Int(v)) => LightType::from_u32(*v as u32),
@@ -862,6 +842,141 @@ impl Lamp {
             },
             secondary_colour,
         })
+    }
+}
+
+/// A lamp's light volume: its half-extents along its own three axes and the
+/// largest of them, in metres. Each half-extent is the instance's scale on
+/// that axis times its `Range`, in game units (1 unit is 10 metres). A lamp
+/// with no scale uses its range on every axis. A lamp with neither reaches
+/// [`DEFAULT_LAMP_RANGE`].
+fn lamp_reach(scale: Option<[f32; 3]>, range: Option<f32>) -> ([f32; 3], f32) {
+    let half_extents = match (scale, range) {
+        (Some(s), Some(r)) => s.map(|v| (v.abs() * r * GR2_TO_METRES).clamp(0.1, 200.0)),
+        (Some(s), None) => s.map(|v| (v.abs() * GR2_TO_METRES).clamp(0.1, 200.0)),
+        (None, Some(r)) => [(r * GR2_TO_METRES).clamp(0.1, 200.0); 3],
+        (None, None) => [DEFAULT_LAMP_RANGE; 3],
+    };
+    let range = half_extents[0]
+        .max(half_extents[1])
+        .max(half_extents[2])
+        .clamp(0.1, 200.0);
+    (half_extents, range)
+}
+
+/// One light property's value as a placeable record stores it. A record
+/// keeps its lamp's settings in maps of text, numbers and switches, keyed by
+/// the property's name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LampValue<'a> {
+    Text(&'a str),
+    Float(f32),
+    Int(i64),
+    Bool(bool),
+}
+
+impl LampValue<'_> {
+    fn float(self) -> Option<f32> {
+        match self {
+            Self::Float(v) => Some(v),
+            Self::Int(v) => Some(v as f32),
+            Self::Text(t) => t.trim().parse().ok(),
+            Self::Bool(_) => None,
+        }
+    }
+
+    fn flag(self) -> Option<bool> {
+        match self {
+            Self::Bool(v) => Some(v),
+            Self::Int(v) => Some(v != 0),
+            Self::Float(v) => Some(v != 0.0),
+            Self::Text(t) => match t.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            },
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        match self {
+            Self::Text(t) if !t.trim().is_empty() => Some(t.trim().to_string()),
+            _ => None,
+        }
+    }
+
+    /// A colour written as `#r,g,b,a` text, each part from 0 to 1.
+    fn colour(self) -> Option<[f32; 3]> {
+        let Self::Text(t) = self else { return None };
+        let parts: Vec<f32> = t
+            .trim()
+            .trim_start_matches('#')
+            .split(',')
+            .map(|p| p.trim().parse::<f32>())
+            .collect::<Result<_, _>>()
+            .ok()?;
+        (parts.len() >= 3).then(|| [parts[0], parts[1], parts[2]])
+    }
+}
+
+impl Lamp {
+    /// The lamp a placeable record places. `position` is in metres in the
+    /// area, `rotation` is the lamp's turn in degrees as a room instance
+    /// stores it, and `scale` is the row's own scale. `named` gives each
+    /// property by its name (`Color`, `Range`, `DoCharacters`). A property
+    /// the record leaves out takes the same default a room lamp takes.
+    pub fn of_named<'a>(
+        room: &str,
+        position: [f32; 3],
+        rotation: [f32; 3],
+        scale: Option<[f32; 3]>,
+        named: &dyn Fn(&str) -> Option<LampValue<'a>>,
+    ) -> Lamp {
+        let float = |name: &str| named(name).and_then(LampValue::float);
+        let flag = |name: &str, default: bool| named(name).and_then(LampValue::flag).unwrap_or(default);
+        let range = float("Range").filter(|r| r.is_finite() && *r > 0.01);
+        let scale = scale
+            .filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
+        let (half_extents, range) = lamp_reach(scale, range);
+        let light_type = match named("LightType") {
+            Some(LampValue::Text(t)) => LightType::from_str_name(t),
+            Some(LampValue::Int(v)) => LightType::from_u32(v as u32),
+            _ => LightType::Undefined,
+        };
+        Lamp {
+            room: room.to_string(),
+            position,
+            range,
+            half_extents,
+            colour: named("Color").and_then(LampValue::colour).unwrap_or([1.0; 3]),
+            intensity: float("Intensity").unwrap_or(1.0),
+            profile: named("RampMap").and_then(LampValue::text),
+            falloff: named("Falloff").and_then(LampValue::text),
+            lens: named("IlluminationMap").and_then(LampValue::text),
+            rotation,
+            light_type,
+            // A placeable's lamp names no cone angles.
+            inner_angle: None,
+            outer_angle: None,
+            shadow_angle: float("ShadowAngle")
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2)),
+            shadow_dead_zone: 0.01,
+            shadow_depth_bias_modifier: 0.0,
+            source_offset: float("SourceOffset").filter(|v| v.is_finite()).unwrap_or(0.0),
+            casts_shadows: flag("CastsShadows", false),
+            restrict_to_room: flag("RestrictToRoom", false),
+            reflect: false,
+            do_bump: true,
+            do_specular: true,
+            do_heightmaps: flag("DoHeightmaps", true),
+            do_granny: flag("DoGranny", true),
+            do_characters: flag("DoCharacters", true),
+            do_speed_tree: flag("DoSpeedTree", true),
+            do_water: flag("DoWater", true),
+            aux_enum_3bit: 0,
+            secondary_colour: None,
+        }
     }
 }
 
@@ -1175,6 +1290,36 @@ fn is_backdrop_room(name: &str) -> bool {
 }
 
 /// Builds room zones from an already-parsed area without re-reading `.dat` files.
+/// The environment blend each room's lighting profile names
+/// (`envmaterial_index`), by room name. The number is a blend's id in the
+/// area's blend list ([`fmt_swtor::area::environment_blends`]). A room whose
+/// profile names none, or which has no profile, is left out. A room whose
+/// scheme is missing from the area's settings reads the `Area` profile, the
+/// same fallback the room's lighting uses.
+pub fn room_env_blends(
+    parsed: &crate::areas::ParsedArea,
+) -> std::collections::HashMap<String, u32> {
+    let Ok(profiles) = profiles_of(&parsed.area_bytes) else {
+        return Default::default();
+    };
+    let mapped =
+        rooms_to_profiles_with_schemes(&profiles, &parsed.area.rooms, &parsed.room_schemes);
+    let area_fallback = profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case("Area"));
+    let mut out = std::collections::HashMap::new();
+    for ((room, _), slot) in parsed.rooms.iter().zip(&mapped) {
+        let profile = slot.and_then(|slot| profiles.get(slot)).or(area_fallback);
+        if let Some(id) = profile
+            .and_then(|p| p.text("envmaterial_index"))
+            .and_then(|t| t.trim().parse::<u32>().ok())
+        {
+            out.insert(room.clone(), id);
+        }
+    }
+    out
+}
+
 pub fn room_zones_from(parsed: &crate::areas::ParsedArea) -> Result<Vec<RoomZone>, String> {
     let profiles = profiles_of(&parsed.area_bytes)?;
     let mapped =

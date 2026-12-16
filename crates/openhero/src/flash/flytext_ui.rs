@@ -117,6 +117,7 @@ pub(crate) fn setup_flytext(
                         offset: Vec2::new(1.5, 1.5),
                         color: Color::NONE,
                     },
+                    UiTransform::IDENTITY,
                     Visibility::Hidden,
                     FlytextSlot(idx),
                 ));
@@ -295,6 +296,7 @@ pub(crate) fn update_flytext(
         &mut TextFont,
         &mut TextColor,
         &mut TextShadow,
+        &mut UiTransform,
         &mut Visibility,
     )>,
 ) {
@@ -313,7 +315,7 @@ pub(crate) fn update_flytext(
             let _ = o.drain_impacts();
         }
         state.last_sim_now = Some(game.world.now);
-        for (_, _, _, _, _, _, mut vis) in &mut slots {
+        for (_, _, _, _, _, _, _, mut vis) in &mut slots {
             *vis = Visibility::Hidden;
         }
         return;
@@ -436,14 +438,14 @@ pub(crate) fn update_flytext(
     state.queue.tick(dt);
 
     if state.queue.is_empty() {
-        for (_, _, _, _, _, _, mut vis) in &mut slots {
+        for (_, _, _, _, _, _, _, mut vis) in &mut slots {
             *vis = Visibility::Hidden;
         }
         return;
     }
 
     let Ok((camera, cam_gt)) = cameras.single() else {
-        for (_, _, _, _, _, _, mut vis) in &mut slots {
+        for (_, _, _, _, _, _, _, mut vis) in &mut slots {
             *vis = Visibility::Hidden;
         }
         return;
@@ -474,14 +476,18 @@ pub(crate) fn update_flytext(
         visible_items.push((item, sx, sy));
     }
 
-    for (slot, mut node, mut text, mut font, mut color, mut shadow, mut vis) in &mut slots {
+    for (slot, mut node, mut text, mut font, mut color, mut shadow, mut ui_tf, mut vis) in &mut slots {
         if let Some((item, sx, sy)) = visible_items.get(slot.0) {
             node.left = Val::Px(sx - SLOT_WIDTH * 0.5);
             node.top = Val::Px(*sy);
             if text.0 != item.text {
                 text.0.clone_from(&item.text);
             }
-            font.font_size = FontSize::Px((item.font_size * scale).max(10.0));
+            let target_size = FontSize::Px((item.base_font_size * scale).round().max(10.0));
+            if font.font_size != target_size {
+                font.font_size = target_size;
+            }
+            ui_tf.scale = Vec2::splat(item.pop_scale);
             let [r, g, b, a] = item.color;
             color.0 = Color::srgba(r, g, b, a);
             shadow.color = Color::srgba(0.0, 0.0, 0.0, a * 0.85);

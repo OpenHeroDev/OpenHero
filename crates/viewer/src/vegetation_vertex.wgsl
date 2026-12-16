@@ -1,0 +1,155 @@
+// The vertex stage of SWTOR's `Vegetation` and `VegetationHighQuality`
+// shaders: Bevy's own mesh vertex steps, with the game's wind sway added
+// for a mesh that carries sway weights (`VEGETATION_SWAY`).
+//
+// The game sways each vertex in the model's own space, in game units
+// (1 unit = 10 m). With p the position in game units, g the vertex's sway
+// weight (its green colour byte), t the time in seconds, and the material's
+// vegetationParams1 (p1) and vegetationParams2 (p2):
+//
+//   s = (p.x + p.y + p.z) * p1.w
+//   T = t * p1.z
+//   a = s + T          b = -s + 1.73 T
+//   c = T - s - 0.5    d = s + 0.5 + 1.73 T
+//   w = (sin a, sin c + sin d, sin b) * g * p1.y * (p2.x, p2.y, p2.x)
+//   p += w * 0.001
+//   normal = normalize(normal + (w.x, w.y, w.y) * 0.0065)
+//
+// The shadow pass does not run this shader, so shadows stay still.
+
+#import bevy_pbr::{
+    mesh_functions,
+    skinning,
+    forward_io::VertexOutput,
+    mesh_view_bindings::globals,
+    view_transformations::position_world_to_clip,
+}
+
+struct VegetationMaterialUniform {
+    translucency: f32,
+    wrap_strength: f32,
+    fade_start: f32,
+    fade_end: f32,
+    wind1: vec4<f32>,
+    wind2: vec4<f32>,
+}
+
+@group(#{MATERIAL_BIND_GROUP}) @binding(100)
+var<uniform> veg_ext: VegetationMaterialUniform;
+
+struct Vertex {
+    @builtin(instance_index) instance_index: u32,
+#ifdef VERTEX_POSITIONS
+    @location(0) position: vec3<f32>,
+#endif
+#ifdef VERTEX_NORMALS
+    @location(1) normal: vec3<f32>,
+#endif
+#ifdef VERTEX_UVS_A
+    @location(2) uv: vec2<f32>,
+#endif
+#ifdef VERTEX_UVS_B
+    @location(3) uv_b: vec2<f32>,
+#endif
+#ifdef VERTEX_TANGENTS
+    @location(4) tangent: vec4<f32>,
+#endif
+#ifdef VERTEX_COLORS
+    @location(5) color: vec4<f32>,
+#endif
+#ifdef SKINNED
+    @location(6) joint_indices: vec4<u32>,
+    @location(7) joint_weights: vec4<f32>,
+#endif
+#ifdef VEGETATION_SWAY
+    @location(8) sway: f32,
+#endif
+};
+
+// The sway, in metres, of a vertex at `position` (metres, model space).
+fn wind_offset(position: vec3<f32>, weight: f32) -> vec3<f32> {
+    let p1 = veg_ext.wind1;
+    let p2 = veg_ext.wind2;
+    let game = position * 0.1;
+    let s = (game.x + game.y + game.z) * p1.w;
+    let t = globals.time * p1.z;
+    let a = s + t;
+    let b = -s + 1.73 * t;
+    let c = t - s - 0.5;
+    let d = s + 0.5 + 1.73 * t;
+    return vec3<f32>(sin(a), sin(c) + sin(d), sin(b)) * (weight * p1.y) * vec3<f32>(p2.x, p2.y, p2.x);
+}
+
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    var vertex = vertex_in;
+
+#ifdef VEGETATION_SWAY
+#ifdef VERTEX_POSITIONS
+    let w = wind_offset(vertex.position, vertex.sway);
+    // 0.001 game units, in metres.
+    vertex.position = vertex.position + w * 0.01;
+#ifdef VERTEX_NORMALS
+    vertex.normal = normalize(vertex.normal + vec3<f32>(w.x, w.y, w.y) * 0.0065);
+#endif
+#endif
+#endif
+
+    let mesh_world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+#ifdef SKINNED
+    var world_from_local = skinning::skin_model(
+        vertex.joint_indices,
+        vertex.joint_weights,
+        vertex_in.instance_index
+    );
+#else
+    var world_from_local = mesh_world_from_local;
+#endif
+
+#ifdef VERTEX_NORMALS
+#ifdef SKINNED
+    out.world_normal = skinning::skin_normals(world_from_local, vertex.normal);
+#else
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(
+        vertex.normal,
+        vertex_in.instance_index
+    );
+#endif
+#endif
+
+#ifdef VERTEX_POSITIONS
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+#endif
+
+#ifdef VERTEX_UVS_A
+    out.uv = vertex.uv;
+#endif
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex.uv_b;
+#endif
+
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_in.instance_index
+    );
+#endif
+
+#ifdef VERTEX_COLORS
+    out.color = vertex.color;
+#endif
+
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = vertex_in.instance_index;
+#endif
+
+#ifdef VISIBILITY_RANGE_DITHER
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_in.instance_index, mesh_world_from_local[3]);
+#endif
+
+    return out;
+}

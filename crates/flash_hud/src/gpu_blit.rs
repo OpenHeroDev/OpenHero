@@ -158,6 +158,7 @@ pub struct GpuBlitter {
     pipeline_srgb: wgpu::RenderPipeline,
     outputs: Option<[OutputSlot; 2]>,
     next_slot: usize,
+    cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 fn make_pipeline(
@@ -240,23 +241,37 @@ impl GpuBlitter {
             pipeline_srgb,
             outputs: None,
             next_slot: 0,
+            cached_src: None,
         }
     }
 
     /// The un-premultiply pass itself, from `src` into `view`.
-    fn draw(&self, src: &wgpu::Texture, pipeline: &wgpu::RenderPipeline, view: &wgpu::TextureView) {
-        let src_view = src.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(wgpu::TextureFormat::Rgba8Unorm),
-            ..Default::default()
-        });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("flash_hud_unpremultiply_bg"),
-            layout: &self.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&src_view),
-            }],
-        });
+    fn draw(
+        &mut self,
+        src: &wgpu::Texture,
+        pipeline: &wgpu::RenderPipeline,
+        view: &wgpu::TextureView,
+    ) {
+        let needs_rebuild = self
+            .cached_src
+            .as_ref()
+            .is_none_or(|(tex, _, _)| tex != src);
+        if needs_rebuild {
+            let src_view = src.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
+            });
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("flash_hud_unpremultiply_bg"),
+                layout: &self.bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&src_view),
+                }],
+            });
+            self.cached_src = Some((src.clone(), src_view, bind_group));
+        }
+        let (_, _, bind_group) = self.cached_src.as_ref().expect("cached_src populated");
 
         let mut encoder = self
             .device
@@ -281,7 +296,7 @@ impl GpuBlitter {
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
@@ -290,7 +305,8 @@ impl GpuBlitter {
     /// Un-premultiplies `src` straight into `target`, the host's own HUD
     /// image, so nothing has to be copied across the window afterwards.
     pub fn blit_into(&mut self, src: &wgpu::Texture, target: &wgpu::TextureView) {
-        self.draw(src, &self.pipeline_srgb, target);
+        let pipeline_srgb = self.pipeline_srgb.clone();
+        self.draw(src, &pipeline_srgb, target);
     }
 
     /// Un-premultiplies `src` into the next ping-pong display texture on the
@@ -317,8 +333,16 @@ impl GpuBlitter {
         }
         let slot_idx = self.next_slot;
         self.next_slot ^= 1;
-        let slot = &self.outputs.as_ref().unwrap()[slot_idx];
-        self.draw(src, &self.pipeline, &slot.render_view);
-        (slot.texture.clone(), slot.sample_view.clone())
+        let pipeline = self.pipeline.clone();
+        let (tex, sample_view, render_view) = {
+            let slot = &self.outputs.as_ref().unwrap()[slot_idx];
+            (
+                slot.texture.clone(),
+                slot.sample_view.clone(),
+                slot.render_view.clone(),
+            )
+        };
+        self.draw(src, &pipeline, &render_view);
+        (tex, sample_view)
     }
 }

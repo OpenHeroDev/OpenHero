@@ -65,8 +65,13 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+#ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
 
+#ifdef PREPASS_PIPELINE
+    return deferred_output(vertex_output, pbr_input);
+#else
     let world_xz = vertex_output.world_position.xz;
     let layer_uv = world_xz * hms_ext.detail_scale;
     var albedo = pbr_input.material.base_color.rgb;
@@ -86,9 +91,6 @@ fn fragment(
 
     pbr_input.material.base_color = vec4<f32>(albedo, pbr_input.material.base_color.a);
 
-#ifdef PREPASS_PIPELINE
-    return deferred_output(vertex_output, pbr_input);
-#else
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;

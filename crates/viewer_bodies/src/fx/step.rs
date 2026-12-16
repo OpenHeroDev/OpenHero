@@ -104,70 +104,110 @@ pub fn step_fx(
             1.0
         };
         let fade_alpha = fade_in_alpha * fade_out_alpha;
-        let update_tm_mat = |mat: &mut StandardMaterial| {
-            if !tm.is_opaque || fade_alpha < 0.999 {
-                let mut c = tm
-                    .color
-                    .as_ref()
-                    .map(|curve| curve.sample_at(elapsed, tm.duration))
-                    .unwrap_or([1.0, 1.0, 1.0, 1.0]);
-                c[0] *= tm.tint[0];
-                c[1] *= tm.tint[1];
-                c[2] *= tm.tint[2];
-                c[3] *= tm.tint[3] * fade_alpha;
-                if tm.additive {
-                    let fade = c[3].clamp(0.0, 1.0);
-                    mat.base_color = Color::srgba(c[0] * fade, c[1] * fade, c[2] * fade, 1.0);
-                } else {
-                    if tm.is_opaque && c[3] < 0.999 && mat.alpha_mode == AlphaMode::Opaque {
-                        mat.alpha_mode = AlphaMode::Blend;
-                        viewer::materials::sync_double_sided_cull_mode(mat);
-                    }
-                    mat.base_color = Color::srgba(c[0], c[1], c[2], c[3]);
-                }
+        let next_color = (!tm.is_opaque || fade_alpha < 0.999).then(|| {
+            let mut c = tm
+                .color
+                .as_ref()
+                .map(|curve| curve.sample_at(elapsed, tm.duration))
+                .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            c[0] *= tm.tint[0];
+            c[1] *= tm.tint[1];
+            c[2] *= tm.tint[2];
+            c[3] *= tm.tint[3] * fade_alpha;
+            if tm.additive {
+                let fade = c[3].clamp(0.0, 1.0);
+                (
+                    Color::srgba(c[0] * fade, c[1] * fade, c[2] * fade, 1.0),
+                    false,
+                )
+            } else {
+                (
+                    Color::srgba(c[0], c[1], c[2], c[3]),
+                    tm.is_opaque && c[3] < 0.999,
+                )
             }
-            if tm.u_scroll != 0.0 || tm.v_scroll != 0.0 || tm.u_tile != 1.0 || tm.v_tile != 1.0 {
-                mat.uv_transform = bevy::math::Affine2::from_scale_angle_translation(
+        });
+        let next_uv = (tm.u_scroll != 0.0
+            || tm.v_scroll != 0.0
+            || tm.u_tile != 1.0
+            || tm.v_tile != 1.0)
+            .then(|| {
+                bevy::math::Affine2::from_scale_angle_translation(
                     Vec2::new(tm.u_tile, tm.v_tile),
                     0.0,
                     Vec2::new(tm.u_scroll * elapsed, tm.v_scroll * elapsed),
-                );
+                )
+            });
+        let next_l1_uv = l1_scroll.map(|s| {
+            Vec4::new(
+                s.u_tile,
+                s.v_tile,
+                s.u_scroll * elapsed,
+                s.v_scroll * elapsed,
+            )
+        });
+        let needs_tm_mat_update = |mat: &StandardMaterial| -> bool {
+            let color_dirty = next_color.is_some_and(|(col, switch_blend)| {
+                mat.base_color != col || (switch_blend && mat.alpha_mode == AlphaMode::Opaque)
+            });
+            let uv_dirty = next_uv.is_some_and(|uv| mat.uv_transform != uv);
+            color_dirty || uv_dirty
+        };
+        let update_tm_mat = |mat: &mut StandardMaterial| {
+            if let Some((col, switch_blend)) = next_color {
+                if switch_blend && mat.alpha_mode == AlphaMode::Opaque {
+                    mat.alpha_mode = AlphaMode::Blend;
+                    viewer::materials::sync_double_sided_cull_mode(mat);
+                }
+                mat.base_color = col;
+            }
+            if let Some(uv) = next_uv {
+                mat.uv_transform = uv;
             }
         };
         if let Some(ref handle) = tm.material
+            && materials.get(handle).is_some_and(needs_tm_mat_update)
             && let Some(mut mat) = materials.get_mut(handle)
         {
             update_tm_mat(&mut mat);
         }
         if let Some(ref handle) = tm.anim_vfx_material
             && let Some(vfx_assets) = anim_vfx_mats.as_deref_mut()
+            && vfx_assets
+                .get(handle)
+                .is_some_and(|mat| needs_tm_mat_update(&mat.base))
             && let Some(mut mat) = vfx_assets.get_mut(handle)
         {
             update_tm_mat(&mut mat.base);
         }
         if let Some(ref handle) = tm.anim_uv_material
             && let Some(uv_assets) = anim_uv_mats.as_deref_mut()
+            && uv_assets
+                .get(handle)
+                .is_some_and(|mat| needs_tm_mat_update(&mat.base))
             && let Some(mut mat) = uv_assets.get_mut(handle)
         {
             update_tm_mat(&mut mat.base);
         }
         if let Some(ref handle) = tm.anim_flipbook_material
             && let Some(fb_assets) = anim_fb_mats.as_deref_mut()
+            && fb_assets
+                .get(handle)
+                .is_some_and(|mat| needs_tm_mat_update(&mat.base))
             && let Some(mut mat) = fb_assets.get_mut(handle)
         {
             update_tm_mat(&mut mat.base);
         }
         if let Some(ref handle) = tm.decal_material
+            && decal_materials.get(handle).is_some_and(|mat| {
+                needs_tm_mat_update(&mat.base)
+                    || next_l1_uv.is_some_and(|uv| mat.extension.layer1_uv_scale_offset != uv)
+            })
             && let Some(mut mat) = decal_materials.get_mut(handle)
         {
             update_tm_mat(&mut mat.base);
-            if let Some(l1_scroll) = l1_scroll {
-                mat.extension.layer1_uv_scale_offset = Vec4::new(
-                    l1_scroll.u_tile,
-                    l1_scroll.v_tile,
-                    l1_scroll.u_scroll * elapsed,
-                    l1_scroll.v_scroll * elapsed,
-                );
+            if let Some(uv) = next_l1_uv {
+                mat.extension.layer1_uv_scale_offset = uv;
             }
         }
         if let (Some(bmesh), Some(bmat)) = (&tm.batched_mesh, &tm.material) {

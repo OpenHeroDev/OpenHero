@@ -67,7 +67,22 @@ pub struct Fit {
     /// skeleton without one (droids, most creatures) plays clips made for
     /// it, whose parts may start away from rest on purpose.
     pub has_leg: bool,
+    /// Whether the skeleton has both arms, from the shoulder to the wrist
+    /// ([`ARM_BONES`]): a humanoid body. Its clips are shared between body
+    /// types, so shorter off bones mean a slimmer body's clip, not parts
+    /// pulled in on purpose.
+    pub has_arms: bool,
 }
+
+/// The bones a skeleton needs to count as having arms.
+pub const ARM_BONES: [&str; 6] = [
+    "LeftShoulder",
+    "LeftElbow",
+    "LeftWrist",
+    "RightShoulder",
+    "RightElbow",
+    "RightWrist",
+];
 
 impl Fit {
     /// Whether the clip can play as it is.
@@ -80,7 +95,11 @@ impl Fit {
     /// astromech's idle starts with its tools and guns pulled in, which is
     /// animation, not another rig. A clip from a bigger skeleton has longer
     /// bones: the bfn folder's shared clips are about 1.2 times longer in
-    /// the shoulders and arms while the legs are within 3%.
+    /// the shoulders and arms while the legs are within 3%. That last rule
+    /// does not apply to a skeleton with arms ([`Fit::has_arms`]). The bmf
+    /// folder's clips carry the slimmer bma body's shoulders and arms, 14%
+    /// shorter than the bmf skeleton's while the legs are within 4%, and
+    /// played as stored they pull a large body's shoulders 14 cm inward.
     pub fn fits(&self) -> bool {
         if self.driven == 0 || (self.off as f32) <= MOST_OFF * self.driven as f32 {
             return true;
@@ -94,7 +113,8 @@ impl Fit {
         }
         // The legs fit, and the off bones are shorter: parts the clip pulls
         // in (the astromech's tools and guns), not a bigger skeleton's clip.
-        (self.length_ratio - 1.0).abs() <= SAME_LENGTH && r < 1.0
+        // A humanoid body with shorter off bones plays a slimmer body's clip.
+        !self.has_arms && (self.length_ratio - 1.0).abs() <= SAME_LENGTH && r < 1.0
     }
 }
 
@@ -146,6 +166,9 @@ pub fn measure(clip: &Jba, skeleton: &Model, map: &[Option<usize>]) -> Fit {
     };
     let leg = leg_ratio(clip, skeleton, map);
     let has_leg = leg.is_some();
+    let has_arms = ARM_BONES
+        .iter()
+        .all(|name| skeleton.skeleton.iter().any(|b| b.name == *name));
     let length_ratio = if off == 0 {
         1.0
     } else {
@@ -157,6 +180,7 @@ pub fn measure(clip: &Jba, skeleton: &Model, map: &[Option<usize>]) -> Fit {
         length_ratio,
         off_length_ratio: weighted,
         has_leg,
+        has_arms,
     }
 }
 
@@ -321,6 +345,7 @@ pub fn fit_to(clip: &mut Jba, skeleton: &Model, map: &[Option<usize>]) -> Fit {
             length_ratio: 1.0,
             off_length_ratio: 1.0,
             has_leg: false,
+            has_arms: false,
         };
     }
     let fit = measure(clip, skeleton, map);

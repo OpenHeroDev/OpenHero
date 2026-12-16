@@ -98,6 +98,49 @@ pub(crate) fn log_shadow_casters(
     );
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WorldDrawMaterials<'w, 's> {
+    standard: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<StandardMaterial>, &'static ViewVisibility)>,
+    vegetation: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::vegetation::VegetationMaterial>, &'static ViewVisibility)>,
+    uber: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::uber::UberMaterial>, &'static ViewVisibility)>,
+    terrain_hms: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::terrain_hms::HmsTerrainMaterial>, &'static ViewVisibility)>,
+    terrain_splat: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::terrain_splat::TerrainSplatMaterial>, &'static ViewVisibility)>,
+    water: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::water::WaterMaterial>, &'static ViewVisibility)>,
+    glass: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::glass::GlassMaterial>, &'static ViewVisibility)>,
+    skydome: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::skydome::SkydomeMaterial>, &'static ViewVisibility)>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct CharDrawMaterials<'w, 's> {
+    skin: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::skin::SkinMaterial>, &'static ViewVisibility)>,
+    hair: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::hair::HairMaterial>, &'static ViewVisibility)>,
+    eye: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::eye::EyeMaterial>, &'static ViewVisibility)>,
+    garment: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::garment::GarmentMaterial>, &'static ViewVisibility)>,
+    garment_scrolling: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::garment_scrolling::GarmentScrollingMaterial>, &'static ViewVisibility)>,
+    creature: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::creature::CreatureMaterial>, &'static ViewVisibility)>,
+    uber_hueable: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::uber_hueable::UberHueableMaterial>, &'static ViewVisibility)>,
+    atlas_char: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::atlas_char::AtlasCharMaterial>, &'static ViewVisibility)>,
+}
+
+fn count_mat<M: Material>(
+    tag: u8,
+    query: &Query<(&Mesh3d, &MeshMaterial3d<M>, &ViewVisibility)>,
+    meshes: &mut std::collections::HashSet<AssetId<Mesh>>,
+    materials: &mut std::collections::HashSet<(u8, bevy::asset::UntypedAssetId)>,
+    pairs: &mut std::collections::HashSet<(AssetId<Mesh>, (u8, bevy::asset::UntypedAssetId))>,
+    visible: &mut usize,
+) {
+    for (mesh, material, seen) in query {
+        if seen.get() {
+            *visible += 1;
+            let mat_key = (tag, material.0.id().untyped());
+            meshes.insert(mesh.0.id());
+            materials.insert(mat_key);
+            pairs.insert((mesh.0.id(), mat_key));
+        }
+    }
+}
+
 /// Every five seconds with `OPENHERO_RENDER_STATS=1`: how many meshes the
 /// frame can see, and how many distinct meshes, materials and (mesh,
 /// material) pairs they use. Bevy batches draws of one pair, so the pair
@@ -106,12 +149,8 @@ pub(crate) fn log_shadow_casters(
 pub(crate) fn log_draw_stats(
     time: Res<Time<Real>>,
     mut last: Local<f32>,
-    standard: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &ViewVisibility)>,
-    vegetation: Query<(
-        &Mesh3d,
-        &MeshMaterial3d<viewer::vegetation::VegetationMaterial>,
-        &ViewVisibility,
-    )>,
+    world_mats: WorldDrawMaterials,
+    char_mats: CharDrawMaterials,
     props: Query<&ViewVisibility, With<AreaProp>>,
 ) {
     let now = time.elapsed_secs();
@@ -123,25 +162,25 @@ pub(crate) fn log_draw_stats(
     let mut materials = std::collections::HashSet::new();
     let mut pairs = std::collections::HashSet::new();
     let mut visible = 0usize;
-    for (mesh, material, seen) in &standard {
-        if seen.get() {
-            visible += 1;
-            meshes.insert(mesh.0.id());
-            materials.insert(format!("s{:?}", material.0.id()));
-            pairs.insert((mesh.0.id(), format!("s{:?}", material.0.id())));
-        }
-    }
-    for (mesh, material, seen) in &vegetation {
-        if seen.get() {
-            visible += 1;
-            meshes.insert(mesh.0.id());
-            materials.insert(format!("v{:?}", material.0.id()));
-            pairs.insert((mesh.0.id(), format!("v{:?}", material.0.id())));
-        }
-    }
+    count_mat(0, &world_mats.standard, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(1, &world_mats.vegetation, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(2, &world_mats.uber, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(3, &world_mats.terrain_hms, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(4, &world_mats.terrain_splat, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(5, &world_mats.water, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(6, &world_mats.glass, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(7, &world_mats.skydome, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(8, &char_mats.skin, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(9, &char_mats.hair, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(10, &char_mats.eye, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(11, &char_mats.garment, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(12, &char_mats.garment_scrolling, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(13, &char_mats.creature, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(14, &char_mats.uber_hueable, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(15, &char_mats.atlas_char, &mut meshes, &mut materials, &mut pairs, &mut visible);
     let props_seen = props.iter().filter(|v| v.get()).count();
     info!(
-        "draw stats: {visible} visible meshes (standard + vegetation; {props_seen} area props), {} distinct meshes, {} distinct materials, {} distinct mesh+material pairs",
+        "draw stats: {visible} visible meshes ({props_seen} area props), {} distinct meshes, {} distinct materials, {} distinct mesh+material pairs",
         meshes.len(),
         materials.len(),
         pairs.len()
@@ -341,7 +380,7 @@ pub(crate) fn log_fps(
             terr_tot += 1;
             if *v != Visibility::Hidden {
                 terr_vis += 1;
-                if t.using_coarse {
+                if t.lod > 0 {
                     terr_coarse += 1;
                 }
             }

@@ -48,6 +48,45 @@ const PLC_KIND_NAME: u64 = 0x4000_0000_28cf_666b;
 /// An ability's casting time in seconds (`abl.` records).
 const ABL_CASTING_TIME: u64 = 0x4000_0000_3d2e_4219;
 
+/// The kind of thing one row of a `dyn.` record places (`dynObjectType`).
+/// A row of kind 5 is a lamp.
+const DYN_OBJECT_TYPE: u64 = 0x4000_004f_50a8_8a39;
+const DYN_TYPE_LAMP: i64 = 5;
+/// A `dyn.` row's own settings, one map each for text, whole numbers,
+/// fractional numbers, vectors and switches, keyed by a 64-bit hash of the
+/// setting's name.
+const DYN_SETTING_MAPS: [u64; 5] = [
+    0x4000_004f_5398_3018,
+    0x4000_004f_5398_3019,
+    0x4000_004f_5398_301a,
+    0x4000_004f_5398_301b,
+    0x4000_004f_5398_301c,
+];
+/// The names of the lamp settings a `dyn.` row can carry, by their 64-bit
+/// key. These names come from a third-party viewer's table. The keys of
+/// `Color`, `Intensity`, `LightType`, `RampMap`, `IlluminationMap`,
+/// `Falloff`, `Range`, `ShadowAngle` and `CastsShadows` are confirmed by the
+/// values real records store under them; the rest are not yet seen in a
+/// record.
+pub const DYN_LAMP_SETTINGS: [(u64, &str); 16] = [
+    (0xf78b_67e7_f7b4_d3d8, "Color"),
+    (0x581e_3786_d471_6085, "Falloff"),
+    (0x41e5_f2a6_9692_d2e0, "IlluminationMap"),
+    (0x2416_2e1b_e145_4a8a, "Intensity"),
+    (0x5a80_d9cb_2ed7_2417, "LightType"),
+    (0x3eb3_0e51_0b51_0b85, "RampMap"),
+    (0x2646_a083_87fd_7b12, "Range"),
+    (0xc339_5b7e_0beb_7dab, "SourceOffset"),
+    (0x7d78_afaa_4087_c3df, "RestrictToRoom"),
+    (0xe143_b4cc_8abc_86cf, "DoGranny"),
+    (0x7ca7_97f4_44fd_98dc, "DoHeightmaps"),
+    (0x4381_9e6d_90f1_d923, "DoSpeedTree"),
+    (0x0f84_1da1_e861_59d8, "DoCharacters"),
+    (0x8bb5_063d_0bfb_c703, "DoWater"),
+    (0x064e_f95d_22b7_1294, "CastsShadows"),
+    (0x303d_b731_a917_8d0c, "ShadowAngle"),
+];
+
 /// Interaction metadata decoded from a `plc.` prototype and its spawner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceableInfo {
@@ -740,6 +779,7 @@ pub fn placeable_models_with_placements(
                 rotation: placement_angles(turn),
                 model,
                 tint: None,
+                env_blend: None,
             });
             placements.push(PlaceablePlacement {
                 record: record_name.clone(),
@@ -753,6 +793,168 @@ pub fn placeable_models_with_placements(
     problems.sort();
     problems.dedup();
     (placed, placements, problems)
+}
+
+/// Every lamp the area's placeable records place, put in the area and in
+/// the room whose spawner places it. A lamp row shows in the same states its
+/// record lists for it; only the lamps of the placeable's starting state are
+/// returned, the way [`placeable_visuals`] picks its models. A lamp row whose
+/// strength is 0 is left out. A spawner whose record cannot be read is named
+/// in the second list.
+pub fn placeable_lamps_from(
+    parsed: &crate::areas::ParsedArea,
+    source: &(dyn PrototypeSource + Sync),
+) -> (Vec<crate::lighting::Lamp>, Vec<String>) {
+    let assets = parsed.area.asset_map();
+    // Every placeable spawner, with its room.
+    let mut spawners = vec![];
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        spawners.extend(
+            crate::spawners::spawners_in_room_with_assets(&assets, instances)
+                .into_iter()
+                .filter(|s| s.kind == SpawnerKind::Placeable)
+                .map(|s| (room.as_str(), s)),
+        );
+    }
+    // Many spawners name the same record (every floodlight of a camp), so
+    // each one is read once. Reading a record costs about 1.7 ms, and Makeb
+    // names about 700, so they are read on several threads.
+    type Key = (String, Option<(String, String)>);
+    let key_of = |s: &Spawner| -> Key {
+        (
+            s.fqn.clone(),
+            s.encounter.as_ref().map(|e| (e.fqn.clone(), e.slot.clone())),
+        )
+    };
+    let mut unique: Vec<&Spawner> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (_, spawner) in &spawners {
+        if seen.insert(key_of(spawner)) {
+            unique.push(spawner);
+        }
+    }
+    // The first row of the spawner's records stands for all of them, as for
+    // the models, and its `dyn.` record holds the lamps.
+    type Read = Result<Option<(Arc<Fields>, Arc<Fields>)>, String>;
+    let read = |spawner: &Spawner| -> Read {
+        let records = spawned_records_from(source, spawner)?;
+        let Some((_, record)) = records.into_iter().next() else {
+            return Ok(None);
+        };
+        let Some(model) = field(&record, PLC_MODEL)
+            .and_then(as_text)
+            .filter(|m| m.starts_with("dyn."))
+            .map(str::to_string)
+        else {
+            return Ok(None);
+        };
+        Ok(source
+            .fields_by_name(&model)
+            .ok()
+            .map(|dynamic| (Arc::new(record), Arc::new(dynamic))))
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 6);
+    let chunk = unique.len().div_ceil(threads).max(1);
+    let reads: HashMap<Key, Read> = std::thread::scope(|scope| {
+        let handles: Vec<_> = unique
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|s| (key_of(s), read(s)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    let (mut lamps, mut problems) = (vec![], vec![]);
+    for (room, spawner) in &spawners {
+        let (record, dynamic) = match reads.get(&key_of(spawner)) {
+            Some(Ok(Some(pair))) => pair,
+            Some(Err(problem)) => {
+                problems.push(format!("{}: {problem}", spawner.name));
+                continue;
+            }
+            _ => continue,
+        };
+        let state = non_empty_text(field(record, PLC_START_STATE))
+            .or_else(|| non_empty_text(field(record, PLC_DISTURBED_STATE)))
+            .or_else(|| first_state(dynamic));
+        let Some(list) = field(dynamic, DYN_OBJECT_LIST) else {
+            continue;
+        };
+        let at = V3::from_array(spawner.position);
+        for object in rows(list)
+            .into_iter()
+            .filter(|object| is_lamp_row(object) && shows_in(object, state.as_deref()))
+        {
+            let offset = vec3(object, DYN_POSITION).unwrap_or([0.0; 3]);
+            let turn = vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]);
+            let position = at + spawner
+                .rotation
+                .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
+            let rotation = placement_angles(spawner.rotation * placement_turn(turn));
+            let named = |name: &str| lamp_setting(object, name);
+            let lamp = crate::lighting::Lamp::of_named(
+                room,
+                position.to_array(),
+                rotation,
+                vec3(object, DYN_SCALE),
+                &named,
+            );
+            // Some records keep a blank lamp row (strength "0", no ramp, no
+            // range), which gives no light.
+            if lamp.intensity > 0.0 {
+                lamps.push(lamp);
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    (lamps, problems)
+}
+
+/// Whether one row of a `dyn.` record is a lamp: its kind is 5, or the
+/// visual it names is the engine's light asset.
+fn is_lamp_row(object: &Value) -> bool {
+    matches!(object_field(object, DYN_OBJECT_TYPE), Some(Value::Enum(DYN_TYPE_LAMP)))
+        || object_field(object, DYN_VISUAL)
+            .and_then(as_text)
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".lit"))
+}
+
+/// One lamp setting of a `dyn.` row, looked up by name in each of its
+/// setting maps.
+fn lamp_setting<'a>(object: &'a Value, name: &str) -> Option<crate::lighting::LampValue<'a>> {
+    use crate::lighting::LampValue;
+    let key = DYN_LAMP_SETTINGS.iter().find(|(_, n)| *n == name)?.0;
+    DYN_SETTING_MAPS.iter().find_map(|&map_id| {
+        let Some(Value::Map(entries)) = object_field(object, map_id) else {
+            return None;
+        };
+        entries.iter().find_map(|(k, v)| {
+            let Value::Int(k) = k else { return None };
+            if *k as u64 != key {
+                return None;
+            }
+            match v {
+                Value::Str(t) => Some(LampValue::Text(t)),
+                Value::Float(f) => Some(LampValue::Float(*f)),
+                Value::Int(i) | Value::Enum(i) => Some(LampValue::Int(*i)),
+                Value::Bool(b) => Some(LampValue::Bool(*b)),
+                _ => None,
+            }
+        })
+    })
 }
 
 /// Every model the area's placeable spawners show, placed in the area. A
@@ -1101,6 +1303,7 @@ mod tests {
             rotation: [0.0; 3],
             model: model.clone(),
             tint: None,
+            env_blend: None,
         };
         assert!(blocks_walking(&placed_in(FIXED_PLACEABLE_ROOM)));
         assert!(blocks_walking(&placed_in(TOGGLEABLE_PLACEABLE_ROOM)));

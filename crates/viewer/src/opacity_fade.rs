@@ -37,6 +37,14 @@ impl MaterialExtension for OpacityFadeMaterialExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/opacity_fade.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// On a mesh whose material is `OpacityFade`, with its four numbers.

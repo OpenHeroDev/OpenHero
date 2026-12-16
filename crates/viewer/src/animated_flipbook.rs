@@ -224,6 +224,14 @@ impl MaterialExtension for AnimatedFlipbookExt {
         "embedded://viewer/animated_flipbook.wgsl".into()
     }
 
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,

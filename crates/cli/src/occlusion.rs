@@ -1104,6 +1104,7 @@ mod tests {
                 attachments: vec![],
             }),
             tint: None,
+            env_blend: None,
         }];
         let parts = vec![PlacedPart {
             placement: 0,

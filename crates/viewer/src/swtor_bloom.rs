@@ -1,33 +1,43 @@
-//! SWTOR 3-tier `BloomBlurPass` + `BloomComposite` post-processing pass.
+//! SWTOR 3-tier `BloomBlurPass` + `BloomComposite` + `ColorCube` 3D LUT + LMS
+//! Daltonization merged post-processing pass.
 //!
-//! Replaces Bevy's default HDR `Bloom` with SWTOR's exact 3-tier pyramid:
-//! - Tier 1 (1/4 res): bright-pass extract + 7-tap separable blur, 4-tap composite
-//! - Tier 2 (1/8 res): downsample + 7-tap separable blur, 7-tap composite
-//! - Tier 3 (1/16 res): downsample + 7-tap separable blur, 12-tap composite
-//!
-//! Runs in `Core3d` after `Core3dSystems::PostProcess` and immediately before
-//! [`crate::colorcube::apply_colorcube`] so the 3D colour LUT grades the final
-//! bloomed image just as SWTOR's `bloom_clut` pass does.
+//! Replaces Bevy's default HDR `Bloom` and the standalone `ColorCube` pass with
+//! a single `Core3d` pipeline:
+//! - Tier 1 (1/4 res): Karis-averaged bright-pass extract + 7-tap separable blur
+//! - Tier 2 (1/8 res): downsample + 7-tap separable blur
+//! - Tier 3 (1/16 res): downsample + 7-tap separable blur
+//! - Composite: 4-tap full-res combine (1 scene + 1 bilinear tap per tier)
+//!   merged with 3D `ColorCube` LUT grading and LMS Daltonization.
+
+use std::collections::HashMap;
 
 use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_2d, texture_3d, uniform_buffer,
+};
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
-    LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, UniformBuffer,
+    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, DynamicUniformBuffer,
+    Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, StoreOp, TextureDataOrder, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::texture::TextureCache;
+use bevy::render::texture::{GpuImage, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
+use bevy::ui_render::render_pass::ui_pass;
+
+use crate::colorcube::{ColorCube, ColorCubeParams, ColorCubePass, identity_cube, lut_trace, no_grade};
 
 /// Per-camera SWTOR 3-tier bloom settings, updated smoothly per room by
 /// `viewer_lighting::update_room_lighting`.
@@ -55,11 +65,14 @@ impl Default for SwtorBloomParams {
 struct BloomPassUniform {
     step_and_cutoff: Vec4,
     layer_weights: Vec4,
-    tier12_inv: Vec4,
-    tier3_inv: Vec4,
+    grade_params: Vec4,
+    colorblind_mode: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
-/// Registers the 3-tier SWTOR bloom composite post-processing pass.
+/// Registers the merged 3-tier SWTOR bloom + ColorCube post-processing pass.
 pub struct SwtorBloomPlugin;
 
 impl Plugin for SwtorBloomPlugin {
@@ -79,8 +92,9 @@ impl Plugin for SwtorBloomPlugin {
             .add_systems(
                 Core3d,
                 apply_swtor_bloom
+                    .in_set(ColorCubePass)
                     .after(Core3dSystems::PostProcess)
-                    .before(crate::colorcube::ColorCubePass),
+                    .before(ui_pass),
             );
     }
 }
@@ -90,6 +104,8 @@ struct SwtorBloomPipeline {
     single_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    lut_sampler: Sampler,
+    identity_lut_view: TextureView,
     fullscreen_shader: FullscreenShader,
     shader: Handle<Shader>,
 }
@@ -157,6 +173,7 @@ struct ViewSwtorBloomPipelines {
 fn init_swtor_bloom_pipeline(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
     fullscreen_shader: Res<FullscreenShader>,
     asset_server: Res<AssetServer>,
 ) {
@@ -167,7 +184,7 @@ fn init_swtor_bloom_pipeline(
             (
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<BloomPassUniform>(false),
+                uniform_buffer::<BloomPassUniform>(true),
             ),
         ),
     );
@@ -178,10 +195,13 @@ fn init_swtor_bloom_pipeline(
             (
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<BloomPassUniform>(false),
+                uniform_buffer::<BloomPassUniform>(true),
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -192,10 +212,29 @@ fn init_swtor_bloom_pipeline(
         min_filter: FilterMode::Linear,
         ..default()
     });
+    let lut_sampler = render_device.create_sampler(&SamplerDescriptor {
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        address_mode_w: AddressMode::ClampToEdge,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+    let cube = identity_cube();
+    let identity_tex = render_device.create_texture_with_data(
+        &render_queue,
+        &cube.texture_descriptor,
+        TextureDataOrder::default(),
+        cube.data.as_deref().unwrap_or(&[]),
+    );
+    let identity_lut_view = identity_tex.create_view(&TextureViewDescriptor::default());
+
     commands.insert_resource(SwtorBloomPipeline {
         single_layout,
         composite_layout,
         sampler,
+        lut_sampler,
+        identity_lut_view,
         fullscreen_shader: fullscreen_shader.clone(),
         shader: load_embedded_asset!(asset_server.as_ref(), "swtor_bloom.wgsl"),
     });
@@ -206,11 +245,20 @@ fn prepare_swtor_bloom_pipelines(
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<SwtorBloomPipeline>>,
     bloom_pipeline: Res<SwtorBloomPipeline>,
-    views: Query<(Entity, &ExtractedView, Option<&SwtorBloomParams>), With<ViewTarget>>,
+    views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            Option<&SwtorBloomParams>,
+            Option<&ColorCube>,
+            Option<&ColorCubeParams>,
+        ),
+        With<ViewTarget>,
+    >,
 ) {
     let tier_format = TextureFormat::Rgba16Float;
-    for (entity, view, params) in &views {
-        if params.is_none() {
+    for (entity, view, params, cube, cube_params) in &views {
+        if params.is_none() && cube.is_none() && cube_params.is_none() {
             commands.entity(entity).remove::<ViewSwtorBloomPipelines>();
             continue;
         }
@@ -263,31 +311,114 @@ fn tier_descriptor(label: &'static str, width: u32, height: u32) -> TextureDescr
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_single_pass(
+type CompositeBindKey = (
+    TextureViewId,
+    TextureViewId,
+    TextureViewId,
+    TextureViewId,
+    TextureViewId,
+    TextureViewId,
+    Option<BufferId>,
+);
+
+#[derive(Default)]
+struct ViewBloomCache {
+    uniforms: DynamicUniformBuffer<BloomPassUniform>,
+    single_bgs: HashMap<(TextureViewId, Option<BufferId>), BindGroup>,
+    composite_bgs: [(Option<CompositeBindKey>, Option<BindGroup>); 2],
+    composite_next: usize,
+    last_buf: Option<BufferId>,
+    last_size: (u32, u32),
+}
+
+impl ViewBloomCache {
+    fn ensure_single_bg(
+        &mut self,
+        device: &RenderDevice,
+        pipeline_cache: &PipelineCache,
+        bloom_pipeline: &SwtorBloomPipeline,
+        src_view: &TextureView,
+        buf_id: Option<BufferId>,
+        label: &'static str,
+    ) -> &BindGroup {
+        if self.last_buf != buf_id {
+            self.single_bgs.clear();
+            self.last_buf = buf_id;
+        }
+        let key = (src_view.id(), buf_id);
+        let binding = self.uniforms.binding().expect("uniforms written");
+        self.single_bgs.entry(key).or_insert_with(|| {
+            device.create_bind_group(
+                label,
+                &pipeline_cache.get_bind_group_layout(&bloom_pipeline.single_layout),
+                &BindGroupEntries::sequential((src_view, &bloom_pipeline.sampler, binding)),
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_composite_bg(
+        &mut self,
+        device: &RenderDevice,
+        pipeline_cache: &PipelineCache,
+        bloom_pipeline: &SwtorBloomPipeline,
+        post_src: &TextureView,
+        t1_view: &TextureView,
+        t2_view: &TextureView,
+        t3_view: &TextureView,
+        lut_a: &TextureView,
+        lut_b: &TextureView,
+        buf_id: Option<BufferId>,
+    ) -> &BindGroup {
+        let key: CompositeBindKey = (
+            post_src.id(),
+            t1_view.id(),
+            t2_view.id(),
+            t3_view.id(),
+            lut_a.id(),
+            lut_b.id(),
+            buf_id,
+        );
+        let slot = if let Some(idx) = self
+            .composite_bgs
+            .iter()
+            .position(|(k, _)| *k == Some(key))
+        {
+            idx
+        } else {
+            let idx = self.composite_next;
+            self.composite_next = (idx + 1) & 1;
+            let binding = self.uniforms.binding().expect("uniforms written");
+            let bg = device.create_bind_group(
+                "swtor_bloom_composite_bg",
+                &pipeline_cache.get_bind_group_layout(&bloom_pipeline.composite_layout),
+                &BindGroupEntries::sequential((
+                    post_src,
+                    &bloom_pipeline.sampler,
+                    binding,
+                    t1_view,
+                    t2_view,
+                    t3_view,
+                    lut_a,
+                    lut_b,
+                    &bloom_pipeline.lut_sampler,
+                )),
+            );
+            self.composite_bgs[idx] = (Some(key), Some(bg));
+            idx
+        };
+        self.composite_bgs[slot].1.as_ref().unwrap()
+    }
+}
+
+fn draw_single_pass(
     ctx: &mut RenderContext,
-    pipeline_cache: &PipelineCache,
-    bloom_pipeline: &SwtorBloomPipeline,
-    pipeline_id: CachedRenderPipelineId,
-    src_view: &bevy::render::render_resource::TextureView,
-    dst_view: &bevy::render::render_resource::TextureView,
-    uniform: BloomPassUniform,
-    render_queue: &RenderQueue,
+    pipeline: &bevy::render::render_resource::RenderPipeline,
+    dst_view: &TextureView,
+    bg: &BindGroup,
+    uniform_offset: u32,
     label: &'static str,
 ) {
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline_id) else {
-        return;
-    };
-    let mut ub = UniformBuffer::from(uniform);
-    ub.write_buffer(ctx.render_device(), render_queue);
-    let Some(binding) = ub.binding() else {
-        return;
-    };
-    let bg = ctx.render_device().create_bind_group(
-        label,
-        &pipeline_cache.get_bind_group_layout(&bloom_pipeline.single_layout),
-        &BindGroupEntries::sequential((src_view, &bloom_pipeline.sampler, binding)),
-    );
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -307,211 +438,351 @@ fn run_single_pass(
             multiview_mask: None,
         });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bg, &[]);
+    pass.set_bind_group(0, bg, &[uniform_offset]);
     pass.draw(0..3, 0..1);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn apply_swtor_bloom(
-    view: ViewQuery<(&ViewTarget, &ViewSwtorBloomPipelines, &SwtorBloomParams)>,
+    view: ViewQuery<(
+        Entity,
+        &ViewTarget,
+        &ViewSwtorBloomPipelines,
+        Option<&SwtorBloomParams>,
+        Option<&ColorCube>,
+        Option<&ColorCubeParams>,
+    )>,
     pipeline_cache: Res<PipelineCache>,
     bloom_pipeline: Res<SwtorBloomPipeline>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
+    mut caches: Local<HashMap<Entity, ViewBloomCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, view_pipelines, params) = view.into_inner();
-    if params.intensity <= 0.001 {
+    let (entity, target, view_pipelines, bloom_params, cube, cube_params) = view.into_inner();
+
+    let bloom_p = bloom_params.copied().unwrap_or(SwtorBloomParams {
+        intensity: 0.0,
+        ..default()
+    });
+    let bloom_active = bloom_params.is_some() && bloom_p.intensity > 0.001;
+
+    let raw_grade_strength = cube_params.map_or(0.0, |p| p.strength).clamp(0.0, 1.0);
+    let blend = cube_params.map_or(0.0, |p| p.blend).clamp(0.0, 1.0);
+    let cb_mode = cube_params.map_or(0, |p| p.colorblind_mode);
+    let cb_strength = cube_params.map_or(0.0, |p| p.colorblind_strength).clamp(0.0, 1.0);
+    let cb_active = cb_mode != 0 && cb_strength > 0.001;
+
+    let luts = if let Some(cube) = cube
+        && !no_grade()
+        && raw_grade_strength > 0.001
+    {
+        match (gpu_images.get(&cube.lut_a), gpu_images.get(&cube.lut_b)) {
+            (Some(a), Some(b)) => Some((&a.texture_view, &b.texture_view)),
+            (Some(a), None) if blend <= 0.001 => Some((&a.texture_view, &a.texture_view)),
+            (None, Some(b)) if blend >= 0.999 => Some((&b.texture_view, &b.texture_view)),
+            _ => {
+                if lut_trace() {
+                    error!("colour grade skipped: a LUT image is not in the render assets");
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let grade_active = luts.is_some();
+    if !bloom_active && !grade_active && !cb_active {
         return;
     }
+
     let Some(composite_pipeline) = pipeline_cache.get_render_pipeline(view_pipelines.composite)
     else {
         return;
     };
-    if pipeline_cache
-        .get_render_pipeline(view_pipelines.extract)
-        .is_none()
-        || pipeline_cache
-            .get_render_pipeline(view_pipelines.blur)
-            .is_none()
-    {
-        return;
-    }
+
+    let cache = caches.entry(entity).or_default();
+    cache.uniforms.clear();
+
+    let (extract_pipeline, blur_pipeline) = if bloom_active {
+        let (Some(ep), Some(bp)) = (
+            pipeline_cache.get_render_pipeline(view_pipelines.extract),
+            pipeline_cache.get_render_pipeline(view_pipelines.blur),
+        ) else {
+            return;
+        };
+        (Some(ep), Some(bp))
+    } else {
+        (None, None)
+    };
 
     let size = target.main_texture().size();
+    if cache.last_size != (size.width, size.height) {
+        cache.single_bgs.clear();
+        cache.last_size = (size.width, size.height);
+    }
     let w1 = (size.width / 4).max(1);
     let h1 = (size.height / 4).max(1);
     let w2 = (w1 / 2).max(1);
     let h2 = (h1 / 2).max(1);
     let w3 = (w2 / 2).max(1);
     let h3 = (h2 / 2).max(1);
+    let inv1 = Vec2::new(1.0 / w1 as f32, 1.0 / h1 as f32);
+    let inv2 = Vec2::new(1.0 / w2 as f32, 1.0 / h2 as f32);
+    let inv3 = Vec2::new(1.0 / w3 as f32, 1.0 / h3 as f32);
 
-    let device = ctx.render_device();
-    let t1_a = texture_cache.get(device, tier_descriptor("swtor_bloom_t1_a", w1, h1));
-    let t1_b = texture_cache.get(device, tier_descriptor("swtor_bloom_t1_b", w1, h1));
-    let t2_a = texture_cache.get(device, tier_descriptor("swtor_bloom_t2_a", w2, h2));
-    let t2_b = texture_cache.get(device, tier_descriptor("swtor_bloom_t2_b", w2, h2));
-    let t3_a = texture_cache.get(device, tier_descriptor("swtor_bloom_t3_a", w3, h3));
-    let t3_b = texture_cache.get(device, tier_descriptor("swtor_bloom_t3_b", w3, h3));
-
-    let post = target.post_process_write();
-
-    // 1. Extract bright specular + HDR emissive energy into tier 1 (1/4 res).
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.extract,
-        post.source,
-        &t1_a.default_view,
-        BloomPassUniform {
+    let offsets = if bloom_active {
+        let off_extract = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(
                 1.0 / size.width.max(1) as f32,
                 1.0 / size.height.max(1) as f32,
-                params.cutoff,
-                params.intensity,
+                bloom_p.cutoff,
+                bloom_p.intensity,
             ),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_extract",
-    );
-
-    // 2. Tier 1 separable 7-tap blur (H -> t1_b, V -> t1_a).
-    let inv1 = Vec2::new(1.0 / w1 as f32, 1.0 / h1 as f32);
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t1_a.default_view,
-        &t1_b.default_view,
-        BloomPassUniform {
+        });
+        let off_t1_h = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(inv1.x, 0.0, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t1_blur_h",
-    );
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t1_b.default_view,
-        &t1_a.default_view,
-        BloomPassUniform {
+        });
+        let off_t1_v = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(0.0, inv1.y, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t1_blur_v",
-    );
-
-    // 3. Tier 2 (1/8 res) downsample + separable 7-tap blur (H -> t2_b, V -> t2_a).
-    let inv2 = Vec2::new(1.0 / w2 as f32, 1.0 / h2 as f32);
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t1_a.default_view,
-        &t2_b.default_view,
-        BloomPassUniform {
+        });
+        let off_t2_h = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(inv2.x, 0.0, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t2_blur_h",
-    );
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t2_b.default_view,
-        &t2_a.default_view,
-        BloomPassUniform {
+        });
+        let off_t2_v = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(0.0, inv2.y, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t2_blur_v",
-    );
-
-    // 4. Tier 3 (1/16 res) downsample + separable 7-tap blur (H -> t3_b, V -> t3_a).
-    let inv3 = Vec2::new(1.0 / w3 as f32, 1.0 / h3 as f32);
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t2_a.default_view,
-        &t3_b.default_view,
-        BloomPassUniform {
+        });
+        let off_t3_h = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(inv3.x, 0.0, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t3_blur_h",
-    );
-    run_single_pass(
-        &mut ctx,
-        &pipeline_cache,
-        &bloom_pipeline,
-        view_pipelines.blur,
-        &t3_b.default_view,
-        &t3_a.default_view,
-        BloomPassUniform {
+        });
+        let off_t3_v = cache.uniforms.push(&BloomPassUniform {
             step_and_cutoff: Vec4::new(0.0, inv3.y, 0.0, 0.0),
             ..default()
-        },
-        &render_queue,
-        "swtor_bloom_t3_blur_v",
-    );
-
-    // 5. Final 3-tier `BloomComposite` pass onto the main ViewTarget.
-    let mut comp_ub = UniformBuffer::from(BloomPassUniform {
-        step_and_cutoff: Vec4::new(0.0, 0.0, params.cutoff, params.intensity),
-        layer_weights: Vec4::new(params.layers[0], params.layers[1], params.layers[2], 0.0),
-        tier12_inv: Vec4::new(inv1.x, inv1.y, inv2.x, inv2.y),
-        tier3_inv: Vec4::new(inv3.x, inv3.y, 0.0, 0.0),
-    });
-    comp_ub.write_buffer(ctx.render_device(), &render_queue);
-    let Some(comp_binding) = comp_ub.binding() else {
-        return;
+        });
+        Some([
+            off_extract,
+            off_t1_h,
+            off_t1_v,
+            off_t2_h,
+            off_t2_v,
+            off_t3_h,
+            off_t3_v,
+        ])
+    } else {
+        None
     };
-    let comp_bg = ctx.render_device().create_bind_group(
-        "swtor_bloom_composite_bg",
-        &pipeline_cache.get_bind_group_layout(&bloom_pipeline.composite_layout),
-        &BindGroupEntries::sequential((
+
+    let effective_grade_strength = if grade_active { raw_grade_strength } else { 0.0 };
+    let off_comp = cache.uniforms.push(&BloomPassUniform {
+        step_and_cutoff: Vec4::new(
+            0.0,
+            0.0,
+            bloom_p.cutoff,
+            if bloom_active { bloom_p.intensity } else { 0.0 },
+        ),
+        layer_weights: Vec4::new(bloom_p.layers[0], bloom_p.layers[1], bloom_p.layers[2], 0.0),
+        grade_params: Vec4::new(blend, effective_grade_strength, cb_strength, 0.0),
+        colorblind_mode: cb_mode,
+        ..default()
+    });
+
+    let device = ctx.render_device().clone();
+    cache.uniforms.write_buffer(&device, &render_queue);
+    if cache.uniforms.binding().is_none() {
+        return;
+    }
+    let buf_id = cache.uniforms.buffer().map(|b| b.id());
+
+    let post = target.post_process_write();
+
+    let (lut_a_view, lut_b_view) = luts.unwrap_or((
+        &bloom_pipeline.identity_lut_view,
+        &bloom_pipeline.identity_lut_view,
+    ));
+
+    if let (Some(offs), Some(ep), Some(bp)) = (offsets, extract_pipeline, blur_pipeline) {
+        let t1_a = texture_cache.get(&device, tier_descriptor("swtor_bloom_t1_a", w1, h1));
+        let t1_b = texture_cache.get(&device, tier_descriptor("swtor_bloom_t1_b", w1, h1));
+        let t2_a = texture_cache.get(&device, tier_descriptor("swtor_bloom_t2_a", w2, h2));
+        let t2_b = texture_cache.get(&device, tier_descriptor("swtor_bloom_t2_b", w2, h2));
+        let t3_a = texture_cache.get(&device, tier_descriptor("swtor_bloom_t3_a", w3, h3));
+        let t3_b = texture_cache.get(&device, tier_descriptor("swtor_bloom_t3_b", w3, h3));
+
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                post.source,
+                buf_id,
+                "swtor_bloom_extract",
+            );
+            draw_single_pass(
+                &mut ctx,
+                ep,
+                &t1_a.default_view,
+                bg,
+                offs[0],
+                "swtor_bloom_extract",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t1_a.default_view,
+                buf_id,
+                "swtor_bloom_t1_blur_h",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t1_b.default_view,
+                bg,
+                offs[1],
+                "swtor_bloom_t1_blur_h",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t1_b.default_view,
+                buf_id,
+                "swtor_bloom_t1_blur_v",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t1_a.default_view,
+                bg,
+                offs[2],
+                "swtor_bloom_t1_blur_v",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t1_a.default_view,
+                buf_id,
+                "swtor_bloom_t2_blur_h",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t2_b.default_view,
+                bg,
+                offs[3],
+                "swtor_bloom_t2_blur_h",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t2_b.default_view,
+                buf_id,
+                "swtor_bloom_t2_blur_v",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t2_a.default_view,
+                bg,
+                offs[4],
+                "swtor_bloom_t2_blur_v",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t2_a.default_view,
+                buf_id,
+                "swtor_bloom_t3_blur_h",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t3_b.default_view,
+                bg,
+                offs[5],
+                "swtor_bloom_t3_blur_h",
+            );
+        }
+        {
+            let bg = cache.ensure_single_bg(
+                &device,
+                &pipeline_cache,
+                &bloom_pipeline,
+                &t3_b.default_view,
+                buf_id,
+                "swtor_bloom_t3_blur_v",
+            );
+            draw_single_pass(
+                &mut ctx,
+                bp,
+                &t3_a.default_view,
+                bg,
+                offs[6],
+                "swtor_bloom_t3_blur_v",
+            );
+        }
+
+        let comp_bg = cache.ensure_composite_bg(
+            &device,
+            &pipeline_cache,
+            &bloom_pipeline,
             post.source,
-            &bloom_pipeline.sampler,
-            comp_binding,
             &t1_a.default_view,
             &t2_a.default_view,
             &t3_a.default_view,
-        )),
-    );
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some("swtor_bloom_composite"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: post.destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Default::default()),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    pass.set_pipeline(composite_pipeline);
-    pass.set_bind_group(0, &comp_bg, &[]);
-    pass.draw(0..3, 0..1);
+            lut_a_view,
+            lut_b_view,
+            buf_id,
+        );
+        draw_single_pass(
+            &mut ctx,
+            composite_pipeline,
+            post.destination,
+            comp_bg,
+            off_comp,
+            "swtor_bloom_composite",
+        );
+    } else {
+        let comp_bg = cache.ensure_composite_bg(
+            &device,
+            &pipeline_cache,
+            &bloom_pipeline,
+            post.source,
+            post.source,
+            post.source,
+            post.source,
+            lut_a_view,
+            lut_b_view,
+            buf_id,
+        );
+        draw_single_pass(
+            &mut ctx,
+            composite_pipeline,
+            post.destination,
+            comp_bg,
+            off_comp,
+            "swtor_bloom_composite",
+        );
+    }
 }

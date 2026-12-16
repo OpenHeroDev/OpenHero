@@ -398,6 +398,7 @@ pub struct PreparedClothPiece {
 /// Worker-built NPC geometry, skinned meshes, cloth simulations, and weapon
 /// meshes ready for main-thread material resolution and ECS attachment.
 pub struct PreparedNpcGeometry {
+    pub body_type: String,
     pub set: std::sync::Arc<AnimationSet>,
     pub parts: Vec<PreparedOutfitPart>,
     pub cloth: Vec<PreparedClothPiece>,
@@ -1689,6 +1690,7 @@ pub fn prepare_npc_geometry_with_set(
         .collect();
 
     PreparedNpcGeometry {
+        body_type: look.outfit.body_type.clone(),
         set,
         parts,
         cloth,
@@ -1939,13 +1941,19 @@ fn attach_outfit_inner(
                 reflection_params,
             }) = piece.shader
             {
-                entity.insert(viewer::eye::EyeMesh {
-                    rotation_map,
-                    gloss_map,
-                    reflection_params,
-                });
+                entity.insert((
+                    viewer::eye::EyeMesh {
+                        rotation_map,
+                        gloss_map,
+                        reflection_params,
+                    },
+                    bevy::light::NotShadowCaster,
+                ));
             } else if piece.is_eye {
-                entity.insert(viewer::eye::EyeMesh::default());
+                entity.insert((
+                    viewer::eye::EyeMesh::default(),
+                    bevy::light::NotShadowCaster,
+                ));
             } else if let Some(viewer::materials::CharacterShader::Skin {
                 flush_tone,
                 flesh_brightness,
@@ -2203,6 +2211,7 @@ fn attach_outfit_inner(
         inverse_bind,
         cloth,
         snap_cloth_only: false,
+        cloth_skipped_secs: 0.0,
         scratch: viewer::model::PoseScratch::default(),
     });
 }
@@ -2968,12 +2977,20 @@ pub fn dress_area_npc_prepared(
         );
     }
     let PreparedNpcGeometry {
+        body_type: prepared_body_type,
         set,
         parts: prepared_parts,
         cloth,
         cloth_inverse_binds,
         notes: _,
     } = prepared;
+    if prepared_body_type != outfit.body_type {
+        game.log.push(format!(
+            "look {}: prepared geometry body type {prepared_body_type} does not match look body type {}",
+            spawner.name, outfit.body_type
+        ));
+        return DressAreaOutcome::Failed;
+    }
     sets.entry(outfit.body_type.clone())
         .or_insert_with(|| Some(set.clone()));
 
@@ -5047,6 +5064,10 @@ pub struct SkinnedBody {
     pub inverse_bind: Vec<bevy::math::Mat4>,
     /// The cloth models this body wears, stepped every frame.
     pub cloth: Vec<ClothRun>,
+    /// Seconds of game time that passed while this body's pose update was
+    /// skipped (off screen, or throttled by distance). The next cloth step
+    /// adds them, so throttled cloth keeps real-time speed.
+    pub cloth_skipped_secs: f32,
     /// When true, cloth joints snap rigidly to the animated skeleton pose
     /// without running cloth physics simulation.
     pub snap_cloth_only: bool,
@@ -5073,6 +5094,18 @@ pub struct ClothRun {
     pub joints: Vec<Entity>,
 }
 
+fn hash_inverse_binds(mats: &[Mat4]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    mats.len().hash(&mut h);
+    for m in mats {
+        for f in m.to_cols_array() {
+            f.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Gives a new skinned body's pieces their joints and the skeleton's inverse
 /// bind matrices, which is what turns on Bevy's skinning for them.
 pub fn bind_skins(
@@ -5081,7 +5114,7 @@ pub fn bind_skins(
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut cache: Local<
         std::collections::HashMap<
-            usize,
+            (usize, u64),
             (
                 std::sync::Weak<AnimationSet>,
                 Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
@@ -5090,26 +5123,24 @@ pub fn bind_skins(
     >,
 ) {
     for body in &bodies {
-        let handle = if body.inverse_bind.len() == body.set.base_inverse_binds.len() {
-            let ptr = std::sync::Arc::as_ptr(&body.set) as usize;
-            if let Some((weak, existing)) = cache.get(&ptr)
-                && weak.strong_count() > 0
-                && weak.as_ptr() as usize == ptr
-                && bindposes.contains(existing.id())
-            {
-                existing.clone()
-            } else {
-                cache.retain(|&k, (weak, existing)| {
-                    weak.strong_count() > 0
-                        && weak.as_ptr() as usize == k
-                        && bindposes.contains(existing.id())
-                });
-                let added = bindposes.add(body.inverse_bind.clone());
-                cache.insert(ptr, (std::sync::Arc::downgrade(&body.set), added.clone()));
-                added
-            }
+        let ptr = std::sync::Arc::as_ptr(&body.set) as usize;
+        let ib_hash = hash_inverse_binds(&body.inverse_bind);
+        let key = (ptr, ib_hash);
+        let handle = if let Some((weak, existing)) = cache.get(&key)
+            && weak.strong_count() > 0
+            && weak.as_ptr() as usize == ptr
+            && bindposes.contains(existing.id())
+        {
+            existing.clone()
         } else {
-            bindposes.add(body.inverse_bind.clone())
+            cache.retain(|&(k, _), (weak, existing)| {
+                weak.strong_count() > 0
+                    && weak.as_ptr() as usize == k
+                    && bindposes.contains(existing.id())
+            });
+            let added = bindposes.add(body.inverse_bind.clone());
+            cache.insert(key, (std::sync::Arc::downgrade(&body.set), added.clone()));
+            added
         };
         for piece in &body.pieces {
             // The culling box is worked out each frame from where the joints
@@ -5765,13 +5796,20 @@ fn npc_anim_distance_sq() -> Option<f32> {
     })
 }
 
+#[inline]
+fn transform_approx_eq(a: &Transform, b: &Transform) -> bool {
+    a.translation.abs_diff_eq(b.translation, 1e-4)
+        && a.scale.abs_diff_eq(b.scale, 1e-4)
+        && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
+    mut commands: Commands,
     time: Res<Time>,
     game: Res<Game>,
     cutscene: Res<CutsceneState>,
-    mut clock: ResMut<ClipClock>,
-    face: Option<Res<FaceLine>>,
+    (mut clock, face): (ResMut<ClipClock>, Option<Res<FaceLine>>),
     mut bodies: Query<(
         Entity,
         &mut SkinnedBody,
@@ -5782,17 +5820,20 @@ pub fn animate_skinned_bodies(
         Option<&mut driven::Driven>,
         Option<&NpcLocomotion>,
     )>,
+    piece_info: Query<
+        (
+            Option<&ViewVisibility>,
+            Has<bevy::light::NotShadowCaster>,
+            Has<viewer::eye::EyeMesh>,
+        ),
+        Without<SkinnedBody>,
+    >,
     mut transforms: Query<&mut Transform, Without<SkinnedBody>>,
     area: Option<Res<AreaMaterials>>,
     mut bank: ResMut<driven::ClipBank>,
     mut asks: ResMut<driven::Asks>,
     mut locked: ResMut<driven::PlayerLocked>,
     walk: Res<Walk>,
-    mut pending: Local<driven::Pending>,
-    // Each attacker's weapon kind (whether it shoots, whether it is a blade),
-    // the clip of its latest ability, and whether that clip strikes with the
-    // weapon (it has a blow or a shot), which a defender's choice of defence reads.
-    mut attackers: Local<std::collections::HashMap<EntityId, (bool, bool, Option<String>, bool)>>,
     (mut bolts, mut saber_locks, mut combat_sounds): (
         ResMut<driven::Bolts>,
         ResMut<saberlock::SaberLocks>,
@@ -5805,6 +5846,10 @@ pub fn animate_skinned_bodies(
         mut posed_pool,
         mut shared_scratch,
         mut cloth_matrices,
+        mut throttle_accum,
+        mut posed_once,
+        mut pending,
+        mut attackers,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -5812,6 +5857,13 @@ pub fn animate_skinned_bodies(
         Local<Vec<(Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>)>>,
         Local<viewer::model::PoseScratch>,
         Local<Vec<fmt_swtor::gr2::Mat4>>,
+        Local<std::collections::HashMap<Entity, f32>>,
+        Local<std::collections::HashSet<Entity>>,
+        Local<driven::Pending>,
+        // Each attacker's weapon kind (whether it shoots, whether it is a blade),
+        // the clip of its latest ability, and whether that clip strikes with the
+        // weapon (it has a blow or a shot), which a defender's choice of defence reads.
+        Local<std::collections::HashMap<EntityId, (bool, bool, Option<String>, bool)>>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5872,6 +5924,9 @@ pub fn animate_skinned_bodies(
     let speaker = face.as_deref().and_then(|face| face.body);
     let player_pos = player_entity.and_then(|e| actor_positions.get(&e).copied());
     let anim_dist_sq = npc_anim_distance_sq();
+    if throttle_accum.len() > 256 {
+        throttle_accum.retain(|e, _| actor_positions.contains_key(e));
+    }
     // Each body type's skeleton is posed once a frame, and once more for the
     // body that speaks; every body of that type shares the pose.
     for p in posed.drain(..) {
@@ -5887,14 +5942,35 @@ pub fn animate_skinned_bodies(
         }
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
+        let dist_sq = player_pos.map(|origin| transform.translation.distance_squared(origin));
+        // Toggle NotShadowCaster on distant NPC pieces (> 55 m from player).
+        if !player && let Some(d2) = dist_sq {
+            let far_shadow = !in_cutscene && d2 > 55.0 * 55.0;
+            for &piece in &body.pieces {
+                if let Ok((_, has_no_shadow, is_eye)) = piece_info.get(piece) {
+                    if is_eye {
+                        continue;
+                    }
+                    if far_shadow && !has_no_shadow {
+                        commands
+                            .entity(piece)
+                            .try_insert(bevy::light::NotShadowCaster);
+                    } else if !far_shadow && has_no_shadow {
+                        commands
+                            .entity(piece)
+                            .remove::<bevy::light::NotShadowCaster>();
+                    }
+                }
+            }
+        }
         // Skip per-frame skeleton posing for distant idle NPCs outside cutscenes
         // so large hubs with hundreds of NPCs do not burn CPU off in other rooms.
         if !player
             && !in_cutscene
             && sim.is_none()
             && speaker != Some(entity)
-            && let (Some(origin), Some(limit_sq)) = (player_pos, anim_dist_sq)
-            && transform.translation.distance_squared(origin) > limit_sq
+            && let (Some(d2), Some(limit_sq)) = (dist_sq, anim_dist_sq)
+            && d2 > limit_sq
         {
             stats.far += 1;
             continue;
@@ -5907,6 +5983,71 @@ pub fn animate_skinned_bodies(
         } else {
             (false, false)
         };
+        let sim_idle_far = !player
+            && !in_cutscene
+            && sim.is_some()
+            && speaker != Some(entity)
+            && !npc_moving
+            && driven.as_ref().is_none_or(|d| {
+                !d.activating
+                    && d.pose
+                        .as_ref()
+                        .is_none_or(|p| p.full.is_none() && p.upper.is_none())
+                    && d.driver.defences.is_empty()
+            })
+            && matches!((dist_sq, anim_dist_sq), (Some(d2), Some(limit_sq)) if d2 > limit_sq);
+        if posed_once.len() > 256 {
+            posed_once.clear();
+        }
+        let first_pose = posed_once.insert(entity);
+        let on_screen = if player || in_cutscene || speaker == Some(entity) || first_pose {
+            true
+        } else {
+            let mut has_view_vis = false;
+            let mut any_visible = false;
+            for &piece in &body.pieces {
+                if let Ok((Some(vv), _, _)) = piece_info.get(piece) {
+                    has_view_vis = true;
+                    if vv.get() {
+                        any_visible = true;
+                        break;
+                    }
+                }
+            }
+            !has_view_vis || any_visible
+        };
+        let dt_rate = time.delta_secs();
+        let rate_throttled = if !player
+            && !in_cutscene
+            && speaker != Some(entity)
+            && on_screen
+            && !sim_idle_far
+            && let Some(d2) = dist_sq
+        {
+            let interval = if d2 > 60.0 * 60.0 {
+                Some(1.0 / 15.0)
+            } else if d2 > 30.0 * 30.0 {
+                Some(1.0 / 30.0)
+            } else {
+                None
+            };
+            if let Some(interval) = interval {
+                let acc = throttle_accum.entry(entity).or_insert(interval);
+                *acc += dt_rate;
+                if *acc < interval {
+                    true
+                } else {
+                    *acc %= interval;
+                    false
+                }
+            } else {
+                throttle_accum.remove(&entity);
+                false
+            }
+        } else {
+            false
+        };
+        let skip_visual_pose = !on_screen || sim_idle_far || rate_throttled;
         let target = if player && !in_cutscene {
             // Against the drawn body's yaw: in the classic camera the body
             // turns to the way it moves, so it runs straight ahead (or backs
@@ -6496,6 +6637,16 @@ pub fn animate_skinned_bodies(
         // Step any active cutscene posture, outgoing crossfade, and gesture,
         // on the cutscene timeline's own clock.
         body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
+        if skip_visual_pose {
+            if !body.cloth.is_empty() {
+                // Kept for the next cloth step. The solver resets the cloth
+                // to the pose when more than 8 of its fixed steps build up,
+                // so a long time off screen cannot make it jump.
+                body.cloth_skipped_secs += time.delta_secs();
+            }
+            stats.far += 1;
+            continue;
+        }
         let weights = body.weights;
         let speaks = keys.is_some()
             && match speaker {
@@ -6773,6 +6924,7 @@ pub fn animate_skinned_bodies(
         for &(idx, joint) in &body.active_joints {
             if let Some(place) = places_ref.get(idx)
                 && let Ok(mut transform) = transforms.get_mut(joint)
+                && !transform_approx_eq(&transform, place)
             {
                 *transform = *place;
             }
@@ -6792,7 +6944,7 @@ pub fn animate_skinned_bodies(
             // OFF`) on top of the player's own setting.
             let cloth_physics =
                 !body.snap_cloth_only && game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
-            let dt = time.delta_secs();
+            let dt = time.delta_secs() + std::mem::take(&mut body.cloth_skipped_secs);
             let world_rot = swtor_world::cloth::Quat::from_xyzw(
                 transform.rotation.x,
                 transform.rotation.y,
@@ -6814,8 +6966,11 @@ pub fn animate_skinned_bodies(
                 run.sim
                     .joint_matrices_metres_into(world_ref, &mut cloth_matrices);
                 for (joint, place) in run.joints.iter().zip(&cloth_matrices) {
-                    if let Ok(mut transform) = transforms.get_mut(*joint) {
-                        *transform = viewer::model::cloth_joint_transform(place);
+                    let next = viewer::model::cloth_joint_transform(place);
+                    if let Ok(mut transform) = transforms.get_mut(*joint)
+                        && !transform_approx_eq(&transform, &next)
+                    {
+                        *transform = next;
                     }
                 }
                 stats.cloth += 1;
@@ -9556,6 +9711,7 @@ mod m1_tests {
                 inverse_bind: set.base_inverse_binds.clone(),
                 cloth: vec![],
                 snap_cloth_only: false,
+                cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
             });
             piece
@@ -11107,6 +11263,7 @@ mod m1_tests {
                 inverse_bind,
                 cloth: vec![],
                 snap_cloth_only: false,
+                cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
             });
             piece

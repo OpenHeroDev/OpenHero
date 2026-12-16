@@ -66,14 +66,21 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+#ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
 
+#ifdef PREPASS_PIPELINE
+    return deferred_output(vertex_output, pbr_input);
+#else
     // The mesh's UV runs 0..1 over the tile; weight point centres sit on
     // texel centres.
     let size = splat.weights_size.xy;
     let wuv = (vertex_output.uv * (size - vec2<f32>(1.0)) + vec2<f32>(0.5)) / size;
     let slots = i32(splat.weights_size.z);
     let world_xz = vertex_output.world_position.xz;
+    let dpdx_xz = dpdx(world_xz);
+    let dpdy_xz = dpdy(world_xz);
 
     var albedo = vec3<f32>(0.0);
     var total = 0.0;
@@ -90,7 +97,8 @@ fn fragment(
             if layer < 0 || weight <= 0.001 {
                 continue;
             }
-            let colour = textureSample(layer_texture, layer_sampler, world_xz * sc[c], layer).rgb;
+            let s = sc[c];
+            let colour = textureSampleGrad(layer_texture, layer_sampler, world_xz * s, layer, dpdx_xz * s, dpdy_xz * s).rgb;
             albedo = albedo + colour * weight;
             total = total + weight;
         }
@@ -102,9 +110,6 @@ fn fragment(
     }
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
 
-#ifdef PREPASS_PIPELINE
-    return deferred_output(vertex_output, pbr_input);
-#else
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;

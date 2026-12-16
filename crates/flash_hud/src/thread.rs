@@ -112,6 +112,9 @@ pub struct HudThread {
     /// The host's HUD image, published by the render world each frame once it
     /// exists, so a frame is drawn straight into it and never copied.
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    /// The host's nameplates image, published by the render world each frame
+    /// once it exists, so nameplates draw straight into it and never copy.
+    nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
     /// The host's live pictures on the shared GPU (the 3D previews),
     /// published by the render world each frame while they show.
     live_images: LiveSlot,
@@ -212,11 +215,14 @@ impl HudThread {
         // in the same frame, whatever the rest of the HUD is busy with.
         let (np_commands, np_receiver) = channel();
         let nameplates_handled = Arc::new(AtomicU64::new(0));
+        let nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
+            Arc::new(Mutex::new(None));
         let np_handle = {
-            let (np_slot, np_gpu_slot, handled) = (
+            let (np_slot, np_gpu_slot, handled, np_target) = (
                 latest_nameplates.clone(),
                 latest_nameplates_gpu.clone(),
                 nameplates_handled.clone(),
+                nameplates_draw_target.clone(),
             );
             let (fonts, gpu) = (font_swf.clone(), shared_gpu.clone());
             std::thread::Builder::new()
@@ -231,6 +237,7 @@ impl HudThread {
                         np_slot,
                         np_gpu_slot,
                         handled,
+                        np_target,
                     )
                 })
                 .ok()
@@ -336,6 +343,7 @@ impl HudThread {
             np_handle,
             input_sent,
             draw_target,
+            nameplates_draw_target,
             live_images,
             handle,
         }
@@ -359,6 +367,12 @@ impl HudThread {
     /// straight into that image instead of into a texture it then copies.
     pub fn draw_target_slot(&self) -> Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> {
         self.draw_target.clone()
+    }
+
+    /// The slot the host publishes its nameplates image in, so nameplates draw
+    /// straight into that image instead of into a texture it then copies.
+    pub fn nameplates_draw_target_slot(&self) -> Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> {
+        self.nameplates_draw_target.clone()
     }
 
     /// The slot the host publishes its live GPU pictures in (the 3D
@@ -780,6 +794,7 @@ fn run_nameplates(
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
     handled: Arc<AtomicU64>,
+    draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
 ) {
     let mut game: Option<Arc<crate::game::GameData>> = None;
     let mut movie: Option<crate::nameplates::NameplateMovie> = None;
@@ -850,7 +865,20 @@ fn run_nameplates(
             last_tick = Instant::now();
             if np.is_dirty() {
                 if gpu.is_some() {
-                    if let Some((w, h, texture, view)) = np.render_to_gpu()
+                    let target = draw_target
+                        .lock()
+                        .ok()
+                        .and_then(|t| t.clone())
+                        .filter(|t| t.width == width && t.height == height);
+                    let drawn = match &target {
+                        Some(target) => np.render_to_gpu_into(&target.view).map(|(w, h)| {
+                            (w, h, target.texture.clone(), target.view.clone(), true)
+                        }),
+                        None => np
+                            .render_to_gpu()
+                            .map(|(w, h, texture, view)| (w, h, texture, view, false)),
+                    };
+                    if let Some((w, h, texture, view, in_image)) = drawn
                         && let Ok(mut slot) = latest_gpu.lock()
                     {
                         *slot = Some(GpuFrame {
@@ -861,9 +889,7 @@ fn run_nameplates(
                             dock: crate::PrefsDockState::default(),
                             drawn_at: Instant::now(),
                             number: received,
-                            // Nameplates draw into their own texture, which the
-                            // render world copies.
-                            in_image: false,
+                            in_image,
                         });
                     }
                 } else {
