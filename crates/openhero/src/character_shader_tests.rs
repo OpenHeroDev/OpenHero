@@ -322,6 +322,7 @@ struct Mesh {
 #ifdef BINDLESS
 @group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(56) var bindless_textures_2d_array: binding_array<texture_2d_array<f32>>;
 #endif
 "#,
         ),
@@ -398,7 +399,18 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
 
     // The materials that share a bind group where the graphics card can
     // (`viewer::bindless`): their shaders must build both ways.
-    let shared = ["viewer/uber.wgsl"];
+    let shared = [
+        "viewer/uber.wgsl",
+        "viewer/skin.wgsl",
+        "viewer/hair.wgsl",
+        "viewer/eye.wgsl",
+        "viewer/garment.wgsl",
+        "viewer/garment_scrolling.wgsl",
+        "viewer/creature.wgsl",
+        "viewer/uber_hueable.wgsl",
+        "viewer/vegetation.wgsl",
+        "viewer/terrain_splat.wgsl",
+    ];
 
     let shaders: &[(&str, &str, u128)] = &[
         ("viewer/uber.wgsl", include_str!("../../viewer/src/uber.wgsl"), 1001),

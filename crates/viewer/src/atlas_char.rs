@@ -9,7 +9,6 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use crate::uber::{
@@ -111,15 +110,15 @@ pub struct AtlasCharMaterialExt {
     #[texture(115)]
     #[sampler(116)]
     pub animated_tex: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -228,7 +227,7 @@ impl Default for AtlasCharMesh {
 #[derive(Resource, Default)]
 struct UpgradedAtlasChars(
     HashMap<
-        (AssetId<StandardMaterial>, u32, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, u32, AssetId<Image>, AssetId<Image>),
         Handle<AtlasCharMaterial>,
     >,
 );
@@ -460,10 +459,10 @@ fn upgrade_atlas_char_materials(
                     wrinkle_map: atlas.wrinkle_map.clone(),
                     wrinkle_mask: atlas.wrinkle_mask.clone(),
                     animated_tex: atlas.animated_tex.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                 },

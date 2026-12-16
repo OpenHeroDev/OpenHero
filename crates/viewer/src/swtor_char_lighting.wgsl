@@ -126,7 +126,32 @@ struct SwtorLightingUniform {
     bloom_params: vec4<f32>,
 }
 
-/// One active SWTOR local light uploaded via `@binding(125)`.
+/// Reads a room's [`SwtorLightingUniform`], a texel a field
+/// (`SwtorLightingUniform::texels` on the host side).
+fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
+    return SwtorLightingUniform(
+        tex_load(texels, vec2<i32>(0, 0)),
+        tex_load(texels, vec2<i32>(1, 0)),
+        tex_load(texels, vec2<i32>(2, 0)),
+        tex_load(texels, vec2<i32>(3, 0)),
+        tex_load(texels, vec2<i32>(4, 0)),
+        tex_load(texels, vec2<i32>(5, 0)),
+        tex_load(texels, vec2<i32>(6, 0)),
+        tex_load(texels, vec2<i32>(7, 0)),
+        tex_load(texels, vec2<i32>(8, 0)),
+        tex_load(texels, vec2<i32>(9, 0)),
+        tex_load(texels, vec2<i32>(10, 0)),
+        tex_load(texels, vec2<i32>(11, 0)),
+        tex_load(texels, vec2<i32>(12, 0)),
+        tex_load(texels, vec2<i32>(13, 0)),
+        tex_load(texels, vec2<i32>(14, 0)),
+        tex_load(texels, vec2<i32>(15, 0)),
+        tex_load(texels, vec2<i32>(16, 0)),
+        tex_load(texels, vec2<i32>(17, 0)),
+    );
+}
+
+/// One active SWTOR local light.
 struct GpuSwtorLocalLight {
     pos_range: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -139,17 +164,9 @@ struct GpuSwtorLocalLight {
     flags_meta: vec4<u32>,
 }
 
-struct GpuSwtorLocalLights {
-    count: u32,
-    unused_a: u32,
-    unused_b: u32,
-    unused_c: u32,
-    lights: array<GpuSwtorLocalLight>,
-}
-
-// The same list as a texture (`GpuSwtorLocalLights::texture_pixels`), for the
-// materials that share one bind group: a light a column, a field a row, and
-// in row 9 how many lights are in use.
+// The lights in use come as a texture (`GpuSwtorLocalLights::texels`), which
+// many materials can share in one bind group: a light a column, a field a
+// row, and in row 9 how many lights are in use.
 
 /// How many lights the light texture lists.
 fn swtor_light_count(lights: SwtorTexture) -> u32 {

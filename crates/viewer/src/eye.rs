@@ -11,16 +11,16 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
 };
 
 /// A `StandardMaterial` extended with SWTOR's `Eye` dual-normal shading.
-pub type EyeMaterial = ExtendedMaterial<StandardMaterial, EyeMaterialExt>;
+pub type EyeMaterial = ExtendedMaterial<StandardMaterial, Bindless<EyeMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct EyeMaterialUniform {
@@ -48,7 +48,8 @@ impl From<&EyeMaterialExt> for EyeMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(EyeMaterialKey)]
-#[uniform(100, EyeMaterialUniform)]
+#[data(100, EyeMaterialUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct EyeMaterialExt {
     pub flags: u32,
     pub dissolve_factor: f32,
@@ -62,15 +63,15 @@ pub struct EyeMaterialExt {
     #[texture(105)]
     #[sampler(106)]
     pub gloss_map: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -128,7 +129,7 @@ pub struct EyeMesh {
 #[derive(Resource, Default)]
 struct UpgradedEyes(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
         Handle<EyeMaterial>,
     >,
 );
@@ -205,20 +206,20 @@ fn upgrade_eye_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = eyes.add(EyeMaterial {
                 base: base.clone(),
-                extension: EyeMaterialExt {
+                extension: Bindless(EyeMaterialExt {
                     flags,
                     dissolve_factor: 0.0,
                     reflection_params: eye.reflection_params,
                     ramp_texture: ramp_handle,
                     rotation_map: eye.rotation_map.clone(),
                     gloss_map: eye.gloss_map.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

@@ -21,8 +21,8 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupLayout, BindGroupLayoutEntry, BindlessDescriptor,
-    BindlessSlabResourceLimit, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    UnpreparedBindGroup,
+    BindlessSlabResourceLimit, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat, UnpreparedBindGroup,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
@@ -71,6 +71,33 @@ impl Plugin for BindlessPlugin {
             }
         );
     }
+}
+
+/// `rows` of numbers as the bytes of an image of [`number_image`]'s format.
+pub fn number_bytes(rows: &[Vec4]) -> Vec<u8> {
+    rows.iter()
+        .flat_map(|t| t.to_array())
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+/// An image that carries numbers to the shaders, four to a texel, read with
+/// `textureLoad`. A bind group of many materials has no room for a buffer one
+/// of them brings, but it has for any image. While its size stays the same
+/// Bevy writes new numbers into the same GPU texture, so every material that
+/// holds it sees them.
+pub fn number_image(width: usize, texels: &[Vec4]) -> Image {
+    Image::new(
+        Extent3d {
+            width: width as u32,
+            height: (texels.len() / width) as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        number_bytes(texels),
+        TextureFormat::Rgba32Float,
+        bevy::asset::RenderAssetUsages::default(),
+    )
 }
 
 /// A material extension that shares bind groups where it can.

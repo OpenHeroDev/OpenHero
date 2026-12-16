@@ -34,8 +34,21 @@ struct VegetationMaterialUniform {
     wind2: vec4<f32>,
 }
 
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
+struct MaterialIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(130)
+var<storage> bound_indices: array<MaterialIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(131)
+var<storage> bound_materials: array<VegetationMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> veg_ext: VegetationMaterialUniform;
+#endif
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -67,7 +80,11 @@ struct Vertex {
 };
 
 // The sway, in metres, of a vertex at `position` (metres, model space).
-fn wind_offset(position: vec3<f32>, weight: f32) -> vec3<f32> {
+fn wind_offset(position: vec3<f32>, weight: f32, instance_index: u32) -> vec3<f32> {
+#ifdef BINDLESS
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let veg_ext = bound_materials[bound_indices[slot].material];
+#endif
     let p1 = veg_ext.wind1;
     let p2 = veg_ext.wind2;
     let game = position * 0.1;
@@ -87,7 +104,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
 #ifdef VEGETATION_SWAY
 #ifdef VERTEX_POSITIONS
-    let w = wind_offset(vertex.position, vertex.sway);
+    let w = wind_offset(vertex.position, vertex.sway, vertex_in.instance_index);
     // 0.001 game units, in metres.
     vertex.position = vertex.position + w * 0.01;
 #ifdef VERTEX_NORMALS

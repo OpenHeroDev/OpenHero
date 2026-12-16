@@ -9,16 +9,16 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
 };
 
 /// A `StandardMaterial` extended with SWTOR's `HairC` shading.
-pub type HairMaterial = ExtendedMaterial<StandardMaterial, HairMaterialExt>;
+pub type HairMaterial = ExtendedMaterial<StandardMaterial, Bindless<HairMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct HairMaterialUniform {
@@ -45,7 +45,8 @@ impl From<&HairMaterialExt> for HairMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(HairMaterialKey)]
-#[uniform(100, HairMaterialUniform)]
+#[data(100, HairMaterialUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct HairMaterialExt {
     pub rim_width: f32,
     pub rim_strength: f32,
@@ -66,15 +67,15 @@ pub struct HairMaterialExt {
     #[texture(107)]
     #[sampler(108)]
     pub palette_mask: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -136,7 +137,7 @@ pub struct HairMesh {
 #[derive(Resource, Default)]
 struct UpgradedHair(
     HashMap<
-        (AssetId<StandardMaterial>, [u32; 2], AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, [u32; 2], AssetId<Image>, AssetId<Image>),
         Handle<HairMaterial>,
     >,
 );
@@ -227,7 +228,7 @@ fn upgrade_hair_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = hairs.add(HairMaterial {
                 base: base.clone(),
-                extension: HairMaterialExt {
+                extension: Bindless(HairMaterialExt {
                     rim_width: hair.rim_width,
                     rim_strength: hair.rim_strength,
                     dissolve_factor: 0.0,
@@ -237,13 +238,13 @@ fn upgrade_hair_materials(
                     ramp_texture: ramp_handle,
                     gloss_map: hair.gloss_map.clone(),
                     palette_mask: hair.palette_mask.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

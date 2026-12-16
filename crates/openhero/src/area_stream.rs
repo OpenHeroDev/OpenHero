@@ -1150,19 +1150,16 @@ pub(crate) fn terrain_splat_material(
     let weights = images.add(weights.unwrap_or_else(|| tile_weights(f)));
     Some(viewer::terrain_splat::TerrainSplatMaterial {
         base: base.clone(),
-        extension: TerrainSplatExt {
+        extension: viewer::bindless::Bindless(TerrainSplatExt {
             uniform,
             layers: layers.array.clone(),
             gloss_layers: layers.gloss_array.clone(),
             weights,
             ramp_texture: room_handle.ramp,
-            lighting_buffer: room_handle.lighting,
-            cloud_texture: room_handle.cloud_texture,
-            cloud_mask_texture: room_handle.cloud_mask_texture,
-            local_lights_buffer: global_ramp.local_lights.clone(),
+            local_lights: global_ramp.local_lights.clone(),
             gobo_atlas_texture: global_ramp.gobo_atlas.clone(),
             falloff_ramp_texture: global_ramp.falloff_ramp_atlas.clone(),
-        },
+        }),
     })
 }
 
@@ -1366,7 +1363,6 @@ pub(crate) fn load_area_play(
     shared_install: Option<Res<viewer::SharedInstall>>,
     mut game: ResMut<Game>,
     mut images: ResMut<Assets<Image>>,
-    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     mut local_lights_res: Option<ResMut<viewer::swtor_lights::SwtorLocalLightsResource>>,
     choice: Res<AreaChoice>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
@@ -1879,7 +1875,7 @@ pub(crate) fn load_area_play(
             sky_anchors,
         };
         let room_ramps =
-            viewer_lighting::build_room_ramps(&area_lighting, &mut images, &mut buffers);
+            viewer_lighting::build_room_ramps(&area_lighting, &mut images);
         commands.insert_resource(room_ramps);
         commands.insert_resource(area_lighting);
     }

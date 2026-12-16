@@ -12,16 +12,16 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
 };
 
 /// A `StandardMaterial` extended with SWTOR's `SkinB` subsurface shading.
-pub type SkinMaterial = ExtendedMaterial<StandardMaterial, SkinMaterialExt>;
+pub type SkinMaterial = ExtendedMaterial<StandardMaterial, Bindless<SkinMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct SkinMaterialUniform {
@@ -60,7 +60,8 @@ impl From<&SkinMaterialExt> for SkinMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(SkinMaterialKey)]
-#[uniform(100, SkinMaterialUniform)]
+#[data(100, SkinMaterialUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct SkinMaterialExt {
     pub flush_tone: Vec4,
     pub flesh_brightness: f32,
@@ -87,15 +88,15 @@ pub struct SkinMaterialExt {
     #[texture(109)]
     #[sampler(110)]
     pub gloss_map: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -163,7 +164,7 @@ pub struct SkinMesh {
 #[derive(Resource, Default)]
 struct UpgradedSkins(
     HashMap<
-        (AssetId<StandardMaterial>, [u32; 4], AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, [u32; 4], AssetId<Image>, AssetId<Image>),
         Handle<SkinMaterial>,
     >,
 );
@@ -258,7 +259,7 @@ fn upgrade_skin_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = skins.add(SkinMaterial {
                 base: base.clone(),
-                extension: SkinMaterialExt {
+                extension: Bindless(SkinMaterialExt {
                     flush_tone: skin.flush_tone.extend(1.0),
                     flesh_brightness: skin.flesh_brightness,
                     dissolve_factor: 0.0,
@@ -272,13 +273,13 @@ fn upgrade_skin_materials(
                     wrinkle_map: skin.wrinkle_map.clone(),
                     wrinkle_mask: skin.wrinkle_mask.clone(),
                     gloss_map: skin.gloss_map.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle
