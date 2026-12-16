@@ -354,7 +354,7 @@
       "subsystem": "stats_and_math",
       "title": "Fix NPC Base Stats, Rank Multipliers, and Level Scaling",
       "description": "Replace static NPC defense, resist, armor, and NPC_WEAPON_SHARE placeholders with level/rank-derived NPC stat tables and GOM npcLevelScalingByDifficulty parsing.",
-      "status": "in_progress",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -2316,7 +2316,7 @@
       "work_package_ids": [
         "WP-1.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-D05",
@@ -2656,7 +2656,7 @@
         "WP-1.5",
         "WP-2.3"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M04",
@@ -2682,7 +2682,7 @@
         "WP-1.5",
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M05",
@@ -2706,7 +2706,7 @@
         "WP-1.5",
         "WP-2.2"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M06",
@@ -2987,7 +2987,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D02",
@@ -3010,7 +3010,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "SM-D03",
@@ -3037,7 +3037,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D04",
@@ -3060,7 +3060,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D05",
@@ -3083,7 +3083,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D06",
@@ -3106,7 +3106,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D07",
@@ -3129,7 +3129,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D08",
@@ -3154,7 +3154,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D09",
@@ -3179,7 +3179,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D10",
@@ -3204,7 +3204,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D11",
@@ -3278,7 +3278,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "SM-D14",
@@ -3304,7 +3304,7 @@
       "work_package_ids": [
         "WP-1.4"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "SM-D15",
@@ -3331,7 +3331,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D16",
@@ -3356,7 +3356,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D17",
@@ -3379,7 +3379,7 @@
       "work_package_ids": [
         "WP-1.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M01",
@@ -3398,7 +3398,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M02",
@@ -3439,7 +3439,7 @@
       "work_package_ids": [
         "WP-1.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "SM-M04",
@@ -3461,7 +3461,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M05",
@@ -3607,7 +3607,7 @@
       "work_package_ids": [
         "WP-1.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M12",
@@ -3626,7 +3626,7 @@
       "work_package_ids": [
         "WP-1.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M13",
@@ -3650,7 +3650,7 @@
       "work_package_ids": [
         "WP-1.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M14",
@@ -4051,7 +4051,7 @@
         "WP-1.5",
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-D06",
@@ -4454,7 +4454,7 @@
       "work_package_ids": [
         "WP-1.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-M07",
@@ -5138,7 +5138,7 @@
       "work_package_ids": [
         "WP-1.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D19",
@@ -5271,7 +5271,7 @@
       "work_package_ids": [
         "WP-1.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M05",
@@ -5618,7 +5618,7 @@
       "work_package_ids": [
         "WP-1.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D09",
@@ -5808,7 +5808,7 @@
       "work_package_ids": [
         "WP-1.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D17",
