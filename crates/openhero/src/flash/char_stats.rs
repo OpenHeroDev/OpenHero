@@ -46,6 +46,8 @@ pub(crate) struct Inputs {
     pub shield: f64,
     pub absorb: f64,
     pub damage_reduction: f64,
+    /// The game's "glance" chance, which is its shield chance under an
+    /// older name (`cbt.melee.glance_chance`, shown as Shield Chance).
     pub glance: f64,
     /// Alacrity, percent.
     pub alacrity: f64,
@@ -73,7 +75,7 @@ impl Inputs {
             shield: permille(s.shield),
             absorb: permille(s.absorb),
             damage_reduction: permille(s.armour),
-            glance: permille(s.glance),
+            glance: permille(s.shield),
             ..Inputs::default()
         }
     }

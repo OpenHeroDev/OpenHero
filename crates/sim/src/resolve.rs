@@ -75,9 +75,6 @@ pub struct Stats {
     pub absorb: i32,
     /// Share of kinetic and energy damage removed by armour.
     pub armour: i32,
-    /// Chance that a weapon attack on it only glances
-    /// (`rtg.glance_chance`): no critical, and `tuning::GLANCE_CUT` less.
-    pub glance: i32,
     /// What abilities add on top of their standard-health share.
     pub bonus_damage: Centi,
     /// The same for heals.
@@ -96,7 +93,6 @@ impl Stats {
         shield: 0,
         absorb: 0,
         armour: 0,
-        glance: 0,
         bonus_damage: 0,
         bonus_healing: 0,
     };
@@ -117,7 +113,6 @@ impl Stats {
         shield: 0,
         absorb: 0,
         armour: 0,
-        glance: 0,
         bonus_damage: 0,
         bonus_healing: 0,
     };
@@ -236,7 +231,6 @@ pub fn stats_from_sheet(sheet: &swtor_prep::stats::Sheet) -> Stats {
         shield: per_mille(sheet.shield_percent),
         absorb: per_mille(sheet.absorb_percent),
         armour: per_mille(sheet.damage_reduction_percent),
-        glance: 0,
         bonus_damage: (sheet.bonus_damage * 100.0).round() as Centi,
         bonus_healing: (sheet.bonus_healing * 100.0).round() as Centi,
     }
@@ -345,10 +339,9 @@ pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Ou
             };
         }
     }
-    // A weapon blow can glance off: it cannot crit, and it loses a share.
-    let glanced = s.attack.is_weapon() && !s.periodic && rng.chance(target.glance);
-    // Roll 2: critical hits first, then the shield, on one roll.
-    let crit_chance = if !glanced && s.can_crit {
+    // Roll 2: critical hits first, then the shield, on one roll. The game
+    // has no glancing blow of its own: its "glance" stats are the shield's.
+    let crit_chance = if s.can_crit {
         attacker.crit.max(0)
     } else {
         0
@@ -367,9 +360,6 @@ pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Ou
         (false, false)
     };
     let mut amount = s.damage;
-    if glanced {
-        amount -= amount * crate::tuning::GLANCE_CUT as i64 / 1000;
-    }
     if critical {
         let overflow = (crit_chance - 1000).max(0);
         amount += amount * (attacker.surge + overflow) as i64 / 1000;
@@ -615,43 +605,6 @@ mod tests {
                 shielded: true
             }
         );
-    }
-
-    #[test]
-    fn a_glancing_blow_never_crits_and_loses_a_share() {
-        let mut rng = Rng(5);
-        let always = Stats {
-            crit: 1000,
-            ..Stats::PLAYER
-        };
-        let slippery = Stats {
-            defence: 0,
-            glance: 1000,
-            ..Stats::PLAYER
-        };
-        let blow = Strike {
-            attack: Attack::Melee,
-            damage: 1000,
-            can_crit: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            resolve(blow, &always, &slippery, &mut rng),
-            Outcome::Hit {
-                amount: 1000 - crate::tuning::GLANCE_CUT as i64,
-                critical: false,
-                shielded: false
-            }
-        );
-        // Force and tech attacks never glance.
-        let force = Strike {
-            attack: Attack::Force,
-            ..blow
-        };
-        assert!(matches!(
-            resolve(force, &always, &slippery, &mut rng),
-            Outcome::Hit { critical: true, .. }
-        ));
     }
 
     #[test]
