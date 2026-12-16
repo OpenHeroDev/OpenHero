@@ -255,6 +255,7 @@ pub(crate) struct AreaEnemySpec {
     pub(crate) fight: swtor_world::arsenal::NpcFight,
     pub(crate) aggro_cm: i32,
     pub(crate) reach_cm: i32,
+    pub(crate) dual_wielding: bool,
 }
 
 /// Placed area NPC entities awaiting hostility check and `Brain::swtor` wiring.
@@ -1713,7 +1714,7 @@ pub(crate) fn arm(
         let discipline = game.menu.gameplay.discipline_key().to_string();
         let level = area.is_some().then_some(game.player_level);
         arm_player(&mut game, armory, &install.0, loadout, &discipline, level);
-        arm_foes(&mut game, armory);
+        arm_foes(&mut game, armory, &install.0);
         return;
     }
     let prep = match ready {
@@ -1749,7 +1750,7 @@ pub(crate) fn arm(
     commands.insert_resource(sounds);
     let level = area.is_some().then_some(game.player_level);
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
-    arm_foes(&mut game, &armory);
+    arm_foes(&mut game, &armory, &install);
     let line = format!(
         "abilities: {armed_count} player abilities and {} foe kits read in {:.1} s",
         armory.foes.len(),
@@ -2866,6 +2867,7 @@ pub(crate) fn spawn_enemy(
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
     unit.own_damage = own_damage(&kit);
+    unit.dual_wielding = weapons.dual_wielding();
     unit.speed = 12;
     let mut brain = sim::ai::Brain::swtor(
         sim_at,
@@ -2925,9 +2927,10 @@ pub(crate) fn spawn_enemy(
     g.foe_names.insert(id, foe_label(&record));
     g.foe_levels.insert(id, level);
     g.foe_toughness.insert(id, toughness);
-    // Effects gate on the rank (`IfToughness`).
+    // Effects gate on the rank (`IfToughness`); Champions and Bosses carry
+    // Boss Immunity.
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-        u.toughness = toughness.clamp(0, 255) as u8;
+        u.set_rank(toughness.clamp(0, 255) as u8);
     }
     g.log.push(format!(
         "spawned {} ({:?}, level {level}, {} health, {} abilities)",
@@ -3122,6 +3125,7 @@ pub(crate) fn arm_area_enemies(
                 let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
                 let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, true);
                 unit.own_damage = own_damage(&spec.fight.kit);
+                unit.dual_wielding = spec.dual_wielding;
                 unit.stats.armour = spec.fight.armour;
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
@@ -3211,9 +3215,10 @@ pub(crate) fn arm_area_enemies(
                 g.foe_names.insert(id, foe_label(&record));
                 g.foe_levels.insert(id, spec.fight.level);
                 g.foe_toughness.insert(id, spec.fight.toughness);
-                // Effects gate on the rank (`IfToughness`).
+                // Effects gate on the rank (`IfToughness`); Champions and
+                // Bosses carry Boss Immunity.
                 if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-                    u.toughness = spec.fight.toughness.clamp(0, 255) as u8;
+                    u.set_rank(spec.fight.toughness.clamp(0, 255) as u8);
                 }
                 g.foe_respawns.insert(id, respawns);
                 g.foe_spawners.insert(
@@ -3370,6 +3375,7 @@ fn build_area_enemy_spec(
         fight,
         aggro_cm,
         reach_cm,
+        dual_wielding: weapons.dual_wielding(),
     }))
 }
 
@@ -3783,6 +3789,7 @@ pub(crate) fn arm_player(
     let gear = PLAYER_GEAR.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
     sync_player_gear(g, armory, gear, level);
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.dual_wielding = class.weapon.dual_wielding();
         me.hp = me.max_hp;
         // A Knight's Focus starts empty and is built by attacks, up to 12.
         // A Trooper's energy starts full at 100 and comes back faster the
@@ -3871,7 +3878,7 @@ pub(crate) fn follow_player_level(
 /// Gives each practice foe a record to fight as, melee foes a melee record
 /// and ranged foes a ranged one in turn, with that record's abilities,
 /// health by rank, pull radius and reach.
-pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
+pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
     let ids: Vec<EntityId> = g
         .world
         .units
@@ -3896,6 +3903,19 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
         let Some((fight, aggro)) = armory.foes.get(record) else {
             continue;
         };
+        let dual_wielding = armory
+            .catalog
+            .fields_by_name(install, record)
+            .ok()
+            .is_some_and(|fields| {
+                viewer::appearance::weapon_meshes_for_record(
+                    install,
+                    &armory.catalog,
+                    &fields,
+                    "bmf",
+                )
+                .dual_wielding()
+            });
         let kit = &fight.kit;
         if kit.bar.is_empty() {
             continue;
@@ -3909,6 +3929,7 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
             u.hp = health;
             u.stats.armour = fight.armour;
             u.own_damage = own_damage(kit);
+            u.dual_wielding = dual_wielding;
             let mut brain = sim::ai::Brain::swtor(
                 home,
                 kit.bar.clone(),
@@ -3923,9 +3944,10 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory) {
         g.foe_records.insert(id, record.to_string());
         g.foe_levels.insert(id, fight.level);
         g.foe_toughness.insert(id, fight.toughness);
-        // Effects gate on the rank (`IfToughness`).
+        // Effects gate on the rank (`IfToughness`); Champions and Bosses
+        // carry Boss Immunity.
         if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
-            u.toughness = fight.toughness.clamp(0, 255) as u8;
+            u.set_rank(fight.toughness.clamp(0, 255) as u8);
         }
     }
 }
@@ -4061,6 +4083,7 @@ mod event_pair_tests {
                 },
                 aggro_cm: 1200,
                 reach_cm: 500,
+                dual_wielding: false,
             })
         };
         cache.insert(open_key.clone(), make_spec(400_000));

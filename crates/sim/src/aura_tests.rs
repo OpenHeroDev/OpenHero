@@ -1,7 +1,7 @@
 //! Buffs and debuffs from effect records (`aura`).
 
 use super::*;
-use crate::aura::{Absorb, AuraDef, AuraTick, AuraUse, Stat, resolve_bar};
+use crate::aura::{Absorb, AuraDef, AuraTick, AuraUse, CleanseKind, Stat, resolve_bar};
 use crate::resolve::Stats;
 use play::rotation::ability;
 
@@ -118,6 +118,124 @@ fn a_reapplied_aura_refreshes_and_stacks_up_to_its_limit() {
 }
 
 #[test]
+fn aura_stack_by_caster_and_tag() {
+    let target = FOE;
+    let other = EntityId(3);
+    // By caster: each caster keeps its own stacks.
+    let mut per_caster = AuraDef::new(ability("t.mark"), 10_000);
+    per_caster.max_stacks = 3;
+    per_caster.stacking.by_caster = true;
+    let mut w = world(vec![]);
+    w.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w.apply_aura(ME, target, &per_caster);
+    w.apply_aura(ME, target, &per_caster);
+    w.apply_aura(other, target, &per_caster);
+    let a: Vec<_> = w
+        .auras_on(target)
+        .filter(|a| a.def.id == ability("t.mark"))
+        .collect();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a.iter().find(|x| x.source == ME).unwrap().stacks, 2);
+    assert_eq!(a.iter().find(|x| x.source == other).unwrap().stacks, 1);
+
+    // Without by caster, all casters share one aura and its stacks.
+    let mut shared = AuraDef::new(ability("t.sharedmark"), 10_000);
+    shared.max_stacks = 2;
+    let mut w2 = world(vec![]);
+    w2.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w2.apply_aura(ME, target, &shared);
+    w2.apply_aura(ME, target, &shared);
+    w2.apply_aura(other, target, &shared);
+    let s: Vec<_> = w2
+        .auras_on(target)
+        .filter(|a| a.def.id == ability("t.sharedmark"))
+        .collect();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].stacks, 2);
+
+    // By tag: two auras carrying the tag share one stack pool.
+    let tag_aura = |name: &str| {
+        let mut a = AuraDef::new(ability(name), 10_000);
+        a.max_stacks = 2;
+        a.tags = vec![77];
+        a.stacking.by_tag = true;
+        a.stacking.tags = vec![77];
+        a
+    };
+    let a1 = tag_aura("t.tag_one");
+    let a2 = tag_aura("t.tag_two");
+    let mut w3 = world(vec![]);
+    w3.apply_aura(ME, target, &a1);
+    w3.apply_aura(ME, target, &a2);
+    w3.apply_aura(ME, target, &a1);
+    let total: u32 = w3.auras_on(target).map(|a| a.stacks).sum();
+    assert_eq!(total, 2);
+
+    // Multi-target: stacks on one wearer count toward the limit on another.
+    let mut multi = AuraDef::new(ability("t.multi"), 10_000);
+    multi.max_stacks = 2;
+    multi.stacking.multi_target = true;
+    let mut w4 = world(vec![]);
+    w4.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w4.apply_aura(ME, target, &multi);
+    w4.apply_aura(ME, other, &multi);
+    w4.apply_aura(ME, other, &multi);
+    let total: u32 = w4.auras_on(target).map(|a| a.stacks).sum::<u32>()
+        + w4.auras_on(other).map(|a| a.stacks).sum::<u32>();
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn cleanse_by_debuff_category() {
+    let mut phys = AuraDef::new(ability("t.phys"), 10_000);
+    phys.positive = false;
+    phys.cleanse_kind = Some(CleanseKind::Physical);
+    let mut force = AuraDef::new(ability("t.force"), 10_000);
+    force.positive = false;
+    force.cleanse_kind = Some(CleanseKind::Force);
+    let mut mental = AuraDef::new(ability("t.mental"), 10_000);
+    mental.positive = false;
+    mental.cleanse_kind = Some(CleanseKind::Mental);
+    let mut w = world(vec![]);
+    w.apply_aura(ME, FOE, &phys);
+    w.apply_aura(ME, FOE, &force);
+    w.apply_aura(ME, FOE, &mental);
+    let mut cleanse = AbilityDef::instant(ability("t.cleanse"), 0, 0);
+    cleanse.deeds = vec![(
+        Whom::Wearer,
+        Deed::Cleanse(vec![CleanseKind::Physical, CleanseKind::Mental]),
+    )];
+    w.abilities.push(cleanse);
+    use_(&mut w, ME, "t.cleanse");
+    let left: Vec<_> = w.auras_on(FOE).map(|a| a.def.id).collect();
+    assert!(!left.contains(&ability("t.phys")), "physical cleansed");
+    assert!(!left.contains(&ability("t.mental")), "mental cleansed");
+    assert!(left.contains(&ability("t.force")), "force kept: {left:?}");
+}
+
+#[test]
+fn cc_breaker_clears_stun_while_stunned() {
+    let mut breaker = AbilityDef::instant(ability("t.breaker"), 0, 0);
+    breaker.on_gcd = false;
+    breaker.flags.useable_while_stunned = true;
+    breaker.deeds = vec![(Whom::Source, Deed::BreakCrowdControl)];
+    let mut stun = AuraDef::new(ability("t.stun"), 5_000);
+    stun.stun = true;
+    stun.positive = false;
+    let mut w = world(vec![breaker]);
+    w.apply_aura(FOE, ME, &stun);
+    assert!(w.unit(ME).unwrap().staggered(w.now));
+    let ev = use_(&mut w, ME, "t.breaker");
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Used { ability: id, .. } if *id == ability("t.breaker"))),
+        "breaker used while stunned: {ev:?}"
+    );
+    assert!(!w.unit(ME).unwrap().staggered(w.now));
+    assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.stun")));
+}
+
+#[test]
 fn a_root_holds_still_but_lets_it_act_and_a_slow_cuts_speed() {
     let mut root = AuraDef::new(ability("t.root"), 2_000);
     root.root = true;
@@ -156,8 +274,9 @@ fn stuns_fill_resolve_and_a_full_bar_turns_the_next_one_away() {
     );
     assert!(w.unit(ME).unwrap().staggered(w.now));
     assert_eq!(w.unit(ME).unwrap().resolve, 800);
-    run(&mut w, 4_000);
-    // It drains while not full; the second stun still holds, and fills it.
+    run(&mut w, 6_000);
+    // It drains while free and not full; the second stun still holds, and
+    // fills it.
     let after_one = w.unit(ME).unwrap().resolve;
     assert!(after_one < 800 && after_one > 300, "{after_one}");
     let events = use_(&mut w, FOE, "t.stasis_use");
@@ -176,10 +295,83 @@ fn stuns_fill_resolve_and_a_full_bar_turns_the_next_one_away() {
     let events = use_(&mut w, FOE, "t.stasis_use");
     assert!(!events.iter().any(|e| matches!(e, Event::Stunned { .. })));
     assert!(!w.unit(ME).unwrap().staggered(w.now));
-    // Immunity runs out and the bar empties.
-    run(&mut w, resolve_bar::IMMUNE_MS);
+    // Immunity runs out and the bar empties after the white bar drains.
+    run(&mut w, 30_000);
     assert_eq!(w.unit(ME).unwrap().resolve, 0);
     assert!(!w.resolve_immune(ME));
+}
+
+#[test]
+fn resolve_grace_and_drain_rates() {
+    let mut w = world(vec![]);
+    // Before full, the bar drains at 25 points a second.
+    w.units[0].resolve = 500;
+    run(&mut w, 2_000);
+    assert_eq!(w.unit(ME).unwrap().resolve, 450);
+    // A full bar holds for a 5 s grace, then its white bar drains at
+    // 100 points a second.
+    w.units[0].resolve = 0;
+    w.units[0].resolve_immune_until = 0;
+    w.units[0].resolve_grace_until = 0;
+    w.units[0].resolve_carry = 0;
+    w.fill_resolve_points(ME, resolve_bar::FULL);
+    assert!(w.resolve_immune(ME));
+    run(&mut w, 4_000);
+    assert_eq!(w.unit(ME).unwrap().resolve, resolve_bar::FULL);
+    run(&mut w, 2_000);
+    let after_grace = w.unit(ME).unwrap().resolve;
+    assert!(after_grace < resolve_bar::FULL, "white bar drains after the grace");
+    run(&mut w, 2_000);
+    assert_eq!(after_grace - w.unit(ME).unwrap().resolve, 200);
+    // Overflow past full extends the white bar.
+    w.units[0].resolve = 0;
+    w.units[0].resolve_immune_until = 0;
+    w.units[0].resolve_grace_until = 0;
+    w.units[0].resolve_carry = 0;
+    w.fill_resolve_points(ME, resolve_bar::FULL + 500);
+    assert_eq!(
+        w.unit(ME).unwrap().resolve_grace_until,
+        w.now + resolve_bar::GRACE_MS + 5_000
+    );
+}
+
+#[test]
+fn root_under_white_bar_becomes_a_slow() {
+    let mut root = AuraDef::new(ability("t.root"), 4_000);
+    root.root = true;
+    root.positive = false;
+    let mut w = world(vec![]);
+    w.fill_resolve_points(ME, resolve_bar::FULL);
+    w.apply_aura(FOE, ME, &root);
+    assert!(!w.rooted(ME), "a full white bar softens the root");
+    assert_eq!(w.aura_slow(ME), Some(resolve_bar::ROOT_SLOW_PERCENT));
+}
+
+#[test]
+fn knockback_grants_resolve_and_knockdown_lands() {
+    use crate::aura::Knockdown;
+    let mut push = AuraDef::new(ability("t.push"), 2_000);
+    push.knockback = 400;
+    push.knockdown = Knockdown::Immediately;
+    let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push.clone())])]);
+    let events = use_(&mut w, ME, "t.push_use");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::KnockedDown { who, .. } if *who == FOE))
+    );
+    assert!(w.unit(FOE).unwrap().staggered(w.now));
+    assert_eq!(
+        w.unit(FOE).unwrap().resolve,
+        resolve_bar::KNOCKBACK_RESOLVE + resolve_bar::PER_MEZZ_SECOND * 2
+    );
+    // Boss immunity blocks the throw and the knockdown.
+    let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push)])]);
+    w.units[1].staggerable = false;
+    let events = use_(&mut w, ME, "t.push_use");
+    assert!(!events.iter().any(|e| matches!(e, Event::KnockedDown { .. })));
+    assert_eq!(w.unit(FOE).unwrap().position, [0, 300, 0]);
+    assert_eq!(w.unit(FOE).unwrap().resolve, 0);
 }
 
 #[test]
@@ -250,6 +442,70 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
     assert_eq!(hp(&w, FOE), before - 900);
 }
 
+#[test]
+fn runtime_target_condition_recheck() {
+    // A bleed whose record asks for the target to be within 5 m.
+    let mut bleed = AuraDef::new(ability("t.bleed"), 5_000);
+    bleed.positive = false;
+    bleed.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 300,
+        heal: false,
+        attack: Attack::Melee,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+    });
+    bleed.runtime = vec![Check::InRange {
+        min_cm: None,
+        max_cm: Some(500),
+        range_type: 1,
+        negated: false,
+    }];
+    let mut cut = AbilityDef::instant(ability("t.cut"), 0, 2_000);
+    cut.on_gcd = false;
+    cut.auras = vec![on_target(bleed)];
+    let mut w = world(vec![cut]);
+    // FOE starts 300 cm away: inside 5 m, so the aura goes on.
+    use_(&mut w, ME, "t.cut");
+    assert!(w.auras_on(FOE).any(|a| a.def.id == ability("t.bleed")));
+    let near = hp(&w, FOE);
+    let events = run(&mut w, 1_100);
+    let ticks = events
+        .iter()
+        .filter(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed")))
+        .count();
+    assert_eq!(ticks, 1, "ticks while near");
+    assert_eq!(hp(&w, FOE), near - 300);
+    // Out of range: the next tick is skipped.
+    w.units[1].position = [0, 1_000, 0];
+    let events = run(&mut w, 1_100);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed"))),
+        "no tick out of range"
+    );
+    assert_eq!(hp(&w, FOE), near - 300);
+    // Back in range: it ticks again.
+    w.units[1].position = [0, 300, 0];
+    let events = run(&mut w, 1_100);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed"))),
+        "ticks again in range"
+    );
+    assert_eq!(hp(&w, FOE), near - 600);
+    // A new application out of range never goes on.
+    w.units[1].position = [0, 1_000, 0];
+    let events = use_(&mut w, ME, "t.cut");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AuraApplied { who, .. } if *who == FOE))
+    );
+}
+
 fn ability_id(n: &str) -> AbilityId {
     ability(n)
 }
@@ -310,6 +566,29 @@ fn a_damage_buff_raises_the_hit_and_shows_in_the_log() {
 }
 
 use crate::aura::{Check, Deed, Immunity, MetaMod, MetaStat, On, PERMANENT, Reaction, Whom};
+
+#[test]
+fn conditional_land_deed_checks_runtime_state() {
+    let mut cast = AbilityDef::instant(ability("t.deed"), 0, 0);
+    cast.on_gcd = false;
+    cast.deeds = vec![(
+        Whom::Source,
+        Deed::When {
+            checks: vec![Check::DualWielding {
+                who: Whom::Source,
+                negated: false,
+            }],
+            then: Box::new(Deed::Resource(500)),
+        },
+    )];
+    let mut w = world(vec![cast]);
+    w.units[0].resource = Pool::new(0, 10_000, 0, 0);
+    use_(&mut w, ME, "t.deed");
+    assert_eq!(w.unit(ME).unwrap().resource.current, 0);
+    w.units[0].dual_wielding = true;
+    use_(&mut w, ME, "t.deed");
+    assert_eq!(w.unit(ME).unwrap().resource.current, 500);
+}
 
 fn reaction(on: On, checks: Vec<Check>, to: Whom, deeds: Vec<Deed>) -> Reaction {
     Reaction {

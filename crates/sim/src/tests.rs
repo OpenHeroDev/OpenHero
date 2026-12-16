@@ -933,6 +933,26 @@ fn a_stun_holds_the_target_and_breaks_its_cast() {
 }
 
 #[test]
+fn boss_staggerable_false_on_spawn() {
+    let mut boss = Unit::new(FOE, 100_000, [0, 0, 0], true);
+    boss.set_rank(11);
+    assert!(!boss.staggerable);
+    assert_eq!(boss.toughness, 11);
+    let mut champion = Unit::new(EntityId(3), 100_000, [0, 0, 0], true);
+    champion.set_rank(6);
+    assert!(!champion.staggerable);
+    let mut elite = Unit::new(EntityId(4), 100_000, [0, 0, 0], true);
+    elite.set_rank(5);
+    assert!(elite.staggerable);
+    // The player and companion toughness values count as standard.
+    for t in [7, 8] {
+        let mut standard = Unit::new(EntityId(5), 100_000, [0, 0, 0], true);
+        standard.set_rank(t);
+        assert!(standard.staggerable, "toughness {t}");
+    }
+}
+
+#[test]
 fn a_boss_shrugs_off_a_stun() {
     let mut w = world();
     let mut stun = AbilityDef::instant(ability("t.stun"), 100, 400);
@@ -1086,6 +1106,137 @@ fn cover_blocks_leap_and_pull() {
 }
 
 #[test]
+fn target_rule_hostility_enforcement() {
+    let mut w = world();
+    let ally = EntityId(3);
+    w.units
+        .push(Unit::new(ally, 50_000, [0, 200, 0], false));
+    // An enemy ability refuses a friendly target.
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let ev = use_(&mut w, "t.builder");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::InvalidTarget,
+            ..
+        }
+    ));
+    // A friendly ability refuses a hostile target.
+    let mut buff = AbilityDef::instant(ability("t.buff"), 0, 400);
+    buff.target_rule = TargetRule::Friendly;
+    w.abilities.push(buff);
+    w.unit_mut(ME).unwrap().target = Some(FOE);
+    let ev = use_(&mut w, "t.buff");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::InvalidTarget,
+            ..
+        }
+    ));
+    // The same friendly ability accepts the ally.
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let ev = use_(&mut w, "t.buff");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn los_blocked_refusal() {
+    let mut w = world();
+    let mut shot = AbilityDef::instant(ability("t.shot"), 1_000, 2_000);
+    shot.flags.requires_line_of_sight = true;
+    w.abilities.push(shot);
+    w.unit_mut(FOE).unwrap().position = [0, 1_000, 0];
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| true));
+    let ev = use_(&mut w, "t.shot");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::NoLineOfSight,
+            ..
+        }
+    ));
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| false));
+    let ev = use_(&mut w, "t.shot");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn single_target_arc_check() {
+    let mut w = world();
+    let mut cleave = AbilityDef::instant(ability("t.cleave"), 1_000, 500);
+    cleave.target_arc_deg = 90;
+    w.abilities.push(cleave);
+    w.unit_mut(ME).unwrap().facing_deg = 0;
+    w.unit_mut(FOE).unwrap().position = [0, 300, 0];
+    let ev = use_(&mut w, "t.cleave");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+    run(&mut w, GCD);
+    w.unit_mut(ME).unwrap().facing_deg = 180;
+    let ev = use_(&mut w, "t.cleave");
+    assert!(matches!(
+        ev[0],
+        Event::Refused {
+            why: Refusal::OutOfArc,
+            ..
+        }
+    ));
+    // The offset turns the arc from the caster's facing.
+    w.unit_mut(ME).unwrap().facing_deg = 0;
+    w.abilities
+        .iter_mut()
+        .find(|a| a.id == ability("t.cleave"))
+        .unwrap()
+        .target_arc_offset_deg = 90;
+    w.unit_mut(FOE).unwrap().position = [300, 0, 0];
+    let ev = use_(&mut w, "t.cleave");
+    assert!(ev.iter().any(|e| matches!(e, Event::Used { .. })));
+}
+
+#[test]
+fn action_facing_honors_range_and_min_range() {
+    use crate::aura::{AuraDef, MetaMod, MetaStat, PERMANENT};
+    let mut w = world();
+    w.rules.action = true;
+    let mut jab = AbilityDef::instant(ability("t.jab"), 1_000, 400);
+    jab.min_range = 200;
+    w.abilities.push(jab);
+    let dir = [0.0, 1.0, 0.0];
+    // Inside min range: nothing is struck.
+    w.unit_mut(FOE).unwrap().position = [0, 150, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.jab"), Aim::Facing(dir)),
+        Ok(None)
+    );
+    // Inside the band: the foe is struck.
+    w.unit_mut(FOE).unwrap().position = [0, 300, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.jab"), Aim::Facing(dir)),
+        Ok(Some(FOE))
+    );
+    // A range talent extends the reach `reach_of` uses.
+    let short = AbilityDef::instant(ability("t.short"), 1_000, 200);
+    w.abilities.push(short);
+    w.unit_mut(FOE).unwrap().position = [0, 400, 0];
+    assert_eq!(
+        w.check_aim(ME, ability("t.short"), Aim::Facing(dir)),
+        Ok(None)
+    );
+    let mut talent = AuraDef::new(ability("t.talent"), PERMANENT);
+    talent.meta = vec![MetaMod {
+        abilities: vec![ability("t.short")],
+        tags: vec![],
+        stat: MetaStat::Range,
+        value: 300,
+    }];
+    w.apply_aura(ME, ME, &talent);
+    assert_eq!(
+        w.check_aim(ME, ability("t.short"), Aim::Facing(dir)),
+        Ok(Some(FOE))
+    );
+}
+
+#[test]
 fn aoe_sphere_and_ground_circle_hit_multiple_targets() {
     let mut w = world();
     let foe2 = EntityId(3);
@@ -1142,6 +1293,107 @@ fn aoe_sphere_and_ground_circle_hit_multiple_targets() {
         g_hits.contains(&FOE) && g_hits.contains(&foe2),
         "ground AoE hit both: {g_hits:?}"
     );
+}
+
+#[test]
+fn aoe_heal_hits_multiple_allies() {
+    let mut w = world();
+    let ally = EntityId(3);
+    let mut a = Unit::new(ally, 100_000, [150, 0, 0], false);
+    a.hp = 20_000;
+    a.stats.defence = 0;
+    w.units.push(a);
+    w.unit_mut(ME).unwrap().hp = 40_000;
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let mut heal = AbilityDef::instant(ability("t.aoeheal"), 0, 3_000);
+    heal.target_rule = TargetRule::Friendly;
+    heal.aoe = AoE::Sphere {
+        radius_cm: 500,
+        max_targets: 8,
+    };
+    heal.heal = Some(Heal {
+        coefficient: 0.0,
+        standard_health: 100_000.0,
+        share: (0.1, 0.1),
+    });
+    w.abilities.push(heal);
+    let ev = use_(&mut w, "t.aoeheal");
+    let healed: Vec<EntityId> = ev
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Healed { on, .. } => Some(on),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        healed.contains(&ally) && healed.contains(&ME),
+        "both allies healed: {healed:?}"
+    );
+    assert!(w.unit(ally).unwrap().hp > 20_000);
+    assert!(w.unit(ME).unwrap().hp > 40_000);
+}
+
+#[test]
+fn ground_aoe_enforces_min_range() {
+    let mut w = world();
+    let mut mortar = AbilityDef::instant(ability("t.mortar"), 2_000, 3_000);
+    mortar.target_rule = TargetRule::GroundAoE;
+    mortar.aoe = AoE::GroundCircle {
+        radius_cm: 600,
+        max_targets: 8,
+    };
+    mortar.min_range = 500;
+    mortar.on_gcd = false;
+    w.abilities.push(mortar);
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([1.0, 0.0, 0.0])),
+        Err(Refusal::TooClose)
+    );
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([40.0, 0.0, 0.0])),
+        Err(Refusal::OutOfRange)
+    );
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([10.0, 0.0, 0.0])),
+        Ok(None)
+    );
+}
+
+#[test]
+fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
+    let mut w = world();
+    let mut cast = AbilityDef::instant(ability("t.quake"), 0, 3_000);
+    cast.target_rule = TargetRule::GroundAoE;
+    cast.aoe = AoE::GroundCircle {
+        radius_cm: 400,
+        max_targets: 8,
+    };
+    cast.activation = Some(Activation::Cast { ms: 2_000 });
+    cast.on_gcd = false;
+    w.abilities.push(cast);
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability: ability("t.quake"),
+            aim: Aim::Ground([0.0, 0.0, 0.0]),
+        },
+    )]);
+    let tele = w.events.iter().find_map(|e| match *e {
+        Event::Telegraph {
+            by,
+            ability: id,
+            center,
+            radius_cm,
+            until,
+        } => Some((by, id, center, radius_cm, until)),
+        _ => None,
+    });
+    let (by, id, center, radius_cm, until) = tele.expect("telegraph emitted");
+    assert_eq!(by, FOE);
+    assert_eq!(id, ability("t.quake"));
+    assert_eq!(center, [0, 0, 0]);
+    assert_eq!(radius_cm, 400);
+    assert_eq!(until, w.now + 2_000);
 }
 
 #[test]

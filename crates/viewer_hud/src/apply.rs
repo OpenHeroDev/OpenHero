@@ -101,10 +101,15 @@ pub fn apply(
                 || "No target".to_string(),
                 |t| {
                     format!(
-                        "{}{}{}",
+                        "{}{}{}{}",
                         t.level
                             .map_or_else(String::new, |level| format!("Lv {level}   ")),
                         t.name,
+                        if t.boss_immunity {
+                            "   Boss Immunity"
+                        } else {
+                            ""
+                        },
                         if t.locked { "   LOCKED" } else { "" }
                     )
                 },

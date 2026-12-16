@@ -36,6 +36,9 @@ pub mod tuning;
 
 pub use pop::{Alignment, PopArchetype, PopBehavior};
 
+use std::fmt;
+use std::sync::Arc;
+
 use play::{AbilityId, Aim, EntityId, Intent};
 use resolve::{Attack, DamageType, Outcome, Rng, Stats, Strike};
 use swtor_prep::combat::{self, Activation, Buffs, CastEvent, Caster, Centi, Ms, Pool};
@@ -207,6 +210,44 @@ pub struct Rules {
     /// strike nothing (`Aim::Facing`), and players can block, which
     /// staggers heavy blows. SWTOR has neither: off by default.
     pub action: bool,
+}
+
+/// A line-of-sight test between two sim positions, in centimetres. The
+/// viewer supplies one backed by the area's collision; a world without one
+/// treats every line as clear.
+pub trait Sight: Send + Sync {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool;
+}
+
+impl<F> Sight for F
+where
+    F: Fn([i32; 3], [i32; 3]) -> bool + Send + Sync,
+{
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self(from, to)
+    }
+}
+
+/// The sight checker on a `World`; clones share the same checker.
+#[derive(Clone)]
+pub struct SightHook(Arc<dyn Sight>);
+
+impl fmt::Debug for SightHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SightHook")
+    }
+}
+
+impl Sight for SightHook {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.0.blocked(from, to)
+    }
+}
+
+impl SightHook {
+    pub fn new(sight: impl Sight + 'static) -> Self {
+        SightHook(Arc::new(sight))
+    }
 }
 
 /// What blocking does against an ability (action style only).
@@ -429,6 +470,9 @@ pub struct AbilityFlags {
     pub useable_while_silenced: bool,
     /// Using it ends its user's stealth (`ablBreaksStealth`).
     pub breaks_stealth: bool,
+    /// Its target must be in its user's line of sight
+    /// (`ablIsLineOfSightChecked`).
+    pub requires_line_of_sight: bool,
 }
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
@@ -611,6 +655,8 @@ pub struct Unit {
     pub staggerable: bool,
     /// A stun holds the unit still and silent until this time.
     pub stunned_until: Ms,
+    /// A knockdown holds the unit prone until this time.
+    pub knocked_down_until: Ms,
     /// A slow: the percentage of normal speed, and when it ends.
     pub slowed: (u32, Ms),
     /// A guard on the unit, and when it ends.
@@ -629,8 +675,12 @@ pub struct Unit {
     pub stealthed: bool,
     /// True while crouched in cover (+20% ranged defense, immune to leaps and pulls).
     pub in_cover: bool,
+    /// True while the unit fights with two weapons (`IsDualWielding`).
+    pub dual_wielding: bool,
     /// Position when the current cast or channel began, for `CHANNEL_MOVE_TOLERANCE_CM`.
     pub cast_origin: Option<[i32; 3]>,
+    /// The ground point an aimed cast or channel started at.
+    pub cast_ground: Option<[i32; 3]>,
     /// Number of direct-damage pushbacks applied to the active cast (capped at 2).
     pub cast_pushbacks: u8,
     /// Whether an enemy is fighting the unit, as of the last step.
@@ -651,6 +701,10 @@ pub struct Unit {
     /// makes the unit immune until this time.
     pub resolve: i32,
     pub resolve_immune_until: Ms,
+    /// When a full bar's grace ends and its white bar starts draining.
+    pub resolve_grace_until: Ms,
+    /// Fraction of a Resolve point carried between ticks, in thousandths.
+    pub resolve_carry: i32,
     /// Its rank (`cbtToughness_*`): 2 weak, 3 standard, 4 strong, 5 elite,
     /// 6 and 9-11 bosses, 7 player, 8 companion. Effects gate on it
     /// (`IfToughness`).
@@ -690,6 +744,7 @@ impl Unit {
             stagger_immune_until: 0,
             staggerable: true,
             stunned_until: 0,
+            knocked_down_until: 0,
             slowed: (100, 0),
             guarded: None,
             leaping: None,
@@ -707,7 +762,9 @@ impl Unit {
             facing_deg: 0,
             stealthed: false,
             in_cover: false,
+            dual_wielding: false,
             cast_origin: None,
+            cast_ground: None,
             cast_pushbacks: 0,
             in_combat: false,
             left_combat_at: 0,
@@ -715,6 +772,8 @@ impl Unit {
             own_damage: vec![],
             resolve: 0,
             resolve_immune_until: 0,
+            resolve_grace_until: 0,
+            resolve_carry: 0,
             toughness: if hostile { 3 } else { 7 },
             party: 0,
             companion: None,
@@ -733,10 +792,22 @@ impl Unit {
     pub fn alive(&self) -> bool {
         self.hp > 0
     }
-    /// Whether a stagger or a stun holds the unit at `now`: it cannot act
-    /// or move.
+    /// Whether a stagger, a stun or a knockdown holds the unit at `now`: it
+    /// cannot act or move.
     pub fn staggered(&self, now: Ms) -> bool {
-        now < self.staggered_until || now < self.stunned_until
+        now < self.staggered_until || now < self.stunned_until || now < self.knocked_down_until
+    }
+
+    /// Sets the unit's rank (`cbtToughness_*`). Champions and Bosses (`6`
+    /// and up) carry Boss Immunity: stuns, mezzes, knockbacks, pulls and
+    /// staggers do not hold them. Values 7 and 8 are the game's player and
+    /// companion toughness, which an enemy with them counts as standard
+    /// (as `swtor_world::arsenal::rank_of_toughness` does), so they do not.
+    pub fn set_rank(&mut self, toughness: u8) {
+        self.toughness = toughness;
+        if toughness >= 6 && !matches!(toughness, 7 | 8) {
+            self.staggerable = false;
+        }
     }
 
     /// Its speed at `now`, with any slow on it.
@@ -767,6 +838,9 @@ pub enum Refusal {
     OutOfRange,
     TooClose,
     TargetInCover,
+    InvalidTarget,
+    OutOfArc,
+    NoLineOfSight,
     InCombat,
     Cost,
     Staggered,
@@ -846,6 +920,14 @@ pub enum Event {
     },
     /// A stun landed: `who` cannot act or move until `until`.
     Stunned {
+        who: EntityId,
+        by: EntityId,
+        ability: AbilityId,
+        until: Ms,
+    },
+    /// A knockdown landed: `who` is prone and cannot act or move until
+    /// `until`.
+    KnockedDown {
         who: EntityId,
         by: EntityId,
         ability: AbilityId,
@@ -938,6 +1020,15 @@ pub enum Event {
         who: EntityId,
         until: Ms,
     },
+    /// An enemy started a ground-targeted cast or channel: a warning at
+    /// `center` covering `radius_cm`, lasting until `until`.
+    Telegraph {
+        by: EntityId,
+        ability: AbilityId,
+        center: [i32; 3],
+        radius_cm: i32,
+        until: Ms,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -962,6 +1053,8 @@ struct WorldScratch {
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub rules: Rules,
+    /// The area's line-of-sight test, when one is installed.
+    pub sight: Option<SightHook>,
     /// Every roll comes from here, in a fixed order: same seed and same
     /// intents, same world (`hash` includes it).
     pub rng: Rng,
@@ -1265,7 +1358,15 @@ impl World {
                         self.cancel_cast(EntityId(caster));
                         continue;
                     }
-                    self.launch(EntityId(caster), &def, target.map(EntityId), None);
+                    let ground_cm = self.unit(EntityId(caster)).and_then(|u| u.cast_ground);
+                    self.launch(EntityId(caster), &def, target.map(EntityId), ground_cm);
+                    if self
+                        .unit(EntityId(caster))
+                        .is_some_and(|u| u.caster.activating.is_none())
+                        && let Some(u) = self.unit_mut(EntityId(caster))
+                    {
+                        u.cast_ground = None;
+                    }
                     self.restore_def_scratch(def);
                 }
                 CastEvent::Broken {
@@ -1273,6 +1374,7 @@ impl World {
                 } => {
                     if let Some(u) = self.unit_mut(EntityId(caster)) {
                         u.cast_origin = None;
+                        u.cast_ground = None;
                         u.cast_pushbacks = 0;
                     }
                     let id = self.abilities[ability as usize].id;
@@ -1287,6 +1389,7 @@ impl World {
         for u in &mut self.units {
             if u.caster.activating.is_none() {
                 u.cast_origin = None;
+                u.cast_ground = None;
                 u.cast_pushbacks = 0;
             }
         }
@@ -1822,6 +1925,7 @@ impl World {
                     && let Some(u) = self.unit_mut(who)
                 {
                     u.cast_origin = None;
+                    u.cast_ground = None;
                 }
                 self.move_by(who, dx, dy);
             }
@@ -1865,6 +1969,7 @@ impl World {
                         u.caster.break_off(now, combat::Break::Moved)
                     {
                         u.cast_origin = None;
+                        u.cast_ground = None;
                         u.cast_pushbacks = 0;
                         if was_channel {
                             u.gcd_until = u.gcd_until.min(now);
@@ -1919,6 +2024,7 @@ impl World {
                     u.caster.break_off(now, combat::Break::Moved)
                 {
                     u.cast_origin = None;
+                    u.cast_ground = None;
                     u.cast_pushbacks = 0;
                     if was_channel {
                         u.gcd_until = u.gcd_until.min(now);
@@ -1953,13 +2059,13 @@ impl World {
         if !u.alive() {
             return Err(Refusal::Dead);
         }
-        if u.staggered(self.now) {
+        let def = self.ability(ability).ok_or(Refusal::UnknownAbility)?;
+        if u.staggered(self.now) && !def.flags.useable_while_stunned {
             return Err(Refusal::Staggered);
         }
         if u.blocking {
             return Err(Refusal::Blocking);
         }
-        let def = self.ability(ability).ok_or(Refusal::UnknownAbility)?;
         let idx = slot(self, ability).unwrap();
         if def.on_gcd && self.now < u.gcd_until {
             return Err(Refusal::Gcd);
@@ -2015,6 +2121,12 @@ impl World {
             if dist2(u.position, t.position) > (def.range as i64).pow(2) {
                 return Err(Refusal::OutOfRange);
             }
+            if !self.target_in_arc(u, t, def) {
+                return Err(Refusal::OutOfArc);
+            }
+            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+                return Err(Refusal::NoLineOfSight);
+            }
             return Ok(());
         }
         if def.stealth && !u.stealthed && self.in_combat(who) {
@@ -2035,6 +2147,11 @@ impl World {
                 .and_then(|t| self.unit(t))
                 .filter(|t| t.alive())
                 .ok_or(Refusal::NoTarget)?;
+            match def.target_rule {
+                TargetRule::Enemy if !u.opposes(t) => return Err(Refusal::InvalidTarget),
+                TargetRule::Friendly if u.opposes(t) => return Err(Refusal::InvalidTarget),
+                _ => {}
+            }
             let d2 = dist2(u.position, t.position);
             if d2 > (self.reach_of(who, def) as i64).pow(2) {
                 return Err(Refusal::OutOfRange);
@@ -2045,8 +2162,48 @@ impl World {
             if (def.leap || def.pull) && t.in_cover {
                 return Err(Refusal::TargetInCover);
             }
+            if t.id != who && !self.target_in_arc(u, t, def) {
+                return Err(Refusal::OutOfArc);
+            }
+            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+                return Err(Refusal::NoLineOfSight);
+            }
         }
         Ok(())
+    }
+
+    /// Whether `t` stands in the arc `def` allows in front of `u`
+    /// (`ablTargetArc`, turned by `ablTargetArcOffset`). 0 and 360 mean any
+    /// direction.
+    fn target_in_arc(&self, u: &Unit, t: &Unit, def: &AbilityDef) -> bool {
+        let arc = def.target_arc_deg;
+        if arc == 0 || arc >= 360 {
+            return true;
+        }
+        let dx = (t.position[0] - u.position[0]) as f32;
+        let dy = (t.position[1] - u.position[1]) as f32;
+        if dx == 0.0 && dy == 0.0 {
+            return true;
+        }
+        let bearing = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+        let center =
+            (u.facing_deg as f32 + f32::from(def.target_arc_offset_deg)).rem_euclid(360.0);
+        let mut rel = (bearing - center).rem_euclid(360.0);
+        if rel > 180.0 {
+            rel -= 360.0;
+        }
+        rel.abs() <= f32::from(arc) * 0.5 + 1e-3
+    }
+
+    /// Whether the world's sight checker says something blocks the line
+    /// between `who` and `target`.
+    fn sight_blocked(&self, who: EntityId, target: EntityId) -> bool {
+        let (Some(a), Some(b)) = (self.unit(who), self.unit(target)) else {
+            return false;
+        };
+        self.sight
+            .as_ref()
+            .is_some_and(|s| s.blocked(a.position, b.position))
     }
 
     /// Where an aimed ability goes: the target it would strike (`None` for
@@ -2058,6 +2215,28 @@ impl World {
         ability: AbilityId,
         aim: Aim,
     ) -> Result<Option<EntityId>, Refusal> {
+        // A ground-targeted ability is aimed at a point, for heals as for
+        // damage: it must be inside the ability's reach and outside its
+        // minimum range.
+        if let Aim::Ground(pos) = aim {
+            self.check_ready(who, ability)?;
+            let def = self.ability(ability).unwrap();
+            let u = self.unit(who).unwrap();
+            let ground_cm = [
+                (pos[0] * 100.0).round() as i32,
+                (pos[1] * 100.0).round() as i32,
+                (pos[2] * 100.0).round() as i32,
+            ];
+            let d2 = dist2(u.position, ground_cm);
+            let reach = self.reach_of(who, def);
+            if reach > 0 && d2 > (reach as i64).pow(2) {
+                return Err(Refusal::OutOfRange);
+            }
+            if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
+                return Err(Refusal::TooClose);
+            }
+            return Ok(None);
+        }
         // A heal is never aimed: with no reach it goes to the caster, and
         // otherwise to the target asked for (a friendly one: `check` says).
         if self.ability(ability).is_some_and(|d| d.heal.is_some()) {
@@ -2094,23 +2273,21 @@ impl World {
                 if def.range == 0 {
                     return Ok(None);
                 }
-                Ok(self.along(who, def.range, d))
+                let reach = self.reach_of(who, def);
+                if reach <= 0 {
+                    return Ok(None);
+                }
+                let hit = self.along_with_min(who, reach, def.min_range, d);
+                if let Some(t) = hit
+                    && def.flags.requires_line_of_sight
+                    && self.sight_blocked(who, t)
+                {
+                    return Err(Refusal::NoLineOfSight);
+                }
+                Ok(hit)
             }
             Aim::Target(t) => self.check(who, ability, Some(t)).map(|_| Some(t)),
-            Aim::Ground(pos) => {
-                self.check_ready(who, ability)?;
-                let def = self.ability(ability).unwrap();
-                let u = self.unit(who).unwrap();
-                let ground_cm = [
-                    (pos[0] * 100.0).round() as i32,
-                    (pos[1] * 100.0).round() as i32,
-                    (pos[2] * 100.0).round() as i32,
-                ];
-                if def.range > 0 && dist2(u.position, ground_cm) > (def.range as i64).pow(2) {
-                    return Err(Refusal::OutOfRange);
-                }
-                Ok(None)
-            }
+            Aim::Ground(_) => unreachable!("handled above"),
             Aim::None => {
                 let t = self.unit(who).and_then(|u| u.target);
                 self.check(who, ability, t).map(|_| t)
@@ -2122,6 +2299,16 @@ impl World {
     /// any length) would strike within `reach`: in a wide arc for melee, a
     /// narrow line for ranged. Integer maths, so peers agree.
     pub fn along(&self, who: EntityId, reach: i32, dir: [f32; 3]) -> Option<EntityId> {
+        self.along_with_min(who, reach, 0, dir)
+    }
+
+    fn along_with_min(
+        &self,
+        who: EntityId,
+        reach: i32,
+        min_range: i32,
+        dir: [f32; 3],
+    ) -> Option<EntityId> {
         let me = self.unit(who)?;
         // The direction, flat and quantized to a length of 1000.
         let (fx, fy) = (dir[0], dir[1]);
@@ -2146,6 +2333,9 @@ impl World {
             );
             let d2 = ox * ox + oy * oy;
             if d2 > (reach as i64).pow(2) {
+                continue;
+            }
+            if min_range > 0 && d2 < (min_range as i64).pow(2) {
                 continue;
             }
             let dot = ox * dx + oy * dy; // |o| * 1000 * cos
@@ -2180,6 +2370,7 @@ impl World {
             return Err(Refusal::UnknownAbility);
         };
         let mut def = self.take_def_scratch(idx);
+        let mut cast_until;
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
             self.restore_def_scratch(def);
@@ -2203,6 +2394,7 @@ impl World {
         let u = self.unit_mut(who).unwrap();
         let pace = u.pace;
         // The cast first: its own check would see the cooldown as running.
+        cast_until = None;
         if let Some(act) = def.activation {
             if u.caster
                 .start(now, idx, target.map(|t| t.0), act, def.interruptible, pace)
@@ -2212,7 +2404,9 @@ impl World {
                 return Err(Refusal::Busy);
             }
             u.cast_origin = Some(u.position);
+            u.cast_ground = ground_cm;
             u.cast_pushbacks = 0;
+            cast_until = u.caster.activating.map(|a| a.ends);
         }
         u.resource.spend(cost);
         if def.on_gcd {
@@ -2271,6 +2465,21 @@ impl World {
         }
         if def.activation.is_none() {
             self.launch(who, &def, target, ground_cm);
+        }
+        if let Some(until) = cast_until
+            && let Some(center) = self.ground_center_of(who, &def, target, ground_cm)
+        {
+            let radius_cm = match def.aoe {
+                AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                _ => def.ground_reticule_cm,
+            };
+            self.events.push(Event::Telegraph {
+                by: who,
+                ability,
+                center,
+                radius_cm,
+                until,
+            });
         }
         self.restore_def_scratch(def);
         Ok(())
@@ -2450,8 +2659,16 @@ impl World {
             return;
         };
         let me_pos = self.units[me_idx].position;
-        let me_hostile = self.units[me_idx].hostile;
+        let me_alignment = self.units[me_idx].alignment;
         let me_facing_deg = self.units[me_idx].facing_deg;
+        let allied = def.heal.is_some() || matches!(def.target_rule, TargetRule::Friendly);
+        let valid = |u: &Unit| {
+            if allied {
+                !me_alignment.opposes(u.alignment) && u.alignment != Alignment::Crowd
+            } else {
+                me_alignment.opposes(u.alignment)
+            }
+        };
         let primary_pos = primary.and_then(|t| self.unit(t)).map(|u| u.position);
         match def.aoe {
             AoE::None => {
@@ -2468,7 +2685,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if u.alive() && u.hostile != me_hostile {
+                    if u.alive() && valid(u) {
                         let d2 = dist2(u.position, center);
                         if d2 <= r2 {
                             list.push((d2, u.id));
@@ -2491,7 +2708,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if u.alive() && u.hostile != me_hostile {
+                    if u.alive() && valid(u) {
                         let d2 = dist2(u.position, center);
                         if d2 <= r2 {
                             list.push((d2, u.id));
@@ -2524,7 +2741,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if !u.alive() || u.hostile == me_hostile {
+                    if !u.alive() || !valid(u) {
                         continue;
                     }
                     let ox = (u.position[0] - me_pos[0]) as i64;
@@ -2573,7 +2790,7 @@ impl World {
             let interval = if def.ground_interval_ms > 0 {
                 def.ground_interval_ms.max(TICK)
             } else {
-                1_000
+                def.ground_duration_ms.max(TICK)
             };
             let (tick_amount, is_heal) = if let Some(p) = def.periodic {
                 (p.tick_amount, p.is_heal)
@@ -2649,7 +2866,7 @@ impl World {
             self.ground_zones.push(zone);
             return;
         }
-        if def.aoe != AoE::None && def.heal.is_none() {
+        if def.aoe != AoE::None {
             self.collect_aoe_targets_into(by, def, target, ground_cm);
             if self.scratch.aoe_targets.is_empty() {
                 if def.builds > 0
@@ -3412,6 +3629,10 @@ impl World {
     /// boss (not staggerable) shrugs it off.
     pub fn stun(&mut self, by: EntityId, who: EntityId, ability: AbilityId, ms: Ms) {
         let now = self.now;
+        let Some(u) = self.unit(who) else { return };
+        if !u.staggerable || !u.alive() {
+            return;
+        }
         // A full resolve bar keeps it off; otherwise the stun fills the bar.
         if self.resolve_immune(who) {
             return;
@@ -3424,9 +3645,6 @@ impl World {
             self.fill_resolve(who, ms, true);
         }
         let Some(u) = self.unit_mut(who) else { return };
-        if !u.staggerable || !u.alive() {
-            return;
-        }
         let until = (now + ms).max(u.stunned_until);
         u.stunned_until = until;
         u.blocking = false;
@@ -3508,6 +3726,9 @@ impl World {
             eat(u.blocking as i64);
             eat(u.staggered_until as i64);
             eat(u.stunned_until as i64);
+            eat(u.knocked_down_until as i64);
+            eat(u.resolve as i64);
+            eat(u.resolve_immune_until as i64);
             eat(i64::from(u.slowed.0) ^ (u.slowed.1 as i64));
             eat(u.leaping.map_or(-1, |l| {
                 (l.end as i64) ^ i64::from(l.to[0]) ^ i64::from(l.to[1])
@@ -3612,7 +3833,10 @@ impl play::rotation::View for View<'_> {
                 | Refusal::Cost
                 | Refusal::UnknownAbility
                 | Refusal::Dead
-                | Refusal::NoTarget)
+                | Refusal::NoTarget
+                | Refusal::InvalidTarget
+                | Refusal::OutOfArc
+                | Refusal::NoLineOfSight)
         )
     }
     fn in_range(&self, a: AbilityId) -> bool {

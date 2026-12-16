@@ -202,6 +202,12 @@ pub struct Game {
     pub hud_cancel_effects: Vec<u32>,
     /// The ability the attack button uses.
     pub basic: play::AbilityId,
+    /// The ground-targeted ability waiting for a click, if any.
+    pub ground_aim: Option<play::AbilityId>,
+    /// Where its reticle sits, in Bevy world metres.
+    pub ground_point: Option<[f32; 3]>,
+    /// The last ground ability pressed and when, for double-tap smart cast.
+    pub ground_last_press: Option<(play::AbilityId, u64)>,
     /// The record whose weapons the player's body carries: a Jedi Knight's
     /// lightsaber or a trooper's blaster rifle, by the chosen loadout. `None`
     /// keeps the weapons of the record the player wears.
@@ -227,7 +233,7 @@ pub struct Game {
 /// where the player walks.
 #[derive(Resource, Default)]
 pub struct Walk {
-    pub collision: crate::collision::Collision,
+    pub collision: std::sync::Arc<crate::collision::Collision>,
     pub body: crate::collision::Body,
     pub motion: crate::collision::Motion,
     /// Each hostile unit placed in the area walks on its own capsule, the

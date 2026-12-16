@@ -866,11 +866,12 @@ fn set_door_colliders_active(
     door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
 ) {
     if let Some(col_idx) = item.collider_index {
-        walk.collision.set_instance_active(col_idx, item.closed);
+        std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
     }
     if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
         for &col_idx in extras {
-            walk.collision.set_instance_active(col_idx, item.closed);
+            std::sync::Arc::make_mut(&mut walk.collision)
+                .set_instance_active(col_idx, item.closed);
         }
     }
 }
@@ -2287,7 +2288,9 @@ pub(crate) fn busy_until(w: &World) -> u64 {
 /// while GCD abilities are used now if free or held if the GCD is about to end.
 pub(crate) fn press(g: &mut Game, p: Press) {
     if let Press::Ability(id) = p
-        && g.world.ability(id).is_some_and(|d| !d.on_gcd)
+        && g.world
+            .ability(id)
+            .is_some_and(|d| !d.on_gcd || is_ground_ability(d))
     {
         fire(g, p);
         return;
@@ -2330,18 +2333,159 @@ fn auto_target_for_attack(g: &mut Game, ability: AbilityId) -> Option<EntityId> 
     Some(t)
 }
 
+/// Whether an ability is aimed at the ground rather than a unit.
+pub(crate) fn is_ground_ability(def: &sim::AbilityDef) -> bool {
+    matches!(
+        def.target_rule,
+        sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
+    ) || matches!(def.aoe, sim::AoE::GroundCircle { .. })
+}
+
+/// The ground point a click at `pt` (Bevy world metres) aims at.
+fn ground_aim_at(pt: [f32; 3]) -> Aim {
+    let sim = viewer::from_bevy(Vec3::from(pt));
+    Aim::Ground([sim[0] / 100.0, sim[1] / 100.0, sim[2] / 100.0])
+}
+
+/// The point in front of the player the reticle starts on.
+fn default_ground_point(g: &Game) -> Option<[f32; 3]> {
+    let p = g.world.unit(PLAYER).map(|u| viewer::to_bevy(u.position))?;
+    let dist = if g.rig.pitch < -0.08 {
+        (2.4 / (-g.rig.pitch).tan()).clamp(3.0, 22.0)
+    } else {
+        10.0
+    };
+    let dir = Vec3::new(-g.rig.yaw.sin(), 0.0, -g.rig.yaw.cos());
+    let pt = p + dir * dist;
+    Some([pt.x, p.y, pt.z])
+}
+
 pub(crate) fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
         Press::Rotation => g.rotation.next(&g.world.view(PLAYER)),
     };
-    if let Some(ability) = ability {
-        if let Some(t) = auto_target_for_attack(g, ability) {
-            g.queued.push(Intent::SetTarget(Some(t)));
+    let Some(ability) = ability else { return };
+    let ground = g
+        .world
+        .ability(ability)
+        .is_some_and(is_ground_ability);
+    if ground {
+        let now = g.world.now;
+        let double = g.ground_last_press.is_some_and(|(a, t)| {
+            a == ability && now.saturating_sub(t) <= 450
+        });
+        g.ground_last_press = Some((ability, now));
+        if double
+            && let Some(t) = g
+                .soft
+                .current
+                .or_else(|| g.world.unit(PLAYER).and_then(|u| u.target))
+            && let Some(tu) = g.world.unit(t)
+        {
+            let p = viewer::to_bevy(tu.position);
+            g.ground_aim = None;
+            g.ground_point = None;
+            g.queued.push(Intent::Use {
+                ability,
+                aim: ground_aim_at([p.x, p.y, p.z]),
+            });
+            return;
         }
-        let aim = aim_for(g, ability);
-        g.queued.push(Intent::Use { ability, aim });
+        if g.ground_aim == Some(ability)
+            && let Some(pt) = g.ground_point
+        {
+            g.ground_aim = None;
+            g.ground_point = None;
+            g.queued.push(Intent::Use {
+                ability,
+                aim: ground_aim_at(pt),
+            });
+            return;
+        }
+        g.ground_aim = Some(ability);
+        if g.ground_point.is_none() {
+            g.ground_point = default_ground_point(g);
+        }
+        return;
     }
+    if g.ground_aim.take().is_some() {
+        g.ground_point = None;
+    }
+    if let Some(t) = auto_target_for_attack(g, ability) {
+        g.queued.push(Intent::SetTarget(Some(t)));
+    }
+    let aim = aim_for(g, ability);
+    g.queued.push(Intent::Use { ability, aim });
+}
+
+/// Follows the mouse with the ground reticle while a ground ability is armed,
+/// and confirms it on the next left click or cancels it on Escape.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ground_aim(
+    mut game: ResMut<Game>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    walk: Res<Walk>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+) {
+    let g = &mut *game;
+    let Some(ability) = g.ground_aim else { return };
+    if g.talk.is_some() || g.menu.open || g.flash_prefs_open || g.creating {
+        g.ground_aim = None;
+        g.ground_point = None;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        g.ground_aim = None;
+        g.ground_point = None;
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Left) && !g.hud_pointer {
+        if let Some(pt) = g.ground_point {
+            g.ground_aim = None;
+            g.ground_point = None;
+            g.queued.push(Intent::Use {
+                ability,
+                aim: ground_aim_at(pt),
+            });
+        }
+        return;
+    }
+    let (Ok(window), Ok((camera, at))) = (windows.single(), camera.single()) else {
+        return;
+    };
+    let scripted = SCRIPT_POINTER
+        .lock()
+        .ok()
+        .and_then(|p| *p)
+        .map(|f| f * Vec2::new(window.width(), window.height()));
+    let cursor = scripted
+        .or_else(|| (!g.rig.cursor_free && g.rig.mode == Mode::Action).then_some(Vec2::new(
+            window.width() * 0.5,
+            window.height() * 0.5,
+        )))
+        .or_else(|| window.cursor_position());
+    let Some(cursor) = cursor else { return };
+    let Ok(ray) = camera.viewport_to_world(at, cursor) else {
+        return;
+    };
+    let origin = ray.origin;
+    let dir = Vec3::from(ray.direction);
+    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    if dir.y.abs() < 1e-4 {
+        return;
+    }
+    let t = (feet.y - origin.y) / dir.y;
+    if t <= 0.0 {
+        return;
+    }
+    let mut hit = origin + dir * t;
+    if let Some(fy) = walk.collision.floor_y_near(bevy_to_area(hit), 3.0) {
+        hit.y = fy;
+    }
+    g.ground_point = Some([hit.x, hit.y, hit.z]);
 }
 
 /// Where an ability goes. The classic camera: the current target. The
@@ -2877,6 +3021,23 @@ fn execute_placeable_use_ability(
     }
 }
 
+/// The area's collision as the sim's line-of-sight test: a weak handle, so
+/// the walk keeps sole ownership and can change doors without copying it.
+struct CollisionSight(std::sync::Weak<viewer::collision::Collision>);
+
+impl sim::Sight for CollisionSight {
+    fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let Some(collision) = self.0.upgrade() else {
+            return false;
+        };
+        let eye = |p: [i32; 3]| {
+            let v = viewer::to_bevy(p);
+            fmt_swtor::math::V3::new(v.x, v.y + 1.5, v.z)
+        };
+        collision.segment_blocked(eye(from), eye(to))
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step(
@@ -3060,6 +3221,11 @@ pub(crate) fn step(
             );
         }
     }
+    g.world.sight = (!walk.collision.is_empty()).then(|| {
+        sim::SightHook::new(CollisionSight(std::sync::Arc::downgrade(
+            &walk.collision,
+        )))
+    });
     g.world.step(&intents);
     let casting_or_channeling = g
         .world
@@ -3540,6 +3706,17 @@ pub(crate) fn step(
                 name_of(ability),
                 until.saturating_sub(now) as f32 / 1000.0
             ),
+            Event::KnockedDown {
+                who,
+                ability,
+                until,
+                ..
+            } => format!(
+                "#{} KNOCKED DOWN by {} for {:.1} s",
+                who.0,
+                name_of(ability),
+                until.saturating_sub(now) as f32 / 1000.0
+            ),
             Event::Guarded {
                 who,
                 ability,
@@ -3612,6 +3789,21 @@ pub(crate) fn step(
             } => format!("#{} gains {} ({stacks})", who.0, name_of(aura)),
             Event::AuraRemoved { who, aura } => format!("#{} loses {}", who.0, name_of(aura)),
             Event::ResolveFull { who, .. } => format!("#{} resolve full: immune", who.0),
+            Event::Telegraph {
+                by,
+                ability,
+                center,
+                radius_cm,
+                until,
+            } => format!(
+                "#{} telegraphs {} at [{}, {}] radius {} for {:.1} s",
+                by.0,
+                name_of(ability),
+                center[0],
+                center[1],
+                radius_cm,
+                until.saturating_sub(now) as f32 / 1000.0
+            ),
             Event::Slowed {
                 who,
                 ability,

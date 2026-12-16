@@ -3078,7 +3078,7 @@ pub(crate) fn show_area(
                 }
             };
             let mut walk = Walk {
-                collision,
+                collision: std::sync::Arc::new(collision),
                 ..Default::default()
             };
             let mut door_colliders_map: std::collections::HashMap<u64, Vec<usize>> =
@@ -3107,7 +3107,8 @@ pub(crate) fn show_area(
                                     .entry(item.id)
                                     .or_default()
                                     .push(col_idx);
-                                walk.collision.set_instance_active(col_idx, item.closed);
+                                std::sync::Arc::make_mut(&mut walk.collision)
+                                    .set_instance_active(col_idx, item.closed);
                             }
                             placement_visuals.insert(placed_idx, (item.id, true, item.closed));
                         }
@@ -3138,7 +3139,7 @@ pub(crate) fn show_area(
                 && !terrain_tiles.is_empty()
                 && !terrain_collided
             {
-                walk.collision.add_terrain_tiles(terrain_tiles);
+                std::sync::Arc::make_mut(&mut walk.collision).add_terrain_tiles(terrain_tiles);
             }
             marks.mark("terrain colliders");
             // The terrain's tiles, grass and water are made in the next

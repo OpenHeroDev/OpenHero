@@ -238,6 +238,11 @@ pub(crate) fn ingest_combat_events(
                     queue.spawn("Stunned", FlytextKind::Status, pos);
                 }
             }
+            Event::KnockedDown { who, .. } => {
+                if let Some(pos) = unit_pos(who) {
+                    queue.spawn("Knocked Down", FlytextKind::Status, pos);
+                }
+            }
             Event::Slowed { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
                     queue.spawn("Slowed", FlytextKind::Status, pos);
