@@ -4,7 +4,8 @@
 //! Clicking one (`cmdTakeTaxiRoute`) pays the fare and flies the player
 //! there along the routes' own area paths. A terminal can only be flown to
 //! once the character has been to it, as in the game ("You've discovered a
-//! new taxi terminal"); the ones found are kept with the character.
+//! new taxi terminal"), or when a mission's task is to take a taxi there;
+//! the ones found are kept with the character.
 //!
 //! The network is read from the game's data ([`swtor_world::taxi`]).
 
@@ -110,6 +111,9 @@ pub(crate) struct Taxis {
     terminals: Vec<Terminal>,
     /// The terminals the character has been to, by record name.
     discovered: HashSet<String>,
+    /// The terminals a held mission sends the player to by taxi, when the
+    /// window last opened.
+    sent: HashSet<String>,
     /// For whom `discovered` was read.
     toon: Option<u32>,
     /// The character has no taxi record yet: the terminal they first
@@ -129,6 +133,7 @@ impl Default for Taxis {
             area: String::new(),
             terminals: Vec::new(),
             discovered: HashSet::new(),
+            sent: HashSet::new(),
             toon: None,
             fresh: false,
             credits: START_CREDITS,
@@ -179,9 +184,12 @@ impl Taxis {
     /// Whether the character can fly from `from` to `t`: they have been
     /// there, or it is a free flight from here. A free flight is a starting
     /// shuttle (Tython's Jedi Retreat hangar and Gnarls Outpost, both
-    /// ways), flown before the character has been anywhere.
+    /// ways), flown before the character has been anywhere. A mission that
+    /// says to take a taxi somewhere opens the way there too (the Sith
+    /// Warrior's to Korriban's Lower Wilds).
     fn open_to(&self, from: u64, t: &Terminal) -> bool {
         self.known(t)
+            || self.sent.contains(&t.record)
             || self
                 .by_id(from)
                 .is_some_and(|f| f.routes.iter().any(|r| r.to == t.id && r.cost == 0))
@@ -355,6 +363,7 @@ pub(crate) fn open(
     overlay: Option<ResMut<Overlay>>,
     window: Option<Res<TaxiWindow>>,
     walk: Option<Res<viewer::Walk>>,
+    mut missions: ResMut<crate::combat_input::QuestIndex>,
 ) {
     let Some(at) = USED.lock().ok().and_then(|mut u| u.take()) else {
         return;
@@ -385,6 +394,16 @@ pub(crate) fn open(
         taxis.generation = taxis.generation.wrapping_add(1);
         save_discovered(&taxis);
     }
+    taxis.sent = missions
+        .loaded()
+        .map(|m| {
+            let records = taxis.terminals.iter().map(|t| &t.record);
+            records
+                .filter(|t| m.sends_by_transport(&game.world.quests, t))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     // The window draws the World Map's picture (`img://rtt_worldmap`): the
     // area's top page, where its taxi pads are noted, and its bounds, x
     // then z as the World Map places its notes.

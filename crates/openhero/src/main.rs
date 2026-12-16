@@ -740,6 +740,9 @@ fn main() {
     if let Some(socket_path) = control::socket_path_from_env() {
         app.add_plugins(control::ControlPlugin { socket_path });
     }
+    if fps_log_enabled() {
+        app.add_plugins(perf::RenderWorkPlugin);
+    }
     // `OPENHERO_RENDER_STATS=1`: Bevy's per-pass render timings (CPU and
     // GPU) and a count of what the frame draws, every five seconds, to see
     // where frame time goes and how well props batch.
@@ -752,6 +755,7 @@ fn main() {
                 ..default()
             },
         ))
+        .add_plugins(BatchSetLogPlugin)
         .add_systems(Last, log_draw_stats);
     }
     // `OPENHERO_TALK_PICKS` answers conversations in any run with no one at

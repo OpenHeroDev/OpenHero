@@ -12,11 +12,12 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
+
 /// A `StandardMaterial` whose albedo comes from the tile's terrain layers.
-pub type TerrainSplatMaterial = ExtendedMaterial<StandardMaterial, TerrainSplatExt>;
+pub type TerrainSplatMaterial = ExtendedMaterial<StandardMaterial, Bindless<TerrainSplatExt>>;
 
 /// Up to 16 weight slots, in four groups of four (tiles carry 4, 8, 12 or
 /// 16; Assault on Tython has three 16-slot tiles).
@@ -33,7 +34,8 @@ pub struct TerrainSplatUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, TerrainSplatUniform)]
+#[data(100, TerrainSplatUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct TerrainSplatExt {
     pub uniform: TerrainSplatUniform,
     /// The area's layer diffuse textures, one array layer each.
@@ -52,16 +54,8 @@ pub struct TerrainSplatExt {
     #[texture(105)]
     #[sampler(106)]
     pub ramp_texture: Handle<Image>,
-    /// Floating-point room lighting and fog parameters.
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
-    #[texture(121)]
-    #[sampler(122)]
-    pub cloud_texture: Handle<Image>,
-    #[texture(123)]
-    pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]

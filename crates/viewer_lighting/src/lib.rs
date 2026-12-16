@@ -16,7 +16,6 @@
 
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
 use bevy::prelude::*;
-use bevy::render::storage::ShaderBuffer;
 use viewer::MainCamera;
 use viewer::tune::{Lighting, Tunable, Tuned};
 
@@ -450,7 +449,6 @@ pub fn build_zone_ramp_pixels(
 pub fn build_room_ramps(
     area_lighting: &AreaLighting,
     images: &mut Assets<Image>,
-    buffers: &mut Assets<ShaderBuffer>,
 ) -> viewer::uber::SwtorRoomRamps {
     let default_cloud = images.add(viewer::uber::default_cloud_image());
     let mut by_room = std::collections::HashMap::with_capacity(area_lighting.zones.len());
@@ -466,7 +464,7 @@ pub fn build_room_ramps(
         let uniform = build_zone_lighting_uniform(&zone.zone.lighting);
         let handle = viewer::uber::SwtorRoomHandle {
             ramp: images.add(viewer::uber::make_ramp_image(pixels)),
-            lighting: buffers.add(uniform.to_shader_buffer()),
+            lighting: images.add(uniform.to_image()),
             cloud_texture: zone
                 .cloud_texture
                 .clone()
@@ -495,7 +493,7 @@ pub fn build_room_ramps(
             let u = build_zone_lighting_uniform(&area_lighting.lighting);
             let h = viewer::uber::SwtorRoomHandle {
                 ramp: images.add(viewer::uber::make_ramp_image(pixels)),
-                lighting: buffers.add(u.to_shader_buffer()),
+                lighting: images.add(u.to_image()),
                 cloud_texture: area_lighting
                     .cloud_texture
                     .clone()
@@ -659,7 +657,7 @@ pub struct RampSyncState {
     /// What each room's lighting buffer was last given, so a room whose
     /// clouds do not scroll is not sent to the GPU again every frame.
     room_written: std::collections::HashMap<
-        bevy::asset::AssetId<ShaderBuffer>,
+        bevy::asset::AssetId<Image>,
         viewer::uber::SwtorLightingUniform,
     >,
     last_outdoor_written: Option<viewer::uber::SwtorLightingUniform>,
@@ -693,7 +691,6 @@ pub fn sync_swtor_ramp(
     ramp_tex: Option<Res<viewer::uber::SwtorRampTexture>>,
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
     mut images: ResMut<Assets<Image>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut sync_state: Local<RampSyncState>,
 ) {
     let Some(ramp_tex) = ramp_tex else {
@@ -903,7 +900,7 @@ pub fn sync_swtor_ramp(
     {
         for (room_key, handle) in &ramps.by_room {
             if let Some(base_u) = ramps.by_room_uniform.get(room_key)
-                && buffers.contains(&handle.lighting)
+                && images.contains(&handle.lighting)
             {
                 let mut u = *base_u;
                 u.set_shadow_quality_tier(tier);
@@ -921,9 +918,9 @@ pub fn sync_swtor_ramp(
                 }
                 let id = handle.lighting.id();
                 if sync_state.room_written.get(&id) != Some(&u)
-                    && let Some(mut buf) = buffers.get_mut(id)
+                    && let Some(mut image) = images.get_mut(id)
                 {
-                    buf.set_data(u);
+                    image.data = Some(u.image_bytes());
                     sync_state.room_written.insert(id, u);
                 }
             }
@@ -938,9 +935,9 @@ pub fn sync_swtor_ramp(
             u.apply_cinematic(cine_params);
         }
         if sync_state.last_outdoor_written != Some(u)
-            && let Some(mut buf) = buffers.get_mut(&ramps.outdoor.lighting)
+            && let Some(mut image) = images.get_mut(&ramps.outdoor.lighting)
         {
-            buf.set_data(u);
+            image.data = Some(u.image_bytes());
             sync_state.last_outdoor_written = Some(u);
         }
     }
@@ -967,9 +964,9 @@ pub fn sync_swtor_ramp(
     final_u.apply_cloud(active_cloud);
     final_u.apply_cinematic(cine_params);
     if sync_state.last_final_written != Some(final_u)
-        && let Some(mut buf) = buffers.get_mut(&ramp_tex.lighting)
+        && let Some(mut image) = images.get_mut(&ramp_tex.lighting)
     {
-        buf.set_data(final_u);
+        image.data = Some(final_u.image_bytes());
         sync_state.last_final_written = Some(final_u);
     }
 }
@@ -1904,13 +1901,13 @@ fn lamp_listed(flags: u32, range: f32, from_camera: Option<f32>) -> bool {
 }
 
 /// Uploads every active SWTOR-native local light (`SwtorLocalLightSource` and
-/// `FxAreaLamp`) into `SwtorLocalLightsResource.buffer` (`@binding(125)`) with
+/// `FxAreaLamp`) into `SwtorLocalLightsResource.lights` (`@binding(125)`) with
 /// direct SWTOR color, intensity, range, `Projected` basis, gobo/falloff/ramp
 /// atlas coords, `ShadowAngle`, `ShadowDeadZone`, and per-light flags.
 pub fn sync_swtor_local_lights(
     studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut images: ResMut<Assets<Image>>,
     mut sources: Query<(
         &GlobalTransform,
         Option<&RoomLamp>,
@@ -1926,10 +1923,11 @@ pub fn sync_swtor_local_lights(
     if studio.as_deref().is_some_and(|s| s.active) {
         if last_uploaded.as_ref().is_some_and(|v| !v.is_empty())
             && let Some(res) = local_res
-            && let Some(mut buf) = buffers.get_mut(&res.buffer)
+            && let Some(mut image) = images.get_mut(&res.lights)
         {
             *last_uploaded = Some(Vec::new());
-            buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new()));
+            let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new());
+            image.data = Some(list.image_bytes());
         }
         return;
     }
@@ -1981,10 +1979,11 @@ pub fn sync_swtor_local_lights(
         }
     }
     if last_uploaded.as_ref() != Some(&gpu_lights)
-        && let Some(mut buf) = buffers.get_mut(&local_res.buffer)
+        && let Some(mut image) = images.get_mut(&local_res.lights)
     {
         *last_uploaded = Some(gpu_lights.clone());
-        buf.set_data(viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights));
+        let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights);
+        image.data = Some(list.image_bytes());
     }
 }
 
@@ -2813,7 +2812,6 @@ mod tests {
     #[test]
     fn per_room_npc_ramp_assignment_uses_owning_room_instead_of_global_ramp() {
         let mut images = Assets::<Image>::default();
-        let mut buffers = Assets::<ShaderBuffer>::default();
 
         let outdoor_profile = swtor_world::lighting::Profile::read(
             "outdoorScheme",
@@ -2878,7 +2876,7 @@ mod tests {
             sky_anchors: std::collections::HashMap::new(),
         };
 
-        let room_ramps = build_room_ramps(&area_lighting, &mut images, &mut buffers);
+        let room_ramps = build_room_ramps(&area_lighting, &mut images);
         let indoor_npc = resolve_npc_room_handle(
             None,
             Vec3::new(15.0, 2.0, 15.0),

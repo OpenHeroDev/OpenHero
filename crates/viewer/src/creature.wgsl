@@ -2,6 +2,7 @@
 // skin wrap and velvet (`paletteMask.g`), hair/fur anisotropic sheen
 // (`paletteMask.b`), `#usesFur`, and `*_fade` player dissolve.
 
+#import viewer::swtor_tex::{tex_sample}
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
@@ -23,7 +24,9 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_char_lighting::{
-    GpuSwtorLocalLights,
+    swtor_light_count,
+    swtor_listed_light,
+    swtor_read_lighting,
     SWTOR_MIN_RETURN_COLOR,
     SWTOR_SURFACE_CHARACTER,
     SwtorLightingUniform,
@@ -58,6 +61,88 @@ struct CreatureMaterialUniform {
     _pad1: f32,
 }
 
+#ifndef PREPASS_PIPELINE
+/// The room's lighting, read once for the pixel.
+var<private> swtor_lighting: SwtorLightingUniform;
+#endif
+
+#ifdef BINDLESS
+// Every material of a batch shares these; a mesh's slot picks its own row of
+// numbers, and a texture or sampler is its number in the shared arrays.
+#import bevy_pbr::mesh_bindings::mesh
+struct MaterialIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    gloss_map_texture: u32,
+    gloss_map_sampler: u32,
+    palette_mask_texture: u32,
+    palette_mask_sampler: u32,
+    direction_map_texture: u32,
+    direction_map_sampler: u32,
+    unused_109: u32,
+    unused_110: u32,
+    unused_111: u32,
+    unused_112: u32,
+    unused_113: u32,
+    unused_114: u32,
+    unused_115: u32,
+    unused_116: u32,
+    unused_117: u32,
+    unused_118: u32,
+    unused_119: u32,
+    swtor_lighting_texels: u32,
+    swtor_cloud_texture: u32,
+    swtor_cloud_sampler: u32,
+    swtor_cloud_mask_texture: u32,
+    unused_124: u32,
+    swtor_local_lights: u32,
+    swtor_gobo_atlas_texture: u32,
+    swtor_falloff_ramp_texture: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(130)
+var<storage> bound_indices: array<MaterialIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(131)
+var<storage> bound_materials: array<CreatureMaterialUniform>;
+var<private> creature_ext: CreatureMaterialUniform;
+var<private> ramp_texture: u32;
+var<private> ramp_sampler: u32;
+var<private> gloss_map_texture: u32;
+var<private> gloss_map_sampler: u32;
+var<private> palette_mask_texture: u32;
+var<private> palette_mask_sampler: u32;
+var<private> direction_map_texture: u32;
+var<private> direction_map_sampler: u32;
+var<private> swtor_lighting_texels: u32;
+var<private> swtor_cloud_texture: u32;
+var<private> swtor_cloud_sampler: u32;
+var<private> swtor_cloud_mask_texture: u32;
+var<private> swtor_local_lights: u32;
+var<private> swtor_gobo_atlas_texture: u32;
+var<private> swtor_falloff_ramp_texture: u32;
+
+/// Picks the material of the mesh being drawn.
+fn bind_material(instance_index: u32) {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let bound = bound_indices[slot];
+    creature_ext = bound_materials[bound.material];
+    ramp_texture = bound.ramp_texture;
+    ramp_sampler = bound.ramp_sampler;
+    gloss_map_texture = bound.gloss_map_texture;
+    gloss_map_sampler = bound.gloss_map_sampler;
+    palette_mask_texture = bound.palette_mask_texture;
+    palette_mask_sampler = bound.palette_mask_sampler;
+    direction_map_texture = bound.direction_map_texture;
+    direction_map_sampler = bound.direction_map_sampler;
+    swtor_lighting_texels = bound.swtor_lighting_texels;
+    swtor_cloud_texture = bound.swtor_cloud_texture;
+    swtor_cloud_sampler = bound.swtor_cloud_sampler;
+    swtor_cloud_mask_texture = bound.swtor_cloud_mask_texture;
+    swtor_local_lights = bound.swtor_local_lights;
+    swtor_gobo_atlas_texture = bound.swtor_gobo_atlas_texture;
+    swtor_falloff_ramp_texture = bound.swtor_falloff_ramp_texture;
+}
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> creature_ext: CreatureMaterialUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -78,7 +163,7 @@ var direction_map_texture: texture_2d<f32>;
 var direction_map_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
-var<storage, read> swtor_lighting: SwtorLightingUniform;
+var swtor_lighting_texels: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(121)
 var swtor_cloud_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(122)
@@ -86,11 +171,15 @@ var swtor_cloud_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(123)
 var swtor_cloud_mask_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
-var<storage, read> swtor_local_lights: GpuSwtorLocalLights;
+var swtor_local_lights: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(126)
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(127)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
+
+/// A material with a bind group of its own has nothing to pick.
+fn bind_material(instance_index: u32) {}
 #endif
 
 @fragment
@@ -98,6 +187,10 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    bind_material(vertex_output.instance_index);
+#ifndef PREPASS_PIPELINE
+    swtor_lighting = swtor_read_lighting(swtor_lighting_texels);
+#endif
     let in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
@@ -128,12 +221,12 @@ fn fragment(
     var mask = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 #ifdef VERTEX_UVS
     if (creature_ext.flags & 1u) != 0u {
-        gloss = textureSample(gloss_map_texture, gloss_map_sampler, in.uv);
+        gloss = tex_sample(gloss_map_texture, gloss_map_sampler, in.uv);
     } else {
         gloss = swtor_extract_gloss(pbr_input);
     }
     if (creature_ext.flags & 2u) != 0u {
-        mask = textureSample(palette_mask_texture, palette_mask_sampler, in.uv);
+        mask = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
     }
 #else
     gloss = swtor_extract_gloss(pbr_input);
@@ -235,7 +328,7 @@ fn fragment(
         var hair_spec = vec3<f32>(0.0);
         if has_dir && hair_w > 0.01 {
             let dir_uv = vec2<f32>(clamp(ndotl_raw, 0.0, 1.0), clamp(ndotv, 0.0, 1.0));
-            let dir_s = textureSample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
+            let dir_s = tex_sample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
             let dir_hi = clamp(clamp(dir_s * dir_s - vec3<f32>(0.025), vec3<f32>(0.0), vec3<f32>(1.0)) * 2.0, vec3<f32>(0.0), vec3<f32>(1.0));
             let dir_soft = clamp((hair_tint + gloss.rgb) * dir_s * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
             hair_spec = (dir_hi * gloss.rgb + dir_soft) * eff_light_no_lift * ao;
@@ -277,11 +370,12 @@ fn fragment(
     }
 
     let geom_N = normalize(pbr_input.world_normal);
-    for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
+    let lamp_count = swtor_light_count(swtor_local_lights);
+    for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
         lit_srgb = lit_srgb + swtor_eval_uber_local_light_one(
             pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
             64.0, false, SWTOR_SURFACE_CHARACTER,
-            swtor_local_lights.lights[li], swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+            swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
         );
     }
 

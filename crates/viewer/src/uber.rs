@@ -14,10 +14,10 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat,
 };
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use crate::atlas_char::AtlasCharMesh;
+use crate::bindless::{Bindless, BindlessPlugin};
 use crate::creature::CreatureMesh;
 use crate::eye::EyeMesh;
 use crate::garment::GarmentMesh;
@@ -48,7 +48,7 @@ pub struct PendingReveal;
 #[derive(Clone, Default)]
 pub struct SwtorRoomHandle {
     pub ramp: Handle<Image>,
-    pub lighting: Handle<ShaderBuffer>,
+    pub lighting: Handle<Image>,
     pub cloud_texture: Handle<Image>,
     pub cloud_mask_texture: Handle<Image>,
 }
@@ -150,16 +150,16 @@ impl SwtorRoomRamps {
 /// - Row 0 (`y = 0`): shadowed ramp (`v = 0.25` in SWTOR's ramp lookup).
 /// - Row 1 (`y = 1`): mid-shadow ramp (`v = 0.50`).
 /// - Row 2 (`y = 2`): fully lit ramp (`v = 0.75`).
-/// - `lighting`: floating-point [`SwtorLightingUniform`] storage buffer carrying
+/// - `lighting`: floating-point [`SwtorLightingUniform`], an image of numbers carrying
 ///   room parameters, directional light direction, shadow flags, fog, and
 ///   CSS/cinematic lighting at full `f32` precision.
 #[derive(Resource, Clone)]
 pub struct SwtorRampTexture {
     pub handle: Handle<Image>,
-    pub lighting: Handle<ShaderBuffer>,
+    pub lighting: Handle<Image>,
     pub cloud_texture: Handle<Image>,
     pub cloud_mask_texture: Handle<Image>,
-    pub local_lights: Handle<ShaderBuffer>,
+    pub local_lights: Handle<Image>,
     pub gobo_atlas: Handle<Image>,
     pub falloff_ramp_atlas: Handle<Image>,
 }
@@ -187,7 +187,7 @@ impl SwtorShadowOverride {
 }
 
 /// Floating-point room, fog, and CSS/cinematic lighting parameters uploaded to
-/// shaders via a read-only storage buffer (`@binding(120)`).
+/// shaders as an image of numbers (`@binding(120)`).
 ///
 /// Replaces 8-bit row-3 ramp texel packing so `key_color`, `ambient_color`,
 /// `base_weight` (including values `> 1.0`), light directions, and fog distances
@@ -403,11 +403,40 @@ impl SwtorLightingUniform {
         self.fog_sky.w = tier.min(2) as f32;
     }
 
-    /// Packs this uniform into a [`ShaderBuffer`] for GPU upload.
-    pub fn to_shader_buffer(&self) -> ShaderBuffer {
-        let mut buf = ShaderBuffer::default();
-        buf.set_data(*self);
-        buf
+    /// The fields in order, a texel each, as `swtor_read_lighting` reads
+    /// them in `swtor_char_lighting.wgsl`.
+    fn texels(&self) -> [Vec4; 18] {
+        [
+            self.room_params,
+            self.diffuse_tint,
+            self.room_light,
+            self.flags_and_sky_boost,
+            self.fog_near_min,
+            self.fog_far_max,
+            self.fog_sky,
+            self.fog_distances,
+            self.css_key_dir,
+            self.css_key_color,
+            self.css_ambient_dir,
+            self.css_ambient_color,
+            self.char_light_dir,
+            self.shadow_override,
+            self.cloud_offset,
+            self.cloud_params,
+            self.cloud_flags,
+            self.bloom_params,
+        ]
+    }
+
+    /// This lighting as an image of numbers for the shaders.
+    pub fn to_image(&self) -> Image {
+        let texels = self.texels();
+        crate::bindless::number_image(texels.len(), &texels)
+    }
+
+    /// New contents for the image [`Self::to_image`] makes.
+    pub fn image_bytes(&self) -> Vec<u8> {
+        crate::bindless::number_bytes(&self.texels())
     }
 }
 
@@ -771,7 +800,6 @@ pub fn default_ramp_image() -> Image {
 #[allow(clippy::too_many_arguments)]
 pub fn update_swtor_ramp(
     images: &mut Assets<Image>,
-    buffers: &mut Assets<ShaderBuffer>,
     ramp: &SwtorRampTexture,
     shadow_samples: Option<&[[f32; 3]]>,
     lit_samples: Option<&[[f32; 3]]>,
@@ -793,7 +821,7 @@ pub fn update_swtor_ramp(
             back,
         ));
     }
-    if let Some(mut buf) = buffers.get_mut(&ramp.lighting) {
+    if let Some(mut image) = images.get_mut(&ramp.lighting) {
         let uniform = SwtorLightingUniform::from_room(
             diffuse_tint,
             diffuse_mult,
@@ -803,12 +831,12 @@ pub fn update_swtor_ramp(
             SwtorRoomLightParams::default(),
             true,
         );
-        buf.set_data(uniform);
+        image.data = Some(uniform.image_bytes());
     }
 }
 
 /// A `StandardMaterial` extended with SWTOR's `Uber` lighting shader.
-pub type UberMaterial = ExtendedMaterial<StandardMaterial, UberMaterialExt>;
+pub type UberMaterial = ExtendedMaterial<StandardMaterial, Bindless<UberMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct UberMaterialUniform {
@@ -907,7 +935,8 @@ pub fn world_gloss(
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, UberMaterialUniform)]
+#[data(100, UberMaterialUniform, binding_array(111))]
+#[bindless(index_table(range(100..110), binding(110)))]
 pub struct UberMaterialExt {
     pub spec_power_scale: f32,
     pub apply_contrast_gamma: u32,
@@ -924,11 +953,11 @@ pub struct UberMaterialExt {
     #[sampler(106)]
     pub env_normal: Handle<Image>,
     /// The area's placed lamps, their projected maps and their ramps.
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
-    #[texture(126)]
+    #[texture(107, filterable = false)]
+    pub local_lights: Handle<Image>,
+    #[texture(108)]
     pub gobo_atlas_texture: Handle<Image>,
-    #[texture(127)]
+    #[texture(109)]
     pub falloff_ramp_texture: Handle<Image>,
     pub env_params1: Vec4,
     pub env_params2: Vec4,
@@ -1006,6 +1035,10 @@ const SWTOR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
 const SWTOR_CHAR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9c1b77-52a4-4a86-b5d9-6e0c7a1f2d84");
 
+/// Texture access for both ways of binding a material (`swtor_tex.wgsl`).
+const SWTOR_TEX_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("6b0d3a5e-91c7-4f0e-8a4d-c25e7f61b3a8");
+
 impl Plugin for UberPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(
@@ -1018,6 +1051,12 @@ impl Plugin for UberPlugin {
             app,
             SWTOR_CHAR_LIGHTING_SHADER_HANDLE,
             "swtor_char_lighting.wgsl",
+            Shader::from_wgsl
+        );
+        load_internal_asset!(
+            app,
+            SWTOR_TEX_SHADER_HANDLE,
+            "swtor_tex.wgsl",
             Shader::from_wgsl
         );
         embedded_asset!(app, "uber.wgsl");
@@ -1034,10 +1073,10 @@ impl Plugin for UberPlugin {
         };
         let default_uniform = SwtorLightingUniform::default();
         let (lighting_handle, local_lights_handle) = {
-            let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
             (
-                buffers.add(default_uniform.to_shader_buffer()),
-                buffers.add(crate::swtor_lights::GpuSwtorLocalLights::empty_buffer()),
+                images.add(default_uniform.to_image()),
+                images.add(crate::swtor_lights::GpuSwtorLocalLights::empty_image()),
             )
         };
         let default_room = SwtorRoomHandle {
@@ -1048,7 +1087,7 @@ impl Plugin for UberPlugin {
         };
 
         app.insert_resource(crate::swtor_lights::SwtorLocalLightsResource {
-            buffer: local_lights_handle.clone(),
+            lights: local_lights_handle.clone(),
             gobo_atlas: gobo_atlas.clone(),
             falloff_ramp_atlas: falloff_ramp_atlas.clone(),
             gobo_rects: HashMap::new(),
@@ -1071,7 +1110,7 @@ impl Plugin for UberPlugin {
             outdoor_uniform: default_uniform,
             by_room_uniform: HashMap::new(),
         })
-        .add_plugins(MaterialPlugin::<UberMaterial>::default())
+        .add_plugins((BindlessPlugin, MaterialPlugin::<UberMaterial>::default()))
         .init_resource::<UpgradedUbers>()
         .add_systems(PostUpdate, upgrade_uber_materials)
         .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedUbers>);
@@ -1149,19 +1188,19 @@ fn upgrade_uber_materials(
             };
             let handle = ubers.add(UberMaterial {
                 base: base.clone(),
-                extension: UberMaterialExt {
+                extension: Bindless(UberMaterialExt {
                     spec_power_scale: 63.0,
                     apply_contrast_gamma: 1,
                     ramp_texture: ramp_handle,
                     env_diffuse,
                     env_normal,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
                     env_params1,
                     env_params2,
                     env_extra,
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

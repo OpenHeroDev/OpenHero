@@ -23,6 +23,16 @@
 }
 #endif
 #endif
+#import viewer::swtor_tex::{tex_level, tex_load}
+
+// A material's texture and sampler, as `swtor_tex.wgsl` takes them.
+#ifdef BINDLESS
+alias SwtorTexture = u32;
+alias SwtorSampler = u32;
+#else
+alias SwtorTexture = texture_2d<f32>;
+alias SwtorSampler = sampler;
+#endif
 
 const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
 
@@ -72,8 +82,8 @@ fn swtor_specular_aa_max_power(N: vec3<f32>) -> f32 {
 /// Reads the shared 64x4 SWTOR ramp texture at the exact shader UV:
 /// `u = ndotl * 0.484375 + 0.5`, `v = shadow * 0.5 + 0.25`.
 fn swtor_sample_ramp(
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     ndotl: f32,
     shadow: f32,
 ) -> vec3<f32> {
@@ -82,21 +92,21 @@ fn swtor_sample_ramp(
     // the mid-shadow ramp, row 2 (v = 0.625) holds the fully lit ramp, and
     // row 3 holds packed room parameters.
     let v = (clamp(shadow, 0.0, 1.0) * 2.0 + 0.5) / 4.0;
-    return textureSampleLevel(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
+    return tex_level(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
 }
 
 /// Reads packed room lighting parameters from row 3 of the shared 64x4 ramp image:
 /// `x` = rim strength (`advEnviroLightingParams.y`),
 /// `y` = hemisphere sky reflection (`advEnviroLightingParams.z`),
 /// `z` = diffuse light multiplier, `w` = 1.0 if custom room ramp is loaded.
-fn swtor_read_room_params(ramp_tex: texture_2d<f32>) -> vec4<f32> {
-    let p = textureLoad(ramp_tex, vec2<i32>(0, 3), 0);
+fn swtor_read_room_params(ramp_tex: SwtorTexture) -> vec4<f32> {
+    let p = tex_load(ramp_tex, vec2<i32>(0, 3));
     return vec4<f32>(p.x * 4.0, p.y * 4.0, p.z * 4.0, p.w);
 }
 
 /// Reads the room's primary diffuse light tint from texel `(1, 3)` of the ramp image.
-fn swtor_read_diffuse_tint(ramp_tex: texture_2d<f32>) -> vec3<f32> {
-    let c = textureLoad(ramp_tex, vec2<i32>(1, 3), 0);
+fn swtor_read_diffuse_tint(ramp_tex: SwtorTexture) -> vec3<f32> {
+    let c = tex_load(ramp_tex, vec2<i32>(1, 3));
     return max(c.rgb, vec3<f32>(0.05));
 }
 
@@ -115,8 +125,8 @@ fn swtor_uber_directional(
     spec_power_scale: f32,
     max_spec_power: f32,
     apply_contrast_gamma: bool,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let ndotl = dot(N, L);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
@@ -177,8 +187,8 @@ fn swtor_uber_local_light(
     spec_power_scale: f32,
     max_spec_power: f32,
     apply_contrast_gamma: bool,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     if atten < 0.0078125 {
         return vec3<f32>(0.0);
@@ -281,8 +291,8 @@ fn swtor_evaluate_local_lights(
     max_spec_power: f32,
     apply_contrast_gamma: bool,
     fully_fogged: bool,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
     let cluster_index = clustering::view_fragment_cluster_index(
         in.frag_coord.xy,
@@ -751,16 +761,16 @@ fn swtor_eval_fog(
 fn swtor_apply_fog(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,
-    ramp_tex: texture_2d<f32>,
+    ramp_tex: SwtorTexture,
 ) -> vec4<f32> {
-    let t6 = textureLoad(ramp_tex, vec2<i32>(6, 3), 0);
+    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
     if t6.y < 0.5 {
         return vec4<f32>(lit_srgb, 0.0);
     }
-    let t2 = textureLoad(ramp_tex, vec2<i32>(2, 3), 0);
-    let t3 = textureLoad(ramp_tex, vec2<i32>(3, 3), 0);
-    let t4 = textureLoad(ramp_tex, vec2<i32>(4, 3), 0);
-    let t5 = textureLoad(ramp_tex, vec2<i32>(5, 3), 0);
+    let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+    let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+    let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+    let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
     let fog = swtor_eval_fog(world_pos, t2, t3, t4, t5, t6);
     return vec4<f32>(mix(lit_srgb, fog.rgb, fog.w), fog.w);
 }
@@ -770,8 +780,8 @@ fn swtor_apply_fog(
 /// post-fog HDR emissive) and returns linear RGB ready for post-processing.
 fn apply_swtor_uber_lighting(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
 ) -> vec4<f32> {
@@ -784,8 +794,8 @@ fn apply_swtor_uber_lighting(
 /// out by the caller.
 fn apply_swtor_uber_lighting_with_lamps(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
     local_srgb: vec3<f32>,
@@ -799,8 +809,8 @@ fn apply_swtor_uber_lighting_with_lamps(
 /// and are `lamps_srgb` otherwise.
 fn swtor_uber_lighting(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
     clustered_lamps: bool,
@@ -813,9 +823,9 @@ fn swtor_uber_lighting(
     let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
 
     // Cache row-3 ramp loads once per fragment.
-    let p0 = textureLoad(ramp_tex, vec2<i32>(0, 3), 0);
+    let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
-    let t6 = textureLoad(ramp_tex, vec2<i32>(6, 3), 0);
+    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
     let quality_tier = select(1u, select(0u, 2u, t6.z > 0.75), t6.z > 0.1);
     let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
     let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
@@ -828,10 +838,10 @@ fn swtor_uber_lighting(
     var fog_val = vec4<f32>(0.0);
     var fully_fogged = false;
     if t6.y >= 0.5 {
-        t2 = textureLoad(ramp_tex, vec2<i32>(2, 3), 0);
-        t3 = textureLoad(ramp_tex, vec2<i32>(3, 3), 0);
-        t4 = textureLoad(ramp_tex, vec2<i32>(4, 3), 0);
-        t5 = textureLoad(ramp_tex, vec2<i32>(5, 3), 0);
+        t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+        t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+        t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+        t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
         if t4.w >= 0.999 {
             fog_val = swtor_eval_fog(in.world_position.xyz, t2, t3, t4, t5, t6);
             fog_cached = true;
@@ -922,16 +932,16 @@ fn swtor_uber_lighting(
 /// curve (`1.08 - 0.13 * (ndotl * shadow + backlit_luma)`).
 fn apply_swtor_vegetation_lighting(
     in: PbrInput,
-    ramp_tex: texture_2d<f32>,
-    ramp_samp: sampler,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
     translucency: f32,
 ) -> vec4<f32> {
     let N = normalize(in.N);
     let V = normalize(in.V);
     let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let p0 = textureLoad(ramp_tex, vec2<i32>(0, 3), 0);
+    let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
-    let t6 = textureLoad(ramp_tex, vec2<i32>(6, 3), 0);
+    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
     let quality_tier = select(1u, select(0u, 2u, t6.z > 0.75), t6.z > 0.1);
 
     var t2 = vec4<f32>(0.0);
@@ -942,10 +952,10 @@ fn apply_swtor_vegetation_lighting(
     var fog_val = vec4<f32>(0.0);
     var fully_fogged = false;
     if t6.y >= 0.5 {
-        t2 = textureLoad(ramp_tex, vec2<i32>(2, 3), 0);
-        t3 = textureLoad(ramp_tex, vec2<i32>(3, 3), 0);
-        t4 = textureLoad(ramp_tex, vec2<i32>(4, 3), 0);
-        t5 = textureLoad(ramp_tex, vec2<i32>(5, 3), 0);
+        t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+        t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+        t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+        t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
         if t4.w >= 0.999 {
             fog_val = swtor_eval_fog(in.world_position.xyz, t2, t3, t4, t5, t6);
             fog_cached = true;

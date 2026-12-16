@@ -141,6 +141,12 @@ fn count_mat<M: Material>(
     }
 }
 
+/// The material kinds [`log_draw_stats`] counts, by their tag.
+const DRAW_KINDS: [&str; 16] = [
+    "standard", "vegetation", "uber", "terrain hms", "terrain splat", "water", "glass", "skydome",
+    "skin", "hair", "eye", "garment", "garment scrolling", "creature", "uber hueable", "atlas",
+];
+
 /// Every five seconds with `OPENHERO_RENDER_STATS=1`: how many meshes the
 /// frame can see, and how many distinct meshes, materials and (mesh,
 /// material) pairs they use. Bevy batches draws of one pair, so the pair
@@ -179,11 +185,139 @@ pub(crate) fn log_draw_stats(
     count_mat(14, &char_mats.uber_hueable, &mut meshes, &mut materials, &mut pairs, &mut visible);
     count_mat(15, &char_mats.atlas_char, &mut meshes, &mut materials, &mut pairs, &mut visible);
     let props_seen = props.iter().filter(|v| v.get()).count();
+    let kinds: Vec<String> = DRAW_KINDS
+        .iter()
+        .enumerate()
+        .map(|(tag, name)| (materials.iter().filter(|(t, _)| usize::from(*t) == tag).count(), name))
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| format!("{name} {n}"))
+        .collect();
     info!(
-        "draw stats: {visible} visible meshes ({props_seen} area props), {} distinct meshes, {} distinct materials, {} distinct mesh+material pairs",
+        "draw stats: {visible} visible meshes ({props_seen} area props), {} distinct meshes, {} distinct materials ({}), {} distinct mesh+material pairs",
         meshes.len(),
         materials.len(),
+        kinds.join(", "),
         pairs.len()
+    );
+}
+
+/// How long the render thread worked on its frames since [`log_fps`] last
+/// asked, and how long it waited for the screen to hand it a picture to draw
+/// into: microseconds worked, microseconds waited, frames.
+static RENDER_WORK: std::sync::Mutex<(u64, u64, u32)> = std::sync::Mutex::new((0, 0, 0));
+
+/// With `OPENHERO_FPS_LOG`: times the render thread's frames. Its work says
+/// more than the frame rate where the desktop paces the window.
+pub(crate) struct RenderWorkPlugin;
+
+#[derive(Resource)]
+struct RenderClock {
+    started: std::time::Instant,
+    asked: std::time::Instant,
+    waited: std::time::Duration,
+}
+
+impl Plugin for RenderWorkPlugin {
+    fn build(&self, app: &mut App) {
+        use bevy::render::{Render, RenderSystems, view::prepare_windows};
+        let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        render
+            .insert_resource(RenderClock {
+                started: now,
+                asked: now,
+                waited: std::time::Duration::ZERO,
+            })
+            .add_systems(
+                Render,
+                (
+                    (|mut clock: ResMut<RenderClock>| clock.started = std::time::Instant::now())
+                        .before(RenderSystems::ExtractCommands),
+                    (|mut clock: ResMut<RenderClock>| clock.asked = std::time::Instant::now())
+                        .in_set(RenderSystems::PrepareViews)
+                        .before(prepare_windows),
+                    (|mut clock: ResMut<RenderClock>| clock.waited = clock.asked.elapsed())
+                        .in_set(RenderSystems::PrepareViews)
+                        .after(prepare_windows),
+                    (|clock: Res<RenderClock>| {
+                        let all = clock.started.elapsed();
+                        if let Ok(mut work) = RENDER_WORK.lock() {
+                            work.0 += all.saturating_sub(clock.waited).as_micros() as u64;
+                            work.1 += clock.waited.as_micros() as u64;
+                            work.2 += 1;
+                        }
+                    })
+                    .after(RenderSystems::PostCleanup),
+                ),
+            );
+    }
+}
+
+/// Adds [`log_batch_sets`] to the render world.
+pub(crate) struct BatchSetLogPlugin;
+
+impl Plugin for BatchSetLogPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(
+                bevy::render::Render,
+                log_batch_sets.in_set(bevy::render::RenderSystems::Cleanup),
+            );
+        }
+    }
+}
+
+/// Every five seconds with `OPENHERO_RENDER_STATS=1`: the batch sets of each
+/// phase, over all views, and how many pipelines, material bind groups and
+/// mesh buffers they tell apart. Bevy draws a set in one call, but pays a
+/// bind group, two buffer writes and a dispatch for it every frame, so this
+/// is what the render thread's time follows.
+pub(crate) fn log_batch_sets(
+    mut last: Local<Option<std::time::Instant>>,
+    opaque: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::core_3d::Opaque3d>>,
+    mask: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::core_3d::AlphaMask3d>>,
+    prepass: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::prepass::Opaque3dPrepass>>,
+    prepass_mask: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::prepass::AlphaMask3dPrepass>>,
+    shadow: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::pbr::Shadow>>,
+) {
+    if last.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    macro_rules! count {
+        ($name:literal, $phases:expr) => {{
+            let (mut views, mut sets, mut alone) = (0, 0, 0);
+            let mut pipelines = std::collections::HashSet::new();
+            let mut groups = std::collections::HashSet::new();
+            let mut slabs = std::collections::HashSet::new();
+            for phase in $phases.values() {
+                views += 1;
+                sets += phase.multidrawable_meshes.len();
+                alone += phase.batchable_meshes.len() + phase.unbatchable_meshes.len();
+                for key in phase.multidrawable_meshes.keys() {
+                    pipelines.insert(key.pipeline);
+                    groups.insert((key.pipeline, key.material_bind_group_index));
+                    slabs.insert(key.slabs.clone());
+                }
+            }
+            format!(
+                "{} {sets} in {views} views ({} pipelines, {} pipeline+material groups, {} mesh buffers, {alone} alone)",
+                $name,
+                pipelines.len(),
+                groups.len(),
+                slabs.len()
+            )
+        }};
+    }
+    info!(
+        "batch sets: {}; {}; {}; {}; {}",
+        count!("opaque", opaque),
+        count!("cut-out", mask),
+        count!("depth", prepass),
+        count!("cut-out depth", prepass_mask),
+        count!("shadow", shadow),
     );
 }
 
@@ -427,6 +561,16 @@ pub(crate) fn log_fps(
         } else {
             String::new()
         };
+        let (work, wait, frames) = RENDER_WORK
+            .lock()
+            .map(|mut w| std::mem::take(&mut *w))
+            .unwrap_or_default();
+        let each = |us: u64| us as f64 / 1000.0 / f64::from(frames.max(1));
+        let stage_str = format!(
+            "{stage_str} | render {:.1} wait {:.1}ms",
+            each(work),
+            each(wait)
+        );
         let streamed = chunks.as_deref().map_or(0, |c| c.total_streamed_props);
         println!(
             "fps: {fps:.1} (avg {avg_ms:.1} ms, max {max_ms:.1} ms){stage_str} | props {props_vis}/{props_tot} (streamed {streamed}) | terrain {terr_vis}/{terr_tot} (coarse {terr_coarse}) | lamps {lamps_vis}/{lamps_tot}"
