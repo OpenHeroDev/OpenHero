@@ -11,7 +11,7 @@
 //! [`MAX_DEPTH`] deep, as a safeguard against records that call each other.
 
 use crate::aura::{Aura, Check, Deed, On, Reaction, Whom};
-use crate::{Event, PeriodicInstance, World};
+use crate::{AbilityDef, AoE, Event, PeriodicInstance, TargetRule, World};
 use play::{AbilityId, EntityId};
 
 /// How deep reactions may set one another off in one moment.
@@ -578,6 +578,49 @@ impl World {
                     }
                     self.expire_now();
                 }
+                Deed::Cleanse(kinds) => {
+                    let now = self.now;
+                    let ids: Vec<AbilityId> = self
+                        .auras
+                        .iter()
+                        .filter(|x| {
+                            x.target == to
+                                && x.ends > now
+                                && !x.def.positive
+                                && (kinds.is_empty()
+                                    || x
+                                        .def
+                                        .cleanse_kind
+                                        .is_some_and(|k| kinds.contains(&k)))
+                        })
+                        .map(|x| x.def.id)
+                        .collect();
+                    for id in ids {
+                        self.remove_aura(to, id);
+                    }
+                }
+                Deed::BreakCrowdControl => {
+                    let now = self.now;
+                    if let Some(u) = self.unit_mut(to) {
+                        u.stunned_until = 0;
+                        u.staggered_until = 0;
+                        u.knocked_down_until = 0;
+                        u.resolve = 0;
+                        u.resolve_immune_until = 0;
+                        u.resolve_grace_until = 0;
+                    }
+                    let ids: Vec<AbilityId> = self
+                        .auras
+                        .iter()
+                        .filter(|x| {
+                            x.target == to && x.ends > now && (x.def.stun || x.def.root)
+                        })
+                        .map(|x| x.def.id)
+                        .collect();
+                    for id in ids {
+                        self.remove_aura(to, id);
+                    }
+                }
                 Deed::When { .. } => {}
             }
         }
@@ -603,6 +646,7 @@ impl World {
             .break_off(now, swtor_prep::combat::Break::Cancelled)
         {
             u.cast_origin = None;
+            u.cast_ground = None;
             u.cast_pushbacks = 0;
             let id = self.abilities[ability as usize].id;
             self.events.push(Event::CastBroken {
@@ -728,6 +772,27 @@ impl World {
         if !self.unit(on).is_some_and(|u| u.alive()) {
             self.react(by, On::Kill, ctx(on));
         }
+    }
+
+    /// The center a ground-targeted ability points at: its aimed point,
+    /// else its target's or its user's position; `None` for other abilities.
+    pub(crate) fn ground_center_of(
+        &self,
+        by: EntityId,
+        def: &AbilityDef,
+        target: Option<EntityId>,
+        ground_cm: Option<[i32; 3]>,
+    ) -> Option<[i32; 3]> {
+        let ground = matches!(
+            def.target_rule,
+            TargetRule::GroundAoE | TargetRule::PersistentGround
+        ) || matches!(def.aoe, AoE::GroundCircle { .. });
+        if !ground {
+            return None;
+        }
+        ground_cm
+            .or_else(|| target.and_then(|t| self.unit(t)).map(|u| u.position))
+            .or_else(|| self.unit(by).map(|u| u.position))
     }
 
     /// An ability's own deeds as it lands (`AbilityDef::deeds`): `by` used

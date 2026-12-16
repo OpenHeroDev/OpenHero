@@ -273,7 +273,7 @@ pub fn format_event(
             unit_name(who),
             until.saturating_sub(now) as f64 / 1000.0
         ),
-        Event::Whiffed { .. } | Event::Staggered { .. } => return None,
+        Event::Whiffed { .. } | Event::Staggered { .. } | Event::Telegraph { .. } => return None,
     };
     Some(line)
 }

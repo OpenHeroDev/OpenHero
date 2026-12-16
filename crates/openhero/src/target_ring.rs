@@ -8,6 +8,7 @@
 //! target (Escape, a click on nothing) takes it away.
 
 use bevy::prelude::*;
+use play::EntityId;
 use viewer_bodies::{Body, SkinnedBody};
 
 use crate::Game;
@@ -30,6 +31,15 @@ const BREATHE: f32 = 2.0;
 #[derive(Component)]
 struct Ring;
 
+#[derive(Component)]
+struct Reticle;
+
+#[derive(Component)]
+struct TelegraphRing;
+
+/// Red warning rings for enemy ground casts, at most this many at once.
+const TELEGRAPH_RINGS: usize = 8;
+
 /// The ring's material once its picture is read, and whom it is under.
 #[derive(Default)]
 struct Shown {
@@ -50,7 +60,11 @@ impl Plugin for TargetRingPlugin {
     }
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     commands.spawn((
         Ring,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(ACROSS, ACROSS))),
@@ -58,6 +72,41 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         Visibility::Hidden,
         bevy::light::NotShadowCaster,
     ));
+    let reticle_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 0.55, 0.1, 0.45),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        depth_bias: 40.0,
+        ..default()
+    });
+    let telegraph_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 0.1, 0.1, 0.35),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        depth_bias: 30.0,
+        ..default()
+    });
+    let unit_plane = meshes.add(Plane3d::default().mesh().size(1.0, 1.0));
+    commands.spawn((
+        Reticle,
+        Mesh3d(unit_plane.clone()),
+        MeshMaterial3d(reticle_material),
+        Transform::default(),
+        Visibility::Hidden,
+        bevy::light::NotShadowCaster,
+    ));
+    for _ in 0..TELEGRAPH_RINGS {
+        commands.spawn((
+            TelegraphRing,
+            Mesh3d(unit_plane.clone()),
+            MeshMaterial3d(telegraph_material.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+    }
 }
 
 /// Puts the ring under the current target, its pointer towards the player,
@@ -71,9 +120,82 @@ fn place(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     bodies: Query<(Entity, Option<&Body>, &GlobalTransform), With<SkinnedBody>>,
-    mut ring: Query<(Entity, &mut Transform, &mut Visibility), With<Ring>>,
+    mut ring: Query<
+        (Entity, &mut Transform, &mut Visibility),
+        (With<Ring>, Without<Reticle>, Without<TelegraphRing>),
+    >,
+    mut reticle: Query<
+        (&mut Transform, &mut Visibility),
+        (With<Reticle>, Without<Ring>, Without<TelegraphRing>),
+    >,
+    mut telegraphs: Query<
+        (&mut Transform, &mut Visibility),
+        (With<TelegraphRing>, Without<Ring>, Without<Reticle>),
+    >,
     mut shown: Local<Shown>,
 ) {
+    let g = &*game;
+    // The player's ground-targeted reticle follows the chosen point.
+    if let Ok((mut at, mut visible)) = reticle.single_mut() {
+        let aimed = g.ground_aim.and_then(|ability| {
+            let def = g.world.ability(ability)?;
+            let point = g.ground_point?;
+            let radius_cm = match def.aoe {
+                sim::AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                _ => def.ground_reticule_cm,
+            }
+            .max(300);
+            Some((point, radius_cm))
+        });
+        match aimed {
+            Some((point, radius_cm)) => {
+                at.translation = Vec3::from(point) + Vec3::Y * (LIFT + 0.01);
+                at.rotation = Quat::IDENTITY;
+                at.scale = Vec3::splat((radius_cm as f32 / 100.0) * 2.0);
+                *visible = Visibility::Visible;
+            }
+            None => *visible = Visibility::Hidden,
+        }
+    }
+    // Red rings under enemy ground-targeted casts and channels.
+    let mut active = g
+        .world
+        .units
+        .iter()
+        .filter(|u| u.hostile && u.alive())
+        .filter_map(|u| {
+            let a = u.caster.activating?;
+            let def = g.world.abilities.get(a.ability as usize)?;
+            let ground = matches!(
+                def.target_rule,
+                sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
+            ) || matches!(def.aoe, sim::AoE::GroundCircle { .. });
+            if !ground {
+                return None;
+            }
+            let center = u
+                .cast_ground
+                .or_else(|| a.target.and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position)))
+                .unwrap_or(u.position);
+            let radius_cm = match def.aoe {
+                sim::AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                _ => def.ground_reticule_cm,
+            }
+            .max(100);
+            let p = viewer::to_bevy(center);
+            Some(([p.x, p.y, p.z], radius_cm))
+        });
+    for (mut at, mut visible) in &mut telegraphs {
+        match active.next() {
+            Some((point, radius_cm)) => {
+                at.translation = Vec3::from(point) + Vec3::Y * (LIFT - 0.01);
+                at.rotation = Quat::IDENTITY;
+                at.scale = Vec3::splat((radius_cm as f32 / 100.0) * 2.0);
+                *visible = Visibility::Visible;
+            }
+            None => *visible = Visibility::Hidden,
+        }
+    }
     let Ok((ring_entity, mut at, mut visible)) = ring.single_mut() else {
         return;
     };

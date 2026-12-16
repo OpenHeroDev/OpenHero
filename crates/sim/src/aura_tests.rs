@@ -1,7 +1,7 @@
 //! Buffs and debuffs from effect records (`aura`).
 
 use super::*;
-use crate::aura::{Absorb, AuraDef, AuraTick, AuraUse, Stat, resolve_bar};
+use crate::aura::{Absorb, AuraDef, AuraTick, AuraUse, CleanseKind, Stat, resolve_bar};
 use crate::resolve::Stats;
 use play::rotation::ability;
 
@@ -115,6 +115,124 @@ fn a_reapplied_aura_refreshes_and_stacks_up_to_its_limit() {
         w.aura_scaled_damage(ME, FOE, 1_000, DamageType::Kinetic),
         1_200
     );
+}
+
+#[test]
+fn aura_stack_by_caster_and_tag() {
+    let target = FOE;
+    let other = EntityId(3);
+    // By caster: each caster keeps its own stacks.
+    let mut per_caster = AuraDef::new(ability("t.mark"), 10_000);
+    per_caster.max_stacks = 3;
+    per_caster.stacking.by_caster = true;
+    let mut w = world(vec![]);
+    w.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w.apply_aura(ME, target, &per_caster);
+    w.apply_aura(ME, target, &per_caster);
+    w.apply_aura(other, target, &per_caster);
+    let a: Vec<_> = w
+        .auras_on(target)
+        .filter(|a| a.def.id == ability("t.mark"))
+        .collect();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a.iter().find(|x| x.source == ME).unwrap().stacks, 2);
+    assert_eq!(a.iter().find(|x| x.source == other).unwrap().stacks, 1);
+
+    // Without by caster, all casters share one aura and its stacks.
+    let mut shared = AuraDef::new(ability("t.sharedmark"), 10_000);
+    shared.max_stacks = 2;
+    let mut w2 = world(vec![]);
+    w2.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w2.apply_aura(ME, target, &shared);
+    w2.apply_aura(ME, target, &shared);
+    w2.apply_aura(other, target, &shared);
+    let s: Vec<_> = w2
+        .auras_on(target)
+        .filter(|a| a.def.id == ability("t.sharedmark"))
+        .collect();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].stacks, 2);
+
+    // By tag: two auras carrying the tag share one stack pool.
+    let tag_aura = |name: &str| {
+        let mut a = AuraDef::new(ability(name), 10_000);
+        a.max_stacks = 2;
+        a.tags = vec![77];
+        a.stacking.by_tag = true;
+        a.stacking.tags = vec![77];
+        a
+    };
+    let a1 = tag_aura("t.tag_one");
+    let a2 = tag_aura("t.tag_two");
+    let mut w3 = world(vec![]);
+    w3.apply_aura(ME, target, &a1);
+    w3.apply_aura(ME, target, &a2);
+    w3.apply_aura(ME, target, &a1);
+    let total: u32 = w3.auras_on(target).map(|a| a.stacks).sum();
+    assert_eq!(total, 2);
+
+    // Multi-target: stacks on one wearer count toward the limit on another.
+    let mut multi = AuraDef::new(ability("t.multi"), 10_000);
+    multi.max_stacks = 2;
+    multi.stacking.multi_target = true;
+    let mut w4 = world(vec![]);
+    w4.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w4.apply_aura(ME, target, &multi);
+    w4.apply_aura(ME, other, &multi);
+    w4.apply_aura(ME, other, &multi);
+    let total: u32 = w4.auras_on(target).map(|a| a.stacks).sum::<u32>()
+        + w4.auras_on(other).map(|a| a.stacks).sum::<u32>();
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn cleanse_by_debuff_category() {
+    let mut phys = AuraDef::new(ability("t.phys"), 10_000);
+    phys.positive = false;
+    phys.cleanse_kind = Some(CleanseKind::Physical);
+    let mut force = AuraDef::new(ability("t.force"), 10_000);
+    force.positive = false;
+    force.cleanse_kind = Some(CleanseKind::Force);
+    let mut mental = AuraDef::new(ability("t.mental"), 10_000);
+    mental.positive = false;
+    mental.cleanse_kind = Some(CleanseKind::Mental);
+    let mut w = world(vec![]);
+    w.apply_aura(ME, FOE, &phys);
+    w.apply_aura(ME, FOE, &force);
+    w.apply_aura(ME, FOE, &mental);
+    let mut cleanse = AbilityDef::instant(ability("t.cleanse"), 0, 0);
+    cleanse.deeds = vec![(
+        Whom::Wearer,
+        Deed::Cleanse(vec![CleanseKind::Physical, CleanseKind::Mental]),
+    )];
+    w.abilities.push(cleanse);
+    use_(&mut w, ME, "t.cleanse");
+    let left: Vec<_> = w.auras_on(FOE).map(|a| a.def.id).collect();
+    assert!(!left.contains(&ability("t.phys")), "physical cleansed");
+    assert!(!left.contains(&ability("t.mental")), "mental cleansed");
+    assert!(left.contains(&ability("t.force")), "force kept: {left:?}");
+}
+
+#[test]
+fn cc_breaker_clears_stun_while_stunned() {
+    let mut breaker = AbilityDef::instant(ability("t.breaker"), 0, 0);
+    breaker.on_gcd = false;
+    breaker.flags.useable_while_stunned = true;
+    breaker.deeds = vec![(Whom::Source, Deed::BreakCrowdControl)];
+    let mut stun = AuraDef::new(ability("t.stun"), 5_000);
+    stun.stun = true;
+    stun.positive = false;
+    let mut w = world(vec![breaker]);
+    w.apply_aura(FOE, ME, &stun);
+    assert!(w.unit(ME).unwrap().staggered(w.now));
+    let ev = use_(&mut w, ME, "t.breaker");
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Used { ability: id, .. } if *id == ability("t.breaker"))),
+        "breaker used while stunned: {ev:?}"
+    );
+    assert!(!w.unit(ME).unwrap().staggered(w.now));
+    assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.stun")));
 }
 
 #[test]

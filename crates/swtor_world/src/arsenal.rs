@@ -713,21 +713,35 @@ pub fn player_kit(
     for (a, _) in &read {
         let is_basic = Some(&a.name) == basic.as_ref();
         let is_interrupt = Some(&a.name) == interrupt.as_ref();
+        let has_action = |kind: i64| {
+            a.effect_records
+                .iter()
+                .flat_map(|(_, _, r)| r.actions())
+                .any(|(_, act)| act.kind == kind)
+        };
         // A self-only ability that guards, rests or restores the resource
         // (Saber Ward, Introspection, Recharge Cells) goes on the bar too,
         // though it strikes nothing.
-        let guards = a.numbers.max_range_metres.unwrap_or(0.0) <= 0.0
-            && (a
-                .controls
-                .guard
-                .and_then(crate::combat::sim_guard)
-                .is_some()
-                || a.meta.regen_share.is_some()
-                || a.meta.restore.is_some());
+        let guards = a
+            .controls
+            .guard
+            .and_then(crate::combat::sim_guard)
+            .is_some()
+            || has_action(fmt_swtor::gom::effect::ACTION_REDIRECT_DAMAGE)
+            || (a.numbers.max_range_metres.unwrap_or(0.0) <= 0.0
+                && (a.meta.regen_share.is_some() || a.meta.restore.is_some()));
+        // Utility abilities the class keeps: cleanses, CC-breakers, mezzes,
+        // threat drops and class buffs.
+        let cleanse = has_action(10);
+        let breaker = a.numbers.useable_while_stunned;
+        let mezz = a.controls.stun_ms.is_some() || a.meta.has_stun;
+        let threat_drop = a.meta.threat_change.is_some();
+        let class_buff = !a.meta.stat_mods.is_empty() && a.damage.is_empty();
+        let utility = cleanse || breaker || mezz || threat_drop || class_buff;
         // A taunt strikes nothing either, but a tank fights with it.
         let taunts = a.controls.taunt_ms.is_some();
         let heals = !a.heal.is_empty() && !a.numbers.passive;
-        if !(is_basic || is_interrupt || loadout::strikes(a) || guards || taunts || heals)
+        if !(is_basic || is_interrupt || loadout::strikes(a) || guards || taunts || heals || utility)
             || a.numbers.passive
         {
             continue;
@@ -1728,6 +1742,143 @@ mod tests {
         let heal1_pos = kit.bar.iter().position(|&id| id == heal1).unwrap();
         assert!(rest_pos < heal1_pos);
         assert!(!kit.bar.contains(&restore1) || !kit.bar.contains(&restore2) || !kit.bar.contains(&restore3));
+    }
+
+    fn effect_record_fields(actions: Vec<Value>) -> Fields {
+        ability_fields(vec![Field {
+            id: known::EFFECTS,
+            kind: 0,
+            value: Value::List(vec![Value::Object(vec![Field {
+                id: known::ACTIONS,
+                kind: 0,
+                value: Value::List(actions),
+            }])]),
+        }])
+    }
+
+    fn effect_ids_fields(effect: u64) -> Fields {
+        ability_fields(vec![Field {
+            id: 0x4000_000a_1d6b_4918,
+            kind: 0,
+            value: Value::List(vec![Value::Ref(effect)]),
+        }])
+    }
+
+    fn stat_mod_action(stat: i64, amount: f32) -> Value {
+        Value::Object(vec![
+            Field {
+                id: known::ACTION_TYPE,
+                kind: 0,
+                value: Value::Enum(known::ACTION_STAT_MODIFIER),
+            },
+            Field {
+                id: known::INT_PARAMS,
+                kind: 0,
+                value: Value::Map(vec![(Value::Int(known::PARAM_STAT_ID), Value::Int(stat))]),
+            },
+            Field {
+                id: known::FLOAT_PARAMS,
+                kind: 0,
+                value: Value::Map(vec![(
+                    Value::Int(known::PARAM_AMOUNT),
+                    Value::Float(amount),
+                )]),
+            },
+        ])
+    }
+
+    #[test]
+    fn player_kit_retains_guard_cleanse_breaker() {
+        let tables = kit_tables();
+        let keys = Keys::default();
+        let knight = class_kit("jedi_knight");
+        let mut by_name = std::collections::HashMap::new();
+        let mut by_id = std::collections::HashMap::new();
+        let mut pkg_map = Vec::new();
+        let mut next_id = 1000u64;
+        by_id.insert(
+            900,
+            (
+                "abl.jedi_knight.guard/1/1".to_string(),
+                effect_record_fields(vec![action_entry(
+                    fmt_swtor::gom::effect::ACTION_REDIRECT_DAMAGE,
+                    vec![(fmt_swtor::gom::effect::P_AMOUNT_PERCENT, 0.5)],
+                )]),
+            ),
+        );
+        by_id.insert(
+            901,
+            (
+                "abl.jedi_knight.purge/1/1".to_string(),
+                effect_record_fields(vec![action_entry(10, vec![])]),
+            ),
+        );
+        let mut add = |name: &str, level: i64, fields: Fields| -> AbilityId {
+            let id = next_id;
+            next_id += 1;
+            by_id.insert(id, (name.to_string(), fields));
+            pkg_map.push((Value::Ref(id), pkg_entry(level)));
+            play::rotation::ability(name)
+        };
+
+        let basic_id = add("abl.flurry.strike", 1, attack_fields(0.0, 0.0));
+        let guard_id = add("abl.jedi_knight.guard", 1, effect_ids_fields(900));
+        let cleanse_id = add("abl.jedi_knight.purge", 2, effect_ids_fields(901));
+        let breaker_fields = ability_fields(vec![Field {
+            id: 0x4000_004c_bb27_9988,
+            kind: 0,
+            value: Value::Bool(true),
+        }]);
+        let breaker_id = add("abl.jedi_knight.escape", 3, breaker_fields);
+        let mezz_id = add(
+            "abl.jedi_knight.sleep",
+            4,
+            ability_fields(vec![effect_list(vec![action_entry(known::ACTION_STUN, vec![])])]),
+        );
+        let threat_id = add(
+            "abl.jedi_knight.detaunt",
+            5,
+            ability_fields(vec![effect_list(vec![action_entry(
+                known::ACTION_THREAT,
+                vec![(known::PARAM_AMOUNT, -500.0)],
+            )])]),
+        );
+        let buff_id = add(
+            "abl.jedi_knight.might",
+            6,
+            ability_fields(vec![effect_list(vec![stat_mod_action(
+                known::STAT_MELEE_DEFENCE,
+                0.05,
+            )])]),
+        );
+
+        let pkg = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: known::ABL_PACKAGE_ABILITIES_LIST,
+                kind: 8,
+                value: Value::Map(pkg_map),
+            }],
+        };
+        by_name.insert(knight.base(), pkg);
+        by_name.insert(knight.package(), ability_fields(vec![]));
+        let src = KitSource { by_name, by_id };
+        let kit = player_kit(&src, &tables, &keys, knight, None, 20);
+        assert!(kit.bar.first().copied() == Some(basic_id));
+        let kept = |id: AbilityId| {
+            kit.abilities.iter().any(|(d, _)| d.id == id) && kit.bar.contains(&id)
+        };
+        for (name, id) in [
+            ("guard", guard_id),
+            ("cleanse", cleanse_id),
+            ("cc breaker", breaker_id),
+            ("mezz", mezz_id),
+            ("threat drop", threat_id),
+            ("class buff", buff_id),
+        ] {
+            assert!(kept(id), "{name} missing from kit: {:?}", kit.bar);
+        }
     }
 
     #[test]

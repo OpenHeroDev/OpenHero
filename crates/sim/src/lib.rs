@@ -611,6 +611,8 @@ pub struct Unit {
     pub dual_wielding: bool,
     /// Position when the current cast or channel began, for `CHANNEL_MOVE_TOLERANCE_CM`.
     pub cast_origin: Option<[i32; 3]>,
+    /// The ground point an aimed cast or channel started at.
+    pub cast_ground: Option<[i32; 3]>,
     /// Number of direct-damage pushbacks applied to the active cast (capped at 2).
     pub cast_pushbacks: u8,
     /// Tank stance flag (`2.5x` threat generation).
@@ -696,6 +698,7 @@ impl Unit {
             in_cover: false,
             dual_wielding: false,
             cast_origin: None,
+            cast_ground: None,
             cast_pushbacks: 0,
             tank_stance: false,
             in_combat: false,
@@ -948,6 +951,15 @@ pub enum Event {
     /// `until`.
     ResolveFull {
         who: EntityId,
+        until: Ms,
+    },
+    /// An enemy started a ground-targeted cast or channel: a warning at
+    /// `center` covering `radius_cm`, lasting until `until`.
+    Telegraph {
+        by: EntityId,
+        ability: AbilityId,
+        center: [i32; 3],
+        radius_cm: i32,
         until: Ms,
     },
 }
@@ -1279,7 +1291,15 @@ impl World {
                         self.cancel_cast(EntityId(caster));
                         continue;
                     }
-                    self.launch(EntityId(caster), &def, target.map(EntityId), None);
+                    let ground_cm = self.unit(EntityId(caster)).and_then(|u| u.cast_ground);
+                    self.launch(EntityId(caster), &def, target.map(EntityId), ground_cm);
+                    if self
+                        .unit(EntityId(caster))
+                        .is_some_and(|u| u.caster.activating.is_none())
+                        && let Some(u) = self.unit_mut(EntityId(caster))
+                    {
+                        u.cast_ground = None;
+                    }
                     self.restore_def_scratch(def);
                 }
                 CastEvent::Broken {
@@ -1287,6 +1307,7 @@ impl World {
                 } => {
                     if let Some(u) = self.unit_mut(EntityId(caster)) {
                         u.cast_origin = None;
+                        u.cast_ground = None;
                         u.cast_pushbacks = 0;
                     }
                     let id = self.abilities[ability as usize].id;
@@ -1301,6 +1322,7 @@ impl World {
         for u in &mut self.units {
             if u.caster.activating.is_none() {
                 u.cast_origin = None;
+                u.cast_ground = None;
                 u.cast_pushbacks = 0;
             }
         }
@@ -1830,6 +1852,7 @@ impl World {
                     && let Some(u) = self.unit_mut(who)
                 {
                     u.cast_origin = None;
+                    u.cast_ground = None;
                 }
                 self.move_by(who, dx, dy);
             }
@@ -1873,6 +1896,7 @@ impl World {
                         u.caster.break_off(now, combat::Break::Moved)
                     {
                         u.cast_origin = None;
+                        u.cast_ground = None;
                         u.cast_pushbacks = 0;
                         if was_channel {
                             u.gcd_until = u.gcd_until.min(now);
@@ -1927,6 +1951,7 @@ impl World {
                     u.caster.break_off(now, combat::Break::Moved)
                 {
                     u.cast_origin = None;
+                    u.cast_ground = None;
                     u.cast_pushbacks = 0;
                     if was_channel {
                         u.gcd_until = u.gcd_until.min(now);
@@ -1961,13 +1986,13 @@ impl World {
         if !u.alive() {
             return Err(Refusal::Dead);
         }
-        if u.staggered(self.now) {
+        let def = self.ability(ability).ok_or(Refusal::UnknownAbility)?;
+        if u.staggered(self.now) && !def.flags.useable_while_stunned {
             return Err(Refusal::Staggered);
         }
         if u.blocking {
             return Err(Refusal::Blocking);
         }
-        let def = self.ability(ability).ok_or(Refusal::UnknownAbility)?;
         let idx = slot(self, ability).unwrap();
         if def.on_gcd && self.now < u.gcd_until {
             return Err(Refusal::Gcd);
@@ -2117,6 +2142,28 @@ impl World {
         ability: AbilityId,
         aim: Aim,
     ) -> Result<Option<EntityId>, Refusal> {
+        // A ground-targeted ability is aimed at a point, for heals as for
+        // damage: it must be inside the ability's reach and outside its
+        // minimum range.
+        if let Aim::Ground(pos) = aim {
+            self.check_ready(who, ability)?;
+            let def = self.ability(ability).unwrap();
+            let u = self.unit(who).unwrap();
+            let ground_cm = [
+                (pos[0] * 100.0).round() as i32,
+                (pos[1] * 100.0).round() as i32,
+                (pos[2] * 100.0).round() as i32,
+            ];
+            let d2 = dist2(u.position, ground_cm);
+            let reach = self.reach_of(who, def);
+            if reach > 0 && d2 > (reach as i64).pow(2) {
+                return Err(Refusal::OutOfRange);
+            }
+            if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
+                return Err(Refusal::TooClose);
+            }
+            return Ok(None);
+        }
         // A heal is never aimed: with no reach it goes to the caster, and
         // otherwise to the target asked for (a friendly one: `check` says).
         if self.ability(ability).is_some_and(|d| d.heal.is_some()) {
@@ -2167,20 +2214,7 @@ impl World {
                 Ok(hit)
             }
             Aim::Target(t) => self.check(who, ability, Some(t)).map(|_| Some(t)),
-            Aim::Ground(pos) => {
-                self.check_ready(who, ability)?;
-                let def = self.ability(ability).unwrap();
-                let u = self.unit(who).unwrap();
-                let ground_cm = [
-                    (pos[0] * 100.0).round() as i32,
-                    (pos[1] * 100.0).round() as i32,
-                    (pos[2] * 100.0).round() as i32,
-                ];
-                if def.range > 0 && dist2(u.position, ground_cm) > (def.range as i64).pow(2) {
-                    return Err(Refusal::OutOfRange);
-                }
-                Ok(None)
-            }
+            Aim::Ground(_) => unreachable!("handled above"),
             Aim::None => {
                 let t = self.unit(who).and_then(|u| u.target);
                 self.check(who, ability, t).map(|_| t)
@@ -2263,6 +2297,7 @@ impl World {
             return Err(Refusal::UnknownAbility);
         };
         let mut def = self.take_def_scratch(idx);
+        let mut cast_until;
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
             self.restore_def_scratch(def);
@@ -2286,6 +2321,7 @@ impl World {
         let u = self.unit_mut(who).unwrap();
         let pace = u.pace;
         // The cast first: its own check would see the cooldown as running.
+        cast_until = None;
         if let Some(act) = def.activation {
             if u.caster
                 .start(now, idx, target.map(|t| t.0), act, def.interruptible, pace)
@@ -2295,7 +2331,9 @@ impl World {
                 return Err(Refusal::Busy);
             }
             u.cast_origin = Some(u.position);
+            u.cast_ground = ground_cm;
             u.cast_pushbacks = 0;
+            cast_until = u.caster.activating.map(|a| a.ends);
         }
         u.resource.spend(cost);
         if def.on_gcd {
@@ -2354,6 +2392,21 @@ impl World {
         }
         if def.activation.is_none() {
             self.launch(who, &def, target, ground_cm);
+        }
+        if let Some(until) = cast_until
+            && let Some(center) = self.ground_center_of(who, &def, target, ground_cm)
+        {
+            let radius_cm = match def.aoe {
+                AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                _ => def.ground_reticule_cm,
+            };
+            self.events.push(Event::Telegraph {
+                by: who,
+                ability,
+                center,
+                radius_cm,
+                until,
+            });
         }
         self.restore_def_scratch(def);
         Ok(())
@@ -2533,8 +2586,16 @@ impl World {
             return;
         };
         let me_pos = self.units[me_idx].position;
-        let me_hostile = self.units[me_idx].hostile;
+        let me_alignment = self.units[me_idx].alignment;
         let me_facing_deg = self.units[me_idx].facing_deg;
+        let allied = def.heal.is_some() || matches!(def.target_rule, TargetRule::Friendly);
+        let valid = |u: &Unit| {
+            if allied {
+                !me_alignment.opposes(u.alignment) && u.alignment != Alignment::Crowd
+            } else {
+                me_alignment.opposes(u.alignment)
+            }
+        };
         let primary_pos = primary.and_then(|t| self.unit(t)).map(|u| u.position);
         match def.aoe {
             AoE::None => {
@@ -2551,7 +2612,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if u.alive() && u.hostile != me_hostile {
+                    if u.alive() && valid(u) {
                         let d2 = dist2(u.position, center);
                         if d2 <= r2 {
                             list.push((d2, u.id));
@@ -2574,7 +2635,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if u.alive() && u.hostile != me_hostile {
+                    if u.alive() && valid(u) {
                         let d2 = dist2(u.position, center);
                         if d2 <= r2 {
                             list.push((d2, u.id));
@@ -2607,7 +2668,7 @@ impl World {
                 let list = &mut self.scratch.aoe_candidates;
                 list.clear();
                 for u in &self.units {
-                    if !u.alive() || u.hostile == me_hostile {
+                    if !u.alive() || !valid(u) {
                         continue;
                     }
                     let ox = (u.position[0] - me_pos[0]) as i64;
@@ -2656,7 +2717,7 @@ impl World {
             let interval = if def.ground_interval_ms > 0 {
                 def.ground_interval_ms.max(TICK)
             } else {
-                1_000
+                def.ground_duration_ms.max(TICK)
             };
             let (tick_amount, is_heal) = if let Some(p) = def.periodic {
                 (p.tick_amount, p.is_heal)
@@ -2732,7 +2793,7 @@ impl World {
             self.ground_zones.push(zone);
             return;
         }
-        if def.aoe != AoE::None && def.heal.is_none() {
+        if def.aoe != AoE::None {
             self.collect_aoe_targets_into(by, def, target, ground_cm);
             if self.scratch.aoe_targets.is_empty() {
                 if def.builds > 0

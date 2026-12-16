@@ -798,7 +798,7 @@ pub fn definition(
             .meta
             .tick_interval_ms
             .filter(|&t| t > 0)
-            .map_or(1_000, |t| t as u64);
+            .unwrap_or(0) as u64;
     }
     def.cooldown = u64::from(a.cooldown_ms().unwrap_or(0));
     // Force and the class resource both live in the sim's one pool.

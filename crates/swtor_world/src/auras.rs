@@ -637,8 +637,8 @@ pub fn meta_of(action: &known::Action) -> Option<sim::aura::MetaMod> {
 }
 
 /// How far a guardian may be from its ally for Guard to take its share, cm:
-/// the 1.6 (16 m) of its records' range checks.
-pub const GUARD_RANGE_CM: i32 = 1_600;
+/// SWTOR's Guard reach is 15 m.
+pub const GUARD_RANGE_CM: i32 = 1_500;
 
 /// A conditional stat change (`ApplyConditionalStatMod`,
 /// `ApplyConditionalMetaStatMod`): the stat, its amount, the tag the other
@@ -983,6 +983,8 @@ impl Build<'_> {
                         out.push((to, Deed::Remove(aura)));
                     } else if !action.tags.is_empty() {
                         out.push((to, Deed::RemoveTagged(action.tags.clone())));
+                    } else {
+                        out.push((to, Deed::Cleanse(Vec::new())));
                     }
                 }
                 effect::ACTION_MODIFY_CHARGES => {
@@ -1679,6 +1681,8 @@ pub fn deeds_on_land(
             Deed::When { then, .. } => kept(then),
             Deed::Remove(_)
             | Deed::RemoveTagged(_)
+            | Deed::Cleanse(_)
+            | Deed::BreakCrowdControl
             | Deed::Charges { .. }
             | Deed::Cooldown(..)
             | Deed::CooldownShare(..)
@@ -1690,6 +1694,16 @@ pub fn deeds_on_land(
         }
     }
     out.retain(|(_, d)| kept(d));
+    if a.numbers.useable_while_stunned
+        && out.iter().any(|(_, d)| {
+            matches!(
+                d,
+                Deed::RemoveSelf | Deed::RemoveTagged(_) | Deed::Cleanse(_)
+            )
+        })
+    {
+        out.push((Whom::Source, Deed::BreakCrowdControl));
+    }
     out
 }
 

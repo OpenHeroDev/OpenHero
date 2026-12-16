@@ -1290,6 +1290,107 @@ fn aoe_sphere_and_ground_circle_hit_multiple_targets() {
 }
 
 #[test]
+fn aoe_heal_hits_multiple_allies() {
+    let mut w = world();
+    let ally = EntityId(3);
+    let mut a = Unit::new(ally, 100_000, [150, 0, 0], false);
+    a.hp = 20_000;
+    a.stats.defence = 0;
+    w.units.push(a);
+    w.unit_mut(ME).unwrap().hp = 40_000;
+    w.unit_mut(ME).unwrap().target = Some(ally);
+    let mut heal = AbilityDef::instant(ability("t.aoeheal"), 0, 3_000);
+    heal.target_rule = TargetRule::Friendly;
+    heal.aoe = AoE::Sphere {
+        radius_cm: 500,
+        max_targets: 8,
+    };
+    heal.heal = Some(Heal {
+        coefficient: 0.0,
+        standard_health: 100_000.0,
+        share: (0.1, 0.1),
+    });
+    w.abilities.push(heal);
+    let ev = use_(&mut w, "t.aoeheal");
+    let healed: Vec<EntityId> = ev
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Healed { on, .. } => Some(on),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        healed.contains(&ally) && healed.contains(&ME),
+        "both allies healed: {healed:?}"
+    );
+    assert!(w.unit(ally).unwrap().hp > 20_000);
+    assert!(w.unit(ME).unwrap().hp > 40_000);
+}
+
+#[test]
+fn ground_aoe_enforces_min_range() {
+    let mut w = world();
+    let mut mortar = AbilityDef::instant(ability("t.mortar"), 2_000, 3_000);
+    mortar.target_rule = TargetRule::GroundAoE;
+    mortar.aoe = AoE::GroundCircle {
+        radius_cm: 600,
+        max_targets: 8,
+    };
+    mortar.min_range = 500;
+    mortar.on_gcd = false;
+    w.abilities.push(mortar);
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([1.0, 0.0, 0.0])),
+        Err(Refusal::TooClose)
+    );
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([40.0, 0.0, 0.0])),
+        Err(Refusal::OutOfRange)
+    );
+    assert_eq!(
+        w.check_aim(ME, ability("t.mortar"), Aim::Ground([10.0, 0.0, 0.0])),
+        Ok(None)
+    );
+}
+
+#[test]
+fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
+    let mut w = world();
+    let mut cast = AbilityDef::instant(ability("t.quake"), 0, 3_000);
+    cast.target_rule = TargetRule::GroundAoE;
+    cast.aoe = AoE::GroundCircle {
+        radius_cm: 400,
+        max_targets: 8,
+    };
+    cast.activation = Some(Activation::Cast { ms: 2_000 });
+    cast.on_gcd = false;
+    w.abilities.push(cast);
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability: ability("t.quake"),
+            aim: Aim::Ground([0.0, 0.0, 0.0]),
+        },
+    )]);
+    let tele = w.events.iter().find_map(|e| match *e {
+        Event::Telegraph {
+            by,
+            ability: id,
+            center,
+            radius_cm,
+            until,
+        } => Some((by, id, center, radius_cm, until)),
+        _ => None,
+    });
+    let (by, id, center, radius_cm, until) = tele.expect("telegraph emitted");
+    assert_eq!(by, FOE);
+    assert_eq!(id, ability("t.quake"));
+    assert_eq!(center, [0, 0, 0]);
+    assert_eq!(radius_cm, 400);
+    assert_eq!(until, w.now + 2_000);
+}
+
+#[test]
 fn channel_survives_small_settle_step_and_breaks_on_jump_releasing_gcd() {
     let mut w = world();
     let mut chan = AbilityDef::instant(ability("t.chan"), 1_000, 3_000);

@@ -65,6 +65,15 @@ pub struct Absorb {
     pub force_tech: bool,
 }
 
+/// The kind of debuff a cleanse removes (`CleanseKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanseKind {
+    Physical,
+    Tech,
+    Force,
+    Mental,
+}
+
 /// One buff or debuff, as its effect record sets it up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuraDef {
@@ -151,6 +160,9 @@ pub struct AuraDef {
     /// Whose applications share its stacks, and what the stack limit
     /// counts (`effStackLimitIs*`).
     pub stacking: Stacking,
+    /// Which debuff category a cleanse removes this aura as; `None` for a
+    /// buff or an untyped debuff.
+    pub cleanse_kind: Option<CleanseKind>,
 }
 
 /// Whether a knockback knocks its target down (`cbtKnockdown_*`). The
@@ -482,6 +494,12 @@ pub enum Deed {
     /// Does `then` only when every check holds at the moment it runs
     /// (a land deed whose record's conditions depend on the moment).
     When { checks: Vec<Check>, then: Box<Deed> },
+    /// Removes matching debuffs from the target; an empty list removes every
+    /// debuff.
+    Cleanse(Vec<CleanseKind>),
+    /// Breaks the target out of any stun, root, knockdown or stagger and
+    /// drains its Resolve bar.
+    BreakCrowdControl,
 }
 
 /// One of an aura's reactions: when it runs, what it checks, whom its
@@ -582,6 +600,7 @@ impl AuraDef {
             ignore_alacrity: false,
             knockdown: Knockdown::Never,
             stacking: Stacking::default(),
+            cleanse_kind: None,
         }
     }
 
@@ -709,6 +728,27 @@ impl World {
             .is_some_and(|u| self.now < u.resolve_immune_until)
     }
 
+    /// The total stacks of `def` counted toward its limit: its own stacks on
+    /// `on` (or per caster, or across all targets), or every aura carrying one
+    /// of its stacking tags.
+    fn aura_stack_total(&self, def: &AuraDef, on: EntityId, by: EntityId, now: Ms) -> u32 {
+        let st = &def.stacking;
+        self.auras
+            .iter()
+            .filter(|a| a.ends > now)
+            .filter(|a| {
+                if st.by_tag && !st.tags.is_empty() {
+                    a.def.tags.iter().any(|t| st.tags.contains(t))
+                } else {
+                    a.def.id == def.id
+                }
+            })
+            .filter(|a| !st.by_caster || a.source == by)
+            .filter(|a| st.multi_target || a.target == on)
+            .map(|a| a.stacks)
+            .sum()
+    }
+
     /// Puts `def` on `on`, from `by`: refreshed and stacked when `by`'s copy
     /// is already there.
     pub fn apply_aura(&mut self, by: EntityId, on: EntityId, def: &AuraDef) {
@@ -809,14 +849,21 @@ impl World {
             }
         }
         let initial_charges = def.charges.map_or(0, |(initial, _)| initial);
-        let existing = self
-            .auras
-            .iter_mut()
-            .position(|a| a.def.id == def.id && a.target == on && a.source == by);
+        let total_before = self.aura_stack_total(def, on, by, now);
+        let existing = self.auras.iter().position(|a| {
+            a.def.id == def.id
+                && a.target == on
+                && a.ends > now
+                && (!def.stacking.by_caster || a.source == by)
+        });
         let stacks = match existing {
             Some(i) => {
                 let a = &mut self.auras[i];
-                a.stacks = (a.stacks + 1).min(def.max_stacks.max(1));
+                let cap = def.max_stacks.max(1);
+                if total_before < cap {
+                    a.stacks = (a.stacks + 1).min(cap);
+                }
+                a.source = by;
                 a.ends = ends;
                 if let Some(ab) = def.absorb {
                     a.absorb_left = ab.amount;

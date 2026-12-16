@@ -491,6 +491,7 @@ fn main() {
             creator::update,
             interact,
             aim,
+            ground_aim,
         )
             .chain()
             .in_set(Stage::Input),
