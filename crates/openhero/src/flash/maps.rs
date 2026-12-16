@@ -12,6 +12,132 @@ pub(crate) struct AreaMapCache {
     /// The abilities the World Map's footer names (`abl.…`), with their
     /// names and icons from the install.
     pub(super) abilities: Vec<(String, flash_hud::game::Ability)>,
+    /// The pages' minimap tiles ([`swtor_world::minimap::MiniTiles`]).
+    pub(super) mini_tiles: MiniTileStore,
+}
+
+/// The minimap tiles of an area's pages: each tile's file as the install
+/// holds it (about 32 KB a tile), decoded when the minimap first needs it.
+/// Tython's 26 pages hold about 115 tiles.
+#[derive(Default)]
+pub(crate) struct MiniTileStore {
+    /// By page index, column and row.
+    bytes: std::collections::HashMap<(usize, u32, u32), Vec<u8>>,
+    /// The tiles decoded so far, cleared when it holds more than
+    /// [`MINI_TILES_DECODED`].
+    decoded: std::sync::Mutex<
+        std::collections::HashMap<(usize, u32, u32), std::sync::Arc<flash_hud::game::Image>>,
+    >,
+}
+
+/// How many decoded minimap tiles to keep (256 KB each). The minimap at its
+/// widest shows parts of four to nine tiles.
+const MINI_TILES_DECODED: usize = 36;
+
+impl MiniTileStore {
+    /// Reads every tile of every page in `maps`.
+    pub(super) fn read(install: &tor_vfs::Install, maps: &swtor_world::minimap::AreaMaps) -> Self {
+        let mut bytes = std::collections::HashMap::new();
+        for (i, page) in maps.pages.iter().enumerate() {
+            let Some(mini) = &page.mini else { continue };
+            for x in 0..mini.columns {
+                for z in 0..mini.rows {
+                    if let Some(Ok(b)) = install.read(&mini.path(x, z)) {
+                        bytes.insert((i, x, z), b.into_owned());
+                    }
+                }
+            }
+        }
+        Self {
+            bytes,
+            decoded: Default::default(),
+        }
+    }
+
+    fn tile(&self, page: usize, x: u32, z: u32) -> Option<std::sync::Arc<flash_hud::game::Image>> {
+        let key = (page, x, z);
+        let mut decoded = self.decoded.lock().ok()?;
+        if let Some(t) = decoded.get(&key) {
+            return Some(t.clone());
+        }
+        let d = fmt_swtor::dds::read(self.bytes.get(&key)?).ok()?;
+        let image = std::sync::Arc::new(flash_hud::game::Image {
+            width: d.width,
+            height: d.height,
+            rgba: d.rgba,
+        });
+        if decoded.len() >= MINI_TILES_DECODED {
+            decoded.clear();
+        }
+        decoded.insert(key, image.clone());
+        Some(image)
+    }
+}
+
+/// The minimap tiles around one point, decoded, for [`render_minimap`].
+pub(super) struct MiniWindow {
+    /// The grid's minimum corner and one tile's size, in metres (x, z).
+    min_xz: [f32; 2],
+    tile_m: [f32; 2],
+    /// Pixels along one side of a tile.
+    tile_px: u32,
+    /// The first column and row held, and how many of each.
+    x0: i32,
+    z0: i32,
+    columns: i32,
+    rows: i32,
+    tiles: Vec<Option<std::sync::Arc<flash_hud::game::Image>>>,
+}
+
+impl MiniWindow {
+    /// The texel at grid pixel (`gx`, `gz`), counted from the grid's minimum
+    /// corner; `None` off the grid or on a missing tile.
+    fn texel(&self, gx: i32, gz: i32) -> Option<[u8; 4]> {
+        let side = self.tile_px as i32;
+        let (tx, tz) = (gx.div_euclid(side), gz.div_euclid(side));
+        let (cx, cz) = (tx - self.x0, tz - self.z0);
+        if cx < 0 || cz < 0 || cx >= self.columns || cz >= self.rows {
+            return None;
+        }
+        let tile = self.tiles[(cz * self.columns + cx) as usize].as_ref()?;
+        let (lx, lz) = (gx.rem_euclid(side) as u32, gz.rem_euclid(side) as u32);
+        if lx >= tile.width || lz >= tile.height {
+            return None;
+        }
+        let i = ((lz * tile.width + lx) * 4) as usize;
+        tile.rgba.get(i..i + 4).map(|p| [p[0], p[1], p[2], p[3]])
+    }
+
+    /// The tiles' colour at world point (`wx`, `wz`) metres, filtered
+    /// between the four nearest texels; `None` where no tile lies.
+    fn sample(&self, wx: f32, wz: f32) -> Option<[u8; 4]> {
+        let side = self.tile_px as f32;
+        let fx = (wx - self.min_xz[0]) / self.tile_m[0] * side - 0.5;
+        let fz = (wz - self.min_xz[1]) / self.tile_m[1] * side - 0.5;
+        let (x0, z0) = (fx.floor() as i32, fz.floor() as i32);
+        let (tx, tz) = (fx - fx.floor(), fz - fz.floor());
+        let p00 = self.texel(x0, z0);
+        let p10 = self.texel(x0 + 1, z0);
+        let p01 = self.texel(x0, z0 + 1);
+        let p11 = self.texel(x0 + 1, z0 + 1);
+        match (p00, p10, p01, p11) {
+            (Some(a), Some(b), Some(c), Some(d)) => {
+                let mut out = [0u8; 4];
+                for k in 0..4 {
+                    let top = f32::from(a[k]) * (1.0 - tx) + f32::from(b[k]) * tx;
+                    let bot = f32::from(c[k]) * (1.0 - tx) + f32::from(d[k]) * tx;
+                    out[k] = (top * (1.0 - tz) + bot * tz).round().clamp(0.0, 255.0) as u8;
+                }
+                Some(out)
+            }
+            // At a missing tile's edge, the nearest texel.
+            _ => {
+                let near = (fx + 0.5).floor() as i32;
+                let near_z = (fz + 0.5).floor() as i32;
+                self.texel(near, near_z)
+            }
+        }
+    }
 }
 
 /// The abilities `WorldMapAbilityUnlockContainer` lists by name: Quick
@@ -78,6 +204,42 @@ fn read_map_window_abilities(
 }
 
 impl AreaMapCache {
+    /// Page `page`'s minimap tiles within `range` metres of `centre`,
+    /// decoded. `None` when the page has no tiles.
+    pub(super) fn mini_window(&self, page: usize, centre: Vec3, range: f32) -> Option<MiniWindow> {
+        let mini = self.maps.pages.get(page)?.mini.as_ref()?;
+        let tile_m = mini.tile_size();
+        if tile_m[0] <= 0.0 || tile_m[1] <= 0.0 {
+            return None;
+        }
+        let cell = |w: f32, lo: f32, size: f32| ((w - lo) / size).floor() as i32;
+        let x0 = cell(centre.x - range, mini.min_xz[0], tile_m[0]).max(0);
+        let x1 = cell(centre.x + range, mini.min_xz[0], tile_m[0]).min(mini.columns as i32 - 1);
+        let z0 = cell(centre.z - range, mini.min_xz[1], tile_m[1]).max(0);
+        let z1 = cell(centre.z + range, mini.min_xz[1], tile_m[1]).min(mini.rows as i32 - 1);
+        if x1 < x0 || z1 < z0 {
+            return None;
+        }
+        let (columns, rows) = (x1 - x0 + 1, z1 - z0 + 1);
+        let mut tiles = Vec::with_capacity((columns * rows) as usize);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                tiles.push(self.mini_tiles.tile(page, x as u32, z as u32));
+            }
+        }
+        let tile_px = tiles.iter().flatten().map(|t| t.width).next()?;
+        Some(MiniWindow {
+            min_xz: mini.min_xz,
+            tile_m,
+            tile_px,
+            x0,
+            z0,
+            columns,
+            rows,
+            tiles,
+        })
+    }
+
     /// The page's texture and its world bounds (metres, x and z).
     pub(super) fn page(&self, page: usize) -> Option<MapPageView<'_>> {
         let p = self.maps.pages.get(page)?;
@@ -198,11 +360,19 @@ pub(super) fn load_area_map_cache(
             );
             let notes = swtor_world::map_notes::load(install, gom, area_id);
             info!("map notes: {}", notes.len());
+            let mini_tiles = MiniTileStore::read(install, &maps);
+            info!(
+                "minimap: {} tiles over {} of {} pages",
+                mini_tiles.bytes.len(),
+                maps.pages.iter().filter(|p| p.mini.is_some()).count(),
+                maps.pages.len()
+            );
             return Some(AreaMapCache {
                 maps,
                 images,
                 notes,
                 abilities: map_window_abilities(install, gom),
+                mini_tiles,
             });
         }
     }
@@ -257,6 +427,7 @@ pub(super) fn load_area_map_cache(
                             trigger_names: vec![],
                             has_parent: false,
                             display_name: None,
+                            mini: None,
                         }],
                         triggers: vec![],
                     },
@@ -267,6 +438,7 @@ pub(super) fn load_area_map_cache(
                     })],
                     notes: swtor_world::map_notes::load(install, gom, area_id),
                     abilities: map_window_abilities(install, gom),
+                    mini_tiles: MiniTileStore::default(),
                 });
             }
         }
@@ -372,13 +544,15 @@ pub(super) fn render_area_worldmap(cached: &MapPageView<'_>, out: u32) -> flash_
     }
 }
 
-/// The HUD minimap's picture (`img://rtt_minimap`): the page's map around
-/// the player, `range` metres to each edge, north (-z) up. The HUD draws
-/// the player's arrow at the centre and the map's icons on top, from
-/// `setMinimapBounds` and `setPlayerPosition`. Off the page, or with no
-/// page, the ground is the HUD's dark blue.
+/// The HUD minimap's picture (`img://rtt_minimap`): the map around the
+/// player, `range` metres to each edge, north (-z) up. The page's minimap
+/// tiles draw it where they lie (`mini`), and the page's coarser world-map
+/// texture elsewhere. The HUD draws the player's arrow at the centre and the
+/// map's icons on top, from `setMinimapBounds` and `setPlayerPosition`. Off
+/// the page, or with no page, the ground is the HUD's dark blue.
 pub(super) fn render_minimap(
     page: Option<&MapPageView<'_>>,
+    mini: Option<&MiniWindow>,
     player_feet: Vec3,
     range: f32,
 ) -> flash_hud::game::Image {
@@ -391,13 +565,15 @@ pub(super) fn render_minimap(
         for x in 0..size {
             let wx = player_feet.x + ((x as f32 + 0.5 - half) / half) * range;
             let i = ((y * size + x) * 4) as usize;
-            let colour = page.and_then(|p| {
-                let u = (wx - p.min_xz[0]) / (p.max_xz[0] - p.min_xz[0]).max(1e-3);
-                let v = (wz - p.min_xz[1]) / (p.max_xz[1] - p.min_xz[1]).max(1e-3);
-                ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then(|| {
-                    let w = p.image.width.max(1) as f32;
-                    let h = p.image.height.max(1) as f32;
-                    sample_bilinear(p.image, u * (w - 1.0), v * (h - 1.0))
+            let colour = mini.and_then(|m| m.sample(wx, wz)).or_else(|| {
+                page.and_then(|p| {
+                    let u = (wx - p.min_xz[0]) / (p.max_xz[0] - p.min_xz[0]).max(1e-3);
+                    let v = (wz - p.min_xz[1]) / (p.max_xz[1] - p.min_xz[1]).max(1e-3);
+                    ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then(|| {
+                        let w = p.image.width.max(1) as f32;
+                        let h = p.image.height.max(1) as f32;
+                        sample_bilinear(p.image, u * (w - 1.0), v * (h - 1.0))
+                    })
                 })
             });
             // The map's see-through parts (outside its rooms) show the

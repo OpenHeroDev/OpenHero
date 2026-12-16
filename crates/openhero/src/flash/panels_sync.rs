@@ -1181,7 +1181,12 @@ pub(super) fn sync_panels(
             .as_ref()
             .zip(overlay.map_page)
             .and_then(|(cached, i)| cached.page(i));
-        let image = render_minimap(page.as_ref(), player_feet, range);
+        let mini = overlay
+            .area_map
+            .as_ref()
+            .zip(overlay.map_page)
+            .and_then(|(cached, i)| cached.mini_window(i, player_feet, range));
+        let image = render_minimap(page.as_ref(), mini.as_ref(), player_feet, range);
         overlay.thread.set_dynamic_image("img://rtt_minimap", image);
         // The minimap's own rectangle (`MapDataProvider.setMiniMapBounds`).
         overlay.thread.invoke(

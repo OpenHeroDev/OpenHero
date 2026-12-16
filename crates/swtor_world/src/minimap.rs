@@ -23,6 +23,20 @@
 //!   `map_int_jedi_temple_fl01` boxes show `map_int_jedi_temple_floor01`, and
 //!   one box the size of the planet, `map_tython_overworld`, shows
 //!   `map_overworld`. A page also names its parent; the top page has none.
+//! - **Minimap tiles** are separate from the page texture, and much sharper.
+//!   A page's `mapPageMiniMinCoord` / `mapPageMiniMaxCoord` (game units)
+//!   give a rectangle that the files
+//!   `/resources/world/areas/<area id>/minimaps/<mapName>_<x>_<z>_r.dds`
+//!   cover in an even grid: `<x>` (two digits from `00`) counts tiles along
+//!   +x and `<z>` along +z from the rectangle's minimum corner. Each tile is
+//!   256 by 256 pixels, its u following +x and its v following +z, as on the
+//!   page texture. On Tython the overworld rectangle is 160 by 288 units
+//!   under 5 by 9 tiles (32 units, 1.25 m a pixel), and interiors use 16
+//!   units a tile (0.625 m a pixel); the page textures there are 2.6 m a
+//!   pixel and coarser. Brightness correlation between the tiles and the page
+//!   texture over the same ground picks this layout out of every flip and
+//!   order (`minimap_tiles_probe --orient`). A page flagged
+//!   `mapUseParentMinimaps` draws its parent's tiles.
 
 use fmt_swtor::area::{Prop, read_area, read_room};
 use fmt_swtor::gom::known::{WorldAreaMeta, map_name_hash};
@@ -59,6 +73,79 @@ pub struct Page {
     /// overworld, "Masters' Retreat" for an interior. Line breaks the table
     /// writes as `<br>` are joined with " - ".
     pub display_name: Option<String>,
+    /// The page's minimap tiles, when the install has them.
+    pub mini: Option<MiniTiles>,
+}
+
+/// A page's minimap tiles: an even grid over the page's minimap rectangle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniTiles {
+    /// The tiles' path up to the grid numbers:
+    /// `/resources/world/areas/<area id>/minimaps/<mapName>`.
+    pub stem: String,
+    /// The rectangle the grid covers, in metres (x, z).
+    pub min_xz: [f32; 2],
+    pub max_xz: [f32; 2],
+    /// Tiles along x and along z.
+    pub columns: u32,
+    pub rows: u32,
+}
+
+impl MiniTiles {
+    /// The tile at column `x` and row `z`.
+    pub fn path(&self, x: u32, z: u32) -> String {
+        format!("{}_{x:02}_{z:02}_r.dds", self.stem)
+    }
+
+    /// One tile's size in metres (x, z).
+    pub fn tile_size(&self) -> [f32; 2] {
+        [
+            (self.max_xz[0] - self.min_xz[0]) / self.columns.max(1) as f32,
+            (self.max_xz[1] - self.min_xz[1]) / self.rows.max(1) as f32,
+        ]
+    }
+
+    /// Finds the grid the install holds for page `name` of `area_id` over
+    /// the rectangle `min..max` (game units). `None` when no tile exists or
+    /// the rectangle is empty.
+    pub fn find(
+        install: &tor_vfs::Install,
+        area_id: u64,
+        name: &str,
+        min: [f32; 3],
+        max: [f32; 3],
+    ) -> Option<MiniTiles> {
+        if max[0] - min[0] < 1e-3 || max[2] - min[2] < 1e-3 {
+            return None;
+        }
+        let stem = format!(
+            "/resources/world/areas/{area_id}/minimaps/{}",
+            name.to_ascii_lowercase()
+        );
+        let mut tiles = MiniTiles {
+            stem,
+            min_xz: [min[0] * GR2_TO_METRES, min[2] * GR2_TO_METRES],
+            max_xz: [max[0] * GR2_TO_METRES, max[2] * GR2_TO_METRES],
+            columns: 0,
+            rows: 0,
+        };
+        // The numbers have two digits. A column with no tile past the last
+        // one found ends the search, as the grid has no gaps that wide.
+        for x in 0..100u32 {
+            let mut any = false;
+            for z in 0..100u32 {
+                if install.locate(&tiles.path(x, z)).is_some() {
+                    any = true;
+                    tiles.columns = tiles.columns.max(x + 1);
+                    tiles.rows = tiles.rows.max(z + 1);
+                }
+            }
+            if !any && x >= tiles.columns + 2 {
+                break;
+            }
+        }
+        (tiles.columns > 0).then_some(tiles)
+    }
 }
 
 /// The `str.sys.worldmap` table (English), by entry id.
@@ -174,11 +261,30 @@ impl AreaMaps {
                     trigger_names: p.triggers.clone(),
                     has_parent: p.parent.is_some_and(|parent| Some(parent) != p.id),
                     display_name: p.name_string.and_then(|id| names.get(&id).cloned()),
+                    mini: p.mini_min_coord.zip(p.mini_max_coord).and_then(|(lo, hi)| {
+                        MiniTiles::find(install, area_id, &p.map_name, lo, hi)
+                    }),
                 })
             })
             .collect();
         if pages.is_empty() {
             return None;
+        }
+        // A page that says so draws its parent's minimap tiles.
+        let mut pages = pages;
+        for p in meta.pages.iter().filter(|p| p.use_parent_minimaps) {
+            let parent = p.parent.and_then(|id| {
+                meta.pages
+                    .iter()
+                    .find(|q| q.id == Some(id))
+                    .and_then(|q| pages.iter().find(|pg| pg.name == q.map_name))
+                    .and_then(|pg| pg.mini.clone())
+            });
+            if let Some(mini) = parent
+                && let Some(page) = pages.iter_mut().find(|pg| pg.name == p.map_name)
+            {
+                page.mini = Some(mini);
+            }
         }
         let triggers = read_triggers(install, area_id, &pages);
         Some(AreaMaps { pages, triggers })
@@ -299,7 +405,26 @@ mod tests {
             trigger_names: vec![],
             has_parent: name != "world",
             display_name: None,
+            mini: None,
         }
+    }
+
+    #[test]
+    fn minimap_tiles_split_their_rectangle_evenly() {
+        // Tython's overworld: 160 by 288 game units under 5 by 9 tiles.
+        let tiles = MiniTiles {
+            stem: "/resources/world/areas/4611686019869492753/minimaps/map_overworld".into(),
+            min_xz: [-1051.144, -1618.568],
+            max_xz: [548.856, 1261.432],
+            columns: 5,
+            rows: 9,
+        };
+        let [w, d] = tiles.tile_size();
+        assert!((w - 320.0).abs() < 1e-2 && (d - 320.0).abs() < 1e-2);
+        assert_eq!(
+            tiles.path(4, 8),
+            "/resources/world/areas/4611686019869492753/minimaps/map_overworld_04_08_r.dds"
+        );
     }
 
     #[test]

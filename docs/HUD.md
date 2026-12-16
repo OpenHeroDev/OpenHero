@@ -457,3 +457,43 @@ nameplate showed. The name is the NPC record's string (`str.npc`), read for
 each creature spawner with the area's conversations; a placeable gets none.
 `Nameplate.setTextColor(r, g, b, a)` (0 to 1) colours the name and bars: red
 for an enemy, green otherwise.
+
+## The minimap
+
+The minimap is the `Map` window. It holds a round `MapContainer` that draws the
+picture `img://rtt_minimap` (256 by 256 pixels) and places the map's icons on
+top of it. The map itself does not turn. Only the player's arrow turns, from
+`setPlayerRotationY`.
+
+### Its picture
+
+Each map page names a minimap rectangle of its own (`mapPageMiniMinCoord` and
+`mapPageMiniMaxCoord`, in game units of 10 metres). The install covers that
+rectangle with an even grid of minimap tiles, separate from the page's
+world-map texture:
+
+- A tile's path is `/resources/world/areas/<area id>/minimaps/<mapName>_<x>_<z>_r.dds`.
+  `<x>` and `<z>` have two digits and count from `00`.
+- `<x>` counts tiles along +x and `<z>` along +z, from the rectangle's
+  minimum corner. Inside a tile, u follows +x and v follows +z, as on the
+  page texture.
+- Each tile is 256 by 256 pixels.
+- A tile's size is the rectangle divided by the tile count. On Tython the
+  overworld rectangle is 160 by 288 units under 5 by 9 tiles, so a tile is 32
+  units (320 metres) and a pixel is 1.25 metres. Interiors use 16 units a
+  tile, so a pixel is 0.625 metres. The overworld's world-map texture is 2.6
+  metres a pixel.
+- A page flagged `mapUseParentMinimaps` draws its parent page's tiles.
+
+The layout was checked by comparing brightness between the tiles and the
+world-map texture over the same ground, under every combination of tile
+order and flip. The layout above scored highest on every page tried
+(correlation 0.66 on `map_int_jedi_temple_floor01` and 0.56 on
+`map_forge_knight`). `swtor_world`'s example `minimap_tiles_probe` prints
+every page's rectangles and tiles, and runs the comparison with
+`--orient <mapName>`.
+
+OpenHero draws the minimap from the tiles where they lie and from the page's
+world-map texture elsewhere. How far the game's minimap reaches at each zoom
+is not in the game's data, so the range (40 metres from the centre to the
+edge, divided by the zoom) is still an estimate.

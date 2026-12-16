@@ -2183,6 +2183,9 @@ pub fn map_name_hash(name: &str) -> u64 {
     h
 }
 pub const MAP_PAGE_MINI_MIN_COORD: u64 = 0x4000_0004_0ccc_4257;
+/// `mapUseParentMinimaps`: the page draws its minimap from its parent page's
+/// minimap tiles rather than its own.
+pub const MAP_USE_PARENT_MINIMAPS: u64 = 0x4000_0012_7546_bf48;
 pub const MAP_MOUNT_ALLOWED: u64 = 0x4000_0010_7abb_7447;
 pub const MAP_IS_HEROIC: u64 = 0x4000_001c_eea5_de83;
 
@@ -2194,6 +2197,8 @@ pub struct MapPage {
     pub max_coord: Option<[f32; 3]>,
     pub mini_min_coord: Option<[f32; 3]>,
     pub mini_max_coord: Option<[f32; 3]>,
+    /// [`MAP_USE_PARENT_MINIMAPS`].
+    pub use_parent_minimaps: bool,
     /// [`MAP_PAGE_ID`].
     pub id: Option<u64>,
     /// [`MAP_PAGE_PARENT`].
@@ -2254,6 +2259,9 @@ impl WorldAreaMeta {
                                 }
                                 (MAP_PAGE_MINI_MAX_COORD, Value::Vec3(v)) => {
                                     page.mini_max_coord = Some(*v)
+                                }
+                                (MAP_USE_PARENT_MINIMAPS, Value::Bool(b)) => {
+                                    page.use_parent_minimaps = *b
                                 }
                                 (MAP_PAGE_ID, Value::Int(v)) => page.id = Some(*v as u64),
                                 (MAP_PAGE_PARENT, Value::Int(v)) => page.parent = Some(*v as u64),
