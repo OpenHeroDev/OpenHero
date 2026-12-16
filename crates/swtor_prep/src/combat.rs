@@ -386,148 +386,8 @@ impl Caster {
 }
 
 // ---------------------------------------------------------------------
-// Threat, taunts and guarding
+// Guarding (threat itself is the sim's, `sim::World::record_damage_threat`)
 // ---------------------------------------------------------------------
-
-/// How much threat each thing makes, in percent of the hundredths dealt
-/// or healed. Placeholders. [verify]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThreatRules {
-    pub per_damage: i64,
-    /// Healing's threat, which SWTOR splits among the enemies fighting the
-    /// one healed; here it goes to every table the healed one is on.
-    pub per_heal: i64,
-    /// A tank's stance multiplies its threat.
-    pub tank_stance: i64,
-    /// A new attacker takes the enemy's attention only past this share of
-    /// the current target's threat (SWTOR's 110% rule [verify]).
-    pub switch_at: i64,
-    /// A guarded character makes this share of its normal threat.
-    pub guarded: i64,
-}
-
-impl Default for ThreatRules {
-    fn default() -> ThreatRules {
-        ThreatRules {
-            per_damage: 100,
-            per_heal: 50,
-            tank_stance: 250,
-            switch_at: 110,
-            guarded: 75,
-        }
-    }
-}
-
-/// One enemy's threat table.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Threat {
-    /// (character, threat).
-    pub table: Vec<(Id, i64)>,
-    /// Whom it attacks now.
-    pub target: Option<Id>,
-    /// A taunt: whom it must attack, until when.
-    pub forced: Option<(Id, Ms)>,
-}
-
-impl Threat {
-    fn entry(&mut self, who: Id) -> &mut i64 {
-        if let Some(i) = self.table.iter().position(|(id, _)| *id == who) {
-            &mut self.table[i].1
-        } else {
-            self.table.push((who, 0));
-            &mut self.table.last_mut().unwrap().1
-        }
-    }
-
-    pub fn of(&self, who: Id) -> i64 {
-        self.table
-            .iter()
-            .find(|(id, _)| *id == who)
-            .map_or(0, |(_, t)| *t)
-    }
-
-    /// Adds `amount` of threat (already worked out).
-    pub fn add(&mut self, who: Id, amount: i64) {
-        *self.entry(who) += amount.max(0);
-    }
-
-    /// Threat for dealing `damage` (hundredths), with the dealer's stance
-    /// and guard.
-    pub fn damage(
-        &mut self,
-        rules: &ThreatRules,
-        who: Id,
-        damage: Centi,
-        tank: bool,
-        guarded: bool,
-    ) {
-        let mut threat = damage * rules.per_damage / 100;
-        if tank {
-            threat = threat * rules.tank_stance / 100;
-        }
-        if guarded {
-            threat = threat * rules.guarded / 100;
-        }
-        self.add(who, threat);
-    }
-
-    /// A taunt: the taunter's threat rises to the highest on the table,
-    /// and the enemy attacks it until `now + ms`.
-    pub fn taunt(&mut self, who: Id, now: Ms, ms: Ms) {
-        let top = self.table.iter().map(|(_, t)| *t).max().unwrap_or(0);
-        let entry = self.entry(who);
-        *entry = (*entry).max(top);
-        self.forced = Some((who, now + ms));
-        self.target = Some(who);
-    }
-
-    /// Whom the enemy attacks at `now`, among those `alive` (the sim's
-    /// say: dead, gone or out of reach are not).
-    pub fn choose(
-        &mut self,
-        rules: &ThreatRules,
-        now: Ms,
-        alive: impl Fn(Id) -> bool,
-    ) -> Option<Id> {
-        if let Some((who, until)) = self.forced {
-            if now < until && alive(who) {
-                self.target = Some(who);
-                return self.target;
-            }
-            self.forced = None;
-        }
-        let top = self
-            .table
-            .iter()
-            .filter(|(id, _)| alive(*id))
-            .max_by_key(|(_, t)| *t)
-            .copied();
-        self.target = match (self.target.filter(|t| alive(*t)), top) {
-            (Some(current), Some((leader, lead))) if leader != current => {
-                let held = self.of(current);
-                if lead * 100 > held * rules.switch_at {
-                    Some(leader)
-                } else {
-                    Some(current)
-                }
-            }
-            (Some(current), _) => Some(current),
-            (None, top) => top.map(|(id, _)| id),
-        };
-        self.target
-    }
-
-    /// Forgets a character (it died or left the fight).
-    pub fn drop(&mut self, who: Id) {
-        self.table.retain(|(id, _)| *id != who);
-        if self.target == Some(who) {
-            self.target = None;
-        }
-        if self.forced.is_some_and(|(id, _)| id == who) {
-            self.forced = None;
-        }
-    }
-}
 
 /// A guard: the guardian takes a share of the damage aimed at its ward,
 /// while the sim says it is in range.
@@ -1036,49 +896,6 @@ mod tests {
     }
 
     #[test]
-    fn threat_switches_past_110_percent_only() {
-        let rules = ThreatRules::default();
-        let mut t = Threat::default();
-        t.damage(&rules, 1, 1000, false, false);
-        assert_eq!(t.choose(&rules, 0, |_| true), Some(1));
-        t.damage(&rules, 2, 1050, false, false);
-        assert_eq!(
-            t.choose(&rules, 0, |_| true),
-            Some(1),
-            "105% keeps the target"
-        );
-        t.damage(&rules, 2, 100, false, false);
-        assert_eq!(t.choose(&rules, 0, |_| true), Some(2), "115% takes it");
-    }
-
-    #[test]
-    fn taunt_forces_then_threat_holds() {
-        let rules = ThreatRules::default();
-        let mut t = Threat::default();
-        t.damage(&rules, 1, 5000, false, false);
-        t.damage(&rules, 2, 100, true, false);
-        t.choose(&rules, 0, |_| true);
-        t.taunt(2, 1000, 6000);
-        assert_eq!(t.of(2), 5000);
-        assert_eq!(t.choose(&rules, 3000, |_| true), Some(2));
-        // After the taunt the tank keeps it unless outdone by 10%.
-        assert_eq!(t.choose(&rules, 8000, |_| true), Some(2));
-        // A forced target that dies frees the enemy.
-        t.taunt(2, 9000, 6000);
-        assert_eq!(t.choose(&rules, 9500, |id| id != 2), Some(1));
-    }
-
-    #[test]
-    fn tank_and_guarded_threat_scale() {
-        let rules = ThreatRules::default();
-        let mut t = Threat::default();
-        t.damage(&rules, 1, 1000, true, false);
-        t.damage(&rules, 2, 1000, false, true);
-        assert_eq!(t.of(1), 2500);
-        assert_eq!(t.of(2), 750);
-    }
-
-    #[test]
     fn guard_splits_in_range_only() {
         let g = Guard {
             guardian: 1,
@@ -1252,28 +1069,6 @@ pub fn spread(total: Centi, ticks: u32) -> Vec<Centi> {
     out
 }
 
-impl Threat {
-    /// Threat for healing `healed` (hundredths), split evenly among the
-    /// `enemies` fighting the healed character: SWTOR gives a healer half
-    /// threat per point healed, divided over everyone in the fight [verify
-    /// the share and the division].
-    pub fn heal(
-        &mut self,
-        rules: &ThreatRules,
-        who: Id,
-        healed: Centi,
-        tank: bool,
-        enemies: usize,
-    ) {
-        let enemies = enemies.max(1) as i64;
-        let mut threat = healed * rules.per_heal / 100 / enemies;
-        if tank {
-            threat = threat * rules.tank_stance / 100;
-        }
-        self.add(who, threat);
-    }
-}
-
 #[cfg(test)]
 mod alacrity_tests {
     use super::*;
@@ -1325,15 +1120,5 @@ mod alacrity_tests {
         assert_eq!(spread(999, 1), vec![999]);
         assert_eq!(spread(500, 0), vec![500]);
         assert_eq!(spread(1_000, 4).iter().sum::<i64>(), 1_000);
-    }
-
-    #[test]
-    fn healing_makes_half_threat_divided_over_the_fight() {
-        let rules = ThreatRules::default();
-        let mut t = Threat::default();
-        t.heal(&rules, 1, 1_000, false, 2);
-        assert_eq!(t.of(1), 250, "half of 1,000, split two ways");
-        t.heal(&rules, 2, 1_000, true, 1);
-        assert_eq!(t.of(2), 1_250, "a tank's stance multiplies its threat");
     }
 }

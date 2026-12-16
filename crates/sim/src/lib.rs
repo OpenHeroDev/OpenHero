@@ -633,8 +633,6 @@ pub struct Unit {
     pub cast_origin: Option<[i32; 3]>,
     /// Number of direct-damage pushbacks applied to the active cast (capped at 2).
     pub cast_pushbacks: u8,
-    /// Tank stance flag (`2.5x` threat generation).
-    pub tank_stance: bool,
     /// Whether an enemy is fighting the unit, as of the last step.
     pub in_combat: bool,
     /// When the unit last left combat, for out-of-combat recovery.
@@ -711,7 +709,6 @@ impl Unit {
             in_cover: false,
             cast_origin: None,
             cast_pushbacks: 0,
-            tank_stance: false,
             in_combat: false,
             left_combat_at: 0,
             out_of_combat_drain: 0,
@@ -1708,12 +1705,17 @@ impl World {
         }
     }
 
+    /// The share of normal threat `by` makes, per mille: 1,000 plus its
+    /// auras' threat stat (stat 81). A tank stance adds 2,000 there, which
+    /// the stances' own tooltips give as "threat generation by 200%", so a
+    /// tank makes three times the threat. Nothing else multiplies it.
+    fn threat_per_mille(&self, by: EntityId) -> i64 {
+        i64::from(1_000 + self.aura_stat(by, aura::Stat::Threat)).max(0)
+    }
+
     fn record_damage_threat(&mut self, by: EntityId, on: EntityId, amount: Centi, mult_pct: i32) {
-        let tank = self.unit(by).is_some_and(|u| u.tank_stance);
-        let stance_mult: i64 = if tank { 250 } else { 100 };
-        let aura = i64::from(1_000 + self.aura_stat(by, aura::Stat::Threat)).max(0);
-        let threat =
-            (amount.max(0) * stance_mult / 100) * i64::from(mult_pct.max(0)) / 100 * aura / 1_000;
+        let aura = self.threat_per_mille(by);
+        let threat = amount.max(0) * i64::from(mult_pct.max(0)) / 100 * aura / 1_000;
         // Striking or being struck is combat: the out-of-combat delay
         // (`tuning::OUT_OF_COMBAT_DELAY_MS`) starts again for both, so a
         // builder's Focus does not drain in the moment before the rest of a
@@ -1773,7 +1775,8 @@ impl World {
         if enemies == 0 {
             return;
         }
-        let threat = amount / 2 / enemies;
+        let threat = amount / 2 / enemies * self.threat_per_mille(by) / 1_000;
+        let targets = &mut self.scratch.heal_threat_targets;
         for &idx in targets.iter() {
             if let Some(brain) = &mut self.units[idx].brain {
                 brain.add_threat(by, threat);

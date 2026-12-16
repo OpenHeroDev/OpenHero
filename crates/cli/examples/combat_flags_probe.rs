@@ -335,6 +335,25 @@ fn main() {
     let game_dir = std::env::var("OPENHERO_GAME_DIR").expect("OPENHERO_GAME_DIR");
     let install = Install::open(std::path::Path::new(&game_dir)).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+    if std::env::args().nth(1).as_deref() == Some("--desc") {
+        for name in std::env::args().skip(2) {
+            let Ok(f) = catalog.fields_by_name(&install, &name) else {
+                println!("{name}: not found");
+                continue;
+            };
+            let a = swtor_world::abilities::Ability::from_record(&name, &f);
+            let id = play::AbilityId(0);
+            let Some(r) = a.name_ref.clone() else {
+                println!("{name}: no string ref");
+                continue;
+            };
+            let refs = vec![(id, r)];
+            let names = swtor_world::abilities::english_names(&install, &refs);
+            let descs = swtor_world::abilities::english_descriptions(&install, &refs);
+            println!("{name}: {:?}: {:?}", names.get(&id), descs.get(&id));
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--items") {
         for name in std::env::args().skip(2) {
             match catalog.fields_by_name(&install, &name) {

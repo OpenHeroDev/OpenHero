@@ -1072,3 +1072,30 @@ fn moving_breaks_what_moving_breaks_and_resource_group_checks() {
     use_(&mut w, FOE, "t.hit");
     assert_eq!(hp(&w, ME), 50_000 - 200 + 10_000);
 }
+
+/// A tank stance's +2.0 threat stat (stat 81, the stances' "threat
+/// generation by 200%") makes three times the threat, once: no other
+/// multiplier stacks on it. A heal's threat follows the same stat.
+#[test]
+fn tank_stance_threat_multiplier_no_double_count() {
+    let mut stance = AuraDef::new(ability("t.soresu"), aura::PERMANENT);
+    stance.stats = vec![(Stat::Threat, 2_000)];
+    let mut w = world(vec![strike("t.hit", 10_000, vec![])]);
+    w.units[1].brain = Some(ai::Brain::swtor([0, 300, 0], vec![], 400, 2_000, None));
+    let threat = |w: &World| {
+        w.units[1]
+            .brain
+            .as_ref()
+            .unwrap()
+            .threat
+            .iter()
+            .find(|(id, _)| *id == ME)
+            .map_or(0, |(_, t)| *t)
+    };
+    use_(&mut w, ME, "t.hit");
+    let plain = threat(&w);
+    assert_eq!(plain, 10_000, "one point of threat per point of damage");
+    w.apply_aura(ME, ME, &stance);
+    use_(&mut w, ME, "t.hit");
+    assert_eq!(threat(&w) - plain, 30_000, "three times, not more");
+}
