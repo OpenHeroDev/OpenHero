@@ -144,6 +144,11 @@ pub const ABILITY_FIELDS: &[(u64, &str, &str)] = &[
         "bool: its target must be in its user's line of sight (ablIsLineOfSightChecked)",
     ),
     (
+        0x4000_000b_733b_dcf7,
+        "uses_spell_pushback",
+        "bool: damage taken while it is cast pushes the cast back (ablUsesSpellPushback)",
+    ),
+    (
         0x4000_0044_bbf3_b15d,
         "has_shared_cooldown",
         "bool: its cooldown timers include one other abilities also list (ablHasSharedCooldown)",
@@ -229,6 +234,10 @@ pub struct Ability {
     /// Its target must be in its user's line of sight
     /// (`ablIsLineOfSightChecked`).
     pub line_of_sight_checked: bool,
+    /// Damage its user takes while casting it pushes the cast back
+    /// (`ablUsesSpellPushback`). The install sets it on 65 player casts,
+    /// Disturbance and Snipe among them, and on no player channel.
+    pub uses_spell_pushback: bool,
     /// One of its cooldown timers is shared with other abilities
     /// (`ablHasSharedCooldown`). The shared timers are the entries of
     /// [`Ability::cooldown_timer_specs`] other than the ability's own id.
@@ -295,6 +304,7 @@ impl Ability {
                 (Some("line_of_sight_checked"), Value::Bool(v)) => {
                     a.line_of_sight_checked = *v
                 }
+                (Some("uses_spell_pushback"), Value::Bool(v)) => a.uses_spell_pushback = *v,
                 (Some("has_shared_cooldown"), Value::Bool(v)) => a.has_shared_cooldown = *v,
                 (Some("target_arc"), Value::Float(v)) => a.target_arc_degrees = Some(*v),
                 (Some("target_arc_offset"), Value::Float(v)) => {

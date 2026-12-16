@@ -1410,19 +1410,22 @@ fn channel_survives_small_settle_step_and_breaks_on_jump_releasing_gcd() {
     assert!(w.unit(ME).unwrap().gcd_until <= w.now);
 }
 
-#[test]
-fn cast_pushback_delays_cast_up_to_two_times() {
+/// A world where FOE jabs ME (`n` hits) while ME casts `t.cast`, which
+/// uses pushback when `flagged`. Returns how far the cast was pushed back.
+fn pushed_back(flagged: bool, setup: impl FnOnce(&mut World), hits: usize) -> Ms {
     let mut w = world();
-    let mut cast = AbilityDef::instant(ability("t.cast"), 1_000, 3_000);
+    let mut cast = AbilityDef::instant(ability("t.pcast"), 1_000, 3_000);
     cast.activation = Some(Activation::Cast { ms: 2_000 });
+    cast.flags.uses_pushback = flagged;
     w.abilities.push(cast);
     let mut jab = AbilityDef::instant(ability("t.jab"), 500, 3_000);
     jab.on_gcd = false;
     w.abilities.push(jab);
     w.unit_mut(ME).unwrap().stats.defence = 0;
-    use_(&mut w, "t.cast");
+    setup(&mut w);
+    use_(&mut w, "t.pcast");
     let orig_end = w.unit(ME).unwrap().caster.activating.unwrap().ends;
-    for _ in 0..3 {
+    for _ in 0..hits {
         w.step(&[(
             FOE,
             Intent::Use {
@@ -1431,11 +1434,83 @@ fn cast_pushback_delays_cast_up_to_two_times() {
             },
         )]);
     }
-    let pushed_end = w.unit(ME).unwrap().caster.activating.unwrap().ends;
-    assert_eq!(
-        pushed_end,
-        orig_end + CAST_PUSHBACK_MS * u64::from(MAX_CAST_PUSHBACKS)
-    );
+    w.unit(ME).unwrap().caster.activating.unwrap().ends - orig_end
+}
+
+#[test]
+fn pushback_respects_flag_and_cover() {
+    // A cast that uses pushback moves 500 ms a hit, up to 1000 ms in all.
+    assert_eq!(pushed_back(true, |_| {}, 1), CAST_PUSHBACK_MS);
+    assert_eq!(pushed_back(true, |_| {}, 3), CAST_PUSHBACK_LIMIT_MS);
+    // A cast whose ability does not use pushback never moves.
+    assert_eq!(pushed_back(false, |_| {}, 3), 0);
+    // Cover stops pushback.
+    assert_eq!(pushed_back(true, |w| w.unit_mut(ME).unwrap().in_cover = true, 3), 0);
+    // So does the pushback stat at 1.0 (Psychic Barrier); at 0.5 each push
+    // is halved.
+    for (resist, one) in [(1_000, 0), (500, CAST_PUSHBACK_MS / 2)] {
+        let got = pushed_back(
+            true,
+            |w| {
+                let mut a = aura::AuraDef::new(ability("t.resist"), aura::PERMANENT);
+                a.stats = vec![(aura::Stat::PushbackResist, resist)];
+                w.apply_aura(ME, ME, &a);
+            },
+            1,
+        );
+        assert_eq!(got, one, "resist {resist}");
+    }
+}
+
+#[test]
+fn shared_cooldown_group_locks_members() {
+    let mut w = world();
+    let shared = 0xe000_6c98_6253_9612;
+    let mut shiv = AbilityDef::instant(ability("t.shiv"), 1_000, 400);
+    shiv.cooldown = 6_000;
+    shiv.shared_timers = vec![shared];
+    let mut veiled = AbilityDef::instant(ability("t.veiled"), 1_000, 400);
+    veiled.cooldown = 9_000;
+    veiled.shared_timers = vec![shared];
+    // Off the global cooldown, so only the shared timer can refuse it.
+    veiled.on_gcd = false;
+    let mut other = AbilityDef::instant(ability("t.other"), 1_000, 400);
+    other.cooldown = 6_000;
+    other.shared_timers = vec![7];
+    w.abilities.extend([shiv, veiled, other]);
+    use_(&mut w, "t.shiv");
+    // Using Shiv cools Veiled Strike for Shiv's 6 s, and nothing else.
+    assert_eq!(w.check_ready(ME, ability("t.veiled")), Err(Refusal::Cooling));
+    let (ready, whole) = w.cooldown_of(ME, ability("t.veiled")).unwrap();
+    assert_eq!(ready, w.cooldown_of(ME, ability("t.shiv")).unwrap().0);
+    assert_eq!(whole, 9_000, "the bar shows the longer of its own and the hold");
+    assert_eq!(w.cooldown_of(ME, ability("t.other")), None);
+    run(&mut w, 6_000);
+    assert_eq!(w.check_ready(ME, ability("t.veiled")), Ok(()));
+}
+
+#[test]
+fn ignore_alacrity_keeps_base_times() {
+    let mut w = world();
+    let mut rest = AbilityDef::instant(ability("t.rest"), 0, 0);
+    rest.cooldown = 10_000;
+    rest.activation = Some(Activation::Cast { ms: 2_000 });
+    rest.flags.ignore_alacrity = true;
+    let mut quick = AbilityDef::instant(ability("t.quick"), 0, 0);
+    quick.cooldown = 10_000;
+    quick.on_gcd = false;
+    w.abilities.extend([rest, quick]);
+    w.unit_mut(ME).unwrap().pace = 125;
+    use_(&mut w, "t.rest");
+    let a = w.unit(ME).unwrap().caster.activating.unwrap();
+    let start = a.started;
+    assert_eq!(a.ends - a.started, 2_000, "its cast is not shortened");
+    w.cancel_cast(ME);
+    let (ready, whole) = w.cooldown_of(ME, ability("t.rest")).unwrap();
+    assert_eq!(whole, 10_000);
+    assert_eq!(ready - start, 10_000);
+    use_(&mut w, "t.quick");
+    assert_eq!(w.cooldown_of(ME, ability("t.quick")).unwrap().1, 8_000);
 }
 
 #[test]

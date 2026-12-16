@@ -647,7 +647,7 @@ impl World {
         {
             u.cast_origin = None;
             u.cast_ground = None;
-            u.cast_pushbacks = 0;
+            u.cast_pushed_ms = 0;
             let id = self.abilities[ability as usize].id;
             self.events.push(Event::CastBroken {
                 by: who,

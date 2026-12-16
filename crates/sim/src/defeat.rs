@@ -160,7 +160,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.in_combat = false;
         me.caster.activating = None;
         me.cast_origin = None;
-        me.cast_pushbacks = 0;
+        me.cast_pushed_ms = 0;
         me.resolve = 0;
         me.resolve_immune_until = 0;
         me.resolve_grace_until = 0;
@@ -191,7 +191,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
             enemy.caster.activating = None;
             enemy.caster.cooldowns.clear();
             enemy.cast_origin = None;
-            enemy.cast_pushbacks = 0;
+            enemy.cast_pushed_ms = 0;
             enemy.leaping = None;
             if let Some(brain) = &mut enemy.brain {
                 enemy.position = brain.home;

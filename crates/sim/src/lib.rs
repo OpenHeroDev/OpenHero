@@ -72,9 +72,11 @@ pub const SPRINT_SPEED: i32 = 20;
 pub const WALK_SPEED: i32 = 8;
 /// Distance below which a settle step does not cancel an active channel (0.5 m).
 pub const CHANNEL_MOVE_TOLERANCE_CM: i32 = 50;
-/// Maximum cast pushback delay per direct hit (500 ms) and maximum pushbacks per cast.
+/// How far one hit pushes a cast back, in ms, and how far a cast can be
+/// pushed back in all. The game's combat table holds both
+/// (`ablPushbackBase` 500 ms and `ablPushbackLimit` 1000 ms).
 pub const CAST_PUSHBACK_MS: Ms = 500;
-pub const MAX_CAST_PUSHBACKS: u8 = 2;
+pub const CAST_PUSHBACK_LIMIT_MS: Ms = 1_000;
 /// Ranged defense bonus (per mille) granted while in cover (+20%).
 pub const COVER_RANGED_DEFENCE: i32 = 200;
 
@@ -471,6 +473,9 @@ pub struct AbilityFlags {
     /// Its target must be in its user's line of sight
     /// (`ablIsLineOfSightChecked`).
     pub requires_line_of_sight: bool,
+    /// Damage its user takes pushes its cast back
+    /// (`ablUsesSpellPushback`).
+    pub uses_pushback: bool,
 }
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
@@ -679,8 +684,9 @@ pub struct Unit {
     pub cast_origin: Option<[i32; 3]>,
     /// The ground point an aimed cast or channel started at.
     pub cast_ground: Option<[i32; 3]>,
-    /// Number of direct-damage pushbacks applied to the active cast (capped at 2).
-    pub cast_pushbacks: u8,
+    /// How far damage has pushed the active cast back, in ms (at most
+    /// [`CAST_PUSHBACK_LIMIT_MS`]).
+    pub cast_pushed_ms: Ms,
     /// Whether an enemy is fighting the unit, as of the last step.
     pub in_combat: bool,
     /// When the unit last left combat, for out-of-combat recovery.
@@ -763,7 +769,7 @@ impl Unit {
             dual_wielding: false,
             cast_origin: None,
             cast_ground: None,
-            cast_pushbacks: 0,
+            cast_pushed_ms: 0,
             in_combat: false,
             left_combat_at: 0,
             out_of_combat_drain: 0,
@@ -1378,7 +1384,7 @@ impl World {
                     if let Some(u) = self.unit_mut(EntityId(caster)) {
                         u.cast_origin = None;
                         u.cast_ground = None;
-                        u.cast_pushbacks = 0;
+                        u.cast_pushed_ms = 0;
                     }
                     let id = self.abilities[ability as usize].id;
                     self.events.push(Event::CastBroken {
@@ -1393,7 +1399,7 @@ impl World {
             if u.caster.activating.is_none() {
                 u.cast_origin = None;
                 u.cast_ground = None;
-                u.cast_pushbacks = 0;
+                u.cast_pushed_ms = 0;
             }
         }
         self.land_flights(now);
@@ -1973,7 +1979,7 @@ impl World {
                     {
                         u.cast_origin = None;
                         u.cast_ground = None;
-                        u.cast_pushbacks = 0;
+                        u.cast_pushed_ms = 0;
                         if was_channel {
                             u.gcd_until = u.gcd_until.min(now);
                         }
@@ -2028,7 +2034,7 @@ impl World {
                 {
                     u.cast_origin = None;
                     u.cast_ground = None;
-                    u.cast_pushbacks = 0;
+                    u.cast_pushed_ms = 0;
                     if was_channel {
                         u.gcd_until = u.gcd_until.min(now);
                     }
@@ -2424,7 +2430,7 @@ impl World {
             }
             u.cast_origin = Some(u.position);
             u.cast_ground = ground_cm;
-            u.cast_pushbacks = 0;
+            u.cast_pushed_ms = 0;
             cast_until = u.caster.activating.map(|a| a.ends);
         }
         u.resource.spend(cost);
@@ -2506,6 +2512,38 @@ impl World {
         }
         self.restore_def_scratch(def);
         Ok(())
+    }
+
+    /// Damage `who` took pushes its cast back. Only a cast whose ability
+    /// uses pushback (`ablUsesSpellPushback`) moves, by
+    /// [`CAST_PUSHBACK_MS`] a hit up to [`CAST_PUSHBACK_LIMIT_MS`] in all.
+    /// Cover stops it: taking cover sets the pushback stat
+    /// (`STAT_abl_time_pushback_modifier_percentage`) to 1.0, and so do
+    /// Psychic Barrier, Polarity Shift and the like, which the sim reads as
+    /// the stat's share of each push taken away.
+    fn push_back_cast(&mut self, who: EntityId) {
+        let resist = self.aura_stat(who, aura::Stat::PushbackResist).clamp(0, 1_000);
+        let Some(u) = self.unit(who) else { return };
+        let Some(act) = u.caster.activating else {
+            return;
+        };
+        let flagged = self
+            .abilities
+            .get(act.ability as usize)
+            .is_some_and(|d| d.flags.uses_pushback);
+        if !matches!(act.activation, Activation::Cast { .. }) || !flagged || u.in_cover {
+            return;
+        }
+        let push = (CAST_PUSHBACK_MS * (1_000 - resist) as Ms / 1_000)
+            .min(CAST_PUSHBACK_LIMIT_MS.saturating_sub(u.cast_pushed_ms));
+        if push == 0 {
+            return;
+        }
+        let u = self.unit_mut(who).unwrap();
+        if let Some(a) = u.caster.activating.as_mut() {
+            a.ends = a.ends.saturating_add(push);
+            u.cast_pushed_ms += push;
+        }
     }
 
     /// `who`'s reach with `def` now, in cm: its range with its talents'
@@ -3431,19 +3469,10 @@ impl World {
         if died {
             tu.blocking = false;
             tu.in_cover = false;
-        } else {
-            // Direct damage breaks stealth and applies cast pushback (up to 2 x 500 ms).
-            if amount > 0
-                && let Some(act) = tu.caster.activating.as_mut()
-                && matches!(act.activation, Activation::Cast { .. })
-                && tu.cast_pushbacks < MAX_CAST_PUSHBACKS
-            {
-                act.ends = act.ends.saturating_add(CAST_PUSHBACK_MS);
-                tu.cast_pushbacks += 1;
-            }
         }
         if amount > 0 && !died {
             self.set_stealth(t, false);
+            self.push_back_cast(t);
         }
         self.record_damage_threat(by, t, amount, def.threat_multiplier);
         self.events.push(if blocked {

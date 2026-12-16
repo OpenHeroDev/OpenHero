@@ -690,6 +690,7 @@ pub fn stat_of(id: i64) -> Option<Stat> {
         233 => Stat::Accuracy(Attack::Tech),
         234 => Stat::Defence(Attack::Force),
         235 => Stat::Defence(Attack::Tech),
+        249 => Stat::PushbackResist,
         _ => return None,
     })
 }

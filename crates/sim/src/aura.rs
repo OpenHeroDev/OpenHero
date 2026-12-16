@@ -41,6 +41,9 @@ pub enum Stat {
     Threat,
     /// `rtg_armor` as a share (Sundered: armour down).
     Armour,
+    /// `abl_time_pushback_modifier_percentage`: the share of cast pushback
+    /// taken away (1000: none at all, as in cover).
+    PushbackResist,
 }
 
 /// What an aura does each tick: damage (or healing) per tick, from the

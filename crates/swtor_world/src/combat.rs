@@ -1085,6 +1085,7 @@ pub fn definition(
         useable_while_silenced: n.useable_while_silenced,
         breaks_stealth: n.breaks_stealth,
         requires_line_of_sight: n.line_of_sight_checked,
+        uses_pushback: n.uses_spell_pushback,
     };
     // Every timer id but its own: the ones it shares with other abilities.
     def.shared_timers = n
