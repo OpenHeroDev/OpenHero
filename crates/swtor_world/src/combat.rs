@@ -361,13 +361,13 @@ pub enum Attacker {
 
 /// Which standard-damage table key each kind of attacker uses.
 ///
-/// Nothing in the install names it yet: the tables hold ten keys and no
-/// record says whose they are. This is a `[verify]` setting in the spirit of
-/// `swtor_prep`'s conventions. The defaults order the keys as the six ranks
-/// run, weakest to boss, and put a player on the highest;
+/// The tables' keys are the game's toughness values (`cbtToughness` in
+/// `client.gom`, counted from 1): 2 weak, 3 standard, 4 strong, 5 the first
+/// boss tier, 6 raid boss, 7 player, 8 companion and 9 to 11 the later boss
+/// tiers. A player reads key 7, as the emulator (swtor-dx12-emu) does for
+/// both damage and health. The ranks' keys are still a `[verify]` setting.
 /// `data/combat/standard_keys.txt` overrides them without a rebuild, and
-/// `tor combat` prints every key's amount, so one ability's tooltip settles
-/// the guess by eye.
+/// `tor combat` prints every key's amount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keys {
     pub player: i64,
@@ -377,7 +377,7 @@ pub struct Keys {
 impl Default for Keys {
     fn default() -> Keys {
         Keys {
-            player: 10,
+            player: 7,
             ranks: [2, 3, 4, 5, 6, 7],
         }
     }
@@ -1791,14 +1791,20 @@ mod tests {
     #[test]
     fn a_missing_row_is_named_when_building_the_definition() {
         let (tables, _) = Tables::read(&fixture());
+        // The fixture holds keys 3 and 7, so a player read from key 10
+        // finds no row.
+        let missing = Keys {
+            player: 10,
+            ..Keys::default()
+        };
         let a = record("abl.fixture.hit/2/1", known::ACTION_DAMAGE, &[]);
         let error =
-            definition(&a, &tables, &Keys::default(), player(), Shape::default()).unwrap_err();
+            definition(&a, &tables, &missing, player(), Shape::default()).unwrap_err();
         assert!(error.contains("key 10"), "{error}");
 
         let mend = record("abl.fixture.mend/2/1", HEALS, &[]);
         let error =
-            definition(&mend, &tables, &Keys::default(), player(), Shape::default()).unwrap_err();
+            definition(&mend, &tables, &missing, player(), Shape::default()).unwrap_err();
         assert!(error.contains(known::STANDARD_HEALING), "{error}");
     }
 

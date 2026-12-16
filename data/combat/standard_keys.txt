@@ -1,18 +1,15 @@
 # Which standard-damage table key each kind of attacker uses.
 #
 # The game's `cbtStandardDamageInfo` and `cbtStandardHealingInfo` hold ten
-# keys (2 to 11), each a whole number per level. Nothing in the install says
-# which key belongs to whom yet, so this file is a [verify] setting rather
-# than a constant: edit it and the reader follows without a rebuild.
+# keys (2 to 11), each a whole number per level. The keys are the game's
+# toughness values: 2 weak, 3 standard, 4 strong, 5 the first boss tier,
+# 6 raid boss, 7 player, 8 companion, and 9 to 11 the later boss tiers. The
+# player's key is 7, the game's own "player" toughness.
 #
-# `tor combat` prints every key's amount at the levels an ability is trained
-# at. Compare one ability's tooltip with the numbers it prints for its key:
-# the key whose number lands on the game's own is that attacker's key, and
-# its line here is then right. Nothing in this file is game content.
-#
-# The defaults below order the ten keys as the six ranks run, weakest to
-# boss, and put a player on the highest. That is a guess, not a reading.
-player 10
+# The ranks' keys below are still a guess that orders the keys as the six
+# ranks run, weakest to boss. `tor combat` prints every key's amount at the
+# levels an ability is trained at. Nothing in this file is game content.
+player 7
 weak 2
 standard 3
 strong 4
