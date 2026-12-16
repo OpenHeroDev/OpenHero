@@ -261,10 +261,100 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
     }
 }
 
+/// With `--sheet`: a player's sheet with no gear at several levels, for
+/// the player table keys 7 and 10, against the practice-based health; then
+/// the shipped level 80 loadout's sheet.
+fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
+    use swtor_world::arsenal;
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let practice = arsenal::Practice::default();
+    for player_key in [7, 10] {
+        let keys = swtor_world::combat::Keys {
+            player: player_key,
+            ..Default::default()
+        };
+        for level in [1u8, 10, 20, 30, 50, 60, 70, 75, 80] {
+            let s = arsenal::player_sheet(
+                &tables,
+                &keys,
+                &practice,
+                &arsenal::player_ratings(level, [], 0.0),
+            );
+            println!(
+                "key {player_key} level {level}: sheet health {:.0}, practice health {}, standard healing {:?}, bonus damage {:.1}, crit {:.2}%, surge {:.2}%",
+                s.max_health,
+                arsenal::player_health(&tables, &keys, &practice, level),
+                tables.at(swtor_world::combat::Kind::Healing, player_key, i64::from(level)),
+                s.bonus_damage,
+                s.crit_percent,
+                s.surge_percent,
+            );
+        }
+    }
+    for key in [3, 7, 10] {
+        let row: Vec<_> = [10i64, 50, 75, 80]
+            .iter()
+            .map(|l| tables.at(swtor_world::combat::Kind::Damage, key, *l))
+            .collect();
+        println!("standard damage key {key} at levels 10, 50, 75, 80: {row:?}");
+    }
+    for (spec, name) in [(0xe000_34eb_16dd_a0f6u64, "lightsaber")] {
+        for level in [10i64, 50, 75, 80] {
+            println!("{name} q3 level {level}: {:?}", tables.weapon.damage(spec, 3, level));
+        }
+    }
+    for class in ["jedi_knight", "jedi_consular", "smuggler", "agent"] {
+        let w = arsenal::player_weapon(
+            &source,
+            &tables,
+            arsenal::class_kit(class),
+            10,
+        );
+        println!("{class} level 10 weapon: {w:?}");
+    }
+    let shipped = std::fs::read_to_string("data/combat/loadout.txt").unwrap_or_default();
+    let (loadout, problems) =
+        swtor_world::combat::read_loadout_from_install(install, &shipped, 80);
+    println!("loadout problems: {problems:?}");
+    let mut gear = Vec::new();
+    for (_, item) in &loadout.items {
+        if let Ok(f) = catalog.fields_by_name(install, item) {
+            gear.extend(swtor_world::combat::item_stats(&f));
+        }
+    }
+    let keys = swtor_world::combat::Keys {
+        player: 7,
+        ..Default::default()
+    };
+    let s = arsenal::player_sheet(&tables, &keys, &practice, &arsenal::player_ratings(80, gear, 0.0));
+    println!("level 80 shipped gear: {s:?}");
+}
+
 fn main() {
     let game_dir = std::env::var("OPENHERO_GAME_DIR").expect("OPENHERO_GAME_DIR");
     let install = Install::open(std::path::Path::new(&game_dir)).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+    if std::env::args().nth(1).as_deref() == Some("--items") {
+        for name in std::env::args().skip(2) {
+            match catalog.fields_by_name(&install, &name) {
+                Ok(f) => {
+                    let ids: Vec<String> = f.fields.iter().map(|x| format!("{:x}", x.id)).collect();
+                    println!(
+                        "{name}: stats {:?}; fields {}",
+                        swtor_world::combat::item_stats(&f),
+                        ids.join(" ")
+                    );
+                }
+                Err(e) => println!("{name}: {e}"),
+            }
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--sheet") {
+        sheets(&install, &catalog);
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--timers") {
         timers(&install, &catalog);
         return;

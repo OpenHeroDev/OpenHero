@@ -952,6 +952,83 @@ pub fn player_health(tables: &Tables, keys: &Keys, practice: &Practice, level: u
     ((here as f32 * share).round() as i64).max(1)
 }
 
+/// A player character's own ratings before any gear, by level. These are
+/// server-side numbers the game data does not hold; the emulator
+/// (swtor-dx12-emu) records them from the live game: Endurance 45 + 3.6
+/// per level and Mastery 50 + 4 per level.
+pub fn base_ratings(level: u8) -> swtor_prep::stats::Ratings {
+    let l = f32::from(level.max(1));
+    swtor_prep::stats::Ratings {
+        level: level.max(1),
+        endurance: 45.0 + 3.6 * l,
+        mastery: 50.0 + 4.0 * l,
+        ..Default::default()
+    }
+}
+
+/// A player character's ratings: their base ratings at `level`, plus every
+/// stat their worn items carry (`gear`, stat id and value, as
+/// `combat::item_stats` reads them), plus the armour rating of their worn
+/// armour. An item's own armour stat (48) is left out, because
+/// `armour_rating` already counts the whole set's armour.
+pub fn player_ratings(
+    level: u8,
+    gear: impl IntoIterator<Item = (i64, f32)>,
+    armour_rating: f32,
+) -> swtor_prep::stats::Ratings {
+    let mut ratings = base_ratings(level.clamp(1, MAX_LEVEL));
+    for (stat, value) in gear {
+        if stat != 48 {
+            ratings.add_stat(stat, value);
+        }
+    }
+    ratings.armour = armour_rating.max(0.0);
+    ratings
+}
+
+/// A player character's base health at levels 1 to 10, before Endurance.
+/// The emulator (swtor-dx12-emu) recorded these from the live game's
+/// starting characters. From level 11 on, the base is the game's standard
+/// healing table at the player's key.
+const STARTER_BASE_HEALTH: [f32; 10] = [
+    130.0, 140.0, 150.0, 165.0, 180.0, 195.0, 215.0, 235.0, 255.0, 280.0,
+];
+
+/// A player character's combat sheet from their ratings
+/// ([`player_ratings`]), through the game's own curves for their level.
+///
+/// Maximum health is a base for the level plus the health each point of
+/// Endurance gives at that level (10 up to level 55, rising to 14 from level
+/// 71). The base is [`STARTER_BASE_HEALTH`] up to level 10, and the game's
+/// standard healing at the player's table key after that. The emulator
+/// builds a player's health the same way. It has not been checked against
+/// a live character's health ([verify]). Without the table, the practice
+/// settings' player health stands in for the base.
+pub fn player_sheet(
+    tables: &Tables,
+    keys: &Keys,
+    practice: &Practice,
+    ratings: &swtor_prep::stats::Ratings,
+) -> swtor_prep::stats::Sheet {
+    let level = ratings.level.clamp(1, MAX_LEVEL);
+    // Class 0 holds the rating rules every class shares.
+    let mut curves = swtor_prep::stats::Curves::from_derived(&tables.derived, 0, level);
+    curves.base_health = match STARTER_BASE_HEALTH.get(usize::from(level) - 1) {
+        Some(base) => *base,
+        None => tables
+            .at(
+                combat::Kind::Healing,
+                keys.key(Attacker::Player),
+                i64::from(level),
+            )
+            .map_or(practice.player_health as f32, |h| h as f32),
+    };
+    swtor_prep::stats::sheet(
+        &swtor_prep::stats::Ratings { level, ..*ratings },
+        &curves,
+    )
+}
+
 /// An NPC's maximum health from the game's own numbers: the standard
 /// health its level has in the install's table (the standard-rank row),
 /// times its rank's share of that, rounded to 5 the way the client's health

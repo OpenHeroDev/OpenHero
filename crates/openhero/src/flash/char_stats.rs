@@ -56,6 +56,10 @@ pub(crate) struct Inputs {
     pub standard_damage: Option<f64>,
     pub standard_healing: Option<f64>,
     pub armour_rating: f64,
+    /// The ratings the character's base and worn gear add up to
+    /// (`swtor_world::arsenal::player_ratings`), for the Details window's
+    /// attribute rows.
+    pub ratings: swtor_prep::stats::Ratings,
 }
 
 impl Inputs {
@@ -167,29 +171,32 @@ pub(crate) fn tooltips(i: &Inputs, item_rating: u32) -> [String; 4] {
 }
 
 /// `as.VariablesPlayer` fields the Details popup reads, with their values.
-/// Ratings the fight does not track (Mastery, Power, ...) are 0: no gear the
-/// character wears gives any.
+/// The attribute rows are the ratings the character's base and worn gear
+/// add up to. Presence (`attributeCharisma`) is 0, because the sheet does
+/// not track it.
 pub(crate) fn detail_fields(i: &Inputs) -> Vec<(String, Value)> {
     let n = Value::Number;
+    let r = &i.ratings;
+    let whole = |v: f32| n(f64::from(v).round());
     let fixed: [(&str, Value); 19] = [
         ("maxHealth", n(i.max_health.round())),
         ("armorRating", n(i.armour_rating.round())),
-        ("attributeMastery", n(0.0)),
-        ("attributeEndurance", n(0.0)),
-        ("attributePower", n(0.0)),
+        ("attributeMastery", whole(r.mastery)),
+        ("attributeEndurance", whole(r.endurance)),
+        ("attributePower", whole(r.power)),
         ("attributeCharisma", n(0.0)),
-        ("attributeAccuracy", n(0.0)),
-        ("attributeCriticalChance", n(0.0)),
-        ("attributeAlacrity", n(0.0)),
-        ("attributeDefense", n(0.0)),
-        ("attributeShield", n(0.0)),
-        ("attributeAbsorb", n(0.0)),
+        ("attributeAccuracy", whole(r.accuracy)),
+        ("attributeCriticalChance", whole(r.crit)),
+        ("attributeAlacrity", whole(r.alacrity)),
+        ("attributeDefense", whole(r.defence)),
+        ("attributeShield", whole(r.shield)),
+        ("attributeAbsorb", whole(r.absorb)),
         ("defenseChance", n(i.defence)),
         ("defenseDamageReduction", n(i.damage_reduction)),
         ("defenseAbsorb", n(i.absorb)),
-        ("defenseAbsorbRating", n(0.0)),
+        ("defenseAbsorbRating", whole(r.absorb)),
         ("defenseGlanceChance", n(i.glance)),
-        ("defenseGlanceChanceRating", n(0.0)),
+        ("defenseGlanceChanceRating", whole(r.shield)),
         ("activationSpeed", n(i.alacrity)),
     ];
     let mut out: Vec<(String, Value)> = fixed

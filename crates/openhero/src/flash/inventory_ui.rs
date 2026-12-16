@@ -1233,6 +1233,15 @@ impl PlayerInventory {
             .sum()
     }
 
+    /// The game record name of each worn item that has one, in slot order.
+    pub fn equipped_records(&self) -> Vec<String> {
+        self.equipped
+            .iter()
+            .flatten()
+            .filter_map(|it| self.item_records.get(&it.id).cloned())
+            .collect()
+    }
+
     /// Snapshot of currently equipped `(1-based slot_num, ItemEntry)` pairs for
     /// `getsPlayerEquipmentSlots`.
     pub fn equipped_snapshot(&self) -> Vec<(u8, ItemEntry)> {

@@ -3608,19 +3608,127 @@ pub(crate) fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
     }
 }
 
-static LAST_ARMOR_RATING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static ARMOR_SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the player wears, as the combat numbers read it: every stat the
+/// worn items carry (stat id and value), and the worn armour's total
+/// rating. `None` until the inventory has been read once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PlayerGear {
+    pub stats: Vec<(i64, f32)>,
+    pub armor_rating: u32,
+}
+
+static PLAYER_GEAR: std::sync::Mutex<Option<PlayerGear>> = std::sync::Mutex::new(None);
+/// The weapon the player's kit strikes with, set by [`arm_player`].
+static PLAYER_WEAPON: std::sync::Mutex<Option<fmt_swtor::gom::known::WeaponDamage>> =
+    std::sync::Mutex::new(None);
+/// The player's ratings and sheet as last set by [`sync_player_gear`], for
+/// the character sheet's Details window.
+static PLAYER_SHEET: std::sync::Mutex<
+    Option<(swtor_prep::stats::Ratings, swtor_prep::stats::Sheet)>,
+> = std::sync::Mutex::new(None);
+
+/// The player's ratings and sheet as last set by [`sync_player_gear`].
+pub(crate) fn player_sheet() -> Option<(swtor_prep::stats::Ratings, swtor_prep::stats::Sheet)> {
+    PLAYER_SHEET.lock().ok().and_then(|s| *s)
+}
 
 /// Updates `PLAYER`'s `sim::Unit.stats.armour` damage reduction in per mille from
-/// the equipped gear's total armor rating and the player's level.
+/// the equipped gear's total armor rating and the player's level. This is
+/// the fallback with no combat tables read; [`sync_player_gear`] sets the
+/// whole sheet.
 pub(crate) fn sync_player_armor(game: &mut Game, total_armor_rating: u32, level: u8) {
-    LAST_ARMOR_RATING.store(total_armor_rating, std::sync::atomic::Ordering::Release);
-    ARMOR_SYNCED.store(true, std::sync::atomic::Ordering::Release);
+    if let Ok(mut gear) = PLAYER_GEAR.lock() {
+        gear.get_or_insert_with(PlayerGear::default).armor_rating = total_armor_rating;
+    }
     let reduction =
         sim::resolve::armour_reduction(i64::from(total_armor_rating), i64::from(level.max(1)));
     if let Some(me) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.stats.armour = reduction;
     }
+}
+
+/// Sets `PLAYER`'s combat numbers from what they wear at `level`: their
+/// stats, maximum health and alacrity, through the game's own curves
+/// (`swtor_world::arsenal::player_sheet`). Health keeps its share of the
+/// maximum, so putting on an Endurance piece does not heal or hurt.
+pub(crate) fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, level: u8) {
+    let mut ratings = swtor_world::arsenal::player_ratings(
+        level,
+        gear.stats.iter().copied(),
+        gear.armor_rating as f32,
+    );
+    // The kit's weapon adds the Force or tech power its row in the weapon
+    // table carries, unless a worn item names its own power.
+    let worn_power = gear
+        .stats
+        .iter()
+        .any(|(stat, v)| matches!(*stat, 158 | 161) && *v > 0.0);
+    if !worn_power
+        && let Some(w) = PLAYER_WEAPON.lock().ok().and_then(|w| *w)
+    {
+        ratings.force_power += w.force_power.max(w.tech_power).max(0.0);
+    }
+    let sheet = swtor_world::arsenal::player_sheet(
+        &armory.tables,
+        &armory.keys,
+        &armory.practice,
+        &ratings,
+    );
+    if let Ok(mut g) = PLAYER_GEAR.lock() {
+        *g = Some(gear);
+    }
+    if let Ok(mut s) = PLAYER_SHEET.lock() {
+        *s = Some((ratings, sheet));
+    }
+    if let Some(me) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        apply_sheet(me, &sheet);
+    }
+}
+
+/// What the worn items `records` (game record names) give, as
+/// [`PlayerGear`]: every stat each item carries, a shield generator's
+/// shield chance and absorption by its kind and quality, and the worn
+/// armour's total rating.
+pub(crate) fn gear_of(
+    armory: &Armory,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    records: &[String],
+    armor_rating: u32,
+) -> PlayerGear {
+    let mut stats = Vec::new();
+    for record in records {
+        let Ok(fields) = catalog.fields_by_name(install, record) else {
+            continue;
+        };
+        stats.extend(swtor_world::combat::item_stats(&fields));
+        // A shield generator blocks by its kind and quality; a focus or a
+        // generator does not.
+        if let Some(tier) = fmt_swtor::gom::known::shield_item(&fields)
+            .and_then(|(spec, quality)| armory.tables.shield.for_off_hand(spec, quality))
+        {
+            stats.push((118, tier.melee_chance));
+            stats.push((119, tier.melee_absorb));
+        }
+    }
+    PlayerGear {
+        stats,
+        armor_rating,
+    }
+}
+
+/// Puts a sheet's numbers on a unit, keeping its health's share of the
+/// maximum.
+fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
+    me.stats = sim::resolve::stats_from_sheet(sheet);
+    let max_hp = ((sheet.max_health.round() as i64).max(1)) * 100;
+    if me.max_hp > 0 && me.hp < me.max_hp {
+        me.hp = (me.hp as i128 * i128::from(max_hp) / i128::from(me.max_hp)) as i64;
+    } else {
+        me.hp = max_hp;
+    }
+    me.max_hp = max_hp;
+    me.pace = u32::from(sheet.pace_percent);
 }
 
 /// Gives the player the kit for a class and discipline: its bar, basic
@@ -3677,13 +3785,14 @@ pub(crate) fn arm_player(
     }
     g.player_weapons = Some(weapon_record(class).to_string());
     let now = g.world.now;
+    if let Ok(mut w) = PLAYER_WEAPON.lock() {
+        *w = kit.weapon;
+    }
+    // The player's numbers from what they wear (nothing yet, before the
+    // inventory is read), at full health.
+    let gear = PLAYER_GEAR.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    sync_player_gear(g, armory, gear, level);
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
-        me.max_hp = swtor_world::arsenal::player_health(
-            &armory.tables,
-            &armory.keys,
-            &armory.practice,
-            level,
-        ) * 100;
         me.hp = me.max_hp;
         // A Knight's Focus starts empty and is built by attacks, up to 12.
         // A Trooper's energy starts full at 100 and comes back faster the
@@ -3732,10 +3841,6 @@ pub(crate) fn arm_player(
         Err(error) => g.log.push(format!("abilities: rotation: {error:?}")),
     }
     g.stats_level = level;
-    if ARMOR_SYNCED.load(std::sync::atomic::Ordering::Acquire) {
-        let rating = LAST_ARMOR_RATING.load(std::sync::atomic::Ordering::Acquire);
-        sync_player_armor(g, rating, level);
-    }
     g.log.push(format!(
         "loadout: {} {}, {} abilities on the bar, level {level}",
         swtor_world::arsenal::display_name(class.class),
@@ -4149,6 +4254,120 @@ mod script_selection_tests {
         assert_eq!(player_armor_weight(99, ""), ARMOR_LIGHT);
     }
 
+    /// Worn gear reaches the player's unit: Endurance raises maximum health
+    /// (keeping the health's share), critical rating raises critical chance
+    /// and the critical bonus, alacrity rating speeds the player up, and
+    /// the worn armour's rating sets armour by the game's level 75 numbers.
+    /// An item's own armour stat is not counted twice.
+    #[test]
+    fn gear_to_unit_stats_pipeline_updates_hp_crit_alacrity_and_armor() {
+        use swtor_world::arsenal::{player_ratings, player_sheet};
+        let tables = swtor_world::combat::Tables::default();
+        let keys = swtor_world::combat::Keys::default();
+        let practice = swtor_world::arsenal::Practice::default();
+        let bare = player_sheet(&tables, &keys, &practice, &player_ratings(75, [], 0.0));
+        let worn = player_ratings(
+            75,
+            [(5, 1_000.0), (156, 2_000.0), (255, 1_500.0), (48, 99_999.0)],
+            6_000.0,
+        );
+        assert_eq!(worn.armour, 6_000.0);
+        let geared = player_sheet(&tables, &keys, &practice, &worn);
+
+        let mut me = sim::Unit::new(PLAYER, 100, [0, 0, 0], false);
+        apply_sheet(&mut me, &bare);
+        assert_eq!(me.hp, me.max_hp, "a new sheet on a full unit leaves it full");
+        assert_eq!(me.pace, 100);
+        assert_eq!(me.stats.armour, 0);
+        let bare_max = me.max_hp;
+        let bare_crit = me.stats.crit;
+        let bare_surge = me.stats.surge;
+        me.hp = me.max_hp / 2;
+
+        apply_sheet(&mut me, &geared);
+        // 1,000 Endurance at 14 health a point, in hundredths.
+        assert_eq!(me.max_hp - bare_max, 1_000 * 14 * 100);
+        assert_eq!(me.hp, me.max_hp / 2, "health keeps its share");
+        assert!(me.stats.crit > bare_crit, "{} {bare_crit}", me.stats.crit);
+        assert!(me.stats.surge > bare_surge, "{} {bare_surge}", me.stats.surge);
+        assert!(me.pace > 100, "{}", me.pace);
+        assert_eq!(me.stats.armour, sim::resolve::armour_reduction(6_000, 75));
+        assert!(me.stats.armour > 0);
+    }
+
+    /// The whole chain on the live install: the armory as an area builds
+    /// it, the player armed at levels 10 and 75, a real starter inventory,
+    /// and the shipped level 80 gear, each through the same gear reading
+    /// the panel sync uses. It prints what the player's unit ends up with.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn live_gear_reaches_the_player_unit() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("install"));
+        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
+            &install,
+        ));
+        let prep = prepare_arm(install.clone(), catalog.clone(), 0, String::new(), Some(10));
+        let armory = &prep.armory;
+        let mut g = crate::new_game(false);
+        for level in [10u8, 75] {
+            arm_player(&mut g, armory, &install, 0, "", Some(level));
+            let me = g.world.unit(PLAYER).unwrap();
+            eprintln!(
+                "level {level}, no gear read: health {}, bonus damage {}, crit {}, surge {}, armour {}, pace {}",
+                me.max_hp / 100,
+                me.stats.bonus_damage,
+                me.stats.crit,
+                me.stats.surge,
+                me.stats.armour,
+                me.pace
+            );
+            assert_eq!(me.hp, me.max_hp);
+            assert!(me.stats.bonus_damage > 0, "the weapon's power and base Mastery");
+        }
+        // A real starter inventory at level 10, armed at level 10 first as
+        // a level change does in the game.
+        arm_player(&mut g, armory, &install, 0, "", Some(10));
+        let mut inv = crate::flash::inventory_ui::PlayerInventory::default();
+        inv.ensure_seeded("Jedi Knight", 10, Some(&install), Some(&catalog));
+        let records = inv.equipped_records();
+        eprintln!("starter records: {records:?}, armour {}", inv.total_armor_rating());
+        assert!(!records.is_empty());
+        let gear = gear_of(armory, &install, &catalog, &records, inv.total_armor_rating());
+        eprintln!("starter gear stats: {:?}", gear.stats);
+        sync_player_gear(&mut g, armory, gear, 10);
+        let me = g.world.unit(PLAYER).unwrap();
+        eprintln!(
+            "level 10 starter gear: health {}, bonus damage {}, armour {}",
+            me.max_hp / 100,
+            me.stats.bonus_damage,
+            me.stats.armour
+        );
+        // The shipped level 80 gear, which carries stats of its own.
+        let shipped = include_str!("../../../data/combat/loadout.txt");
+        let records: Vec<String> = shipped
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or_default().trim())
+            .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
+            .collect();
+        let gear = gear_of(armory, &install, &catalog, &records, 0);
+        assert!(!gear.stats.is_empty(), "the shipped gear carries stats");
+        sync_player_gear(&mut g, armory, gear, 80);
+        let me = g.world.unit(PLAYER).unwrap().clone();
+        let (ratings, sheet) = player_sheet().expect("a sheet");
+        eprintln!("level 80 shipped gear ratings: {ratings:?}");
+        eprintln!("level 80 shipped gear sheet: {sheet:?}");
+        eprintln!(
+            "level 80 shipped gear unit: health {}, stats {:?}, pace {}",
+            me.max_hp / 100,
+            me.stats,
+            me.pace
+        );
+        assert!(me.stats.crit > 50 && me.stats.surge > 500 && me.pace > 100);
+    }
+
     #[test]
     fn sync_player_armor_updates_player_unit_armour_stat() {
         let mut g = crate::new_game(false);
@@ -4160,6 +4379,5 @@ mod script_selection_tests {
         sync_player_armor(&mut g, 0, 10);
         let me = g.world.unit(PLAYER).expect("player");
         assert_eq!(me.stats.armour, 0);
-        ARMOR_SYNCED.store(false, std::sync::atomic::Ordering::Release);
     }
 }

@@ -1330,14 +1330,33 @@ pub(super) fn sync_panels(
             .last_char_sheet_key
             .as_ref()
             .is_none_or(|k| k.0 != level);
-        let expected_armour =
-            sim::resolve::armour_reduction(i64::from(total_armor), i64::from(level.max(1)));
-        let armour_stale = game
-            .world
-            .unit(viewer::PLAYER)
-            .is_some_and(|u| u.stats.armour != expected_armour);
-        if inventory.dirty || level_changed || armour_stale {
-            crate::armory::sync_player_armor(&mut game, total_armor, level as u8);
+        // What the player wears sets their combat numbers: every worn
+        // item's stats through the game's curves, with the combat tables;
+        // the armour alone without them.
+        // The level the player's kit was armed at: the character's own in
+        // an area, the arena's in practice.
+        let combat_level = match game.stats_level {
+            0 => level.clamp(1, u32::from(swtor_world::arsenal::MAX_LEVEL)) as u8,
+            armed => armed.clamp(1, swtor_world::arsenal::MAX_LEVEL),
+        };
+        let sheet_stale = match crate::armory::player_sheet() {
+            Some((ratings, _)) => ratings.level != combat_level,
+            None => true,
+        };
+        if inventory.dirty || level_changed || sheet_stale {
+            match (armory.as_deref(), install.as_deref(), catalog.as_deref()) {
+                (Some(armory), Some(install), Some(catalog)) => {
+                    let gear = crate::armory::gear_of(
+                        armory,
+                        &install.0,
+                        &catalog.0,
+                        &inventory.equipped_records(),
+                        total_armor,
+                    );
+                    crate::armory::sync_player_gear(&mut game, armory, gear, combat_level);
+                }
+                _ => crate::armory::sync_player_armor(&mut game, total_armor, combat_level),
+            }
         }
         let me = game.world.unit(viewer::PLAYER).unwrap();
         let cs_changed = inventory.dirty
@@ -1377,6 +1396,10 @@ pub(super) fn sync_panels(
             // numbers the fight uses (`char_stats`).
             let mut inputs = super::char_stats::Inputs::from_unit(me, level);
             inputs.armour_rating = f64::from(total_armor);
+            if let Some((ratings, sheet)) = crate::armory::player_sheet() {
+                inputs.ratings = ratings;
+                inputs.alacrity = f64::from(sheet.alacrity_percent);
+            }
             if let Some(armory) = armory.as_deref() {
                 use swtor_world::combat::{Attacker, Kind};
                 let key = armory.keys.key(Attacker::Player);
