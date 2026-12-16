@@ -7,9 +7,9 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
@@ -18,7 +18,7 @@ use crate::uber::{
 /// A `StandardMaterial` extended with `GarmentScrolling` lighting and scrolling
 /// `animatedTexture1` emissive modulation.
 pub type GarmentScrollingMaterial =
-    ExtendedMaterial<StandardMaterial, GarmentScrollingMaterialExt>;
+    ExtendedMaterial<StandardMaterial, Bindless<GarmentScrollingMaterialExt>>;
 
 pub const GS_FLAG_GLOSS_MAP: u32 = 1 << 0;
 pub const GS_FLAG_ANIMATED_TEX: u32 = 1 << 1;
@@ -50,7 +50,8 @@ impl From<&GarmentScrollingMaterialExt> for GarmentScrollingMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(GarmentScrollingMaterialKey)]
-#[uniform(100, GarmentScrollingUniform)]
+#[data(100, GarmentScrollingUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct GarmentScrollingMaterialExt {
     pub flags: u32,
     pub dissolve_factor: f32,
@@ -66,15 +67,15 @@ pub struct GarmentScrollingMaterialExt {
     #[texture(105)]
     #[sampler(106)]
     pub animated_tex: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -134,7 +135,7 @@ pub struct GarmentScrollingMesh {
 #[derive(Resource, Default)]
 struct UpgradedGarmentScrolling(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
         Handle<GarmentScrollingMaterial>,
     >,
 );
@@ -219,7 +220,7 @@ fn upgrade_garment_scrolling_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = mats.add(GarmentScrollingMaterial {
                 base: base.clone(),
-                extension: GarmentScrollingMaterialExt {
+                extension: Bindless(GarmentScrollingMaterialExt {
                     flags,
                     dissolve_factor: 0.0,
                     clock_offset: 0.0,
@@ -228,13 +229,13 @@ fn upgrade_garment_scrolling_materials(
                     ramp_texture: ramp_handle,
                     gloss_map: gs.gloss_map.clone(),
                     animated_tex: gs.animated_tex.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

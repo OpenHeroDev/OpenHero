@@ -33,10 +33,11 @@ pub fn register_wind(material: AssetId<StandardMaterial>, params1: [f32; 4], par
     }
 }
 
+use crate::bindless::Bindless;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 /// A `StandardMaterial` extended with SWTOR ramp lighting and backlit foliage translucency.
-pub type VegetationMaterial = ExtendedMaterial<StandardMaterial, VegetationMaterialExt>;
+pub type VegetationMaterial = ExtendedMaterial<StandardMaterial, Bindless<VegetationMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct VegetationMaterialUniform {
@@ -51,7 +52,8 @@ pub struct VegetationMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, VegetationMaterialUniform)]
+#[data(100, VegetationMaterialUniform, binding_array(131))]
+#[bindless(index_table(range(100..103), binding(130)))]
 pub struct VegetationMaterialExt {
     pub translucency: f32,
     pub wrap_strength: f32,
@@ -231,14 +233,14 @@ fn upgrade_vegetation_materials(
                 .unwrap_or((Vec4::ZERO, Vec4::ZERO));
             let handle = vegs.add(VegetationMaterial {
                 base: base.clone(),
-                extension: VegetationMaterialExt {
+                extension: Bindless(VegetationMaterialExt {
                     fade_start,
                     fade_end,
                     ramp_texture: ramp_handle,
                     wind1,
                     wind2,
                     ..default()
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

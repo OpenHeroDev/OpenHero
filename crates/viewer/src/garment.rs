@@ -11,16 +11,16 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
 };
 
 /// A `StandardMaterial` extended with SWTOR's `Garment` shader and opt-in CAS.
-pub type GarmentMaterial = ExtendedMaterial<StandardMaterial, GarmentMaterialExt>;
+pub type GarmentMaterial = ExtendedMaterial<StandardMaterial, Bindless<GarmentMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct GarmentMaterialUniform {
@@ -48,7 +48,8 @@ impl From<&GarmentMaterialExt> for GarmentMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(GarmentMaterialKey)]
-#[uniform(100, GarmentMaterialUniform)]
+#[data(100, GarmentMaterialUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct GarmentMaterialExt {
     pub dissolve_factor: f32,
     pub has_gloss_map: u32,
@@ -59,15 +60,15 @@ pub struct GarmentMaterialExt {
     #[texture(103)]
     #[sampler(104)]
     pub gloss_map: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -125,7 +126,7 @@ pub struct GarmentMesh {
 #[derive(Resource, Default)]
 struct UpgradedGarments(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
         Handle<GarmentMaterial>,
     >,
 );
@@ -199,19 +200,19 @@ fn upgrade_garment_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = garments.add(GarmentMaterial {
                 base: base.clone(),
-                extension: GarmentMaterialExt {
+                extension: Bindless(GarmentMaterialExt {
                     dissolve_factor: 0.0,
                     has_gloss_map: flags,
                     reflection_params: garment.reflection_params,
                     ramp_texture: ramp_handle,
                     gloss_map: garment.gloss_map.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

@@ -2,6 +2,7 @@
 // `AtlasHead`, and `HighQualityCharacter` with `#usesFur` and `*_fade` player
 // dissolve support.
 
+#import viewer::swtor_tex::{tex_sample}
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
@@ -24,7 +25,9 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_char_lighting::{
-    GpuSwtorLocalLights,
+    swtor_light_count,
+    swtor_listed_light,
+    swtor_read_lighting,
     SWTOR_MIN_RETURN_COLOR,
     SwtorCssLight,
     SwtorLightingUniform,
@@ -70,6 +73,11 @@ struct AtlasCharUniform {
     reflection_params: vec4<f32>,
 }
 
+#ifndef PREPASS_PIPELINE
+/// The room's lighting, read once for the pixel.
+var<private> swtor_lighting: SwtorLightingUniform;
+#endif
+
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> atlas_ext: AtlasCharUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -106,7 +114,7 @@ var animated_texture: texture_2d<f32>;
 var animated_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
-var<storage, read> swtor_lighting: SwtorLightingUniform;
+var swtor_lighting_texels: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(121)
 var swtor_cloud_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(122)
@@ -114,7 +122,7 @@ var swtor_cloud_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(123)
 var swtor_cloud_mask_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
-var<storage, read> swtor_local_lights: GpuSwtorLocalLights;
+var swtor_local_lights: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(126)
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(127)
@@ -139,6 +147,9 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+#ifndef PREPASS_PIPELINE
+    swtor_lighting = swtor_read_lighting(swtor_lighting_texels);
+#endif
     let in = vertex_output;
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -184,15 +195,15 @@ fn fragment(
 
 #ifdef VERTEX_UVS
     if has_gloss {
-        gloss = textureSample(gloss_map_texture, gloss_map_sampler, in.uv);
+        gloss = tex_sample(gloss_map_texture, gloss_map_sampler, in.uv);
     } else {
         gloss = swtor_extract_gloss(pbr_input);
     }
     if has_rot {
-        rot_sample = textureSample(rotation_map_texture, rotation_map_sampler, in.uv);
+        rot_sample = tex_sample(rotation_map_texture, rotation_map_sampler, in.uv);
     }
     if has_mask {
-        mask_sample = textureSample(palette_mask_texture, palette_mask_sampler, in.uv);
+        mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
     }
 
     let tbn = cotangent_frame(geom_N, pbr_input.world_position.xyz, in.uv);
@@ -233,8 +244,8 @@ fn fragment(
 #else
             let w_uv = in.uv;
 #endif
-            let w_map = textureSample(wrinkle_map_texture, wrinkle_map_sampler, w_uv) * 2.0 - vec4<f32>(1.0);
-            let w_mask = textureSample(wrinkle_mask_texture, wrinkle_mask_sampler, w_uv);
+            let w_map = tex_sample(wrinkle_map_texture, wrinkle_map_sampler, w_uv) * 2.0 - vec4<f32>(1.0);
+            let w_mask = tex_sample(wrinkle_mask_texture, wrinkle_mask_sampler, w_uv);
             let pos_mask = clamp((w_mask - vec4<f32>(0.517742)) * 2.07358, vec4<f32>(0.0), vec4<f32>(1.0));
             let neg_mask = clamp((vec4<f32>(0.451613) - w_mask) * 2.21429, vec4<f32>(0.0), vec4<f32>(1.0));
             let w_vec = pos_mask * atlas_ext.wrinkle_mult1 + neg_mask * atlas_ext.wrinkle_mult2;
@@ -474,7 +485,7 @@ fn fragment(
             let hair_tint = normalize(diffuse_srgb + vec3<f32>(0.05));
             if has_dir && hair_w > 0.01 {
                 let dir_uv = vec2<f32>(clamp(ndotl_raw, 0.0, 1.0), clamp(ndotv, 0.0, 1.0));
-                let dir_s = textureSample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
+                let dir_s = tex_sample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
                 let dir_hi = clamp(clamp(dir_s * dir_s - vec3<f32>(0.025), vec3<f32>(0.0), vec3<f32>(1.0)) * 3.0, vec3<f32>(0.0), vec3<f32>(1.0));
                 let dir_soft = clamp((hair_tint + gloss.rgb) * dir_s * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
                 hair_spec = (dir_hi * gloss.rgb + dir_soft) * ao;
@@ -526,35 +537,39 @@ fn fragment(
     }
 
     if eye_w > 0.5 {
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
+        let lamp_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
             lit_srgb = lit_srgb + swtor_eval_eye_local_light_one(
                 pbr_input, N, N_eye_inv, geom_N, V, diffuse_srgb, gloss.rgb, eye_iris_mask, view_z,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     } else if skin_w > 0.5 {
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
+        let lamp_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
             lit_srgb = lit_srgb + swtor_eval_skin_local_light_one(
                 pbr_input, N, geom_N, V, diffuse_srgb, diffuse_srgb,
                 flush_tone, vec3<f32>(1.0), flesh_brightness, gloss, view_z,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     } else if hair_w > 0.5 {
         let hair_tint_loc = normalize(diffuse_srgb + vec3<f32>(0.05));
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
+        let lamp_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
             lit_srgb = lit_srgb + swtor_eval_hair_local_light_one(
                 pbr_input, N, geom_N, V, diffuse_srgb, hair_tint_loc, gloss,
                 mask_sample.b, has_dir, direction_map_texture, direction_map_sampler, view_z,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     } else {
         let metallic_loc = clamp(pbr_input.material.metallic, 0.0, 1.0);
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
+        let lamp_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
             lit_srgb = lit_srgb + swtor_eval_garment_local_light_one(
                 pbr_input, N, geom_N, V, diffuse_srgb, gloss, metallic_loc, view_z,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     }
@@ -576,7 +591,7 @@ fn fragment(
     if has_anim && eff_emissive_mask * emissive_atten > 0.00784314 {
         let t = view_bindings::globals.time;
         let anim_uv = in.uv + atlas_ext.scroll_params.xy * t + vec2<f32>(atlas_ext.scroll_params.z, 0.0);
-        let anim = textureSample(animated_texture, animated_sampler, anim_uv);
+        let anim = tex_sample(animated_texture, animated_sampler, anim_uv);
         let anim_w = eff_emissive_mask * emissive_atten * anim.a;
         final_srgb = clamp(final_srgb + (anim.rgb - vec3<f32>(0.5)) * anim_w, vec3<f32>(0.0), vec3<f32>(1.0));
     }

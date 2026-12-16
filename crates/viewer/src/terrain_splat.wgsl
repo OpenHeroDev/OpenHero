@@ -1,6 +1,7 @@
 // SWTOR terrain painting: a tile's up to 16 layers, each one of its area's
 // terrain materials, blended by the weights the tile stores per point.
 
+#import viewer::swtor_tex::{tex_array_grad, tex_array_sample}
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -23,10 +24,11 @@
     swtor_linear_to_srgb,
 }
 #import viewer::swtor_char_lighting::{
-    GpuSwtorLocalLights,
+    swtor_light_count,
+    swtor_listed_light,
+    swtor_listed_light_reaches,
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
-    swtor_local_light_reaches,
 }
 #import bevy_pbr::mesh_view_bindings as view_bindings
 #endif
@@ -37,6 +39,71 @@ struct TerrainSplatUniform {
     weights_size: vec4<f32>,
 }
 
+#ifdef BINDLESS
+// Every material of a batch shares these; a mesh's slot picks its own row of
+// numbers, and a texture or sampler is its number in the shared arrays.
+#import bevy_pbr::mesh_bindings::mesh
+struct MaterialIndices {
+    material: u32,
+    layer_texture: u32,
+    layer_sampler: u32,
+    weight_texture: u32,
+    weight_sampler: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    unused_107: u32,
+    unused_108: u32,
+    unused_109: u32,
+    unused_110: u32,
+    unused_111: u32,
+    unused_112: u32,
+    unused_113: u32,
+    unused_114: u32,
+    unused_115: u32,
+    unused_116: u32,
+    unused_117: u32,
+    unused_118: u32,
+    unused_119: u32,
+    unused_120: u32,
+    unused_121: u32,
+    unused_122: u32,
+    unused_123: u32,
+    unused_124: u32,
+    swtor_local_lights: u32,
+    swtor_gobo_atlas_texture: u32,
+    swtor_falloff_ramp_texture: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(130)
+var<storage> bound_indices: array<MaterialIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(131)
+var<storage> bound_materials: array<TerrainSplatUniform>;
+var<private> splat: TerrainSplatUniform;
+var<private> layer_texture: u32;
+var<private> layer_sampler: u32;
+var<private> weight_texture: u32;
+var<private> weight_sampler: u32;
+var<private> ramp_texture: u32;
+var<private> ramp_sampler: u32;
+var<private> swtor_local_lights: u32;
+var<private> swtor_gobo_atlas_texture: u32;
+var<private> swtor_falloff_ramp_texture: u32;
+
+/// Picks the material of the mesh being drawn.
+fn bind_material(instance_index: u32) {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let bound = bound_indices[slot];
+    splat = bound_materials[bound.material];
+    layer_texture = bound.layer_texture;
+    layer_sampler = bound.layer_sampler;
+    weight_texture = bound.weight_texture;
+    weight_sampler = bound.weight_sampler;
+    ramp_texture = bound.ramp_texture;
+    ramp_sampler = bound.ramp_sampler;
+    swtor_local_lights = bound.swtor_local_lights;
+    swtor_gobo_atlas_texture = bound.swtor_gobo_atlas_texture;
+    swtor_falloff_ramp_texture = bound.swtor_falloff_ramp_texture;
+}
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> splat: TerrainSplatUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -53,11 +120,15 @@ var ramp_texture: texture_2d<f32>;
 var ramp_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
-var<storage, read> swtor_local_lights: GpuSwtorLocalLights;
+var swtor_local_lights: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(126)
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(127)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
+
+/// A material with a bind group of its own has nothing to pick.
+fn bind_material(instance_index: u32) {}
 #endif
 
 @fragment
@@ -65,6 +136,7 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    bind_material(vertex_output.instance_index);
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
 #ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
@@ -88,7 +160,7 @@ fn fragment(
         if g * 4 >= slots {
             break;
         }
-        let w = textureSample(weight_texture, weight_sampler, wuv, g);
+        let w = tex_array_sample(weight_texture, weight_sampler, wuv, g);
         let ids = splat.layer[g];
         let sc = splat.scale[g];
         for (var c = 0; c < 4; c = c + 1) {
@@ -98,7 +170,7 @@ fn fragment(
                 continue;
             }
             let s = sc[c];
-            let colour = textureSampleGrad(layer_texture, layer_sampler, world_xz * s, layer, dpdx_xz * s, dpdy_xz * s).rgb;
+            let colour = tex_array_grad(layer_texture, layer_sampler, world_xz * s, layer, dpdx_xz * s, dpdy_xz * s).rgb;
             albedo = albedo + colour * weight;
             total = total + weight;
         }
@@ -125,15 +197,16 @@ fn fragment(
             view_bindings::view.view_from_world[3].z,
         ), pbr_input.world_position);
         var lamps = vec3<f32>(0.0);
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
-            if !swtor_local_light_reaches(swtor_local_lights.lights[li], pbr_input.world_position.xyz) {
+        let lamp_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
+            if !swtor_listed_light_reaches(swtor_local_lights, li, pbr_input.world_position.xyz) {
                 continue;
             }
             lamps = lamps + swtor_eval_uber_local_light_one(
                 pbr_input, normalize(pbr_input.N), normalize(pbr_input.world_normal),
                 normalize(pbr_input.V), diffuse_srgb, gloss, view_z,
                 63.0, true, SWTOR_SURFACE_HEIGHTMAP,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
                 swtor_falloff_ramp_texture, ramp_sampler,
             );
         }

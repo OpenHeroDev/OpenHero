@@ -6,6 +6,7 @@ pub mod animated_uv;
 pub mod animated_vfx;
 pub mod appearance;
 pub mod atlas_char;
+pub mod bindless;
 pub mod blend;
 pub mod chooser;
 pub mod blit_warmup;

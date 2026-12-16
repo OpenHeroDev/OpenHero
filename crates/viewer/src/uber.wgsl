@@ -33,12 +33,17 @@
     swtor_srgb_to_linear,
 }
 #import viewer::swtor_char_lighting::{
-    GpuSwtorLocalLights,
     SWTOR_SURFACE_GRANNY,
     swtor_eval_uber_local_light_one,
-    swtor_local_light_reaches,
+    swtor_light_count,
+    swtor_listed_light,
+    swtor_listed_light_reaches,
 }
 #import bevy_pbr::mesh_view_bindings as view_bindings
+#import viewer::swtor_tex::tex_sample
+#endif
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
 #endif
 
 struct UberMaterialUniform {
@@ -53,8 +58,27 @@ struct UberMaterialUniform {
     env_extra: vec4<f32>,
 }
 
+#ifdef BINDLESS
+// Every material of a batch shares these; a mesh's slot picks its own row.
+struct UberMaterialIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    env_diffuse: u32,
+    env_diffuse_sampler: u32,
+    env_normal: u32,
+    env_normal_sampler: u32,
+    local_lights: u32,
+    gobo_atlas: u32,
+    falloff_ramp: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var<storage> uber_indices: array<UberMaterialIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var<storage> uber_materials: array<UberMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
-var<uniform> uber_ext: UberMaterialUniform;
+var<uniform> uber_material: UberMaterialUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
@@ -68,12 +92,13 @@ var env_blend_normal: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var env_blend_normal_sampler: sampler;
 #ifndef PREPASS_PIPELINE
-@group(#{MATERIAL_BIND_GROUP}) @binding(125)
-var<storage, read> swtor_local_lights: GpuSwtorLocalLights;
-@group(#{MATERIAL_BIND_GROUP}) @binding(126)
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
 var swtor_gobo_atlas_texture: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(127)
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
 #endif
 
 @fragment
@@ -90,6 +115,22 @@ fn fragment(
     return deferred_output(vertex_output, pbr_input);
 #else
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let bound = uber_indices[slot];
+    let uber_ext = uber_materials[bound.material];
+    let ramp_texture = bound.ramp_texture;
+    let ramp_sampler = bound.ramp_sampler;
+    let env_blend_diffuse = bound.env_diffuse;
+    let env_blend_diffuse_sampler = bound.env_diffuse_sampler;
+    let env_blend_normal = bound.env_normal;
+    let env_blend_normal_sampler = bound.env_normal_sampler;
+    let swtor_local_lights = bound.local_lights;
+    let swtor_gobo_atlas_texture = bound.gobo_atlas;
+    let swtor_falloff_ramp_texture = bound.falloff_ramp;
+#else
+    let uber_ext = uber_material;
+#endif
 #ifdef VERTEX_UVS_A
     if uber_ext.env_extra.x > 0.5 {
         let p1 = uber_ext.env_params1;
@@ -100,8 +141,8 @@ fn fragment(
         let world_from_local = mesh_functions::get_world_from_local(vertex_output.instance_index);
         let x_scale = length(world_from_local[0].xyz);
         let env_uv = vertex_output.uv * (p2.y * uber_ext.env_extra.z * x_scale);
-        let env_d = textureSample(env_blend_diffuse, env_blend_diffuse_sampler, env_uv);
-        let env_n = textureSample(env_blend_normal, env_blend_normal_sampler, env_uv);
+        let env_d = tex_sample(env_blend_diffuse, env_blend_diffuse_sampler, env_uv);
+        let env_n = tex_sample(env_blend_normal, env_blend_normal_sampler, env_uv);
         let vn = normalize(pbr_input.world_normal);
         let mapped = normalize(pbr_input.N);
         // How much the layer covers: the upward part of the surface (mixed
@@ -150,15 +191,16 @@ fn fragment(
             view_bindings::view.view_from_world[3].z,
         ), pbr_input.world_position);
         var lamps = vec3<f32>(0.0);
-        for (var li: u32 = 0u; li < swtor_local_lights.count; li = li + 1u) {
-            if !swtor_local_light_reaches(swtor_local_lights.lights[li], pbr_input.world_position.xyz) {
+        let light_count = swtor_light_count(swtor_local_lights);
+        for (var li: u32 = 0u; li < light_count; li = li + 1u) {
+            if !swtor_listed_light_reaches(swtor_local_lights, li, pbr_input.world_position.xyz) {
                 continue;
             }
             lamps = lamps + swtor_eval_uber_local_light_one(
                 pbr_input, normalize(pbr_input.N), normalize(pbr_input.world_normal),
                 normalize(pbr_input.V), diffuse_srgb, gloss, view_z,
                 uber_ext.spec_power_scale, uber_ext.apply_contrast_gamma != 0u, SWTOR_SURFACE_GRANNY,
-                swtor_local_lights.lights[li], swtor_gobo_atlas_texture,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
                 swtor_falloff_ramp_texture, ramp_sampler,
             );
         }

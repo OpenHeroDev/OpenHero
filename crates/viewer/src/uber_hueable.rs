@@ -10,16 +10,16 @@ use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
 };
 
 /// A `StandardMaterial` extended with `UberHueable` two-channel hue tinting.
-pub type UberHueableMaterial = ExtendedMaterial<StandardMaterial, UberHueableMaterialExt>;
+pub type UberHueableMaterial = ExtendedMaterial<StandardMaterial, Bindless<UberHueableMaterialExt>>;
 
 pub const UH_FLAG_GLOSS_MAP: u32 = 1 << 0;
 pub const UH_FLAG_PALETTE_MASK: u32 = 1 << 1;
@@ -50,7 +50,8 @@ impl From<&UberHueableMaterialExt> for UberHueableMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(UberHueableMaterialKey)]
-#[uniform(100, UberHueableUniform)]
+#[data(100, UberHueableUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct UberHueableMaterialExt {
     pub hue1: Vec4,
     pub hue2: Vec4,
@@ -65,15 +66,15 @@ pub struct UberHueableMaterialExt {
     #[texture(105)]
     #[sampler(106)]
     pub palette_mask: Option<Handle<Image>>,
-    #[storage(120, read_only)]
-    pub lighting_buffer: Handle<ShaderBuffer>,
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
     #[texture(121)]
     #[sampler(122)]
     pub cloud_texture: Handle<Image>,
     #[texture(123)]
     pub cloud_mask_texture: Handle<Image>,
-    #[storage(125, read_only)]
-    pub local_lights_buffer: Handle<ShaderBuffer>,
+    #[texture(125, filterable = false)]
+    pub local_lights: Handle<Image>,
     #[texture(126)]
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(127)]
@@ -133,7 +134,7 @@ pub struct UberHueableMesh {
 #[derive(Resource, Default)]
 struct UpgradedUberHueables(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<ShaderBuffer>),
+        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
         Handle<UberHueableMaterial>,
     >,
 );
@@ -215,7 +216,7 @@ fn upgrade_uber_hueable_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = mats.add(UberHueableMaterial {
                 base: base.clone(),
-                extension: UberHueableMaterialExt {
+                extension: Bindless(UberHueableMaterialExt {
                     hue1: uh.hue1,
                     hue2: uh.hue2,
                     flags,
@@ -223,13 +224,13 @@ fn upgrade_uber_hueable_materials(
                     ramp_texture: ramp_handle,
                     gloss_map: uh.gloss_map.clone(),
                     palette_mask: uh.palette_mask.clone(),
-                    lighting_buffer: lighting_handle,
+                    lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,
-                    local_lights_buffer: ramp.local_lights.clone(),
+                    local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

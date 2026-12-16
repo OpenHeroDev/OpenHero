@@ -1,7 +1,7 @@
 //! SWTOR-native GPU local-light buffer and atlas packing for OpenHero.
 //!
 //! Replaces Bevy's candela `* 0.000014` round-trip and 96-lamp cap with a
-//! direct storage buffer (`@binding(125)`) carrying authored `.lit` color,
+//! direct list, an image of numbers (`@binding(125)`), carrying authored `.lit` color,
 //! intensity, range, `Omni`/`Spot`/`Projected` geometry, `lightIlluminationMap`
 //! gobo atlas rects, `lightFalloffMap` curves, per-light `rampLightMap` rows,
 //! `ShadowAngle`, `ShadowDeadZone`, and `DoCharacters` / `DoSpecular` /
@@ -13,7 +13,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
-use bevy::render::storage::ShaderBuffer;
 
 /// Placed `.lit` light type constants matching `swtor_world::lighting::LightType`.
 pub const SWTOR_LIGHT_TYPE_DIRECTIONAL: u32 = 1;
@@ -69,7 +68,7 @@ pub struct GpuSwtorLocalLight {
     pub meta: UVec4,
 }
 
-/// Dynamic GPU storage buffer of all active SWTOR local lights (`@binding(125)`).
+/// The list of all active SWTOR local lights (`@binding(125)`).
 #[derive(ShaderType, Clone, Debug, Default)]
 pub struct GpuSwtorLocalLights {
     pub count: u32,
@@ -83,11 +82,14 @@ pub struct GpuSwtorLocalLights {
 /// How many local lights the shared light list holds. The list always has
 /// this many entries, and `count` says how many are in use.
 ///
-/// The size must never change. Bevy writes a buffer of the same size in
-/// place, but it makes a new GPU buffer when the size changes. Materials
-/// keep the buffer they were first bound to, so a material built before a
+/// The size must never change. Bevy writes an image of the same size in
+/// place, but it makes a new GPU texture when the size changes. Materials
+/// keep the texture they were first bound to, so a material built before a
 /// size change would keep the lights of that moment for good.
 pub const MAX_LOCAL_LIGHTS: usize = 1024;
+
+/// Rows of the light list's image: a light's nine fields and the count.
+const LIGHT_TEXEL_ROWS: usize = 10;
 
 impl GpuSwtorLocalLights {
     /// Builds the full-size light list from the lights in use. The entries
@@ -106,16 +108,52 @@ impl GpuSwtorLocalLights {
         }
     }
 
-    /// Creates the full-size light list with no lights in use.
-    pub fn empty_buffer() -> ShaderBuffer {
-        ShaderBuffer::from(Self::padded(Vec::new()))
+    /// The list as texels for the shaders: a light a column, its fields in
+    /// rows 0 to 7, its type, flags and ramp height as numbers and its shadow
+    /// bias in row 8, and the count in row 9.
+    fn texels(&self) -> Vec<Vec4> {
+        let mut texels = vec![Vec4::ZERO; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS];
+        for (x, light) in self.lights.iter().take(MAX_LOCAL_LIGHTS).enumerate() {
+            let rows = [
+                light.pos_range,
+                light.color_intensity,
+                light.dir_cos_outer,
+                light.proj_right_cos_inner,
+                light.proj_up_tan_outer,
+                light.gobo_uv_rect,
+                light.map_and_shadow,
+                light.extents_rear,
+                Vec4::new(
+                    light.meta.x as f32,
+                    light.meta.y as f32,
+                    light.meta.z as f32,
+                    f32::from_bits(light.meta.w),
+                ),
+            ];
+            for (y, row) in rows.into_iter().enumerate() {
+                texels[y * MAX_LOCAL_LIGHTS + x] = row;
+            }
+        }
+        texels[(LIGHT_TEXEL_ROWS - 1) * MAX_LOCAL_LIGHTS].x = self.count as f32;
+        texels
+    }
+
+    /// New contents for the image [`Self::empty_image`] makes.
+    pub fn image_bytes(&self) -> Vec<u8> {
+        crate::bindless::number_bytes(&self.texels())
+    }
+
+    /// The full-size light list with no lights in use.
+    pub fn empty_image() -> Image {
+        crate::bindless::number_image(MAX_LOCAL_LIGHTS, &Self::padded(Vec::new()).texels())
     }
 }
 
 /// Shared GPU handles and lookup tables for SWTOR-native local lights.
 #[derive(Resource, Clone)]
 pub struct SwtorLocalLightsResource {
-    pub buffer: Handle<ShaderBuffer>,
+    /// The lights in use ([`GpuSwtorLocalLights::image_bytes`]).
+    pub lights: Handle<Image>,
     pub gobo_atlas: Handle<Image>,
     pub falloff_ramp_atlas: Handle<Image>,
     pub gobo_rects: HashMap<String, [f32; 4]>,
