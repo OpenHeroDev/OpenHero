@@ -283,3 +283,31 @@ fn loaded_clips_are_ready_before_on_load_complete() {
         Some("Number(2.0)")
     );
 }
+
+#[test]
+fn unloading_a_clip_calls_off_its_load() {
+    let unload = call(
+        "loader",
+        "unloadClip",
+        vec![text("window.target"), Action::GetVariable],
+        1,
+    );
+    let player = load_child("ruffle-unload", &unload, false);
+    assert_eq!(
+        read(&player, "_root", "arrived").as_deref(),
+        Some("Undefined")
+    );
+    assert_eq!(
+        read(&player, "_root.window.target", "bar").as_deref(),
+        Some("Undefined")
+    );
+}
+
+#[test]
+fn closing_a_window_calls_off_loads_inside_it() {
+    let player = load_child("ruffle-close", &[], true);
+    assert_eq!(
+        read(&player, "_root", "arrived").as_deref(),
+        Some("Undefined")
+    );
+}
