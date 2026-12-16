@@ -22,7 +22,7 @@ mod step;
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, mirror_body_ids, spawn_actor_fx, spawn_actor_fx_at,
-    spawn_fx, spawn_weapon_fx, spawn_world_fx, step_fx_instances, stop_world_fx,
+    spawn_fx, spawn_room_fx, spawn_weapon_fx, spawn_world_fx, step_fx_instances, stop_world_fx,
 };
 pub use appearance::{
     FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,

@@ -443,7 +443,11 @@ pub(super) fn spawn_placed_scaled(
             // Named child nodes inherit their parent node's `_fxScale`
             // (e.g. `dum_Master` scaling a whole vehicle VFX); only body/bone
             // attachments divide by `ps` so body-type scaling stays local.
-            let parent_scale_div = if is_named_node { Vec3::ONE } else { ps };
+            let parent_scale_div = if is_named_node || inst.overrides.takes_caster_scale {
+                Vec3::ONE
+            } else {
+                ps
+            };
             let mut local = Transform {
                 translation: scaled_attach_pos / parent_scale_div,
                 rotation: rot_deg(place.attach_rotation),
@@ -472,9 +476,16 @@ pub(super) fn spawn_placed_scaled(
                 (_, Some(End::Object(e))) => world_of(inst, e, places).translation(),
                 (_, None) => start_point_scaled(inst, place, use_body_type_scale, bodies, places),
             };
+            // A loose node of an effect a room places has the room's scale
+            // for it too.
+            let placed = if inst.overrides.takes_caster_scale {
+                body_scale_of(inst, false, bodies, places)
+            } else {
+                Vec3::ONE
+            };
             let t = Transform::from_translation(pos)
                 .with_rotation(rot_deg(place.rotation))
-                .with_scale(scale);
+                .with_scale(scale * placed);
             (t, GlobalTransform::from(t))
         }
     };

@@ -719,6 +719,7 @@ fn main() {
         .add_systems(Update, charselect::hold_still.before(sync))
         .add_systems(Update, charselect::theme.before(MusicSet))
         .add_systems(Update, charselect::autosave)
+        .add_systems(Update, charselect::room_effects)
         .add_systems(Update, charselect::logout_after)
         .add_systems(
             Update,

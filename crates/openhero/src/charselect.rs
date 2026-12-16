@@ -242,6 +242,60 @@ pub(crate) fn shown_room() -> Option<String> {
     Some(format!("Char_Select_{}", class_info(&class).room))
 }
 
+/// The effects of the front end's room on show (the Knight's reactor, steam,
+/// a holotable), played while it is: each rides an unseen marker turned and
+/// scaled as the room places it.
+pub(crate) fn room_effects(
+    mut commands: Commands,
+    parsed: Option<Res<crate::armory::ParsedAreaCache>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    lighting: Option<Res<viewer_lighting::AreaLighting>>,
+    transition: Option<Res<viewer_lighting::RoomTransition>>,
+    mut playing: Local<(Option<String>, Vec<(Entity, Entity)>)>,
+) {
+    let room = (active() || crate::ccs::active())
+        .then(|| {
+            let zone = transition.as_deref()?.active_zone?;
+            Some(lighting.as_deref()?.zones.get(zone)?.zone.room.clone())
+        })
+        .flatten();
+    if playing.0 == room {
+        return;
+    }
+    let (Some(parsed), Some(install)) = (parsed, install) else {
+        return;
+    };
+    for (marker, effect) in std::mem::take(&mut playing.1) {
+        // Another area may have taken them already.
+        if let Ok(mut e) = commands.get_entity(effect) {
+            e.try_insert(viewer_bodies::fx::FxStopNow);
+        }
+        if let Ok(mut e) = commands.get_entity(marker) {
+            e.try_despawn();
+        }
+    }
+    let placed = room.as_deref().map_or(vec![], |room| {
+        swtor_world::lighting::placed_effects_from(&parsed.0, room)
+    });
+    for fx in placed {
+        let Some(resolved) = swtor_world::fx::resolve(&install.0, &fx.spec, false) else {
+            eprintln!("character select: effect {} did not resolve", fx.spec);
+            continue;
+        };
+        let marker = commands
+            .spawn(
+                Transform::from_translation(Vec3::from(fx.position))
+                    .with_rotation(viewer::model::placement_rotation(fx.rotation))
+                    .with_scale(Vec3::from(fx.scale)),
+            )
+            .id();
+        let id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+        let effect = viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, id);
+        playing.1.push((marker, effect));
+    }
+    playing.0 = room;
+}
+
 /// The spot shown now (the selected character's class), when character
 /// select stands in the front end.
 static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);

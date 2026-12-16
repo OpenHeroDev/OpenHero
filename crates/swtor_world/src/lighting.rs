@@ -1268,6 +1268,53 @@ pub struct FxAreaLight {
     pub range: f32,
 }
 
+/// An effect a room places (`\engine\fxplaceable.fxp`): its `.fxspec` and
+/// where it stands, in metres and degrees as a placed model's are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedEffect {
+    pub spec: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+/// The effects `room` places, in the order it lists them.
+pub fn placed_effects_from(parsed: &crate::areas::ParsedArea, room: &str) -> Vec<PlacedEffect> {
+    let assets = parsed.area.asset_map();
+    let Some(instances) = parsed
+        .rooms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(room))
+        .and_then(|(_, instances)| instances.as_ref()?.as_ref().ok())
+    else {
+        return vec![];
+    };
+    let objects: std::collections::HashMap<u64, &area::Instance> =
+        instances.iter().map(|i| (i.id, i)).collect();
+    instances
+        .iter()
+        .filter(|inst| {
+            assets
+                .get(&inst.asset)
+                .is_some_and(|asset| asset.to_ascii_lowercase().ends_with("fxplaceable.fxp"))
+        })
+        .filter_map(|inst| {
+            let spec = text_prop(inst, FX_PLACEABLE_SPEC)?;
+            let spec = spec.trim();
+            if spec.is_empty() {
+                return None;
+            }
+            let (at, turn, scale) = crate::spawners::world_placement(&objects, inst);
+            Some(PlacedEffect {
+                spec: spec.to_string(),
+                position: at.to_array().map(|v| v * GR2_TO_METRES),
+                rotation: crate::spawners::turn_degrees(turn),
+                scale,
+            })
+        })
+        .collect()
+}
+
 /// Resolves dynamic `_fxLightList` point lights from `\engine\fxplaceable.fxp`
 /// instances in `parsed`, caching each unique `.fxspec` once.
 pub fn area_fx_lights_from(
