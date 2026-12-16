@@ -65,6 +65,7 @@ pub mod math;
 pub mod mph;
 pub mod palette;
 pub mod qst;
+pub mod rules;
 pub mod scpt;
 pub mod stb;
 pub mod stg;
