@@ -1509,6 +1509,10 @@ impl StatNames {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShieldTable {
     pub tiers: Vec<(i64, ShieldTier)>,
+    /// Every off-hand kind that blocks (`itmShieldSpec`), with its tiers:
+    /// the `shield` and `shield_force` kinds. A `focus` or a `generator`
+    /// off-hand is not listed, as it carries no shield chance.
+    pub by_spec: Vec<(i64, Vec<(i64, ShieldTier)>)>,
 }
 
 impl ShieldTable {
@@ -1524,10 +1528,12 @@ impl ShieldTable {
             return ShieldTable::default();
         };
         let mut tiers: Vec<(i64, ShieldTier)> = Vec::new();
-        for (_, stat) in stats {
+        let mut by_spec: Vec<(i64, Vec<(i64, ShieldTier)>)> = Vec::new();
+        for (spec, stat) in stats {
             let Value::Map(tier_maps) = stat else {
                 continue;
             };
+            let mut own: Vec<(i64, ShieldTier)> = Vec::new();
             for (tier, levels) in tier_maps {
                 let (Value::Int(tier) | Value::Enum(tier)) = tier else {
                     continue;
@@ -1545,10 +1551,30 @@ impl ShieldTable {
                 if !tiers.iter().any(|(key, _)| key == tier) {
                     tiers.push((*tier, row));
                 }
+                own.push((*tier, row));
+            }
+            if let (Some(spec), false) = (int_value(spec), own.is_empty()) {
+                own.sort_by_key(|(tier, _)| *tier);
+                by_spec.push((spec, own));
             }
         }
         tiers.sort_by_key(|(tier, _)| *tier);
-        ShieldTable { tiers }
+        by_spec.sort_by_key(|(spec, _)| *spec);
+        ShieldTable { tiers, by_spec }
+    }
+
+    /// What an off-hand of kind `spec` (`itmShieldSpec`) and quality
+    /// `quality` (1 to 7) shields, or `None` for an off-hand that does not
+    /// block (a focus or a generator). A quality the table lacks reads as
+    /// the highest one at or below it.
+    pub fn for_off_hand(&self, spec: i64, quality: i64) -> Option<ShieldTier> {
+        let (_, tiers) = self.by_spec.iter().find(|(s, _)| *s == spec)?;
+        tiers
+            .iter()
+            .rev()
+            .find(|(t, _)| *t <= quality)
+            .or(tiers.first())
+            .map(|(_, row)| *row)
     }
 
     /// The lowest tier's numbers, which is what a fighter whose record names
@@ -2187,6 +2213,17 @@ mod table_tests {
         assert_eq!(t.first().unwrap().tech_chance, 0.05);
         assert_eq!(t.first().unwrap().force_chance, 0.05);
         assert_eq!(t.tier(3), None);
+        // A `shield` off-hand blocks by its quality; a `focus` does not.
+        const SHIELD: i64 = -3325415850905959312;
+        assert_eq!(t.by_spec.len(), 1);
+        assert_eq!(t.for_off_hand(SHIELD, 1).unwrap().melee_absorb, 0.15);
+        assert_eq!(t.for_off_hand(SHIELD, 2).unwrap().melee_absorb, 0.18);
+        assert_eq!(
+            t.for_off_hand(SHIELD, 7).unwrap().melee_absorb,
+            0.18,
+            "a missing quality reads as the highest one below it"
+        );
+        assert_eq!(t.for_off_hand(3927728356064183411, 1), None);
         let empty = Fields {
             header_ids: vec![],
             class: 0,
