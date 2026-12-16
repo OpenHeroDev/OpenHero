@@ -535,7 +535,7 @@
       "subsystem": "auras_and_cc",
       "title": "Unify Effect RPN Condition Evaluation and Runtime Predicates",
       "description": "Replace AND-only condition evaluation in swtor_world::auras with effPostfixElements RPN evaluation matching effect_program.rs, and evaluate dynamic caster/target predicates (InRange, IsInCombat, IsInCover, IsStealthed, IsDualWielding, IsAlive, IfPrimaryTarget) at execution and tick time.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -581,7 +581,7 @@
       "subsystem": "ability_execution",
       "title": "Enforce TargetRule, Line of Sight, Directional Arcs, and Facing Sync",
       "description": "Enforce TargetRule hostility/friendliness in sim::World::check, wire Collision::segment_blocked for ablIsLineOfSightChecked, validate ablTargetArc/Offset, fix Action-mode Aim::Facing reach_of/min_range bypass, and keep sim::Unit::facing_deg authoritative.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -688,7 +688,7 @@
       "subsystem": "ability_execution",
       "title": "Implement Ground AoE Reticle, AoE Healing Expansion, and Telegraphs",
       "description": "Construct Aim::Ground from cursor placement and double-tap smart cast, enforce min_range on Aim::Ground, expand AoE heals in land_with_ground, fix AoE allegiance filtering, remove hardcoded 1s ground fallback interval, and dispatch PLAY_AOE_WARNING_FX telegraphs.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -885,7 +885,7 @@
       "subsystem": "auras_and_cc",
       "title": "Complete Resolve System, Boss Immunities, Knockdowns, and Action Reactions",
       "description": "Fix fill_resolve and tick_auras (25/s pre-full drain, 5s grace + 100/s white-bar drain, overflow, mezzes, knockbacks/pulls, 50% root-to-slow, NPC Resolve), wire staggerable=false for Champions/Bosses, add knockdown sim state, and reconcile Action stagger/block with SWTOR CC rules.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -941,7 +941,7 @@
       "subsystem": "auras_and_cc",
       "title": "Fix Aura Stacking, Guard Transfer, Absorbs, Cleanses, CC-Breakers, and player_kit",
       "description": "Implement IsByCaster/IsByTag/IsMultiTarget stacking, 4-category cleanses, ablUseableWhileStunned CC-breakers, Guard 15m range and PvP/PvE split, DoT/HoT damage types and stat snapshotting, absorb scaling, and stop player_kit from stripping Guard, cleanses, CC-breakers, mezzes, threat drops, and buffs.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -2268,7 +2268,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D03",
@@ -2343,7 +2343,7 @@
       "work_package_ids": [
         "WP-2.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D06",
@@ -2366,7 +2366,7 @@
       "work_package_ids": [
         "WP-2.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D07",
@@ -2412,7 +2412,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D09",
@@ -2435,7 +2435,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D10",
@@ -2504,7 +2504,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D13",
@@ -2555,7 +2555,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D15",
@@ -2605,7 +2605,7 @@
       "work_package_ids": [
         "WP-2.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M02",
@@ -2628,7 +2628,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M03",
@@ -2706,7 +2706,7 @@
         "WP-1.5",
         "WP-2.2"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-M06",
@@ -2801,7 +2801,7 @@
       "work_package_ids": [
         "WP-2.4"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M11",
@@ -3949,7 +3949,7 @@
       "work_package_ids": [
         "WP-2.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D02",
@@ -3973,7 +3973,7 @@
       "work_package_ids": [
         "WP-2.1"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-D03",
@@ -3996,7 +3996,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D04",
@@ -4021,7 +4021,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-D05",
@@ -4051,7 +4051,7 @@
         "WP-1.5",
         "WP-2.9"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AC-D06",
@@ -4124,7 +4124,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-D09",
@@ -4171,7 +4171,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D11",
@@ -4196,7 +4196,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D12",
@@ -4324,7 +4324,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M01",
@@ -4347,7 +4347,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M02",
@@ -4368,7 +4368,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M03",
@@ -4393,7 +4393,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M04",
@@ -4475,7 +4475,7 @@
       "work_package_ids": [
         "WP-2.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M08",
@@ -4494,7 +4494,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M09",
@@ -4516,7 +4516,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-M10",

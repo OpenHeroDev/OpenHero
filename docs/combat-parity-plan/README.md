@@ -22,20 +22,36 @@ The plan covers all ground-combat gameplay systems across ability execution, sta
 
 Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, and `verified`. Findings use `open`, `blocked_ssd2`, `in_progress`, and `resolved`. Items marked `blocked_ssd2` require mounting the retail installation at `/run/media/system/SSD2/` or capturing live retail combat logs before final verification.
 
-## Phase 1 Status
+## Progress
 
-Phase 1 is complete as of 2026-12-16. All seven of its work packages, WP-1.1 through WP-1.7, are marked `implemented`. None is marked `verified`, because none has been compared with combat in the live game yet.
+This section was last updated on 2026-12-16. At that point, 10 of the 40 work packages had been started:
 
-Phase 1 resolved 21 findings: `SM-D01`, `SM-D03` through `SM-D10`, `SM-D15`, `SM-D16`, `SM-D17`, `SM-M01`, `SM-M04`, `SM-M11`, `SM-M12`, `SM-M13`, `CR-D18`, `CR-M04`, `AI-D08` and `AI-D16`.
+- 10 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2 and WP-2.4).
+- 2 are `in_progress` (WP-2.8 and WP-2.9).
+- None is `verified`, because none has been compared with combat in the live game yet.
 
-Ten findings are partly done and marked `in_progress`:
+Of the 229 in-scope findings:
 
-- `AE-D04`, `AE-M03`, `AE-M04`, `AE-M05`, `SM-M03`, `AC-D05` and `AC-M06` are decoded from the game data and carried onto the combat definitions, but the combat does not act on them yet. Work packages WP-2.2, WP-2.3, WP-2.5 and WP-2.9 cover acting on several of them.
+- 42 are `resolved`.
+- 13 are `in_progress`.
+- 128 are `open`.
+- 46 are `blocked_ssd2`.
+
+### Phase 1
+
+All seven phase 1 work packages, WP-1.1 through WP-1.7, are `implemented`.
+
+Phase 1 resolved 21 findings: `SM-D01`, `SM-D03` through `SM-D10`, `SM-D15`, `SM-D16`, `SM-D17`, `SM-M01`, `SM-M04`, `SM-M11`, `SM-M12`, `SM-M13`, `CR-D18`, `CR-M04`, `AI-D08` and `AI-D16`. Phase 2's work then resolved two more phase 1 findings, `AE-M05` and `AC-D05`, by acting on flags that phase 1 decoded.
+
+Eight phase 1 findings are partly done and marked `in_progress`:
+
+- `AE-D04`, `AE-M03`, `AE-M04` and `SM-M03` are decoded from the game data and carried onto the combat definitions, but the combat does not act on them yet. Work packages WP-2.3 and WP-2.5 cover acting on `AE-M03` and `AE-M04`.
+- `AC-M06` is decoded, and the sim's stacking rules now read it. It stays `in_progress` until tag-based stacking across several targets has been traced on a real ability.
 - `SM-D02` is partly done. A player's attacks use the weapon their class kit strikes with at their level, not the weapon in their inventory's main-hand slot.
 - `SM-D13` is partly done. The character sheet's Details window shows the player's real ratings, but the sheet's fallback health of 52,295 is unchanged.
 - `SM-D14` is partly done. Enemy defense now comes from the emulator's captured enemies, but enemy armor still uses one fixed armor weight and quality for every enemy.
 
-Six findings are still `open` and carry over to later work:
+Six phase 1 findings are still `open`:
 
 - `SM-D12`: item tooltips do not yet show a shield generator's shield chance and absorption, and the starter off-hand icon is unchanged.
 - `SM-M02`: the stats in an item's modifications (armorings, mods and enhancements) are not read.
@@ -49,6 +65,42 @@ Phase 1 also left these known gaps, which no finding names:
 - The 15 story mode flashpoints that lower boss health are still written into the code, not read from the game's difficulty data.
 - Soresu Form, Ion Cell and Ion Gas Cylinder raise armor rating by 61.5%. The combat applies that 61.5% to damage reduction instead, which gives too much.
 - A tank stance triples threat, as the stances' own tooltips say ("threat generation by 200%"). WP-1.7's description gives 2 times, which the game data contradicts.
+
+### Phase 2
+
+Phase 2 has three work packages `implemented`, two `in_progress` and four `not_started`.
+
+**WP-2.1, effect condition logic, is `implemented`.** Auras now combine their conditions with the game's postfix logic, so OR, NOT and Else work the same way as in effect scripts. Conditions on a unit's live state, such as being in combat, in cover, stealthed or in range, are checked when the aura lands and before each tick.
+
+- `AC-D01` and `AC-M07` are resolved.
+- `AC-D02` is `in_progress`. The IsEnemy and IsFriend conditions still pass when an aura is built, and the visual effect scripts still treat HasAbility and ImmuneByResolve as false.
+
+**WP-2.2, targeting, is `implemented`.** Hostile abilities refuse friendly targets, and friendly abilities refuse hostile ones. Abilities that need line of sight are refused when a wall is in the way. Abilities aimed by facing use the ability's full range and minimum range, and single-target abilities check the target's direction against the ability's firing arc.
+
+- `AE-D05`, `AE-D06`, `AE-M01` and `AE-M05` are resolved.
+
+**WP-2.4, ground targeting, is `implemented`.** A ground ability can be placed with a reticle, or pressed twice to place it on the current target. The ground point respects the ability's range and minimum range. Area heals now reach every ally in their area, and area attacks reach only enemies.
+
+- `AE-D02`, `AE-D08`, `AE-D09`, `AE-D12`, `AE-D14` and `AE-M02` are resolved. A ground effect with no tick interval in its data now ticks once over its whole duration, instead of once a second. The game data has not yet confirmed this.
+- `AE-M09` is `in_progress`. An enemy's cast now shows a warning ring for the whole cast, but only for abilities centered on a point on the ground. Cones and areas around the caster show no warning yet.
+
+**WP-2.8, Resolve, Boss Immunity and knockdowns, is `in_progress`.**
+
+- `AC-D10`, `AC-D11`, `AC-D16`, `AC-M03` and `AC-M08` are resolved. The Resolve bar fills for enemies as well as players. It overflows into a longer immunity, and it waits 5 seconds after filling before it drains. Champions and bosses spawn with Boss Immunity, and the target frame shows it. Knockdowns are a sim state. Reviving a unit removes its auras and empties its Resolve.
+- `AC-D08` is `in_progress`. Knockbacks now respect cover, Boss Immunity and Resolve immunity, and they add Resolve. The distance of a knockback is still an estimate of 4 meters for each point of momentum.
+- `AC-D09` is `open`. The old slow and guard fields still exist beside the aura system.
+- `AC-D15` is `open`. The optional action-style block and stagger rules have not been reviewed.
+
+The Resolve rates come from community sources: 25 points a second while draining, 100 a second for the white bar, and a grace time of 5 seconds. WP-6.3 still has to check them against the game.
+
+**WP-2.9, auras, Guard and the player's kit, is `in_progress`.**
+
+- `AC-D03`, `AC-D05`, `AC-M01` and `AC-M02` are resolved. The player's kit keeps Guard, cleanses, stun breakers, mezzes, threat drops and class buffs. Aura stacking respects the game's by-caster, by-tag and multi-target limits. Cleanses remove debuffs of their own category, and stun breakers can be used while stunned.
+- `AC-D04` is `in_progress`. Guard's range is now 15 meters. The combat still treats every attacker without an AI as a player, because it has no PvP zones.
+- `AC-M09` is `in_progress`. Guard is on the tank's ability bar, but there is no tether line between the guard and their ward.
+- `AC-D06`, `AC-D07` and `AC-M10` are `open`. Damage-over-time effects still guess their damage type. Absorb shields still estimate their size from the standard healing table, and healing over time and damage over time do not update when the caster's stats change.
+
+WP-2.3 (channel timing, cast pushback and shared cooldowns), WP-2.5 (casting while moving and stun overrides), WP-2.6 (projectile timing) and WP-2.7 (stealth and natural cover) are `not_started`.
 
 ## Validation Command
 
