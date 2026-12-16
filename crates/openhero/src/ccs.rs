@@ -1792,6 +1792,12 @@ struct Stages {
     main: [Option<WorldStage>; 2],
 }
 
+/// Whether the creator's stages stand in the front end's own rooms, rather
+/// than in the empty studio.
+pub(crate) fn stage_in_place() -> bool {
+    stages().in_place
+}
+
 fn stages() -> &'static Stages {
     static STAGES: OnceLock<Stages> = OnceLock::new();
     STAGES.get_or_init(|| {

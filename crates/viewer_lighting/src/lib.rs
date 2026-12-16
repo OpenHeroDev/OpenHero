@@ -27,6 +27,12 @@ use viewer::tune::{Lighting, Tunable, Tuned};
 #[derive(Resource, Default)]
 pub struct LightFocus(pub Option<(Vec3, bool)>);
 
+/// The room whose lighting is up, where the program knows it by name: the
+/// focus then only picks the lamps about it. `None` judges the room from the
+/// focus.
+#[derive(Resource, Default)]
+pub struct LightRoom(pub Option<String>);
+
 /// Overrides the maximum number of nearby spot lamps that cast shadows at
 /// runtime.
 ///
@@ -264,6 +270,7 @@ pub struct LightingPlugin;
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightFocus>()
+            .init_resource::<LightRoom>()
             .init_resource::<LampShadowLimit>()
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
@@ -1872,7 +1879,7 @@ pub fn sync_swtor_local_lights(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_room_lighting(
     mut commands: Commands,
-    focus: Res<LightFocus>,
+    (focus, named_room): (Res<LightFocus>, Option<Res<LightRoom>>),
     studio: Option<Res<StudioLighting>>,
     tune: Res<Tuned<Lighting>>,
     area_lighting: Option<ResMut<AreaLighting>>,
@@ -1982,11 +1989,22 @@ pub fn update_room_lighting(
     // same rule the lighting tests pin down: the nearest room, then indoors
     // before outdoors, then the smaller room. The current room is kept until
     // the focus is clearly in another one, so a doorway does not flicker.
-    let Some(target_idx) = swtor_world::lighting::zone_at_sticky(
-        area_lighting.zones.iter().map(|z| &z.zone),
-        pos.to_array(),
-        transition.active_zone,
-    ) else {
+    let named = named_room
+        .as_deref()
+        .and_then(|room| room.0.as_deref())
+        .and_then(|room| {
+            area_lighting
+                .zones
+                .iter()
+                .position(|z| z.zone.room.eq_ignore_ascii_case(room))
+        });
+    let Some(target_idx) = named.or_else(|| {
+        swtor_world::lighting::zone_at_sticky(
+            area_lighting.zones.iter().map(|z| &z.zone),
+            pos.to_array(),
+            transition.active_zone,
+        )
+    }) else {
         return;
     };
     let target = &area_lighting.zones[target_idx];

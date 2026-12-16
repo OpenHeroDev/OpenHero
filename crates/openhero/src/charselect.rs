@@ -284,6 +284,15 @@ fn steps_out(
     walked.last().copied()
 }
 
+/// The room of the spot shown now, for its lighting. The front end's rooms lie
+/// within the bounds of others spread over the whole area, so where the
+/// character stands does not tell it.
+pub(crate) fn shown_room() -> Option<String> {
+    SHOWN_SPOT.lock().ok().and_then(|s| *s)?;
+    let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
+    Some(format!("Char_Select_{}", class_info(&class).room))
+}
+
 /// The spot shown now (the selected character's class), when character
 /// select stands in the front end.
 static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);
