@@ -24,18 +24,18 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 ## Progress
 
-This section was last updated on 2026-12-16. At that point, 10 of the 40 work packages had been started:
+This section was last updated on 2026-12-16. At that point, 13 of the 40 work packages had been started:
 
-- 10 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2 and WP-2.4).
+- 11 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3 and WP-2.4).
 - 2 are `in_progress` (WP-2.8 and WP-2.9).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 49 are `resolved` (42 from Phase 1 and Phase 2 implementation, plus 7 uncertainty findings resolved by Phase 1 GOM data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, and `AI-U01`).
+- 54 are `resolved` (46 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
 - 13 are `in_progress`.
-- 128 are `open`.
-- 39 are `blocked_ssd2` (`60` total findings have `requires_ssd2` set to true).
+- 125 are `open`.
+- 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
 
@@ -45,7 +45,7 @@ Phase 1 resolved 21 findings: `SM-D01`, `SM-D03` through `SM-D10`, `SM-D15`, `SM
 
 Eight phase 1 findings are partly done and marked `in_progress`:
 
-- `AE-D04`, `AE-M03`, `AE-M04` and `SM-M03` are decoded from the game data and carried onto the combat definitions, but the combat does not act on them yet. Work packages WP-2.3 and WP-2.5 cover acting on `AE-M03` and `AE-M04`.
+- `AE-D04`, `AE-M04` and `SM-M03` are decoded from the game data and carried onto the combat definitions, but the combat does not fully act on them yet. Since WP-2.3, abilities with `ablIgnoreAlacrity` keep their base times, but `AE-D04` stays `in_progress` because the sim never speeds aura ticks up with alacrity, so `effIgnoreAlacrity` has nothing to switch off. Work package WP-2.5 covers acting on `AE-M04`. WP-2.3 resolved `AE-M03`.
 - `AC-M06` is decoded, and the sim's stacking rules now read it. It stays `in_progress` until tag-based stacking across several targets has been traced on a real ability.
 - `SM-D02` is partly done. A player's attacks use the weapon their class kit strikes with at their level, not the weapon in their inventory's main-hand slot.
 - `SM-D13` is partly done. The character sheet's Details window shows the player's real ratings, but the sheet's fallback health of 52,295 is unchanged.
@@ -68,7 +68,7 @@ Phase 1 also left these known gaps, which no finding names:
 
 ### Phase 2
 
-Phase 2 has three work packages `implemented`, two `in_progress` and four `not_started`.
+Phase 2 has four work packages `implemented`, two `in_progress` and three `not_started`.
 
 **WP-2.1, effect condition logic, is `implemented`.** Auras now combine their conditions with the game's postfix logic, so OR, NOT and Else work the same way as in effect scripts. Conditions on a unit's live state, such as being in combat, in cover, stealthed or in range, are checked when the aura lands and before each tick.
 
@@ -78,6 +78,12 @@ Phase 2 has three work packages `implemented`, two `in_progress` and four `not_s
 **WP-2.2, targeting, is `implemented`.** Hostile abilities refuse friendly targets, and friendly abilities refuse hostile ones. Abilities that need line of sight are refused when a wall is in the way. Abilities aimed by facing use the ability's full range and minimum range, and single-target abilities check the target's direction against the ability's firing arc.
 
 - `AE-D05`, `AE-D06`, `AE-M01` and `AE-M05` are resolved.
+
+**WP-2.3, channels, pushback and shared cooldowns, is `implemented`.** A channel runs for its whole channel time and ticks at every whole tick interval up to its end. When its ticking sub-effects also fire on apply, it ticks once more at its start. Telekinetic Throw and Force Lightning hit 4 times over 3 seconds, and Forcequake and Force Storm hit 3 times. Each tick lands the effect's full amount; the old code divided it by the number of ticks. The abilities' tooltip multipliers match these counts for 45 of the 56 player channels in the install.
+
+- `AE-D01`, `AE-D03`, `AE-D07`, `AE-M03` and `AE-U05` are resolved. Damage pushes back only casts with `ablUsesSpellPushback`, by 500 ms a hit up to 1000 ms, which are the game's own `ablPushbackBase` and `ablPushbackLimit`. Cover and the pushback stat at 1.0 stop it. Abilities that share a cooldown timer hold each other for the used ability's cooldown. An off-GCD press during a cast is held in the queue window instead of being refused.
+- `AE-U02` is `in_progress`. The game data answers the tick rule, but live combat logs have not confirmed the server's tick offsets. Two kinds of channel disagree with their tooltips: the 1.5 second discipline versions of Telekinetic Throw and Force Lightning count 2 ticks against a tooltip of 4, and Force Choke and Force Stasis tick on their 4 second stun effect.
+- Two rules are inferences. A shared timer holds its abilities for the used ability's cooldown, because the timer has no length of its own. The pushback stat at 1.0 is read as full immunity, because a QA test record named `pushback_resist` sets the same value.
 
 **WP-2.4, ground targeting, is `implemented`.** A ground ability can be placed with a reticle, or pressed twice to place it on the current target. The ground point respects the ability's range and minimum range. Area heals now reach every ally in their area, and area attacks reach only enemies.
 
@@ -100,7 +106,7 @@ The Resolve rates come from community sources: 25 points a second while draining
 - `AC-M09` is `in_progress`. Guard is on the tank's ability bar, but there is no tether line between the guard and their ward.
 - `AC-D06`, `AC-D07` and `AC-M10` are `open`. Damage-over-time effects still guess their damage type. Absorb shields still estimate their size from the standard healing table, and healing over time and damage over time do not update when the caster's stats change.
 
-WP-2.3 (channel timing, cast pushback and shared cooldowns), WP-2.5 (casting while moving and stun overrides), WP-2.6 (projectile timing) and WP-2.7 (stealth and natural cover) are `not_started`.
+WP-2.5 (casting while moving and stun overrides), WP-2.6 (projectile timing) and WP-2.7 (stealth and natural cover) are `not_started`.
 
 ## Validation Command
 

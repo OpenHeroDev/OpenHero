@@ -38,7 +38,7 @@
     "divergences_in_scope": 110,
     "missing_features_in_scope": 73,
     "open_uncertainties_in_scope": 46,
-    "blocked_by_ssd2": 60
+    "blocked_by_ssd2": 57
   },
   "phases": [
     {
@@ -634,7 +634,7 @@
       "subsystem": "ability_execution",
       "title": "Fix Channel Tick Timing, Cast Pushback, Off-GCD Queueing, and Shared Cooldowns",
       "description": "Fix Caster::start interval-end channel tick timing, gate cast pushback on ablUsesSpellPushback and cover immunity, honor ablIgnoreAlacrity/effIgnoreAlacrity, allow off-GCD presses to respect queue buffers, and implement shared cooldown timer groups.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -2229,11 +2229,11 @@
       "title": "Channel tick `0` timing",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 141,
-      "swtor_rule": "Channel tick offset varies by archetype across the full `ablChannelingTime` bar after activation startup (`reddit.com/r/swtor`) `[UNVERIFIED]`",
+      "swtor_rule": "A channel ticks at every whole `effTickInterval` up to `ablChannelingTime`, plus once at its start when its ticking sub-effects also fire on apply; each tick lands the full per-tick amount (install tooltip multipliers)",
       "openhero_behavior": "`Caster::start` fires tick `0` synchronously at `t = 0` inside `use_ability` and sets `ends = now + paced(interval) * (ticks - 1)`, completing a 3-tick `1.0 s` channel in `2.0 s`",
       "impact": "Every channel ends one interval early and applies tick `0` before wind-up",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [
         "sim",
         "swtor_prep"
@@ -2245,7 +2245,7 @@
       "work_package_ids": [
         "WP-2.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D02",
@@ -2291,7 +2291,7 @@
       "work_package_ids": [
         "WP-2.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D04",
@@ -2375,11 +2375,11 @@
       "title": "Cast pushback gating",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 147,
-      "swtor_rule": "Only `ablUsesSpellPushback` (`563`) abilities push back up to cap, and cover grants immunity (`reddit.com/r/swtor`) `[UNVERIFIED]`",
+      "swtor_rule": "Only `ablUsesSpellPushback` casts are pushed back, by `ablPushbackBase` (500 ms) a hit up to `ablPushbackLimit` (1000 ms); cover and stat 249 at 1.0 stop it (install data)",
       "openhero_behavior": "`land_inner()` applies `500 ms` pushback up to `2` times (`MAX_CAST_PUSHBACKS`) to all `Activation::Cast` skills regardless of flags or `in_cover`",
       "impact": "Pushback-immune casts and covered units suffer cast delay",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [
         "sim"
       ],
@@ -2389,7 +2389,7 @@
       "work_package_ids": [
         "WP-2.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D08",
@@ -2656,7 +2656,7 @@
         "WP-1.5",
         "WP-2.3"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-M04",
@@ -2871,7 +2871,7 @@
       "work_package_ids": [
         "WP-6.1"
       ],
-      "status": "blocked_ssd2"
+      "status": "in_progress"
     },
     {
       "id": "AE-U03",
@@ -2925,8 +2925,8 @@
       "swtor_rule": "`crates/sim/src/lib.rs` hardcodes `CAST_PUSHBACK_MS = 500` and `MAX_CAST_PUSHBACKS = 2`. Cross-checking current `.tor` ability records once `SSD2` is mounted is required to confirm fixed vs percentage delay per hit (`+0.5 s` or `+25%` `[UNVERIFIED]`) and per-ability caps.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-ABILITY-EXECUTION.md line 177).",
       "impact": "Requires SSD2 archive or retail capture verification.",
-      "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "verified_swtor_rule": true,
+      "requires_ssd2": false,
       "crates": [
         "sim"
       ],
@@ -2936,7 +2936,7 @@
       "work_package_ids": [
         "WP-6.1"
       ],
-      "status": "blocked_ssd2"
+      "status": "resolved"
     },
     {
       "id": "AE-U06",
