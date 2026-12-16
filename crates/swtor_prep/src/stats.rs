@@ -497,9 +497,11 @@ impl Curves {
         let c = |cap, divisor| Curve { cap, divisor };
         Curves {
             accuracy: c(0.3, 0.55),
-            crit: c(0.3, 0.45),
+            // The install's level 50 rows: critical rating feeds critical
+            // chance and the critical bonus alike, both at 0.8.
+            crit: c(0.3, 0.8),
             crit_from_mastery: c(0.3, 2.5),
-            surge: c(0.3, 0.11),
+            surge: c(0.3, 0.8),
             alacrity: c(0.3, 0.55),
             defence: c(0.3, 0.55),
             shield: c(0.5, 0.32),
@@ -538,8 +540,9 @@ impl Curves {
     /// and a default one under class 0 (no class ref), which is where most
     /// of the ratings sit, so a class that has no row of its own falls back
     /// to the default. A stat the install does not feed at all keeps the
-    /// measured set's curve, and Surge has none in this build because 7.0
-    /// removed surge rating, so its crit bonus stays at the base 50%.
+    /// measured set's curve. Critical rating (156) feeds two sets of stats
+    /// through two rules with the same numbers: critical chance (116, 122,
+    /// 133 and 135) and the critical bonus, surge (117, 123, 134 and 136).
     pub fn from_derived(
         derived: &fmt_swtor::gom::known::DerivedStats,
         class: u64,
@@ -579,7 +582,13 @@ impl Curves {
         };
         Curves {
             accuracy: capped(154, None).unwrap_or(base.accuracy),
-            crit: capped(156, None).unwrap_or(base.crit),
+            crit: capped(156, Some(116))
+                .or_else(|| capped(156, Some(133)))
+                .or_else(|| capped(156, None))
+                .unwrap_or(base.crit),
+            surge: capped(156, Some(117))
+                .or_else(|| capped(156, Some(134)))
+                .unwrap_or(base.surge),
             crit_from_mastery: capped(414, Some(116))
                 .or_else(|| capped(414, Some(122)))
                 .unwrap_or(base.crit_from_mastery),
@@ -643,6 +652,8 @@ pub struct Ratings {
     pub force_power: f32,
     pub endurance: f32,
     pub crit: f32,
+    /// Surge rating, a stat of builds before 7.0. This build feeds the
+    /// critical bonus from critical rating instead.
     pub surge: f32,
     pub accuracy: f32,
     pub alacrity: f32,
@@ -722,7 +733,10 @@ pub fn sheet(ratings: &Ratings, curves: &Curves) -> Sheet {
         crit_percent: BASE_CRIT
             + curves.percent(curves.crit, ratings.crit, level)
             + curves.percent(curves.crit_from_mastery, ratings.mastery, level),
-        surge_percent: BASE_SURGE + curves.percent(curves.surge, ratings.surge, level),
+        // Critical rating raises the critical bonus too. Surge rating is
+        // kept for builds before 7.0, which had it as its own stat.
+        surge_percent: BASE_SURGE
+            + curves.percent(curves.surge, ratings.crit + ratings.surge, level),
         alacrity_percent: alacrity,
         defence_percent: BASE_DEFENCE + curves.percent(curves.defence, ratings.defence, level),
         shield_percent: curves.percent(curves.shield, ratings.shield, level),
@@ -791,6 +805,61 @@ mod sheet_tests {
         assert!((at(3_206.0) - 15.38).abs() < 0.05, "{}", at(3_206.0));
         assert!(at(1_213.0) < 7.15);
         assert!(at(0.0) == 0.0);
+    }
+
+    /// Critical rating raises the critical bonus above the base 50% along
+    /// the same curve it raises critical chance, at level 75 and from the
+    /// install's own rows.
+    #[test]
+    fn surge_dr_scaling() {
+        let c = Curves::level_75();
+        let ratings = Ratings {
+            level: 75,
+            crit: 2_000.0,
+            ..Ratings::default()
+        };
+        let s = sheet(&ratings, &c);
+        let gain = c.percent(c.crit, 2_000.0, 75);
+        assert!(gain > 5.0, "{gain}");
+        assert!((s.surge_percent - (BASE_SURGE + gain)).abs() < 1e-3);
+        assert!((s.crit_percent - (BASE_CRIT + gain)).abs() < 1e-3);
+        // More rating buys less: diminishing returns under the 30% cap.
+        let more = sheet(
+            &Ratings {
+                crit: 4_000.0,
+                ..ratings
+            },
+            &c,
+        );
+        assert!(more.surge_percent - BASE_SURGE < 2.0 * gain);
+        assert!(more.surge_percent < BASE_SURGE + 30.0);
+        // The install's rows: the surge rule follows critical rating.
+        use fmt_swtor::gom::known::{DerivedLink, DerivedRow, DerivedStats};
+        let row = |divisor| DerivedRow {
+            factor: None,
+            coefficient: Some(divisor),
+            cap: Some(0.3),
+        };
+        let derived = DerivedStats {
+            links: vec![
+                DerivedLink {
+                    class: 0,
+                    source: 156,
+                    target: 116,
+                    rule: 1,
+                },
+                DerivedLink {
+                    class: 0,
+                    source: 156,
+                    target: 117,
+                    rule: 2,
+                },
+            ],
+            rules: vec![(1, vec![(80, row(2.41))]), (2, vec![(80, row(2.0))])],
+        };
+        let curves = Curves::from_derived(&derived, 7, 80);
+        assert!((curves.crit.divisor - 2.41).abs() < 1e-6);
+        assert!((curves.surge.divisor - 2.0).abs() < 1e-6);
     }
 
     #[test]

@@ -1727,6 +1727,12 @@ pub struct DerivedLink {
     pub rule: i64,
 }
 
+/// The lowest level a rating is divided by when it is turned into a
+/// percentage (`dcvRTGMinScaleLevel` on `dcvCombatSystemsPrototype`, 20 in
+/// this build). A level 5 character's rating buys what a level 20
+/// character's would. `swtor_prep::stats::diminishing` uses the same floor.
+pub const RATING_MIN_SCALE_LEVEL: i64 = 20;
+
 /// The client's rating-to-stat rules: which rating feeds which stat for a
 /// class, and how much each level of it gives.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1867,7 +1873,8 @@ impl DerivedStats {
         let (Some(coefficient), Some(cap)) = (row.coefficient, row.cap) else {
             return None;
         };
-        let level = level.max(1) as f32;
+        // A level below the game's floor reads as the floor.
+        let level = level.max(RATING_MIN_SCALE_LEVEL) as f32;
         let base = 1.0 - 0.01 / cap;
         let yards = rating / (level * coefficient);
         Some(cap * (1.0 - base.powf(yards)))
