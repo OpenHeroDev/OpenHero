@@ -26,6 +26,13 @@ pub const TIME_PARAMS: u64 = known::TIME_PARAMS;
 /// name.
 pub const CONDITIONS: u64 = known::EFF_CONDITIONS;
 pub const CONDITION_NAME: u64 = 0x4000_0004_e251_d1cd;
+/// A sub-effect's postfix condition logic (`effPostfixElements`): each entry
+/// pushes a condition key or combines the top two conditions with AND or OR.
+pub const LOGIC: u64 = 0x4000_004c_8cbf_ea50;
+pub const LOGIC_OPERATOR: u64 = 0x4000_0040_e71e_2f92;
+pub const LOGIC_OPERAND: u64 = 0x4000_0040_e71f_8f23;
+pub const LOGIC_AND: i64 = 2;
+pub const LOGIC_OR: i64 = 3;
 
 /// Effect record fields beside its initializers. `effStackLimit` repeats
 /// the `SetStackLimit` initializer's count on most records; the other four
@@ -111,6 +118,12 @@ pub const P_CONDITIONAL: i64 = 285;
 pub const P_INCLUDE_REFRESHES: i64 = 283;
 pub const P_CONDITIONAL_TAG: i64 = 630;
 pub const P_CONDITIONAL_OWN: i64 = 641;
+/// `InRange`'s maximum and minimum distance, in tens of metres.
+pub const P_MAX: i64 = 66;
+pub const P_MIN: i64 = 67;
+/// `InRange`'s `cbtRangeCheckType`: 1 center, 2 melee distance, 3 ground
+/// target center.
+pub const P_RANGE_TYPE: i64 = 187;
 /// `effCondition_HasAbility`.
 pub const COND_HAS_ABILITY: i64 = 48;
 
@@ -157,6 +170,10 @@ pub const COND_RANDOM_CHANCE: i64 = 22;
 pub const COND_IF_CHARGES: i64 = 28;
 pub const COND_IS_DISCIPLINE: i64 = 82;
 pub const COND_IF_PRIMARY_TARGET: i64 = 53;
+pub const COND_IS_IN_COVER: i64 = 17;
+pub const COND_IS_NOT_STEALTHED: i64 = 32;
+pub const COND_IS_STEALTHED: i64 = 33;
+pub const COND_IS_DEAD: i64 = 34;
 
 /// `effAction_*` this reader names beyond [`known`]'s.
 pub const ACTION_BALLISTIC_IMPULSE: i64 = 9;
@@ -185,6 +202,19 @@ pub const FILTER_RAID: i64 = 22;
 /// `effCondition_PassesConditional`: a `cnd.*` record holds.
 pub const COND_PASSES_CONDITIONAL: i64 = 85;
 
+/// One entry of a sub-effect's postfix condition logic
+/// (`effPostfixElements`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logic {
+    /// Pushes the condition with this key from the sub-effect's conditions
+    /// map (`Value::Ref` key).
+    Condition(u64),
+    /// Joins the top two conditions with AND.
+    And,
+    /// Joins the top two conditions with OR.
+    Or,
+}
+
 /// One sub-effect: when it runs (its triggers; none means when the effect
 /// is applied or called), on whom (its target filters), under what
 /// conditions, and what it does.
@@ -194,6 +224,9 @@ pub struct SubEffect {
     pub conditions: Vec<i64>,
     /// The same conditions with the parameters a reader can judge them by.
     pub checks: Vec<Condition>,
+    /// The sub-effect's postfix condition logic (`effPostfixElements`).
+    /// Empty means every condition is joined with AND.
+    pub logic: Vec<Logic>,
     pub triggers: Vec<i64>,
     /// The same triggers with their parameters.
     pub trigger_info: Vec<Trigger>,
@@ -206,6 +239,9 @@ pub struct SubEffect {
 /// (`effParam_Negated`), with the numbers the other kinds carry.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Condition {
+    /// Its key in the sub-effect's conditions map, which the postfix logic
+    /// list refers to.
+    pub key: u64,
     pub kind: i64,
     pub ability: Option<u64>,
     pub negated: bool,
@@ -229,6 +265,12 @@ pub struct Condition {
     /// The disciplines `IsDiscipline` names (`effParam_Disciplines`: `dis.*`
     /// record ids).
     pub disciplines: Vec<u64>,
+    /// `InRange`'s maximum and minimum distance, in tens of metres.
+    pub max: Option<f32>,
+    pub min: Option<f32>,
+    /// `InRange`'s `cbtRangeCheckType` (`1` center, `2` melee distance,
+    /// `3` ground target center).
+    pub range_type: Option<i64>,
 }
 
 /// A trigger with what it narrows: its chance (`effParam_ProcChancePercent`,
@@ -368,11 +410,16 @@ fn names_in(fields: &[Field], name: u64) -> Vec<i64> {
 
 /// The condition names in a sub-effect's conditions map, nested ones too.
 fn condition_names(v: &Value, out: &mut Vec<Condition>) {
+    condition_names_keyed(0, v, out);
+}
+
+fn condition_names_keyed(key: u64, v: &Value, out: &mut Vec<Condition>) {
     match v {
         Value::Object(f) => {
             for kind in names_in(f, CONDITION_NAME) {
                 let int = |k| param(f, known::INT_PARAMS, k).and_then(int_of);
                 out.push(Condition {
+                    key,
                     kind,
                     ability: int(P_ABILITY_SPEC).map(|x| x as u64),
                     negated: matches!(param(f, BOOL_PARAMS, P_NEGATED), Some(Value::Bool(true))),
@@ -391,6 +438,9 @@ fn condition_names(v: &Value, out: &mut Vec<Condition>) {
                     } else {
                         vec![]
                     },
+                    max: float_param(f, P_MAX),
+                    min: float_param(f, P_MIN),
+                    range_type: int(P_RANGE_TYPE),
                 });
             }
             for x in f {
@@ -400,7 +450,13 @@ fn condition_names(v: &Value, out: &mut Vec<Condition>) {
             }
         }
         Value::List(items) => items.iter().for_each(|x| condition_names(x, out)),
-        Value::Map(entries) => entries.iter().for_each(|(_, x)| condition_names(x, out)),
+        Value::Map(entries) => entries.iter().for_each(|(k, x)| {
+            let key = match k {
+                Value::Ref(id) | Value::Ref2(id) => *id,
+                _ => 0,
+            };
+            condition_names_keyed(key, x, out);
+        }),
         _ => {}
     }
 }
@@ -501,6 +557,21 @@ fn sub_effect(f: &[Field]) -> SubEffect {
     }
     s.conditions = conds.iter().map(|c| c.kind).collect();
     s.checks = conds;
+    if let Some(Value::List(items)) = field(f, LOGIC) {
+        for item in items {
+            let Value::Object(e) = item else { continue };
+            match field(e, LOGIC_OPERATOR).and_then(int_of) {
+                Some(LOGIC_AND) => s.logic.push(Logic::And),
+                Some(LOGIC_OR) => s.logic.push(Logic::Or),
+                _ => match field(e, LOGIC_OPERAND) {
+                    Some(Value::Ref(r)) | Some(Value::Ref2(r)) => {
+                        s.logic.push(Logic::Condition(*r));
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
     s.triggers = list_names(f, known::EFF_TRIGGERS, known::EFF_TRIGGER_NAME);
     if let Some(v) = field(f, known::EFF_TRIGGERS) {
         triggers_in(v, &mut s.trigger_info);
@@ -899,6 +970,57 @@ mod tests {
         let (_, stat) = r.actions().next().unwrap();
         assert_eq!(stat.int(known::PARAM_STAT_ID), Some(44));
         assert_eq!(stat.float(known::PARAM_AMOUNT), Some(-0.2));
+    }
+
+    #[test]
+    fn postfix_logic_keys_and_range_bounds_decode() {
+        let conditions = Value::Map(vec![
+            (
+                Value::Ref(11),
+                Value::Object(vec![
+                    f(CONDITION_NAME, Value::Enum(COND_HAS_ABILITY)),
+                    f(
+                        known::INT_PARAMS,
+                        map(vec![(P_ABILITY_SPEC, Value::Int(7))]),
+                    ),
+                ]),
+            ),
+            (
+                Value::Ref(12),
+                Value::Object(vec![
+                    f(CONDITION_NAME, Value::Enum(COND_IN_RANGE)),
+                    f(
+                        known::FLOAT_PARAMS,
+                        map(vec![(P_MAX, Value::Float(2.0)), (P_MIN, Value::Float(1.0))]),
+                    ),
+                    f(known::INT_PARAMS, map(vec![(P_RANGE_TYPE, Value::Int(1))])),
+                ]),
+            ),
+        ]);
+        let logic = Value::List(vec![
+            Value::Object(vec![f(LOGIC_OPERAND, Value::Ref(11))]),
+            Value::Object(vec![f(LOGIC_OPERAND, Value::Ref(12))]),
+            Value::Object(vec![f(LOGIC_OPERATOR, Value::Enum(LOGIC_OR))]),
+        ]);
+        let sub = Value::Object(vec![
+            f(CONDITIONS, conditions),
+            f(LOGIC, logic),
+            f(known::ACTIONS, Value::List(vec![])),
+        ]);
+        let r = record(&[f(SUB_EFFECTS, Value::List(vec![sub]))]);
+        assert_eq!(
+            r.subs[0].logic,
+            vec![Logic::Condition(11), Logic::Condition(12), Logic::Or]
+        );
+        let range = r.subs[0]
+            .checks
+            .iter()
+            .find(|c| c.kind == COND_IN_RANGE)
+            .unwrap();
+        assert_eq!(range.key, 12);
+        assert_eq!(range.max, Some(2.0));
+        assert_eq!(range.min, Some(1.0));
+        assert_eq!(range.range_type, Some(1));
     }
 
     #[test]

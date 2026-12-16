@@ -250,6 +250,70 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
     assert_eq!(hp(&w, FOE), before - 900);
 }
 
+#[test]
+fn runtime_target_condition_recheck() {
+    // A bleed whose record asks for the target to be within 5 m.
+    let mut bleed = AuraDef::new(ability("t.bleed"), 5_000);
+    bleed.positive = false;
+    bleed.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 300,
+        heal: false,
+        attack: Attack::Melee,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+    });
+    bleed.runtime = vec![Check::InRange {
+        min_cm: None,
+        max_cm: Some(500),
+        range_type: 1,
+        negated: false,
+    }];
+    let mut cut = AbilityDef::instant(ability("t.cut"), 0, 2_000);
+    cut.on_gcd = false;
+    cut.auras = vec![on_target(bleed)];
+    let mut w = world(vec![cut]);
+    // FOE starts 300 cm away: inside 5 m, so the aura goes on.
+    use_(&mut w, ME, "t.cut");
+    assert!(w.auras_on(FOE).any(|a| a.def.id == ability("t.bleed")));
+    let near = hp(&w, FOE);
+    let events = run(&mut w, 1_100);
+    let ticks = events
+        .iter()
+        .filter(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed")))
+        .count();
+    assert_eq!(ticks, 1, "ticks while near");
+    assert_eq!(hp(&w, FOE), near - 300);
+    // Out of range: the next tick is skipped.
+    w.units[1].position = [0, 1_000, 0];
+    let events = run(&mut w, 1_100);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed"))),
+        "no tick out of range"
+    );
+    assert_eq!(hp(&w, FOE), near - 300);
+    // Back in range: it ticks again.
+    w.units[1].position = [0, 300, 0];
+    let events = run(&mut w, 1_100);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Hit { ability, .. } if *ability == ability_id("t.bleed"))),
+        "ticks again in range"
+    );
+    assert_eq!(hp(&w, FOE), near - 600);
+    // A new application out of range never goes on.
+    w.units[1].position = [0, 1_000, 0];
+    let events = use_(&mut w, ME, "t.cut");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AuraApplied { who, .. } if *who == FOE))
+    );
+}
+
 fn ability_id(n: &str) -> AbilityId {
     ability(n)
 }

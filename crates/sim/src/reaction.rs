@@ -100,10 +100,6 @@ impl World {
         self.react_depth -= 1;
     }
 
-    fn whom(&self, a: &Aura, w: Whom, ctx: Ctx) -> Option<EntityId> {
-        self.whoms(a, w, ctx).into_iter().next()
-    }
-
     /// Everyone `w` names for aura `a`: one unit, or a group, or nobody
     /// (no companion out, no master).
     pub fn whoms(&self, a: &Aura, w: Whom, ctx: Ctx) -> Vec<EntityId> {
@@ -153,100 +149,188 @@ impl World {
     }
 
     fn passes(&mut self, a: &Aura, r: &Reaction, ctx: Ctx) -> bool {
-        for c in &r.checks {
-            let ok = match c {
-                Check::Critical => ctx.critical,
-                Check::Chance(per_mille) => {
-                    // Talents raise a proc's chance.
-                    let more = self.meta(a.source, a.def.from, crate::aura::MetaStat::ProcChance);
-                    self.rng.chance(*per_mille as i32 + more)
-                }
-                Check::Has { who, aura, negated } => {
-                    let has = self.whom(a, *who, ctx).is_some_and(|w| {
-                        self.auras_on(w)
-                            .any(|x| x.def.id == *aura || x.def.from == *aura)
-                    });
-                    has != *negated
-                }
-                Check::Ability(list) => ctx.ability.is_some_and(|x| list.contains(&x)),
-                Check::AbilityTag(tags) => ctx
-                    .ability
-                    .and_then(|x| self.ability(x))
-                    .is_some_and(|d| d.tags.iter().any(|t| tags.contains(t))),
-                Check::HasTag { who, tags, negated } => {
-                    let has = self.whom(a, *who, ctx).is_some_and(|w| {
-                        self.auras_on(w)
-                            .any(|x| x.def.tags.iter().any(|t| tags.contains(t)))
-                    });
-                    has != *negated
-                }
-                Check::Charges(n) => self.charges_of(a) >= *n,
-                Check::HealthUnder { who, per_mille } => self
-                    .whom(a, *who, ctx)
-                    .and_then(|w| self.unit(w))
-                    .is_some_and(|u| u.hp * 1_000 < u.max_hp * i64::from(*per_mille)),
-                Check::Enemy(enemy) => {
-                    let (Some(me), Some(other)) =
-                        (self.unit(a.target), ctx.other.and_then(|o| self.unit(o)))
-                    else {
-                        return false;
-                    };
-                    me.opposes(other) == *enemy
-                }
-                Check::Toughness {
-                    who,
-                    cmp,
-                    value,
-                    negated,
-                } => self
-                    .whom(a, *who, ctx)
-                    .and_then(|w| self.unit(w))
-                    .is_some_and(|u| {
-                        crate::aura::toughness_holds(u.toughness, *cmp, *value) != *negated
-                    }),
-                Check::Resource { who, cmp, amount } => self
-                    .whom(a, *who, ctx)
-                    .and_then(|w| self.unit(w))
-                    .is_some_and(|u| match cmp {
-                        2 => u.resource.current < *amount,
-                        3 => u.resource.current > *amount,
-                        4 => u.resource.current == *amount,
-                        5 => u.resource.current <= *amount,
-                        _ => u.resource.current >= *amount,
-                    }),
-                Check::IsSource { who, negated } => {
-                    (self.whom(a, *who, ctx) == Some(a.source)) != *negated
-                }
-                Check::InGroup { who, negated } => {
-                    let party = self.unit(a.target).map_or(0, |u| u.party);
-                    let other = self.whom(a, *who, ctx);
-                    let inside = other == Some(a.target)
-                        || (party != 0
-                            && other
-                                .and_then(|o| self.unit(o))
-                                .is_some_and(|u| u.party == party));
-                    inside != *negated
-                }
-                Check::Received {
-                    tags,
-                    from_source,
-                    refreshes,
-                } => {
-                    let Some(id) = ctx.ability.filter(|id| *id != a.def.id) else {
-                        return false;
-                    };
-                    (!ctx.refresh || *refreshes)
-                        && (!*from_source || ctx.other == Some(a.source))
-                        && self
-                            .auras_on(a.target)
-                            .any(|x| x.def.id == id && x.def.tags.iter().any(|t| tags.contains(t)))
-                }
-            };
-            if !ok {
-                return false;
+        r.checks
+            .iter()
+            .all(|c| self.eval_check(a.target, a.source, ctx, c, Some(a)))
+    }
+
+    /// Whether one check holds for `wearer` and its `source`, or the aura it
+    /// belongs to (`None` while a new aura is being applied).
+    pub(crate) fn eval_check(
+        &mut self,
+        wearer: EntityId,
+        source: EntityId,
+        ctx: Ctx,
+        c: &Check,
+        aura: Option<&Aura>,
+    ) -> bool {
+        let whom =
+            |this: &Self, w: Whom| this.reach(wearer, source, w, ctx.other).into_iter().next();
+        match c {
+            Check::All(list) => list
+                .iter()
+                .all(|x| self.eval_check(wearer, source, ctx, x, aura)),
+            Check::Any(list) => list
+                .iter()
+                .any(|x| self.eval_check(wearer, source, ctx, x, aura)),
+            Check::Not(inner) => !self.eval_check(wearer, source, ctx, inner, aura),
+            Check::Critical => ctx.critical,
+            Check::Chance(per_mille) => {
+                // Talents raise a proc's chance.
+                let more = aura.map_or(0, |a| {
+                    self.meta(a.source, a.def.from, crate::aura::MetaStat::ProcChance)
+                });
+                self.rng.chance(*per_mille as i32 + more)
             }
+            Check::Has {
+                who,
+                aura: id,
+                negated,
+            } => {
+                let has = whom(self, *who).is_some_and(|w| {
+                    self.auras_on(w)
+                        .any(|x| x.def.id == *id || x.def.from == *id)
+                });
+                has != *negated
+            }
+            Check::Ability(list) => ctx.ability.is_some_and(|x| list.contains(&x)),
+            Check::AbilityTag(tags) => ctx
+                .ability
+                .and_then(|x| self.ability(x))
+                .is_some_and(|d| d.tags.iter().any(|t| tags.contains(t))),
+            Check::HasTag { who, tags, negated } => {
+                let has = whom(self, *who).is_some_and(|w| {
+                    self.auras_on(w)
+                        .any(|x| x.def.tags.iter().any(|t| tags.contains(t)))
+                });
+                has != *negated
+            }
+            Check::Charges(n) => aura.is_some_and(|a| self.charges_of(a) >= *n),
+            Check::HealthUnder { who, per_mille } => whom(self, *who)
+                .and_then(|w| self.unit(w))
+                .is_some_and(|u| u.hp * 1_000 < u.max_hp * i64::from(*per_mille)),
+            Check::Enemy(enemy) => {
+                match (self.unit(wearer), ctx.other.and_then(|o| self.unit(o))) {
+                    (Some(me), Some(other)) => me.opposes(other) == *enemy,
+                    _ => false,
+                }
+            }
+            Check::Toughness {
+                who,
+                cmp,
+                value,
+                negated,
+            } => whom(self, *who)
+                .and_then(|w| self.unit(w))
+                .is_some_and(|u| {
+                    crate::aura::toughness_holds(u.toughness, *cmp, *value) != *negated
+                }),
+            Check::Resource { who, cmp, amount } => whom(self, *who)
+                .and_then(|w| self.unit(w))
+                .is_some_and(|u| match cmp {
+                    2 => u.resource.current < *amount,
+                    3 => u.resource.current > *amount,
+                    4 => u.resource.current == *amount,
+                    5 => u.resource.current <= *amount,
+                    _ => u.resource.current >= *amount,
+                }),
+            Check::IsSource { who, negated } => (whom(self, *who) == Some(source)) != *negated,
+            Check::InGroup { who, negated } => {
+                let party = self.unit(wearer).map_or(0, |u| u.party);
+                let other = whom(self, *who);
+                let inside = other == Some(wearer)
+                    || (party != 0
+                        && other
+                            .and_then(|o| self.unit(o))
+                            .is_some_and(|u| u.party == party));
+                inside != *negated
+            }
+            Check::Received {
+                tags,
+                from_source,
+                refreshes,
+            } => {
+                let Some(a) = aura else { return false };
+                let Some(id) = ctx.ability.filter(|id| *id != a.def.id) else {
+                    return false;
+                };
+                (!ctx.refresh || *refreshes)
+                    && (!*from_source || ctx.other == Some(a.source))
+                    && self
+                        .auras_on(a.target)
+                        .any(|x| x.def.id == id && x.def.tags.iter().any(|t| tags.contains(t)))
+            }
+            Check::Alive { who, negated } => {
+                let alive = whom(self, *who)
+                    .and_then(|id| self.unit(id))
+                    .is_some_and(|u| u.alive());
+                alive != *negated
+            }
+            Check::InCombat { who, negated } => {
+                let fighting = whom(self, *who).is_some_and(|id| self.in_combat(id));
+                fighting != *negated
+            }
+            Check::InCover { who, negated } => {
+                let in_cover = whom(self, *who)
+                    .and_then(|id| self.unit(id))
+                    .is_some_and(|u| u.in_cover);
+                in_cover != *negated
+            }
+            Check::Stealthed { who, negated } => {
+                let stealth = whom(self, *who)
+                    .and_then(|id| self.unit(id))
+                    .is_some_and(|u| u.stealthed);
+                stealth != *negated
+            }
+            Check::DualWielding { who, negated } => {
+                let dual = whom(self, *who)
+                    .and_then(|id| self.unit(id))
+                    .is_some_and(|u| u.dual_wielding);
+                dual != *negated
+            }
+            Check::Player { who, negated } => {
+                let player = whom(self, *who)
+                    .and_then(|id| self.unit(id))
+                    .is_some_and(|u| u.brain.is_none());
+                player != *negated
+            }
+            Check::InRange {
+                min_cm,
+                max_cm,
+                range_type,
+                negated,
+            } => {
+                let inside = match (self.unit(source), self.unit(wearer)) {
+                    (Some(a), Some(b)) => {
+                        let d = crate::isqrt(
+                            a.position
+                                .iter()
+                                .zip(b.position.iter())
+                                .map(|(x, y)| i64::from(*x - *y).pow(2))
+                                .sum(),
+                        ) as i32;
+                        // 2: the target is measured to melee distance, so
+                        // the melee reach comes off the distance; 3: the sim
+                        // keeps no ground target point, so it reads as the
+                        // distance to the wearer's center.
+                        let d = if *range_type == 2 {
+                            (d - crate::MELEE_REACH).max(0)
+                        } else {
+                            d
+                        };
+                        min_cm.is_none_or(|m| d >= m) && max_cm.is_none_or(|m| d <= m)
+                    }
+                    _ => true,
+                };
+                inside != *negated
+            }
+            Check::PrimaryTarget { who, negated } => {
+                let target = whom(self, *who);
+                let is = target.is_some() && self.unit(source).and_then(|u| u.target) == target;
+                is != *negated
+            }
+            Check::SpellHit { negated } => !*negated,
         }
-        true
     }
 
     /// The charges the running copy of `a` holds now.

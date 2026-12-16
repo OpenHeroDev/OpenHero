@@ -561,6 +561,8 @@ pub struct Unit {
     pub stealthed: bool,
     /// True while crouched in cover (+20% ranged defense, immune to leaps and pulls).
     pub in_cover: bool,
+    /// True while the unit fights with two weapons (`IsDualWielding`).
+    pub dual_wielding: bool,
     /// Position when the current cast or channel began, for `CHANNEL_MOVE_TOLERANCE_CM`.
     pub cast_origin: Option<[i32; 3]>,
     /// Number of direct-damage pushbacks applied to the active cast (capped at 2).
@@ -641,6 +643,7 @@ impl Unit {
             facing_deg: 0,
             stealthed: false,
             in_cover: false,
+            dual_wielding: false,
             cast_origin: None,
             cast_pushbacks: 0,
             tank_stance: false,

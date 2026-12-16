@@ -129,6 +129,10 @@ pub struct AuraDef {
     /// What must hold of its wearer for it to go on (its record's gate on
     /// the target's rank: `IfToughness`); judged when it is applied.
     pub requires: Vec<Check>,
+    /// Its record's conditions that depend on the moment (combat, cover,
+    /// stealth, range, the target's life); checked when it goes on and
+    /// before each of its periodic ticks (`effCondition_*`).
+    pub runtime: Vec<Check>,
     /// A share of the damage its wearer takes goes to whoever put it on
     /// (`effAction_RedirectDamage`: Guard).
     pub redirect: Option<Redirect>,
@@ -385,6 +389,38 @@ pub enum Check {
     /// `who` is in the wearer's group (the wearer itself counts), or
     /// (negated) is not (`IsPartyMember`).
     InGroup { who: Whom, negated: bool },
+    /// Every check in the list holds (conditions joined with AND).
+    All(Vec<Check>),
+    /// At least one check in the list holds (conditions joined with OR).
+    Any(Vec<Check>),
+    /// The check does not hold (`Else`, or a negated compound condition).
+    Not(Box<Check>),
+    /// `who` is alive (`IsAlive`), or (negated) dead (`IsDead`).
+    Alive { who: Whom, negated: bool },
+    /// `who` is in combat (`IsInCombat`, `IsNotInCombat`).
+    InCombat { who: Whom, negated: bool },
+    /// `who` is crouched in cover (`IsInCover`, `IsNotInCover`).
+    InCover { who: Whom, negated: bool },
+    /// `who` is stealthed (`IsStealthed`, `IsNotStealthed`).
+    Stealthed { who: Whom, negated: bool },
+    /// `who` holds two weapons (`IsDualWielding`, `IsNotDualWielding`).
+    DualWielding { who: Whom, negated: bool },
+    /// `who` is a player (`IsPlayer`, `IsNotPlayer`).
+    Player { who: Whom, negated: bool },
+    /// The distance from the aura's source to its wearer lies within the
+    /// bounds (`InRange`), in cm. `range_type` is `cbtRangeCheckType`: 1
+    /// the target's center, 2 to melee reach, 3 the ground target center.
+    InRange {
+        min_cm: Option<i32>,
+        max_cm: Option<i32>,
+        range_type: i64,
+        negated: bool,
+    },
+    /// `who` is the source's primary target (`IfPrimaryTarget`).
+    PrimaryTarget { who: Whom, negated: bool },
+    /// The strike landed (`IfSpellHit`). Target auras are applied only
+    /// after a hit lands, so it holds unless negated.
+    SpellHit { negated: bool },
 }
 
 /// What a reaction does (its actions).
@@ -536,6 +572,7 @@ impl AuraDef {
             immune_tags: vec![],
             meta: vec![],
             requires: vec![],
+            runtime: vec![],
             redirect: None,
             reflect: None,
             conditional: vec![],
@@ -664,6 +701,21 @@ impl World {
     /// is already there.
     pub fn apply_aura(&mut self, by: EntityId, on: EntityId, def: &AuraDef) {
         let now = self.now;
+        // Its record's conditions that depend on the moment (in combat,
+        // in cover, in range, alive): judged when it goes on.
+        if !def.runtime.is_empty() {
+            let ctx = crate::reaction::Ctx {
+                other: (by != on).then_some(by),
+                ..Default::default()
+            };
+            if !def
+                .runtime
+                .iter()
+                .all(|c| self.eval_check(on, by, ctx, c, None))
+            {
+                return;
+            }
+        }
         let Some(u) = self.unit(on) else { return };
         if !u.alive() {
             return;
@@ -1002,6 +1054,22 @@ impl World {
             let Some(t) = a.def.tick else { continue };
             if !self.unit(a.target).is_some_and(|u| u.alive()) {
                 continue;
+            }
+            // Conditions that depend on the moment are judged again on each
+            // tick; a tick they fail is skipped and may resume later.
+            if !a.def.runtime.is_empty() {
+                let ctx = crate::reaction::Ctx {
+                    other: (a.source != a.target).then_some(a.source),
+                    ..Default::default()
+                };
+                if !a
+                    .def
+                    .runtime
+                    .iter()
+                    .all(|c| self.eval_check(a.target, a.source, ctx, c, Some(&a)))
+                {
+                    continue;
+                }
             }
             self.over_time(a.source, a.target, a.def.id, t, a.stacks);
         }

@@ -6,16 +6,20 @@
 //! caster or the target. A record that lasts (a duration) is an aura; one
 //! that does not runs at once and may call further records.
 //!
-//! Each record and sub-effect is gated by conditions. The ones that depend
-//! on the moment (alive, enemy, in range, resolve, the hit landing) are
-//! left to the sim, which applies an aura only when the strike lands and
-//! checks resolve itself. The ones that depend on the character's build
-//! (a skill-tree ability, a talent, the discipline, a `cnd.*` conditional)
-//! are judged against the character's `known` set, which holds its trained
-//! abilities and talents, its discipline's `dis.*` id and the conditionals
-//! it passes. The target's rank (`IfToughness`) is judged when the aura
-//! goes on (`AuraDef::requires`). `Else` reads as the opposite of the
-//! sub-effect before it.
+//! Each record and sub-effect is gated by conditions. A sub-effect's
+//! conditions combine with its postfix logic list (`effPostfixElements`),
+//! joined with AND when it has none. The ones that depend on the moment
+//! (alive, in combat, in cover, in range, stealthed, dual wielding, the
+//! primary target) become checks the sim runs when the aura goes on and
+//! before each of its periodic ticks; the ones it has no state for
+//! (resolve, the hit landing) are left to the sim, which applies an aura
+//! only when the strike lands and checks resolve itself. The ones that
+//! depend on the character's build (a skill-tree ability, a talent, the
+//! discipline, a `cnd.*` conditional) are judged against the character's
+//! `known` set, which holds its trained abilities and talents, its
+//! discipline's `dis.*` id and the conditionals it passes. The target's
+//! rank (`IfToughness`) is judged when the aura goes on (`AuraDef::requires`).
+//! `Else` reads as the opposite of the sub-effect before it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,9 +61,14 @@ pub fn holds(c: &effect::Condition, known: &BTreeSet<u64>) -> bool {
         | COND_IS_NOT_PLAYER
         | COND_IF_SPELL_HIT
         | COND_IF_PRIMARY_TARGET
+        | COND_IS_IN_COVER
         | COND_IS_NOT_IN_COVER
-        | COND_NOT_HAS_EFFECT
+        | COND_IS_STEALTHED
+        | COND_IS_NOT_STEALTHED
+        | COND_IS_DUAL_WIELDING
         | COND_IS_NOT_DUAL_WIELDING
+        | COND_IS_DEAD
+        | COND_NOT_HAS_EFFECT
         // The target's rank: judged when the aura goes on.
         | COND_IF_TOUGHNESS => true,
         // ImmuneByResolve: the sim checks resolve when the aura lands.
@@ -68,23 +77,253 @@ pub fn holds(c: &effect::Condition, known: &BTreeSet<u64>) -> bool {
     }
 }
 
-/// Which of a record's sub-effects run, in order: each one's conditions all
-/// hold, `Else` taking the opposite of the sub-effect before it.
-pub fn runs(subs: &[SubEffect], known: &BTreeSet<u64>) -> Vec<bool> {
-    let mut out = Vec::with_capacity(subs.len());
-    let mut previous = true;
-    for s in subs {
-        let ok = s.checks.iter().all(|c| {
-            if c.kind == effect::COND_ELSE {
-                !previous
-            } else {
-                holds(c, known)
+/// What a sub-effect's conditions say: it never runs, always runs, or runs
+/// when a check holds in the sim (a condition that depends on the moment).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gate {
+    Never,
+    Always,
+    When(Check),
+}
+
+/// A condition's value before the fight: a fixed truth value, or a check
+/// the sim runs when the effect goes on or ticks.
+#[derive(Debug, Clone, PartialEq)]
+enum Expr {
+    Const(bool),
+    Runtime(Check),
+}
+
+impl Expr {
+    fn and(self, other: Expr) -> Expr {
+        match (self, other) {
+            (Expr::Const(false), _) | (_, Expr::Const(false)) => Expr::Const(false),
+            (Expr::Const(true), x) | (x, Expr::Const(true)) => x,
+            (Expr::Runtime(a), Expr::Runtime(b)) => {
+                let mut list = match a {
+                    Check::All(items) => items,
+                    x => vec![x],
+                };
+                match b {
+                    Check::All(items) => list.extend(items),
+                    x => list.push(x),
+                }
+                Expr::Runtime(Check::All(list))
             }
-        });
-        out.push(ok);
-        previous = ok;
+        }
+    }
+
+    fn or(self, other: Expr) -> Expr {
+        match (self, other) {
+            (Expr::Const(true), _) | (_, Expr::Const(true)) => Expr::Const(true),
+            (Expr::Const(false), x) | (x, Expr::Const(false)) => x,
+            (Expr::Runtime(a), Expr::Runtime(b)) => {
+                let mut list = match a {
+                    Check::Any(items) => items,
+                    x => vec![x],
+                };
+                match b {
+                    Check::Any(items) => list.extend(items),
+                    x => list.push(x),
+                }
+                Expr::Runtime(Check::Any(list))
+            }
+        }
+    }
+
+    fn not(self) -> Expr {
+        match self {
+            Expr::Const(b) => Expr::Const(!b),
+            Expr::Runtime(check) => Expr::Runtime(Check::Not(Box::new(check))),
+        }
+    }
+
+    fn into_gate(self) -> Gate {
+        match self {
+            Expr::Const(false) => Gate::Never,
+            Expr::Const(true) => Gate::Always,
+            Expr::Runtime(check) => Gate::When(check),
+        }
+    }
+}
+
+/// The condition's sim check when it depends on the moment (`IsInCombat`,
+/// `InCover`, `InRange` and the rest), or `None` for one judged from the
+/// build or left to the sim's own landing checks (`IfToughness`, resolve).
+fn runtime_check(c: &effect::Condition) -> Option<Check> {
+    use effect::*;
+    let who = match c.actor {
+        Some(ACTOR_CASTER) => Whom::Source,
+        _ => Whom::Wearer,
+    };
+    let neg = c.negated;
+    Some(match c.kind {
+        COND_IS_ALIVE => Check::Alive { who, negated: neg },
+        COND_IS_DEAD => Check::Alive { who, negated: !neg },
+        COND_IS_IN_COMBAT => Check::InCombat { who, negated: neg },
+        COND_IS_NOT_IN_COMBAT => Check::InCombat { who, negated: !neg },
+        COND_IS_IN_COVER => Check::InCover { who, negated: neg },
+        COND_IS_NOT_IN_COVER => Check::InCover { who, negated: !neg },
+        COND_IS_STEALTHED => Check::Stealthed { who, negated: neg },
+        COND_IS_NOT_STEALTHED => Check::Stealthed { who, negated: !neg },
+        COND_IS_DUAL_WIELDING => Check::DualWielding { who, negated: neg },
+        COND_IS_NOT_DUAL_WIELDING => Check::DualWielding { who, negated: !neg },
+        COND_IS_PLAYER => Check::Player { who, negated: neg },
+        COND_IS_NOT_PLAYER => Check::Player { who, negated: !neg },
+        // The bounds are in tens of metres, as the ability records' ranges
+        // are: 1.6 is 16 m, or 1,600 cm.
+        COND_IN_RANGE => Check::InRange {
+            min_cm: c.min.map(|m| (m * 1_000.0).round() as i32),
+            max_cm: c.max.map(|m| (m * 1_000.0).round() as i32),
+            range_type: c.range_type.unwrap_or(1),
+            negated: neg,
+        },
+        COND_IF_PRIMARY_TARGET => Check::PrimaryTarget { who, negated: neg },
+        COND_IF_SPELL_HIT => Check::SpellHit { negated: neg },
+        _ => return None,
+    })
+}
+
+/// The sim's id for what an `AbilitySpec` names: one of the ability's
+/// effect records, or an ability (its effects).
+fn spec_of(a: &Ability, id: u64) -> Option<play::AbilityId> {
+    a.effect_record_ids
+        .iter()
+        .find(|(r, _)| *r == id)
+        .map(|(_, aura)| *aura)
+        .or_else(|| a.ability_ids.get(&id).copied())
+}
+
+/// A condition's value: `Else` reads as the opposite of whether the
+/// sub-effect before it ran; a runtime condition leaves a check for the
+/// sim; the rest is judged from the build.
+fn condition_expr(
+    c: &effect::Condition,
+    known: &BTreeSet<u64>,
+    previous: &Expr,
+    ability: Option<&Ability>,
+) -> Expr {
+    use effect::*;
+    if c.kind == COND_ELSE {
+        return previous.clone().not();
+    }
+    if c.kind == COND_HAS_EFFECT || c.kind == COND_NOT_HAS_EFFECT {
+        let negated = c.negated != (c.kind == COND_NOT_HAS_EFFECT);
+        let who = match c.actor {
+            Some(ACTOR_CASTER) => Whom::Source,
+            _ => Whom::Wearer,
+        };
+        if let Some(id) = c.ability.filter(|id| *id != 0) {
+            return match ability.and_then(|a| spec_of(a, id)) {
+                Some(aura) => Expr::Runtime(Check::Has { who, aura, negated }),
+                None => Expr::Const(negated),
+            };
+        }
+        if let Some(tag) = c.tag {
+            return Expr::Runtime(Check::HasTag {
+                who,
+                tags: vec![tag],
+                negated,
+            });
+        }
+        return Expr::Const(negated);
+    }
+    if let Some(check) = runtime_check(c) {
+        return Expr::Runtime(check);
+    }
+    Expr::Const(holds(c, known))
+}
+
+/// Evaluates a sub-effect's postfix logic over its conditions' values, as
+/// `effect_program::passes` does: no logic list joins every condition with
+/// AND; a key the map does not hold counts as passing; operands left over
+/// are joined with AND.
+fn evaluate_logic(s: &SubEffect, values: &[Expr]) -> Expr {
+    let all = || {
+        values
+            .iter()
+            .cloned()
+            .fold(Expr::Const(true), |a, b| a.and(b))
+    };
+    if s.logic.is_empty() {
+        return all();
+    }
+    let mut stack: Vec<Expr> = Vec::new();
+    for entry in &s.logic {
+        match entry {
+            effect::Logic::Condition(key) => {
+                let v = s
+                    .checks
+                    .iter()
+                    .position(|c| c.key == *key)
+                    .map(|i| values[i].clone())
+                    .unwrap_or(Expr::Const(true));
+                stack.push(v);
+            }
+            effect::Logic::And | effect::Logic::Or => {
+                let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                    return all();
+                };
+                stack.push(if matches!(entry, effect::Logic::And) {
+                    a.and(b)
+                } else {
+                    a.or(b)
+                });
+            }
+        }
+    }
+    stack.into_iter().fold(Expr::Const(true), |a, b| a.and(b))
+}
+
+/// Each sub-effect's condition gate, in order: `Else` passes only when the
+/// sub-effect before it did not. Conditions that depend on the moment read
+/// as passing here and come back as `Gate::When` checks for the sim.
+pub fn gates_with(
+    subs: &[SubEffect],
+    known: &BTreeSet<u64>,
+    ability: Option<&Ability>,
+) -> Vec<Gate> {
+    let mut out = Vec::with_capacity(subs.len());
+    let mut previous = Expr::Const(true);
+    for s in subs {
+        let values: Vec<Expr> = s
+            .checks
+            .iter()
+            .map(|c| condition_expr(c, known, &previous, ability))
+            .collect();
+        let gate = evaluate_logic(s, &values);
+        previous = gate.clone();
+        out.push(gate.into_gate());
     }
     out
+}
+
+/// Each sub-effect's gate, without an ability's effect records to resolve
+/// `HasEffect` names against.
+pub fn gates(subs: &[SubEffect], known: &BTreeSet<u64>) -> Vec<Gate> {
+    gates_with(subs, known, None)
+}
+
+/// Which of a record's sub-effects can run, in order: each one's conditions
+/// pass and `Else` takes the opposite of the sub-effect before it.
+pub fn runs_with(
+    subs: &[SubEffect],
+    known: &BTreeSet<u64>,
+    ability: Option<&Ability>,
+) -> Vec<bool> {
+    gates_with(subs, known, ability)
+        .into_iter()
+        .map(|g| !matches!(g, Gate::Never))
+        .collect()
+}
+
+pub fn runs(subs: &[SubEffect], known: &BTreeSet<u64>) -> Vec<bool> {
+    runs_with(subs, known, None)
+}
+
+/// Whether a gate can run at all (it has not been ruled out by the build).
+pub fn can_run(gate: &Gate) -> bool {
+    !matches!(gate, Gate::Never)
 }
 
 /// The rank checks (`IfToughness`) among a sub-effect's conditions, as the
@@ -123,11 +362,18 @@ pub fn group_of(filters: &[i64]) -> Option<Whom> {
 
 /// Whether a record runs at all: its first sub-effect, when it holds no
 /// actions, is the record's own gate.
-pub fn gate(r: &EffectRecord, known: &BTreeSet<u64>) -> bool {
+fn gate_with(r: &EffectRecord, known: &BTreeSet<u64>, ability: Option<&Ability>) -> bool {
     match r.subs.first() {
-        Some(s) if s.actions.is_empty() => s.checks.iter().all(|c| holds(c, known)),
+        Some(s) if s.actions.is_empty() => {
+            can_run(&gates_with(std::slice::from_ref(s), known, ability)[0])
+        }
         _ => true,
     }
+}
+
+/// Whether a record's first sub-effect, when it holds no actions, passes.
+pub fn gate(r: &EffectRecord, known: &BTreeSet<u64>) -> bool {
+    gate_with(r, known, None)
 }
 
 /// Run when the effect is applied (no trigger, or on apply or refresh), or
@@ -179,6 +425,7 @@ pub fn plan(a: &Ability) -> Plan {
         }
     }
     let walk = Walk {
+        ability: a,
         records,
         by_number: &by_number,
         known: &a.known_abilities,
@@ -235,6 +482,7 @@ pub fn travel(a: &Ability) -> Option<sim::Travel> {
 }
 
 struct Walk<'a> {
+    ability: &'a Ability,
     records: &'a [(i64, String, EffectRecord)],
     by_number: &'a BTreeMap<i64, usize>,
     known: &'a BTreeSet<u64>,
@@ -269,7 +517,7 @@ impl Walk<'_> {
         out: &mut Plan,
     ) {
         let r = &self.records[i].2;
-        if depth > 4 || !gate(r, self.known) {
+        if depth > 4 || !gate_with(r, self.known, Some(self.ability)) {
             return;
         }
         // A protection that holds until taken off goes on the caster when
@@ -288,7 +536,11 @@ impl Walk<'_> {
             }
             return;
         }
-        for (s, ok) in r.subs.iter().zip(runs(&r.subs, self.known)) {
+        for (s, ok) in r
+            .subs
+            .iter()
+            .zip(runs_with(&r.subs, self.known, Some(self.ability)))
+        {
             if !ok || !immediate(&s.triggers) {
                 continue;
             }
@@ -514,83 +766,90 @@ impl Build<'_> {
     /// The sim's id for what an `AbilitySpec` names: one of this ability's
     /// effect records, or an ability (its effects).
     fn spec(&self, id: u64) -> Option<play::AbilityId> {
-        self.a
-            .effect_record_ids
-            .iter()
-            .find(|(r, _)| *r == id)
-            .map(|(_, aura)| *aura)
-            .or_else(|| self.a.ability_ids.get(&id).copied())
+        spec_of(self.a, id)
     }
 
-    /// A sub-effect's conditions as a reaction checks them: `None` when one
-    /// that depends on the build fails, so the reaction never runs.
-    fn checks(&self, s: &SubEffect, previous_ran: bool) -> Option<Vec<Check>> {
+    /// A sub-effect's condition gate, with the build's answers folded into
+    /// its postfix logic and the previous sub-effect's gate kept for `Else`.
+    fn gate_expr(&self, s: &SubEffect, previous: &Expr) -> Expr {
+        let values: Vec<Expr> = s
+            .checks
+            .iter()
+            .map(|c| self.condition_expr(s, c, previous))
+            .collect();
+        evaluate_logic(s, &values)
+    }
+
+    fn condition_expr(&self, s: &SubEffect, c: &effect::Condition, previous: &Expr) -> Expr {
         use effect::*;
-        let mut out = vec![];
-        for c in &s.checks {
-            let who = match c.actor {
-                Some(ACTOR_CASTER) => Whom::Source,
-                _ => whom_of(&s.filters, Whom::Wearer),
-            };
-            match c.kind {
-                COND_ELSE => {
-                    if previous_ran {
-                        return None;
-                    }
+        if c.kind == COND_ELSE {
+            return previous.clone().not();
+        }
+        if let Some(check) = runtime_check(c) {
+            return Expr::Runtime(check);
+        }
+        let who = match c.actor {
+            Some(ACTOR_CASTER) => Whom::Source,
+            _ => whom_of(&s.filters, Whom::Wearer),
+        };
+        let check = match c.kind {
+            COND_HAS_EFFECT | COND_NOT_HAS_EFFECT => {
+                let negated = c.negated != (c.kind == COND_NOT_HAS_EFFECT);
+                match (c.ability.filter(|id| *id != 0), c.tag) {
+                    (Some(id), _) => match self.spec(id) {
+                        Some(aura) => Check::Has { who, aura, negated },
+                        None => return Expr::Const(false),
+                    },
+                    (None, Some(tag)) => Check::HasTag {
+                        who,
+                        tags: vec![tag],
+                        negated,
+                    },
+                    _ => return Expr::Const(false),
                 }
-                COND_HAS_EFFECT | COND_NOT_HAS_EFFECT => {
-                    let negated = c.negated != (c.kind == COND_NOT_HAS_EFFECT);
-                    match (c.ability.filter(|id| *id != 0), c.tag) {
-                        (Some(id), _) => out.push(Check::Has {
-                            who,
-                            aura: self.spec(id)?,
-                            negated,
-                        }),
-                        (None, Some(tag)) => out.push(Check::HasTag {
-                            who,
-                            tags: vec![tag],
-                            negated,
-                        }),
-                        _ => return None,
-                    }
-                }
-                COND_RANDOM_CHANCE => out.push(Check::Chance(c.per_mille?.clamp(0, 1_000) as u32)),
-                COND_IF_CHARGES if !c.negated => {
-                    out.push(Check::Charges(c.count.unwrap_or(1).max(0) as u32))
-                }
-                COND_IF_HEALTH if !c.negated => out.push(Check::HealthUnder {
-                    who,
-                    per_mille: c.per_mille?,
-                }),
-                // HasSpecifiedResourceAmount: Focus, Force or energy.
-                78 => out.push(Check::Resource {
+            }
+            COND_RANDOM_CHANCE => match c.per_mille {
+                Some(p) => Check::Chance(p.clamp(0, 1_000) as u32),
+                None => return Expr::Const(false),
+            },
+            COND_IF_CHARGES if !c.negated => Check::Charges(c.count.unwrap_or(1).max(0) as u32),
+            COND_IF_HEALTH if !c.negated => match c.per_mille {
+                Some(per_mille) => Check::HealthUnder { who, per_mille },
+                None => return Expr::Const(false),
+            },
+            // HasSpecifiedResourceAmount: Focus, Force or energy.
+            78 => match c.amount {
+                Some(amount) => Check::Resource {
                     who,
                     cmp: c.comparison.unwrap_or(6).clamp(0, 255) as u8,
-                    amount: (c.amount? * 100.0).round() as i64,
-                }),
-                // IsTargetCaster, IsPartyMember.
-                74 => out.push(Check::IsSource {
-                    who: whom_of(&s.filters, Whom::Wearer),
-                    negated: c.negated,
-                }),
-                8 => out.push(Check::InGroup {
-                    who: whom_of(&s.filters, Whom::Other),
-                    negated: c.negated,
-                }),
-                COND_IF_TOUGHNESS => out.push(Check::Toughness {
+                    amount: (amount * 100.0).round() as i64,
+                },
+                None => return Expr::Const(false),
+            },
+            // IsTargetCaster, IsPartyMember.
+            74 => Check::IsSource {
+                who: whom_of(&s.filters, Whom::Wearer),
+                negated: c.negated,
+            },
+            8 => Check::InGroup {
+                who: whom_of(&s.filters, Whom::Other),
+                negated: c.negated,
+            },
+            COND_IF_TOUGHNESS => match (c.comparison, c.toughness) {
+                (Some(comparison), Some(toughness)) => Check::Toughness {
                     who: match c.actor {
                         Some(ACTOR_CASTER) => Whom::Source,
                         _ => whom_of(&s.filters, Whom::Other),
                     },
-                    cmp: c.comparison?.clamp(0, 255) as u8,
-                    value: c.toughness?.clamp(0, 255) as u8,
+                    cmp: comparison.clamp(0, 255) as u8,
+                    value: toughness.clamp(0, 255) as u8,
                     negated: c.negated,
-                }),
-                _ if holds(c, &self.a.known_abilities) => {}
-                _ => return None,
-            }
-        }
-        Some(out)
+                },
+                _ => return Expr::Const(false),
+            },
+            _ => return Expr::Const(holds(c, &self.a.known_abilities)),
+        };
+        Expr::Runtime(check)
     }
 
     /// What a sub-effect's actions do, each with whom it goes to.
@@ -632,7 +891,9 @@ impl Build<'_> {
                         continue;
                     };
                     let (_, name, r) = &self.a.effect_records[j];
-                    if depth >= MAX_CALL_DEPTH || !gate(r, &self.a.known_abilities) {
+                    if depth >= MAX_CALL_DEPTH
+                        || !gate_with(r, &self.a.known_abilities, Some(self.a))
+                    {
                         continue;
                     }
                     let whom = if c.to_caster { Whom::Source } else { to };
@@ -645,8 +906,11 @@ impl Build<'_> {
                     } else {
                         // A record that does its work at once: its own
                         // immediate sub-effects, where it was sent.
-                        for (inner, ok) in r.subs.iter().zip(runs(&r.subs, &self.a.known_abilities))
-                        {
+                        for (inner, ok) in r.subs.iter().zip(runs_with(
+                            &r.subs,
+                            &self.a.known_abilities,
+                            Some(self.a),
+                        )) {
                             if ok && immediate(&inner.triggers) {
                                 self.deeds(inner, whom_of(&inner.filters, whom), depth + 1, out);
                             }
@@ -860,7 +1124,7 @@ impl Build<'_> {
     /// reactions.
     fn reactions(&self, r: &EffectRecord, depth: u32) -> Vec<Reaction> {
         let mut out = vec![];
-        let mut previous_ran = true;
+        let mut previous = Expr::Const(true);
         for s in &r.subs {
             let ons: Vec<(On, Option<&effect::Trigger>)> = s
                 .triggers
@@ -870,8 +1134,13 @@ impl Build<'_> {
                     Some((on, s.trigger_info.iter().find(|i| i.kind == *t)))
                 })
                 .collect();
-            let checks = self.checks(s, previous_ran);
-            previous_ran = checks.is_some();
+            let gate = self.gate_expr(s, &previous);
+            previous = gate.clone();
+            let checks = match gate.into_gate() {
+                Gate::Never => None,
+                Gate::Always => Some(vec![]),
+                Gate::When(check) => Some(vec![check]),
+            };
             if ons.is_empty() || s.actions.is_empty() {
                 continue;
             }
@@ -1028,9 +1297,13 @@ impl Build<'_> {
             crate::combat::Attacker::Rank(_) => crate::combat::NPC_WEAPON_SHARE,
         };
         let standard_healing = tables.at(Kind::Healing, key, level).unwrap_or(0) as f32;
-        for (s, ok) in r.subs.iter().zip(runs(&r.subs, &a.known_abilities)) {
-            if !ok {
+        let sub_gates = gates_with(&r.subs, &a.known_abilities, Some(a));
+        for (s, gate) in r.subs.iter().zip(&sub_gates) {
+            if matches!(gate, Gate::Never) {
                 continue;
+            }
+            if let Gate::When(check) = gate {
+                def.runtime.push(check.clone());
             }
             // A sub-effect gated on the target's rank: a stun or a throw
             // that only lesser enemies suffer gates the whole aura (it is
@@ -1310,10 +1583,14 @@ pub fn deeds_on_land(
     }
     let mut out = vec![];
     for (n, _, r) in records {
-        if *n < 1 || called.contains(n) || r.lasts() || !gate(r, &a.known_abilities) {
+        if *n < 1 || called.contains(n) || r.lasts() || !gate_with(r, &a.known_abilities, Some(a)) {
             continue;
         }
-        for (s, ok) in r.subs.iter().zip(runs(&r.subs, &a.known_abilities)) {
+        for (s, ok) in r
+            .subs
+            .iter()
+            .zip(runs_with(&r.subs, &a.known_abilities, Some(a)))
+        {
             if ok && immediate(&s.triggers) {
                 cx.deeds(s, whom_of(&s.filters, Whom::Wearer), 0, &mut out);
             }
@@ -1375,10 +1652,14 @@ pub fn passives(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Ve
         let (_, name, r) = &records[i];
         // A timed record is something the passive does now and then, not
         // what it keeps on.
-        if r.lasts() || !gate(r, &a.known_abilities) {
+        if r.lasts() || !gate_with(r, &a.known_abilities, Some(a)) {
             continue;
         }
-        for (s, ok) in r.subs.iter().zip(runs(&r.subs, &a.known_abilities)) {
+        for (s, ok) in r
+            .subs
+            .iter()
+            .zip(runs_with(&r.subs, &a.known_abilities, Some(a)))
+        {
             if !ok || !immediate(&s.triggers) {
                 continue;
             }
@@ -1662,6 +1943,163 @@ mod tests {
         let texts = texts(&a);
         assert_eq!(texts.len(), 4);
         assert_eq!(texts[0].id, trauma.id);
+    }
+
+    #[test]
+    fn rpn_or_condition_evaluates_in_auras() {
+        let first = Condition {
+            key: 1,
+            kind: effect::COND_HAS_ABILITY,
+            ability: Some(77),
+            ..Condition::default()
+        };
+        let second = Condition {
+            key: 2,
+            kind: effect::COND_HAS_ABILITY,
+            ability: Some(88),
+            ..Condition::default()
+        };
+        let mut only_or = sub(vec![first, second], vec![]);
+        only_or.logic = vec![
+            effect::Logic::Condition(1),
+            effect::Logic::Condition(2),
+            effect::Logic::Or,
+        ];
+        let known: BTreeSet<u64> = [88].into_iter().collect();
+        // 88 is trained and 77 is not: only the OR passes.
+        assert_eq!(runs(std::slice::from_ref(&only_or), &known), vec![true]);
+        // Without the logic list the two are joined with AND and fail.
+        let plain = SubEffect {
+            logic: vec![],
+            ..only_or
+        };
+        assert_eq!(runs(std::slice::from_ref(&plain), &known), vec![false]);
+    }
+
+    #[test]
+    fn dynamic_conditions_become_sim_checks_on_auras() {
+        let mut a = bare("abl.test.range");
+        let range = Condition {
+            key: 2,
+            kind: effect::COND_IN_RANGE,
+            min: Some(0.0),
+            max: Some(3.0),
+            range_type: Some(1),
+            ..Condition::default()
+        };
+        let buff = EffectRecord {
+            duration_ms: Some(6_000),
+            buff_type: Some(effect::BUFF_NEGATIVE),
+            subs: vec![
+                sub(vec![range.clone()], vec![]),
+                sub(
+                    vec![],
+                    vec![action(
+                        known::ACTION_STAT_MODIFIER,
+                        vec![(known::PARAM_STAT_ID, 44)],
+                        vec![(known::PARAM_AMOUNT, -0.2)],
+                    )],
+                ),
+            ],
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![(1, "abl.test.range/1/1".into(), buff)];
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(
+            u[0].aura.runtime,
+            vec![Check::InRange {
+                min_cm: Some(0),
+                max_cm: Some(3_000),
+                range_type: 1,
+                negated: false,
+            }]
+        );
+        assert_eq!(u[0].aura.stats, vec![(Stat::HealingTaken, -200)]);
+
+        // "Trained ability OR in range": the build's answer settles it when
+        // the ability is trained, so no runtime check is kept.
+        let trained = Condition {
+            key: 1,
+            kind: effect::COND_HAS_ABILITY,
+            ability: Some(77),
+            ..Condition::default()
+        };
+        let mut or_sub = sub(
+            vec![trained, range],
+            vec![action(
+                known::ACTION_STAT_MODIFIER,
+                vec![(known::PARAM_STAT_ID, 44)],
+                vec![(known::PARAM_AMOUNT, -0.2)],
+            )],
+        );
+        or_sub.logic = vec![
+            effect::Logic::Condition(1),
+            effect::Logic::Condition(2),
+            effect::Logic::Or,
+        ];
+        let mut b = bare("abl.test.range_or");
+        b.effect_records = vec![(
+            1,
+            "abl.test.range_or/1/1".into(),
+            EffectRecord {
+                duration_ms: Some(6_000),
+                buff_type: Some(effect::BUFF_NEGATIVE),
+                subs: vec![sub(vec![], vec![]), or_sub],
+                ..EffectRecord::default()
+            },
+        )];
+        let u = uses(&b, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(
+            u[0].aura.runtime,
+            vec![Check::InRange {
+                min_cm: Some(0),
+                max_cm: Some(3_000),
+                range_type: 1,
+                negated: false,
+            }]
+        );
+        b.known_abilities = std::sync::Arc::new([77u64].into_iter().collect());
+        let u = uses(&b, &Tables::default(), &Keys::default(), caster());
+        assert!(u[0].aura.runtime.is_empty());
+        assert_eq!(u[0].aura.stats, vec![(Stat::HealingTaken, -200)]);
+
+        // NotHasEffect by tag is left for the sim to check on the wearer.
+        let not_tag = Condition {
+            key: 1,
+            kind: effect::COND_NOT_HAS_EFFECT,
+            tag: Some(55),
+            ..Condition::default()
+        };
+        let mut c = bare("abl.test.tag");
+        c.effect_records = vec![(
+            1,
+            "abl.test.tag/1/1".into(),
+            EffectRecord {
+                duration_ms: Some(6_000),
+                buff_type: Some(effect::BUFF_NEGATIVE),
+                subs: vec![
+                    sub(vec![not_tag], vec![]),
+                    sub(
+                        vec![],
+                        vec![action(
+                            known::ACTION_STAT_MODIFIER,
+                            vec![(known::PARAM_STAT_ID, 44)],
+                            vec![(known::PARAM_AMOUNT, -0.2)],
+                        )],
+                    ),
+                ],
+                ..EffectRecord::default()
+            },
+        )];
+        let u = uses(&c, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(
+            u[0].aura.runtime,
+            vec![Check::HasTag {
+                who: Whom::Wearer,
+                tags: vec![55],
+                negated: true,
+            }]
+        );
     }
 
     /// A passive (no duration, `SetPassive`): a stat it keeps, a proc on
