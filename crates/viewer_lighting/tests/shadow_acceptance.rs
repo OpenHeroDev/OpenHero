@@ -244,6 +244,7 @@ fn room_lighting_culls_sun_shadows_in_enclosed_interiors_and_restores_across_mul
             test_zone("sealed_vault", [170.0, -5.0, -10.0], [190.0, 10.0, 10.0], indoor),
         ],
         portals,
+        portal_quads: Vec::new(),
         sky_anchors: HashMap::new(),
     };
 

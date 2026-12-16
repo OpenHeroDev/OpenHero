@@ -1563,6 +1563,379 @@ pub fn room_portals_from(
     adj
 }
 
+/// World-space doorway rectangle extracted from a `\engine\portal.p` instance.
+///
+/// Each portal is authored as a unit 1x1 quad in its local XZ plane, scaled
+/// and oriented into world metres, connecting `from` (the owning room) and `to`
+/// (`PortalTarget`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomPortal {
+    pub from: String,
+    pub to: String,
+    pub center: [f32; 3],
+    pub corners: [[f32; 3]; 4],
+    pub normal: [f32; 3],
+    pub axis_u: [f32; 3],
+    pub axis_v: [f32; 3],
+    pub half_extents_xz: [f32; 2],
+}
+
+impl RoomPortal {
+    /// Returns the other room connected by this portal if `room` (lowercase) is
+    /// one of its two sides.
+    pub fn other_room(&self, room: &str) -> Option<&str> {
+        if self.from == room {
+            Some(self.to.as_str())
+        } else if self.to == room {
+            Some(self.from.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Distance from `point` (world metres) to this portal rectangle.
+    pub fn distance_to_point(&self, point: [f32; 3]) -> f32 {
+        let dx = point[0] - self.center[0];
+        let dy = point[1] - self.center[1];
+        let dz = point[2] - self.center[2];
+        let u = dx * self.axis_u[0] + dy * self.axis_u[1] + dz * self.axis_u[2];
+        let v = dx * self.axis_v[0] + dy * self.axis_v[1] + dz * self.axis_v[2];
+        let n = dx * self.normal[0] + dy * self.normal[1] + dz * self.normal[2];
+        let cu = (u.abs() - self.half_extents_xz[0]).max(0.0);
+        let cv = (v.abs() - self.half_extents_xz[1]).max(0.0);
+        (cu * cu + cv * cv + n * n).sqrt()
+    }
+}
+
+fn norm3(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let len_sq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if len_sq > 1e-10 {
+        let inv = len_sq.sqrt().recip();
+        [v[0] * inv, v[1] * inv, v[2] * inv]
+    } else {
+        fallback
+    }
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Extracts world-space doorway quads for all `\engine\portal.p` instances in
+/// `parsed` that target another room.
+pub fn room_portal_quads_from(parsed: &crate::areas::ParsedArea) -> Vec<RoomPortal> {
+    let mut out = Vec::new();
+    let assets = parsed.area.asset_map();
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        let from = room.to_ascii_lowercase();
+        let objects: std::collections::HashMap<u64, &fmt_swtor::area::Instance> =
+            instances.iter().map(|i| (i.id, i)).collect();
+        for inst in instances {
+            let Some(&asset) = assets.get(&inst.asset) else {
+                continue;
+            };
+            if !asset.eq_ignore_ascii_case(PORTAL_ASSET) {
+                continue;
+            }
+            let Some(target) = text_prop(inst, PORTAL_TARGET) else {
+                continue;
+            };
+            let Some(to) = target.split_whitespace().last() else {
+                continue;
+            };
+            let to = to.to_ascii_lowercase();
+            if to.is_empty() || to == from {
+                continue;
+            }
+            let (at, turn, scale) = crate::spawners::world_placement(&objects, inst);
+            let center = at.to_array().map(|v| v * GR2_TO_METRES);
+            let half_u = 0.5 * scale[0].abs() * GR2_TO_METRES;
+            let half_v = 0.5 * scale[2].abs() * GR2_TO_METRES;
+            let axis_u = norm3(
+                turn.rotate(fmt_swtor::math::V3::new(1.0, 0.0, 0.0)).to_array(),
+                [1.0, 0.0, 0.0],
+            );
+            let axis_v = norm3(
+                turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0)).to_array(),
+                [0.0, 0.0, 1.0],
+            );
+            let normal = norm3(
+                turn.rotate(fmt_swtor::math::V3::new(0.0, 1.0, 0.0)).to_array(),
+                [0.0, 1.0, 0.0],
+            );
+            let local_corners = [
+                (-0.5_f32, -0.5_f32),
+                (0.5_f32, -0.5_f32),
+                (0.5_f32, 0.5_f32),
+                (-0.5_f32, 0.5_f32),
+            ];
+            let corners = local_corners.map(|(lx, lz)| {
+                let local = fmt_swtor::math::V3::new(lx * scale[0], 0.0, lz * scale[2]);
+                let world = (at + turn.rotate(local)).to_array();
+                world.map(|v| v * GR2_TO_METRES)
+            });
+            out.push(RoomPortal {
+                from: from.clone(),
+                to,
+                center,
+                corners,
+                normal,
+                axis_u,
+                axis_v,
+                half_extents_xz: [half_u, half_v],
+            });
+        }
+    }
+    out
+}
+
+/// Checks whether moving from `prev` to `next` (world metres) crosses any portal
+/// touching `current_room`, returning the destination room name (lowercase) for
+/// the earliest crossing along the segment.
+///
+/// When `current_is_outdoor_fallback` is true (the player is in the area-wide
+/// outdoor fallback zone), portals attached to any room in `outdoor_rooms` or
+/// any room without its own indoor zone also count as touching the current room.
+pub fn portal_crossed<'a>(
+    portals: &'a [RoomPortal],
+    current_room: &str,
+    current_is_outdoor_fallback: bool,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    known_indoor_rooms: &std::collections::HashSet<String>,
+    prev: [f32; 3],
+    next: [f32; 3],
+) -> Option<&'a str> {
+    const FRAME_MARGIN_M: f32 = 0.35;
+    let directed_pairs: std::collections::HashSet<(&str, &str)> = portals
+        .iter()
+        .map(|p| (p.from.as_str(), p.to.as_str()))
+        .collect();
+    let mut best: Option<(f32, &'a str)> = None;
+    for portal in portals {
+        let target = if portal.from == current_room {
+            portal.to.as_str()
+        } else if portal.to == current_room
+            && !directed_pairs.contains(&(current_room, portal.from.as_str()))
+        {
+            // Unpaired one-way portal fallback (e.g. areas authored with only
+            // one portal quad per doorway).
+            portal.from.as_str()
+        } else if current_is_outdoor_fallback {
+            let from_is_outdoor =
+                outdoor_rooms.contains(&portal.from) || !known_indoor_rooms.contains(&portal.from);
+            let to_is_outdoor =
+                outdoor_rooms.contains(&portal.to) || !known_indoor_rooms.contains(&portal.to);
+            if from_is_outdoor && !to_is_outdoor {
+                portal.to.as_str()
+            } else if to_is_outdoor
+                && !from_is_outdoor
+                && !directed_pairs.contains(&(portal.to.as_str(), portal.from.as_str()))
+            {
+                portal.from.as_str()
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+
+        let d0 = dot3(sub3(prev, portal.center), portal.normal);
+        let d1 = dot3(sub3(next, portal.center), portal.normal);
+        let crossed = (d0 > 0.0 && d1 <= 0.0) || (d0 < 0.0 && d1 >= 0.0);
+        if !crossed || (d0 - d1).abs() <= 1e-6 {
+            continue;
+        }
+        let t = (d0 / (d0 - d1)).clamp(0.0, 1.0);
+        let hit = [
+            prev[0] + t * (next[0] - prev[0]),
+            prev[1] + t * (next[1] - prev[1]),
+            prev[2] + t * (next[2] - prev[2]),
+        ];
+        let delta = sub3(hit, portal.center);
+        let u = dot3(delta, portal.axis_u).abs();
+        let v = dot3(delta, portal.axis_v).abs();
+        if u <= portal.half_extents_xz[0] + FRAME_MARGIN_M
+            && v <= portal.half_extents_xz[1] + FRAME_MARGIN_M
+            && best.is_none_or(|(best_t, _)| t < best_t)
+        {
+            best = Some((t, target));
+        }
+    }
+    best.map(|(_, room)| room)
+}
+
+fn mul_mat4_vec4(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 4] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+        m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3],
+    ]
+}
+
+fn project_portal_ndc(
+    portal: &RoomPortal,
+    eye: [f32; 3],
+    view_proj: &[[f32; 4]; 4],
+    parent_rect: [f32; 4],
+) -> Option<[f32; 4]> {
+    // When the camera is straddling the doorway plane, keep the parent clip
+    // rect so the adjoining room stays lit without near-plane clipping flicker.
+    if portal.distance_to_point(eye) <= 0.6 {
+        return Some(parent_rect);
+    }
+    const NEAR_W: f32 = 0.01;
+    let mut poly: Vec<[f32; 4]> = portal
+        .corners
+        .iter()
+        .map(|&c| mul_mat4_vec4(view_proj, c))
+        .collect();
+    let mut clipped: Vec<[f32; 4]> = Vec::with_capacity(8);
+    if poly.is_empty() {
+        return None;
+    }
+    let mut prev = poly[poly.len() - 1];
+    let mut prev_in = prev[3] >= NEAR_W;
+    for &curr in &poly {
+        let curr_in = curr[3] >= NEAR_W;
+        if curr_in != prev_in {
+            let denom = curr[3] - prev[3];
+            let t = if denom.abs() > 1e-6 {
+                ((NEAR_W - prev[3]) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            clipped.push([
+                prev[0] + t * (curr[0] - prev[0]),
+                prev[1] + t * (curr[1] - prev[1]),
+                prev[2] + t * (curr[2] - prev[2]),
+                NEAR_W,
+            ]);
+        }
+        if curr_in {
+            clipped.push(curr);
+        }
+        prev = curr;
+        prev_in = curr_in;
+    }
+    poly.clear();
+    if clipped.len() < 3 {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for v in &clipped {
+        let inv_w = v[3].recip();
+        let nx = v[0] * inv_w;
+        let ny = v[1] * inv_w;
+        min_x = min_x.min(nx);
+        min_y = min_y.min(ny);
+        max_x = max_x.max(nx);
+        max_y = max_y.max(ny);
+    }
+    let ix0 = parent_rect[0].max(min_x);
+    let iy0 = parent_rect[1].max(min_y);
+    let ix1 = parent_rect[2].min(max_x);
+    let iy1 = parent_rect[3].min(max_y);
+    if ix0 < ix1 && iy0 < iy1 {
+        Some([ix0, iy0, ix1, iy1])
+    } else {
+        None
+    }
+}
+
+/// Returns all rooms visible from `eye` through the area's `\engine\portal.p`
+/// doorways at any portal depth, using recursive 2D NDC portal-frustum
+/// clipping.
+pub fn visible_rooms_through_portals(
+    active_room: &str,
+    active_is_outdoor_fallback: bool,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    eye: [f32; 3],
+    view_proj: [[f32; 4]; 4],
+    portals: &[RoomPortal],
+) -> std::collections::HashSet<String> {
+    const MAX_PORTAL_DEPTH: usize = 32;
+    let mut visible = std::collections::HashSet::new();
+    visible.insert(active_room.to_string());
+
+    let directed_pairs: std::collections::HashSet<(&str, &str)> = portals
+        .iter()
+        .map(|p| (p.from.as_str(), p.to.as_str()))
+        .collect();
+    let mut by_room: std::collections::HashMap<&str, Vec<&RoomPortal>> =
+        std::collections::HashMap::new();
+    for p in portals {
+        by_room.entry(p.from.as_str()).or_default().push(p);
+        if !directed_pairs.contains(&(p.to.as_str(), p.from.as_str())) {
+            by_room.entry(p.to.as_str()).or_default().push(p);
+        }
+    }
+
+    let mut best_rect: std::collections::HashMap<String, [f32; 4]> =
+        std::collections::HashMap::new();
+    let full_screen = [-1.0_f32, -1.0_f32, 1.0_f32, 1.0_f32];
+
+    let mut stack: Vec<(String, [f32; 4], usize)> = Vec::new();
+    best_rect.insert(active_room.to_string(), full_screen);
+    stack.push((active_room.to_string(), full_screen, 0));
+    if active_is_outdoor_fallback {
+        for r in outdoor_rooms {
+            visible.insert(r.clone());
+            if r != active_room && by_room.contains_key(r.as_str()) {
+                best_rect.insert(r.clone(), full_screen);
+                stack.push((r.clone(), full_screen, 0));
+            }
+        }
+    }
+
+    while let Some((room, clip_rect, depth)) = stack.pop() {
+        if depth >= MAX_PORTAL_DEPTH {
+            continue;
+        }
+        let Some(room_portals) = by_room.get(room.as_str()) else {
+            continue;
+        };
+        for &portal in room_portals {
+            let Some(other) = portal.other_room(&room) else {
+                continue;
+            };
+            let Some(next_rect) = project_portal_ndc(portal, eye, &view_proj, clip_rect) else {
+                continue;
+            };
+            visible.insert(other.to_string());
+            let subsumed = best_rect.get(other).is_some_and(|prev| {
+                next_rect[0] >= prev[0] - 1e-4
+                    && next_rect[1] >= prev[1] - 1e-4
+                    && next_rect[2] <= prev[2] + 1e-4
+                    && next_rect[3] <= prev[3] + 1e-4
+            });
+            if !subsumed {
+                let merged = best_rect.get(other).map_or(next_rect, |prev| {
+                    [
+                        prev[0].min(next_rect[0]),
+                        prev[1].min(next_rect[1]),
+                        prev[2].max(next_rect[2]),
+                        prev[3].max(next_rect[3]),
+                    ]
+                });
+                best_rect.insert(other.to_string(), merged);
+                stack.push((other.to_string(), next_rect, depth + 1));
+            }
+        }
+    }
+    visible
+}
+
 /// Every room in `area_id` that carries a matched lighting profile and placed
 /// geometry, in file order, for dynamic per-room lighting transitions.
 pub fn room_zones(install: &Install, area_id: &str) -> Result<Vec<RoomZone>, String> {
@@ -2689,5 +3062,246 @@ mod tests {
         );
         assert!(place_not_sky(&parsed, &zones, "imperial_char_create"));
         assert!(!place_not_sky(&parsed, &zones, "skyscene_space"));
+    }
+
+    fn make_vertical_portal(from: &str, to: &str, center: [f32; 3], half_w: f32, half_h: f32) -> RoomPortal {
+        let corners = [
+            [center[0] - half_w, center[1] - half_h, center[2]],
+            [center[0] + half_w, center[1] - half_h, center[2]],
+            [center[0] + half_w, center[1] + half_h, center[2]],
+            [center[0] - half_w, center[1] + half_h, center[2]],
+        ];
+        RoomPortal {
+            from: from.to_string(),
+            to: to.to_string(),
+            center,
+            corners,
+            normal: [0.0, 0.0, -1.0],
+            axis_u: [1.0, 0.0, 0.0],
+            axis_v: [0.0, 1.0, 0.0],
+            half_extents_xz: [half_w, half_h],
+        }
+    }
+
+    #[test]
+    fn portal_crossed_switches_only_through_doorway_bounds() {
+        let portals = vec![make_vertical_portal("room_a", "room_b", [0.0, 1.5, -10.0], 2.0, 2.0)];
+        let outdoor = std::collections::HashSet::new();
+        let indoor = std::collections::HashSet::from(["room_a".to_string(), "room_b".to_string()]);
+
+        // Walking straight through the doorway switches room_a -> room_b.
+        assert_eq!(
+            portal_crossed(
+                &portals,
+                "room_a",
+                false,
+                &outdoor,
+                &indoor,
+                [0.5, 1.0, -9.5],
+                [0.5, 1.0, -10.5],
+            ),
+            Some("room_b")
+        );
+
+        // Walking past the plane outside the doorway width does not switch.
+        assert_eq!(
+            portal_crossed(
+                &portals,
+                "room_a",
+                false,
+                &outdoor,
+                &indoor,
+                [5.0, 1.0, -9.5],
+                [5.0, 1.0, -10.5],
+            ),
+            None
+        );
+
+        // Walking back through the doorway switches room_b -> room_a.
+        assert_eq!(
+            portal_crossed(
+                &portals,
+                "room_b",
+                false,
+                &outdoor,
+                &indoor,
+                [0.0, 1.0, -10.5],
+                [0.0, 1.0, -9.5],
+            ),
+            Some("room_a")
+        );
+    }
+
+    fn test_view_proj(eye: [f32; 3], target: [f32; 3]) -> [[f32; 4]; 4] {
+        let f = norm3(sub3(target, eye), [0.0, 0.0, -1.0]);
+        let r = norm3(
+            [f[1] * 0.0 - f[2] * 1.0, f[2] * 0.0 - f[0] * 0.0, f[0] * 1.0 - f[1] * 0.0],
+            [1.0, 0.0, 0.0],
+        );
+        let u = [
+            r[1] * f[2] - r[2] * f[1],
+            r[2] * f[0] - r[0] * f[2],
+            r[0] * f[1] - r[1] * f[0],
+        ];
+        let aspect = 16.0_f32 / 9.0;
+        let fov_tan = (30.0_f32.to_radians()).tan();
+        let sx = 1.0 / (aspect * fov_tan);
+        let sy = 1.0 / fov_tan;
+        let (near, far) = (0.1_f32, 200.0_f32);
+        let sz = far / (near - far);
+        let tz = (near * far) / (near - far);
+        let tx = -dot3(r, eye);
+        let ty = -dot3(u, eye);
+        let tz_view = -dot3(f, eye);
+        [
+            [r[0] * sx, u[0] * sy, -f[0] * sz, f[0]],
+            [r[1] * sx, u[1] * sy, -f[1] * sz, f[1]],
+            [r[2] * sx, u[2] * sy, -f[2] * sz, f[2]],
+            [tx * sx, ty * sy, -tz_view * sz + tz, tz_view],
+        ]
+    }
+
+    #[test]
+    fn visible_rooms_through_portals_reaches_arbitrary_depth_and_culls_walls() {
+        let portals = vec![
+            make_vertical_portal("r0", "r1", [0.0, 1.0, -10.0], 2.0, 2.0),
+            make_vertical_portal("r1", "r2", [0.0, 1.0, -20.0], 2.0, 2.0),
+            make_vertical_portal("r2", "r3", [0.0, 1.0, -30.0], 2.0, 2.0),
+            make_vertical_portal("r3", "r4", [0.0, 1.0, -40.0], 2.0, 2.0),
+            // Offset doorway far to the right in r1; clipped out when looking through r0->r1.
+            make_vertical_portal("r1", "side_room", [30.0, 1.0, -15.0], 2.0, 2.0),
+        ];
+        let outdoor = std::collections::HashSet::new();
+        let eye = [0.0_f32, 1.0, 0.0];
+        let forward_proj = test_view_proj(eye, [0.0, 1.0, -10.0]);
+        let visible = visible_rooms_through_portals(
+            "r0",
+            false,
+            &outdoor,
+            eye,
+            forward_proj,
+            &portals,
+        );
+        for r in ["r0", "r1", "r2", "r3", "r4"] {
+            assert!(visible.contains(r), "{r} should be visible through 4-hop corridor");
+        }
+        assert!(
+            !visible.contains("side_room"),
+            "side_room outside the r0->r1 portal frustum should stay culled"
+        );
+
+        // Looking away (+Z) sees only r0.
+        let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
+        let away = visible_rooms_through_portals(
+            "r0",
+            false,
+            &outdoor,
+            eye,
+            backward_proj,
+            &portals,
+        );
+        assert_eq!(away.len(), 1);
+        assert!(away.contains("r0"));
+    }
+
+    #[test]
+    fn tython_portal_quads_have_doorway_extents() -> Result<(), String> {
+        let Some(root) = Install::find() else {
+            return Ok(());
+        };
+        let install = Install::open(&root).map_err(|error| error.to_string())?;
+        let Ok(parsed) = crate::areas::ParsedArea::read(&install, "4611686019869492753") else {
+            return Ok(());
+        };
+        let quads = room_portal_quads_from(&parsed);
+        assert!(!quads.is_empty(), "Tython should have \\engine\\portal.p quads");
+        assert!(
+            quads.iter().any(|p| p.from == "gnarls_retreat_int_a" || p.to == "gnarls_retreat_int_a"),
+            "gnarls_retreat_int_a should be connected by a portal quad"
+        );
+        let min_w = quads
+            .iter()
+            .map(|p| p.half_extents_xz[0] * 2.0)
+            .fold(f32::INFINITY, f32::min);
+        let max_w = quads
+            .iter()
+            .map(|p| p.half_extents_xz[0] * 2.0)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            min_w > 0.1 && max_w < 500.0,
+            "portal widths should be sane world metres: min={min_w} max={max_w}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn portal_crossed_paired_doorway_switches_once_without_flipping_back() {
+        // Models the Jedi Knight Defender commons <-> cockpit doorway:
+        // commons -> cockpit sits at z = -34.798, cockpit -> commons sits at z = -34.204.
+        let portals = vec![
+            make_vertical_portal("commons", "cockpit", [0.0, 17.4, -34.798], 1.5, 2.2),
+            make_vertical_portal("cockpit", "commons", [0.0, 17.4, -34.204], 1.5, 2.2),
+        ];
+        let outdoor = std::collections::HashSet::new();
+        let indoor = std::collections::HashSet::from(["commons".to_string(), "cockpit".to_string()]);
+
+        // Walking from commons toward cockpit: crossing cockpit->commons at -34.204 stays in commons.
+        let mut room = "commons";
+        for step in [
+            ([0.0, 16.0, -33.0], [0.0, 16.0, -34.5]),
+            ([0.0, 16.0, -34.5], [0.0, 16.0, -35.0]),
+            ([0.0, 16.0, -35.0], [0.0, 16.0, -36.5]),
+        ] {
+            if let Some(next) = portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1) {
+                room = next;
+            }
+        }
+        assert_eq!(room, "cockpit", "should switch once into cockpit and stay there");
+
+        // Walking back from cockpit toward commons: crossing commons->cockpit at -34.798 stays in cockpit,
+        // then crossing cockpit->commons at -34.204 switches back to commons.
+        for step in [
+            ([0.0, 16.0, -36.5], [0.0, 16.0, -34.5]),
+            ([0.0, 16.0, -34.5], [0.0, 16.0, -33.0]),
+        ] {
+            if let Some(next) = portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1) {
+                room = next;
+            }
+        }
+        assert_eq!(room, "commons", "should switch once back into commons");
+    }
+
+    #[test]
+    fn defender_ship_portal_crossing_switches_once_at_cockpit_doorway() -> Result<(), String> {
+        let Some(root) = Install::find() else {
+            return Ok(());
+        };
+        let install = Install::open(&root).map_err(|error| error.to_string())?;
+        let Ok(parsed) = crate::areas::ParsedArea::read(&install, "4611686051284476033") else {
+            return Ok(());
+        };
+        let portals = room_portal_quads_from(&parsed);
+        let zones = room_zones_from(&parsed)?;
+        let outdoor: std::collections::HashSet<String> = zones
+            .iter()
+            .filter(|z| z.lighting.outdoor)
+            .map(|z| z.room.to_ascii_lowercase())
+            .collect();
+        let indoor: std::collections::HashSet<String> = zones
+            .iter()
+            .filter(|z| !z.lighting.outdoor)
+            .map(|z| z.room.to_ascii_lowercase())
+            .collect();
+
+        let mut room = "spc_ps_jedi_int_commons";
+        for z in (-370..-335).rev() {
+            let prev = [0.0, 16.5, (z + 1) as f32 * 0.1];
+            let next = [0.0, 16.5, z as f32 * 0.1];
+            if let Some(r) = portal_crossed(&portals, room, false, &outdoor, &indoor, prev, next) {
+                room = r;
+            }
+        }
+        assert_eq!(room, "spc_ps_jedi_int_cockpit");
+        Ok(())
     }
 }

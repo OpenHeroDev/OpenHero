@@ -1854,6 +1854,7 @@ pub(crate) fn load_area_play(
     }
 
     let portals = swtor_world::lighting::room_portals_from(&parsed);
+    let portal_quads = swtor_world::lighting::room_portal_quads_from(&parsed);
     let fx_lights = prefetched_fx_lights(&id)
         .unwrap_or_else(|| swtor_world::lighting::area_fx_lights_from(&install, &parsed));
     commands.insert_resource(ParsedAreaCache(parsed));
@@ -1872,6 +1873,7 @@ pub(crate) fn load_area_play(
             cloud_mask_texture,
             zones,
             portals,
+            portal_quads,
             sky_anchors,
         };
         let room_ramps =
