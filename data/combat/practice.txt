@@ -10,18 +10,23 @@
 # names, so this is the fallback for a record that names none.
 level 75
 
-# The player's health: the level 75 curve's 52,295 at 900 Endurance.
+# The player's base health before Endurance, used only when the install's
+# standard healing table has no row for the player's level. The player's
+# health otherwise comes from their gear sheet.
 player_health 52295
 
-# A standard enemy's health, in whole points. An enemy's health comes from
-# the install's own standard table at its level, so this is only the fallback
-# for a level the table does not reach.
+# A standard enemy's health, in whole points, used only when the install's
+# standard healing table has no row for the enemy's level. An enemy's health
+# otherwise follows the curve swtor-dx12-emu measured: 75 at level 1 to 450
+# at level 10, then 35% of the player's base health row falling to 22% by
+# level 50.
 npc_base_health 40000
 
 # Each rank's health as a percentage of the standard enemy's. These are the
 # ratios swtor-dx12-emu measured in captured fights. An enemy's rank comes
 # from its record's toughness: 3 is standard, 4 strong, 5 elite, 6 to 10
-# champion and 11 or more a boss.
+# champion (except 7 and 8, the player and companion values, which count as
+# standard) and 11 or more a boss.
 weak 40
 standard 100
 strong 310
