@@ -1238,6 +1238,10 @@ pub const WEAPON_TABLE: &str = "cbtWeaponPerLevelPrototype";
 pub const WEAPON_TABLE_MAP: u64 = 0x4000_0027_8630_6132;
 pub const STAT_DAMAGE_MAX: i64 = 12;
 pub const STAT_DAMAGE_MIN: i64 = 13;
+/// Force power and tech power (`modStatData` 158 and 161), as a weapon's
+/// row or a shield's row carries them.
+pub const STAT_FORCE_POWER: i64 = 158;
+pub const STAT_TECH_POWER: i64 = 161;
 
 /// An item's weapon kind (`cbtWeaponSpec`, the key of [`WEAPON_TABLE`]),
 /// its quality (2 standard, 3 premium, 4 prototype, as the item paths name
@@ -1267,6 +1271,20 @@ impl WeaponItem {
                 .unwrap_or(1),
         })
     }
+}
+
+/// An item's shield kind (`itmShieldSpec`): "shield", "shield_force",
+/// "focus" or "generator", as [`ShieldTable::by_spec`] keys them.
+pub const ITEM_SHIELD_SPEC: u64 = 0x4000_001c_f070_8c61;
+
+/// An off-hand item's shield kind and quality, or `None` for an item with
+/// no shield kind.
+pub fn shield_item(f: &Fields) -> Option<(i64, i64)> {
+    let spec = field(&f.fields, ITEM_SHIELD_SPEC).and_then(int_value)?;
+    let quality = field(&f.fields, ITEM_QUALITY)
+        .and_then(int_value)
+        .unwrap_or(1);
+    Some((spec, quality))
 }
 
 /// Every weapon kind's own settings, `cbtWeaponPrototype`: a map by the same
@@ -1306,6 +1324,11 @@ pub struct WeaponDamage {
     /// Its hits are energy damage (`cbtWpnDataDamageType` 2: lightsabers
     /// and blasters). Otherwise they are kinetic, the type's default.
     pub energy: bool,
+    /// The Force power and tech power the weapon adds to its wielder
+    /// (stats 158 and 161 in its row). A lightsaber carries Force power and
+    /// a blaster tech power.
+    pub force_power: f32,
+    pub tech_power: f32,
 }
 
 /// The install's weapon damage by kind, quality and item level.
@@ -1359,6 +1382,8 @@ impl WeaponTable {
                                 min,
                                 max,
                                 energy: false,
+                                force_power: stat(STAT_FORCE_POWER).unwrap_or(0.0),
+                                tech_power: stat(STAT_TECH_POWER).unwrap_or(0.0),
                             },
                         ));
                     }
@@ -2165,7 +2190,9 @@ mod table_tests {
             Some(WeaponDamage {
                 min: 22.0,
                 max: 34.0,
-                energy: false,
+                // The row's Force power (stat 158) comes along.
+                force_power: 42.0,
+                ..Default::default()
             })
         );
         // Between levels the row below is read; a missing quality falls to

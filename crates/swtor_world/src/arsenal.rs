@@ -492,6 +492,9 @@ pub struct Kit {
     pub thresholds: Vec<u32>,
     /// What could not be built, with the reason.
     pub problems: Vec<String>,
+    /// For a player: the weapon they strike with ([`player_weapon`]), whose
+    /// Force or tech power counts toward their bonus damage.
+    pub weapon: Option<known::WeaponDamage>,
 }
 
 /// The health percentage at which an enemy starts using an ability: 0 when
@@ -618,6 +621,7 @@ pub fn player_kit(
         return out;
     }
     let weapon = player_weapon(source, tables, kit, level);
+    out.weapon = weapon;
     let caster = Caster {
         // A dual-wielder's off-hand weapon is the main hand's twin: the
         // game's off-hand sabers and pistols share the main hand's table.
@@ -1179,7 +1183,7 @@ mod tests {
         let wd = |min: f32, max: f32| known::WeaponDamage {
             min,
             max,
-            energy: false,
+            ..Default::default()
         };
         let mut tables = Tables::default();
         tables.weapon.by_spec = vec![

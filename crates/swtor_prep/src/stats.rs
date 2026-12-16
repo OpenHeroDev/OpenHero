@@ -693,6 +693,11 @@ pub struct Ratings {
     pub shield: f32,
     pub absorb: f32,
     pub armour: f32,
+    /// Shield chance and shield absorption a shield generator gives
+    /// outright, as shares of one (stats 118 and 119), on top of what
+    /// shield and absorption rating buy.
+    pub shield_chance: f32,
+    pub shield_absorb: f32,
 }
 
 impl Ratings {
@@ -701,7 +706,8 @@ impl Ratings {
     /// adds cannot silently land in the wrong place. The ids are the ones
     /// `modStatData` names: 5 Endurance, 414 Mastery, 155 Power, 158 Force
     /// power, 161 tech power, 156 critical rating, 154 accuracy, 255
-    /// alacrity, 163 defence, 128 shield, 160 absorption and 48 armour.
+    /// alacrity, 163 defence, 128 shield, 160 absorption, 48 armour, and a
+    /// shield generator's 118 shield chance and 119 shield absorption.
     pub fn add_stat(&mut self, stat: i64, value: f32) {
         let value = value.max(0.0);
         match stat {
@@ -716,6 +722,8 @@ impl Ratings {
             128 => self.shield += value,
             160 => self.absorb += value,
             48 => self.armour += value,
+            118 => self.shield_chance += value,
+            119 => self.shield_absorb += value,
             _ => {}
         }
     }
@@ -771,8 +779,10 @@ pub fn sheet(ratings: &Ratings, curves: &Curves) -> Sheet {
             + curves.percent(curves.surge, ratings.crit + ratings.surge, level),
         alacrity_percent: alacrity,
         defence_percent: BASE_DEFENCE + curves.percent(curves.defence, ratings.defence, level),
-        shield_percent: curves.percent(curves.shield, ratings.shield, level),
-        absorb_percent: curves.percent(curves.absorb, ratings.absorb, level),
+        shield_percent: curves.percent(curves.shield, ratings.shield, level)
+            + 100.0 * ratings.shield_chance.max(0.0),
+        absorb_percent: curves.percent(curves.absorb, ratings.absorb, level)
+            + 100.0 * ratings.shield_absorb.max(0.0),
         damage_reduction_percent: armour_reduction(ratings.armour, level),
         pace_percent: (100.0 + alacrity).round().clamp(1.0, 65_535.0) as u16,
     }
