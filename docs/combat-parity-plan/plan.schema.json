@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openhero.dev/schemas/combat-parity-plan/1.0.0/plan.schema.json",
+  "title": "OpenHero Ground-Combat Parity Plan",
+  "description": "Machine-readable engineering plan mapping all ground-combat audit findings from OpenHero/docs/COMBAT-AUDIT-*.md into dependency-ordered phases and work packages.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "generated_from",
+    "scope",
+    "summary",
+    "phases",
+    "work_packages",
+    "findings",
+    "excluded_findings"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "./plan.schema.json"
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "generated_from": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["branch", "baseline_note", "source_docs"],
+      "properties": {
+        "branch": { "type": "string", "minLength": 1 },
+        "baseline_note": { "type": "string", "minLength": 1 },
+        "source_docs": {
+          "type": "array",
+          "minItems": 7,
+          "items": { "type": "string", "pattern": "^OpenHero/docs/COMBAT-.*\\.md$" }
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["included", "excluded"],
+      "properties": {
+        "included": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "excluded": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phases",
+        "work_packages",
+        "findings_total",
+        "findings_in_scope",
+        "findings_excluded",
+        "divergences_in_scope",
+        "missing_features_in_scope",
+        "open_uncertainties_in_scope",
+        "blocked_by_ssd2"
+      ],
+      "properties": {
+        "phases": { "type": "integer", "minimum": 1 },
+        "work_packages": { "type": "integer", "minimum": 1 },
+        "findings_total": { "type": "integer", "const": 240 },
+        "findings_in_scope": { "type": "integer", "minimum": 1 },
+        "findings_excluded": { "type": "integer", "minimum": 0 },
+        "divergences_in_scope": { "type": "integer", "minimum": 0 },
+        "missing_features_in_scope": { "type": "integer", "minimum": 0 },
+        "open_uncertainties_in_scope": { "type": "integer", "minimum": 0 },
+        "blocked_by_ssd2": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "phases": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": { "$ref": "#/$defs/phase" }
+    },
+    "work_packages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/work_package" }
+    },
+    "findings": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "excluded_findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/excluded_finding" }
+    }
+  },
+  "$defs": {
+    "subsystem": {
+      "type": "string",
+      "enum": [
+        "ability_execution",
+        "stats_and_math",
+        "auras_and_cc",
+        "classes_and_resources",
+        "ai_and_threat",
+        "ui_animation_audio",
+        "cross_cutting"
+      ]
+    },
+    "crate_file_path": {
+      "type": "string",
+      "pattern": "^crates/[a-z0-9_]+/.+\\.rs$"
+    },
+    "finding_id": {
+      "type": "string",
+      "pattern": "^(AE|SM|AC|CR|AI|UI)-(D|M|U)[0-9]{2}$"
+    },
+    "wp_id": {
+      "type": "string",
+      "pattern": "^WP-[1-6]\\.[1-9][0-9]*$"
+    },
+    "phase_id": {
+      "type": "string",
+      "pattern": "^P[1-6]$"
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "goal",
+        "depends_on_phases",
+        "work_package_ids",
+        "exit_criteria"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/phase_id" },
+        "title": { "type": "string", "minLength": 1, "pattern": "^[^:]+$" },
+        "goal": { "type": "string", "minLength": 1 },
+        "depends_on_phases": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/phase_id" },
+          "uniqueItems": true
+        },
+        "work_package_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/wp_id" },
+          "uniqueItems": true
+        },
+        "exit_criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "work_package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase_id",
+        "subsystem",
+        "title",
+        "description",
+        "status",
+        "priority",
+        "requires_ssd2",
+        "depends_on",
+        "finding_ids",
+        "crates",
+        "files",
+        "symbols",
+        "acceptance_criteria",
+        "verification"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/wp_id" },
+        "phase_id": { "$ref": "#/$defs/phase_id" },
+        "subsystem": { "$ref": "#/$defs/subsystem" },
+        "title": { "type": "string", "minLength": 1, "pattern": "^[^:]+$" },
+        "description": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "blocked_ssd2", "in_progress", "implemented", "verified"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["P0_critical", "P1_high", "P2_medium", "P3_low"]
+        },
+        "requires_ssd2": { "type": "boolean" },
+        "depends_on": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/wp_id" },
+          "uniqueItems": true
+        },
+        "finding_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/finding_id" },
+          "uniqueItems": true
+        },
+        "crates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/crate_file_path" },
+          "uniqueItems": true
+        },
+        "symbols": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["commands", "tests_to_add"],
+          "properties": {
+            "commands": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "tests_to_add": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "subsystem",
+        "title",
+        "source_doc",
+        "source_line",
+        "swtor_rule",
+        "openhero_behavior",
+        "impact",
+        "verified_swtor_rule",
+        "requires_ssd2",
+        "crates",
+        "files",
+        "work_package_ids",
+        "status"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/finding_id" },
+        "kind": {
+          "type": "string",
+          "enum": ["divergence", "missing_feature", "open_uncertainty"]
+        },
+        "subsystem": { "$ref": "#/$defs/subsystem" },
+        "title": { "type": "string", "minLength": 1 },
+        "source_doc": {
+          "type": "string",
+          "pattern": "^OpenHero/docs/COMBAT-AUDIT-.*\\.md$"
+        },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "swtor_rule": { "type": "string", "minLength": 1 },
+        "openhero_behavior": { "type": "string", "minLength": 1 },
+        "impact": { "type": "string", "minLength": 1 },
+        "verified_swtor_rule": { "type": "boolean" },
+        "requires_ssd2": { "type": "boolean" },
+        "crates": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/crate_file_path" },
+          "uniqueItems": true
+        },
+        "work_package_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/wp_id" },
+          "uniqueItems": true
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "blocked_ssd2", "in_progress", "resolved"]
+        }
+      }
+    },
+    "excluded_finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "subsystem",
+        "title",
+        "source_doc",
+        "source_line",
+        "exclusion_reason",
+        "notes"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/finding_id" },
+        "kind": {
+          "type": "string",
+          "enum": ["divergence", "missing_feature", "open_uncertainty"]
+        },
+        "subsystem": { "$ref": "#/$defs/subsystem" },
+        "title": { "type": "string", "minLength": 1 },
+        "source_doc": {
+          "type": "string",
+          "pattern": "^OpenHero/docs/COMBAT-AUDIT-.*\\.md$"
+        },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "exclusion_reason": {
+          "type": "string",
+          "enum": ["out_of_scope_space_combat", "out_of_scope_companions"]
+        },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
