@@ -1278,17 +1278,22 @@ impl World {
         let u = self.unit(unit)?;
         let def = self.ability(ability)?;
         let idx = slot(self, ability)?;
+        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
         // An ability with charges shows its recharge once none are left.
         if let Some((_, max, recharge)) = def.charges.filter(|c| c.1 > 1) {
             let (n, next) = self.charges_held(unit, idx);
             let _ = max;
-            return (n == 0 && next > self.now).then(|| (next, combat::paced(recharge, u.pace)));
+            return (n == 0 && next > self.now).then(|| (next, combat::paced(recharge, pace)));
         }
+        // A cooldown held by a shared timer can be longer than its own.
         u.caster
             .cooldowns
             .iter()
             .find(|(a, ready)| *a == idx && *ready > self.now)
-            .map(|&(_, ready)| (ready, combat::paced(def.cooldown, u.pace)))
+            .map(|&(_, ready)| {
+                let whole = combat::paced(def.cooldown, pace).max(ready - self.now);
+                (ready, whole)
+            })
     }
 
     /// A unit's global cooldown while it runs: when it ends, and its whole
@@ -2389,8 +2394,24 @@ impl World {
         let gcd_change = i64::from(self.meta(who, ability, aura::MetaStat::Gcd));
         let charged = def.charges.filter(|(_, max, _)| *max > 1);
         let held = self.charges_held(who, idx);
+        // The abilities it shares a cooldown timer with (Shiv and Veiled
+        // Strike): its cooldown holds them too.
+        let sharing: Vec<u32> = if def.shared_timers.is_empty() {
+            vec![]
+        } else {
+            self.abilities
+                .iter()
+                .enumerate()
+                .filter(|&(j, d)| {
+                    j as u32 != idx && d.shared_timers.iter().any(|t| def.shared_timers.contains(t))
+                })
+                .map(|(j, _)| j as u32)
+                .collect()
+        };
         let u = self.unit_mut(who).unwrap();
-        let pace = u.pace;
+        // Alacrity does not shorten an ability that ignores it
+        // (`ablIgnoreAlacrity`: the 15 second rests, Force Barrier).
+        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
         // The cast first: its own check would see the cooldown as running.
         cast_until = None;
         if let Some(act) = def.activation {
@@ -2427,6 +2448,10 @@ impl World {
             u.charges.push((idx, n.saturating_sub(1), next));
         } else if cooldown > 0 {
             u.caster.start_cooldown(idx, now, cooldown, pace);
+            let ready = now + combat::paced(cooldown, pace);
+            for &j in &sharing {
+                u.caster.hold_cooldown(j, ready);
+            }
         }
         self.events.push(Event::Used {
             by: who,
@@ -2569,12 +2594,16 @@ impl World {
     fn recharge(&mut self, now: Ms) {
         let abilities = &self.abilities;
         for u in &mut self.units {
-            let pace = u.pace;
             for e in &mut u.charges {
-                let (max, recharge) = abilities
-                    .get(e.0 as usize)
+                let def = abilities.get(e.0 as usize);
+                let (max, recharge) = def
                     .and_then(|d| d.charges)
                     .map_or((0, 0), |(_, max, r)| (max, r));
+                let pace = if def.is_some_and(|d| d.flags.ignore_alacrity) {
+                    100
+                } else {
+                    u.pace
+                };
                 while e.2 > 0 && now >= e.2 {
                     e.1 = (e.1 + 1).min(max);
                     e.2 = if e.1 < max && recharge > 0 {

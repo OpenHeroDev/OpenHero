@@ -297,6 +297,16 @@ impl Caster {
         self.cooldowns.push((ability, ready));
     }
 
+    /// Keeps `ability` cooling until at least `ready`: a cooldown it shares
+    /// with an ability just used. A cooldown already running longer keeps
+    /// its own end.
+    pub fn hold_cooldown(&mut self, ability: Ability, ready: Ms) {
+        match self.cooldowns.iter_mut().find(|(a, _)| *a == ability) {
+            Some(e) => e.1 = e.1.max(ready),
+            None => self.cooldowns.push((ability, ready)),
+        }
+    }
+
     /// Starts `ability`. A cast or channel's length is shortened by the
     /// caster's pace (alacrity).
     pub fn start(
