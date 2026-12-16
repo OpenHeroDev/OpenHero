@@ -1,4 +1,4 @@
-//! Binary `.clo` (`OLCB` v3) cloth asset reader.
+//! Binary `.clo` (`OLCB` versions 3 and 4) cloth asset reader.
 //!
 //! Clothing, capes, skirts, robes, hair, and Twi'lek lekku all use this single
 //! binary format. All lengths, positions, radii, heights, and gravity values
@@ -9,8 +9,21 @@ use std::fmt;
 /// Magic header for binary cloth assets.
 pub const MAGIC: &[u8; 4] = b"OLCB";
 
-/// Supported binary `.clo` format version.
+/// The `.clo` format version the game used up to its December 2026 update.
 pub const VERSION: u32 = 3;
+
+/// The `.clo` format version of every cloth file since the game's December
+/// 2026 update. It differs from version 3 only in the particle table, whose
+/// records grew from 36 to 40 bytes ([`particle_size`]).
+pub const VERSION_4: u32 = 4;
+
+/// How many bytes one particle record takes in a file of `version`.
+/// Version 4 adds four bytes that are always zero in the game's files after
+/// the runtime contact masks, so the runtime bone index moves from byte
+/// `0x20` to byte `0x24`. None of the fields this reader keeps move.
+pub fn particle_size(version: u32) -> usize {
+    if version >= VERSION_4 { 40 } else { 36 }
+}
 
 /// Flag bit indicating that the optional initial particle position table is present.
 pub const FLAG_HAS_INIT_POSITIONS: u32 = 1 << 0;
@@ -38,7 +51,9 @@ impl fmt::Display for Error {
         match self {
             Error::Short { at } => write!(f, "cloth file ended before byte {at}"),
             Error::BadMagic(m) => write!(f, "unexpected cloth magic {m:?} (expected OLCB)"),
-            Error::UnsupportedVersion(v) => write!(f, "unsupported cloth version {v} (expected 3)"),
+            Error::UnsupportedVersion(v) => {
+                write!(f, "unsupported cloth version {v} (expected 3 or 4)")
+            }
             Error::BadTableBounds { table, end, len } => {
                 write!(
                     f,
@@ -106,7 +121,7 @@ pub struct ClothBone {
     pub parent_name_idx: u32,
 }
 
-/// One simulation particle (36 bytes on disk).
+/// One simulation particle (36 bytes on disk in version 3, 40 in version 4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
     /// Verlet damping factor in `[0, 1]`.
@@ -184,7 +199,7 @@ pub struct Triangle {
     pub collider_mask: u32,
 }
 
-/// A parsed binary `.clo` (`OLCB` v3) cloth asset.
+/// A parsed binary `.clo` (`OLCB` version 3 or 4) cloth asset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cloth {
     /// Gravity vector in `.gr2` units per second squared.
@@ -219,7 +234,7 @@ impl Cloth {
     }
 }
 
-/// Reads a binary `.clo` (`OLCB` v3) file from `bytes`.
+/// Reads a binary `.clo` (`OLCB` version 3 or 4) file from `bytes`.
 pub fn read(bytes: &[u8]) -> Result<Cloth, Error> {
     if bytes.len() < 16 {
         return Err(Error::Short { at: 16 });
@@ -229,9 +244,10 @@ pub fn read(bytes: &[u8]) -> Result<Cloth, Error> {
         return Err(Error::BadMagic(magic));
     }
     let version = u32_at(bytes, 4)?;
-    if version != VERSION {
+    if version != VERSION && version != VERSION_4 {
         return Err(Error::UnsupportedVersion(version));
     }
+    let particle_size = particle_size(version);
     let data_offset = u32_at(bytes, 8)? as usize;
     let header_end = data_offset
         .checked_add(0x90)
@@ -343,7 +359,7 @@ pub fn read(bytes: &[u8]) -> Result<Cloth, Error> {
         }
     }
 
-    // 3. Particles (36 bytes each).
+    // 3. Particles (36 bytes each in version 3, 40 in version 4).
     let mut particles = Vec::with_capacity(num_particles);
     if num_particles > 0 {
         let start = table_start(
@@ -351,11 +367,11 @@ pub fn read(bytes: &[u8]) -> Result<Cloth, Error> {
             data_offset,
             particles_off,
             num_particles,
-            36,
+            particle_size,
             "particles",
         )?;
         for i in 0..num_particles {
-            let o = start + i * 36;
+            let o = start + i * particle_size;
             particles.push(Particle {
                 damping: f32_at(bytes, o)?,
                 movement_force_factor: f32_at(bytes, o + 0x04)?,
@@ -611,11 +627,12 @@ mod tests {
         assert_ne!(fnv1a_lower("LeftKnee"), fnv1a_lower("RightKnee"));
     }
 
-    #[test]
-    fn reads_complete_olcb_v3_tables() {
+    /// A cloth file of `version` with one record in every table and two
+    /// particles, written the way the game's files lay them out.
+    fn complete_file(version: u32) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(MAGIC);
-        push_u32(&mut buf, VERSION);
+        push_u32(&mut buf, version);
         push_u32(&mut buf, 16); // data_offset
         push_u32(&mut buf, 0); // placeholder payload size
 
@@ -658,17 +675,20 @@ mod tests {
         push_i32(&mut buf, 1);
         push_u32(&mut buf, 1);
         push_u32(&mut buf, 0);
-        // 3. particles (2 * 36)
+        // 3. particles (2 * 36 in version 3, 2 * 40 in version 4)
         let off_parts = (buf.len() - base) as u64;
-        for (pin, full, inv_w) in [(1u8, 0u8, 1.0f32), (0u8, 1u8, 0.0f32)] {
+        for (pin, full, inv_w, mask) in [(1u8, 0u8, 1.0f32, 0x1u32), (0u8, 1u8, 0.0f32, 0x7)] {
             push_f32(&mut buf, 0.2);
             push_f32(&mut buf, 0.5);
             push_u32(&mut buf, 1);
             push_f32(&mut buf, inv_w);
             buf.extend_from_slice(&[pin, full, 0, 0]);
-            push_u32(&mut buf, 0x1);
+            push_u32(&mut buf, mask);
             push_u32(&mut buf, 0);
             push_u32(&mut buf, 0);
+            if version >= VERSION_4 {
+                push_u32(&mut buf, 0);
+            }
             push_i32(&mut buf, -1);
         }
         // init_positions (2 * 16)
@@ -732,8 +752,12 @@ mod tests {
         }
         let payload_len = (buf.len() - base) as u32;
         buf[12..16].copy_from_slice(&payload_len.to_le_bytes());
+        buf
+    }
 
-        let cloth = read(&buf).expect("valid OLCB v3");
+    #[test]
+    fn reads_complete_olcb_v3_tables() {
+        let cloth = read(&complete_file(VERSION)).expect("valid OLCB v3");
         assert_eq!(cloth.gravity, [0.0, -2.5, 0.0]);
         assert!(cloth.has_custom_lod_distances());
         assert_eq!(cloth.bone_names, vec!["Pelvis", "loin_p0"]);
@@ -747,5 +771,31 @@ mod tests {
         assert_eq!(cloth.colliders[0].collider_type, ColliderType::Capsule);
         assert_eq!(cloth.angle_constraints[0].weight_a, 0.5);
         assert_eq!(cloth.triangles[0].collider_mask, 0x1);
+    }
+
+    /// The game's files since its December 2026 update are version 4, whose
+    /// particles are 40 bytes: every table after them is still found, and
+    /// the second particle is read from its own record, not four bytes early.
+    #[test]
+    fn reads_complete_olcb_v4_tables() {
+        let cloth = read(&complete_file(VERSION_4)).expect("valid OLCB v4");
+        assert_eq!(cloth.particles.len(), 2);
+        assert!(cloth.particles[0].is_pinned);
+        assert_eq!(cloth.particles[0].collider_mask, 0x1);
+        assert!(cloth.particles[1].is_fully_simulated);
+        assert!(!cloth.particles[1].is_pinned);
+        assert_eq!(cloth.particles[1].inv_sim_weight, 0.0);
+        assert_eq!(cloth.particles[1].bone_name_idx, 1);
+        assert_eq!(cloth.particles[1].collider_mask, 0x7);
+        assert_eq!(cloth.init_positions.as_ref().unwrap().len(), 2);
+        assert_eq!(cloth.edges[0].min_length, 0.05);
+        assert_eq!(cloth.triangles[0].collider_mask, 0x1);
+    }
+
+    #[test]
+    fn rejects_an_unknown_version() {
+        let mut buf = complete_file(VERSION_4);
+        buf[4..8].copy_from_slice(&5u32.to_le_bytes());
+        assert_eq!(read(&buf), Err(Error::UnsupportedVersion(5)));
     }
 }

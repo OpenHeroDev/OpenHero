@@ -4,7 +4,11 @@ This specification defines the observable `.clo` asset format and runtime physic
 
 ## Asset Format
 
-Binary `.clo` files begin with a 16-byte header containing the 4-byte magic `"OLCB"`, a 32-bit version number (`3`), a 32-bit payload offset (typically `16`), and a 32-bit payload size in bytes. All table offsets stored inside the payload are relative to the start of the payload.
+Binary `.clo` files begin with a 16-byte header containing the 4-byte magic `"OLCB"`, a 32-bit version number (`3` or `4`), a 32-bit payload offset (typically `16`), and a 32-bit payload size in bytes. All table offsets stored inside the payload are relative to the start of the payload.
+
+The game's December 2026 update rewrote every cloth file as version `4`. Version 4 has the same header, payload header and tables as version 3, except that each particle record is 40 bytes instead of 36. The first 24 bytes of a particle hold the same fields in both versions. In version 3 the next 12 bytes hold two runtime contact masks and a runtime skeleton bone index. In version 4 those two masks are followed by 4 more bytes that are zero in every shipped file, and the runtime bone index (`-1` on disk) moves to byte `0x24`. Edge tables in version 4 files are sometimes followed by up to 12 bytes of padding before the next table, so a reader must find each table by its stored offset rather than by adding up record sizes.
+
+A census of all 295 version 4 cloth files that the appearance indexes reach, made after the update, found these record sizes from the gaps between table offsets: bone names 32 bytes, cloth bones 96, particles 40, collidable particles 40, edges 28 (plus padding), colliders 64 and triangles 16. No shipped version 4 file has angle constraints or an initial particle position table, so those two record sizes are assumed unchanged from version 3 and are not verified.
 
 The payload header stores the gravity vector, a 32-bit flags mask, a level-of-detail scale value, four squared level-of-detail distance thresholds, eight table counts, and nine table offsets. Bit 0 of the flags mask indicates whether an optional initial particle position table is present. Bit 1 indicates whether custom level-of-detail distances are present.
 
