@@ -331,6 +331,186 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     println!("level 80 shipped gear: {s:?}");
 }
 
+/// With `--channels`: every player ability with a channel time
+/// (`ablChannelingTime`), with its ticking effect's interval, the keys of
+/// that effect's `SetTickRate` time parameters (a first-tick delay would
+/// show as a second key), whether the sub-effects that tick also fire on
+/// apply, and the ability's alacrity and pushback flags.
+fn channels(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
+    use fmt_swtor::gom::effect;
+    const PUSHBACK: u64 = 0x4000_000b_733b_dcf7;
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let records = catalog.records_starting_with(install, "abl.");
+    let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tick_keys: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, name, fields) in &records {
+        if name.contains('/') {
+            continue;
+        }
+        let a = swtor_world::abilities::Ability::from_record(name, fields);
+        let Some(secs) = a.numbers.channeling_seconds.filter(|s| *s > 0.0) else {
+            continue;
+        };
+        let pushback = fields
+            .fields
+            .iter()
+            .any(|f| f.id == PUSHBACK && matches!(f.value, Value::Bool(true)));
+        // The tooltip's tokens: (type, multiplier, effect index), from
+        // `ablDescriptionTokens`. A channel's damage token multiplies one
+        // tick's amount by the ticks the tooltip counts.
+        let tokens: Vec<(i64, f32, i64)> = fields
+            .fields
+            .iter()
+            .find(|f| f.id == 0x4000_000a_384b_793a)
+            .and_then(|f| match &f.value {
+                Value::List(items) => Some(
+                    items
+                        .iter()
+                        .filter_map(|t| match t {
+                            Value::Object(fs) => {
+                                let g = |id| fs.iter().find(|f| f.id == id).map(|f| &f.value);
+                                let kind = match g(0x4000_000a_384b_7939) {
+                                    Some(Value::Enum(k) | Value::Int(k)) => *k,
+                                    _ => 0,
+                                };
+                                let mult = match g(0x4000_000a_384b_793c) {
+                                    Some(Value::Float(m)) => *m,
+                                    _ => 0.0,
+                                };
+                                let eff = match g(0x4000_000b_a38c_a337) {
+                                    Some(Value::Int(e)) => *e,
+                                    _ => -1,
+                                };
+                                Some((kind, mult, eff))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let a = a.with_effects(&source);
+        let mut line = format!(
+            "{name}: channel {secs}s ignore_alacrity {} pushback {pushback} tokens {tokens:?}",
+            a.numbers.ignore_alacrity
+        );
+        let mut shape = String::from("none");
+        for (_, ename, r) in &a.effect_records {
+            let Some(tick) = r.tick_ms else { continue };
+            // The SetTickRate initializers' time-parameter keys, raw.
+            if let Ok(f) = catalog.fields_by_name(install, ename) {
+                let mut keys = Vec::new();
+                collect_tick_keys(&f.fields, &mut keys);
+                *tick_keys.entry(format!("{keys:?}")).or_insert(0) += 1;
+            }
+            let ticking: Vec<_> = r
+                .subs
+                .iter()
+                .filter(|s| s.triggers.contains(&effect::TRIGGER_ON_TICK))
+                .collect();
+            let on_apply = ticking
+                .iter()
+                .filter(|s| s.triggers.contains(&effect::TRIGGER_ON_APPLY))
+                .count();
+            let tick_numbers: Vec<_> = ticking
+                .iter()
+                .flat_map(|s| s.trigger_info.iter())
+                .filter(|t| t.kind == effect::TRIGGER_ON_TICK)
+                .map(|t| t.count)
+                .collect();
+            line += &format!(
+                "\n    {ename}: tick {tick} ms, duration {:?}, ticking subs {}, also on apply {on_apply}, tick numbers {tick_numbers:?}, ignore_alacrity {}",
+                r.duration_ms,
+                ticking.len(),
+                r.ignore_alacrity
+            );
+            if shape == "none" && !ticking.is_empty() {
+                let whole = (secs * 1000.0).round() as i64;
+                shape = format!(
+                    "{}x{} apply {}",
+                    whole / tick.max(1),
+                    if whole % tick.max(1) == 0 { "even" } else { "uneven" },
+                    on_apply == ticking.len()
+                );
+            }
+        }
+        *shapes.entry(shape).or_insert(0) += 1;
+        if ["abl.jedi_", "abl.sith_", "abl.trooper.", "abl.bounty_", "abl.smuggler.", "abl.agent.", "abl.imperial_agent."]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            println!("{line}");
+        }
+    }
+    println!("shapes (ticks per channel, even, every ticking sub also fires on apply): {shapes:?}");
+    println!("SetTickRate time keys: {tick_keys:?}");
+}
+
+fn collect_tick_keys(fields: &[Field], out: &mut Vec<String>) {
+    const INIT_NAME: u64 = 0x4000_0004_e251_d1d0;
+    let is_tick = fields
+        .iter()
+        .any(|f| f.id == INIT_NAME && matches!(f.value, Value::Enum(9) | Value::Int(9)));
+    if is_tick {
+        for f in fields {
+            if let Value::Map(m) = &f.value {
+                for (k, _) in m {
+                    out.push(format!("{:x}:{k:?}", f.id & 0xffff_ffff));
+                }
+            }
+        }
+        return;
+    }
+    for f in fields {
+        visit_tick(&f.value, out);
+    }
+}
+
+fn visit_tick(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(f) => collect_tick_keys(f, out),
+        Value::List(items) => items.iter().for_each(|x| visit_tick(x, out)),
+        Value::Map(items) => items.iter().for_each(|(_, x)| visit_tick(x, out)),
+        _ => {}
+    }
+}
+
+/// With `--pushback`: how many abilities with a cast time
+/// (`ablCastingTime`) or a channel time carry `ablUsesSpellPushback`, and
+/// the player-class ones each way.
+fn pushback(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
+    const PUSHBACK: u64 = 0x4000_000b_733b_dcf7;
+    let records = catalog.records_starting_with(install, "abl.");
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, name, fields) in &records {
+        if name.contains('/') {
+            continue;
+        }
+        let a = swtor_world::abilities::Ability::from_record(name, fields);
+        let cast = a.numbers.casting_seconds.unwrap_or(0.0) > 0.0;
+        let channel = a.numbers.channeling_seconds.unwrap_or(0.0) > 0.0;
+        let flag = fields
+            .fields
+            .iter()
+            .any(|f| f.id == PUSHBACK && matches!(f.value, Value::Bool(true)));
+        let kind = match (cast, channel) {
+            (true, _) => "cast",
+            (false, true) => "channel",
+            _ => "instant",
+        };
+        *counts.entry(format!("{kind} pushback {flag}")).or_insert(0) += 1;
+        if (cast || channel || flag)
+            && ["abl.jedi_", "abl.sith_", "abl.trooper.", "abl.bounty_", "abl.smuggler.", "abl.agent."]
+                .iter()
+                .any(|p| name.starts_with(p))
+        {
+            println!("{name}: {kind} pushback {flag}");
+        }
+    }
+    println!("{counts:?}");
+}
+
 fn main() {
     let game_dir = std::env::var("OPENHERO_GAME_DIR").expect("OPENHERO_GAME_DIR");
     let install = Install::open(std::path::Path::new(&game_dir)).expect("open install");
@@ -372,6 +552,14 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--sheet") {
         sheets(&install, &catalog);
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--channels") {
+        channels(&install, &catalog);
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--pushback") {
+        pushback(&install, &catalog);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--timers") {
