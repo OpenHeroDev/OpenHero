@@ -127,6 +127,76 @@ pub enum CostSlot {
     ActionPoints,
 }
 
+/// A class's secondary resource bar: Centering/Fury, Upper Hand/Tactical
+/// Advantage, Supercharge or Energy Lode/Power Lode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StackKind {
+    /// Sentinel Centering and Marauder Fury, 0 to 30.
+    Centering,
+    /// Scoundrel Upper Hand and Operative Tactical Advantage, 0 to 3.
+    UpperHand,
+    /// Commando and Mercenary Supercharge, 0 to 10.
+    Supercharge,
+    /// Vanguard and Powertech Energy Lode (Power Lode), 0 to 4.
+    EnergyLode,
+}
+
+impl StackKind {
+    pub const ALL: [StackKind; 4] = [
+        StackKind::Centering,
+        StackKind::UpperHand,
+        StackKind::Supercharge,
+        StackKind::EnergyLode,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            StackKind::Centering => 0,
+            StackKind::UpperHand => 1,
+            StackKind::Supercharge => 2,
+            StackKind::EnergyLode => 3,
+        }
+    }
+
+    pub fn max(self) -> u32 {
+        match self {
+            StackKind::Centering => 30,
+            StackKind::UpperHand => 3,
+            StackKind::Supercharge => 10,
+            StackKind::EnergyLode => 4,
+        }
+    }
+}
+
+/// How many stacks of one secondary bar a unit holds, and its cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackPool {
+    pub count: u32,
+    pub max: u32,
+}
+
+impl StackPool {
+    pub fn new(max: u32) -> Self {
+        Self { count: 0, max }
+    }
+
+    pub fn can(&self, n: u32) -> bool {
+        self.count >= n
+    }
+
+    pub fn add(&mut self, n: u32) {
+        self.count = (self.count + n).min(self.max);
+    }
+
+    pub fn spend(&mut self, n: u32) -> bool {
+        if !self.can(n) {
+            return false;
+        }
+        self.count -= n;
+        true
+    }
+}
+
 /// Area-of-effect target filter shape (sphere, cone, or ground circle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AoE {
@@ -295,6 +365,10 @@ pub struct AbilityDef {
     pub cost: Centi,
     /// Which of its cost fields pays for it, for the HUD's cost slot.
     pub cost_slot: CostSlot,
+    /// Secondary stacks it needs and spends (`None` when it needs none).
+    pub stack_cost: Option<(StackKind, u32)>,
+    /// Secondary stacks using it grants (`None` when it grants none).
+    pub stack_gain: Option<(StackKind, u32)>,
     /// Resource given back when it lands (builders).
     pub builds: Centi,
     pub cooldown: Ms,
@@ -613,6 +687,8 @@ impl AbilityDef {
             id,
             cost: 0,
             cost_slot: CostSlot::None,
+            stack_cost: None,
+            stack_gain: None,
             builds: 0,
             cooldown: 0,
             on_gcd: true,
@@ -692,6 +768,8 @@ pub struct Unit {
     pub hp: Centi,
     pub max_hp: Centi,
     pub resource: Pool,
+    /// Secondary class stacks, one pool per [`StackKind::ALL`].
+    pub stacks: [StackPool; 4],
     pub caster: Caster,
     pub position: [i32; 3],
     /// Alacrity as a pace in percent (100 = none).
@@ -823,6 +901,12 @@ impl Unit {
             pace: 100,
             gcd_until: 0,
             resource: Pool::new(0, 10_000, 0, 0),
+            stacks: [
+                StackPool::new(StackKind::Centering.max()),
+                StackPool::new(StackKind::UpperHand.max()),
+                StackPool::new(StackKind::Supercharge.max()),
+                StackPool::new(StackKind::EnergyLode.max()),
+            ],
             caster: Caster::new(id.0),
             god_mode: false,
             facing_deg: 0,
@@ -900,6 +984,8 @@ pub enum Refusal {
     NoLineOfSight,
     InCombat,
     Cost,
+    /// It needs more secondary stacks than its user holds.
+    Stacks,
     Staggered,
     Blocking,
     /// Its user is silenced, and the ability is not usable while silenced.
@@ -2282,6 +2368,11 @@ impl World {
         if !u.resource.can_spend(self.cost_of(who, def)) {
             return Err(Refusal::Cost);
         }
+        if let Some((kind, n)) = def.stack_cost
+            && !u.stacks[kind.index()].can(n)
+        {
+            return Err(Refusal::Stacks);
+        }
         Ok(())
     }
 
@@ -2629,6 +2720,12 @@ impl World {
             cast_until = u.caster.activating.map(|a| a.ends);
         }
         u.resource.spend(cost);
+        if let Some((kind, n)) = def.stack_cost {
+            u.stacks[kind.index()].spend(n);
+        }
+        if let Some((kind, n)) = def.stack_gain {
+            u.stacks[kind.index()].add(n);
+        }
         if def.on_gcd {
             // Alacrity shortens the cooldown in tenths of a second, so a
             // 7.15% gain is the first that reaches 1.4 s rather than 1.399 s.

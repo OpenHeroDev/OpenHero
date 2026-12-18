@@ -213,18 +213,30 @@ pub enum Resource {
 }
 
 impl Resource {
-    /// The HUD resource style (`ENERGY_STYLE_*` in the HUD's ActionScript).
-    pub fn energy_style(self) -> f64 {
+    /// The HUD resource style (`ENERGY_STYLE_*` in the HUD's ActionScript),
+    /// for a Trooper discipline (`""` when none is chosen).
+    ///
+    /// The Trooper bar has four ammo styles. Each maps to the cell passive
+    /// its discipline grants: Plasma Cell (all base Troopers, so Plasma and
+    /// Assault Specialist), Ion Cell (Shield Specialist), Armor-piercing
+    /// Cell (Gunnery) and High Energy Cell (Tactics, which uses the
+    /// armor-piercing clip). Combat Support Cell (Combat Medic) and the
+    /// default show the normal style. Which style Combat Support, High
+    /// Energy and Hyper Assault Cells show is inferred from the cell names
+    /// and clips; the game sets the style itself from the client side.
+    pub fn energy_style_for(self, discipline: &str) -> f64 {
         match self {
             Resource::Force { .. } => 1.0,
             Resource::Focus => 2.0,
             Resource::Rage => 3.0,
             Resource::Energy => 4.0,
             Resource::Heat => 5.0,
-            // The Trooper cells have four styles (plasma, ion, armor
-            // piercing, normal); which discipline shows which is [verify],
-            // so all four show plasma for now.
-            Resource::Cells => 6.0,
+            Resource::Cells => match discipline {
+                "shield_specialist" => 7.0,
+                "gunnery" | "tactics" => 8.0,
+                "plasmatech" | "assault_specialist" => 6.0,
+                _ => 9.0,
+            },
         }
     }
 }
@@ -252,6 +264,21 @@ impl ClassKit {
     /// The package a discipline's abilities are listed in.
     pub fn discipline_package(self, key: &str) -> String {
         format!("apc.{}.{}.{key}", self.class, self.advanced)
+    }
+
+    /// The discipline path's automatic tiers (`..._mods`). The Operative
+    /// Medic's package is `medicine_mods`, not `medic_mods`.
+    pub fn discipline_mods_package(self, key: &str) -> String {
+        let key = match (self.class, self.advanced, key) {
+            ("agent", "operative", "medic") => "medicine",
+            _ => key,
+        };
+        format!("apc.{}.{}.{key}_mods", self.class, self.advanced)
+    }
+
+    /// The advanced class's utility choice package.
+    pub fn utility_package(self) -> String {
+        format!("apc.{}.{}.utility", self.class, self.advanced)
     }
 
     /// The advanced class's disciplines, in name order, from the package
@@ -601,6 +628,77 @@ fn build(
     Ok(def)
 }
 
+/// Sets the secondary stacks an ability costs and grants. The records
+/// encode stack counts as tags and charge effects that the sim does not
+/// evaluate as counters yet, so the rules here come from the audit
+/// (`docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md`) and are inferred where
+/// the data does not settle how fast a stack builds:
+///
+/// - Focus and Rage spenders grant Centering/Fury, one per point spent;
+///   Zen, Berserk, Transcendence, Predation, Inspiration and Bloodthirst
+///   need all 30.
+/// - Blaster Whip and Backstab grant Upper Hand/Tactical Advantage (one),
+///   and Sucker Punch and Laceration need and spend one.
+/// - Commando and Mercenary Supercharge builds one per energy-cost ability
+///   and needs 10 for Supercharged Cell and Gas. Vanguard and Powertech
+///   Energy Lode builds one per energy-cost strike and Cell Burst and
+///   Energy Burst need and spend one.
+fn assign_stacks(
+    kit: ClassKit,
+    discipline: Option<&str>,
+    a: &Ability,
+    def: &mut sim::AbilityDef,
+) {
+    use sim::StackKind::*;
+    let _ = discipline;
+    let tail = a.name.rsplit('.').next().unwrap_or("");
+    let tail = tail.split('/').next().unwrap_or(tail);
+    let energy = def.cost_slot == sim::CostSlot::Energy && def.cost > 0;
+    let points = def.cost_slot == sim::CostSlot::ActionPoints && def.cost > 0;
+    match kit.class {
+        "jedi_knight" | "sith_warrior" => {
+            if matches!(
+                tail,
+                "zen" | "berserk" | "transcendence" | "predation" | "inspiration" | "bloodthirst"
+            ) {
+                def.stack_cost = Some((Centering, 30));
+            } else if points {
+                def.stack_gain = Some((Centering, (def.cost / 100).max(1) as u32));
+            }
+        }
+        "smuggler" | "agent" if matches!(kit.advanced, "scoundrel" | "operative") => {
+            if matches!(tail, "sucker_punch" | "laceration") {
+                def.stack_cost = Some((UpperHand, 1));
+            } else if matches!(tail, "blaster_whip" | "backstab") {
+                def.stack_gain = Some((UpperHand, 1));
+            }
+        }
+        "trooper" => {
+            if tail.starts_with("supercharged_") {
+                def.stack_cost = Some((Supercharge, 10));
+            } else if tail == "cell_burst" {
+                def.stack_cost = Some((EnergyLode, 1));
+            } else if energy && kit.advanced == "commando" {
+                def.stack_gain = Some((Supercharge, 1));
+            } else if energy && kit.advanced == "specialist" && def.damage > 0 {
+                def.stack_gain = Some((EnergyLode, 1));
+            }
+        }
+        "bounty_hunter" => {
+            if tail.starts_with("supercharged_") {
+                def.stack_cost = Some((Supercharge, 10));
+            } else if tail == "energy_burst" {
+                def.stack_cost = Some((EnergyLode, 1));
+            } else if energy && kit.advanced == "mercenary" {
+                def.stack_gain = Some((Supercharge, 1));
+            } else if energy && kit.advanced == "powertech" && def.damage > 0 {
+                def.stack_gain = Some((EnergyLode, 1));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Scales every strike of `def` by `percent` (the practice settings' enemy
 /// damage): its fixed amounts, its follow-ups and their formulas.
 fn scale_damage(def: &mut sim::AbilityDef, percent: i64) {
@@ -654,10 +752,15 @@ pub fn player_kit(
         }
     }
     if let Some(key) = discipline {
-        let name = kit.discipline_package(key);
-        match source.fields_by_name(&name) {
-            Ok(fields) => packages.push(fields),
-            Err(error) => out.problems.push(format!("{name}: {error}")),
+        for name in [
+            kit.discipline_package(key),
+            kit.discipline_mods_package(key),
+            kit.utility_package(),
+        ] {
+            match source.fields_by_name(&name) {
+                Ok(fields) => packages.push(fields),
+                Err(error) => out.problems.push(format!("{name}: {error}")),
+            }
         }
     }
     if packages.is_empty() {
@@ -706,7 +809,10 @@ pub fn player_kit(
         .collect();
     if !conditionals.is_empty() {
         let ctx = crate::conditions::PlayerContext {
+            class_id: source.id_by_name(&format!("class.pc.{}", kit.class)),
+            advanced_class_id: source.id_by_name(&format!("class.pc.advanced.{}", kit.advanced)),
             discipline_id,
+            faction: Some(if kit.is_empire() { 2 } else { 1 }),
             level,
             abilities: known_set.iter().copied().collect(),
             ..Default::default()
@@ -827,7 +933,8 @@ pub fn player_kit(
             continue;
         }
         match build(a, tables, keys, caster, is_interrupt) {
-            Ok(def) => {
+            Ok(mut def) => {
+                assign_stacks(kit, discipline, a, &mut def);
                 let id = def.id;
                 let striking = (!guards && !heals) || loadout::strikes(a) || taunts;
                 out.abilities.push((def, a.name.clone()));
@@ -1534,12 +1641,18 @@ mod tests {
         assert_eq!(advanced_kit("bounty_hunter", "powertech").resource, Resource::Heat);
         assert_eq!(advanced_kit("agent", "sniper").resource, Resource::Energy);
         // The HUD style codes follow the HUD's ENERGY_STYLE_* list.
-        assert_eq!(sage.energy_style(), 1.0);
-        assert_eq!(Resource::Focus.energy_style(), 2.0);
-        assert_eq!(Resource::Rage.energy_style(), 3.0);
-        assert_eq!(Resource::Energy.energy_style(), 4.0);
-        assert_eq!(Resource::Heat.energy_style(), 5.0);
-        assert_eq!(Resource::Cells.energy_style(), 6.0);
+        // Trooper cells pick their ammo style by discipline.
+        assert_eq!(Resource::Cells.energy_style_for(""), 9.0);
+        assert_eq!(Resource::Cells.energy_style_for("plasmatech"), 6.0);
+        assert_eq!(Resource::Cells.energy_style_for("shield_specialist"), 7.0);
+        assert_eq!(Resource::Cells.energy_style_for("gunnery"), 8.0);
+        assert_eq!(Resource::Cells.energy_style_for("tactics"), 8.0);
+        assert_eq!(Resource::Cells.energy_style_for("combat_medic"), 9.0);
+        assert_eq!(sage.energy_style_for(""), 1.0);
+        assert_eq!(Resource::Focus.energy_style_for(""), 2.0);
+        assert_eq!(Resource::Rage.energy_style_for(""), 3.0);
+        assert_eq!(Resource::Energy.energy_style_for(""), 4.0);
+        assert_eq!(Resource::Heat.energy_style_for(""), 5.0);
     }
 
     #[test]

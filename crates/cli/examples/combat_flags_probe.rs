@@ -236,6 +236,7 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                     d.damage_type,
                     d.attack
                 );
+                println!("    stacks cost {:?} gain {:?}", d.stack_cost, d.stack_gain);
                 println!("    off-hand actions {:?}", a.off_hand);
                 for f in &d.off_hand {
                     println!("    off-hand strike {}..{}", f.amount(0, 0), f.amount(0, 1000));

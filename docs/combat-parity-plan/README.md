@@ -26,17 +26,17 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-This section was last updated on 2026-12-18. At that point, 17 of the 40 work packages had been started:
+This section was last updated on 2026-12-18. At that point, 19 of the 40 work packages had been started:
 
-- 14 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6 and WP-2.8).
-- 3 are `in_progress` (WP-2.7, WP-2.9 and WP-3.1, the last on branch `combat-p3/resources`).
+- 15 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6, WP-2.8 and WP-3.2).
+- 4 are `in_progress` (WP-2.7, WP-2.9, WP-3.1 and WP-3.3, the last three on branch `combat-p3/resources`).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 72 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 5 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D06` and `CR-D07`).
+- 78 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 11 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-M01` and `CR-M02`).
 - 13 are `in_progress`.
-- 107 are `open`.
+- 101 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -134,8 +134,20 @@ The Resolve rates come from community sources: 25 points a second while draining
 **WP-3.1, class resources, is `in_progress` on branch `combat-p3/resources`.**
 
 - `CR-D01`, `CR-D03`, `CR-D04`, `CR-D06` and `CR-D07` are resolved. The resource enum is split into Force (600 or 100 max), Rage, Focus, Energy, Heat and Cells. Energy and Heat take three thresholds and four regen rates, scaled by Alacrity. Heat is an inverted 0..100 pool. The HUD gets its own style code per resource and shows the Trooper's pool as 12 cells. The player's cost slots follow the ability's cost kind.
-- `CR-D05` is `in_progress`. All Trooper disciplines use the 12-cell style for now; which discipline shows styles 7 to 9 is not read from the game yet.
-- `AC-D14` is still open.
+- `CR-D05` is resolved. The Trooper bar shows its discipline's ammo style: Plasma (6) for Plasmatech and Assault Specialist, Ion (7) for Shield Specialist, Armor-piercing (8) for Gunnery and Tactics, and Normal (9) for Combat Medic and the default. The mapping for Combat Support, High Energy and Hyper Assault Cells is inferred from the cell names and clips.
+- `AC-D14` is still open. The out-of-combat regen constants are server-tuned, and Sprint is still a movement override rather than an aura built from `abl.player.sprint/30/3`.
+
+**WP-3.2, secondary class resource stacks, is `implemented` on branch `combat-p3/resources`.**
+
+- `CR-M01` and `CR-M02` are resolved. `sim::Unit` holds a stack pool for Centering/Fury (0..30), Upper Hand/Tactical Advantage (0..3), Supercharge (0..10) and Energy Lode (0..4). `AbilityDef.stack_cost` gates and spends them (`Refusal::Stacks`), and `stack_gain` adds them when used. `arsenal::player_kit` sets these from the class: Focus/Rage spenders build Centering or Fury and the 30-stack abilities spend all of it; Blaster Whip and Backstab grant Upper Hand and Sucker Punch and Laceration spend one; Supercharged Cell and Gas need 10 Supercharge; Cell Burst and Energy Burst spend an Energy Lode. The build rates for Supercharge and Energy Lode are inferred.
+
+**WP-3.3, discipline packages and tank stances, is `in_progress` on branch `combat-p3/resources`.**
+
+- `CR-D08` is resolved. The six tank stances carry Threat +2000 in their auras, so a player in one makes three times threat.
+- `CR-D09` is resolved. `player_kit` loads the discipline's `_mods` package (Operative Medic uses `medicine_mods`) and the advanced class's `utility` package. Choosing individual tiers and utilities belongs to WP-3.4; for now every ability in those packages is loaded up to the player's level.
+- `CR-D10` is resolved. `player_kit` fills the condition context with class, advanced class, discipline, faction, level and known abilities.
+- `CR-D19` is `in_progress`. Mission reward conditions now get class, advanced class, discipline, faction and the player's level. Items, achievements and abilities are still empty.
+- `CR-M06` is still open: `tal.*` stats outside the mapped set are recorded as not played.
 - `AC-D06`, `AC-D07` and `AC-M10` are resolved. Damage over time takes the damage type its record names. An absorb counts its healing-power coefficient times the caster's bonus healing, and only Saber Ward-like absorbs are limited to Force and tech attacks. An over-time tick reads the caster's talents for its ability at each tick, which is an inference.
 
 ## Validation Command

@@ -230,6 +230,8 @@ pub(crate) struct RewardPlayer {
     /// The combat style's and the discipline's install names.
     pub advanced: &'static str,
     pub discipline: &'static str,
+    /// The player's level, for the level checks `cnd.` records make.
+    pub level: u8,
 }
 
 impl RewardPlayer {
@@ -238,21 +240,31 @@ impl RewardPlayer {
             class,
             advanced: game.menu.gameplay.advanced_key(),
             discipline: game.menu.gameplay.discipline_key(),
+            level: game.player_level.min(255) as u8,
         }
     }
 
-    /// What the rewards' `cnd.` records are checked against.
+    /// What the rewards' `cnd.` records are checked against: the class, the
+    /// advanced class, the discipline, its side and the player's level.
     pub(crate) fn context(
         &self,
         install: &tor_vfs::Install,
         catalog: &swtor_world::catalog::PrototypeCatalog,
     ) -> swtor_world::conditions::PlayerContext {
+        let empire = matches!(
+            self.class.as_str(),
+            "sith_warrior" | "sith_inquisitor" | "bounty_hunter" | "agent"
+        );
         swtor_world::conditions::PlayerContext {
             class_id: catalog.id_by_name(install, &format!("class.pc.{}", self.class)),
+            advanced_class_id: catalog
+                .id_by_name(install, &format!("class.pc.advanced.{}", self.advanced)),
             discipline_id: catalog.id_by_name(
                 install,
                 &swtor_world::conditions::discipline_record(self.advanced, self.discipline),
             ),
+            faction: Some(if empire { 2 } else { 1 }),
+            level: self.level,
             ..Default::default()
         }
     }

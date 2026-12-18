@@ -1079,7 +1079,7 @@
       "subsystem": "classes_and_resources",
       "title": "Wire Secondary Class Resource Stacks into Sim and Ability Gating",
       "description": "Wire swtor_prep::combat::Stacks (Centering, Fury, Upper Hand, Tactical Advantage, Supercharge, Energy Lodes) into sim::Unit and gate ability costs/availability on secondary stack counts.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1123,7 +1123,7 @@
       "subsystem": "classes_and_resources",
       "title": "Load Discipline _mods and .utility Packages and Set Tank Stances",
       "description": "Load .utility and _mods apc.* packages in swtor_world::arsenal, map remaining tal.* STAT_* modifiers, populate full PlayerContext for cnd.* conditionals and mission rewards, and set Unit.tank_stance for tank disciplines.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -4862,8 +4862,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 216,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 216.",
-      "openhero_behavior": "In progress in WP-3.1. Commando and Vanguard use `Resource::Cells`, and the HUD shows their pool as 12 cells with the first ammo style (6.0, `ENERGY_STYLE_AMMO_PLASMA`). Which of the four ammo styles (6 to 9) each discipline and cell shows is not yet read from the game. Costs still use the ability's own energy cost field.",
-      "impact": "Partly fixed in WP-3.1.",
+      "openhero_behavior": "Trooper Energy Cells now show their discipline's ammo style: Plasma (6) for Plasmatech and Assault Specialist, Ion (7) for Shield Specialist, Armor-piercing (8) for Gunnery and Tactics (High Energy Cell uses the armor-piercing clip), and Normal (9) for Combat Medic and the default. HUD shows 12 cells. Which style Combat Support, High Energy and Hyper Assault Cells show is inferred from the cell names and clips.",
+      "impact": "Trooper Energy Cells now show their discipline's ammo style: Plasma (6) for Plasmatech and Assault Specialist, Ion (7) for Shield Specialist, Armor-piercing (8) for Gunnery and Tactics (High Energy Cell uses the armor-piercing clip), and Normal (9) for Combat Medic and the default. HUD shows 12 cell",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [],
@@ -4871,7 +4871,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "CR-D06",
@@ -4929,8 +4929,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 222,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 222.",
-      "openhero_behavior": "`sim::Unit.tank_stance` (`crates/sim/src/lib.rs:512`, `589`, `1587`) is initialized to `false` on spawn and is never set to `true` anywhere in `openhero` or `swtor_world`, leaving all 6 tank disciplines (`Defense`, `Immortal`, `Kinetic Combat`, `Darkness`, `Shield Specialist`, `Shield Tech`) at `1.0x` base threat instead of `250%`.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "The six tank stances already carry Threat +2000 in their auras from the records (`sim::threat_per_mille` gives 3x), so a player in a tank stance makes three times threat when the stance aura is on.",
+      "impact": "The six tank stances already carry Threat +2000 in their auras from the records (`sim::threat_per_mille` gives 3x), so a player in a tank stance makes three times threat when the stance aura is on.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4944,7 +4944,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D09",
@@ -4954,8 +4954,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 223,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 223.",
-      "openhero_behavior": "`swtor_world::arsenal::player_kit` (`crates/swtor_world/src/arsenal.rs:580-593`) reads only `apc.<class>.base`, `apc.<class>.<adv>.base`, and `apc.<class>.<adv>.<disc>`, never loading `apc.<class>.<adv>.utility` or any of the 48 `apc.<class>.<adv>.<disc>_mods` (`medicine_mods`) packages.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "`player_kit` now also loads the discipline's `_mods` package (the Operative Medic's `medicine_mods`) and the advanced class's `utility` package. Choosing individual utility and tree tiers belongs to WP-3.4; for now every ability in those packages is loaded up to the player's level.",
+      "impact": "`player_kit` now also loads the discipline's `_mods` package (the Operative Medic's `medicine_mods`) and the advanced class's `utility` package. Choosing individual utility and tree tiers belongs to WP-3.4; for now every ability in those packages is loaded up to the player's level.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4967,7 +4967,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D10",
@@ -4977,8 +4977,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 224,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 224.",
-      "openhero_behavior": "**`player_kit` evaluates `cnd.*` conditionals with an incomplete `PlayerContext`.** `crates/swtor_world/src/arsenal.rs:634-639` populates only `discipline_id`, `level`, and `abilities`, leaving `class_id`, `advanced_class_id`, `faction`, `equipped_items`, and `inventory_items` empty when testing `COND_PASSES_CONDITIONAL`.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "`player_kit` fills `PlayerContext` with class id (`class.pc.<class>`), advanced class id (`class.pc.advanced.<advanced>`), discipline id, faction (1 Republic, 2 Empire), level and known abilities when it tests `cnd.*` conditionals.",
+      "impact": "`player_kit` fills `PlayerContext` with class id (`class.pc.<class>`), advanced class id (`class.pc.advanced.<advanced>`), discipline id, faction (1 Republic, 2 Empire), level and known abilities when it tests `cnd.*` conditionals.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4990,7 +4990,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D11",
@@ -5191,8 +5191,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 239,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 239.",
-      "openhero_behavior": "`crates/openhero/src/flash/mission_reward.rs:245-258` initializes `PlayerContext` with only `class_id` (`class.pc.<class>`) and `discipline_id`, leaving `advanced_class_id`, `faction`, `level`, `equipped_items`, `inventory_items`, `abilities`, and `achievements` as defaults (`None` / `0` / empty), so any mission reward condition (`cnd.*`) inspecting advanced class, level, or faction fails.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "`RewardPlayer::context` now fills class, advanced class, discipline, faction and the player's level. Equipped and inventory items, achievements and abilities are still empty.",
+      "impact": "`RewardPlayer::context` now fills class, advanced class, discipline, faction and the player's level. Equipped and inventory items, achievements and abilities are still empty.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5204,7 +5204,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "CR-D20",
@@ -5237,8 +5237,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 248,
       "swtor_rule": "`crates/swtor_prep/src/combat.rs:651-668` exists only as a unit-tested helper (`centering_spends_only_when_full`) and is absent from `sim::Unit`, `sim::World`, and `flash::Feed`.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 248).",
-      "impact": "Missing feature in classes and resources.",
+      "openhero_behavior": "`sim::Unit` holds a secondary stack pool for each kind (`StackKind`: Centering/Fury 0..30, Upper Hand/Tactical Advantage 0..3, Supercharge 0..10, Energy Lode 0..4), with add, spend and cap. `swtor_prep::combat::Stacks` keeps its standalone helper.",
+      "impact": "`sim::Unit` holds a secondary stack pool for each kind (`StackKind`: Centering/Fury 0..30, Upper Hand/Tactical Advantage 0..3, Supercharge 0..10, Energy Lode 0..4), with add, spend and cap. `swtor_prep::combat::Stacks` keeps its standalone helper.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5251,7 +5251,7 @@
       "work_package_ids": [
         "WP-3.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M02",
@@ -5261,8 +5261,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 249,
       "swtor_rule": "Stack-spending abilities do not consume or gate against dedicated secondary resource bars in `sim::World::check_ready`. Those abilities include Sentinel `Zen` and Marauder `Berserk` (`30` `Centering` or `Fury`), Scoundrel `Sucker Punch` and Operative `Laceration` (`Upper Hand` or `Tactical Advantage`), Commando `Supercharged Cell` and Mercenary `Supercharged Gas` (`10` `Supercharge` stacks), and Vanguard `Cell Burst` and Powertech `Energy Burst` (`Energy Lodes`).",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 249).",
-      "impact": "Missing feature in classes and resources.",
+      "openhero_behavior": "`AbilityDef.stack_cost` and `stack_gain` gate and change the pools. `check_ready` refuses with `Refusal::Stacks` when a spender lacks its stacks, and `use_ability` spends and grants them. `arsenal::player_kit` sets them from the discipline's class: Focus/Rage spenders build Centering/Fury (Zen, Berserk, Transcendence, Predation, Inspiration, Bloodthirst need 30); Blaster Whip and Backstab grant Upper Hand/Tactical Advantage and Sucker Punch and Laceration spend one; Supercharged Cell and Gas need 10 Supercharge; Cell Burst and Energy Burst spend an Energy Lode. The build rates for Supercharge and Energy Lode are inferred.",
+      "impact": "`AbilityDef.stack_cost` and `stack_gain` gate and change the pools. `check_ready` refuses with `Refusal::Stacks` when a spender lacks its stacks, and `use_ability` spends and grants them. `arsenal::player_kit` sets them from the discipline's class: Focus/Rage spenders build Centering/Fury (Zen, Bers",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5272,7 +5272,7 @@
       "work_package_ids": [
         "WP-3.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M03",

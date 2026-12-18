@@ -13,11 +13,11 @@ up.
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
 - In Phase 2, WP-2.1 through WP-2.6 and WP-2.8 are implemented. WP-2.7
-  and WP-2.9 are in progress. WP-3.1 is in progress on branch
-  `combat-p3/resources`.
+  and WP-2.9 are in progress. WP-3.1 and WP-3.3 are in progress and
+  WP-3.2 is implemented on branch `combat-p3/resources`.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 72 are resolved, 13 are in progress, 107
+- Of the 229 in-scope findings, 78 are resolved, 13 are in progress, 101
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -715,15 +715,62 @@ Done in `combat-p3/resources`:
   the HUD's quickbar slots follow it (`ablEnergyCost`, `ablForceCost`,
   `ablActionPointCost`).
 
+Also done in WP-3.1:
+
+- `CR-D05`: the Trooper bar picks its ammo style by discipline: Plasma
+  (6) for Plasmatech and Assault Specialist, Ion (7) for Shield
+  Specialist, Armor-piercing (8) for Gunnery and Tactics (High Energy
+  Cell uses the armor-piercing clip), and Normal (9) for Combat Medic
+  and the default. The last three mappings are inferred from the cell
+  names and clips.
+
 Still open in WP-3.1:
 
-- `CR-D05`: which of the four Trooper ammo styles (6 to 9) each
-  discipline or cell shows is not read from the game; all use 6 for now.
 - `AC-D14`: out-of-combat regen constants are still estimates, and
-  Sprint is still a movement override, not an aura.
+  Sprint is still a movement override, not an aura. The sprint record
+  `abl.player.sprint/30/3` adds 35% movement speed (135%) when out of
+  combat, with talent branches of 50, 65 and 80%; the builder cannot
+  read its `IfElseBlock` gates yet.
 - Trooper cell cost scale: costs use the ability's own energy cost field.
 - Whether Alacrity should scale Heat cooling the same way is inferred
   from the audit note.
+
+### WP-3.2: secondary class stacks (implemented)
+
+- `sim::Unit.stacks` holds a `StackPool` per `StackKind`: Centering/Fury
+  (0..30), Upper Hand/Tactical Advantage (0..3), Supercharge (0..10)
+  and Energy Lode (0..4).
+- `AbilityDef.stack_cost` makes `check_ready` return `Refusal::Stacks`
+  and `use_ability` spend the stacks; `stack_gain` adds them when the
+  ability is used.
+- `arsenal::player_kit` sets the costs and gains: Focus/Rage spenders
+  build Centering/Fury one per point, and Zen, Berserk, Transcendence,
+  Predation, Inspiration and Bloodthirst need all 30; Blaster Whip and
+  Backstab grant Upper Hand/Tactical Advantage and Sucker Punch and
+  Laceration spend one; Supercharged Cell and Gas need 10 Supercharge;
+  Cell Burst and Energy Burst spend one Energy Lode. Commando and
+  Mercenary build Supercharge one per energy-cost ability, and Vanguard
+  and Powertech build Energy Lode one per energy-cost strike. Those two
+  build rates are inferred.
+- The HUD has no secondary stack bar yet; the pools live in the sim.
+
+### WP-3.3: discipline packages and tank stances (in progress)
+
+- `CR-D08`: the tank stances already carry Threat +2000 from their
+  records, and the sim's threat multiplier turns that into three times
+  threat. Verified with `combat_flags_probe --def` on Combat Technique,
+  Dark Charge, Ion Cell and Ion Gas Cylinder.
+- `CR-D09`: `player_kit` loads the discipline's `_mods` package
+  (`medicine_mods` for Operative Medic) and the advanced class's
+  `utility` package. Choice selection is still WP-3.4, so every ability
+  in those packages is loaded up to the player's level.
+- `CR-D10`: `player_kit` fills the condition context with class id,
+  advanced class id, discipline id, faction, level and known abilities.
+- `CR-D19` is partly done: reward conditions get class, advanced class,
+  discipline, faction and the player's level; items, achievements and
+  abilities are still empty.
+- `CR-M06` is still open: `tal.*` stats outside the mapped IDs are
+  recorded as not played.
 
 ## Building from a worktree
 

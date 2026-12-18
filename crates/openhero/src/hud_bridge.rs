@@ -128,8 +128,9 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     };
     let loadouts = &input::options::LOADOUTS;
     let loadout_key = loadouts[g.menu.gameplay.loadout.min(loadouts.len() - 1)].0;
-    let player_resource = kit_of(loadout_key, g.menu.gameplay.discipline_key()).resource;
-    let player_resource_style = player_resource.energy_style();
+    let discipline = g.menu.gameplay.discipline_key();
+    let player_resource = kit_of(loadout_key, discipline).resource;
+    let player_resource_style = player_resource.energy_style_for(discipline);
     let unit = |u: &sim::Unit, distance: Option<f64>| {
         let mut effects = Vec::new();
         for b in w
