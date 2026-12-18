@@ -518,3 +518,24 @@ edge, divided by the zoom) is still an estimate.
 - Quest icons (`QuestNpcEnd`, `QuestNpcGrant`, `QuestArea` and their variants)
   are never hidden by a map filter. Service icons (taxis, vendors, trainers and
   the rest) hide when their kind's bit is off in the container's filter.
+
+## Interface sounds
+
+Every interface movie plays its sounds through one shared class, `as.UI.Utility.GUISoundEvents`. That class maps 162 constants, such as `GUI_INTERFACE_SOUND_BUTTONCLICK`, to Wwise event names, such as `play_gui_interface_buttonclick`. A component asks for a sound with `playSound`, `dispatchSound`, `dispatchEventAndSound`, `m_openSoundId` or `m_closeSoundId`. All of these end in one call, `ExternalInterface.call("cmdPlaySound", eventName)`.
+
+The host answers that call in four steps.
+
+1. The command goes through the HUD thread to the host, like every other `cmd*` command. The host queues the event name.
+2. Each frame, the host looks the name up in the sound banks. The first time an event plays, its sound files are decoded on a worker thread, and later plays use the decoded files. Ten common events are decoded when the banks finish loading, so the first click is not late.
+3. Each layer of the event plays one randomly chosen variant, in stereo, at the interface volume. The `interface_volume` setting in `music.txt` sets that volume, and its default is 0.5.
+4. The host drops a repeat of the same event that comes less than 60 milliseconds after the last one. It plays at most 8 interface sounds at once. It drops a request that waited more than 1.5 seconds for the banks. These three numbers are our own choices.
+
+OpenHero's own panels (the menubar settings buttons and the Character Sheet buttons) ask for `play_gui_interface_buttonclick` when a button is pressed. The host reads the sound banks when the program starts, so the character select screen has sounds before any area loads.
+
+Limits of the current version:
+
+- A looping event, such as the activity window's `*_lp` events, plays once and does not loop.
+- A `Stop_*` event is ignored. It holds a stop action and no sound.
+- A switch container in a bank plays only its first branch.
+
+The full list of the 162 table entries, with the events that do not resolve, is in `docs/census/ui-sound-events.txt`.
