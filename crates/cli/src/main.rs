@@ -2099,6 +2099,17 @@ fn plays(install: &Install, spec: &str, weapon: Option<&str>) {
         if s.played.is_empty() {
             println!("    plays no action");
         }
+        for (step, conds) in &s.step_conditions {
+            for c in conds {
+                println!(
+                    "    step {step} condition {} ints {:?} lists {:?} var {:?} values {:?}",
+                    c.kind, c.ints, c.int_lists, c.var_name, c.values
+                );
+            }
+        }
+        for r in &s.rolls {
+            println!("    roll {r:?}");
+        }
         for fx in &s.effects {
             let when = match fx.trigger {
                 None => "at the start".to_string(),
