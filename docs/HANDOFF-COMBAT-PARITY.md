@@ -1,6 +1,7 @@
 # Handoff: combat parity, Phase 2
 
-This note records where the combat parity work stood on 16 December 2026.
+This note records where the combat parity work stood on 17 December 2026,
+after WP-2.5, WP-2.6 and part of WP-2.7 were merged into `main`.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
 section is `docs/combat-parity-plan/README.md`. This note says what the
 last session did, what it inferred, and what the next session should pick
@@ -10,11 +11,11 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1, WP-2.2, WP-2.3 and WP-2.4 are implemented. WP-2.8
-  and WP-2.9 are in progress. WP-2.5, WP-2.6 and WP-2.7 are not started.
+- In Phase 2, WP-2.1 through WP-2.6 are implemented. WP-2.7, WP-2.8 and
+  WP-2.9 are in progress.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 54 are resolved, 13 are in progress, 125
+- Of the 229 in-scope findings, 59 are resolved, 15 are in progress, 118
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -125,6 +126,254 @@ These changes were merged into `main` from the `combat-p2/exec` branch.
   sim, and used against a target. The traced hit times, pushback, cover
   and shared cooldowns matched the rules above.
 
+## WP-2.6: projectile timing
+
+These changes are on the `combat-p2/exec` branch.
+
+### The client's rule
+
+- The client's event script keeps every combat event that names a
+  projectile's transaction. When the projectile is in flight, the event is
+  attached to it and plays when the projectile collides. When the event
+  arrives before its projectile launches, it waits for the launch.
+- Each waiting event also has a deadline, and a 1-second timer plays any
+  event past its deadline. The length of that deadline is a constant in the
+  script's data section, which the decompiled script does not show.
+- The server's travel time reaches the visual effects through the
+  `ServerTravelTime` script binding, so the effects can match it.
+
+### What OpenHero does now
+
+- The sim still lands a projectile's damage at its own flight time.
+  Health, threat, the combat log and the chat's combat lines change then.
+- `viewer_bodies::held_hits` holds what the player sees of a landing
+  whose ability has a sim flight or launches a projectile from its
+  scripts. That is the target's hit scripts, its reaction, a death the
+  landing caused, the resisted sound and the damage numbers.
+- The landing's result goes to the use's scripts at once, through a cue
+  that carries only the result (`HitPart::Result`). The client knows the
+  result before launch, and some launch steps choose by it.
+- A held landing is released when a projectile of the same caster and
+  ability lands on one of its targets, oldest landing first. It is also
+  released when nothing is coming: no projectile in flight, and no use of
+  that ability still waiting to launch one.
+- A released reaction plays at once, because the bolt has already reached
+  the body.
+- The flytext's own wait for the bolt is removed. It now shows held
+  landings when they are released.
+- When the sim clock goes back, as on an area load, every held landing is
+  dropped.
+
+### Inferences to confirm
+
+- A landing whose projectile never launches is shown after 6 seconds. This
+  is the client's longest flight of 5 seconds plus the 1 second it keeps a
+  constant-time projectile. The client's own deadline was not found.
+- A bolt that lands before the sim's hit waits 2 seconds for that hit.
+- OpenHero's fight has no transaction numbers, so landings are matched to
+  bolts by caster, ability and target. A channel whose script fires more
+  bolts than the sim lands ticks can release a later tick early.
+
+### Known gaps left by WP-2.6
+
+- The sim works out a hit's result when it lands, not when the ability is
+  used. The use's scripts therefore get the result late when the sim's
+  flight is slower than the visual bolt.
+- The visual bolt does not read the sim's travel time. The
+  `ServerTravelTime` binding still sets only durations named after it.
+
+### How it was checked
+
+- The new `held_hits` tests cover holding, release on collision and on
+  timeout, a bolt that lands first, a bolt at another target, oldest-first
+  release, the 6-second limit and a rewound sim clock.
+- `flight_impact_matches_oracle_transaction` runs a real sim flight of
+  300 ms against an oracle bolt of 0.5 seconds. The hit shows on the step
+  the bolt collides, after the sim has landed it.
+- The unit tests for `sim`, `viewer_bodies` and `openhero` pass.
+- It has not been run in the game yet.
+
+## WP-2.5: casting while moving, silence, modal toggles and the focus key
+
+WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
+`combat-p2/exec` (WP-2.6).
+
+### What the game does
+
+- The client's ability-use check script refuses an ability with the
+  result "caster silenced" when its user is silenced and the ability
+  lacks `ablUseableWhileSilenced`. It does not look at the attack type,
+  so a silence stops every ability without the flag. Silence is effect
+  action 162. In the game data, only enemy, boss and event effects use
+  it.
+- `ablModalGroup` groups abilities that are toggles. Only one member of
+  a group is on for a user at a time. Every Guard shares one group, and
+  each class's stealth has its own group. Mounts share one group,
+  companions share one, and Phase Walk, Hololocate and High Noon share
+  one.
+- Six player abilities carry `ablCanCastWhileMoving`, and all six are
+  channels: Deadly Onslaught, Force Choke, Cascading Debris, Depredating
+  Volts, Artillery Blitz and Force Stasis.
+- Among player abilities, only the Sage's and the Sorcerer's Force
+  Barrier carry `ablUseableWhileSilenced`.
+- The game's default bindings are in the input binding registry. They
+  put Target Self on F1, Target Group Member 1 to 4 on F2 to F5, Swap
+  Focus and Primary Target on Alt+F, Assist Focus Target on Ctrl+F and
+  Focus Target Override on End.
+
+### What OpenHero does now
+
+- `check_ready` refuses a non-exempt ability with `Refusal::Silenced`
+  while its user is silenced. It refuses a grounded-caster ability with
+  `Refusal::NotGrounded` while its user is airborne. The viewer sets the
+  player's `airborne` flag from their movement each step.
+- A silence aura comes from effect action 162. It sends
+  `Event::Silenced`, which shows "Silenced" combat text and writes a
+  combat log line. It also breaks a cast that is not exempt.
+- `World::switch_modal` runs when a modal ability is used. It takes off
+  the effects the user put on with the other members of the group. If
+  the same ability's effects are already on the same unit, it takes them
+  off instead. That use then puts nothing on and starts no cast bar.
+- Movement and jumps do not break a cast or channel of an ability with
+  `ablCanCastWhileMoving`.
+- Alt+F swaps the focus target and the primary target. The input mapper
+  now reads Ctrl and Alt chords on keys. A chord falls back to the key's
+  own binding when the chord is unbound.
+
+### What was inferred
+
+- A silence breaks a cast under way, as a stun does.
+- A jump does not break a cast that goes on while moving.
+- Using a modal toggle that has a cast bar a second time takes it off at
+  once, with no cast.
+- A silence does not fill Resolve, and Resolve immunity does not stop
+  it. None of the data checked says either way.
+
+### Known gaps left by WP-2.5
+
+- The ability bar still shows silenced, stunned and grounded-only
+  abilities as ready.
+- Talents that grant casting while moving to an ability are not read.
+- The player's airborne flag lags the movement by one step.
+- Pacify and disarm effects were not found, so `AC-M04` stays in
+  progress.
+- In the trace, Guard's own aura on the guardian did not go on. That
+  aura needs a tag on its user, and the test character lacked the tag.
+  This predates WP-2.5 and belongs to WP-2.9.
+- Toggling a modal ability off still spends its cost and starts the
+  global cooldown.
+
+### How it was checked
+
+- New `sim` tests cover a channel that goes on while its user moves and
+  jumps, silence against a flagged and an unflagged ability, a grounded
+  ability in the air, a modal group of two toggles, and a modal toggle
+  with a cast bar. New `input` tests cover Alt+F, a held modifier with
+  an unbound chord, and F2.
+- A trace built real class kits from the install and ran them in the
+  sim. The six move-cast channels kept going over 3.6 meters of
+  movement. Force Barrier passed the check while silenced, and the other
+  abilities were refused. Stealth went on with one use and off with the
+  next. The six grounded-caster abilities in the kits were refused in
+  the air: Mad Dash, Blade Blitz, Exfiltrate, Scamper, Hightail It and
+  Covered Escape.
+- The unit tests for `sim`, `input`, `swtor_world`, `openhero` and
+  `viewer_bodies` pass. One live data test in the outfit catalog fails on
+  a lightsaber's tuning effect. This work does not touch that code.
+- It has not been run in the game yet.
+
+## WP-2.7: stealth and cover (in progress)
+
+### What the game does
+
+- `ablBreaksStealth` is set on 533 of the 1,710 class ability records.
+  It covers heals such as Kolto Probe and Diagnostic Scan, and attacks
+  such as Maul, Shiv, Snipe and Force Lightning. Sleep Dart, Mind Trap,
+  Mind Maze, Infiltrate and the vanishes lack it. Backstab and Eviscerate
+  also lack it, though both do damage.
+- Stealth level is stat 49 and detection level is stat 50. Each class
+  stealth gives 15 stealth levels. Force Cloak, Force Camouflage,
+  Disappearing Act and Cloaking Screen give 100 for 10 seconds. Talents
+  give 2 to 10 more. Detection talents give 1 to 5.
+- The global combat values hold the detection constants. A looker starts
+  at 100. Its score falls by 6.25 a metre when the stealthed unit is in
+  front, by 20 a metre to the side and by 25 a metre behind. Each level
+  of difference, each stealth level and each detection level is worth 5.
+  Weak enemies lose 15, and strong enemies, bosses and players gain 15.
+  Within 1 metre the score gains 500. An enemy notices at 50, a
+  suspicious enemy at 25 and a player at 25. Checks run every 0.2 to 0.5
+  seconds.
+- The cover effect is `abl.state.take_cover`. It gives a player +20%
+  ranged defense only with the Hold Position talent of the Agent or the
+  Smuggler. Deployed Shields or Riot Screen give 5% less damage taken in
+  cover. Sniper's Nest or Foxhole raise energy regeneration. A talent's
+  effect gives full pushback resistance, and Hold Your Ground calls an
+  immunity named Unshakable. Enemies get a 20% cover defense stat
+  instead.
+- `effIgnoresCover` is set on 4 records, and all of them are
+  environment hazards.
+- The client scripts only read stealth and cover to show them. The rules
+  run on the server.
+
+### What OpenHero does now
+
+- An ability ends its user's stealth when it carries the flag or does
+  damage. Leaving stealth takes off the auras that came with stealth.
+- `sim::stealth` scores detection from the constants above, using the
+  looker's facing, its rank, both units' levels and their stealth and
+  detection levels. The AI uses it in place of the old rule, which saw a
+  stealthed unit within half the aggro radius.
+- Enemies face where they walk and what they fight. Spawned enemies face
+  the way their spawner points, by the same rule the viewer uses to draw
+  them. Units carry a level, and the player's follows `player_level`.
+- A player kit builds a cover aura from the cover record, keeping only
+  the parts the player's abilities and talents switch on. Taking cover
+  puts it on, and leaving cover takes it off. Units without the aura
+  keep the old flat +20% ranged defense and pushback immunity.
+- Attacks whose effects ignore cover get no cover bonus against them, and
+  they can leap to or pull a unit in cover.
+
+### What was inferred
+
+- How the detection constants combine into one score.
+- That a damaging attack ends stealth even without the flag.
+- That a unit of unknown level counts as the same level as the looker.
+
+### Known gaps left by WP-2.7
+
+- The class stealth's own 15 stealth levels do not apply. The stealth
+  record has a sub-effect that runs when stealth goes on, gated on
+  "came from a vanish". The aura builder copies every sub-effect's
+  runtime gate onto the whole aura, so the 15 levels need that gate too.
+  The fix belongs in `auras::Build::aura_body`: a sub-effect's gate
+  should stay with that sub-effect's own actions. A first attempt that
+  skipped only trigger-gated sub-effects did not help and was reverted.
+- Detection checks run every AI step, not every 0.2 to 0.5 seconds, and
+  there are no suspicion stages. Detection beyond the aggro radius is not
+  searched.
+- The talent parts of cover are left out: pushback resistance and the
+  Unshakable immunity come through effect conditions the kit does not
+  judge. Directional cover and interrupt immunity are not modelled.
+- `AE-M06` is open: world cover points, rolling to cover and the cover
+  animations are not started.
+- The plan's test `cover_blocks_interrupt_unless_ignores_cover` is not
+  written, because the data shows no interrupt immunity in cover itself.
+
+### How it was checked
+
+- New `sim` tests cover the breaks-stealth rule, detection range in front,
+  to the side and behind, stealth levels, ranks, levels and detection
+  levels, stealth auras coming off, and an enemy that notices a
+  stealthed player only at 1 metre.
+- A trace built real class kits from the install. Snipers and
+  Gunslingers got +20% ranged defense from cover, and the Operative,
+  Scoundrel, Assassin, Shadow, Marauder and Commando got none. The
+  vanishes gave 100 stealth levels, which hide the player beyond 1 metre.
+  The class stealths gave 0 or 2, which is the known gap above.
+- The unit tests for `sim`, `input`, `fmt_swtor`, `swtor_world`,
+  `openhero`, `play` and `viewer_bodies` pass.
+- It has not been run in the game yet.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -143,32 +392,15 @@ maps count against the limit.
 
 ## What to pick up next
 
-Each remaining Phase 2 package has a worktree on its own branch. The
-branches still point at the commit before WP-2.3, so rebase each onto
-`main` before starting.
+All of Phase 2 so far is merged into `main`. Work on from `main`; the
+`combat-p2/*` worktrees are no longer needed.
 
-### WP-2.6: projectile timing (worktree `OpenHero-p2-exec`)
+### WP-2.7: stealth and cover
 
-- `AE-D13` is open. The client's projectile timing and the sim's flights
-  are worked out separately, so a bolt's visual arrival and its hit can
-  disagree. The sim's flight should be the authority. WP-2.3 was this
-  package's only dependency.
-
-### WP-2.5: casting while moving and stun overrides (worktree `OpenHero-p2-cc`)
-
-- `AE-M04` is in progress. The flags `ablCanCastWhileMoving`,
-  `ablUseableWhileStunned` and `ablUseableWhileSilenced` are decoded, but
-  movement still breaks every channel beyond a 50 cm settle step.
-- `AE-M08` and `AC-M04` are open. Silence and pacify crowd control, and
-  the modal toggle groups, are missing.
-- `AE-D15` is open. The focus target keybind is missing.
-
-### WP-2.7: stealth and natural cover (worktree `OpenHero-p2-stealth`)
-
-- `AE-D10` is open. Every damaging ability breaks stealth, instead of only
-  the ones with `ablBreaksStealth`.
-- `AE-D11`, `AE-M06` and `AE-M07` are open. The cover rules, the world's
-  natural cover points, and stealth levels with detection are missing.
+- Fix the class stealth's 15 stealth levels (see the known gaps above).
+- `AE-M07`: the detection check interval and suspicion stages.
+- `AE-D11`: the talent parts of cover, directional cover.
+- `AE-M06`: world cover points and rolling to cover.
 
 ### WP-2.8: Resolve and knockdowns (worktree `OpenHero-p2-auras`)
 
@@ -191,14 +423,13 @@ branches still point at the commit before WP-2.3, so rebase each onto
 
 ## Building from a worktree
 
-- Build and test into main's build folder, so the outside crates are
-  reused: inside the `kjk-dev` container, set `CARGO_TARGET_DIR` to main's
-  `target-box`.
-- Building the `openhero` crate from a worktree recompiles the vendored
-  Ruffle crates once, which takes about 6 minutes. It does not recompile
-  Bevy.
+- Give each worktree its own build folder. Copy main's
+  `target-box/release` into the worktree, then touch the worktree's
+  `crates/` sources, because the copied outputs can be newer than the
+  worktree's edits and Cargo then skips them.
+- Do not point a worktree at main's build folder. Library names carry the
+  same hashes in every checkout, so builds from two checkouts overwrite
+  each other's libraries, and each can link the other's code.
 - The compiler crashed with segmentation faults several times on this
   machine during this work. Build with 4 jobs and a larger stack
-  (`RUST_MIN_STACK=33554432`), and retry a crashed build. If a later build
-  reports that new items are missing from a crate, touch that crate's
-  sources and build again.
+  (`RUST_MIN_STACK=33554432`), and retry a crashed build.

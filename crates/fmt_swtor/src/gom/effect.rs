@@ -38,6 +38,9 @@ pub const LOGIC_OR: i64 = 3;
 /// the `SetStackLimit` initializer's count on most records; the other four
 /// say whose applications share the stacks.
 pub const EFF_IGNORE_ALACRITY: u64 = 0x4000_0027_a21f_1b4e;
+/// `effIgnoresCover`: the effect strikes a target in cover as if it were
+/// not (four records, all environment hazards).
+pub const EFF_IGNORES_COVER: u64 = 0x4000_0006_f594_f157;
 pub const EFF_STACK_LIMIT: u64 = 0x4000_0000_2f5d_7058;
 pub const EFF_STACK_LIMIT_IS_BY_CASTER: u64 = 0x4000_0000_2f5d_705b;
 pub const EFF_STACK_LIMIT_IS_BY_TAG: u64 = 0x4000_0000_2f5d_7059;
@@ -179,6 +182,11 @@ pub const COND_IS_DEAD: i64 = 34;
 pub const ACTION_BALLISTIC_IMPULSE: i64 = 9;
 pub const ACTION_REMOVE_EFFECT: i64 = 13;
 pub const ACTION_IMMOBILIZE: i64 = 28;
+/// The unit takes cover (`effAction_TakeCover`).
+pub const ACTION_TAKE_COVER: i64 = 35;
+/// The wearer cannot use abilities, except those marked usable while
+/// silenced (`effAction_Silence`).
+pub const ACTION_SILENCE: i64 = 162;
 pub const ACTION_GRANT_IMMUNITY: i64 = 18;
 pub const ACTION_MODIFY_CHARGES: i64 = 41;
 pub const ACTION_MODIFY_META_STAT: i64 = 88;
@@ -324,6 +332,8 @@ pub struct EffectRecord {
     /// Alacrity does not shorten its duration or ticks
     /// (`effIgnoreAlacrity`).
     pub ignore_alacrity: bool,
+    /// `effIgnoresCover`.
+    pub ignores_cover: bool,
     /// Each caster's applications stack apart from other casters'
     /// (`effStackLimitIsByCaster`). Without it, every caster's applications
     /// share one set of stacks on the target.
@@ -621,6 +631,7 @@ pub fn record(fields: &[Field]) -> EffectRecord {
         description_id: field(fields, 0x4000_000d_7af8_a25a).and_then(int_of),
         max_stacks: field(fields, EFF_STACK_LIMIT).and_then(int_of),
         ignore_alacrity: matches!(field(fields, EFF_IGNORE_ALACRITY), Some(Value::Bool(true))),
+        ignores_cover: matches!(field(fields, EFF_IGNORES_COVER), Some(Value::Bool(true))),
         stack_by_caster: matches!(
             field(fields, EFF_STACK_LIMIT_IS_BY_CASTER),
             Some(Value::Bool(true))

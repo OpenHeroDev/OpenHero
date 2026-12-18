@@ -742,7 +742,7 @@
       "subsystem": "ability_execution",
       "title": "Implement Move-Casting, Stun/Silence Overrides, Modal Groups, and Keybind Fixes",
       "description": "Honor ablCanCastWhileMoving, ablRequiresGroundedCaster, ablUseableWhileStunned, and ablUseableWhileSilenced in check_ready/move_by; add Silence lockout state and ablModalGroup mutual exclusion; and fix F2 Party Member 1 vs Alt+F Focus Target keybind.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -757,31 +757,45 @@
       "crates": [
         "sim",
         "input",
-        "swtor_world"
+        "swtor_world",
+        "fmt_swtor",
+        "openhero"
       ],
       "files": [
         "crates/sim/src/lib.rs",
+        "crates/sim/src/aura.rs",
         "crates/input/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs"
+        "crates/swtor_world/src/auras.rs",
+        "crates/fmt_swtor/src/gom/known.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "symbols": [
         "check_ready",
         "move_by",
+        "switch_modal",
+        "silence",
+        "Mapper::press",
         "Profile::keyboard_mouse"
       ],
       "acceptance_criteria": [
-        "Abilities with ablCanCastWhileMoving do not break on Intent::Move",
-        "Silenced units cannot cast Force/Tech abilities unless ablUseableWhileSilenced is set",
-        "F2 targets Party Member 1 and Alt+F sets Focus Target in Profile::keyboard_mouse"
+        "Abilities with ablCanCastWhileMoving do not break on Intent::Move or Intent::Jump",
+        "Silenced units cannot use any ability unless ablUseableWhileSilenced is set",
+        "Abilities with ablRequiresGroundedCaster are refused while the user is airborne",
+        "Abilities that share an ablModalGroup are toggles with one active per user",
+        "Profile::keyboard_mouse follows the game's default bindings: F1 Target Self, Alt+F swap focus and primary target, F2 left for Target Group Member 1"
       ],
       "verification": {
         "commands": [
-          "cargo test -p sim",
-          "cargo test -p input"
+          "cargo test --release -p sim",
+          "cargo test --release -p input"
         ],
         "tests_to_add": [
           "cast_while_moving_flag",
-          "silence_blocks_non_exempt_abilities"
+          "silence_blocks_non_exempt_abilities",
+          "a_grounded_ability_waits_for_the_ground",
+          "a_modal_group_keeps_one_toggle_on",
+          "a_cast_modal_toggle_comes_off_at_once",
+          "alt_f_swaps_the_focus_and_f_still_interacts"
         ]
       }
     },
@@ -791,7 +805,7 @@
       "subsystem": "ability_execution",
       "title": "Align ProjectileOracle Timing with Authoritative Sim Flights",
       "description": "Synchronize ProjectileOracle visual impact callbacks with sim::World::land_flights so damage, flytext, and projectile collisions share one authoritative impact timestamp.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -806,23 +820,28 @@
         "openhero"
       ],
       "files": [
-        "crates/sim/src/lib.rs",
-        "crates/viewer_bodies/src/projectile_oracle.rs",
-        "crates/viewer_bodies/src/blaster.rs",
-        "crates/viewer_bodies/src/fx/script.rs"
+        "crates/viewer_bodies/src/held_hits.rs",
+        "crates/viewer_bodies/src/fx/script.rs",
+        "crates/viewer_bodies/src/fx/appearance.rs",
+        "crates/viewer_bodies/src/fx/registry.rs",
+        "crates/openhero/src/combat_input.rs",
+        "crates/openhero/src/flash/flytext_ui.rs"
       ],
       "symbols": [
-        "land_flights",
-        "ProjectileOracle",
-        "step_scripts"
+        "HeldHits",
+        "split_events",
+        "release_held_hits",
+        "HitPart",
+        "FxAppearances::awaits_projectile",
+        "ability_launches_projectile"
       ],
       "acceptance_criteria": [
         "Authoritative sim hit delivery drives or matches ProjectileOracle Collide/Timeout timestamps"
       ],
       "verification": {
         "commands": [
-          "cargo test -p sim",
-          "scripts/viewer-quick.sh"
+          "cargo test --release -p viewer_bodies held_hits",
+          "cargo test --release -p sim -p openhero"
         ],
         "tests_to_add": [
           "flight_impact_matches_oracle_transaction"
@@ -835,7 +854,7 @@
       "subsystem": "ability_execution",
       "title": "Implement Stealth Levels, Detection, ablBreaksStealth, and Natural Cover",
       "description": "Replace boolean stealthed with stealth level and detection radius checks, honor ablBreaksStealth, and implement world cover-node snapping, directional cover arcs, interrupt immunity in cover, effIgnoresCover, and COND_IS_NOT_IN_COVER.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -851,18 +870,23 @@
       "crates": [
         "sim",
         "swtor_world",
-        "openhero"
+        "openhero",
+        "fmt_swtor"
       ],
       "files": [
+        "crates/sim/src/stealth.rs",
         "crates/sim/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs",
-        "crates/swtor_world/src/conditions.rs"
+        "crates/sim/src/ai.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/swtor_world/src/arsenal.rs",
+        "crates/openhero/src/armory.rs"
       ],
       "symbols": [
         "set_stealth",
         "toggle_cover",
         "use_ability",
-        "land_inner"
+        "detects",
+        "cover_aura"
       ],
       "acceptance_criteria": [
         "Stealth breaks on any ability with ablBreaksStealth and scales detection by stealth/detection level",
@@ -870,11 +894,16 @@
       ],
       "verification": {
         "commands": [
-          "cargo test -p sim",
-          "cargo test -p swtor_world"
+          "cargo test --release -p sim",
+          "cargo test --release -p swtor_world"
         ],
         "tests_to_add": [
           "abl_breaks_stealth_flag",
+          "detection_reaches_eight_metres_in_front_and_two_behind",
+          "stealth_levels_shrink_detection_to_a_metre",
+          "levels_ranks_and_detection_widen_it",
+          "leaving_stealth_takes_off_its_stealth_levels",
+          "an_enemy_notices_a_stealthed_player_only_by_detection",
           "cover_blocks_interrupt_unless_ignores_cover"
         ]
       }
@@ -2444,10 +2473,10 @@
       "title": "Stealth break gating",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 150,
-      "swtor_rule": "`ablBreaksStealth` (`26,214` occurrences) determines which abilities break stealth (`docs/census/fields-by-kind.txt`) `[UNVERIFIED]`",
-      "openhero_behavior": "`use_ability()` breaks stealth only when `def.damage > 0",
-      "impact": "See audit row.",
-      "verified_swtor_rule": false,
+      "swtor_rule": "`ablBreaksStealth` is set on 533 of 1,710 class ability records, including heals such as Kolto Probe and Diagnostic Scan and attacks such as Maul, Shiv and Snipe. Stealth openers such as Sleep Dart, Mind Trap and Mind Maze lack it. Backstab and Eviscerate, both damaging, also lack it",
+      "openhero_behavior": "Resolved in WP-2.7. `use_ability` ends stealth when the ability carries `ablBreaksStealth` or does damage (the damage part is inferred, for Backstab and Eviscerate). Leaving stealth takes off the auras that came with it",
+      "impact": "Fixed",
+      "verified_swtor_rule": true,
       "requires_ssd2": true,
       "crates": [
         "sim"
@@ -2458,7 +2487,7 @@
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D11",
@@ -2467,8 +2496,8 @@
       "title": "Cover rules and immunity",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 151,
-      "swtor_rule": "Physical cover gives directional frontal defense, portable cover gives `+20%` omni defense, cover blocks interrupts (`reddit.com/r/swtor`) `[UNVERIFIED]`",
-      "openhero_behavior": "`in_cover` grants unconditional `+200` per mille ranged defense ignoring direction and `effIgnoresCover`, blocks only `leap`/`pull`, and gives zero interrupt immunity",
+      "swtor_rule": "The game's cover effect (`abl.state.take_cover`) gives +20% ranged defense only to players with Hold Position (Agent or Smuggler), 5% less damage taken with Deployed Shields or Riot Screen, energy regeneration with Sniper's Nest or Foxhole, and full pushback resistance and an immunity (Unshakable) through talent effects. Enemies get a 20% cover defense stat instead. `effIgnoresCover` is set on 4 records, all environment hazards. Directional cover arcs are not in the data",
+      "openhero_behavior": "In progress in WP-2.7. A player kit builds the cover aura from that record with its own abilities, and taking cover puts it on. Units without it keep the old flat +20% and pushback immunity. `effIgnoresCover` removes the cover bonus and the leap and pull block. Missing: the talent-effect parts (pushback, Unshakable), directional cover and interrupt immunity",
       "impact": "Covered units get interrupted and `effIgnoresCover` has no effect",
       "verified_swtor_rule": false,
       "requires_ssd2": true,
@@ -2476,12 +2505,14 @@
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/lib.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/swtor_world/src/arsenal.rs"
       ],
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-D12",
@@ -2513,10 +2544,10 @@
       "title": "Projectile timing authority",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 153,
-      "swtor_rule": "Client projectile impact scripts align with authoritative combat hit delivery `[UNVERIFIED]`",
-      "openhero_behavior": "`sim::World::land_flights` and `ProjectileOracle::step` advance on disconnected timers",
-      "impact": "Visual `Collide` triggers can drift from sim damage and combat text",
-      "verified_swtor_rule": false,
+      "swtor_rule": "The client holds a combat event that carries a projectile's transaction until that projectile collides, then plays it (the target's hit scripts, reaction and combat text). An event that arrives before its projectile launches waits for the launch. The server's travel time reaches the visuals through the `ServerTravelTime` script binding (client event script)",
+      "openhero_behavior": "Resolved in WP-2.6. The sim still lands damage at its own flight time. A carried landing's hit scripts, body reactions, sounds and combat text wait in `HeldHits` until the matching projectile collides or times out; its result reaches the use's scripts at once",
+      "impact": "Fixed",
+      "verified_swtor_rule": true,
       "requires_ssd2": true,
       "crates": [
         "sim",
@@ -2524,14 +2555,14 @@
         "viewer_bodies"
       ],
       "files": [
-        "crates/sim/src/lib.rs",
-        "crates/viewer_bodies/src/fx/script.rs",
-        "crates/viewer_bodies/src/projectile_oracle.rs"
+        "crates/viewer_bodies/src/held_hits.rs",
+        "crates/openhero/src/combat_input.rs",
+        "crates/openhero/src/flash/flytext_ui.rs"
       ],
       "work_package_ids": [
         "WP-2.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D14",
@@ -2564,21 +2595,22 @@
       "title": "Focus target keybind",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 155,
-      "swtor_rule": "Classic `SWTOR` binds `F1` to Target Self, `F2` to Party Member 1, and `Alt+F` to Focus Target `[UNVERIFIED]`",
-      "openhero_behavior": "`Profile::keyboard_mouse` binds `F1` to `Action::TargetSelf` and `F2` to `Action::FocusTarget`",
-      "impact": "Players pressing `F2` toggle focus target instead of party slot targeting",
-      "verified_swtor_rule": false,
+      "swtor_rule": "The game's default bindings (`sysDefaultBinding1` in the input binding registry) put `TargetSelf` on `F1`, `TargetGroupMember1` to `TargetGroupMember4` on `F2` to `F5`, `SwapFocusAndPrimaryTarget` on `ALT+F`, `AssistFocusTarget` on `CTRL+F` and `FocusTargetOverride` on `END`",
+      "openhero_behavior": "Resolved in WP-2.5. `Profile::keyboard_mouse` binds `F1` to `Action::TargetSelf` and `Alt+KeyF` to `Action::FocusTarget`, which swaps the focus and primary targets. `F2` is unbound until OpenHero has groups. The mapper reads Ctrl and Alt chords on keys",
+      "impact": "Fixed",
+      "verified_swtor_rule": true,
       "requires_ssd2": true,
       "crates": [
         "input"
       ],
       "files": [
-        "crates/input/src/lib.rs"
+        "crates/input/src/lib.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M01",
@@ -2666,8 +2698,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 162,
       "swtor_rule": "`docs/census/fields-by-kind.txt` counts `ablCanCastWhileMoving` (`412`), `ablRequiresGroundedCaster` (`17`), `ablUseableWhileStunned` (`427`), and `ablUseableWhileSilenced` (`469`), yet none are parsed in `crates/swtor_world/src/abilities.rs` or honored in `sim::World::check_ready` (`crates/sim/src/lib.rs`).",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 162).",
-      "impact": "Missing feature in ability execution.",
+      "openhero_behavior": "Resolved in WP-1.5 and WP-2.5. The four flags are decoded. `check_ready` refuses a non-exempt ability while its user is stunned, staggered, knocked down or silenced, and refuses a grounded-caster ability while its user is airborne. A cast or channel with `ablCanCastWhileMoving` goes on while its user moves or jumps",
+      "impact": "Fixed",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -2676,13 +2708,15 @@
       ],
       "files": [
         "crates/sim/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs"
+        "crates/fmt_swtor/src/gom/known.rs",
+        "crates/swtor_world/src/combat.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "work_package_ids": [
         "WP-1.5",
         "WP-2.5"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-M05",
@@ -2740,8 +2774,8 @@
       "title": "Stealth tier, stealth detection, and AoE unstealth probing",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 165,
-      "swtor_rule": "`sim::Unit` tracks only a boolean `stealthed` (`crates/sim/src/lib.rs`), lacking stealth level buffs, enemy detection radius checks, vanish combat-exit immunity, and `ablBreaksStealth` flag tracking.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 165).",
+      "swtor_rule": "Stealth level is stat 49 (`cbtStealthEffectiveLevel`) and detection level is stat 50. Class stealth gives 15, the vanishes give 100, talents give 2 to 10, and detection talents give 1 to 5. The global combat values hold the detection constants (`dcvStealthBaseDetect` 100, falloffs 6.25, 20 and 25 per metre front, side and back, 5 per level of difference, stealth level and detection level, -15 weak, +15 strong, boss and player, +500 within 1 m, thresholds 50 for enemies and 25 for players, checks every 0.2 to 0.5 s)",
+      "openhero_behavior": "In progress in WP-2.7. `sim::stealth` scores detection from those constants (how they combine is inferred), with facing quadrants, rank, level and stat levels, and the AI uses it in place of the old half-aggro-radius rule. Missing: the check interval and suspicion stages, and the class stealth's own 15 levels, which the aura builder gates on a vanish-only sub-effect condition",
       "impact": "Missing feature in ability execution.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -2749,12 +2783,14 @@
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/stealth.rs",
+        "crates/sim/src/ai.rs",
+        "crates/swtor_world/src/auras.rs"
       ],
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M08",
@@ -2763,21 +2799,24 @@
       "title": "Silence crowd control and modal toggle groups",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 166,
-      "swtor_rule": "`sim::Unit` implements `staggered_until` and `stunned_until` (`crates/sim/src/lib.rs`), but lacks a silence lockout state and `ablModalGroup` (`1,491` occurrences in `docs/census/fields-by-kind.txt`) mutual exclusion.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 166).",
-      "impact": "Missing feature in ability execution.",
+      "swtor_rule": "Silence (`effAction_Silence`, action 162) refuses every ability that lacks `ablUseableWhileSilenced`, whatever its attack type (the client's ability-use check script returns `effResultCasterSilenced`). Abilities sharing an `ablModalGroup` value are toggles with one active per user: every Guard shares one group, each class stealth has its own, mounts share one, and the location markers share one",
+      "openhero_behavior": "Resolved in WP-2.5. `AuraDef::silence` comes from effect action 162, `World::silenced` gates `check_ready`, and a silence breaks a non-exempt cast. `AbilityFlags::modal_group` comes from `ablModalGroup`, and `World::switch_modal` takes off the other members' effects and toggles the same ability off on a second use, with no cast bar",
+      "impact": "Fixed",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/lib.rs",
+        "crates/sim/src/aura.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/fmt_swtor/src/gom/known.rs"
       ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M09",
@@ -3288,7 +3327,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 274,
       "swtor_rule": "NPC defense, resist, armor, and crit scale with NPC type and level while `cbtShieldPerLevel` holds shield tiers",
-      "openhero_behavior": "`armory.rs` copies `tables.shield.first()` `melee_chance` and `force_chance` (`5%`) into `unit.stats.defence` and `unit.stats.resist`, leaving `crit: 50`, `surge: 500`, `accuracy: 1000`, and `shield: 0` static. `arm_area_enemies` (`3135`) and `arm_foes` (`3810`) assign `unit.stats.armour = spec.fight.armour` (or `fight.armour`) from `NPC_ARMOUR_WEIGHT` (`Medium`, quality `3`), whereas `spawn_enemy` (`2867\u20132886`) never assigns armor and leaves `unit.stats.armour` at `0` from `Unit::new`.",
+      "openhero_behavior": "`armory.rs` copies `tables.shield.first()` `melee_chance` and `force_chance` (`5%`) into `unit.stats.defence` and `unit.stats.resist`, leaving `crit: 50`, `surge: 500`, `accuracy: 1000`, and `shield: 0` static. `arm_area_enemies` (`3135`) and `arm_foes` (`3810`) assign `unit.stats.armour = spec.fight.armour` (or `fight.armour`) from `NPC_ARMOUR_WEIGHT` (`Medium`, quality `3`), whereas `spawn_enemy` (`2867–2886`) never assigns armor and leaves `unit.stats.armour` at `0` from `Unit::new`.",
       "impact": "Bosses lack `10%` PvE defense, shielded NPCs never shield, area/armory enemies share medium armor, and dynamically spawned enemies have `0` armor",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -3511,7 +3550,7 @@
       "title": "Tactical Items and Legendary Implants",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 287,
-      "swtor_rule": "Level 75\u201380 tactical slot (`EQUIP_SLOT_TACTICAL`, slot `15` in `getsPlayerEquipmentSlotInfo`) and Legendary Implant set-bonus passive effects are not read or evaluated in combat.",
+      "swtor_rule": "Level 75–80 tactical slot (`EQUIP_SLOT_TACTICAL`, slot `15` in `getsPlayerEquipmentSlotInfo`) and Legendary Implant set-bonus passive effects are not read or evaluated in combat.",
       "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-STATS-AND-MATH.md line 287).",
       "impact": "Missing feature in stats and math.",
       "verified_swtor_rule": true,
@@ -3816,7 +3855,7 @@
       "title": "Exact Player Base Health Curve and Class/Discipline Endurance Multipliers `[UNVERIFIED]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 305,
-      "swtor_rule": "Exact server base health values at levels `1..80` (excluding `39,695` measured at level 75) and per-discipline tank Endurance bonuses (`+3%`\u2013`+5%`) are unverified.",
+      "swtor_rule": "Exact server base health values at levels `1..80` (excluding `39,695` measured at level 75) and per-discipline tank Endurance bonuses (`+3%`–`+5%`) are unverified.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 305).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,
@@ -4402,19 +4441,23 @@
       "title": "Silence / pacify and ability lockout crowd control",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 147,
-      "swtor_rule": "Aside from single-ability interrupt lockouts (`Caster::locked`), `sim::Unit` and `sim::aura::AuraDef` do not model silence (blocking Force/tech casts) or pacify/disarm effects, nor do they check `ablUseableWhileSilenced`.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-AURAS-AND-CC.md line 147).",
+      "swtor_rule": "Silence refuses every ability without `ablUseableWhileSilenced`, not only Force and tech attacks (client ability-use check script). Pacify and disarm effects have not been located in the game data",
+      "openhero_behavior": "Silence is implemented in WP-2.5 (see `AE-M08`). Pacify and disarm are not modelled, and whether a silence fills Resolve is unknown, so it does not",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
         "sim"
       ],
-      "files": [],
+      "files": [
+        "crates/sim/src/aura.rs",
+        "crates/sim/src/lib.rs",
+        "crates/swtor_world/src/auras.rs"
+      ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-M05",
@@ -6656,7 +6699,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 199,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 199.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (`flash_feed`, lines 116\u2013120 and 237\u2013241). `player_resource_style` maps `Resource::Energy => 2.0` and `Resource::Focus => 3.0`, whereas `crates/flash_hud/src/hsl_enums.rs` and `ui-hud-as2-spec.json` define `2` as `ENERGY_STYLE_FOCUS`, `3` as `ENERGY_STYLE_RAGE`, and `4` as `ENERGY_STYLE_ENERGY`. In addition, the target unit frame in `flash_feed` hardcodes `resource_style` to `2.0` regardless of target archetype, whereas SWTOR matches each unit's resource type (and `5..9` for Heat and Trooper Ammo variants).",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (`flash_feed`, lines 116–120 and 237–241). `player_resource_style` maps `Resource::Energy => 2.0` and `Resource::Focus => 3.0`, whereas `crates/flash_hud/src/hsl_enums.rs` and `ui-hud-as2-spec.json` define `2` as `ENERGY_STYLE_FOCUS`, `3` as `ENERGY_STYLE_RAGE`, and `4` as `ENERGY_STYLE_ENERGY`. In addition, the target unit frame in `flash_feed` hardcodes `resource_style` to `2.0` regardless of target archetype, whereas SWTOR matches each unit's resource type (and `5..9` for Heat and Trooper Ammo variants).",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6681,7 +6724,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 200,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 200.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` and `crates/openhero/src/flash/sync.rs` (lines 341\u2013349). Quickslot construction sets `cooldown_charge = 0.0`, `range_min = 0.0`, `is_passive = false`, `is_modal = false`, `is_auto_cast = false`, `isInUse = false`, `timerChargeID = 0.0`, `quantity = 0.0`, `maxQuantity = 0.0`, `rank = 1.0`, and `isAutoCastOn = false`. In addition, `BarCache` passes fixed `sim::GCD` rather than alacrity-scaled global cooldown duration, and `getsAbilityGlobalCooldownDuration` and `getsAbilityCooldownChargeDuration` return static or zeroed charge values. Minimum ability ranges, including the `10 m` minimum distance on Sniper Ambush and Force Leap abilities, cannot trigger minimum-range quickslot tinting while `range_min` is forced to `0.0`.",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` and `crates/openhero/src/flash/sync.rs` (lines 341–349). Quickslot construction sets `cooldown_charge = 0.0`, `range_min = 0.0`, `is_passive = false`, `is_modal = false`, `is_auto_cast = false`, `isInUse = false`, `timerChargeID = 0.0`, `quantity = 0.0`, `maxQuantity = 0.0`, `rank = 1.0`, and `isAutoCastOn = false`. In addition, `BarCache` passes fixed `sim::GCD` rather than alacrity-scaled global cooldown duration, and `getsAbilityGlobalCooldownDuration` and `getsAbilityCooldownChargeDuration` return static or zeroed charge values. Minimum ability ranges, including the `10 m` minimum distance on Sniper Ambush and Force Leap abilities, cannot trigger minimum-range quickslot tinting while `range_min` is forced to `0.0`.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6729,7 +6772,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 202,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 202.",
-      "openhero_behavior": "in `crates/openhero/src/flash/death_window.rs` and `crates/openhero/src/hud_bridge.rs` (`build_hud`, lines 763\u2013767). Both `show_death_window` (`MEDCENTER` and `HERE` flags) and Bevy fallback `hud::Defeat` advertise both revive choices unconditionally as `enabled = true`, ignoring `sim::defeat::Defeat::wait` (`RETURN_MS = 5000`), field-revive cooldowns, Medical Probe charges, and escalation lockouts present in `bwaui_deathwindow.gfx`.",
+      "openhero_behavior": "in `crates/openhero/src/flash/death_window.rs` and `crates/openhero/src/hud_bridge.rs` (`build_hud`, lines 763–767). Both `show_death_window` (`MEDCENTER` and `HERE` flags) and Bevy fallback `hud::Defeat` advertise both revive choices unconditionally as `enabled = true`, ignoring `sim::defeat::Defeat::wait` (`RETURN_MS = 5000`), field-revive cooldowns, Medical Probe charges, and escalation lockouts present in `bwaui_deathwindow.gfx`.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6754,7 +6797,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 203,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 203.",
-      "openhero_behavior": "in `crates/openhero/src/combat_input.rs` (lines 1322, 1351, 3478) and `crates/openhero/src/hud_bridge.rs` (lines 695\u2013701). `Event::Refused` maps into quickslot coloring (`hud::SlotState::Cooling`, `Unaffordable`, `OutOfRange`, `Gcd`) on the Bevy HUD and appends the formatted refusal reason to `g.log` (`hud::Model::log`). Because `g.log` belongs to `Kind::Combat` and is hidden when `g.flash_hud` is active, Flash HUD users receive neither SWTOR's red center-screen refusal banner nor a refusal audio cue.",
+      "openhero_behavior": "in `crates/openhero/src/combat_input.rs` (lines 1322, 1351, 3478) and `crates/openhero/src/hud_bridge.rs` (lines 695–701). `Event::Refused` maps into quickslot coloring (`hud::SlotState::Cooling`, `Unaffordable`, `OutOfRange`, `Gcd`) on the Bevy HUD and appends the formatted refusal reason to `g.log` (`hud::Model::log`). Because `g.log` belongs to `Kind::Combat` and is hidden when `g.flash_hud` is active, Flash HUD users receive neither SWTOR's red center-screen refusal banner nor a refusal audio cue.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6826,7 +6869,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 206,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 206.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (lines 253\u2013259) and `crates/openhero/src/flash/sync.rs`. Hostile NPCs populate the subtitle string `\"Enemy\"` while friendly NPCs leave the class string empty rather than displaying species, archetype, or vendor/trainer titles.",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (lines 253–259) and `crates/openhero/src/flash/sync.rs`. Hostile NPCs populate the subtitle string `\"Enemy\"` while friendly NPCs leave the class string empty rather than displaying species, archetype, or vendor/trainer titles.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6901,7 +6944,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 209,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 209.",
-      "openhero_behavior": "in `crates/openhero/src/armory.rs` (`play_fx_sounds` and `play_combat_sounds`) and `crates/viewer_bodies/src/fx/graph.rs` (lines 2517\u20132520). `FxSoundQueue` truncates queued events above `64` in FIFO order, and Bevy sound spawning caps total concurrent playback at `MOST_SOUNDS = 24` without priority classes (player weapon vs distant NPC foley) or dynamic Wwise voice-stealing priorities.",
+      "openhero_behavior": "in `crates/openhero/src/armory.rs` (`play_fx_sounds` and `play_combat_sounds`) and `crates/viewer_bodies/src/fx/graph.rs` (lines 2517–2520). `FxSoundQueue` truncates queued events above `64` in FIFO order, and Bevy sound spawning caps total concurrent playback at `MOST_SOUNDS = 24` without priority classes (player weapon vs distant NPC foley) or dynamic Wwise voice-stealing priorities.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,

@@ -442,7 +442,10 @@ pub fn plan(a: &Ability) -> Plan {
             }
             if matches!(
                 action.kind,
-                known::ACTION_STUN | effect::ACTION_IMMOBILIZE | known::ACTION_MOVEMENT_SPEED
+                known::ACTION_STUN
+                    | effect::ACTION_IMMOBILIZE
+                    | effect::ACTION_SILENCE
+                    | known::ACTION_MOVEMENT_SPEED
             ) {
                 out.controls = true;
             }
@@ -675,6 +678,8 @@ pub fn stat_of(id: i64) -> Option<Stat> {
         44 => Stat::HealingTaken,
         46 => Stat::DamageTaken,
         48 => Stat::Armour,
+        49 => Stat::StealthLevel,
+        50 => Stat::DetectionLevel,
         79 => Stat::DamageDone,
         81 => Stat::Threat,
         83 => Stat::HealingDone,
@@ -1425,6 +1430,10 @@ impl Build<'_> {
                             .map_or(sim::aura::Knockdown::Never, sim::aura::Knockdown::from_gom);
                     }
                     effect::ACTION_IMMOBILIZE if immediate(&s.triggers) => def.root = true,
+                    effect::ACTION_SILENCE if immediate(&s.triggers) => def.silence = true,
+                    known::ACTION_BECOME_STEALTHED if immediate(&s.triggers) => {
+                        def.stealth = true
+                    }
                     known::ACTION_HEAL if immediate(&s.triggers) => {
                         if let Some(p) = action.float(known::PARAM_MULTIPLIER)
                             && p > 0.0
@@ -1782,6 +1791,59 @@ pub fn passives(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Ve
         }
     }
     out
+}
+
+/// What taking cover keeps on a player while they stay in cover: the
+/// lasting record that `abl.state.take_cover` calls when its user is not
+/// yet in cover, with only the sub-effects the player's own abilities and
+/// talents switch on (`HasAbility`). The game gives +20% ranged defense
+/// only with Hold Position (Agent and Smuggler), 5% less damage taken
+/// with Deployed Shields or Riot Screen, and full pushback resistance
+/// with a talent's effect. Sub-effects that depend on the moment
+/// (`IsNotPlayer`, `HasEffect`) are left out, because they are an enemy's
+/// or a talent proc's. `None` when the record cannot be found.
+pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
+    let records = &a.effect_records;
+    let take = records
+        .iter()
+        .flat_map(|(_, _, r)| r.subs.iter())
+        .find(|s| {
+            s.actions.iter().any(|x| x.kind == effect::ACTION_TAKE_COVER)
+                && s.conditions.contains(&effect::COND_IS_NOT_IN_COVER)
+        })?;
+    let called: Vec<i64> = take
+        .actions
+        .iter()
+        .filter_map(|x| Call::of(take, x))
+        .map(|c| c.effect)
+        .collect();
+    let (_, name, r) = records.iter().find(|(n, _, r)| {
+        called.contains(n)
+            && r.actions()
+                .any(|(_, x)| x.kind == known::ACTION_STAT_MODIFIER)
+    })?;
+    let mut def = AuraDef::new(play::rotation::ability(name), sim::aura::PERMANENT);
+    def.from = a.id;
+    def.cover = true;
+    def.positive = true;
+    for (s, gate) in r.subs.iter().zip(gates_with(&r.subs, &a.known_abilities, Some(a))) {
+        if gate != Gate::Always {
+            continue;
+        }
+        for x in &s.actions {
+            if x.kind != known::ACTION_STAT_MODIFIER {
+                continue;
+            }
+            let (Some(stat), Some(amount)) = (
+                x.int(known::PARAM_STAT_ID).and_then(stat_of),
+                x.float(known::PARAM_AMOUNT).filter(|v| *v != 0.0),
+            ) else {
+                continue;
+            };
+            def.stats.push((stat, per_mille(amount)));
+        }
+    }
+    Some(def)
 }
 
 /// What a character's talents change in its abilities' numbers, as one

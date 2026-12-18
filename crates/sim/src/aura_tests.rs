@@ -1375,3 +1375,127 @@ fn tank_stance_threat_multiplier_no_double_count() {
     use_(&mut w, ME, "t.hit");
     assert_eq!(threat(&w) - plain, 30_000, "three times, not more");
 }
+
+#[test]
+fn silence_blocks_non_exempt_abilities() {
+    let mut hush = AuraDef::new(ability("t.hush"), 2_000);
+    hush.silence = true;
+    let mut barrier = strike("t.barrier", 0, vec![]);
+    barrier.flags.useable_while_silenced = true;
+    let mut cast = strike("t.cast", 100, vec![]);
+    cast.activation = Some(Activation::Cast { ms: 1_500 });
+    let mut w = world(vec![
+        strike("t.hush_it", 0, vec![on_target(hush)]),
+        strike("t.poke", 100, vec![]),
+        barrier,
+        cast,
+    ]);
+    // A silence breaks a cast under way.
+    use_(&mut w, FOE, "t.cast");
+    assert!(w.unit(FOE).unwrap().caster.activating.is_some());
+    let events = use_(&mut w, ME, "t.hush_it");
+    assert!(events.iter().any(|e| matches!(e, Event::Silenced { who, .. } if *who == FOE)));
+    assert!(events.iter().any(|e| matches!(e, Event::CastBroken { by, .. } if *by == FOE)));
+    assert_eq!(w.check(FOE, ability("t.poke"), Some(ME)), Err(Refusal::Silenced));
+    assert!(w.check(FOE, ability("t.barrier"), Some(ME)).is_ok());
+    run(&mut w, 2_000);
+    assert!(w.check(FOE, ability("t.poke"), Some(ME)).is_ok(), "the silence ran out");
+}
+
+#[test]
+fn a_grounded_ability_waits_for_the_ground() {
+    let mut kick = strike("t.kick", 100, vec![]);
+    kick.flags.requires_grounded = true;
+    let mut w = world(vec![kick, strike("t.poke", 100, vec![])]);
+    w.unit_mut(ME).unwrap().airborne = true;
+    assert_eq!(w.check(ME, ability("t.kick"), Some(FOE)), Err(Refusal::NotGrounded));
+    assert!(w.check(ME, ability("t.poke"), Some(FOE)).is_ok());
+    w.unit_mut(ME).unwrap().airborne = false;
+    assert!(w.check(ME, ability("t.kick"), Some(FOE)).is_ok());
+}
+
+#[test]
+fn a_modal_group_keeps_one_toggle_on() {
+    let mut a = strike("t.form_a", 0, vec![on_self(AuraDef::new(ability("t.form_a"), aura::PERMANENT))]);
+    let mut b = strike("t.form_b", 0, vec![on_self(AuraDef::new(ability("t.form_b"), aura::PERMANENT))]);
+    a.flags.modal_group = Some(7);
+    b.flags.modal_group = Some(7);
+    let mut w = world(vec![a, b]);
+    let on = |w: &World, n: &str| w.auras_on(ME).any(|x| x.def.from == ability(n));
+    use_(&mut w, ME, "t.form_a");
+    assert!(on(&w, "t.form_a"));
+    use_(&mut w, ME, "t.form_b");
+    assert!(on(&w, "t.form_b") && !on(&w, "t.form_a"), "B replaces A");
+    use_(&mut w, ME, "t.form_b");
+    assert!(!on(&w, "t.form_b") && !on(&w, "t.form_a"), "B again turns it off");
+    use_(&mut w, ME, "t.form_b");
+    assert!(on(&w, "t.form_b"), "and on again");
+}
+
+#[test]
+fn a_cast_modal_toggle_comes_off_at_once() {
+    let mut scope = strike("t.scope", 0, vec![on_self(AuraDef::new(ability("t.scope"), aura::PERMANENT))]);
+    scope.activation = Some(Activation::Cast { ms: 1_800 });
+    scope.flags.modal_group = Some(9);
+    let mut w = world(vec![scope]);
+    let on = |w: &World| w.auras_on(ME).any(|x| x.def.from == ability("t.scope"));
+    use_(&mut w, ME, "t.scope");
+    run(&mut w, 2_000);
+    assert!(on(&w), "on after its cast");
+    use_(&mut w, ME, "t.scope");
+    assert!(!on(&w), "off at once");
+    assert!(w.unit(ME).unwrap().caster.activating.is_none(), "no cast bar");
+    run(&mut w, 2_000);
+    assert!(!on(&w), "and it stays off");
+}
+
+#[test]
+fn abl_breaks_stealth_flag() {
+    let mut probe = strike("t.probe", 0, vec![]);
+    probe.flags.breaks_stealth = true;
+    let mut w = world(vec![probe, strike("t.dart", 0, vec![]), strike("t.stab", 100, vec![])]);
+    w.set_stealth(ME, true);
+    use_(&mut w, ME, "t.dart");
+    assert!(w.unit(ME).unwrap().stealthed, "an unmarked harmless ability keeps stealth");
+    use_(&mut w, ME, "t.probe");
+    assert!(!w.unit(ME).unwrap().stealthed, "a marked ability ends it, even with no damage");
+    w.set_stealth(ME, true);
+    use_(&mut w, ME, "t.stab");
+    assert!(!w.unit(ME).unwrap().stealthed, "a damaging attack ends it too");
+}
+
+#[test]
+fn leaving_stealth_takes_off_its_stealth_levels() {
+    let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
+    hide.stealth = true;
+    hide.stats.push((Stat::StealthLevel, 15_000));
+    let mut w = world(vec![]);
+    w.set_stealth(ME, true);
+    w.apply_aura(ME, ME, &hide);
+    assert_eq!(w.stealth_level(ME), 15);
+    w.set_stealth(ME, false);
+    assert_eq!(w.stealth_level(ME), 0);
+}
+
+#[test]
+fn an_enemy_notices_a_stealthed_player_only_by_detection() {
+    let mut w = world(vec![strike("t.poke", 100, vec![])]);
+    {
+        let foe = w.unit_mut(FOE).unwrap();
+        foe.target = None;
+        foe.position = [0, 400, 0];
+        foe.facing_deg = 180;
+        foe.toughness = 3;
+        foe.brain = Some(crate::ai::Brain::new([0, 400, 0], vec![ability("t.poke")], 2_000));
+    }
+    let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
+    hide.stealth = true;
+    hide.stats.push((Stat::StealthLevel, 15_000));
+    w.set_stealth(ME, true);
+    w.apply_aura(ME, ME, &hide);
+    run(&mut w, 500);
+    assert_eq!(w.unit(FOE).unwrap().target, None, "4 m away, a class stealth hides");
+    w.unit_mut(ME).unwrap().position = [0, 320, 0];
+    run(&mut w, 100);
+    assert_eq!(w.unit(FOE).unwrap().target, Some(ME), "within 1 m it is seen");
+}

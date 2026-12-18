@@ -116,6 +116,14 @@ pub fn format_event(
             unit_name(who),
             ability_name(ability)
         ),
+        Event::Silenced {
+            who, by, ability, ..
+        } => format!(
+            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Silence] ()",
+            unit_name(by),
+            unit_name(who),
+            ability_name(ability)
+        ),
         Event::KnockedDown {
             who,
             by,

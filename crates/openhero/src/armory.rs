@@ -2879,6 +2879,7 @@ pub(crate) fn spawn_enemy(
     let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
+    unit.level = level;
     unit.own_damage = own_damage(&kit);
     unit.dual_wielding = weapons.dual_wielding();
     unit.speed = 12;
@@ -3137,6 +3138,12 @@ pub(crate) fn arm_area_enemies(
                 let at = Vec3::from(spawner.position);
                 let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
                 let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, true);
+                unit.level = spec.fight.level;
+                // Where the drawn body looks (its own +z, turned to the
+                // spawner's forward); the sim's facing is 0 along its +y,
+                // which is Bevy's -z.
+                let ahead = viewer::model::npc_spawn_rotation(spawner.rotation) * Vec3::Z;
+                unit.facing_deg = (ahead.x.atan2(-ahead.z).to_degrees().round() as i32).rem_euclid(360);
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
                 unit.stats.armour = spec.fight.armour;
@@ -3788,6 +3795,15 @@ pub(crate) fn arm_player(
     }
     for passive in &kit.passives {
         g.world.apply_aura(PLAYER, PLAYER, passive);
+    }
+    // What taking cover gives this kit; a player already in cover keeps it.
+    let mut in_cover = false;
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.cover_aura = kit.cover.clone();
+        in_cover = me.in_cover;
+    }
+    if in_cover && let Some(cover) = &kit.cover {
+        g.world.apply_aura(PLAYER, PLAYER, cover);
     }
     if let Ok(mut p) = crate::hud_bridge::PROC_ABILITIES.lock() {
         *p = swtor_world::auras::proc_abilities(&kit);

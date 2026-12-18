@@ -391,7 +391,6 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     };
     let leash_sq = (leash as i64).pow(2);
     let aggro_sq = (aggro as i64).pow(2);
-    let stealth_aggro_sq = ((aggro / 2) as i64).pow(2);
     let leashed = |p: [i32; 3]| dist2(p, home) <= leash_sq;
     let is_valid_foe = |tid: EntityId| {
         w.unit(tid)
@@ -460,12 +459,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             let u = &w.units[cur as usize];
                             if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
                                 let d = dist2(u.position, position);
-                                let lim = if u.stealthed {
-                                    stealth_aggro_sq
-                                } else {
-                                    aggro_sq
-                                };
-                                if d <= lim && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
+                                if d <= aggro_sq
+                                    && w.detects(&w.units[idx], u, d)
+                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
                                     best = Some((d, u.id));
                                 }
                             }
@@ -479,17 +475,10 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         w.units
             .iter()
             .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
-            .map(|u| (dist2(u.position, position), u.stealthed, u.id))
-            .filter(|&(d, stealthed, _)| {
-                let lim = if stealthed {
-                    stealth_aggro_sq
-                } else {
-                    aggro_sq
-                };
-                d <= lim
-            })
-            .min_by_key(|&(d, _, id)| (d, id))
-            .map(|(_, _, id)| id)
+            .map(|u| (dist2(u.position, position), u))
+            .filter(|&(d, u)| d <= aggro_sq && w.detects(&w.units[idx], u, d))
+            .min_by_key(|&(d, u)| (d, u.id))
+            .map(|(_, u)| u.id)
     });
     let Some(t) = target else {
         // Nothing to fight: clear threat, go home, and heal on disengage/arrival.
@@ -581,6 +570,10 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
         return;
     };
+    // It turns to face what it fights.
+    if let Some(tp) = w.unit(t).map(|u| u.position) {
+        w.units[idx].facing_deg = facing_toward(position, tp).unwrap_or(w.units[idx].facing_deg);
+    }
     let fresh_pull = current_target != Some(t);
     if fresh_pull {
         ready_at = now + pull_delay_ms;
@@ -653,6 +646,17 @@ fn step_toward(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed:
     }
     let step = (speed as i64).min(len);
     w.move_by(id, (dx * step / len) as i32, (dy * step / len) as i32);
+    // A unit faces the way it walks.
+    if let (Some(f), Some(u)) = (facing_toward(from, to), w.unit_mut(id)) {
+        u.facing_deg = f;
+    }
+}
+
+/// The facing, in degrees (0 along +y, 90 along +x), that looks from
+/// `from` to `to`. `None` when the two are at the same spot.
+pub fn facing_toward(from: [i32; 3], to: [i32; 3]) -> Option<i32> {
+    let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
+    (dx != 0.0 || dy != 0.0).then(|| (dx.atan2(dy).to_degrees().round() as i32).rem_euclid(360))
 }
 
 #[cfg(test)]

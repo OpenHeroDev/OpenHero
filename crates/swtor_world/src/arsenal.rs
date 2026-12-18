@@ -480,6 +480,9 @@ pub struct Kit {
     /// passives keep on it for good (`crate::auras::passives`): their stat
     /// changes, changes to abilities' numbers, and procs.
     pub passives: Vec<sim::aura::AuraDef>,
+    /// What taking cover keeps on the character while it stays in cover
+    /// (`crate::auras::cover_aura`), with its talents and abilities.
+    pub cover: Option<sim::aura::AuraDef>,
     /// The ability each passive aura after the talents' comes from, in
     /// order, for reports.
     pub passive_sources: Vec<String>,
@@ -682,6 +685,17 @@ pub fn player_kit(
     let known: std::sync::Arc<std::collections::BTreeSet<u64>> = std::sync::Arc::new(known_set);
     for (a, _) in &mut read {
         a.known_abilities = known.clone();
+    }
+    // Taking cover is one shared ability; its effects depend on what the
+    // character knows.
+    const TAKE_COVER: &str = "abl.state.take_cover";
+    match source.fields_by_name(TAKE_COVER) {
+        Ok(fields) => {
+            let mut cover = crate::abilities::Ability::from_record(TAKE_COVER, &fields).with_effects(source);
+            cover.known_abilities = known.clone();
+            out.cover = crate::auras::cover_aura(&cover);
+        }
+        Err(error) => out.problems.push(format!("{TAKE_COVER}: {error}")),
     }
     // What its talents change in its abilities' numbers.
     if let Some((a, _)) = read.first() {

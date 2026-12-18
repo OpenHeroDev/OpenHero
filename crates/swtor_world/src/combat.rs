@@ -1084,8 +1084,10 @@ pub fn definition(
         useable_while_stunned: n.useable_while_stunned,
         useable_while_silenced: n.useable_while_silenced,
         breaks_stealth: n.breaks_stealth,
+        modal_group: n.modal_group,
         requires_line_of_sight: n.line_of_sight_checked,
         uses_pushback: n.uses_spell_pushback,
+        ignores_cover: a.effect_records.iter().any(|(_, _, r)| r.ignores_cover),
     };
     // Every timer id but its own: the ones it shares with other abilities.
     def.shared_timers = n

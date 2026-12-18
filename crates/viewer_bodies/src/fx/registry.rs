@@ -203,6 +203,23 @@ pub struct FxCue {
     /// (`effResult`: 1 hit, 3 resisted, 31 parried, 32 critical hit and so
     /// on), or `None` for a use cue.
     pub result: Option<i64>,
+    /// Which part of a hit the cue carries. A use cue carries
+    /// [`HitPart::Whole`].
+    pub part: HitPart,
+}
+
+/// The two parts of a hit cue. A hit carried by a projectile gives its
+/// result to the scripts of its use at once, and starts its own hit scripts
+/// only when the projectile lands (see [`crate::held_hits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HitPart {
+    /// The result and the hit scripts together.
+    #[default]
+    Whole,
+    /// Only the result, for the scripts of the use.
+    Result,
+    /// Only the hit scripts.
+    Effects,
 }
 
 static ABILITY_SCRIPTS: std::sync::Mutex<
@@ -237,6 +254,18 @@ pub(super) fn ability_scripts(
         .and_then(|m| m.get(&id))
         .cloned()
         .unwrap_or_default()
+}
+
+/// Whether a use of `id` launches a projectile from its own appearance
+/// scripts: a `PlayProjectile` step with a speed or a constant flight time.
+pub fn ability_launches_projectile(id: AbilityId) -> bool {
+    ability_scripts(id).iter().any(|p| {
+        p.start == swtor_world::appearance_script::Start::Use
+            && p.script
+                .effects
+                .iter()
+                .any(|e| e.projectile_speed.is_some() || e.projectile_constant_time.is_some())
+    })
 }
 
 /// Animation notes the bodies reached this frame, by body.

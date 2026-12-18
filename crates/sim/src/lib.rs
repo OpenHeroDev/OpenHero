@@ -32,6 +32,7 @@ pub mod pop;
 pub mod quests;
 pub mod reaction;
 pub mod resolve;
+pub mod stealth;
 pub mod tuning;
 
 pub use pop::{Alignment, PopArchetype, PopBehavior};
@@ -476,6 +477,13 @@ pub struct AbilityFlags {
     /// Damage its user takes pushes its cast back
     /// (`ablUsesSpellPushback`).
     pub uses_pushback: bool,
+    /// Abilities with the same group are toggles, and only one of them is
+    /// on for a user at a time (`ablModalGroup`).
+    pub modal_group: Option<i64>,
+    /// One of its effects ignores cover (`effIgnoresCover`): a target in
+    /// cover gets no cover defense against it and can be leapt to or
+    /// pulled.
+    pub ignores_cover: bool,
 }
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
@@ -658,6 +666,17 @@ pub struct Unit {
     pub staggerable: bool,
     /// A stun holds the unit still and silent until this time.
     pub stunned_until: Ms,
+    /// The unit is in the air: jumping, falling or leaping. The viewer sets
+    /// it for the player each step, from the player's movement.
+    pub airborne: bool,
+    /// Its level, for stealth detection. 0 means unknown, and counts as
+    /// the same level as anyone.
+    pub level: u8,
+    /// What taking cover puts on it, from the game's cover effect as its
+    /// talents and abilities switch it on (`swtor_world::auras::cover_aura`).
+    /// `None` falls back to the old flat rule: +20% ranged defense and no
+    /// cast pushback in cover.
+    pub cover_aura: Option<aura::AuraDef>,
     /// A knockdown holds the unit prone until this time.
     pub knocked_down_until: Ms,
     /// A slow: the percentage of normal speed, and when it ends.
@@ -748,6 +767,9 @@ impl Unit {
             stagger_immune_until: 0,
             staggerable: true,
             stunned_until: 0,
+            airborne: false,
+            level: 0,
+            cover_aura: None,
             knocked_down_until: 0,
             slowed: (100, 0),
             guarded: None,
@@ -849,6 +871,10 @@ pub enum Refusal {
     Cost,
     Staggered,
     Blocking,
+    /// Its user is silenced, and the ability is not usable while silenced.
+    Silenced,
+    /// Its user is in the air, and the ability needs them on the ground.
+    NotGrounded,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -924,6 +950,14 @@ pub enum Event {
     },
     /// A stun landed: `who` cannot act or move until `until`.
     Stunned {
+        who: EntityId,
+        by: EntityId,
+        ability: AbilityId,
+        until: Ms,
+    },
+    /// A silence landed: `who` cannot use abilities that are not usable
+    /// while silenced until `until`, or until the silence is removed.
+    Silenced {
         who: EntityId,
         by: EntityId,
         ability: AbilityId,
@@ -1537,7 +1571,31 @@ impl World {
         }
         u.in_cover = !u.in_cover;
         let in_cover = u.in_cover;
+        self.cover_changed(who, in_cover);
+    }
+
+    /// Tells the world `who` entered or left cover: the event, and the
+    /// unit's cover aura put on or taken off.
+    fn cover_changed(&mut self, who: EntityId, in_cover: bool) {
         self.events.push(Event::CoverChanged { who, in_cover });
+        if in_cover {
+            if let Some(def) = self.unit(who).and_then(|u| u.cover_aura.clone()) {
+                self.apply_aura(who, who, &def);
+            }
+            return;
+        }
+        let now = self.now;
+        let mut cut = false;
+        for a in &mut self.auras {
+            if a.target == who && a.def.cover && a.ends > now {
+                a.ends = now;
+                a.cut = true;
+                cut = true;
+            }
+        }
+        if cut {
+            self.expire_auras(now);
+        }
     }
 
     /// Sets stealth state on `who`, emitting `Event::StealthChanged` on change.
@@ -1546,6 +1604,22 @@ impl World {
         if u.stealthed != stealthed {
             u.stealthed = stealthed;
             self.events.push(Event::StealthChanged { who, stealthed });
+            // Leaving stealth takes off the effects that came with it,
+            // such as the stealth levels a class stealth grants.
+            if !stealthed {
+                let now = self.now;
+                let mut cut = false;
+                for a in &mut self.auras {
+                    if a.target == who && a.def.stealth && a.ends > now {
+                        a.ends = now;
+                        a.cut = true;
+                        cut = true;
+                    }
+                }
+                if cut {
+                    self.expire_auras(now);
+                }
+            }
         }
     }
 
@@ -1961,10 +2035,13 @@ impl World {
             }
             Intent::Jump => {
                 // Jumping cancels any active cast or channel, and releases the
-                // remaining GCD when breaking a channel (matching SWTOR).
+                // remaining GCD when breaking a channel (matching SWTOR). A
+                // cast that goes on while its user moves goes on through a
+                // jump too (inferred).
                 let now = self.now;
                 let mut exited_cover = false;
                 let mut broken_id = None;
+                let keeps_going = self.casts_while_moving(who);
                 if let Some(u) = self.unit_mut(who) {
                     if u.in_cover {
                         u.in_cover = false;
@@ -1974,8 +2051,9 @@ impl World {
                         u.caster.activating.map(|a| a.activation),
                         Some(Activation::Channel { .. })
                     );
-                    if let Some(CastEvent::Broken { ability, .. }) =
-                        u.caster.break_off(now, combat::Break::Moved)
+                    if !keeps_going
+                        && let Some(CastEvent::Broken { ability, .. }) =
+                            u.caster.break_off(now, combat::Break::Moved)
                     {
                         u.cast_origin = None;
                         u.cast_ground = None;
@@ -1987,10 +2065,7 @@ impl World {
                     }
                 }
                 if exited_cover {
-                    self.events.push(Event::CoverChanged {
-                        who,
-                        in_cover: false,
-                    });
+                    self.cover_changed(who, false);
                 }
                 if let Some(ability) = broken_id {
                     self.events.push(Event::CastBroken { by: who, ability });
@@ -2007,6 +2082,9 @@ impl World {
         let mut exited_cover = false;
         let mut broken_id = None;
         let mut moved = false;
+        // A cast or channel of an ability with `ablCanCastWhileMoving` goes
+        // on while its user moves.
+        let keeps_going = self.casts_while_moving(who);
         if let Some(u) = self.unit_mut(who)
             && (dx, dy) != (0, 0)
             && u.alive()
@@ -2020,10 +2098,11 @@ impl World {
                 u.in_cover = false;
                 exited_cover = true;
             }
-            let exceeded_tolerance = u.cast_origin.is_none_or(|orig| {
-                let d2 = dist2(u.position, orig);
-                d2 > i64::from(CHANNEL_MOVE_TOLERANCE_CM).pow(2)
-            });
+            let exceeded_tolerance = !keeps_going
+                && u.cast_origin.is_none_or(|orig| {
+                    let d2 = dist2(u.position, orig);
+                    d2 > i64::from(CHANNEL_MOVE_TOLERANCE_CM).pow(2)
+                });
             if exceeded_tolerance {
                 let was_channel = matches!(
                     u.caster.activating.map(|a| a.activation),
@@ -2043,10 +2122,7 @@ impl World {
             }
         }
         if exited_cover {
-            self.events.push(Event::CoverChanged {
-                who,
-                in_cover: false,
-            });
+            self.cover_changed(who, false);
         }
         if let Some(ability) = broken_id {
             self.events.push(Event::CastBroken { by: who, ability });
@@ -2062,6 +2138,54 @@ impl World {
         }
     }
 
+    /// Abilities that share a modal group (`ablModalGroup`) are toggles,
+    /// and only one of them is on for a user at a time. Using one takes off
+    /// the lasting effects `who` put on with the others. Using it again on
+    /// the unit that already carries its effects takes them off instead,
+    /// and the use puts nothing on: `true` then. Every Guard shares one
+    /// group, each class's stealth has its own, and so do the location
+    /// markers (Phase Walk, Hololocate, High Noon).
+    fn switch_modal(&mut self, who: EntityId, def: &AbilityDef, target: Option<EntityId>) -> bool {
+        let Some(group) = def.flags.modal_group else {
+            return false;
+        };
+        let members: Vec<AbilityId> = self
+            .abilities
+            .iter()
+            .filter(|d| d.flags.modal_group == Some(group))
+            .map(|d| d.id)
+            .collect();
+        let now = self.now;
+        let on = |u: &aura::AuraUse| if u.on_self { who } else { target.unwrap_or(who) };
+        let again = self.auras.iter().any(|a| {
+            a.source == who
+                && a.ends > now
+                && a.def.from == def.id
+                && def.auras.iter().any(|u| u.aura.id == a.def.id && a.target == on(u))
+        });
+        let mut cut = false;
+        for a in &mut self.auras {
+            if a.source == who && a.ends > now && members.contains(&a.def.from) {
+                a.ends = now;
+                a.cut = true;
+                cut = true;
+            }
+        }
+        if cut {
+            self.expire_auras(now);
+        }
+        again
+    }
+
+    /// Whether `who` is casting or channelling an ability that goes on
+    /// while its user moves (`ablCanCastWhileMoving`).
+    pub fn casts_while_moving(&self, who: EntityId) -> bool {
+        self.unit(who)
+            .and_then(|u| u.caster.activating)
+            .and_then(|a| self.abilities.get(a.ability as usize))
+            .is_some_and(|d| d.flags.cast_while_moving)
+    }
+
     /// Whether `who` could use `ability` at all now, wherever it is aimed.
     pub fn check_ready(&self, who: EntityId, ability: AbilityId) -> Result<(), Refusal> {
         let u = self.unit(who).ok_or(Refusal::Dead)?;
@@ -2071,6 +2195,14 @@ impl World {
         let def = self.ability(ability).ok_or(Refusal::UnknownAbility)?;
         if u.staggered(self.now) && !def.flags.useable_while_stunned {
             return Err(Refusal::Staggered);
+        }
+        // The client refuses every ability of a silenced user except those
+        // marked usable while silenced, whatever kind of attack it is.
+        if !def.flags.useable_while_silenced && self.silenced(who) {
+            return Err(Refusal::Silenced);
+        }
+        if def.flags.requires_grounded && u.airborne {
+            return Err(Refusal::NotGrounded);
         }
         if u.blocking {
             return Err(Refusal::Blocking);
@@ -2168,7 +2300,7 @@ impl World {
             if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
                 return Err(Refusal::TooClose);
             }
-            if (def.leap || def.pull) && t.in_cover {
+            if (def.leap || def.pull) && t.in_cover && !def.flags.ignores_cover {
                 return Err(Refusal::TargetInCover);
             }
             if t.id != who && !self.target_in_arc(u, t, def) {
@@ -2414,6 +2546,12 @@ impl World {
                 .map(|(j, _)| j as u32)
                 .collect()
         };
+        // A modal toggle used again comes off at once, with no cast bar
+        // (inferred: macrobinoculars and mounts end on a second use).
+        let toggled_off = self.switch_modal(who, &def, target);
+        if toggled_off {
+            def.activation = None;
+        }
         let u = self.unit_mut(who).unwrap();
         // Alacrity does not shorten an ability that ignores it
         // (`ablIgnoreAlacrity`: the 15 second rests, Force Barrier).
@@ -2477,8 +2615,11 @@ impl World {
         if def.stealth {
             let next = !self.unit(who).is_some_and(|u| u.stealthed);
             self.set_stealth(who, next);
-        } else if def.damage > 0 || def.taunt || def.stun > 0 {
-            // Offensive abilities break stealth immediately.
+        } else if def.flags.breaks_stealth || def.damage > 0 {
+            // An ability marked `ablBreaksStealth` ends its user's stealth
+            // when used, whether it harms or heals. So does any damaging
+            // attack, though Backstab and Eviscerate lack the mark
+            // (inferred).
             self.set_stealth(who, false);
         }
         if let Some(g) = def.guard
@@ -2492,7 +2633,7 @@ impl World {
                 until,
             });
         }
-        if def.activation.is_none() {
+        if def.activation.is_none() && !toggled_off {
             self.launch(who, &def, target, ground_cm);
         }
         if let Some(until) = cast_until
@@ -2531,7 +2672,11 @@ impl World {
             .abilities
             .get(act.ability as usize)
             .is_some_and(|d| d.flags.uses_pushback);
-        if !matches!(act.activation, Activation::Cast { .. }) || !flagged || u.in_cover {
+        // Cover stops pushback only by the old flat rule; a unit with the
+        // game's cover aura gets the pushback stat from it when its talent
+        // grants it.
+        let cover_stops = u.in_cover && u.cover_aura.is_none();
+        if !matches!(act.activation, Activation::Cast { .. }) || !flagged || cover_stops {
             return;
         }
         let push = (CAST_PUSHBACK_MS * (1_000 - resist) as Ms / 1_000)
@@ -3386,7 +3531,11 @@ impl World {
             .and_then(|u| u.guarded)
             .filter(|(_, until)| now < *until)
             .map(|(g, _)| g);
-        let target_in_cover = self.unit(t).is_some_and(|u| u.in_cover);
+        // The old flat cover bonus, for a unit without the game's cover
+        // aura (which carries its own defense when its talent grants it).
+        // An attack with `effIgnoresCover` gets none.
+        let target_in_cover = !def.flags.ignores_cover
+            && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
         let mut target = self.effective_stats(t, def.attack);
         if let Some(g) = guard {
             target.defence += g.defence;
@@ -3706,6 +3855,41 @@ impl World {
         u.blocking = false;
         let broken = u.caster.break_off(now, combat::Break::Held);
         self.events.push(Event::Stunned {
+            who,
+            by,
+            ability,
+            until,
+        });
+        if let Some(CastEvent::Broken { ability, .. }) = broken {
+            let id = self.abilities[ability as usize].id;
+            self.events.push(Event::CastBroken {
+                by: who,
+                ability: id,
+            });
+        }
+    }
+
+    /// A silence lands on `who` until `until`. It breaks a cast or channel
+    /// of an ability that is not usable while silenced (inferred: the
+    /// client refuses such an ability to a silenced user, and a stun breaks
+    /// casts the same way).
+    pub(crate) fn silence(&mut self, by: EntityId, who: EntityId, ability: AbilityId, until: Ms) {
+        let now = self.now;
+        let keeps = self
+            .unit(who)
+            .and_then(|u| u.caster.activating)
+            .and_then(|a| self.abilities.get(a.ability as usize))
+            .is_some_and(|d| d.flags.useable_while_silenced);
+        let Some(u) = self.unit_mut(who) else { return };
+        if !u.alive() {
+            return;
+        }
+        let broken = if keeps {
+            None
+        } else {
+            u.caster.break_off(now, combat::Break::Held)
+        };
+        self.events.push(Event::Silenced {
             who,
             by,
             ability,
@@ -4136,23 +4320,15 @@ mod m1_tests {
         }
         let leash_sq = (b.leash as i64).pow(2);
         let aggro_sq = (b.aggro as i64).pow(2);
-        let stealth_aggro_sq = ((b.aggro / 2) as i64).pow(2);
         w.units
             .iter()
             .filter(|u| {
                 u.alive() && u.hostile != me.hostile && dist2(u.position, b.home) <= leash_sq
             })
-            .map(|u| (dist2(u.position, me.position), u.stealthed, u.id))
-            .filter(|&(d, stealthed, _)| {
-                let lim = if stealthed {
-                    stealth_aggro_sq
-                } else {
-                    aggro_sq
-                };
-                d <= lim
-            })
-            .min_by_key(|&(d, _, id)| (d, id))
-            .map(|(_, _, id)| id)
+            .map(|u| (dist2(u.position, me.position), u))
+            .filter(|&(d, u)| d <= aggro_sq && w.detects(me, u, d))
+            .min_by_key(|&(d, u)| (d, u.id))
+            .map(|(_, u)| u.id)
     }
 
     #[test]

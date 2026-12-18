@@ -217,6 +217,19 @@ impl FxAppearances {
         }
     }
 
+    /// Whether a use of `caster`'s `ability` still waits for a projectile
+    /// that has not arrived: one its scripts have yet to launch, or one in
+    /// flight.
+    pub fn awaits_projectile(&self, now: f32, caster: EntityId, ability: AbilityId) -> bool {
+        self.map.values().any(|a| {
+            a.caster == caster
+                && a.ability == ability
+                && !a.on_hit
+                && !a.ended
+                && matches!(a.projectile, Hold::Until(t) if t > now + 1.0)
+        })
+    }
+
     /// The projectile of the appearance `key` arrived.
     pub(super) fn arrived(&mut self, now: f32, key: u64) {
         if let Some(a) = self.map.get(&key)
@@ -473,6 +486,7 @@ mod tests {
             on_hit,
             ground_pos: None,
             result: None,
+            part: super::HitPart::Whole,
         }
     }
 

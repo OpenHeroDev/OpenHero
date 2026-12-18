@@ -194,7 +194,7 @@ impl FxScripts {
             .and_then(|g| g.world.ability(cue.ability))
             .and_then(|d| d.debuff)
             .map(|(id, _)| id);
-        if cue.on_hit {
+        if cue.on_hit && cue.part != super::HitPart::Effects {
             let result = EffResult(cue.result.unwrap_or(1));
             // The hit's result goes to the runs of the same use. A later hit
             // of a run that already has one, as each tick of a channel,
@@ -215,6 +215,9 @@ impl FxScripts {
                     r.last_hit = now;
                 }
             }
+        }
+        if cue.part == super::HitPart::Result {
+            return;
         }
         let start = if cue.on_hit { Start::Hit } else { Start::Use };
         self.start_plans(commands, now, cue, start, plans, appearances, shake, game, instances, debuff);
@@ -348,6 +351,7 @@ fn apply(
         on_hit: r.plan.start != Start::Use,
         ground_pos: r.ground_pos,
         result: None,
+        part: super::HitPart::Whole,
     };
     // Effects from the end of a run outlive its appearance (inferred).
     let appearance = (!r.run.ended()).then_some(r.appearance);
@@ -595,6 +599,7 @@ pub fn step_scripts(
                     on_hit: true,
                     ground_pos: r.ground_pos,
                     result: None,
+                    part: super::HitPart::Whole,
                 });
             }
         }
