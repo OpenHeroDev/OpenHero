@@ -259,6 +259,13 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                         "        stealth {} speed {:?} stats {:?} runtime {:?} requires {:?}",
                         u.aura.stealth, u.aura.speed.or(u.aura.slow), u.aura.stats, u.aura.runtime, u.aura.requires
                     );
+                    println!(
+                        "        on_self {} whom {:?} hidden {} tick {:?} absorb {:?} redirect {:?} knockback_ms {} reactions {}",
+                        u.on_self, u.whom, u.aura.hidden, u.aura.tick, u.aura.absorb, u.aura.redirect, u.aura.knockback_ms, u.aura.reactions.len()
+                    );
+                    for r in &u.aura.reactions {
+                        println!("            on {:?} every {} to {:?} checks {:?} deeds {:?}", r.on, r.every, r.to, r.checks, r.deeds);
+                    }
                 }
             }
         }
@@ -596,6 +603,216 @@ fn pushback(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
     println!("{counts:?}");
 }
 
+/// With `--kind <n>`: every player-class effect record holding an action of
+/// kind `n`, with that action's parameters and its sub-effect's triggers.
+fn kind(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, kind: i64) {
+    const PLAYER: [&str; 8] = [
+        "abl.jedi_knight.", "abl.sith_warrior.", "abl.trooper.", "abl.bounty_hunter.",
+        "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent.",
+    ];
+    let records = catalog.records_starting_with(install, "abl.");
+    for (_, name, fields) in &records {
+        if !name.contains('/') || !PLAYER.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let r = fmt_swtor::gom::effect::record(&fields.fields);
+        for (sub, a) in r.actions() {
+            if a.kind != kind {
+                continue;
+            }
+            println!(
+                "{name}: floats {:?} ints {:?} flags {:?} tags {} triggers {:?} dur {:?} tick {:?} hidden {}",
+                a.floats, a.ints, a.flags, a.tags.len(), sub.triggers, r.duration_ms, r.tick_ms, r.hidden
+            );
+        }
+    }
+}
+
+/// With `--census`: every player-class ability built as the sim's
+/// definition, one line per aura it leaves, in a stable form for diffing
+/// two builds.
+fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
+    const PLAYER: [&str; 8] = [
+        "abl.jedi_knight.", "abl.sith_warrior.", "abl.trooper.", "abl.bounty_hunter.",
+        "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent.",
+    ];
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let keys = swtor_world::combat::Keys::default();
+    let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
+    let caster = swtor_world::combat::Caster {
+        off_hand: None,
+        attacker: swtor_world::combat::Attacker::Player,
+        level: 75,
+        bonus_damage: 1_000.0,
+        weapon: saber,
+    };
+    let records = catalog.records_starting_with(install, "abl.");
+    let mut n = 0;
+    for (_, name, fields) in &records {
+        if name.contains('/') || !PLAYER.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let a = swtor_world::abilities::Ability::from_record(name, fields).with_effects(&source);
+        let Ok(d) = swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) else {
+            continue;
+        };
+        n += 1;
+        for u in &d.auras {
+            let x = &u.aura;
+            println!(
+                "{name} {:?} self={} whom={:?} dur={} stats={:?} slow={:?} speed={:?} tick={:?} absorb={:?} redirect={:?} kb={}/{} kd={:?} stun={} root={} runtime={:?} reactions={}",
+                x.id, u.on_self, u.whom, x.duration, x.stats, x.slow, x.speed, x.tick, x.absorb, x.redirect,
+                x.knockback, x.knockback_ms, x.knockdown, x.stun, x.root, x.runtime, x.reactions.len()
+            );
+        }
+    }
+    eprintln!("{n} abilities");
+}
+
+/// With `--trace <ability>...`: each ability built from the install and
+/// used by a level 75 player in a running sim, on an enemy 5 m in front
+/// (a standard enemy, rank 3, then a strong one, rank 4) or, for a friendly ability, on an
+/// ally. Prints the throws, knockdowns, ticks with their damage types,
+/// absorbs, auras and, for Guard, how an enemy's hit and an enemy player's
+/// hit on the ward are split.
+fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, names: &[String]) {
+    use play::{Aim, EntityId, Intent};
+    use sim::{Event, Unit, World};
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let keys = swtor_world::combat::Keys::default();
+    let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
+    let caster = swtor_world::combat::Caster {
+        off_hand: None,
+        attacker: swtor_world::combat::Attacker::Player,
+        level: 75,
+        bonus_damage: 1_000.0,
+        weapon: saber,
+    };
+    const ME: EntityId = EntityId(1);
+    const FOE: EntityId = EntityId(2);
+    const ALLY: EntityId = EntityId(3);
+    const RIVAL: EntityId = EntityId(4);
+    let hit_id = play::rotation::ability("trace.hit");
+    for name in names {
+        let Ok(fields) = catalog.fields_by_name(install, name) else {
+            println!("{name}: not found");
+            continue;
+        };
+        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) {
+            Ok(d) => d,
+            Err(e) => {
+                println!("{name}: {e}");
+                continue;
+            }
+        };
+        let id = d.id;
+        let friendly = d.target_rule == sim::TargetRule::Friendly;
+        for toughness in [3u8, 4] {
+            let mut w = World::default();
+            let mut me = Unit::new(ME, 1_000_000, [0, 0, 0], false);
+            me.target = Some(if friendly { ALLY } else { FOE });
+            me.resource = swtor_prep::combat::Pool::new(100_000, 100_000, 0, 0);
+            let mut foe = Unit::new(FOE, 1_000_000, [0, 500, 0], true);
+            foe.toughness = toughness;
+            foe.facing_deg = 180;
+            foe.brain = Some(sim::ai::Brain::new([0, 500, 0], vec![], 0));
+            let ally = Unit::new(ALLY, 1_000_000, [300, 0, 0], false);
+            // An enemy player: hostile, with no brain.
+            let rival = Unit::new(RIVAL, 1_000_000, [300, 600, 0], true);
+            w.units = vec![me, foe, ally, rival];
+            for u in &mut w.units {
+                u.stats.defence = 0;
+                u.stats.resist = 0;
+                u.stats.accuracy = 2_000;
+                u.stats.crit = 0;
+                u.stats.armour = 0;
+                u.stats.shield = 0;
+            }
+            let mut hit = sim::AbilityDef::instant(hit_id, 10_000, 3_000);
+            hit.on_gcd = false;
+            w.abilities = vec![d.clone(), hit];
+            let aim = Aim::Target(if friendly { ALLY } else { FOE });
+            w.step(&[(ME, Intent::Use { ability: id, aim })]);
+            let mut events: Vec<(u64, Event)> = w.events.iter().map(|e| (w.now, e.clone())).collect();
+            let start = w.unit(FOE).unwrap().position;
+            let mut thrown = w.unit(FOE).unwrap().leaping;
+            for _ in 0..1_000 / sim::TICK {
+                if thrown.is_none() {
+                    thrown = w.unit(FOE).unwrap().leaping;
+                }
+                w.step(&[]);
+                events.extend(w.events.iter().map(|e| (w.now, e.clone())));
+            }
+            if let Some(l) = thrown {
+                println!(
+                    "  {name} rank {toughness}: thrown {} cm in {} ms",
+                    l.to[1] - l.from[1],
+                    l.end - l.start
+                );
+            }
+            // Guard: the foe (an enemy) and the rival (an enemy player) each
+            // hit the ward for 10,000.
+            if w.auras_on(ALLY).any(|x| x.def.redirect.is_some()) {
+                for by in [FOE, RIVAL] {
+                    let (ally0, me0) = (w.unit(ALLY).unwrap().hp, w.unit(ME).unwrap().hp);
+                    w.units.iter_mut().find(|u| u.id == by).unwrap().target = Some(ALLY);
+                    w.step(&[(by, Intent::Use { ability: hit_id, aim: Aim::Target(ALLY) })]);
+                    println!(
+                        "  {name}: {} hits the ward for 10000: ward loses {}, guardian loses {}",
+                        if by == FOE { "an enemy" } else { "an enemy player" },
+                        ally0 - w.unit(ALLY).unwrap().hp,
+                        me0 - w.unit(ME).unwrap().hp
+                    );
+                    for _ in 0..1_000 / sim::TICK {
+                        w.step(&[]);
+                    }
+                }
+            }
+            for _ in 0..5_000 / sim::TICK {
+                w.step(&[]);
+                events.extend(w.events.iter().map(|e| (w.now, e.clone())));
+            }
+            let end = w.unit(FOE).unwrap().position;
+            println!(
+                "  {name} rank {toughness}: foe moved {} cm, resolve {}",
+                end[1] - start[1],
+                w.unit(FOE).unwrap().resolve
+            );
+            for (t, e) in &events {
+                match e {
+                    Event::KnockedDown { who, until, .. } => {
+                        println!("    {t} ms: knocked down {who:?} until {until}")
+                    }
+                    Event::Stunned { who, until, .. } => {
+                        println!("    {t} ms: stunned {who:?} until {until}")
+                    }
+                    Event::AuraApplied { who, aura, until, .. } => {
+                        let def = d.auras.iter().find(|u| u.aura.id == *aura).map(|u| &u.aura);
+                        println!(
+                            "    {t} ms: aura {aura:?} on {who:?} until {until} {}",
+                            def.map_or(String::new(), |x| format!(
+                                "stats {:?} tick {:?} absorb {:?} redirect {:?} kb {} hidden {}",
+                                x.stats, x.tick, x.absorb, x.redirect, x.knockback, x.hidden
+                            ))
+                        );
+                    }
+                    Event::Hit { by, on, ability, amount, absorbed, .. } if *ability != hit_id => {
+                        println!("    {t} ms: hit {by:?} -> {on:?} {ability:?} for {amount} (absorbed {absorbed})")
+                    }
+                    Event::Refused { .. } => println!("    {t} ms: {e:?}"),
+                    _ => {}
+                }
+            }
+            if friendly {
+                break;
+            }
+        }
+    }
+}
+
 fn main() {
     let game_dir = std::env::var("OPENHERO_GAME_DIR").expect("OPENHERO_GAME_DIR");
     let install = Install::open(std::path::Path::new(&game_dir)).expect("open install");
@@ -679,6 +896,20 @@ fn main() {
                 println!("{vals:?}");
             }
         }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--trace") {
+        let names: Vec<String> = std::env::args().skip(2).collect();
+        trace(&install, &catalog, &names);
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--census") {
+        census(&install, &catalog);
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--kind") {
+        let k: i64 = std::env::args().nth(2).and_then(|k| k.parse().ok()).expect("kind");
+        kind(&install, &catalog, k);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--param") {
