@@ -50,9 +50,9 @@
 //! replaces the placeholder in an area, skinned to its own body type, and
 //! plays that body type's idle, walk, run and backward clips. The moving
 //! clip follows the movement's direction and the sprint toggle, and resets
-//! when the gait changes. SWTOR has no side-step clip, so a strafe is built
-//! from the walk and run clips by yawing the pelvis while the chest stays
-//! forward.
+//! when the gait changes. Side-to-side strafing turns the lower body toward
+//! the movement bearing (with distributed spine counter-twist when keeping
+//! the upper body facing forward).
 //!
 //! `--create` (or `OPENHERO_CREATE=1`) opens the character creator as soon
 //! as an area has loaded; the options screen opens it too. The creator saves

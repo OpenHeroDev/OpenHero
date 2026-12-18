@@ -2254,40 +2254,48 @@ pub(crate) fn steer(g: &mut Game, f: &Frame, dt: f32) {
     }
 }
 
-/// Turns the drawn body toward the way the player moves, as SWTOR's
-/// classic controls do: a strafe or a forward diagonal runs that way, and a
-/// backward diagonal backs away facing the opposite way. The steering
-/// facing (`g.facing`) is left alone, so the keys keep steering as before.
-/// The action camera, and `strafe_body_turn 0`, keep the body on the facing
-/// and play the synthesized side-steps instead.
+/// Updates the player's signed locomotion bearing (`g.loco_bearing`) and
+/// drawn body yaw (`g.body_yaw = g.facing + g.loco_bearing`).
+///
+/// In Classic mode with `strafe_body_turn > 0.5`, the lower body turns up to
+/// `±95°` toward the movement direction (or `wrap(rel + π)` when backpedaling)
+/// just as SWTOR's `BearingDegrees` does. In the Action camera or with
+/// `strafe_body_turn <= 0.5`, the bearing is clamped to `±aim_limit_degrees`
+/// so the legs angle cleanly while the distributed spine counter-twist keeps
+/// the chest and weapon facing forward.
+///
+/// Ramping `loco_bearing` as a signed scalar at `body_turn_rate` deg/s (with
+/// a `1°` snap threshold) ensures `Q` ↔ `E` reversals sweep smoothly through
+/// `0°` (the front) without ever flipping backward.
 pub(crate) fn update_body_yaw(g: &mut Game, dt: f32) {
     use std::f32::consts::{PI, TAU};
     let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
     let tuned = viewer::tune::Movement::current();
-    let moving = g.movement != (0.0, 0.0);
-    let turns = g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5 && g.talk.is_none();
-    let target = if turns && moving {
-        let way = g.movement.0.atan2(g.movement.1);
-        let bearing_deg = wrap(way - g.facing).to_degrees();
-        if !play::steer::bearing_is_backpedal(bearing_deg) {
-            way
-        } else {
-            way + PI
-        }
+    let target_bearing = if g.talk.is_some() || g.movement == (0.0, 0.0) {
+        0.0
     } else {
-        g.facing
+        let way = g.movement.0.atan2(g.movement.1);
+        let rel = wrap(way - g.facing);
+        let is_fwd = !play::steer::bearing_is_backpedal(rel.to_degrees());
+        let raw_bearing = if is_fwd { rel } else { wrap(rel + PI) };
+        let full_turn = g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5;
+        if full_turn {
+            raw_bearing
+        } else {
+            let limit = viewer::tune::Animation::current()
+                .aim_limit_degrees
+                .to_radians();
+            raw_bearing.clamp(-limit, limit)
+        }
     };
-    // Following the facing itself (standing, turning in place, running
-    // straight) tracks it exactly, so those stay as they were; only turning
-    // into and out of a strafe or a diagonal eases.
-    let on_facing = wrap(target - g.facing).abs() < 1e-3;
-    if !turns || tuned.body_turn_rate <= 0.0 || (on_facing && wrap(target - g.body_yaw).abs() < 0.5)
-    {
-        g.body_yaw = target.rem_euclid(TAU);
-        return;
+    let rate_rad = tuned.body_turn_rate.to_radians();
+    let delta = target_bearing - g.loco_bearing;
+    if rate_rad <= 0.0 || delta.abs() <= 1.0_f32.to_radians() {
+        g.loco_bearing = target_bearing;
+    } else {
+        g.loco_bearing += delta.signum() * (rate_rad * dt).min(delta.abs());
     }
-    let k = 1.0 - (-tuned.body_turn_rate * dt).exp();
-    g.body_yaw = (g.body_yaw + wrap(target - g.body_yaw) * k).rem_euclid(TAU);
+    g.body_yaw = (g.facing + g.loco_bearing).rem_euclid(TAU);
 }
 
 /// When the player is next free to use an ability on the GCD: the end of
@@ -5059,5 +5067,73 @@ mod respawn_tests {
         let taken = take_vendor_open().expect("queued vendor");
         assert_eq!(taken.record, vendor.record);
         assert!(take_vendor_open().is_none());
+    }
+
+    #[test]
+    fn strafe_reversal_sweeps_through_front_at_linear_rate() {
+        let mut g = crate::new_game(false);
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        g.loco_bearing = -std::f32::consts::FRAC_PI_2;
+        g.body_yaw = (-std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
+        // Strafe right (+x) from facing 0 (+y): target bearing is +90 deg.
+        g.movement = (1.0, 0.0);
+        // At 700 deg/s, 0.13 s moves 91 deg: -90 -> +1 deg (passes through 0, never +-180).
+        update_body_yaw(&mut g, 0.13);
+        assert!(
+            g.loco_bearing > 0.0 && g.loco_bearing < 0.05,
+            "loco_bearing={}",
+            g.loco_bearing
+        );
+        // Another 0.15 s reaches +90 deg.
+        update_body_yaw(&mut g, 0.15);
+        assert!((g.loco_bearing - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((g.body_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn strafe_release_ramps_without_early_snap() {
+        let mut g = crate::new_game(false);
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        // Start at 20 deg (< 0.5 rad, which previously snapped immediately).
+        g.loco_bearing = 20.0_f32.to_radians();
+        g.movement = (0.0, 0.0);
+        // 0.01 s at 700 deg/s steps 7 deg -> 13 deg (no premature snap).
+        update_body_yaw(&mut g, 0.01);
+        assert!((g.loco_bearing.to_degrees() - 13.0).abs() < 0.1);
+        // Within 1 deg snaps cleanly to 0.
+        g.loco_bearing = 0.8_f32.to_radians();
+        update_body_yaw(&mut g, 0.001);
+        assert_eq!(g.loco_bearing, 0.0);
+    }
+
+    #[test]
+    fn back_diagonal_targets_opposite_bearing() {
+        let mut g = crate::new_game(false);
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        // S+E moves (+1, -1): rel is +135 deg (> 95 deg), so backpedal bearing is -45 deg.
+        g.movement = (1.0, -1.0);
+        update_body_yaw(&mut g, 0.5);
+        assert!((g.loco_bearing + std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        // S+Q moves (-1, -1): rel is -135 deg, so backpedal bearing is +45 deg.
+        g.loco_bearing = 0.0;
+        g.movement = (-1.0, -1.0);
+        update_body_yaw(&mut g, 0.5);
+        assert!((g.loco_bearing - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn action_mode_clamps_loco_bearing_to_aim_limit() {
+        let mut g = crate::new_game(false);
+        g.rig.mode = Mode::Action;
+        g.facing = 0.0;
+        g.movement = (1.0, 0.0);
+        update_body_yaw(&mut g, 0.5);
+        let limit = viewer::tune::Animation::current()
+            .aim_limit_degrees
+            .to_radians();
+        assert!((g.loco_bearing - limit).abs() < 1e-5);
     }
 }

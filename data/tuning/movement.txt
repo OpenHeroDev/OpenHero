@@ -44,12 +44,13 @@ camera_zoom_rate 12.0
 smart_camera 1
 
 # 1: in the classic camera the body turns toward the way it moves, as in
-# SWTOR (a strafe runs sideways, a back-diagonal backs away). 0: the body
-# keeps facing forward and plays side-steps built from the walk.
+# SWTOR (a strafe runs sideways, a back-diagonal backs away). 0 (and the
+# Action camera): the lower body clamps its bearing to aim_limit_degrees
+# and the spine counter-twists forward.
 strafe_body_turn 1
 
-# How fast the body turns toward the way it moves, as a rate a second.
-body_turn_rate 12.0
+# How fast the locomotion bearing ramps toward its target, in degrees a second.
+body_turn_rate 700.0
 
 # Jump launch speed (m/s) and gravity (m/s^2). Gravity matches SWTOR's native
 # freefall integrator (-2.5 world units/s^2 = -25.0 m/s^2).

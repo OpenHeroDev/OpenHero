@@ -626,6 +626,7 @@ pub(crate) fn new_game(scripted: bool) -> Game {
         mouse_run: false,
         zoom_target: Rig::default().distance,
         body_yaw: 0.0,
+        loco_bearing: 0.0,
         npcs: vec![],
         foe_names: std::collections::HashMap::new(),
         overlay_requests: Vec::new(),
