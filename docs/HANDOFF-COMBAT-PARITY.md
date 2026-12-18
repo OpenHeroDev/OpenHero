@@ -442,7 +442,9 @@ All of Phase 2 so far is merged into `main`. Work on from `main`; the
 - Run the class stealth in the game, now that its 15 stealth levels apply.
 - `AE-M07`: the detection check interval and suspicion stages.
 - `AE-D11`: the talent parts of cover, directional cover.
-- `AE-M06`: world cover points and rolling to cover.
+- `AE-M06`: world cover points and rolling to cover. The `cover_points`
+  probe lists the cover points an area places and their properties. Run
+  it with an area id.
 
 ### WP-2.8: Resolve and knockdowns (worktree `OpenHero-p2-auras`)
 
