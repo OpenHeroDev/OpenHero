@@ -104,10 +104,76 @@ enum Node {
     All(Vec<u32>),
 }
 
+/// A play action of an event: the object it plays, and its delay and
+/// fade-in time in milliseconds (the action's `DelayTime` and
+/// `TransitionTime` properties).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlayAction {
+    target: u32,
+    delay_ms: u32,
+    fade_ms: u32,
+}
+
+/// A stop action of an event: the object it stops, and its fade-out time in
+/// milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopTarget {
+    pub target: u32,
+    pub fade_ms: u32,
+}
+
+/// The time between two plays of a repeating object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gap {
+    /// The next play starts as soon as the last one ends.
+    BackToBack,
+    /// The next play starts this many milliseconds after the last one
+    /// started (Wwise's trigger rate), plus a random amount between the
+    /// two offsets.
+    StartToStart { base_ms: f32, min_ms: f32, max_ms: f32 },
+    /// The next play starts this many milliseconds after the last one
+    /// ended (Wwise's delay transition), plus a random amount between the
+    /// two offsets.
+    AfterEnd { base_ms: f32, min_ms: f32, max_ms: f32 },
+}
+
+/// How an object repeats.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Repeat {
+    Once,
+    /// Plays this many times in all.
+    Times { count: u16, gap: Gap },
+    /// Plays until a stop event stops it.
+    Forever { gap: Gap },
+}
+
+/// One layer of an event, with what is needed to play it like the game:
+/// the objects from the action's target down to the layer (a stop event
+/// names one of them), the variants, how it repeats, and the action's delay
+/// and fade-in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventLayer {
+    pub path: Vec<u32>,
+    pub choices: Vec<SoundRef>,
+    pub repeat: Repeat,
+    pub delay_ms: u32,
+    pub fade_in_ms: u32,
+}
+
 /// The events of the logic banks, and the media banks' sounds.
+#[derive(Default)]
 pub struct SoundBanks {
     /// Event id to the ids its play actions name.
     events: HashMap<u32, Vec<u32>>,
+    /// Event id to its play actions, with each action's delay and fade-in.
+    plays: HashMap<u32, Vec<PlayAction>>,
+    /// Event id to its stop actions.
+    stops: HashMap<u32, Vec<StopTarget>>,
+    /// How a random or sequence container, or a sound, repeats, where it
+    /// does.
+    repeats: HashMap<u32, Repeat>,
+    /// Sounds whose own loop property makes them repeat.
+    sound_repeats: HashMap<SoundRef, Repeat>,
     nodes: HashMap<u32, Node>,
     media: Vec<memmap2::Mmap>,
     /// Media bank id to its archive (an index into `media`) and entry, and
@@ -131,14 +197,7 @@ impl SoundBanks {
     /// Reads every logic bank's events and the media banks' list.
     pub fn load(install_root: &Path) -> Result<Self, String> {
         let assets = install_root.join("Assets");
-        let mut out = SoundBanks {
-            events: HashMap::new(),
-            nodes: HashMap::new(),
-            media: vec![],
-            media_entries: HashMap::new(),
-            media_index: Default::default(),
-            media_bytes: Default::default(),
-        };
+        let mut out = SoundBanks::default();
         let logic_archives = discover_archives(&assets, is_logic_bank_archive, &LOGIC_ARCHIVES);
         for name in &logic_archives {
             let path = assets.join(name);
@@ -152,21 +211,14 @@ impl SoundBanks {
             let chunk_size = entries.len().div_ceil(workers).max(1);
             let prio = tor_vfs::priority::Inherit::here();
             #[allow(clippy::type_complexity)]
-            let parts: Vec<(HashMap<u32, Vec<u32>>, HashMap<u32, Node>)> =
+            let parts: Vec<SoundBanks> =
                 std::thread::scope(|s| {
                     let mut handles = Vec::new();
                     for chunk in entries.chunks(chunk_size) {
                         let bytes = &bytes;
                         handles.push(s.spawn(move || {
                             tor_vfs::priority::inherit(prio);
-                            let mut local = SoundBanks {
-                                events: HashMap::new(),
-                                nodes: HashMap::new(),
-                                media: vec![],
-                                media_entries: HashMap::new(),
-                                media_index: Default::default(),
-                                media_bytes: Default::default(),
-                            };
+                            let mut local = SoundBanks::default();
                             for e in chunk {
                                 if !is_bank(bytes, e) {
                                     continue;
@@ -175,16 +227,28 @@ impl SoundBanks {
                                     local.add_logic_bank(&data);
                                 }
                             }
-                            (local.events, local.nodes)
+                            local
                         }));
                     }
                     handles.into_iter().filter_map(|h| h.join().ok()).collect()
                 });
-            for (events, nodes) in parts {
-                for (id, list) in events {
+            for part in parts {
+                for (id, list) in part.events {
                     out.events.entry(id).or_default().extend(list);
                 }
-                out.nodes.extend(nodes);
+                for (id, list) in part.plays {
+                    out.plays.entry(id).or_default().extend(list);
+                }
+                for (id, list) in part.stops {
+                    out.stops.entry(id).or_default().extend(list);
+                }
+                for (id, r) in part.repeats {
+                    out.repeats.entry(id).or_insert(r);
+                }
+                for (id, r) in part.sound_repeats {
+                    out.sound_repeats.entry(id).or_insert(r);
+                }
+                out.nodes.extend(part.nodes);
             }
         }
         let media_archives = discover_archives(&assets, is_media_bank_archive, &MEDIA_ARCHIVES);
@@ -228,10 +292,19 @@ impl SoundBanks {
         };
         let kinds: HashMap<u32, u32> = bank.objects.iter().map(|o| (o.id, o.kind)).collect();
         let mut plays: HashMap<u32, u32> = HashMap::new();
+        let mut play_actions: HashMap<u32, PlayAction> = HashMap::new();
+        let mut stop_actions: HashMap<u32, StopTarget> = HashMap::new();
         for o in bank.objects_of(3) {
             let s = &data[o.offset..o.offset + o.len];
-            if s.len() >= 6 && s[1] == 0x04 {
-                plays.insert(o.id, u32::from_le_bytes(s[2..6].try_into().unwrap()));
+            let Some(action) = read_action(s) else { continue };
+            match action {
+                Action::Play(p) => {
+                    plays.insert(o.id, p.target);
+                    play_actions.insert(o.id, p);
+                }
+                Action::Stop(t) => {
+                    stop_actions.insert(o.id, t);
+                }
             }
         }
         for o in bank.objects_of(4) {
@@ -251,9 +324,40 @@ impl SoundBanks {
             if !targets.is_empty() {
                 self.events.entry(o.id).or_insert(targets);
             }
+            let action_ids = || {
+                (0..count)
+                    .filter_map(|i| s.get(4 + i * 4..8 + i * 4))
+                    .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            };
+            let p: Vec<PlayAction> = action_ids().filter_map(|a| play_actions.get(&a).copied()).collect();
+            if !p.is_empty() {
+                self.plays.entry(o.id).or_insert(p);
+            }
+            let t: Vec<StopTarget> = action_ids().filter_map(|a| stop_actions.get(&a).copied()).collect();
+            if !t.is_empty() {
+                self.stops.entry(o.id).or_insert(t);
+            }
         }
         for o in &bank.objects {
             let s = &data[o.offset..o.offset + o.len];
+            let repeat = match o.kind {
+                2 => sound_repeat(s),
+                5 => container_repeat(s),
+                _ => None,
+            };
+            // Only objects that repeat are kept: a container that plays
+            // once leaves its sounds' own loops in charge.
+            if let Some(r) = repeat.filter(|r| *r != Repeat::Once) {
+                self.repeats.entry(o.id).or_insert(r);
+                if o.kind == 2 && s.len() >= 16 {
+                    self.sound_repeats.entry(SoundRef {
+                        stream_type: u32::from_le_bytes(s[4..8].try_into().unwrap()),
+                        source: u32::from_le_bytes(s[8..12].try_into().unwrap()),
+                        media_bank: u32::from_le_bytes(s[12..16].try_into().unwrap()),
+                    })
+                    .or_insert(r);
+                }
+            }
             let node = match o.kind {
                 2 if s.len() >= 16 => Node::Sound(SoundRef {
                     stream_type: u32::from_le_bytes(s[4..8].try_into().unwrap()),
@@ -294,6 +398,76 @@ impl SoundBanks {
             self.walk(*t, 0, &mut out);
         }
         out
+    }
+
+    /// Every layer an event plays, with how each repeats and the action's
+    /// delay and fade-in.
+    pub fn event_layers(&self, name: &str) -> Vec<EventLayer> {
+        let Some(actions) = self.plays.get(&fnv1_32(name)) else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for a in actions {
+            let mut layers = vec![];
+            self.walk_layers(a.target, 0, &mut vec![], &mut layers);
+            for (path, choices) in layers {
+                // The nearest object on the path that repeats decides how
+                // the layer repeats.
+                let repeat = path
+                    .iter()
+                    .rev()
+                    .find_map(|id| self.repeats.get(id).copied())
+                    .or_else(|| choices.iter().find_map(|c| self.sound_repeats.get(c).copied()))
+                    .unwrap_or(Repeat::Once);
+                out.push(EventLayer {
+                    path,
+                    choices,
+                    repeat,
+                    delay_ms: a.delay_ms,
+                    fade_in_ms: a.fade_ms,
+                });
+            }
+        }
+        out
+    }
+
+    /// The objects an event stops, with each stop's fade-out time.
+    pub fn event_stops(&self, name: &str) -> Vec<StopTarget> {
+        self.stops.get(&fnv1_32(name)).cloned().unwrap_or_default()
+    }
+
+    fn walk_layers(
+        &self,
+        id: u32,
+        depth: usize,
+        path: &mut Vec<u32>,
+        out: &mut Vec<(Vec<u32>, Vec<SoundRef>)>,
+    ) {
+        if depth > 8 {
+            return;
+        }
+        path.push(id);
+        match self.nodes.get(&id) {
+            Some(Node::Sound(s)) => out.push((path.clone(), vec![*s])),
+            Some(Node::OneOf(_)) => {
+                let mut flat = vec![];
+                self.walk(id, depth, &mut flat);
+                if let Some(choices) = flat.into_iter().next() {
+                    out.push((path.clone(), choices));
+                }
+            }
+            Some(Node::Switch(Some(branch))) => {
+                let branch = *branch;
+                self.walk_layers(branch, depth + 1, path, out);
+            }
+            Some(Node::Switch(None)) | None => {}
+            Some(Node::All(children)) => {
+                for c in children.clone() {
+                    self.walk_layers(c, depth + 1, path, out);
+                }
+            }
+        }
+        path.pop();
     }
 
     fn walk(&self, id: u32, depth: usize, out: &mut Vec<Vec<SoundRef>>) {
@@ -403,6 +577,170 @@ impl SoundBanks {
     }
 }
 
+/// What an event action does, where it plays or stops something.
+enum Action {
+    Play(PlayAction),
+    Stop(StopTarget),
+}
+
+/// The action property that delays a play, in milliseconds.
+const PROP_DELAY_TIME: u8 = 0x0D;
+/// The action property that fades a play in or a stop out, in milliseconds.
+const PROP_TRANSITION_TIME: u8 = 0x0E;
+/// The object property that makes a sound loop; its value is the number of
+/// plays, and 0 means forever.
+const PROP_LOOP: u8 = 0x06;
+
+/// Reads an event action of a version 62 bank. The action's type is its
+/// first two bytes (0x0403 plays; 0x0102, 0x0103, 0x0104 and 0x0105 stop),
+/// the object it names is the next four, and a property list follows: a
+/// count, that many one-byte ids, and a four-byte value for each.
+fn read_action(s: &[u8]) -> Option<Action> {
+    let kind = u16::from_le_bytes(s.get(0..2)?.try_into().ok()?);
+    let target = u32::from_le_bytes(s.get(2..6)?.try_into().ok()?);
+    let props = read_props(s, 6).unwrap_or_default();
+    let prop = |id: u8| {
+        props
+            .iter()
+            .find(|(p, _)| *p == id)
+            .map_or(0, |(_, v)| u32::from_le_bytes(*v))
+    };
+    match kind {
+        0x0403 => Some(Action::Play(PlayAction {
+            target,
+            delay_ms: prop(PROP_DELAY_TIME),
+            fade_ms: prop(PROP_TRANSITION_TIME),
+        })),
+        0x0102 | 0x0103 => Some(Action::Stop(StopTarget {
+            target,
+            fade_ms: prop(PROP_TRANSITION_TIME),
+        })),
+        _ => None,
+    }
+}
+
+/// A property list at `at`: a count, that many one-byte ids, then a
+/// four-byte value for each.
+fn read_props(s: &[u8], at: usize) -> Option<Vec<(u8, [u8; 4])>> {
+    let n = *s.get(at)? as usize;
+    let ids = s.get(at + 1..at + 1 + n)?;
+    let values = s.get(at + 1 + n..at + 1 + n + 4 * n)?;
+    Some(
+        ids.iter()
+            .enumerate()
+            .map(|(i, id)| (*id, values[i * 4..i * 4 + 4].try_into().unwrap()))
+            .collect(),
+    )
+}
+
+/// Where a node's own property list starts, from the start of its base
+/// parameters: the effect list (an override flag, a count, and for a
+/// non-zero count a bypass byte and seven bytes an effect), the output bus
+/// and parent ids, and two priority flags.
+fn node_props_at(s: &[u8], at: usize) -> Option<usize> {
+    let fx = *s.get(at + 1)? as usize;
+    let at = at + 2 + if fx > 0 { 1 + 7 * fx } else { 0 };
+    Some(at + 4 + 4 + 2)
+}
+
+/// A sound's loop property, where it has one. The sound's source comes
+/// first: its plugin id, its stream type, its source and file ids, the
+/// offset and size where the stream type is not 1 (streamed), and a flags
+/// byte, then plugin parameters for plugin types 2 and 5.
+fn sound_repeat(s: &[u8]) -> Option<Repeat> {
+    let word = |at: usize| s.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+    let plugin = word(0)?;
+    let stream = word(4)?;
+    let mut at = 16 + if stream != 1 { 8 } else { 0 } + 1;
+    if matches!(plugin & 0x0F, 2 | 5) {
+        at += 4 + word(at)? as usize;
+    }
+    let props = read_props(s, node_props_at(s, at)?)?;
+    let (_, v) = props.iter().find(|(p, _)| *p == PROP_LOOP)?;
+    Some(match u32::from_le_bytes(*v) {
+        0 => Repeat::Forever { gap: Gap::BackToBack },
+        1 => Repeat::Once,
+        n => Repeat::Times {
+            count: n.min(u32::from(u16::MAX)) as u16,
+            gap: Gap::BackToBack,
+        },
+    })
+}
+
+/// A random or sequence container's repeat settings, read from the end of
+/// its bytes. A version 62 container ends with its loop count, its
+/// transition time and the two offsets of that time (floats, in
+/// milliseconds), its avoid-repeat count, its transition, random and play
+/// modes, five flags (the fourth says it plays continuously), its children
+/// (a count and the ids) and its playlist (a two-byte count and an id and a
+/// weight for each).
+fn container_repeat(s: &[u8]) -> Option<Repeat> {
+    let (loop_count, base, min, max, transition, continuous) = container_tail(s)?;
+    if !continuous {
+        return Some(Repeat::Once);
+    }
+    let gap = match transition {
+        5 => Gap::StartToStart { base_ms: base, min_ms: min, max_ms: max },
+        3 => Gap::AfterEnd { base_ms: base, min_ms: min, max_ms: max },
+        _ => Gap::BackToBack,
+    };
+    Some(match loop_count {
+        0 => Repeat::Forever { gap },
+        1 => Repeat::Once,
+        n => Repeat::Times { count: n, gap },
+    })
+}
+
+/// The tail fields of a container (see [`container_repeat`]): the loop
+/// count, the transition time and its two offsets, the transition mode, and
+/// whether it plays continuously. `None` when no playlist and child count
+/// fit the bytes.
+fn container_tail(s: &[u8]) -> Option<(u16, f32, f32, f32, u8, bool)> {
+    const FIXED: usize = 2 + 12 + 2 + 3 + 5;
+    let word = |at: usize| s.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+    let len = s.len();
+    // A weight ends in zero bytes, so an empty playlist would always seem
+    // to fit; a container plays at least one child, and its playlist names
+    // only its children.
+    for playlist in 1..=64usize {
+        let Some(pl_at) = len.checked_sub(2 + 8 * playlist) else { break };
+        if u16::from_le_bytes(s.get(pl_at..pl_at + 2)?.try_into().ok()?) as usize != playlist {
+            continue;
+        }
+        let listed: Vec<u32> = (0..playlist).filter_map(|i| word(pl_at + 2 + 8 * i)).collect();
+        for children in playlist.max(1)..=64usize {
+            let Some(ch_at) = pl_at.checked_sub(4 + 4 * children) else { break };
+            if word(ch_at)? as usize != children {
+                continue;
+            }
+            let ids: Vec<u32> = (0..children).filter_map(|i| word(ch_at + 4 + 4 * i)).collect();
+            if ids.contains(&0) || !listed.iter().all(|id| ids.contains(id)) {
+                continue;
+            }
+            let Some(at) = ch_at.checked_sub(FIXED) else { break };
+            let t = &s[at..ch_at];
+            let flags = &t[19..24];
+            if flags.iter().any(|f| *f > 1) || t[16] > 5 || t[17] > 1 || t[18] > 1 {
+                continue;
+            }
+            let f = |i: usize| f32::from_le_bytes(t[i..i + 4].try_into().unwrap());
+            let (base, min, max) = (f(2), f(6), f(10));
+            if !(base.is_finite() && min.is_finite() && max.is_finite()) {
+                continue;
+            }
+            return Some((
+                u16::from_le_bytes([t[0], t[1]]),
+                base,
+                min,
+                max,
+                t[16],
+                flags[3] == 1,
+            ));
+        }
+    }
+    None
+}
+
 fn is_bank(bytes: &[u8], e: &tor_vfs::myp::Entry) -> bool {
     tor_vfs::myp::read_prefix(bytes, e, 4).is_ok_and(|h| &h[..] == b"BKHD")
 }
@@ -481,6 +819,63 @@ mod tests {
         // The folder a file sits in does not make it a dummy; the name does,
         // and it is the same test `fx::resolve_with_params` makes.
         assert!(!is_sound_dummy("cinematics/audio_dummies/holocall"));
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    // Bytes read from the version 62 banks of the Steam install.
+    #[test]
+    fn a_stop_action_with_a_fade_reads_its_target_and_fade() {
+        let s = hex("03 01 ec 7e 73 09 01 0e fa 00 00 00 00 04 00 00 00 00");
+        match read_action(&s) {
+            Some(Action::Stop(t)) => assert_eq!(t, StopTarget { target: 0x09737eec, fade_ms: 250 }),
+            _ => panic!("not a stop"),
+        }
+    }
+
+    #[test]
+    fn a_play_action_reads_its_delay_and_fade_in() {
+        let s = hex("03 04 c9 03 72 19 02 0d 0e 2c 01 00 00 c8 00 00 00 00 06 ac 50 46 ed");
+        match read_action(&s) {
+            Some(Action::Play(p)) => {
+                assert_eq!(p, PlayAction { target: 0x197203c9, delay_ms: 300, fade_ms: 200 })
+            }
+            _ => panic!("not a play"),
+        }
+    }
+
+    #[test]
+    fn container_tails_read_loop_counts_and_transitions() {
+        // The comlink ring: three plays, one every four seconds.
+        let ring = hex("00 00 00 00 00 00 49 9e 9c 26 00 00 00 00 00 01 01 01 02 00 00 01 01 01 00 00 00 00 00 00 03 00 00 00 7a 45 00 00 00 00 00 00 00 00 01 00 05 00 00 00 01 00 01 01 01 00 00 00 e5 2e c2 01 01 00 e5 2e c2 01 50 c3 00 00");
+        assert_eq!(
+            container_repeat(&ring),
+            Some(Repeat::Times {
+                count: 3,
+                gap: Gap::StartToStart { base_ms: 4000.0, min_ms: 0.0, max_ms: 0.0 }
+            })
+        );
+        // A button click: plays once.
+        let click = hex("00 00 00 00 00 00 49 9e 9c 26 00 00 01 03 00 00 20 42 00 00 01 01 01 01 00 01 00 01 00 00 00 00 00 00 00 01 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 00 00 00 00 01 00 00 01 01 00 00 00 f8 aa 2a 2b 01 00 f8 aa 2a 2b 50 c3 00 00");
+        assert_eq!(container_repeat(&click), Some(Repeat::Once));
+        // The activity window's dailies loop: forever, back to back.
+        let lp = hex("00 00 00 00 00 00 b9 2f e7 2f 00 00 01 00 00 00 c0 c0 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 04 00 00 00 01 00 01 01 01 00 00 00 f9 c6 3a 12 01 00 f9 c6 3a 12 50 c3 00 00");
+        assert_eq!(container_repeat(&lp), Some(Repeat::Forever { gap: Gap::BackToBack }));
+    }
+
+    #[test]
+    fn a_sound_without_a_loop_property_has_no_repeat() {
+        let s = hex("01 00 04 00 00 00 00 00 3f 6f 96 01 38 b2 bb d2 00 77 75 00 24 5b 01 00 00 00 00 00 00 00 00 09 ac 99 20 00 01 02 04 05 00 00 a0 42 00 00 a0 c2 00 00 01 00 01 02 00 00 02 00 00 00 00 00 00 00 00");
+        assert_eq!(sound_repeat(&s), None);
+    }
+
+    #[test]
+    fn a_sound_with_a_loop_property_of_zero_loops_forever() {
+        // The activity window's operations loop.
+        let s = hex("01 00 04 00 00 00 00 00 b7 9e 6c 13 ac 50 46 ed 50 3e 59 00 21 74 06 00 00 00 00 00 00 00 00 fe 7b e5 19 00 00 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00");
+        assert_eq!(sound_repeat(&s), Some(Repeat::Forever { gap: Gap::BackToBack }));
     }
 
     #[test]
