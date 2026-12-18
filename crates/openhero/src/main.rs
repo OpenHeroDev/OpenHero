@@ -360,7 +360,12 @@ fn main() {
     .add_systems(Update, ui_sound::finish_ui_banks)
     .add_systems(
         Update,
-        ui_sound::play_ui_sounds
+        (
+            ui_sound::play_ui_sounds,
+            ui_sound::drive_ui_layers,
+            ui_sound::step_ui_fades,
+        )
+            .chain()
             .in_set(Stage::Audio)
             .after(MusicSet),
     )

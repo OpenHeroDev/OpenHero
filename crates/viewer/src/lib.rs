@@ -43,6 +43,7 @@ pub mod terrain_hms;
 pub mod terrain_splat;
 pub mod tune;
 pub mod uber;
+pub mod ui_sound;
 pub mod uber_hueable;
 pub mod upgrades;
 pub mod vegetation;
