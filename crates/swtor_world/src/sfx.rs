@@ -394,8 +394,9 @@ impl SoundBanks {
             return vec![];
         };
         let mut out = vec![];
+        let mut visited = vec![];
         for t in targets {
-            self.walk(*t, 0, &mut out);
+            self.walk(*t, 0, &mut visited, &mut out);
         }
         out
     }
@@ -443,7 +444,7 @@ impl SoundBanks {
         path: &mut Vec<u32>,
         out: &mut Vec<(Vec<u32>, Vec<SoundRef>)>,
     ) {
-        if depth > 8 {
+        if depth > 8 || path.contains(&id) {
             return;
         }
         path.push(id);
@@ -451,7 +452,8 @@ impl SoundBanks {
             Some(Node::Sound(s)) => out.push((path.clone(), vec![*s])),
             Some(Node::OneOf(_)) => {
                 let mut flat = vec![];
-                self.walk(id, depth, &mut flat);
+                let mut visited = path[..path.len().saturating_sub(1)].to_vec();
+                self.walk(id, depth, &mut visited, &mut flat);
                 if let Some(choices) = flat.into_iter().next() {
                     out.push((path.clone(), choices));
                 }
@@ -470,10 +472,17 @@ impl SoundBanks {
         path.pop();
     }
 
-    fn walk(&self, id: u32, depth: usize, out: &mut Vec<Vec<SoundRef>>) {
-        if depth > 8 {
+    fn walk(
+        &self,
+        id: u32,
+        depth: usize,
+        visited: &mut Vec<u32>,
+        out: &mut Vec<Vec<SoundRef>>,
+    ) {
+        if depth > 8 || visited.contains(&id) {
             return;
         }
+        visited.push(id);
         match self.nodes.get(&id) {
             Some(Node::Sound(s)) => out.push(vec![*s]),
             Some(Node::OneOf(children)) => {
@@ -483,7 +492,7 @@ impl SoundBanks {
                 let mut choices = vec![];
                 for c in children {
                     let mut inner = vec![];
-                    self.walk(*c, depth + 1, &mut inner);
+                    self.walk(*c, depth + 1, visited, &mut inner);
                     if inner.len() == 1 {
                         for s in inner.into_iter().flatten() {
                             if !choices.contains(&s) {
@@ -501,16 +510,17 @@ impl SoundBanks {
                 }
             }
             Some(Node::Switch(Some(branch))) => {
-                self.walk(*branch, depth + 1, out);
+                self.walk(*branch, depth + 1, visited, out);
             }
             Some(Node::Switch(None)) => {}
             Some(Node::All(children)) => {
                 for c in children {
-                    self.walk(*c, depth + 1, out);
+                    self.walk(*c, depth + 1, visited, out);
                 }
             }
             None => {}
         }
+        visited.pop();
     }
 
     /// A sound's bytes as Ogg Vorbis.
@@ -888,5 +898,43 @@ mod tests {
         assert!(is_media_bank_archive("swtor_main_bnk_location_b_1.tor"));
         assert!(is_media_bank_archive("swtor_main_bnk_audiodata_1.tor"));
         assert!(!is_media_bank_archive("swtor_main_bnk_streamed_a_1.tor"));
+    }
+
+    #[test]
+    fn parent_child_container_cycle_yields_each_leaf_layer_once() {
+        let mut banks = SoundBanks::default();
+        let ev_id = fnv1_32("Play_test_cycle");
+        let leaf_a = SoundRef {
+            source: 101,
+            media_bank: 1,
+            stream_type: 0,
+        };
+        let leaf_b = SoundRef {
+            source: 102,
+            media_bank: 1,
+            stream_type: 0,
+        };
+        banks.events.insert(ev_id, vec![10]);
+        banks.plays.insert(
+            ev_id,
+            vec![PlayAction {
+                target: 10,
+                delay_ms: 0,
+                fade_ms: 0,
+            }],
+        );
+        // Simulate a parent-pointer cycle where child 20 lists parent 10 as a child.
+        banks.nodes.insert(10, Node::All(vec![20, 30]));
+        banks.nodes.insert(20, Node::All(vec![10, 31]));
+        banks.nodes.insert(30, Node::Sound(leaf_a));
+        banks.nodes.insert(31, Node::Sound(leaf_b));
+
+        let layers = banks.event_layers("Play_test_cycle");
+        assert_eq!(layers.len(), 2, "expected 2 unique layers, got {layers:?}");
+        assert_eq!(layers[0].choices, vec![leaf_b]);
+        assert_eq!(layers[1].choices, vec![leaf_a]);
+
+        let flat = banks.event("Play_test_cycle");
+        assert_eq!(flat, vec![vec![leaf_b], vec![leaf_a]]);
     }
 }

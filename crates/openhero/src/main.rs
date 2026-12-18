@@ -371,7 +371,12 @@ fn main() {
     )
     .add_systems(
         Update,
-        (play_fx_sounds, play_combat_sounds, step_fx_sound_fades)
+        (
+            play_fx_sounds,
+            drive_fx_layers,
+            play_combat_sounds,
+            step_fx_sound_fades,
+        )
             .chain()
             .in_set(Stage::Audio)
             .after(MusicSet),

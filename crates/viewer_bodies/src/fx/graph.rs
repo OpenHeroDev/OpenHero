@@ -1261,11 +1261,13 @@ pub fn step_fx_instances(
         }
         // An effect nothing holds goes once its start events have had a
         // whole frame to run and no start action still waits on its delay.
+        // Its sounds keep playing, so clear `sounds_started` before removal.
         if inst.remove_once_started
             && was_started
             && prev_age > inst.start_delay
             && inst.pending.is_empty()
         {
+            inst.sounds_started.clear();
             destroy_now = true;
         }
         // An effect bound to a target entity (such as a weapon anchor) has no
@@ -2455,7 +2457,8 @@ pub fn step_fx_instances(
                             NodeRef::Target => inst.target.unwrap_or(inst.caster),
                             _ => inst.caster,
                         };
-                        let mut gain = snd.volume.clamp(0.0, 2.0);
+                        let base_gain = snd.volume.clamp(0.0, 2.0);
+                        let mut cull_gain = base_gain;
                         if snd.is_3d
                             && !snd.listener.eq_ignore_ascii_case("CAMERA")
                             && let (Some(cp), Some(sp)) = (cam_pos, src_pos)
@@ -2469,10 +2472,11 @@ pub fn step_fx_instances(
                                 60.0
                             };
                             if dist >= cut {
-                                gain = 0.0;
+                                cull_gain = 0.0;
                             } else if dist > snd.min_distance {
                                 let span = (cut - snd.min_distance).max(1.0);
-                                gain *= (1.0 - (dist - snd.min_distance) / span).clamp(0.0, 1.0);
+                                cull_gain *=
+                                    (1.0 - (dist - snd.min_distance) / span).clamp(0.0, 1.0);
                             }
                             // Apply `_fxVolumeOutsideCones` when the listener lies behind
                             // the emitter's forward cone.
@@ -2482,11 +2486,11 @@ pub fn step_fx_instances(
                                 let to_cam = (cp - sp).normalize_or_zero();
                                 let fwd = xf.forward().as_vec3().normalize_or_zero();
                                 let cone_t = ((fwd.dot(to_cam) + 0.25) / 0.75).clamp(0.0, 1.0);
-                                gain *= snd.volume_outside_cones
+                                cull_gain *= snd.volume_outside_cones
                                     + (1.0 - snd.volume_outside_cones) * cone_t;
                             }
                         }
-                        if gain > 0.01 {
+                        if cull_gain > 0.01 {
                             let size_mult =
                                 match snd.sound_size.trim().to_ascii_uppercase().as_str() {
                                     "TINY" => 0.65,
@@ -2498,7 +2502,7 @@ pub fn step_fx_instances(
                             sound_queue.0.push(AttenuatedSoundEvent {
                                 start_event: snd.audio_start_event.clone(),
                                 stop_event: snd.audio_stop_event.clone(),
-                                gain: (gain * size_mult).clamp(0.0, 2.0),
+                                gain: (base_gain * size_mult).clamp(0.0, 2.0),
                                 fade_in: snd.fade_in_length,
                                 fade_out: snd.fade_out_length,
                                 is_3d: snd.is_3d && !snd.listener.eq_ignore_ascii_case("CAMERA"),
@@ -2526,9 +2530,14 @@ pub fn step_fx_instances(
                             && let Some(snd) = spec.sounds.get(i)
                             && !snd.audio_stop_event.is_empty()
                         {
-                            sound_queue.0.push(AttenuatedSoundEvent::stop_only(
+                            let src_id = match snd.place.attach {
+                                NodeRef::Target => inst.target.unwrap_or(inst.caster),
+                                _ => inst.caster,
+                            };
+                            sound_queue.0.push(AttenuatedSoundEvent::stop_only_for(
                                 snd.audio_stop_event.clone(),
                                 snd.fade_out_length,
+                                Some(src_id),
                             ));
                         }
                     }

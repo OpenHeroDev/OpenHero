@@ -147,6 +147,14 @@ pub struct AttenuatedSoundEvent {
 
 impl AttenuatedSoundEvent {
     pub fn stop_only(stop_event: String, fade_out: f32) -> Self {
+        Self::stop_only_for(stop_event, fade_out, None)
+    }
+
+    pub fn stop_only_for(
+        stop_event: String,
+        fade_out: f32,
+        source_entity: Option<EntityId>,
+    ) -> Self {
         Self {
             start_event: String::new(),
             stop_event,
@@ -155,7 +163,7 @@ impl AttenuatedSoundEvent {
             fade_out,
             is_3d: false,
             world_pos: None,
-            source_entity: None,
+            source_entity,
             min_distance: 0.0,
             max_distance: 0.0,
             cutoff_distance: 0.0,

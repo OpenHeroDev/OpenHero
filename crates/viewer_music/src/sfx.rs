@@ -67,6 +67,16 @@ impl Decodable for ScaledAudio {
 /// One sound an ability plays: one of these variants, picked at random.
 pub type Choices = Vec<Handle<AudioSource>>;
 
+/// One decoded Wwise layer of an ability or FX sound event.
+#[derive(Clone)]
+pub struct CachedFxLayer {
+    pub path: Vec<u32>,
+    pub choices: Choices,
+    pub repeat: swtor_world::sfx::Repeat,
+    pub delay: f32,
+    pub fade_in: f32,
+}
+
 /// Each ability's sounds.
 #[derive(Resource, Default)]
 pub struct AbilitySounds {
@@ -74,7 +84,10 @@ pub struct AbilitySounds {
     /// event plays every one of its layers, each as one of its variants
     /// picked at random.
     pub layers: std::collections::HashMap<String, Vec<Choices>>,
-    /// Individual Wwise event sounds indexed by lowercase event name (for 3D FX sound cues).
+    /// Decoded Wwise layers with repeat, delay, fade-in, and stop-target paths
+    /// indexed by lowercase event name (for FX and ability sound cues).
+    pub fx_layers: std::collections::HashMap<String, Vec<CachedFxLayer>>,
+    /// Individual Wwise event sounds indexed by lowercase event name (for built-in combat cues).
     pub by_event: std::collections::HashMap<String, Choices>,
     /// Each sound file already read, or `None` when it could not be.
     pub files: std::collections::HashMap<swtor_world::sfx::SoundRef, Option<Handle<AudioSource>>>,
@@ -92,7 +105,7 @@ pub struct AbilitySound;
 
 /// The most ability sounds that play at once; a cue past it is dropped, so
 /// a big fight cannot pile up hundreds of sounds. This is our choice.
-pub const MOST_SOUNDS: usize = 24;
+pub const MOST_SOUNDS: usize = 48;
 
 /// A random index below `n`, from the clock: good enough to vary a swing.
 pub fn fastrand_index(n: usize) -> usize {

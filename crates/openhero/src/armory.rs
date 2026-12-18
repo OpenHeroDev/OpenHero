@@ -588,7 +588,7 @@ pub(crate) fn finish_clips_build(mut commands: Commands, build: Option<ResMut<Cl
 /// not be read).
 pub(crate) struct SoundsRead {
     pub(crate) banks: std::sync::Arc<swtor_world::sfx::SoundBanks>,
-    pub(crate) events: Vec<(String, Vec<Vec<swtor_world::sfx::SoundRef>>)>,
+    pub(crate) events: Vec<(String, Vec<swtor_world::sfx::EventLayer>)>,
     pub(crate) combat_events: Vec<(String, Vec<swtor_world::sfx::SoundRef>)>,
     pub(crate) files: Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>,
     pub(crate) started: std::time::Instant,
@@ -668,10 +668,12 @@ pub(crate) fn start_sounds_build(
                 if !seen_event.insert(key.clone()) {
                     continue;
                 }
-                let layers = banks.event(&event);
-                for s in layers.iter().flatten() {
-                    if seen_file.insert(*s) {
-                        files.push((*s, banks.ogg(&install, *s).ok()));
+                let layers = decode_fx_plan(banks.event_layers(&event));
+                for l in &layers {
+                    for s in &l.choices {
+                        if seen_file.insert(*s) {
+                            files.push((*s, banks.ogg(&install, *s).ok()));
+                        }
                     }
                 }
                 events.push((key, layers));
@@ -739,19 +741,27 @@ pub(crate) fn finish_sounds_build(
         sounds.files.insert(s, handle);
     }
     for (key, layers) in read.events {
-        if sounds.layers.contains_key(&key) {
+        if sounds.fx_layers.contains_key(&key) {
             continue;
         }
-        let layers: Vec<viewer_music::sfx::Choices> = layers
+        let fx_layers: Vec<viewer_music::sfx::CachedFxLayer> = layers
             .into_iter()
-            .map(|set| {
-                set.into_iter()
+            .filter_map(|meta| {
+                let choices: Vec<Handle<AudioSource>> = meta
+                    .choices
+                    .into_iter()
                     .filter_map(|s| sounds.files.get(&s).cloned().flatten())
-                    .collect::<Vec<_>>()
+                    .collect();
+                (!choices.is_empty()).then(|| viewer_music::sfx::CachedFxLayer {
+                    path: meta.path,
+                    choices,
+                    repeat: meta.repeat,
+                    delay: meta.delay_ms as f32 / 1000.0,
+                    fade_in: meta.fade_in_ms as f32 / 1000.0,
+                })
             })
-            .filter(|c| !c.is_empty())
             .collect();
-        sounds.layers.insert(key, layers);
+        sounds.fx_layers.insert(key, fx_layers);
     }
     for (ev_key, refs) in read.combat_events {
         let handles: Vec<Handle<AudioSource>> = refs
@@ -762,7 +772,7 @@ pub(crate) fn finish_sounds_build(
             sounds.by_event.insert(ev_key, handles);
         }
     }
-    let voiced = sounds.layers.values().filter(|l| !l.is_empty()).count();
+    let voiced = sounds.fx_layers.values().filter(|l| !l.is_empty()).count();
     let line = format!(
         "sounds: {voiced} script sound events, {} sound files read in {:.1} s on a worker{}",
         sounds.files.values().filter(|h| h.is_some()).count(),
@@ -2094,15 +2104,7 @@ pub(crate) fn ability_script_plans(
             .iter()
             .map(|vc| {
                 let evt = if !vc.is_bark {
-                    match vc.grunt_event {
-                        Some(1) => "Play_voc_grunt_attack_normal".to_string(),
-                        Some(2) => "Play_voc_grunt_attack_success".to_string(),
-                        Some(9) => "Play_voc_grunt_pain_critical".to_string(),
-                        Some(10) => "Play_voc_grunt_pain_light".to_string(),
-                        Some(11) => "Play_voc_grunt_pain_normal".to_string(),
-                        Some(14) => "Play_voc_grunt_attack_aggro".to_string(),
-                        _ => return None,
-                    }
+                    grunt_event_name(vc.grunt_event)?.to_string()
                 } else {
                     let cnv = vc.bark_cnv.as_deref()?.trim();
                     let line = vc.bark_line?;
@@ -2183,6 +2185,79 @@ pub(crate) fn action_choices(
     out
 }
 
+const MOST_FX_LAYERS: usize = 6;
+const MOST_FX_CHOICES: usize = 6;
+
+fn decode_fx_plan(layers: Vec<swtor_world::sfx::EventLayer>) -> Vec<swtor_world::sfx::EventLayer> {
+    layers
+        .into_iter()
+        .filter(|l| !l.choices.is_empty())
+        .take(MOST_FX_LAYERS)
+        .map(|mut l| {
+            l.choices.truncate(MOST_FX_CHOICES);
+            l
+        })
+        .collect()
+}
+
+fn fx_gap_seconds(base_ms: f32, min_ms: f32, max_ms: f32) -> f64 {
+    let (lo, hi) = (min_ms.min(max_ms), min_ms.max(max_ms));
+    let spread = if hi > lo {
+        let pick = viewer_music::sfx::fastrand_index(1000) as f32 / 1000.0;
+        lo + (hi - lo) * pick
+    } else {
+        lo
+    };
+    f64::from((base_ms + spread).max(0.0)) / 1000.0
+}
+
+pub(crate) fn fx_3d_attenuation_at(
+    world_pos: Vec3,
+    source_entity: Option<EntityId>,
+    min_distance: f32,
+    max_distance: f32,
+    cutoff_distance: f32,
+    volume_outside_cones: f32,
+    cam_pos: Option<Vec3>,
+    bodies: &Query<(&Body, &GlobalTransform)>,
+) -> f32 {
+    let Some(cp) = cam_pos else {
+        return 1.0;
+    };
+    let (sp, sfwd) = source_entity
+        .and_then(|id| {
+            bodies
+                .iter()
+                .find(|(b, _)| b.0 == id)
+                .map(|(_, xf)| (xf.translation(), Some(xf.forward().as_vec3())))
+        })
+        .unwrap_or((world_pos, None));
+    let dist = cp.distance(sp);
+    let cut = if cutoff_distance > 0.1 {
+        cutoff_distance
+    } else if max_distance > 0.1 {
+        max_distance
+    } else {
+        60.0
+    };
+    let mut atten = if dist >= cut {
+        0.0
+    } else if dist > min_distance {
+        let span = (cut - min_distance).max(1.0);
+        (1.0 - (dist - min_distance) / span).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if volume_outside_cones < 0.999
+        && let Some(fwd) = sfwd
+    {
+        let to_cam = (cp - sp).normalize_or_zero();
+        let cone_t = ((fwd.normalize_or_zero().dot(to_cam) + 0.25) / 0.75).clamp(0.0, 1.0);
+        atten *= volume_outside_cones + (1.0 - volume_outside_cones) * cone_t;
+    }
+    atten
+}
+
 /// Smoothly ramps volume for FX sound cues with `fade_in` and stop-event-driven `fade_out`.
 #[derive(Component)]
 pub(crate) struct FxSoundFade {
@@ -2198,6 +2273,7 @@ pub(crate) struct FxSoundFade {
 #[derive(Component)]
 pub(crate) struct FxSound3d {
     pub(crate) base_vol: f32,
+    pub(crate) scaled_initial_vol: f32,
     pub(crate) world_pos: Vec3,
     pub(crate) source_entity: Option<EntityId>,
     pub(crate) min_distance: f32,
@@ -2213,58 +2289,126 @@ pub(crate) struct DelayedFxSound {
     pub(crate) ev: viewer_bodies::fx::AttenuatedSoundEvent,
 }
 
-/// Tags a playing FX sound with its Wwise `stop_event` so it can be stopped early.
+/// Identifies a playing FX sound or layer driver by its Wwise object path,
+/// authored `stop_event`, and `source_entity` so stop events only stop matching
+/// voices on that entity.
 #[derive(Component)]
-pub(crate) struct FxSoundTag {
+pub(crate) struct FxVoice {
+    pub(crate) path: Vec<u32>,
     pub(crate) stop_event: String,
+    pub(crate) source_entity: Option<EntityId>,
+}
+
+/// Drives one repeating or delayed Wwise layer of an FX sound event.
+#[derive(Component)]
+pub(crate) struct FxLayerDriver {
+    pub(crate) choices: Vec<Handle<AudioSource>>,
+    pub(crate) remaining: Option<u16>,
+    pub(crate) gap: swtor_world::sfx::Gap,
+    pub(crate) next_at: f64,
+    pub(crate) current: Option<(Entity, bool, f64)>,
+    pub(crate) ev: viewer_bodies::fx::AttenuatedSoundEvent,
+    pub(crate) effects_volume: f32,
+    pub(crate) fade_in: f32,
+    pub(crate) looping_entity: bool,
 }
 
 /// Background WEM→OGG decode task for a first-time FX sound event.
 #[derive(Component)]
 pub(crate) struct PendingFxSound {
     pub(crate) event_key: String,
-    pub(crate) sref: swtor_world::sfx::SoundRef,
     pub(crate) ev: viewer_bodies::fx::AttenuatedSoundEvent,
-    pub(crate) task: bevy::tasks::Task<Option<Vec<u8>>>,
+    pub(crate) plan: Vec<swtor_world::sfx::EventLayer>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) task: bevy::tasks::Task<Vec<Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_fx_sound_entity(
     commands: &mut Commands,
     handle: Handle<AudioSource>,
+    path: &[u32],
     ev: &viewer_bodies::fx::AttenuatedSoundEvent,
     effects_volume: f32,
-) -> bool {
-    let target_vol = (effects_volume * ev.gain).clamp(0.0, 2.0);
-    if target_vol <= 0.01 {
-        return false;
+    fade_in_override: f32,
+    looping: bool,
+    cam_pos: Option<Vec3>,
+    bodies: &Query<(&Body, &GlobalTransform)>,
+    audio_sources: &Assets<AudioSource>,
+    scaled_audio: &mut Assets<viewer_music::sfx::ScaledAudio>,
+) -> Option<Entity> {
+    let base_vol = (effects_volume * ev.gain).clamp(0.0, 2.0);
+    if base_vol <= 0.01 {
+        return None;
     }
-    let start_vol = if ev.fade_in > 0.02 { 0.01 } else { target_vol };
-    let mut ec = commands.spawn((
-        viewer_music::sfx::AbilitySound,
-        AudioPlayer(handle),
-        PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(start_vol)),
-    ));
-    if !ev.stop_event.is_empty() {
-        ec.insert(FxSoundTag {
-            stop_event: ev.stop_event.clone(),
+    let is_3d = ev.is_3d && !ev.always_play && ev.world_pos.is_some();
+    let initial_atten = if is_3d {
+        fx_3d_attenuation_at(
+            ev.world_pos.unwrap_or(Vec3::ZERO),
+            ev.source_entity,
+            ev.min_distance,
+            ev.max_distance,
+            ev.cutoff_distance,
+            ev.volume_outside_cones,
+            cam_pos,
+            bodies,
+        )
+    } else {
+        1.0
+    };
+    let initial_vol = (base_vol * initial_atten).clamp(0.0, 2.0);
+    let fade_in = fade_in_override.max(ev.fade_in);
+    let settings = if looping {
+        PlaybackSettings::LOOP
+    } else {
+        PlaybackSettings::DESPAWN
+    };
+    let (mut ec, scaled_initial_vol) = if fade_in <= 0.02
+        && initial_vol > 0.001
+        && let Some(src) = audio_sources.get(&handle)
+    {
+        let scaled = scaled_audio.add(viewer_music::sfx::ScaledAudio {
+            source: src.clone(),
+            gain: initial_vol,
         });
-    }
-    if ev.fade_in > 0.02 || ev.fade_out > 0.02 {
+        (
+            commands.spawn((
+                viewer_music::sfx::AbilitySound,
+                AudioPlayer(scaled),
+                settings,
+            )),
+            initial_vol,
+        )
+    } else {
+        let start_vol = if fade_in > 0.02 { 0.01 } else { initial_vol };
+        (
+            commands.spawn((
+                viewer_music::sfx::AbilitySound,
+                AudioPlayer(handle),
+                settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
+            )),
+            1.0,
+        )
+    };
+    ec.insert(FxVoice {
+        path: path.to_vec(),
+        stop_event: ev.stop_event.clone(),
+        source_entity: ev.source_entity,
+    });
+    if fade_in > 0.02 || ev.fade_out > 0.02 {
         ec.insert(FxSoundFade {
             age: 0.0,
-            target_vol,
-            fade_in: ev.fade_in,
+            target_vol: base_vol,
+            fade_in,
             fade_out: ev.fade_out,
             stopping: false,
             stop_age: 0.0,
         });
     }
-    if ev.is_3d
-        && !ev.always_play
-        && let Some(world_pos) = ev.world_pos
-    {
+    if is_3d && let Some(world_pos) = ev.world_pos {
         ec.insert(FxSound3d {
-            base_vol: target_vol,
+            base_vol,
+            scaled_initial_vol,
             world_pos,
             source_entity: ev.source_entity,
             min_distance: ev.min_distance,
@@ -2273,21 +2417,183 @@ pub(crate) fn spawn_fx_sound_entity(
             volume_outside_cones: ev.volume_outside_cones,
         });
     }
-    true
+    Some(ec.id())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_fx_layers(
+    commands: &mut Commands,
+    layers: &[viewer_music::sfx::CachedFxLayer],
+    ev: &viewer_bodies::fx::AttenuatedSoundEvent,
+    effects_volume: f32,
+    app_now: f64,
+    count: &mut usize,
+    cam_pos: Option<Vec3>,
+    bodies: &Query<(&Body, &GlobalTransform)>,
+    audio_sources: &Assets<AudioSource>,
+    scaled_audio: &mut Assets<viewer_music::sfx::ScaledAudio>,
+) {
+    use swtor_world::sfx::{Gap, Repeat};
+    for layer in layers {
+        if layer.choices.is_empty() || *count >= viewer_music::sfx::MOST_SOUNDS {
+            continue;
+        }
+        let (remaining, gap) = match layer.repeat {
+            Repeat::Once => (Some(1), Gap::BackToBack),
+            Repeat::Times { count: c, gap } => (Some(c.max(1)), gap),
+            Repeat::Forever { gap } => (None, gap),
+        };
+        if remaining == Some(1) && layer.delay <= 0.01 {
+            let pick = viewer_music::sfx::fastrand_index(layer.choices.len());
+            if spawn_fx_sound_entity(
+                commands,
+                layer.choices[pick].clone(),
+                &layer.path,
+                ev,
+                effects_volume,
+                layer.fade_in,
+                false,
+                cam_pos,
+                bodies,
+                audio_sources,
+                scaled_audio,
+            )
+            .is_some()
+            {
+                *count += 1;
+            }
+            continue;
+        }
+        let looping_entity =
+            remaining.is_none() && layer.choices.len() == 1 && gap == Gap::BackToBack;
+        commands.spawn((
+            FxVoice {
+                path: layer.path.clone(),
+                stop_event: ev.stop_event.clone(),
+                source_entity: ev.source_entity,
+            },
+            FxLayerDriver {
+                choices: layer.choices.clone(),
+                remaining,
+                gap,
+                next_at: app_now + f64::from(layer.delay),
+                current: None,
+                ev: ev.clone(),
+                effects_volume,
+                fade_in: layer.fade_in,
+                looping_entity,
+            },
+        ));
+    }
+}
+
+fn fx_voice_matches_stop(
+    voice: &FxVoice,
+    stop_name: &str,
+    stops: &[swtor_world::sfx::StopTarget],
+    source_entity: Option<EntityId>,
+) -> Option<f32> {
+    if let Some(src) = source_entity
+        && voice.source_entity != Some(src)
+    {
+        return None;
+    }
+    let mut matched = false;
+    let mut fade_ms = 0u32;
+    if !stop_name.is_empty() && voice.stop_event.eq_ignore_ascii_case(stop_name) {
+        matched = true;
+    }
+    for s in stops {
+        if voice.path.contains(&s.target) {
+            matched = true;
+            fade_ms = fade_ms.max(s.fade_ms);
+        }
+    }
+    matched.then_some(fade_ms as f32 / 1000.0)
+}
+
+fn stop_fx_sound_entity(
+    commands: &mut Commands,
+    ent: Entity,
+    fade_opt: Option<Mut<'_, FxSoundFade>>,
+    fade_out: f32,
+    effects_volume: f32,
+) {
+    if let Some(mut fade) = fade_opt {
+        let fo = fade_out.max(fade.fade_out);
+        if fo > 0.02 {
+            fade.stopping = true;
+            fade.fade_out = fo;
+        } else {
+            commands.entity(ent).try_despawn();
+        }
+    } else if fade_out > 0.02 {
+        commands.entity(ent).insert(FxSoundFade {
+            age: 0.0,
+            target_vol: effects_volume.clamp(0.05, 2.0),
+            fade_in: 0.0,
+            fade_out,
+            stopping: true,
+            stop_age: 0.0,
+        });
+    } else {
+        commands.entity(ent).try_despawn();
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn apply_fx_stops(
+    commands: &mut Commands,
+    stop_name: &str,
+    stops: &[swtor_world::sfx::StopTarget],
+    source_entity: Option<EntityId>,
+    fade_out_override: f32,
+    effects_volume: f32,
+    voices: &mut Query<(
+        Entity,
+        &FxVoice,
+        Option<&FxLayerDriver>,
+        Option<&mut FxSoundFade>,
+    )>,
+) {
+    if stop_name.is_empty() && stops.is_empty() {
+        return;
+    }
+    let mut stop_children: Vec<(Entity, f32)> = Vec::new();
+    for (ent, voice, driver_opt, fade_opt) in voices.iter_mut() {
+        let Some(bank_fade) = fx_voice_matches_stop(voice, stop_name, stops, source_entity) else {
+            continue;
+        };
+        let fo = fade_out_override.max(bank_fade);
+        if let Some(driver) = driver_opt {
+            if let Some((child_ent, _, _)) = driver.current {
+                stop_children.push((child_ent, fo));
+            }
+            commands.entity(ent).try_despawn();
+        } else {
+            stop_fx_sound_entity(commands, ent, fade_opt, fo, effects_volume);
+        }
+    }
+    for (child_ent, fo) in stop_children {
+        if let Ok((_, _, _, fade_opt)) = voices.get_mut(child_ent) {
+            stop_fx_sound_entity(commands, child_ent, fade_opt, fo, effects_volume);
+        } else if fo <= 0.02 {
+            commands.entity(child_ent).try_despawn();
+        }
+    }
 }
 
 /// Drains `viewer_bodies::fx::FxSoundQueue` and plays 3D-attenuated `_fx3DSoundList`
 /// / `_fxSoundList` events through Bevy's audio player with async WEM decoding.
-#[allow(clippy::too_many_arguments)]
 /// A sound event written as a start and stop pair, `Play_x,Stop_x`: the
 /// two events. `None` for a single event.
-fn split_event_pair(event: &str) -> Option<(String, String)> {
+pub(crate) fn split_event_pair(event: &str) -> Option<(String, String)> {
     let (start, stop) = event.split_once(',')?;
     let (start, stop) = (start.trim(), stop.trim());
     (!start.is_empty()).then(|| (start.to_string(), stop.to_string()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn play_fx_sounds(
     mut commands: Commands,
     time: Res<Time>,
@@ -2296,13 +2602,23 @@ pub(crate) fn play_fx_sounds(
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     sounds: Option<ResMut<viewer_music::sfx::AbilitySounds>>,
     mut audio: ResMut<Assets<AudioSource>>,
+    mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
+    cameras: Query<&GlobalTransform, With<MainCamera>>,
+    bodies: Query<(&Body, &GlobalTransform)>,
     playing: Query<(), With<viewer_music::sfx::AbilitySound>>,
-    mut tagged: Query<(Entity, &FxSoundTag, Option<&mut FxSoundFade>)>,
+    mut voices: Query<(
+        Entity,
+        &FxVoice,
+        Option<&FxLayerDriver>,
+        Option<&mut FxSoundFade>,
+    )>,
     mut delayed: Query<(Entity, &mut DelayedFxSound)>,
     mut pending: Query<(Entity, &mut PendingFxSound)>,
 ) {
     let _slow = SlowSystem::new("play_fx_sounds");
     let dt = time.delta_secs();
+    let app_now = time.elapsed_secs_f64();
+    let cam_pos = cameras.iter().next().map(|xf| xf.translation());
     for (ent, mut d) in &mut delayed {
         d.remaining -= dt;
         if d.remaining <= 0.0 {
@@ -2318,31 +2634,56 @@ pub(crate) fn play_fx_sounds(
     // Poll any in-flight async FX sound decode tasks first.
     if let Some(mut sounds) = sounds {
         for (ent, mut p) in &mut pending {
-            if let Some(decoded) =
+            if let Some(decoded_layers) =
                 bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut p.task))
             {
-                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") {
-                    eprintln!(
-                        "fx sound {}: {}",
-                        p.event_key,
-                        if decoded.is_some() {
-                            "decoded, playing"
+                let mut cached_layers = Vec::new();
+                for (meta, decoded_choices) in p.plan.iter().zip(decoded_layers) {
+                    let mut choices = Vec::new();
+                    for (sref, ogg_opt) in decoded_choices {
+                        let handle = if let Some(existing) = sounds.files.get(&sref).cloned() {
+                            existing
                         } else {
-                            "would not decode"
+                            let h = ogg_opt.map(|ogg| audio.add(AudioSource { bytes: ogg.into() }));
+                            sounds.files.insert(sref, h.clone());
+                            h
+                        };
+                        if let Some(h) = handle {
+                            choices.push(h);
                         }
-                    );
-                }
-                let handle = decoded.map(|ogg| audio.add(AudioSource { bytes: ogg.into() }));
-                sounds.files.insert(p.sref, handle.clone());
-                let entry = sounds.by_event.entry(p.event_key.clone()).or_default();
-                if let Some(h) = handle {
-                    entry.push(h.clone());
-                    if count < viewer_music::sfx::MOST_SOUNDS
-                        && spawn_fx_sound_entity(&mut commands, h, &p.ev, tune.effects_volume)
-                    {
-                        count += 1;
+                    }
+                    if !choices.is_empty() {
+                        cached_layers.push(viewer_music::sfx::CachedFxLayer {
+                            path: meta.path.clone(),
+                            choices,
+                            repeat: meta.repeat,
+                            delay: meta.delay_ms as f32 / 1000.0,
+                            fade_in: meta.fade_in_ms as f32 / 1000.0,
+                        });
                     }
                 }
+                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") {
+                    eprintln!(
+                        "fx sound {}: {} layer(s) decoded",
+                        p.event_key,
+                        cached_layers.len()
+                    );
+                }
+                if !cached_layers.is_empty() {
+                    spawn_fx_layers(
+                        &mut commands,
+                        &cached_layers,
+                        &p.ev,
+                        tune.effects_volume,
+                        app_now,
+                        &mut count,
+                        cam_pos,
+                        &bodies,
+                        &audio,
+                        &mut scaled_audio,
+                    );
+                }
+                sounds.fx_layers.insert(p.event_key.clone(), cached_layers);
                 commands.entity(ent).try_despawn();
             }
         }
@@ -2373,100 +2714,220 @@ pub(crate) fn play_fx_sounds(
             // Stop-only cue emitted when an FxInstance ends or is cancelled.
             if ev.start_event.is_empty() {
                 if !ev.stop_event.is_empty() {
-                    for (ent, tag, fade_opt) in &mut tagged {
-                        if tag.stop_event.eq_ignore_ascii_case(&ev.stop_event) {
-                            if let Some(mut fade) = fade_opt {
-                                let fo = ev.fade_out.max(fade.fade_out);
-                                if fo > 0.02 {
-                                    fade.stopping = true;
-                                    fade.fade_out = fo;
-                                } else {
-                                    commands.entity(ent).try_despawn();
-                                }
-                            } else if ev.fade_out > 0.02 {
-                                commands.entity(ent).insert(FxSoundFade {
-                                    age: 0.0,
-                                    target_vol: tune.effects_volume.clamp(0.05, 2.0),
-                                    fade_in: 0.0,
-                                    fade_out: ev.fade_out,
-                                    stopping: true,
-                                    stop_age: 0.0,
-                                });
-                            } else {
-                                commands.entity(ent).try_despawn();
-                            }
-                        }
-                    }
+                    let stops = banks.0.event_stops(&ev.stop_event.to_ascii_lowercase());
+                    apply_fx_stops(
+                        &mut commands,
+                        &ev.stop_event,
+                        &stops,
+                        ev.source_entity,
+                        ev.fade_out,
+                        tune.effects_volume,
+                        &mut voices,
+                    );
                 }
                 continue;
+            }
+            let key = ev.start_event.to_ascii_lowercase();
+            let stops = banks.0.event_stops(&key);
+            if !stops.is_empty() {
+                apply_fx_stops(
+                    &mut commands,
+                    "",
+                    &stops,
+                    ev.source_entity,
+                    ev.fade_out,
+                    tune.effects_volume,
+                    &mut voices,
+                );
             }
             if count >= viewer_music::sfx::MOST_SOUNDS {
                 continue;
             }
-            let key = ev.start_event.to_ascii_lowercase();
-            // A script sound event read ahead plays every layer, each as a
-            // random variant.
-            if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
-                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") {
-                    eprintln!("fx sound {key}: {} layer(s) read ahead", layers.len());
+            if let Some(layers) = sounds.fx_layers.get(&key).cloned() {
+                if !layers.is_empty() {
+                    spawn_fx_layers(
+                        &mut commands,
+                        &layers,
+                        &ev,
+                        tune.effects_volume,
+                        app_now,
+                        &mut count,
+                        cam_pos,
+                        &bodies,
+                        &audio,
+                        &mut scaled_audio,
+                    );
                 }
+                continue;
+            }
+            // Legacy/preloaded fallback for events stored only in `sounds.layers` or `sounds.by_event`.
+            if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
                 for choices in layers {
                     if count >= viewer_music::sfx::MOST_SOUNDS {
                         break;
                     }
                     let pick = viewer_music::sfx::fastrand_index(choices.len());
-                    if spawn_fx_sound_entity(&mut commands, choices[pick].clone(), &ev, tune.effects_volume) {
+                    if spawn_fx_sound_entity(
+                        &mut commands,
+                        choices[pick].clone(),
+                        &[],
+                        &ev,
+                        tune.effects_volume,
+                        0.0,
+                        false,
+                        cam_pos,
+                        &bodies,
+                        &audio,
+                        &mut scaled_audio,
+                    )
+                    .is_some()
+                    {
                         count += 1;
                     }
                 }
                 continue;
             }
             if let Some(choices) = sounds.by_event.get(&key) {
-                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") {
-                    eprintln!("fx sound {key}: {} cached", choices.len());
-                }
-                if let Some(h) = choices.first()
-                    && spawn_fx_sound_entity(&mut commands, h.clone(), &ev, tune.effects_volume)
-                {
-                    count += 1;
+                if !choices.is_empty() {
+                    let pick = viewer_music::sfx::fastrand_index(choices.len());
+                    if spawn_fx_sound_entity(
+                        &mut commands,
+                        choices[pick].clone(),
+                        &[],
+                        &ev,
+                        tune.effects_volume,
+                        0.0,
+                        false,
+                        cam_pos,
+                        &bodies,
+                        &audio,
+                        &mut scaled_audio,
+                    )
+                    .is_some()
+                    {
+                        count += 1;
+                    }
                 }
                 continue;
             }
-            // Pick only one variation to decode instead of decoding every variation.
-            let Some(sref) = banks.0.event(&ev.start_event).into_iter().flatten().next() else {
-                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") {
+            let plan = decode_fx_plan(banks.0.event_layers(&ev.start_event));
+            if plan.is_empty() {
+                if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") && stops.is_empty() {
                     eprintln!("fx sound {key}: no such event in the banks");
                 }
-                sounds.by_event.insert(key, Vec::new());
-                continue;
-            };
-            if let Some(cached) = sounds.files.get(&sref).cloned() {
-                let choices = cached.into_iter().collect::<Vec<_>>();
-                if let Some(h) = choices.first()
-                    && spawn_fx_sound_entity(&mut commands, h.clone(), &ev, tune.effects_volume)
-                {
-                    count += 1;
-                }
-                sounds.by_event.insert(key, choices);
+                sounds.fx_layers.insert(key, Vec::new());
                 continue;
             }
             // Skip duplicate in-flight decode for the same event key.
             if pending.iter().any(|(_, p)| p.event_key == key) {
                 continue;
             }
+            let refs: Vec<Vec<swtor_world::sfx::SoundRef>> =
+                plan.iter().map(|l| l.choices.clone()).collect();
             let install_arc = install.0.clone();
             let banks_arc = banks.0.clone();
-            let task = bevy::tasks::AsyncComputeTaskPool::get()
-                .spawn(async move { banks_arc.ogg(&install_arc, sref).ok() });
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                refs.into_iter()
+                    .map(|choices| {
+                        choices
+                            .into_iter()
+                            .map(|s| (s, banks_arc.ogg(&install_arc, s).ok()))
+                            .collect()
+                    })
+                    .collect()
+            });
             commands.spawn(PendingFxSound {
                 event_key: key,
-                sref,
                 ev,
+                plan,
                 task,
             });
         }
     } else {
         queue.0.clear();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drive_fx_layers(
+    mut commands: Commands,
+    time: Res<Time>,
+    cameras: Query<&GlobalTransform, With<MainCamera>>,
+    bodies: Query<(&Body, &GlobalTransform)>,
+    audio: Res<Assets<AudioSource>>,
+    mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
+    mut drivers: Query<(Entity, &FxVoice, &mut FxLayerDriver)>,
+    alive: Query<(), With<viewer_music::sfx::AbilitySound>>,
+) {
+    use swtor_world::sfx::Gap;
+    let now = time.elapsed_secs_f64();
+    let cam_pos = cameras.iter().next().map(|xf| xf.translation());
+    let mut count = alive.iter().count();
+    for (entity, voice, mut d) in &mut drivers {
+        let mut ended_now = false;
+        if let Some((sound, seen, started)) = d.current {
+            if alive.contains(sound) {
+                d.current = Some((sound, true, started));
+            } else if seen || now - started > 2.0 {
+                d.current = None;
+                ended_now = true;
+            }
+        }
+        if ended_now
+            && let Gap::AfterEnd {
+                base_ms,
+                min_ms,
+                max_ms,
+            } = d.gap
+        {
+            d.next_at = now + fx_gap_seconds(base_ms, min_ms, max_ms);
+        }
+        if d.remaining == Some(0) {
+            if d.current.is_none() || matches!(d.gap, Gap::StartToStart { .. }) {
+                commands.entity(entity).try_despawn();
+            }
+            continue;
+        }
+        if d.looping_entity && d.current.is_some() {
+            continue;
+        }
+        let ready = now >= d.next_at
+            && match d.gap {
+                Gap::StartToStart { .. } => true,
+                Gap::BackToBack | Gap::AfterEnd { .. } => d.current.is_none(),
+            };
+        if !ready || count >= viewer_music::sfx::MOST_SOUNDS || d.choices.is_empty() {
+            continue;
+        }
+        let pick = viewer_music::sfx::fastrand_index(d.choices.len());
+        if let Some(sound) = spawn_fx_sound_entity(
+            &mut commands,
+            d.choices[pick].clone(),
+            &voice.path,
+            &d.ev,
+            d.effects_volume,
+            d.fade_in,
+            d.looping_entity,
+            cam_pos,
+            &bodies,
+            &audio,
+            &mut scaled_audio,
+        ) {
+            count += 1;
+            d.fade_in = 0.0;
+            d.current = Some((sound, false, now));
+        }
+        if let Gap::StartToStart {
+            base_ms,
+            min_ms,
+            max_ms,
+        } = d.gap
+        {
+            d.next_at = now + fx_gap_seconds(base_ms, min_ms, max_ms);
+        }
+        if let Some(n) = d.remaining.as_mut() {
+            *n = n.saturating_sub(1);
+        }
     }
 }
 
@@ -2488,39 +2949,20 @@ pub(crate) fn step_fx_sound_fades(
         if fade_opt.is_none() && sound3d_opt.is_none() {
             continue;
         }
-        let mut atten = 1.0f32;
-        if let (Some(s3d), Some(cp)) = (sound3d_opt, cam_pos) {
-            let (sp, sfwd) = s3d
-                .source_entity
-                .and_then(|id| {
-                    bodies
-                        .iter()
-                        .find(|(b, _)| b.0 == id)
-                        .map(|(_, xf)| (xf.translation(), Some(xf.forward().as_vec3())))
-                })
-                .unwrap_or((s3d.world_pos, None));
-            let dist = cp.distance(sp);
-            let cut = if s3d.cutoff_distance > 0.1 {
-                s3d.cutoff_distance
-            } else if s3d.max_distance > 0.1 {
-                s3d.max_distance
-            } else {
-                60.0
-            };
-            if dist >= cut {
-                atten = 0.0;
-            } else if dist > s3d.min_distance {
-                let span = (cut - s3d.min_distance).max(1.0);
-                atten = (1.0 - (dist - s3d.min_distance) / span).clamp(0.0, 1.0);
-            }
-            if s3d.volume_outside_cones < 0.999
-                && let Some(fwd) = sfwd
-            {
-                let to_cam = (cp - sp).normalize_or_zero();
-                let cone_t = ((fwd.normalize_or_zero().dot(to_cam) + 0.25) / 0.75).clamp(0.0, 1.0);
-                atten *= s3d.volume_outside_cones + (1.0 - s3d.volume_outside_cones) * cone_t;
-            }
-        }
+        let atten = if let Some(s3d) = sound3d_opt {
+            fx_3d_attenuation_at(
+                s3d.world_pos,
+                s3d.source_entity,
+                s3d.min_distance,
+                s3d.max_distance,
+                s3d.cutoff_distance,
+                s3d.volume_outside_cones,
+                cam_pos,
+                &bodies,
+            )
+        } else {
+            1.0
+        };
         let mut vol = sound3d_opt.map_or(1.0, |s| s.base_vol);
         if let Some(mut fade) = fade_opt {
             fade.age += dt;
@@ -2539,7 +2981,10 @@ pub(crate) fn step_fx_sound_fades(
                 commands.entity(entity).remove::<FxSoundFade>();
             }
         }
-        sink.set_volume(bevy::audio::Volume::Linear((vol * atten).clamp(0.0, 2.0)));
+        let sink_scale = sound3d_opt.map_or(1.0, |s| s.scaled_initial_vol.max(0.001));
+        sink.set_volume(bevy::audio::Volume::Linear(
+            (vol * atten / sink_scale).clamp(0.0, 4.0),
+        ));
     }
 }
 
@@ -2575,9 +3020,6 @@ pub(crate) fn play_combat_sounds(
     let Some(sounds) = sounds else {
         return;
     };
-    if !viewer_music::music_enabled() {
-        return;
-    }
     let tune = viewer::tune::Music::current();
     let ear = camera
         .single()
@@ -2615,6 +3057,9 @@ pub(crate) fn play_combat_sounds(
                 | swtor_world::combat_audio::ARMOR_FOLEY
                 | swtor_world::combat_audio::BODY_LAND
         );
+        if is_loco && count >= viewer_music::sfx::MOST_SOUNDS.saturating_sub(8) {
+            continue;
+        }
         let reach = if is_loco {
             tune.footstep_reach.max(1.0)
         } else {
@@ -2711,13 +3156,13 @@ pub(crate) fn load_kit_sounds(
     for (_, name) in &kit.abilities {
         for event in ability_sound_events(install, source.catalog, source, name) {
             let key = event.to_ascii_lowercase();
-            if sounds.layers.contains_key(&key) {
+            if sounds.fx_layers.contains_key(&key) {
                 continue;
             }
-            let mut layers = Vec::new();
-            for set in banks.event(&event) {
+            let mut fx_layers = Vec::new();
+            for meta in decode_fx_plan(banks.event_layers(&event)) {
                 let mut choices = Vec::new();
-                for s in set {
+                for s in meta.choices {
                     if !sounds.files.contains_key(&s) {
                         let handle = match banks.ogg(install, s) {
                             Ok(ogg) => Some(audio.add(AudioSource { bytes: ogg.into() })),
@@ -2733,10 +3178,16 @@ pub(crate) fn load_kit_sounds(
                     }
                 }
                 if !choices.is_empty() {
-                    layers.push(choices);
+                    fx_layers.push(viewer_music::sfx::CachedFxLayer {
+                        path: meta.path,
+                        choices,
+                        repeat: meta.repeat,
+                        delay: meta.delay_ms as f32 / 1000.0,
+                        fade_in: meta.fade_in_ms as f32 / 1000.0,
+                    });
                 }
             }
-            sounds.layers.insert(key, layers);
+            sounds.fx_layers.insert(key, fx_layers);
         }
     }
 }
@@ -3486,6 +3937,29 @@ fn cached_encounter(
 /// dummies, as their resolved sound nodes name them. The effects the scripts
 /// start play them; these are only read ahead, so the first play does not
 /// wait on a decode.
+fn grunt_event_name(grunt_event: Option<i64>) -> Option<&'static str> {
+    match grunt_event {
+        Some(1) => Some("Play_voc_grunt_attack_normal"),
+        Some(2) => Some("Play_voc_grunt_attack_success"),
+        Some(9) => Some("Play_voc_grunt_pain_critical"),
+        Some(10) => Some("Play_voc_grunt_pain_light"),
+        Some(11) => Some("Play_voc_grunt_pain_normal"),
+        Some(14) => Some("Play_voc_grunt_attack_aggro"),
+        _ => None,
+    }
+}
+
+fn push_sound_event_name(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let event = split_event_pair(trimmed).map_or_else(|| trimmed.to_string(), |(start, _)| start);
+    if !event.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(&event)) {
+        out.push(event);
+    }
+}
+
 pub(crate) fn ability_sound_events(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -3509,19 +3983,25 @@ pub(crate) fn ability_sound_events(
         let parsed = fmt_swtor::gom::epp::read(&sf.fields);
         let on_target = start != swtor_world::appearance_script::Start::Use;
         for fx in &parsed.effects {
-            if !swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                continue;
-            }
-            let Some(dummy) =
-                swtor_world::fx::resolve_sound_dummy(install, &fx.fx, on_target, &fx.params)
-            else {
-                continue;
-            };
-            for node in &dummy.sounds {
-                let event = node.audio_start_event.trim();
-                if !event.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(event)) {
-                    out.push(event.to_string());
+            if swtor_world::sfx::is_sound_dummy(&fx.fx) {
+                if let Some(dummy) =
+                    swtor_world::fx::resolve_sound_dummy(install, &fx.fx, on_target, &fx.params)
+                {
+                    for node in &dummy.sounds {
+                        push_sound_event_name(&mut out, &node.audio_start_event);
+                    }
                 }
+            } else {
+                for event in swtor_world::sfx::all_effect_events(install, fx) {
+                    push_sound_event_name(&mut out, &event);
+                }
+            }
+        }
+        for vc in &parsed.voice_cues {
+            if !vc.is_bark
+                && let Some(evt) = grunt_event_name(vc.grunt_event)
+            {
+                push_sound_event_name(&mut out, evt);
             }
         }
     }
@@ -4842,5 +5322,220 @@ mod script_selection_tests {
         sync_player_armor(&mut g, 0, 10);
         let me = g.world.unit(PLAYER).expect("player");
         assert_eq!(me.stats.armour, 0);
+    }
+
+    #[test]
+    fn push_sound_event_name_splits_pairs_and_deduplicates() {
+        let mut out = Vec::new();
+        push_sound_event_name(
+            &mut out,
+            " Play_ability_sithinquisitor_forcelightning_targetloop,Stop_ability_sithinquisitor_forcelightning_targetloop ",
+        );
+        push_sound_event_name(
+            &mut out,
+            "play_ability_sithinquisitor_forcelightning_targetloop",
+        );
+        push_sound_event_name(&mut out, "Play_damage_lightsaber_clash");
+        assert_eq!(
+            out,
+            vec![
+                "Play_ability_sithinquisitor_forcelightning_targetloop",
+                "Play_damage_lightsaber_clash",
+            ]
+        );
+    }
+
+    #[test]
+    fn fx_voice_matches_stop_scopes_by_source_entity_and_target_path() {
+        let player_voice = FxVoice {
+            path: vec![0x15fb_de0b, 0x0a2e_14bc],
+            stop_event: "Stop_ability_sithinquisitor_forcelightning_casterloop".to_string(),
+            source_entity: Some(EntityId(1)),
+        };
+        let enemy_voice = FxVoice {
+            path: vec![0x15fb_de0b, 0x0a2e_14bc],
+            stop_event: "Stop_ability_sithinquisitor_forcelightning_casterloop".to_string(),
+            source_entity: Some(EntityId(2)),
+        };
+        let stops = [swtor_world::sfx::StopTarget {
+            target: 0x15fb_de0b,
+            fade_ms: 500,
+        }];
+        // Stopping enemy (EntityId(2)) by Wwise StopTarget must not stop player (EntityId(1)).
+        assert_eq!(
+            fx_voice_matches_stop(&player_voice, "", &stops, Some(EntityId(2))),
+            None
+        );
+        assert_eq!(
+            fx_voice_matches_stop(&enemy_voice, "", &stops, Some(EntityId(2))),
+            Some(0.5)
+        );
+        // Stopping by string stop_event must also scope to source_entity.
+        assert_eq!(
+            fx_voice_matches_stop(
+                &player_voice,
+                "stop_ability_sithinquisitor_forcelightning_casterloop",
+                &[],
+                Some(EntityId(2)),
+            ),
+            None
+        );
+        assert_eq!(
+            fx_voice_matches_stop(
+                &player_voice,
+                "stop_ability_sithinquisitor_forcelightning_casterloop",
+                &[],
+                Some(EntityId(1)),
+            ),
+            Some(0.0)
+        );
+        // Global stop (source_entity = None) matches either.
+        assert_eq!(
+            fx_voice_matches_stop(&player_voice, "", &stops, None),
+            Some(0.5)
+        );
+    }
+
+    #[test]
+    fn fx_3d_attenuation_at_computes_single_pass_linear_falloff() {
+        let mut world = bevy::prelude::World::new();
+        let mut q = world.query::<(&Body, &GlobalTransform)>();
+        let bodies = q.query(&world);
+        assert_eq!(
+            fx_3d_attenuation_at(
+                Vec3::ZERO,
+                None,
+                5.0,
+                25.0,
+                25.0,
+                1.0,
+                Some(Vec3::new(3.0, 0.0, 0.0)),
+                &bodies,
+            ),
+            1.0
+        );
+        let mid = fx_3d_attenuation_at(
+            Vec3::ZERO,
+            None,
+            5.0,
+            25.0,
+            25.0,
+            1.0,
+            Some(Vec3::new(15.0, 0.0, 0.0)),
+            &bodies,
+        );
+        assert!((mid - 0.5).abs() < 1e-5, "mid={mid}");
+        assert_eq!(
+            fx_3d_attenuation_at(
+                Vec3::ZERO,
+                None,
+                5.0,
+                25.0,
+                25.0,
+                1.0,
+                Some(Vec3::new(25.0, 0.0, 0.0)),
+                &bodies,
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn fx_layer_driver_handles_delay_repeat_times_and_forever_loop() {
+        use bevy::audio::AudioSource;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<AudioSource>>();
+        app.init_resource::<Assets<viewer_music::sfx::ScaledAudio>>();
+        let dummy_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: Vec::new().into(),
+            });
+
+        let ev = viewer_bodies::fx::AttenuatedSoundEvent {
+            start_event: "Play_test".to_string(),
+            stop_event: "Stop_test".to_string(),
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            is_3d: false,
+            world_pos: None,
+            source_entity: Some(EntityId(99)),
+            min_distance: 1.0,
+            max_distance: 10.0,
+            cutoff_distance: 10.0,
+            volume_outside_cones: 1.0,
+            delay: 0.0,
+            always_play: true,
+        };
+
+        let layers = vec![
+            viewer_music::sfx::CachedFxLayer {
+                path: vec![1],
+                choices: vec![dummy_handle.clone()],
+                repeat: swtor_world::sfx::Repeat::Times {
+                    count: 2,
+                    gap: swtor_world::sfx::Gap::StartToStart {
+                        base_ms: 0.0,
+                        min_ms: 0.0,
+                        max_ms: 0.0,
+                    },
+                },
+                delay: 0.05,
+                fade_in: 0.0,
+            },
+            viewer_music::sfx::CachedFxLayer {
+                path: vec![2],
+                choices: vec![dummy_handle],
+                repeat: swtor_world::sfx::Repeat::Forever {
+                    gap: swtor_world::sfx::Gap::BackToBack,
+                },
+                delay: 0.0,
+                fade_in: 0.0,
+            },
+        ];
+
+        let setup_layers = layers.clone();
+        let setup_ev = ev.clone();
+        app.add_systems(
+            Startup,
+            move |mut commands: Commands,
+                  bodies: Query<(&Body, &GlobalTransform)>,
+                  audio: Res<Assets<AudioSource>>,
+                  mut scaled: ResMut<Assets<viewer_music::sfx::ScaledAudio>>| {
+                let mut count = 0;
+                spawn_fx_layers(
+                    &mut commands,
+                    &setup_layers,
+                    &setup_ev,
+                    1.0,
+                    0.0,
+                    &mut count,
+                    None,
+                    &bodies,
+                    &audio,
+                    &mut scaled,
+                );
+            },
+        );
+        app.add_systems(Update, drive_fx_layers);
+
+        // Startup spawns the 2 FxLayerDriver entities; Update runs drive_fx_layers once.
+        app.update();
+        let active_sounds = app
+            .world_mut()
+            .query::<&viewer_music::sfx::AbilitySound>()
+            .iter(app.world())
+            .count();
+        assert_eq!(active_sounds, 1, "only Forever layer starts at t=0");
+
+        let drivers = app
+            .world_mut()
+            .query::<&FxLayerDriver>()
+            .iter(app.world())
+            .count();
+        assert_eq!(drivers, 2);
     }
 }

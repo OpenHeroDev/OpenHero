@@ -458,9 +458,14 @@ pub(super) fn remove_instance(
         if let Some(snd) = inst.spec.sounds.get(i as usize)
             && !snd.audio_stop_event.is_empty()
         {
-            sound_queue.0.push(AttenuatedSoundEvent::stop_only(
+            let src_id = match snd.place.attach {
+                swtor_world::fx::NodeRef::Target => inst.target.unwrap_or(inst.caster),
+                _ => inst.caster,
+            };
+            sound_queue.0.push(AttenuatedSoundEvent::stop_only_for(
                 snd.audio_stop_event.clone(),
                 snd.fade_out_length,
+                Some(src_id),
             ));
         }
     }

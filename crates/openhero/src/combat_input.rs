@@ -3737,7 +3737,12 @@ pub(crate) fn step(
         }
         let line = match e {
             Event::Used { ability, .. } => format!("used {}", name_of(ability)),
-            Event::Refused { ability, why, .. } => format!("{} refused: {why:?}", name_of(ability)),
+            Event::Refused { by, ability, why } => {
+                if by == PLAYER {
+                    crate::ui_sound::request("play_gui_interface_error");
+                }
+                format!("{} refused: {why:?}", name_of(ability))
+            }
             Event::Hit {
                 on,
                 ability,
