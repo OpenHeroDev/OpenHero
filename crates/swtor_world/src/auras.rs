@@ -1371,9 +1371,6 @@ impl Build<'_> {
             if matches!(gate, Gate::Never) {
                 continue;
             }
-            if let Gate::When(check) = gate {
-                def.runtime.push(check.clone());
-            }
             // A sub-effect gated on the target's rank: a stun or a throw
             // that only lesser enemies suffer gates the whole aura (it is
             // the aura); anything else under such a gate is left out.
@@ -1390,6 +1387,14 @@ impl Build<'_> {
                 }
                 def.requires.extend(tough);
             }
+            // A sub-effect's gate holds back only its own actions. The aura
+            // has one gate for its whole body, so a gate goes on the aura
+            // when its sub-effect is the record's gate (it has no actions)
+            // or when the sub-effect adds something to the aura's body. A
+            // gated sub-effect that adds nothing, such as the class stealth's
+            // `AbilityActivate` that runs only after a vanish, leaves the
+            // rest of the aura alone. Its reactions carry their own gates.
+            let before = def.clone();
             let on_tick = s.triggers.contains(&effect::TRIGGER_ON_TICK);
             let pre_damage = s.triggers.contains(&12);
             let on_damage = s.triggers.contains(&effect::TRIGGER_ON_DAMAGE_TAKEN);
@@ -1561,6 +1566,11 @@ impl Build<'_> {
                     }
                     _ => {}
                 }
+            }
+            if let Gate::When(check) = gate
+                && (s.actions.is_empty() || def != before)
+            {
+                def.runtime.push(check.clone());
             }
         }
         def
@@ -2134,6 +2144,69 @@ mod tests {
             ..only_or
         };
         assert_eq!(runs(std::slice::from_ref(&plain), &known), vec![false]);
+    }
+
+    /// The class stealth record: its first sub-effect gates it on players,
+    /// one sub-effect hides the wearer and gives 15 stealth levels, and an
+    /// on-apply sub-effect that runs only after a vanish does something the
+    /// aura's body does not hold. Only the record's own gate stays on the
+    /// aura, so the 15 levels apply without a vanish.
+    #[test]
+    fn a_sub_effect_gate_stays_with_its_own_actions() {
+        // An action kind the aura's body does not model (the record's
+        // `AbilityActivate`).
+        const UNMODELLED: i64 = 9_999;
+        let player = Condition {
+            key: 1,
+            kind: effect::COND_IS_PLAYER,
+            ..Condition::default()
+        };
+        let after_vanish = Condition {
+            key: 2,
+            kind: effect::COND_HAS_EFFECT,
+            actor: Some(effect::ACTOR_CASTER),
+            tag: Some(-664_849_330_881_476_448),
+            ..Condition::default()
+        };
+        let mut on_apply = sub(vec![after_vanish], vec![action(UNMODELLED, vec![], vec![])]);
+        on_apply.triggers = vec![effect::TRIGGER_ON_APPLY];
+        let mut a = bare("abl.test.stealth");
+        a.numbers.max_range_metres = Some(0.0);
+        a.effect_records = vec![(
+            1,
+            "abl.test.stealth/1/1".into(),
+            EffectRecord {
+                buff_type: Some(effect::BUFF_POSITIVE),
+                passive: true,
+                subs: vec![
+                    sub(vec![player], vec![]),
+                    sub(
+                        vec![],
+                        vec![
+                            action(known::ACTION_BECOME_STEALTHED, vec![], vec![]),
+                            action(
+                                known::ACTION_STAT_MODIFIER,
+                                vec![(known::PARAM_STAT_ID, 49)],
+                                vec![(known::PARAM_AMOUNT, 15.0)],
+                            ),
+                        ],
+                    ),
+                    on_apply,
+                ],
+                ..EffectRecord::default()
+            },
+        )];
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(u.len(), 1);
+        assert!(u[0].aura.stealth);
+        assert_eq!(u[0].aura.stats, vec![(Stat::StealthLevel, 15_000)]);
+        assert_eq!(
+            u[0].aura.runtime,
+            vec![Check::Player {
+                who: Whom::Wearer,
+                negated: false,
+            }]
+        );
     }
 
     #[test]
