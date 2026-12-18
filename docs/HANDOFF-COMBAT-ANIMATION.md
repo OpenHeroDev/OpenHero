@@ -103,6 +103,75 @@ blow plays its own swing.
 - The option "Random basic attack swings" plays the swings in a random
   order. It is off by default, because the game plays them in order.
 
+### Fixes after the first test in play
+
+The first test in play showed three faults. The player played no parry or
+hit reaction. Enemies with two lightsabers swung with one hand, away from
+the player. The player's gun, Force and saber-throw abilities aimed 30 to
+60 degrees away from the target.
+
+- A body's own network actions, such as the NPC flurry's `Attack` and a
+  gun's `RangeShoot`, now set `EnemyQuadrant` from where the body's target
+  stands. Before, the input was left out, and the networks' default (`S`)
+  played `cb_2saber_attack_south_right`, a one-handed swing behind the
+  attacker. A body facing its target now plays the forward swings
+  (`cb_2saber_attack_right_1` and on).
+- The same actions set `AttackStroke`, which alternates `Odd` and `Even`
+  from one swing to the next. A body with two weapons also sets
+  `WeaponSlot`. It swings with its main hand for two swings and its off
+  hand for the next two. Four NPC swings with two lightsabers now play
+  `right_1`, `right_2`, `right_7` and `right_6`.
+- The network walk now goes to an additive blend's layer when the layer
+  leads to a clip. Every gun fire state lays the standing shot
+  (`cb_pistol_fire_1`) over the shot made on the move
+  (`mv_cb_pistol_fire_1`). The walk used to take the move shot. The old
+  stock attack played the standing shot.
+- A target action that the attacker's script plays as an overlay, such as
+  `Parry`, `Deflect`, `Dodge` or `Glance`, now plays on the overlay slot,
+  on top of the body's own swing. Before, it went to the upper body and was
+  dropped whenever the body was busy with its own ability, which is always
+  the case for a player who keeps attacking. A locked overlay
+  (`KillBlowDamage`) still replaces what the body is doing.
+- The `swtor_world` example `action_walk_probe` walks one action through
+  the table and its network, and prints each node, the inputs it read, and
+  the additive blends of the network.
+
+- The appearance script runner now fills in the target's weapons
+  (`Context::target_weapons`). Each body reports its weapon every frame
+  (`driven::set_body_weapon`), and the runner reads the target's slots
+  with `driven::body_weapon_slots`. Before, the list was always empty, so
+  every check on the target's weapon failed.
+- `tor plays` now prints each script step's conditions and the script's
+  random rolls.
+
+### What the first log showed
+
+The user ran the viewer with `OPENHERO_DRIVER_LOG=1 OPENHERO_FX_LOG=1` after
+the fixes above, except the target weapon fix, and fought a two-lightsaber
+Jedi Knight NPC.
+
+- The NPC's swings were all forward swings with both hands:
+  `cb_2saber_attack_right_1` to `_8`. No swing played a `south`, `east`
+  or `west` clip.
+- The player received 43 damage overlays (`ad_dg_saber_1h_north`) and 2
+  critical damage overlays from the NPC's hits. The player's hit reaction
+  therefore plays now.
+- All 54 of the NPC's swings landed, so the fight rolled no parry against
+  the player in that session. The parry routing is still unconfirmed in
+  play.
+- The NPC dodged six times. Each dodge came from the player's own Strike
+  opening script (`epp.flurry.melee.jedi_knight.strike_anticipated`), not
+  from a defended attack. That script rolls a variable named `reaction`.
+  Step 1 rolls miss or dodge. Step 2 rolls again among miss, dodge, parry
+  and glance, but only when the target holds a lightsaber, a polesaber or
+  another melee weapon in its main melee slot. Steps 5 to 12 play the
+  matching defence on the target at the start of the swing, whatever the
+  hit's result. Because the target's weapons were never filled in, step 2
+  never ran, and only miss and dodge could come up. The target weapon fix
+  above addresses this. It was built but not yet tested in play.
+- This opening defence is the game's own data. It plays before the fight's
+  result is known, so a struck enemy can show a parry or a dodge.
+
 ## Inferences
 
 These rules are OpenHero's own, because neither the game data nor the
@@ -131,8 +200,37 @@ client settles them.
     from the shipped server.
 12. A blow count given as a range uses its largest value. The emulator
     picks a random count inside the range.
+13. The order of strokes and hands is OpenHero's own. `AttackStroke` and
+    `EnemyQuadrant` are synchronized inputs that the server sets, and
+    `WeaponSlot` is a client input. Neither the game data nor the client
+    code read so far says how they change from swing to swing.
+14. A standing body shows an additive blend's layer when the layer holds a
+    clip. The node type that sits in the layer over saber throws and some
+    Force powers (`0x6d`) is not read, and the walk takes the base there.
+15. An action the script plays as an overlay plays on the overlay slot,
+    over the upper body, whatever its provider. The action table marks
+    `Parry`, `Deflect`, `Dodge` and `Glance` as upper-body actions.
+16. The weapon slot and type numbers OpenHero reports for each of its
+    weapon kinds come from `weapon_slots` in the viewer and the
+    appearance script reader. A two-lightsaber body has a lightsaber in
+    slots 5 and 3, and a staff has a polesaber in slot 5.
 
 ## Checks run
+
+After the fixes from the first test in play:
+
+- `cargo test --release` passed for `fmt_swtor`, `viewer_bodies` (before
+  the target weapon fix), `openhero` (214 passed) and `swtor_world` (574
+  passed). The dye catalog test listed below still fails.
+- The new `openhero` test
+  `live_npc_swings_face_their_target_and_guns_fire_the_standing_shot`
+  passes on the install. Four two-lightsaber swings resolve to
+  `cb_2saber_attack_right_1`, `_2`, `_7` and `_6`. `RangeShoot` resolves
+  to `cb_pistol_fire_1` and `cb_rifle_fire_1`, and `RangeFireRapid` to
+  `cb_pistol_fire_3`.
+- The target weapon fix was not built or tested when the session stopped.
+
+Before those fixes:
 
 - `cargo test --release -p sim -p fmt_swtor -p tuning`, and the unit tests
   of `swtor_world`, `viewer_bodies` and `openhero`, pass.
@@ -171,7 +269,32 @@ client settles them.
   targets of an area attack play no reaction.
 - Overlay clips report no clip notes to the target's scripts.
 - A reaction plays at once when its script step fires.
-- The reactions have not been checked on screen yet.
+- The fixes above have not been checked on screen yet. The log confirms
+  the NPC's forward two-handed swings and the player's damage overlays.
+  It does not yet confirm a parry on the player, a parry or glance from
+  Strike's opening roll, or the aim of the player's gun abilities.
+- The caster's own weapon slots still come from the class kit
+  (`armory::weapon_of`), not from the body. A Jedi Knight with two
+  lightsabers may report one lightsaber to its own scripts.
+
+## Next steps
+
+1. Run the viewer with `OPENHERO_DRIVER_LOG=1 OPENHERO_FX_LOG=1` and fight
+   the two-lightsaber NPC. Check for `react: #… plays Parry` and
+   `plays Glance` lines on the NPC from Strike's opening roll.
+2. Let the NPC attack long enough for the fight to roll a parry against
+   the player, and check that a `react: #1 plays Parry` line appears and
+   the parry shows on screen over the player's own swing.
+3. Use a gun ability and Saber Throw on a target, and check whether they
+   still aim 30 to 60 degrees off. If Saber Throw does, decode node type
+   `0x6d`.
+4. Run `cargo test --release -p viewer_bodies`. The new test
+   `a_bodys_reported_weapon_fills_the_scripts_target_weapon_checks` was
+   written but not yet run when the session stopped.
+- A saber throw and some Force powers lay node type `0x6d` over their clip.
+  It may be the client's aim at the target. OpenHero does not read it, so
+  if those abilities still aim away from the target, that node is the
+  next place to look.
 - An NPC's basic flurry (`abl.flurry.npc.melee` and the creature flurries)
   plays through the stock attack fallback, which starts no flurry. Those
   NPCs swing once for all their blows.

@@ -87,7 +87,7 @@ The network definition is chunk kind 0. All numbers are little-endian.
 | `0x6c` | Value switch | 3: driving node. 5: child count. 6 on: pairs of child id and value (float). |
 | `0x68` | Clip | 2: index of the clip record in the clip chunk (kind 1). |
 | `0x65` | Two-way blend | 2 and 3: the sources. 4: the weight node. |
-| `0x6b` | Additive blend | 2: the additive layer. 3: the base. |
+| `0x6b` | Additive blend | 2: the layer. 3: the base. |
 | `0x70` | Operator | 2: input node. 3: operation. 4 and 5: two constants (floats). |
 
 - A control parameter named `input_X` holds the 1-based index of the value
@@ -113,7 +113,15 @@ The network definition is chunk kind 0. All numbers are little-endian.
 - A two-way blend goes to its first source while the weight is under one
   half, and to its second source otherwise. Treating a blend as its stronger
   side is OpenHero's own simplification.
-- An additive blend goes to its base.
+- An additive blend goes to its layer when the layer leads to a clip, and
+  to its base otherwise. In the gun networks every fire state lays the
+  standing shot (`cb_pistol_fire_1`, `cb_rifle_fire_1`) over the shot made
+  on the move (`mv_cb_pistol_fire_1`, `mv_cb_rifle_fire_1`). The older
+  stock attack played the standing shot. When the walk took the base,
+  players saw gun abilities aim 30 to 60 degrees away from the target.
+  That this was the cause is not yet confirmed on screen. Over a saber throw and some Force powers the layer
+  is node type `0x6d`, which holds no clip and is not read. Which source a
+  standing body shows is inferred.
 - An action that sends a request instead of naming a state (the overlays'
   `OverlayAction`) starts from the top state machine's second state. The
   first state of the overlay network is empty (inferred).
