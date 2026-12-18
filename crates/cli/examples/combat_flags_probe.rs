@@ -676,6 +676,101 @@ fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
 /// ally. Prints the throws, knockdowns, ticks with their damage types,
 /// absorbs, auras and, for Guard, how an enemy's hit and an enemy player's
 /// hit on the ward are split.
+/// With `--interrupt <interrupt> <ward>...`: an enemy starts an
+/// interruptible cast, wearing each ward ability's auras in turn (and then
+/// none), and the player uses the real interrupt on it. Prints the
+/// interrupt's tags, each ward aura's tags and immunities, and whether the
+/// cast broke.
+fn interrupt_trace(
+    install: &Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    names: &[String],
+) {
+    use play::{Aim, EntityId, Intent};
+    use sim::{Event, Unit, World};
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let keys = swtor_world::combat::Keys::default();
+    let caster = swtor_world::combat::Caster {
+        off_hand: None,
+        attacker: swtor_world::combat::Attacker::Player,
+        level: 75,
+        bonus_damage: 1_000.0,
+        weapon: tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75),
+    };
+    let def_of = |name: &str| {
+        let fields = catalog.fields_by_name(install, name).ok()?;
+        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        swtor_world::combat::definition_from_record(&a, &tables, &keys, caster).ok()
+    };
+    const ME: EntityId = EntityId(1);
+    const FOE: EntityId = EntityId(2);
+    let Some(kick) = names.first().and_then(|n| def_of(n)) else {
+        println!("no interrupt");
+        return;
+    };
+    println!(
+        "{}: interrupts {} ms, tags {:?}, refused on {:?}",
+        names[0], kick.interrupts, kick.interrupt_tags, kick.interrupt_unless
+    );
+    let zap_id = play::rotation::ability("trace.zap");
+    let mut wards: Vec<Option<&String>> = names[1..].iter().map(Some).collect();
+    wards.push(None);
+    for ward in wards {
+        let mut w = World::default();
+        let mut me = Unit::new(ME, 1_000_000, [0, 0, 0], false);
+        me.target = Some(FOE);
+        me.resource = swtor_prep::combat::Pool::new(100_000, 100_000, 0, 0);
+        let mut foe = Unit::new(FOE, 1_000_000, [0, 300, 0], true);
+        foe.target = Some(ME);
+        foe.toughness = 3;
+        w.units = vec![me, foe];
+        for u in &mut w.units {
+            u.stats.accuracy = 2_000;
+            u.stats.defence = 0;
+            u.stats.resist = 0;
+        }
+        let mut zap = sim::AbilityDef::instant(zap_id, 100, 3_000);
+        zap.activation = Some(swtor_prep::combat::Activation::Cast { ms: 2_000 });
+        zap.interruptible = true;
+        w.abilities = vec![kick.clone(), zap];
+        let label = match ward {
+            Some(n) => {
+                let Some(d) = def_of(n) else {
+                    println!("  {n}: not built");
+                    continue;
+                };
+                for u in &d.auras {
+                    println!(
+                        "  {n}: aura {:?} tags {:?} immune to {:?}",
+                        u.aura.id, u.aura.tags, u.aura.immune_tags
+                    );
+                    w.apply_aura(FOE, FOE, &u.aura);
+                }
+                n.as_str()
+            }
+            None => "no ward",
+        };
+        w.step(&[(FOE, Intent::Use { ability: zap_id, aim: Aim::Target(ME) })]);
+        for _ in 0..10 {
+            w.step(&[]);
+        }
+        w.step(&[(ME, Intent::Use { ability: kick.id, aim: Aim::Target(FOE) })]);
+        let broke = w
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Interrupted { who: FOE, .. }));
+        let refused = w.events.iter().find_map(|e| match e {
+            Event::Refused { by: ME, why, .. } => Some(format!("{why:?}")),
+            _ => None,
+        });
+        println!(
+            "  {label}: cast interrupted {broke}{}",
+            refused.map_or(String::new(), |r| format!(" (refused: {r})"))
+        );
+    }
+}
+
 fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, names: &[String]) {
     use play::{Aim, EntityId, Intent};
     use sim::{Event, Unit, World};
@@ -896,6 +991,11 @@ fn main() {
                 println!("{vals:?}");
             }
         }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--interrupt") {
+        let names: Vec<String> = std::env::args().skip(2).collect();
+        interrupt_trace(&install, &catalog, &names);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--trace") {
