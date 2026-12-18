@@ -5191,8 +5191,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 239,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 239.",
-      "openhero_behavior": "`RewardPlayer::context` now fills class, advanced class, discipline, faction and the player's level. Equipped and inventory items, achievements and abilities are still empty.",
-      "impact": "`RewardPlayer::context` now fills class, advanced class, discipline, faction and the player's level. Equipped and inventory items, achievements and abilities are still empty.",
+      "openhero_behavior": "`RewardPlayer::context` fills class, advanced class, discipline, faction, the player's level, worn and carried item record ids, and the record ids of the abilities and talents in the player's kit. Achievements stay empty because OpenHero has no achievement system.",
+      "impact": "`RewardPlayer::context` fills class, advanced class, discipline, faction, the player's level, worn and carried item record ids, and the record ids of the abilities and talents in the player's kit. Achievements stay empty because OpenHero has no achievement system.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5204,7 +5204,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "CR-D20",
@@ -5349,8 +5349,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 256,
       "swtor_rule": "**Unmapped `tal.*` `STAT_*` modifiers are silently dropped.** Any talent modifier outside the 22 IDs in `swtor_world::auras::talent_aura` (`crates/swtor_world/src/auras.rs:1414-1437`) is recorded as `\"STAT {other} {amount} not played\"` and never modifies resource regeneration, armor penetration, damage reduction, pushback resistance, or ability upgrades.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 256).",
-      "impact": "Missing feature in classes and resources.",
+      "openhero_behavior": "`talent_aura` maps 16 more `STAT_*` ids: channel time (63), tick interval (67), critical damage (117, 123, 134, 136), armour penetration (166), pushback resistance (249), cast while moving (390), threat (81), absorb maximum (77), knockback (84), aura charges (60, 61), and ability charges (422, 423). Seven ids still show as not played: 104 (area radius), 220, 221, 250 and 389 (conditional damage), and 391 and 392 (lifesteal).",
+      "impact": "Most `tal.*` stat modifiers now change the sim; 7 ids remain unplayed and are reported by name.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5362,7 +5362,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "CR-M07",

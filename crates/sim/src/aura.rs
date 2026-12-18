@@ -597,6 +597,39 @@ pub enum MetaStat {
     /// The chance of its auras' procs, per mille added
     /// (`STAT_eff_trigger_proc_chance_percent_modifier_fixed`).
     ProcChance,
+    /// Its channel's length, ms (`STAT_abl_time_channeling`; negative
+    /// shorter).
+    ChannelTime,
+    /// Its auras' tick interval, ms (`STAT_eff_time_tick`; negative
+    /// shorter).
+    TickTime,
+    /// Extra damage on a critical hit, per mille added
+    /// (`STAT_cbt_*_critical_damage`): adds to the caster's surge.
+    CritDamage,
+    /// Armour penetration, per mille (`STAT_cbt_armor_penetration`): that
+    /// share of the target's armour reduction is taken away.
+    ArmorPen,
+    /// Its cast's pushback resistance, per mille added
+    /// (`STAT_abl_time_pushback_modifier_percentage`).
+    PushbackResist,
+    /// Nonzero lets it be used while its user moves
+    /// (`STAT_abl_cast_while_moving`).
+    CastWhileMoving,
+    /// Threat it generates, per mille more
+    /// (`STAT_cbt_threat_generated_modifier_percentage`).
+    Threat,
+    /// How much its auras' absorb can take, per mille more
+    /// (`STAT_eff_action_absorb_damage_max_modifier_percentage`).
+    AbsorbMax,
+    /// How far its knockback throws, per mille more
+    /// (`STAT_eff_action_ballistic_impulse_momentum_modifier_fixed`).
+    Knockback,
+    /// How many charges its auras start with, added
+    /// (`STAT_eff_charges_initial`).
+    AuraChargesInitial,
+    /// How many charges its auras can hold, added
+    /// (`STAT_eff_charges_max`).
+    AuraChargesMax,
 }
 
 impl AuraDef {
@@ -828,6 +861,9 @@ impl World {
         {
             return;
         }
+        // Talents may change its tick, absorb, knockback or charges.
+        let tuned = self.tuned_aura(by, def);
+        let def = tuned.as_ref().unwrap_or(def);
         // A root under a full white bar slows by half instead of holding.
         let softened;
         let def = if def.root && !def.stun && self.resolve_immune(on) {
@@ -1118,6 +1154,53 @@ impl World {
                     .map(move |m| m.value * a.stacks.max(1) as i32)
             })
             .sum()
+    }
+
+    /// `def` with the talent changes to the ability that leaves it
+    /// (`STAT_eff_time_tick`, `STAT_eff_action_absorb_damage_max_modifier_percentage`,
+    /// `STAT_eff_action_ballistic_impulse_momentum_modifier_fixed`, `STAT_eff_charges_*`).
+    /// `None` when no talent changes it.
+    fn tuned_aura(&self, by: EntityId, def: &AuraDef) -> Option<AuraDef> {
+        let mut out: Option<AuraDef> = None;
+        let mut get = |stat: MetaStat| self.meta(by, def.from, stat);
+        if let Some(t) = def.tick {
+            let change = get(MetaStat::TickTime);
+            if change != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                if let Some(tick) = a.tick.as_mut() {
+                    tick.every = (t.every as i64 + i64::from(change))
+                        .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64) as Ms;
+                }
+            }
+        }
+        if let Some(ab) = def.absorb {
+            let pct = get(MetaStat::AbsorbMax);
+            if pct != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                if let Some(absorb) = a.absorb.as_mut() {
+                    absorb.amount = (ab.amount * i64::from(1_000 + pct).max(0) / 1_000).max(0);
+                }
+            }
+        }
+        if def.knockback > 0 {
+            let pct = get(MetaStat::Knockback);
+            if pct != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                a.knockback = (def.knockback * (1_000 + pct) / 1_000).max(0);
+            }
+        }
+        if let Some((initial, max)) = def.charges {
+            let di = get(MetaStat::AuraChargesInitial);
+            let dm = get(MetaStat::AuraChargesMax);
+            if di != 0 || dm != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                a.charges = Some((
+                    (initial as i32 + di).max(0) as u32,
+                    (max as i32 + dm).max(1) as u32,
+                ));
+            }
+        }
+        out
     }
 
     /// Whether a conditional change on an aura `who` wears holds against

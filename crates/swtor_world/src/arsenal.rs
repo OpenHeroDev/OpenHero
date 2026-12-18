@@ -848,6 +848,10 @@ pub fn player_kit(
         Err(error) => out.problems.push(format!("{TAKE_COVER}: {error}")),
     }
     // What its talents change in its abilities' numbers.
+    let charge_changes = read
+        .first()
+        .map(|(a, _)| crate::auras::talent_charges(&talents, &a.ability_ids))
+        .unwrap_or_default();
     if let Some((a, _)) = read.first() {
         let (talent_aura, unplayed) = crate::auras::talent_aura(&talents, &a.ability_ids);
         if let Some(t) = &talent_aura {
@@ -934,6 +938,13 @@ pub fn player_kit(
         }
         match build(a, tables, keys, caster, is_interrupt) {
             Ok(mut def) => {
+                if let Some(&(max_add, recharge_add)) = charge_changes.get(&def.id) {
+                    let (initial, max, recharge) = def.charges.unwrap_or((1, 1, 0));
+                    let max = (max as i32 + max_add).max(1) as u32;
+                    let initial = (initial as i32 + max_add).clamp(1, max as i32) as u32;
+                    let recharge = (recharge as i64 + i64::from(recharge_add)).max(0) as u64;
+                    def.charges = Some((initial, max, recharge));
+                }
                 assign_stacks(kit, discipline, a, &mut def);
                 let id = def.id;
                 let striking = (!guards && !heals) || loadout::strikes(a) || taunts;

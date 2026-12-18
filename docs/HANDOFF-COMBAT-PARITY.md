@@ -766,11 +766,20 @@ Still open in WP-3.1:
   in those packages is loaded up to the player's level.
 - `CR-D10`: `player_kit` fills the condition context with class id,
   advanced class id, discipline id, faction, level and known abilities.
-- `CR-D19` is partly done: reward conditions get class, advanced class,
-  discipline, faction and the player's level; items, achievements and
-  abilities are still empty.
-- `CR-M06` is still open: `tal.*` stats outside the mapped IDs are
-  recorded as not played.
+- `CR-D19` is resolved: reward conditions get class, advanced class,
+  discipline, faction, the player's level, worn and carried item record
+  ids, and the record ids of the abilities and talents in the player's
+  kit. Achievements stay empty because OpenHero has no achievement
+  system.
+- `CR-M06` is in progress. `talent_aura` now maps 16 more `STAT_*` ids:
+  channel time (63), tick interval (67), critical damage (117, 123, 134,
+  136), armour penetration (166), pushback resistance (249), cast while
+  moving (390), threat (81), absorb maximum (77), knockback (84), aura
+  starting and maximum charges (60, 61), and ability charges (422, 423,
+  applied to the definition by `talent_charges`). A census of all 1823
+  `apc.*` packages found 23 ids in `tal.*` modifiers; 7 still show as not
+  played: 104 (area radius), 220, 221, 250 and 389 (conditional damage),
+  and 391 and 392 (lifesteal). Their game rules are not verified yet.
 
 ## Building from a worktree
 

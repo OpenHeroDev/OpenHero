@@ -2323,10 +2323,15 @@ impl World {
     /// Whether `who` is casting or channelling an ability that goes on
     /// while its user moves (`ablCanCastWhileMoving`).
     pub fn casts_while_moving(&self, who: EntityId) -> bool {
-        self.unit(who)
+        let Some(d) = self
+            .unit(who)
             .and_then(|u| u.caster.activating)
             .and_then(|a| self.abilities.get(a.ability as usize))
-            .is_some_and(|d| d.flags.cast_while_moving)
+        else {
+            return false;
+        };
+        d.flags.cast_while_moving
+            || self.meta(who, d.id, aura::MetaStat::CastWhileMoving) != 0
     }
 
     /// Whether `who` could use `ability` at all now, wherever it is aimed.
@@ -2677,6 +2682,30 @@ impl World {
             let cast = ms as i64 + i64::from(self.meta(who, ability, aura::MetaStat::CastTime));
             def.activation = (cast > 0).then_some(Activation::Cast { ms: cast as Ms });
         }
+        // Talents shorten or lengthen a channel (`STAT_abl_time_channeling`).
+        if let Some(Activation::Channel {
+            interval,
+            ticks,
+            ms,
+            at_once,
+        }) = def.activation
+        {
+            let change = i64::from(self.meta(who, ability, aura::MetaStat::ChannelTime));
+            if change != 0 {
+                let ms = (ms as i64 + change).max(0) as Ms;
+                let ticks = if interval > 0 {
+                    (ms / interval) as u32 + u32::from(at_once)
+                } else {
+                    ticks
+                };
+                def.activation = Some(Activation::Channel {
+                    interval,
+                    ticks: ticks.max(1),
+                    ms,
+                    at_once,
+                });
+            }
+        }
         let gcd_change = i64::from(self.meta(who, ability, aura::MetaStat::Gcd));
         let charged = def.charges.filter(|(_, max, _)| *max > 1);
         let held = self.charges_held(who, idx);
@@ -2822,11 +2851,16 @@ impl World {
     /// Psychic Barrier, Polarity Shift and the like, which the sim reads as
     /// the stat's share of each push taken away.
     fn push_back_cast(&mut self, who: EntityId) {
-        let resist = self.aura_stat(who, aura::Stat::PushbackResist).clamp(0, 1_000);
         let Some(u) = self.unit(who) else { return };
         let Some(act) = u.caster.activating else {
             return;
         };
+        // Its own talents may resist pushback (`STAT_abl_time_pushback_modifier_percentage`).
+        let own = self
+            .abilities
+            .get(act.ability as usize)
+            .map_or(0, |d| self.meta(who, d.id, aura::MetaStat::PushbackResist));
+        let resist = (self.aura_stat(who, aura::Stat::PushbackResist) + own).clamp(0, 1_000);
         let flagged = self
             .abilities
             .get(act.ability as usize)
@@ -2852,6 +2886,17 @@ impl World {
 
     /// `who`'s reach with `def` now, in cm: its range with its talents'
     /// change (`STAT_abl_range_max`).
+    /// `def`'s threat multiplier with its talents' change
+    /// (`STAT_cbt_threat_generated_modifier_percentage`).
+    fn threat_multiplier_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
+        let pct = self.meta(who, def.id, aura::MetaStat::Threat);
+        if pct == 0 {
+            def.threat_multiplier
+        } else {
+            (def.threat_multiplier * (1_000 + pct) / 1_000).max(0)
+        }
+    }
+
     pub fn reach_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
         if def.range == 0 {
             return 0;
@@ -3294,7 +3339,8 @@ impl World {
         if def.off_hand.is_empty() {
             return;
         }
-        let attacker = self.effective_stats(by, def.attack);
+        let mut attacker = self.effective_stats(by, def.attack);
+        attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
         let off_hand = Stats {
             accuracy: attacker.accuracy - OFF_HAND_ACCURACY_CUT,
             ..attacker
@@ -3319,7 +3365,13 @@ impl World {
         attacker: &Stats,
         damage: Centi,
     ) {
-        let target = self.effective_stats(t, def.attack);
+        let mut target = self.effective_stats(t, def.attack);
+        let pen = self
+            .meta(by, def.id, aura::MetaStat::ArmorPen)
+            .clamp(0, 1_000);
+        if pen > 0 {
+            target.armour = target.armour * (1_000 - pen) / 1_000;
+        }
         let strike = Strike {
             attack: def.attack,
             damage_type: def.damage_type,
@@ -3362,7 +3414,7 @@ impl World {
             tu.blocking = false;
             tu.in_cover = false;
         }
-        self.record_damage_threat(by, t, amount, def.threat_multiplier);
+        self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
         self.events.push(Event::Hit {
             by,
             on: t,
@@ -3679,12 +3731,19 @@ impl World {
             + self.cond_meta(by, t, def.id, aura::MetaStat::Critical)
             + self.cond_stat(by, t, aura::Stat::Critical(def.attack));
         attacker.accuracy += self.meta(by, def.id, aura::MetaStat::Accuracy);
+        attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
         // The old flat cover bonus, for a unit without the game's cover
         // aura (which carries its own defense when its talent grants it).
         // An attack with `effIgnoresCover` gets none.
         let target_in_cover = !def.flags.ignores_cover
             && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
         let mut target = self.effective_stats(t, def.attack);
+        let pen = self
+            .meta(by, def.id, aura::MetaStat::ArmorPen)
+            .clamp(0, 1_000);
+        if pen > 0 {
+            target.armour = target.armour * (1_000 - pen) / 1_000;
+        }
         if target_in_cover && def.attack == Attack::Ranged {
             target.defence += COVER_RANGED_DEFENCE;
         }
@@ -3760,7 +3819,7 @@ impl World {
             self.set_stealth(t, false);
             self.push_back_cast(t);
         }
-        self.record_damage_threat(by, t, amount, def.threat_multiplier);
+        self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
         self.events.push(if blocked {
             Event::Blocked {
                 by,

@@ -1242,6 +1242,15 @@ impl PlayerInventory {
             .collect()
     }
 
+    /// The game record name of each carried item that has one, in bag order.
+    pub fn inventory_records(&self) -> Vec<String> {
+        self.bag
+            .iter()
+            .flatten()
+            .filter_map(|it| self.item_records.get(&it.id).cloned())
+            .collect()
+    }
+
     /// Snapshot of currently equipped `(1-based slot_num, ItemEntry)` pairs for
     /// `getsPlayerEquipmentSlots`.
     pub fn equipped_snapshot(&self) -> Vec<(u8, ItemEntry)> {

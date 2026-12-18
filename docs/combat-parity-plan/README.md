@@ -34,9 +34,9 @@ This section was last updated on 2026-12-18. At that point, 19 of the 40 work pa
 
 Of the 229 in-scope findings:
 
-- 78 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 11 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-M01` and `CR-M02`).
-- 13 are `in_progress`.
-- 101 are `open`.
+- 79 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 12 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-D19`, `CR-M01` and `CR-M02`).
+- 14 are `in_progress`.
+- 99 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -146,8 +146,8 @@ The Resolve rates come from community sources: 25 points a second while draining
 - `CR-D08` is resolved. The six tank stances carry Threat +2000 in their auras, so a player in one makes three times threat.
 - `CR-D09` is resolved. `player_kit` loads the discipline's `_mods` package (Operative Medic uses `medicine_mods`) and the advanced class's `utility` package. Choosing individual tiers and utilities belongs to WP-3.4; for now every ability in those packages is loaded up to the player's level.
 - `CR-D10` is resolved. `player_kit` fills the condition context with class, advanced class, discipline, faction, level and known abilities.
-- `CR-D19` is `in_progress`. Mission reward conditions now get class, advanced class, discipline, faction and the player's level. Items, achievements and abilities are still empty.
-- `CR-M06` is still open: `tal.*` stats outside the mapped set are recorded as not played.
+- `CR-D19` is resolved. Mission reward conditions get class, advanced class, discipline, faction, the player's level, worn and carried item record ids, and the record ids of the abilities and talents in the player's kit. Achievements stay empty because OpenHero has no achievement system.
+- `CR-M06` is in progress. `talent_aura` maps 16 more `STAT_*` ids: channel time (63), tick interval (67), critical damage (117, 123, 134, 136), armour penetration (166), pushback resistance (249), cast while moving (390), threat (81), absorb maximum (77), knockback (84), aura charges (60, 61), and ability charges (422, 423). Seven ids still show as not played: 104 (area radius), 220, 221, 250 and 389 (conditional damage), and 391 and 392 (lifesteal).
 - `AC-D06`, `AC-D07` and `AC-M10` are resolved. Damage over time takes the damage type its record names. An absorb counts its healing-power coefficient times the caster's bonus healing, and only Saber Ward-like absorbs are limited to Force and tech attacks. An over-time tick reads the caster's talents for its ability at each tick, which is an inference.
 
 ## Validation Command

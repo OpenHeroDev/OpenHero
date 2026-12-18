@@ -293,7 +293,7 @@ impl Armory {
     /// The player's kit for a class and discipline, read the first time one is
     /// asked for: its abilities, the string table's names for them, and the
     /// clips their own effect scripts name. `None` when it was built before.
-    fn player_kit(
+    pub(crate) fn player_kit(
         &self,
         install: &tor_vfs::Install,
         class: swtor_world::arsenal::ClassKit,

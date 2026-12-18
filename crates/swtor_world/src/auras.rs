@@ -2182,6 +2182,25 @@ pub fn talent_aura(
                 228 => (MetaStat::ProcChance, (amount * 10.0).round() as i32),
                 // Reach, in units of 10 m as ranges are: cm.
                 71 => (MetaStat::Range, (amount * 1000.0).round() as i32),
+                // Seconds: its channel's length, its auras' tick interval.
+                63 => (MetaStat::ChannelTime, (amount * 1000.0).round() as i32),
+                67 => (MetaStat::TickTime, (amount * 1000.0).round() as i32),
+                // Shares: extra critical damage, armour penetration,
+                // pushback resistance, threat, absorb and knockback.
+                117 | 123 | 134 | 136 => (MetaStat::CritDamage, per_mille(amount)),
+                166 => (MetaStat::ArmorPen, per_mille(amount)),
+                249 => (MetaStat::PushbackResist, per_mille(amount)),
+                81 => (MetaStat::Threat, per_mille(amount)),
+                77 => (MetaStat::AbsorbMax, per_mille(amount)),
+                84 => (MetaStat::Knockback, per_mille(amount)),
+                // A flag: nonzero lets the ability be used while moving.
+                390 => (MetaStat::CastWhileMoving, i32::from(amount != 0.0)),
+                // Counts: its auras' starting and maximum charges.
+                60 => (MetaStat::AuraChargesInitial, amount.round() as i32),
+                61 => (MetaStat::AuraChargesMax, amount.round() as i32),
+                // Ability charges are changed on the definition by
+                // [`talent_charges`].
+                422 | 423 => continue,
                 other => {
                     unplayed.push(format!("{}: STAT {other} {amount} not played", t.name));
                     continue;
@@ -2202,6 +2221,30 @@ pub fn talent_aura(
     def.hidden = true;
     def.meta = meta;
     (Some(def), unplayed)
+}
+
+/// The changes talents make to abilities' charges: for each ability,
+/// `(max charges added, recharge time added in ms)`. `STAT_abl_charges_max`
+/// (422) adds charges; `stat_abl_charges_recharge_time` (423) is in seconds
+/// and negative shortens the recharge.
+pub fn talent_charges(
+    talents: &[crate::loadout::Talent],
+    ids: &BTreeMap<u64, play::AbilityId>,
+) -> BTreeMap<play::AbilityId, (i32, i32)> {
+    let mut out: BTreeMap<play::AbilityId, (i32, i32)> = BTreeMap::new();
+    for t in talents {
+        for &(stat, amount, ability) in &t.modifiers {
+            let Some(&id) = ids.get(&ability) else {
+                continue;
+            };
+            match stat {
+                422 => out.entry(id).or_default().0 += amount.round() as i32,
+                423 => out.entry(id).or_default().1 += (amount * 1000.0).round() as i32,
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Every ability a proc in `kit` can light on the bar: the abilities its
@@ -2753,9 +2796,21 @@ mod tests {
                 (sim::aura::MetaStat::Cooldown, -3_000),
                 (sim::aura::MetaStat::Damage, 300),
                 (sim::aura::MetaStat::ProcRest, -3_000),
+                (sim::aura::MetaStat::CritDamage, 150),
             ]
         );
-        assert_eq!(unplayed.len(), 1);
+        assert!(unplayed.is_empty());
+        // Ability charges are changed on the definition, not by the aura.
+        let charged = vec![crate::loadout::Talent {
+            id: 2,
+            name: "tal.charges".into(),
+            level: 1,
+            modifiers: vec![(422, 1.0, 7), (423, -10.0, 7)],
+        }];
+        let changes = talent_charges(&charged, &ids);
+        assert_eq!(changes.get(&slash), Some(&(1, -10_000)));
+        let (_, unplayed) = talent_aura(&charged, &ids);
+        assert!(unplayed.is_empty());
     }
 
     fn bare(name: &str) -> Ability {

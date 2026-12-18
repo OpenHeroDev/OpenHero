@@ -223,7 +223,7 @@ fn player_class_key(game: &crate::Game) -> String {
 /// Who a mission's items are picked for: the class, and the discipline that
 /// says which of its gear suits it (a tank's, a healer's, a damage
 /// dealer's).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RewardPlayer {
     /// The class's data name, such as `jedi_knight`.
     pub class: String,
@@ -232,6 +232,12 @@ pub(crate) struct RewardPlayer {
     pub discipline: &'static str,
     /// The player's level, for the level checks `cnd.` records make.
     pub level: u8,
+    /// Record ids of the gear the player wears and carries, for the item
+    /// checks `cnd.` records make.
+    pub equipped_items: Vec<u64>,
+    pub inventory_items: Vec<u64>,
+    /// Record ids of the abilities and talents the player knows.
+    pub abilities: Vec<u64>,
 }
 
 impl RewardPlayer {
@@ -241,7 +247,32 @@ impl RewardPlayer {
             advanced: game.menu.gameplay.advanced_key(),
             discipline: game.menu.gameplay.discipline_key(),
             level: game.player_level.min(255) as u8,
+            ..Default::default()
         }
+    }
+
+    /// Adds the worn and carried items' record ids.
+    pub(crate) fn with_inventory(
+        mut self,
+        inventory: &PlayerInventory,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+    ) -> Self {
+        let ids = |records: Vec<String>| -> Vec<u64> {
+            records
+                .iter()
+                .filter_map(|name| inventory_ui::item_id(install, catalog, name))
+                .collect()
+        };
+        self.equipped_items = ids(inventory.equipped_records());
+        self.inventory_items = ids(inventory.inventory_records());
+        self
+    }
+
+    /// Adds the record ids of the abilities and talents the player knows.
+    pub(crate) fn with_abilities(mut self, abilities: Vec<u64>) -> Self {
+        self.abilities = abilities;
+        self
     }
 
     /// What the rewards' `cnd.` records are checked against: the class, the
@@ -265,9 +296,42 @@ impl RewardPlayer {
             ),
             faction: Some(if empire { 2 } else { 1 }),
             level: self.level,
+            equipped_items: self.equipped_items.clone(),
+            inventory_items: self.inventory_items.clone(),
+            abilities: self.abilities.clone(),
             ..Default::default()
         }
     }
+}
+
+/// Record ids of the abilities and talents the player's kit holds, for the
+/// ability checks `cnd.` records make.
+pub(crate) fn player_abilities(
+    armory: &crate::armory::Armory,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    class: &str,
+    advanced: &str,
+    discipline: &str,
+    level: u8,
+) -> Vec<u64> {
+    let kit = swtor_world::arsenal::advanced_kit(class, advanced);
+    let Some(kit) = armory.player_kit(install, kit, discipline, level) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<u64> = kit
+        .abilities
+        .iter()
+        .filter_map(|(_, name)| catalog.id_by_name(install, name))
+        .chain(
+            kit.talents
+                .iter()
+                .filter_map(|(name, _)| catalog.id_by_name(install, name)),
+        )
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// Resolves a [`QueuedMissionReward`] into a [`PendingReward`] using the
@@ -715,6 +779,8 @@ pub(super) fn sync(
     mut index: ResMut<crate::QuestIndex>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    inventory: Option<Res<PlayerInventory>>,
+    armory: Option<Res<crate::armory::Armory>>,
 ) {
     let toon = crate::story::current_toon();
     if pending.loaded_toon != Some(toon) {
@@ -729,12 +795,27 @@ pub(super) fn sync(
 
     let drained = crate::story::take_queued_mission_rewards();
     if !drained.is_empty() {
-        let player = RewardPlayer::new(&game, player_class_key(&game));
+        let mut player = RewardPlayer::new(&game, player_class_key(&game));
         let tables = index.loaded().map(|m| &m.rewards);
         for q in drained {
             if let (Some(tables), Some(inst), Some(cat)) =
                 (tables, install.as_deref(), catalog.as_deref())
             {
+                if let Some(inv) = inventory.as_deref() {
+                    player = player.with_inventory(inv, &inst.0, &cat.0);
+                }
+                if let Some(arm) = armory.as_deref() {
+                    let ids = player_abilities(
+                        arm,
+                        &inst.0,
+                        &cat.0,
+                        &player.class,
+                        player.advanced,
+                        player.discipline,
+                        game.stats_level.max(1),
+                    );
+                    player = player.with_abilities(ids);
+                }
                 if let Some(resolved) =
                     resolve_queued_reward(q, tables, &player, &inst.0, &cat.0)
                 {
