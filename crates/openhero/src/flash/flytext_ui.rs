@@ -193,9 +193,15 @@ pub(crate) fn ingest_combat_events(
                 };
                 queue.spawn(label, FlytextKind::Heal, pos);
             }
-            Event::Defended { on, .. } => {
+            Event::Defended { on, how, .. } => {
                 if let Some(pos) = unit_pos(on) {
-                    queue.spawn("Deflect", FlytextKind::Mitigated, pos);
+                    let label = match how {
+                        sim::Avoided::Miss => "Miss",
+                        sim::Avoided::Parry => "Parry",
+                        sim::Avoided::Deflect => "Deflect",
+                        sim::Avoided::Dodge => "Dodge",
+                    };
+                    queue.spawn(label, FlytextKind::Mitigated, pos);
                 }
             }
             Event::Resisted { on, .. } => {
@@ -480,6 +486,7 @@ mod tests {
                 by: enemy,
                 on: player,
                 ability: ab,
+                how: sim::Avoided::Deflect,
             },
             Event::Resisted {
                 by: player,

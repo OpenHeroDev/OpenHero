@@ -300,8 +300,10 @@ impl Rng {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// A weapon attack the target defended against (dodge, parry, deflect).
-    Defended,
+    /// A weapon attack that did not land. `missed` is true when the roll
+    /// fell in the attacker's own accuracy shortfall (below 100%), and
+    /// false when the target's defence turned it aside.
+    Defended { missed: bool },
     /// A Force or tech attack the target resisted.
     Resisted,
     Hit {
@@ -333,12 +335,23 @@ pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Ou
         } else {
             target.resist
         };
-        if rng.chance((1000 - (attacker.accuracy - avoid)).clamp(0, 1000)) {
-            return if s.attack.is_weapon() {
-                Outcome::Defended
-            } else {
-                Outcome::Resisted
-            };
+        // One roll from 0 to 999, drawn only when the chance is neither 0
+        // nor certain, as `Rng::chance` draws it. The attacker's accuracy
+        // shortfall takes the start of the avoided stretch and the
+        // target's avoidance takes the rest.
+        let avoided = (1000 - (attacker.accuracy - avoid)).clamp(0, 1000);
+        if avoided > 0 {
+            let roll = if avoided >= 1000 { 0 } else { rng.roll() };
+            if roll < avoided {
+                let shortfall = (1000 - attacker.accuracy).max(0);
+                return if s.attack.is_weapon() {
+                    Outcome::Defended {
+                        missed: roll < shortfall,
+                    }
+                } else {
+                    Outcome::Resisted
+                };
+            }
         }
     }
     // Roll 2: critical hits first, then the shield, on one roll. The game
@@ -415,6 +428,47 @@ mod tests {
             )
         });
         assert_eq!(landed, 1000);
+    }
+
+    #[test]
+    fn a_shortfall_misses_and_defence_turns_aside() {
+        let mut rng = Rng(3);
+        let s = Strike {
+            attack: Attack::Melee,
+            damage: 1000,
+            ..Default::default()
+        };
+        // 70% accuracy against no defence: every failure is a miss.
+        let weak = Stats {
+            accuracy: 700,
+            ..Stats::PLAYER
+        };
+        let open = Stats {
+            defence: 0,
+            ..Stats::STANDARD_ENEMY
+        };
+        let mut misses = 0;
+        for _ in 0..2_000 {
+            match resolve(s, &weak, &open, &mut rng) {
+                Outcome::Defended { missed } => {
+                    assert!(missed);
+                    misses += 1;
+                }
+                Outcome::Hit { .. } => {}
+                Outcome::Resisted => panic!("a weapon attack is never resisted"),
+            }
+        }
+        assert!((500..=700).contains(&misses), "{misses}");
+        // Full accuracy against 30% defence: no failure is a miss.
+        let guarded = Stats {
+            defence: 300,
+            ..Stats::STANDARD_ENEMY
+        };
+        for _ in 0..2_000 {
+            if let Outcome::Defended { missed } = resolve(s, &Stats::PLAYER, &guarded, &mut rng) {
+                assert!(!missed);
+            }
+        }
     }
 
     #[test]

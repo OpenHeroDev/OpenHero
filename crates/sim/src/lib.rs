@@ -727,6 +727,9 @@ pub struct Unit {
     pub in_cover: bool,
     /// True while the unit fights with two weapons (`IsDualWielding`).
     pub dual_wielding: bool,
+    /// The melee weapon the unit can turn attacks aside with, which picks
+    /// whether a defended attack shows as a parry, a deflection or a dodge.
+    pub blade: Blade,
     /// Position when the current cast or channel began, for `CHANNEL_MOVE_TOLERANCE_CM`.
     pub cast_origin: Option<[i32; 3]>,
     /// The ground point an aimed cast or channel started at.
@@ -815,6 +818,7 @@ impl Unit {
             stealthed: false,
             in_cover: false,
             dual_wielding: false,
+            blade: Blade::None,
             cast_origin: None,
             cast_ground: None,
             cast_pushed_ms: 0,
@@ -894,6 +898,56 @@ pub enum Refusal {
     NotGrounded,
 }
 
+/// The melee weapon a unit holds, for how it avoids an attack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Blade {
+    /// No melee weapon: a gun, or bare hands.
+    #[default]
+    None,
+    /// A melee weapon that is not a lightsaber (a vibroblade, an electrostaff).
+    Melee,
+    /// A lightsaber of any kind.
+    Lightsaber,
+}
+
+/// How a weapon attack failed to land, as the combat result the client's
+/// appearance scripts test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Avoided {
+    /// The attacker's accuracy fell short (result 30).
+    Miss,
+    /// A melee weapon turned a melee attack aside (result 31).
+    Parry,
+    /// A lightsaber turned a ranged attack aside (result 53).
+    Deflect,
+    /// The target moved out of the way (result 62).
+    Dodge,
+}
+
+impl Avoided {
+    /// The combat result number (`effResult`) the appearance scripts test.
+    pub fn eff_result(self) -> i64 {
+        match self {
+            Avoided::Miss => 30,
+            Avoided::Parry => 31,
+            Avoided::Deflect => 53,
+            Avoided::Dodge => 62,
+        }
+    }
+
+    /// How `blade` avoids an attack of kind `attack` that its defence
+    /// turned aside. A melee weapon parries a melee attack, a lightsaber
+    /// deflects a ranged one, and everything else is a dodge. The rule is
+    /// the server emulator's (inferred, not confirmed against the game).
+    pub fn by(blade: Blade, attack: Attack) -> Avoided {
+        match (blade, attack) {
+            (Blade::Melee | Blade::Lightsaber, Attack::Melee) => Avoided::Parry,
+            (Blade::Lightsaber, Attack::Ranged) => Avoided::Deflect,
+            _ => Avoided::Dodge,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Used {
@@ -925,11 +979,12 @@ pub enum Event {
         amount: Centi,
         critical: bool,
     },
-    /// A weapon attack the target defended against.
+    /// A weapon attack that did not land, and how the target avoided it.
     Defended {
         by: EntityId,
         on: EntityId,
         ability: AbilityId,
+        how: Avoided,
     },
     /// A Force or tech attack the target resisted.
     Resisted {
@@ -3200,11 +3255,12 @@ impl World {
                     critical,
                     shielded,
                 } => (amount, critical, shielded),
-                Outcome::Defended => {
+                Outcome::Defended { missed } => {
                     self.events.push(Event::Defended {
                         by,
                         on: t,
                         ability: def.id,
+                        how: self.avoided_how(t, def.attack, missed),
                     });
                     return;
                 }
@@ -3550,11 +3606,12 @@ impl World {
         }
         let (mut amount, critical, shielded) =
             match resolve::resolve(strike, &attacker, &target, &mut self.rng) {
-                Outcome::Defended => {
+                Outcome::Defended { missed } => {
                     self.events.push(Event::Defended {
                         by,
                         on: t,
                         ability: def.id,
+                        how: self.avoided_how(t, def.attack, missed),
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
@@ -4132,8 +4189,34 @@ impl play::rotation::View for View<'_> {
     }
 }
 
+impl World {
+    /// How unit `t` avoided a weapon attack of kind `attack`: a miss when
+    /// the attacker's accuracy fell short, otherwise by the target's blade.
+    fn avoided_how(&self, t: EntityId, attack: Attack, missed: bool) -> Avoided {
+        if missed {
+            return Avoided::Miss;
+        }
+        Avoided::by(self.unit(t).map_or(Blade::None, |u| u.blade), attack)
+    }
+}
+
 #[cfg(test)]
 mod aura_tests;
+#[cfg(test)]
+mod avoided_tests {
+    use super::{Attack, Avoided, Blade};
+
+    #[test]
+    fn a_blade_picks_the_kind_of_defence() {
+        assert_eq!(Avoided::by(Blade::Lightsaber, Attack::Melee), Avoided::Parry);
+        assert_eq!(Avoided::by(Blade::Lightsaber, Attack::Ranged), Avoided::Deflect);
+        assert_eq!(Avoided::by(Blade::Melee, Attack::Melee), Avoided::Parry);
+        assert_eq!(Avoided::by(Blade::Melee, Attack::Ranged), Avoided::Dodge);
+        assert_eq!(Avoided::by(Blade::None, Attack::Melee), Avoided::Dodge);
+        assert_eq!(Avoided::Deflect.eff_result(), 53);
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -78,11 +78,22 @@ pub fn format_event(
                 ability_name(ability)
             )
         }
-        Event::Defended { by, on, ability } => format!(
-            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] (0 -deflect)",
+        Event::Defended {
+            by,
+            on,
+            ability,
+            how,
+        } => format!(
+            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] (0 -{})",
             unit_name(by),
             unit_name(on),
-            ability_name(ability)
+            ability_name(ability),
+            match how {
+                crate::Avoided::Miss => "miss",
+                crate::Avoided::Parry => "parry",
+                crate::Avoided::Deflect => "deflect",
+                crate::Avoided::Dodge => "dodge",
+            }
         ),
         Event::Resisted { by, on, ability } => format!(
             "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] (0 -resist)",
