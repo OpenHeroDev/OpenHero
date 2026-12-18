@@ -1,30 +1,30 @@
 # Interface sound event census (2026-12-17)
 
-Produced with `tor sound-events --decode` against the Steam install, and the exported movie scripts in `OpenHero_Reference/hud_dump/`.
-Each line is: constant, event name, layers and choices per layer, and whether the first choice of every layer decodes to Ogg.
+Produced with `tor sound-events --decode --detail` against the Steam install, and the exported movie scripts in `OpenHero_Reference/hud_dump/`.
+Each line is: constant, event name, layers and choices per layer (or stop targets for stop actions), and whether the first choice of every layer decodes to Ogg.
 
 ## (a) The 162 entries of the GUISoundEvents table
 
-GUI_ACTIVITY_WINDOW_DAILIES_LOOP_END	Stop_gui_galactic_command_main_dailies_lp	NONE
+GUI_ACTIVITY_WINDOW_DAILIES_LOOP_END	Stop_gui_galactic_command_main_dailies_lp	stops [StopTarget { target: 426902473, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_DAILIES_LOOP_START	Play_gui_galactic_command_main_dailies_lp	3 layers choices [3, 1, 1] decodes
-GUI_ACTIVITY_WINDOW_EPISODES_LOOP_END	Stop_gui_galactic_command_main_episodes_lp	NONE
+GUI_ACTIVITY_WINDOW_EPISODES_LOOP_END	Stop_gui_galactic_command_main_episodes_lp	stops [StopTarget { target: 324576450, fade_ms: 500 }, StopTarget { target: 756797286, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_EPISODES_LOOP_START	Play_gui_galactic_command_main_episodes_lp	3 layers choices [3, 1, 1] decodes
-GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_END	Stop_gui_galactic_command_main_flashpoints_lp	NONE
+GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_END	Stop_gui_galactic_command_main_flashpoints_lp	stops [StopTarget { target: 469728593, fade_ms: 100 }, StopTarget { target: 519052641, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_START	Play_gui_galactic_command_main_flashpoints_lp	3 layers choices [3, 1, 1] decodes
 GUI_ACTIVITY_WINDOW_GENERIC_DESELECT	Play_gui_galactic_command_deselect_main	1 layers choices [1] decodes
-GUI_ACTIVITY_WINDOW_GENERIC_SELECT	Play_gui_galactic_command_select_main	NONE
+GUI_ACTIVITY_WINDOW_GENERIC_SELECT	Play_gui_galactic_command_select_main	stops [StopTarget { target: 787619317, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_JOIN_QUEUE	Play_gui_galactic_command_queue_join	1 layers choices [1] decodes
 GUI_ACTIVITY_WINDOW_LAUNCH_MISSION_NOW	Play_gui_galactic_command_launch_mission_now	1 layers choices [2] decodes
 GUI_ACTIVITY_WINDOW_LEAVE_QUEUE	Play_gui_galactic_command_queue_leave	1 layers choices [1] decodes
-GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_END	Stop_gui_galactic_command_main_operations_lp	NONE
+GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_END	Stop_gui_galactic_command_main_operations_lp	stops [StopTarget { target: 434469886, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_START	Play_gui_galactic_command_main_operations_lp	2 layers choices [3, 1] decodes
 GUI_ACTIVITY_WINDOW_PULLDOWN_CLICK	Play_gui_galactic_command_dropdown_click	1 layers choices [1] decodes
 GUI_ACTIVITY_WINDOW_PULLDOWN_SELECTION_MADE	Play_gui_galactic_command_dropdown_select	1 layers choices [2] decodes
-GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_END	Stop_gui_galactic_command_main_starfighter_lp	NONE
+GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_END	Stop_gui_galactic_command_main_starfighter_lp	stops [StopTarget { target: 741410215, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_START	Play_gui_galactic_command_main_starfighter_lp	2 layers choices [3, 1] decodes
-GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_END	Stop_gui_galactic_command_main_uprisings_lp	NONE
+GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_END	Stop_gui_galactic_command_main_uprisings_lp	stops [StopTarget { target: 906343756, fade_ms: 100 }, StopTarget { target: 879381679, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_START	Play_gui_galactic_command_main_uprisings_lp	3 layers choices [3, 1, 1] decodes
-GUI_ACTIVITY_WINDOW_WARZONES_LOOP_END	Stop_gui_galactic_command_main_warzones_lp	NONE
+GUI_ACTIVITY_WINDOW_WARZONES_LOOP_END	Stop_gui_galactic_command_main_warzones_lp	stops [StopTarget { target: 109208117, fade_ms: 100 }]
 GUI_ACTIVITY_WINDOW_WARZONES_LOOP_START	Play_gui_galactic_command_main_warzones_lp	2 layers choices [3, 1] decodes
 GUI_COMLINK_MESSAGE	Play_sfx_gui_commlink_message_incoming	1 layers choices [1] decodes
 GUI_COMLINK_RING	Play_sfx_gui_commlink_ring	1 layers choices [1] decodes
@@ -147,7 +147,7 @@ GUI_INTERFACE_SOUND_WARZONEQUEUE	play_gui_interface_warzonequeue	2 layers choice
 GUI_INTERFACE_SOUND_WINDOWTAB	play_gui_interface_windowtab	1 layers choices [3] decodes
 GUI_INTERFACE_SOUND_ZOOMIN	play_gui_interface_zoomin	1 layers choices [1] decodes
 GUI_INTERFACE_SOUND_ZOOMOUT	play_gui_interface_zoomout	1 layers choices [1] decodes
-GUI_INTERFACE_STOP_SOUND_HOLORING	Stop_gui_interface_holoring	NONE
+GUI_INTERFACE_STOP_SOUND_HOLORING	Stop_gui_interface_holoring	stops [StopTarget { target: 158564076, fade_ms: 250 }]
 GUI_INVENTORY_SOUND_DESTROY_DEFAULT	play_gui_inventory_destroy_default	1 layers choices [3] decodes
 GUI_MACROBINOCULARS_PLAY_SOUND_AMBIENT	Play_macrobinoculars_ambient_loop	2 layers choices [2, 1] decodes
 GUI_MACROBINOCULARS_PLAY_SOUND_SCAN	Play_macrobinoculars_scan_object_loop	2 layers choices [1, 1] decodes
@@ -155,9 +155,9 @@ GUI_MACROBINOCULARS_SOUND_HIGHLIGHT	Play_macrobinoculars_highlight	1 layers choi
 GUI_MACROBINOCULARS_SOUND_SUCCESS	Play_macrobinoculars_success	2 layers choices [1, 2] decodes
 GUI_MACROBINOCULARS_SOUND_ZOOM_IN	Play_macrobinouclars_zoom_in	1 layers choices [1] decodes
 GUI_MACROBINOCULARS_SOUND_ZOOM_OUT	Play_macrobinoculars_zoom_out	1 layers choices [1] decodes
-GUI_MACROBINOCULARS_STOP_SOUND_AMBIENT	Stop_macrobinoculars_ambient_loop	NONE
-GUI_MACROBINOCULARS_STOP_SOUND_SCAN	Stop_macrobinoculars_scan_object_loop	NONE
-GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_END	Stop_sfx_mtx_pack_holocron_mousover_glow_loop_01	NONE
+GUI_MACROBINOCULARS_STOP_SOUND_AMBIENT	Stop_macrobinoculars_ambient_loop	stops [StopTarget { target: 997793165, fade_ms: 0 }, StopTarget { target: 546941961, fade_ms: 0 }]
+GUI_MACROBINOCULARS_STOP_SOUND_SCAN	Stop_macrobinoculars_scan_object_loop	stops [StopTarget { target: 971637409, fade_ms: 0 }, StopTarget { target: 55490182, fade_ms: 0 }]
+GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_END	Stop_sfx_mtx_pack_holocron_mousover_glow_loop_01	stops [StopTarget { target: 996848596, fade_ms: 750 }]
 GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_START	Play_sfx_mtx_pack_holocron_mousover_glow_loop_01	1 layers choices [1] decodes
 GUI_PACK_OPENING_MOUSE_OVER_HOLO_SNICK	Play_sfx_mtx_pack_holocron_mousover_snick	1 layers choices [4] decodes
 GUI_PACK_OPENING_NEXT_ITEM_PAGE	Play_sfx_mtx_pack_drop_open_next_set	3 layers choices [1, 1, 1] decodes
@@ -168,24 +168,12 @@ GUI_PACK_OPENING_OPEN_PLATINUM	Play_sfx_mtx_pack_open_platinum_item	10 layers ch
 GUI_PACK_OPENING_OPEN_SILVER	Play_sfx_mtx_pack_open_silver_item	7 layers choices [5, 3, 3, 9, 4, 4, 1] decodes
 GUI_PACK_OPENING_PACK_OPEN	Play_sfx_mtx_pack_drop_open	6 layers choices [5, 1, 1, 1, 3, 1] decodes
 
-Table entries that do not resolve (15 of 162), complete list.
-Twelve of them are `Stop_*` events, which hold a stop action and no sound. The other three groups are `Play_gui_galactic_command_select_main` and the three `GUI_ConfirmAmplifier*` names, which are not in the banks.
+Table entries that do not resolve (3 of 162), complete list.
+The 12 `Stop_*` events and `Play_gui_galactic_command_select_main` resolve to stop actions with target IDs and fade-out times. Only the three `GUI_ConfirmAmplifier*` names are missing from the banks.
 
-GUI_ACTIVITY_WINDOW_DAILIES_LOOP_END	Stop_gui_galactic_command_main_dailies_lp
-GUI_ACTIVITY_WINDOW_EPISODES_LOOP_END	Stop_gui_galactic_command_main_episodes_lp
-GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_END	Stop_gui_galactic_command_main_flashpoints_lp
-GUI_ACTIVITY_WINDOW_GENERIC_SELECT	Play_gui_galactic_command_select_main
-GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_END	Stop_gui_galactic_command_main_operations_lp
-GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_END	Stop_gui_galactic_command_main_starfighter_lp
-GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_END	Stop_gui_galactic_command_main_uprisings_lp
-GUI_ACTIVITY_WINDOW_WARZONES_LOOP_END	Stop_gui_galactic_command_main_warzones_lp
 GUI_CONFIRM_AMPLIFIER_ASSIGN	GUI_ConfirmAmplifierAssign
 GUI_CONFIRM_AMPLIFIER_CHARGE	GUI_ConfirmAmplifierCharge
 GUI_CONFIRM_AMPLIFIER_LOSE_OPTIONS	GUI_ConfirmAmplifierLoseOptions
-GUI_INTERFACE_STOP_SOUND_HOLORING	Stop_gui_interface_holoring
-GUI_MACROBINOCULARS_STOP_SOUND_AMBIENT	Stop_macrobinoculars_ambient_loop
-GUI_MACROBINOCULARS_STOP_SOUND_SCAN	Stop_macrobinoculars_scan_object_loop
-GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_END	Stop_sfx_mtx_pack_holocron_mousover_glow_loop_01
 
 ## (b) Event names used outside the table that resolve to a sound
 

@@ -3146,9 +3146,26 @@ fn main() {
             println!("{} events read", banks.event_count());
             for name in names {
                 let layers = banks.event(&name);
+                let stops = banks.event_stops(&name);
                 if layers.is_empty() {
-                    println!("{name}\tNONE");
+                    if stops.is_empty() {
+                        println!("{name}\tNONE");
+                    } else {
+                        println!("{name}\tstops {stops:?}");
+                    }
                     continue;
+                }
+                if args.iter().any(|a| a == "--detail") {
+                    for l in banks.event_layers(&name) {
+                        println!(
+                            "  layer path {:08x?} choices {} repeat {:?} delay {} ms fade-in {} ms",
+                            l.path,
+                            l.choices.len(),
+                            l.repeat,
+                            l.delay_ms,
+                            l.fade_in_ms
+                        );
+                    }
                 }
                 let sizes: Vec<usize> = layers.iter().map(Vec::len).collect();
                 let status = if decode {
@@ -3163,6 +3180,76 @@ fn main() {
                     "{name}\t{} layers\tchoices {sizes:?}\t{status}",
                     layers.len()
                 );
+            }
+        }
+        Some("sound-dump") => {
+            // Raw bytes of each named event in the logic banks: the bank's
+            // version, the event, each action, and the objects the actions
+            // name, down three levels. For reading the bank layout.
+            let install = open(None);
+            let names: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).cloned().collect();
+            let wanted: Vec<(u32, String)> = names
+                .iter()
+                .map(|n| (swtor_world::music::fnv1_32(n), n.clone()))
+                .collect();
+            let hex = |b: &[u8]| b.iter().take(96).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+            let assets = install.root.join("Assets");
+            let mut archives: Vec<_> = std::fs::read_dir(&assets)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.contains("_bnk_") && !n.contains("_streamed_") && !n.contains("_audio_"))
+                .collect();
+            archives.sort();
+            for name in archives {
+                let Ok(bytes) = tor_vfs::myp::map(&assets.join(&name)) else { continue };
+                let Ok(entries) = tor_vfs::myp::entries(&bytes) else { continue };
+                for e in &entries {
+                    if !tor_vfs::myp::read_prefix(&bytes, e, 4).is_ok_and(|h| &h[..] == b"BKHD") {
+                        continue;
+                    }
+                    let Ok(data) = tor_vfs::myp::read(&bytes, e) else { continue };
+                    let Ok(bank) = fmt_swtor::wwise::read_bank(&data) else { continue };
+                    let by_id: std::collections::HashMap<u32, &fmt_swtor::wwise::Object> =
+                        bank.objects.iter().map(|o| (o.id, o)).collect();
+                    for (hash, ev_name) in &wanted {
+                        let Some(ev) = by_id.get(hash) else { continue };
+                        if ev.kind != 4 {
+                            continue;
+                        }
+                        let body = &data[ev.offset..ev.offset + ev.len];
+                        println!("{ev_name}: {name} bank {:08x} version {} layout {:?}", bank.id, bank.version, bank.hirc_layout);
+                        println!("  event {:08x} kind 4: {}", ev.id, hex(body));
+                        let count = body.get(0..4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap())) as usize;
+                        let mut frontier: Vec<(u32, usize)> = (0..count)
+                            .filter_map(|i| body.get(4 + i * 4..8 + i * 4))
+                            .map(|w| (u32::from_le_bytes(w.try_into().unwrap()), 1))
+                            .collect();
+                        let mut seen = std::collections::HashSet::new();
+                        while let Some((id, depth)) = frontier.pop() {
+                            if depth > 4 || !seen.insert(id) {
+                                continue;
+                            }
+                            let Some(o) = by_id.get(&id) else {
+                                println!("{:width$}{id:08x}: not in this bank", "", width = depth * 2);
+                                continue;
+                            };
+                            let b = &data[o.offset..o.offset + o.len];
+                            println!("{:width$}{id:08x} kind {} len {}: {}", "", o.kind, o.len, hex(b), width = depth * 2);
+                            if o.kind == 3 && b.len() >= 6 {
+                                frontier.push((u32::from_le_bytes(b[2..6].try_into().unwrap()), depth + 1));
+                            } else if matches!(o.kind, 5 | 6 | 9) {
+                                for pos in 0..b.len().saturating_sub(3) {
+                                    let v = u32::from_le_bytes(b[pos..pos + 4].try_into().unwrap());
+                                    if v != o.id && by_id.get(&v).is_some_and(|c| matches!(c.kind, 2 | 5 | 6 | 9)) {
+                                        frontier.push((v, depth + 1));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         Some("weapons") => {

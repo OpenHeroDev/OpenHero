@@ -527,15 +527,16 @@ The host answers that call in four steps.
 
 1. The command goes through the HUD thread to the host, like every other `cmd*` command. The host queues the event name.
 2. Each frame, the host looks the name up in the sound banks. The first time an event plays, its sound files are decoded on a worker thread, and later plays use the decoded files. Ten common events are decoded when the banks finish loading, so the first click is not late.
-3. Each layer of the event plays one randomly chosen variant, in stereo, at the interface volume. The `interface_volume` setting in `music.txt` sets that volume, and its default is 0.5.
-4. The host drops a repeat of the same event that comes less than 60 milliseconds after the last one. It plays at most 8 interface sounds at once. It drops a request that waited more than 1.5 seconds for the banks. These three numbers are our own choices.
+3. Each layer of the event plays one randomly chosen variant, in stereo, at the interface volume. Layers honour their bank delay, fade-in time, repeat count (`Once`, `Times`, or `Forever`), and gap mode (`BackToBack`, `StartToStart`, or `AfterEnd`). The `interface_volume` setting in `music.txt` sets that volume, and its default is 0.5.
+4. A `Stop_*` event (or any event with stop actions) matches active voices and layer drivers by their bank object path, either despawning them or fading them out over the action's fade-out time.
+5. The host drops a repeat of the same event that comes less than 60 milliseconds after the last one. It plays at most 8 interface sounds at once. It drops a request that waited more than 1.5 seconds for the banks. These three numbers are our own choices.
 
-OpenHero's own panels (the menubar settings buttons and the Character Sheet buttons) ask for `play_gui_interface_buttonclick` when a button is pressed. The host reads the sound banks when the program starts, so the character select screen has sounds before any area loads.
+Any crate can request an interface sound through `viewer::ui_sound::request`. OpenHero's own panels (the menubar settings buttons, the Character Sheet buttons, and the setup screen buttons) ask for `play_gui_interface_buttonclick` when pressed, and the conversation wheel plays `play_gui_interface_rollover` on hover and `play_gui_interface_buttonrelease` when a reply is clicked. Native game-event triggers also request `play_gui_interface_questgranted`, `play_gui_interface_questupdated`, `play_gui_interface_questcomplete`, `play_gui_interface_questabandoned`, `play_gui_interface_vendor_purchaseitem`, `play_gui_interface_vendor_sellitem`, and `play_gui_interface_taxidiscovery`. The host reads the sound banks when the program starts, so the character select screen has sounds before any area loads.
 
 Limits of the current version:
 
-- A looping event, such as the activity window's `*_lp` events, plays once and does not loop.
-- A `Stop_*` event is ignored. It holds a stop action and no sound.
 - A switch container in a bank plays only its first branch.
+- Three `GUI_ConfirmAmplifier*` constants in `GUISoundEvents` are not present in the sound banks.
+- Level-up has no matching `play_gui_*levelup` event in the loaded sound banks (`Play_gui_state_levelup_guild_achievement` is for guild achievements).
 
 The full list of the 162 table entries, with the events that do not resolve, is in `docs/census/ui-sound-events.txt`.
