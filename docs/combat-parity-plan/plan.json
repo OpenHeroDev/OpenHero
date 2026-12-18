@@ -854,7 +854,7 @@
       "subsystem": "ability_execution",
       "title": "Implement Stealth Levels, Detection, ablBreaksStealth, and Natural Cover",
       "description": "Replace boolean stealthed with stealth level and detection radius checks, honor ablBreaksStealth, and implement world cover-node snapping, directional cover arcs, interrupt immunity in cover, effIgnoresCover, and COND_IS_NOT_IN_COVER.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -870,18 +870,23 @@
       "crates": [
         "sim",
         "swtor_world",
-        "openhero"
+        "openhero",
+        "fmt_swtor"
       ],
       "files": [
+        "crates/sim/src/stealth.rs",
         "crates/sim/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs",
-        "crates/swtor_world/src/conditions.rs"
+        "crates/sim/src/ai.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/swtor_world/src/arsenal.rs",
+        "crates/openhero/src/armory.rs"
       ],
       "symbols": [
         "set_stealth",
         "toggle_cover",
         "use_ability",
-        "land_inner"
+        "detects",
+        "cover_aura"
       ],
       "acceptance_criteria": [
         "Stealth breaks on any ability with ablBreaksStealth and scales detection by stealth/detection level",
@@ -889,11 +894,16 @@
       ],
       "verification": {
         "commands": [
-          "cargo test -p sim",
-          "cargo test -p swtor_world"
+          "cargo test --release -p sim",
+          "cargo test --release -p swtor_world"
         ],
         "tests_to_add": [
           "abl_breaks_stealth_flag",
+          "detection_reaches_eight_metres_in_front_and_two_behind",
+          "stealth_levels_shrink_detection_to_a_metre",
+          "levels_ranks_and_detection_widen_it",
+          "leaving_stealth_takes_off_its_stealth_levels",
+          "an_enemy_notices_a_stealthed_player_only_by_detection",
           "cover_blocks_interrupt_unless_ignores_cover"
         ]
       }
@@ -2463,10 +2473,10 @@
       "title": "Stealth break gating",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 150,
-      "swtor_rule": "`ablBreaksStealth` (`26,214` occurrences) determines which abilities break stealth (`docs/census/fields-by-kind.txt`) `[UNVERIFIED]`",
-      "openhero_behavior": "`use_ability()` breaks stealth only when `def.damage > 0",
-      "impact": "See audit row.",
-      "verified_swtor_rule": false,
+      "swtor_rule": "`ablBreaksStealth` is set on 533 of 1,710 class ability records, including heals such as Kolto Probe and Diagnostic Scan and attacks such as Maul, Shiv and Snipe. Stealth openers such as Sleep Dart, Mind Trap and Mind Maze lack it. Backstab and Eviscerate, both damaging, also lack it",
+      "openhero_behavior": "Resolved in WP-2.7. `use_ability` ends stealth when the ability carries `ablBreaksStealth` or does damage (the damage part is inferred, for Backstab and Eviscerate). Leaving stealth takes off the auras that came with it",
+      "impact": "Fixed",
+      "verified_swtor_rule": true,
       "requires_ssd2": true,
       "crates": [
         "sim"
@@ -2477,7 +2487,7 @@
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-D11",
@@ -2486,8 +2496,8 @@
       "title": "Cover rules and immunity",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 151,
-      "swtor_rule": "Physical cover gives directional frontal defense, portable cover gives `+20%` omni defense, cover blocks interrupts (`reddit.com/r/swtor`) `[UNVERIFIED]`",
-      "openhero_behavior": "`in_cover` grants unconditional `+200` per mille ranged defense ignoring direction and `effIgnoresCover`, blocks only `leap`/`pull`, and gives zero interrupt immunity",
+      "swtor_rule": "The game's cover effect (`abl.state.take_cover`) gives +20% ranged defense only to players with Hold Position (Agent or Smuggler), 5% less damage taken with Deployed Shields or Riot Screen, energy regeneration with Sniper's Nest or Foxhole, and full pushback resistance and an immunity (Unshakable) through talent effects. Enemies get a 20% cover defense stat instead. `effIgnoresCover` is set on 4 records, all environment hazards. Directional cover arcs are not in the data",
+      "openhero_behavior": "In progress in WP-2.7. A player kit builds the cover aura from that record with its own abilities, and taking cover puts it on. Units without it keep the old flat +20% and pushback immunity. `effIgnoresCover` removes the cover bonus and the leap and pull block. Missing: the talent-effect parts (pushback, Unshakable), directional cover and interrupt immunity",
       "impact": "Covered units get interrupted and `effIgnoresCover` has no effect",
       "verified_swtor_rule": false,
       "requires_ssd2": true,
@@ -2495,12 +2505,14 @@
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/lib.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/swtor_world/src/arsenal.rs"
       ],
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-D12",
@@ -2762,8 +2774,8 @@
       "title": "Stealth tier, stealth detection, and AoE unstealth probing",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 165,
-      "swtor_rule": "`sim::Unit` tracks only a boolean `stealthed` (`crates/sim/src/lib.rs`), lacking stealth level buffs, enemy detection radius checks, vanish combat-exit immunity, and `ablBreaksStealth` flag tracking.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 165).",
+      "swtor_rule": "Stealth level is stat 49 (`cbtStealthEffectiveLevel`) and detection level is stat 50. Class stealth gives 15, the vanishes give 100, talents give 2 to 10, and detection talents give 1 to 5. The global combat values hold the detection constants (`dcvStealthBaseDetect` 100, falloffs 6.25, 20 and 25 per metre front, side and back, 5 per level of difference, stealth level and detection level, -15 weak, +15 strong, boss and player, +500 within 1 m, thresholds 50 for enemies and 25 for players, checks every 0.2 to 0.5 s)",
+      "openhero_behavior": "In progress in WP-2.7. `sim::stealth` scores detection from those constants (how they combine is inferred), with facing quadrants, rank, level and stat levels, and the AI uses it in place of the old half-aggro-radius rule. Missing: the check interval and suspicion stages, and the class stealth's own 15 levels, which the aura builder gates on a vanish-only sub-effect condition",
       "impact": "Missing feature in ability execution.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -2771,12 +2783,14 @@
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/stealth.rs",
+        "crates/sim/src/ai.rs",
+        "crates/swtor_world/src/auras.rs"
       ],
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AE-M08",

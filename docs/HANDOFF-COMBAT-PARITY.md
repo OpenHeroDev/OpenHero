@@ -1,6 +1,7 @@
 # Handoff: combat parity, Phase 2
 
-This note records where the combat parity work stood on 17 December 2026.
+This note records where the combat parity work stood on 17 December 2026,
+after WP-2.5, WP-2.6 and part of WP-2.7 were merged into `main`.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
 section is `docs/combat-parity-plan/README.md`. This note says what the
 last session did, what it inferred, and what the next session should pick
@@ -10,11 +11,11 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1 through WP-2.6 are implemented. WP-2.8 and WP-2.9
-  are in progress. WP-2.7 is not started.
+- In Phase 2, WP-2.1 through WP-2.6 are implemented. WP-2.7, WP-2.8 and
+  WP-2.9 are in progress.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 58 are resolved, 13 are in progress, 121
+- Of the 229 in-scope findings, 59 are resolved, 15 are in progress, 118
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -281,6 +282,98 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   a lightsaber's tuning effect. This work does not touch that code.
 - It has not been run in the game yet.
 
+## WP-2.7: stealth and cover (in progress)
+
+### What the game does
+
+- `ablBreaksStealth` is set on 533 of the 1,710 class ability records.
+  It covers heals such as Kolto Probe and Diagnostic Scan, and attacks
+  such as Maul, Shiv, Snipe and Force Lightning. Sleep Dart, Mind Trap,
+  Mind Maze, Infiltrate and the vanishes lack it. Backstab and Eviscerate
+  also lack it, though both do damage.
+- Stealth level is stat 49 and detection level is stat 50. Each class
+  stealth gives 15 stealth levels. Force Cloak, Force Camouflage,
+  Disappearing Act and Cloaking Screen give 100 for 10 seconds. Talents
+  give 2 to 10 more. Detection talents give 1 to 5.
+- The global combat values hold the detection constants. A looker starts
+  at 100. Its score falls by 6.25 a metre when the stealthed unit is in
+  front, by 20 a metre to the side and by 25 a metre behind. Each level
+  of difference, each stealth level and each detection level is worth 5.
+  Weak enemies lose 15, and strong enemies, bosses and players gain 15.
+  Within 1 metre the score gains 500. An enemy notices at 50, a
+  suspicious enemy at 25 and a player at 25. Checks run every 0.2 to 0.5
+  seconds.
+- The cover effect is `abl.state.take_cover`. It gives a player +20%
+  ranged defense only with the Hold Position talent of the Agent or the
+  Smuggler. Deployed Shields or Riot Screen give 5% less damage taken in
+  cover. Sniper's Nest or Foxhole raise energy regeneration. A talent's
+  effect gives full pushback resistance, and Hold Your Ground calls an
+  immunity named Unshakable. Enemies get a 20% cover defense stat
+  instead.
+- `effIgnoresCover` is set on 4 records, and all of them are
+  environment hazards.
+- The client scripts only read stealth and cover to show them. The rules
+  run on the server.
+
+### What OpenHero does now
+
+- An ability ends its user's stealth when it carries the flag or does
+  damage. Leaving stealth takes off the auras that came with stealth.
+- `sim::stealth` scores detection from the constants above, using the
+  looker's facing, its rank, both units' levels and their stealth and
+  detection levels. The AI uses it in place of the old rule, which saw a
+  stealthed unit within half the aggro radius.
+- Enemies face where they walk and what they fight. Spawned enemies face
+  the way their spawner points, by the same rule the viewer uses to draw
+  them. Units carry a level, and the player's follows `player_level`.
+- A player kit builds a cover aura from the cover record, keeping only
+  the parts the player's abilities and talents switch on. Taking cover
+  puts it on, and leaving cover takes it off. Units without the aura
+  keep the old flat +20% ranged defense and pushback immunity.
+- Attacks whose effects ignore cover get no cover bonus against them, and
+  they can leap to or pull a unit in cover.
+
+### What was inferred
+
+- How the detection constants combine into one score.
+- That a damaging attack ends stealth even without the flag.
+- That a unit of unknown level counts as the same level as the looker.
+
+### Known gaps left by WP-2.7
+
+- The class stealth's own 15 stealth levels do not apply. The stealth
+  record has a sub-effect that runs when stealth goes on, gated on
+  "came from a vanish". The aura builder copies every sub-effect's
+  runtime gate onto the whole aura, so the 15 levels need that gate too.
+  The fix belongs in `auras::Build::aura_body`: a sub-effect's gate
+  should stay with that sub-effect's own actions. A first attempt that
+  skipped only trigger-gated sub-effects did not help and was reverted.
+- Detection checks run every AI step, not every 0.2 to 0.5 seconds, and
+  there are no suspicion stages. Detection beyond the aggro radius is not
+  searched.
+- The talent parts of cover are left out: pushback resistance and the
+  Unshakable immunity come through effect conditions the kit does not
+  judge. Directional cover and interrupt immunity are not modelled.
+- `AE-M06` is open: world cover points, rolling to cover and the cover
+  animations are not started.
+- The plan's test `cover_blocks_interrupt_unless_ignores_cover` is not
+  written, because the data shows no interrupt immunity in cover itself.
+
+### How it was checked
+
+- New `sim` tests cover the breaks-stealth rule, detection range in front,
+  to the side and behind, stealth levels, ranks, levels and detection
+  levels, stealth auras coming off, and an enemy that notices a
+  stealthed player only at 1 metre.
+- A trace built real class kits from the install. Snipers and
+  Gunslingers got +20% ranged defense from cover, and the Operative,
+  Scoundrel, Assassin, Shadow, Marauder and Commando got none. The
+  vanishes gave 100 stealth levels, which hide the player beyond 1 metre.
+  The class stealths gave 0 or 2, which is the known gap above.
+- The unit tests for `sim`, `input`, `fmt_swtor`, `swtor_world`,
+  `openhero`, `play` and `viewer_bodies` pass.
+- It has not been run in the game yet.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -299,17 +392,15 @@ maps count against the limit.
 
 ## What to pick up next
 
-Each remaining Phase 2 package has a worktree on its own branch. The
-branches still point at the commit before WP-2.3. Rebase each onto
-`combat-p2/cc` before starting, so the progress docs stack without
-conflicts. `combat-p2/cc` holds WP-2.6 and WP-2.5 on top of `main`.
+All of Phase 2 so far is merged into `main`. Work on from `main`; the
+`combat-p2/*` worktrees are no longer needed.
 
-### WP-2.7: stealth and natural cover (worktree `OpenHero-p2-stealth`)
+### WP-2.7: stealth and cover
 
-- `AE-D10` is open. Every damaging ability breaks stealth, instead of only
-  the ones with `ablBreaksStealth`.
-- `AE-D11`, `AE-M06` and `AE-M07` are open. The cover rules, the world's
-  natural cover points, and stealth levels with detection are missing.
+- Fix the class stealth's 15 stealth levels (see the known gaps above).
+- `AE-M07`: the detection check interval and suspicion stages.
+- `AE-D11`: the talent parts of cover, directional cover.
+- `AE-M06`: world cover points and rolling to cover.
 
 ### WP-2.8: Resolve and knockdowns (worktree `OpenHero-p2-auras`)
 
@@ -332,14 +423,13 @@ conflicts. `combat-p2/cc` holds WP-2.6 and WP-2.5 on top of `main`.
 
 ## Building from a worktree
 
-- Build and test into main's build folder, so the outside crates are
-  reused: inside the `kjk-dev` container, set `CARGO_TARGET_DIR` to main's
-  `target-box`.
-- Building the `openhero` crate from a worktree recompiles the vendored
-  Ruffle crates once, which takes about 6 minutes. It does not recompile
-  Bevy.
+- Give each worktree its own build folder. Copy main's
+  `target-box/release` into the worktree, then touch the worktree's
+  `crates/` sources, because the copied outputs can be newer than the
+  worktree's edits and Cargo then skips them.
+- Do not point a worktree at main's build folder. Library names carry the
+  same hashes in every checkout, so builds from two checkouts overwrite
+  each other's libraries, and each can link the other's code.
 - The compiler crashed with segmentation faults several times on this
   machine during this work. Build with 4 jobs and a larger stack
-  (`RUST_MIN_STACK=33554432`), and retry a crashed build. If a later build
-  reports that new items are missing from a crate, touch that crate's
-  sources and build again.
+  (`RUST_MIN_STACK=33554432`), and retry a crashed build.

@@ -26,17 +26,17 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-This section was last updated on 2026-12-17. At that point, 15 of the 40 work packages had been started:
+This section was last updated on 2026-12-17. At that point, 16 of the 40 work packages had been started:
 
 - 13 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5 and WP-2.6).
-- 2 are `in_progress` (WP-2.8 and WP-2.9).
+- 3 are `in_progress` (WP-2.7, WP-2.8 and WP-2.9).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 58 are `resolved` (50 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
-- 13 are `in_progress`.
-- 121 are `open`.
+- 59 are `resolved` (51 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
+- 15 are `in_progress`.
+- 118 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -70,7 +70,7 @@ Phase 1 also left these known gaps, which no finding names:
 
 ### Phase 2
 
-Phase 2 has six work packages `implemented`, two `in_progress` and one `not_started`.
+Phase 2 has six work packages `implemented` and three `in_progress`.
 
 **WP-2.1, effect condition logic, is `implemented`.** Auras now combine their conditions with the game's postfix logic, so OR, NOT and Else work the same way as in effect scripts. Conditions on a unit's live state, such as being in combat, in cover, stealthed or in range, are checked when the aura lands and before each tick.
 
@@ -100,6 +100,13 @@ Phase 2 has six work packages `implemented`, two `in_progress` and one `not_star
 - `AC-M04` is `in_progress`. Silence is done. Pacify and disarm effects have not been found in the game data yet.
 - Three rules are inferences. A silence breaks a cast under way, as a stun does. A jump does not break a cast that goes on while moving. Using a modal toggle with a cast bar a second time takes it off at once, with no cast.
 
+**WP-2.7, stealth and cover, is `in_progress`.**
+
+- `AE-D10` is resolved. An ability ends its user's stealth when it carries the game's breaks-stealth flag or does damage. The flag covers heals such as Kolto Probe, and harmless openers such as Sleep Dart and Mind Trap lack it. Backstab and Eviscerate lack the flag but do damage, so the damage rule is an inference.
+- `AE-M07` is `in_progress`. Enemies notice a stealthed unit by a detection score built from the game's stealth constants, its facing, its rank, both units' levels, and their stealth and detection levels. How the constants combine is an inference. The check interval, the suspicion stages and the class stealth's own 15 stealth levels are still missing.
+- `AE-D11` is `in_progress`. Taking cover puts on the game's own cover effect, built for the player's kit, so only Snipers and Gunslingers get +20% ranged defense. Attacks whose effects ignore cover get no cover penalty. The talent parts of cover, directional cover and interrupt immunity are missing.
+- `AE-M06` is `open`. World cover points, rolling to cover and the cover animations are not started.
+
 **WP-2.6, projectile timing, is `implemented`.** The client keeps a combat event that belongs to a projectile until that projectile collides, and only then plays it. OpenHero now does the same. The sim still lands the damage at its own flight time, so health, threat and the combat log change then. What the player sees of the hit waits for the visual bolt: the target's hit effects, its reaction, its death, the resisted sound and the damage number. The hit's result still goes to the scripts of the use at once, because those scripts can choose their launch by the result.
 
 - `AE-D13` is resolved.
@@ -122,7 +129,7 @@ The Resolve rates come from community sources: 25 points a second while draining
 - `AC-M09` is `in_progress`. Guard is on the tank's ability bar, but there is no tether line between the guard and their ward.
 - `AC-D06`, `AC-D07` and `AC-M10` are `open`. Damage-over-time effects still guess their damage type. Absorb shields still estimate their size from the standard healing table, and healing over time and damage over time do not update when the caster's stats change.
 
-WP-2.7 (stealth and natural cover) is `not_started`.
+WP-2.7 (stealth and natural cover) is `in_progress`.
 
 ## Validation Command
 
