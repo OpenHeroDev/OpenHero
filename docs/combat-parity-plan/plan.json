@@ -914,7 +914,7 @@
       "subsystem": "auras_and_cc",
       "title": "Complete Resolve System, Boss Immunities, Knockdowns, and Action Reactions",
       "description": "Fix fill_resolve and tick_auras (25/s pre-full drain, 5s grace + 100/s white-bar drain, overflow, mezzes, knockbacks/pulls, 50% root-to-slow, NPC Resolve), wire staggerable=false for Champions/Bosses, add knockdown sim state, and reconcile Action stagger/block with SWTOR CC rules.",
-      "status": "in_progress",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -2497,7 +2497,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 151,
       "swtor_rule": "The game's cover effect (`abl.state.take_cover`) gives +20% ranged defense only to players with Hold Position (Agent or Smuggler), 5% less damage taken with Deployed Shields or Riot Screen, energy regeneration with Sniper's Nest or Foxhole, and full pushback resistance and an immunity (Unshakable) through talent effects. Enemies get a 20% cover defense stat instead. `effIgnoresCover` is set on 4 records, all environment hazards. Directional cover arcs are not in the data",
-      "openhero_behavior": "In progress in WP-2.7. A player kit builds the cover aura from that record with its own abilities, and taking cover puts it on. Units without it keep the old flat +20% and pushback immunity. `effIgnoresCover` removes the cover bonus and the leap and pull block. Missing: the talent-effect parts (pushback, Unshakable), directional cover and interrupt immunity",
+      "openhero_behavior": "In progress in WP-2.7. A player kit builds the cover aura from the cover record with its own abilities, and taking cover puts it on. `effIgnoresCover` removes the cover bonus and the leap and pull block. Interrupts now honour immunity from the game data: an aura immune to the interrupt lockout's tag (Unshakable, Polarity Shift) or carrying the uninterruptible tag that the interrupter's root record refuses stops the interrupt. Still missing: what puts Unshakable and the full pushback resistance on a unit in cover. Both hang on an effect tag that no player ability, talent or state record carries, so the server applies them. Directional cover is not in the data and is not modelled.",
       "impact": "Covered units get interrupted and `effIgnoresCover` has no effect",
       "verified_swtor_rule": false,
       "requires_ssd2": true,
@@ -2750,7 +2750,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 164,
       "swtor_rule": "`crates/sim/src/lib.rs` implements stationary crouch toggle (`Action::TakeCover` calling `World::toggle_cover`) only, omitting world cover-node snapping, roll-to-cover movement, directional cover defense arcs, `effIgnoresCover` bypasses, and `COND_IS_NOT_IN_COVER` ability gating (`crates/fmt_swtor/src/gom/effect.rs`).",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 164).",
+      "openhero_behavior": "Open. The `cover_points` probe lists the cover points an area places. Each is a room instance of the cover point asset with a position, a scale, a facing and more properties whose names are hashed. The client binary stores an edge point, an edge direction, an edge length and a type (automatic, manual or exclusion) for each point, but the search for a nearby point, the roll range and the cover rules run on the server. World cover points, rolling to cover and the cover animations are not started.",
       "impact": "Missing feature in ability execution.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -2775,7 +2775,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 165,
       "swtor_rule": "Stealth level is stat 49 (`cbtStealthEffectiveLevel`) and detection level is stat 50. Class stealth gives 15, the vanishes give 100, talents give 2 to 10, and detection talents give 1 to 5. The global combat values hold the detection constants (`dcvStealthBaseDetect` 100, falloffs 6.25, 20 and 25 per metre front, side and back, 5 per level of difference, stealth level and detection level, -15 weak, +15 strong, boss and player, +500 within 1 m, thresholds 50 for enemies and 25 for players, checks every 0.2 to 0.5 s)",
-      "openhero_behavior": "In progress in WP-2.7. `sim::stealth` scores detection from those constants (how they combine is inferred), with facing quadrants, rank, level and stat levels, and the AI uses it in place of the old half-aggro-radius rule. Missing: the check interval and suspicion stages, and the class stealth's own 15 levels, which the aura builder gates on a vanish-only sub-effect condition",
+      "openhero_behavior": "Resolved in WP-2.7. `sim::stealth` scores detection from the game's stealth constants, with the looker's facing, rank, level and the stealth and detection levels (how the constants combine is inferred). An enemy checks for stealthed foes once every 0.2 to 0.5 seconds, the interval in the game's combat values. An enemy whose score reaches the suspicion threshold of 25, but not 50, becomes suspicious, stops and turns to watch the foe (what a suspicious enemy does is inferred). The class stealths give their 15 stealth levels.",
       "impact": "Missing feature in ability execution.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -2790,7 +2790,7 @@
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-M08",
@@ -4045,7 +4045,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 126,
       "swtor_rule": "Guard grants `5%` incoming damage reduction in both PvE and PvP, and `15`-meter range (`M1`, `vulkk.com`).",
-      "openhero_behavior": "`auras::aura_body` hardcodes `Redirect { players: true, range: GUARD_RANGE_CM }` (`1_600` cm = `16` m instead of `15` m), and `sim::aura` lacks any PvP zone check, treating every `brain.is_none()` attacker as a player.",
+      "openhero_behavior": "Resolved in WP-2.9. Guard's protection on the ward is built from its record and goes on: 5% less damage taken, 25% less threat, and half of each hit from an enemy player redirected to the guardian within 15 m (the tooltip's range; the record's range check says 16 m). OpenHero has no PvP zones, so an enemy player is a hostile unit with no AI.",
       "impact": "`auras::aura_body` hardcodes `Redirect { players: true, range: GUARD_RANGE_CM }` (`1_600` cm = `16` m instead of `15` m), and `sim::aura` lacks any PvP zone check, treating every `brain.is_none()` attacker as a player.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4060,7 +4060,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AC-D05",
@@ -4100,7 +4100,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 128,
       "swtor_rule": "DoTs deal Kinetic, Energy, Internal, or Elemental damage according to their effect action parameters (`M1`).",
-      "openhero_behavior": "`auras::aura_body` assigns `DamageType::Kinetic` to weapon-flagged ticks and hardcodes `DamageType::Internal` for all Force/tech DoTs without reading Elemental vs Internal damage type fields.",
+      "openhero_behavior": "Resolved in WP-2.9. Damage over time takes the damage type its record names. A tick with no type falls back to the weapon's type, or to internal for Force and tech (inferred).",
       "impact": "`auras::aura_body` assigns `DamageType::Kinetic` to weapon-flagged ticks and hardcodes `DamageType::Internal` for all Force/tech DoTs without reading Elemental vs Internal damage type fields.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4113,7 +4113,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D07",
@@ -4123,7 +4123,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 129,
       "swtor_rule": "Absorb shields scale off caster Bonus Healing/Force/Tech Power and level-appropriate formulas (`[UNVERIFIED]`).",
-      "openhero_behavior": "`auras::aura_body` estimates absorb pools using `standard_healing * share + fixed` with no bonus healing scaling, and `abilities::Guard::from_meta` routes `meta.absorb` into `sim::Guard::force_cut` when `effect_records` is empty.",
+      "openhero_behavior": "Resolved in WP-2.9. An absorb pool is its share of standard healing, plus its fixed amount, plus its healing-power coefficient times the caster's bonus healing. An absorb takes only Force and tech attacks when every trigger that wakes it names those spell types (Saber Ward); the others take any attack.",
       "impact": "`auras::aura_body` estimates absorb pools using `standard_healing * share + fixed` with no bonus healing scaling, and `abilities::Guard::from_meta` routes `meta.absorb` into `sim::Guard::force_cut` when `effect_records` is empty.",
       "verified_swtor_rule": false,
       "requires_ssd2": true,
@@ -4138,7 +4138,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D08",
@@ -4148,7 +4148,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 130,
       "swtor_rule": "Knockbacks use impulse physics, grant `200` to `400` Resolve, and respect white-bar Resolve immunity (`M1`).",
-      "openhero_behavior": "`auras::aura_body` converts `effParam_Momentum` using an estimated `KNOCKBACK_CM_PER_MOMENTUM = 400.0` cm and fixed `KNOCKBACK_MS = 600` ms (`Leap`), and `World::apply_aura` executes `knock_back` without checking `resolve_immune` or adding Resolve (`cc` checks only `def.stun",
+      "openhero_behavior": "Resolved in WP-2.8. A knockback is a ballistic throw: the record's momentum gives a launch speed and its pitch an angle, under the client's free-fall gravity of 25 m/s². The flight time follows from the same arc. The launch speed for each point of momentum is an estimate, set so Force Push throws 12 m, because the server computes the path. Knockbacks in records that act at once (Force Wave, Overload, Cover Pulse, Quick Shot) now happen, as hidden auras so rank, Resolve, cover and immunity rules apply, and a rank check on the way to a record stays with it.",
       "impact": "See audit row.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4163,7 +4163,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AC-D09",
@@ -4173,7 +4173,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 131,
       "swtor_rule": "Effects apply speed modifiers and stuns uniformly through effect records (`M1`).",
-      "openhero_behavior": "`World::unit` retains legacy `slowed: (u32, Ms)` and `guarded: Option<(Guard, Ms)>` alongside `auras`; `World::speed_of` multiplies the fastest `def.speed` buff by `u.speed_at` and caps by `min(aura_slow)` rather than summing `effTargetActiveHaste` percentages.",
+      "openhero_behavior": "Resolved in WP-2.8. The unit's separate slow and guard fields are gone. A record-less slow or defensive cooldown goes on as an aura. Speed changes marked additive add to the strongest speed buff; the others compete, and the strongest slow applies after them.",
       "impact": "`World::unit` retains legacy `slowed: (u32, Ms)` and `guarded: Option<(Guard, Ms)>` alongside `auras`; `World::speed_of` multiplies the fastest `def.speed` buff by `u.speed_at` and caps by `min(aura_slow)` rather than summing `effTargetActiveHaste` percentages.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4187,7 +4187,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D10",
@@ -4324,7 +4324,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 137,
       "swtor_rule": "SWTOR has no active player block key, no directional weapon-block cut, and no parry-stagger mechanic (`M1`).",
-      "openhero_behavior": "Opt-in `Rules::action` adds `Intent::Block` (`BLOCKED_PERCENT = 25` on `Defence::Blockable`/`Staggers` attacks), staggers attackers on blocked `Defence::Staggers` blows for `STAGGER = 1_500` ms with `STAGGER_IMMUNITY = 10_000` ms (`World::stagger`), and `harness::block_heavy_blows` automates blocking in demos.",
+      "openhero_behavior": "Reviewed in WP-2.8 and kept as an intentional option that is not part of SWTOR. The action style is off by default and switched on only from the menu or a saved setting. In SWTOR's own combat the sim refuses to raise a block, so nothing can stagger. A block held when the player switches back to SWTOR's combat now comes down.",
       "impact": "Opt-in `Rules::action` adds `Intent::Block` (`BLOCKED_PERCENT = 25` on `Defence::Blockable`/`Staggers` attacks), staggers attackers on blocked `Defence::Staggers` blows for `STAGGER = 1_500` ms with `STAGGER_IMMUNITY = 10_000` ms (`World::stagger`), and `harness::block_heavy_blows` automates blocking in demos.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4340,7 +4340,7 @@
       "work_package_ids": [
         "WP-2.8"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D16",
@@ -4547,7 +4547,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 152,
       "swtor_rule": "Although `sim::aura::Redirect` and `World::deflect` implement damage transfer, `swtor_world::arsenal::player_kit` filters out `Guard` because it has `max_range_metres > 0` and deals no damage or healing, and `sim` has no PvP flag (`setTargetPvpFlagged`) distinguishing PvP players from PvE friendly NPCs.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-AURAS-AND-CC.md line 152).",
+      "openhero_behavior": "In progress in WP-2.9. Guard's looping looks on the ward and on the guardian now hold while the guard lasts. The look that changes with range and the out-of-range icon are not switched by range. The damage arc between the two plays only on a hit from an enemy player, which OpenHero has only as hostile units without AI.",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4569,7 +4569,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 153,
       "swtor_rule": "`auras::aura_body` cannot distinguish Internal from Elemental periodic damage or read periodic crit eligibility flags from effect records, and `AuraTick` pre-bakes `tick_amount` at kit build time (`caster.bonus_damage`) rather than recomputing dynamic buffs/relic procs on application or tick.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-AURAS-AND-CC.md line 153).",
+      "openhero_behavior": "Resolved in WP-2.9. An over-time tick applies the caster's talents for the ability that put it on at each tick. That the game reads them per tick is inferred.",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4578,7 +4578,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-U01",

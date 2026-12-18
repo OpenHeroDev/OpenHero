@@ -26,17 +26,17 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-This section was last updated on 2026-12-17. At that point, 16 of the 40 work packages had been started:
+This section was last updated on 2026-12-18. At that point, 16 of the 40 work packages had been started:
 
-- 13 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5 and WP-2.6).
-- 3 are `in_progress` (WP-2.7, WP-2.8 and WP-2.9).
+- 14 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6 and WP-2.8).
+- 2 are `in_progress` (WP-2.7 and WP-2.9).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 59 are `resolved` (51 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
-- 15 are `in_progress`.
-- 118 are `open`.
+- 67 are `resolved` (59 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
+- 12 are `in_progress`.
+- 113 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -70,7 +70,7 @@ Phase 1 also left these known gaps, which no finding names:
 
 ### Phase 2
 
-Phase 2 has six work packages `implemented` and three `in_progress`.
+Phase 2 has seven work packages `implemented` and two `in_progress`.
 
 **WP-2.1, effect condition logic, is `implemented`.** Auras now combine their conditions with the game's postfix logic, so OR, NOT and Else work the same way as in effect scripts. Conditions on a unit's live state, such as being in combat, in cover, stealthed or in range, are checked when the aura lands and before each tick.
 
@@ -103,9 +103,9 @@ Phase 2 has six work packages `implemented` and three `in_progress`.
 **WP-2.7, stealth and cover, is `in_progress`.**
 
 - `AE-D10` is resolved. An ability ends its user's stealth when it carries the game's breaks-stealth flag or does damage. The flag covers heals such as Kolto Probe, and harmless openers such as Sleep Dart and Mind Trap lack it. Backstab and Eviscerate lack the flag but do damage, so the damage rule is an inference.
-- `AE-M07` is `in_progress`. Enemies notice a stealthed unit by a detection score built from the game's stealth constants, its facing, its rank, both units' levels, and their stealth and detection levels. How the constants combine is an inference. The check interval, the suspicion stages and the class stealth's own 15 stealth levels are still missing.
-- `AE-D11` is `in_progress`. Taking cover puts on the game's own cover effect, built for the player's kit, so only Snipers and Gunslingers get +20% ranged defense. Attacks whose effects ignore cover get no cover penalty. The talent parts of cover, directional cover and interrupt immunity are missing.
-- `AE-M06` is `open`. World cover points, rolling to cover and the cover animations are not started.
+- `AE-M07` is resolved. Enemies notice a stealthed unit by a detection score built from the game's stealth constants, its facing, its rank, both units' levels, and their stealth and detection levels. An enemy checks once every 0.2 to 0.5 seconds. An enemy whose score is at least 25 but under 50 becomes suspicious, stops and turns to watch the stealthed unit. The class stealths give their 15 stealth levels. How the constants combine and what a suspicious enemy does are inferences.
+- `AE-D11` is `in_progress`. Taking cover puts on the game's own cover effect, built for the player's kit, so only Snipers and Gunslingers get +20% ranged defense. Attacks whose effects ignore cover get no cover penalty. Interrupts now respect immunity from the game data, so Polarity Shift and the cover effect's Unshakable stop them. What puts Unshakable and full pushback resistance on a unit in cover is not in the player records, and directional cover is not in the data.
+- `AE-M06` is `open`. Each area places cover points with a position and a facing, but the search for a nearby point and the roll range run on the server. World cover points, rolling to cover and the cover animations are not started.
 
 **WP-2.6, projectile timing, is `implemented`.** The client keeps a combat event that belongs to a projectile until that projectile collides, and only then plays it. OpenHero now does the same. The sim still lands the damage at its own flight time, so health, threat and the combat log change then. What the player sees of the hit waits for the visual bolt: the target's hit effects, its reaction, its death, the resisted sound and the damage number. The hit's result still goes to the scripts of the use at once, because those scripts can choose their launch by the result.
 
@@ -113,23 +113,22 @@ Phase 2 has six work packages `implemented` and three `in_progress`.
 - A hit is matched to its bolt by caster, ability and target, oldest first, because OpenHero's fight has no transaction numbers.
 - Three rules are inferences. A hit whose bolt never launches is shown after 6 seconds, which is the client's longest flight plus the 1 second it keeps a constant-time projectile. A bolt that lands before the sim's hit waits 2 seconds for it. The combat log and the chat's combat lines stay on the sim's time.
 
-**WP-2.8, Resolve, Boss Immunity and knockdowns, is `in_progress`.**
+**WP-2.8, Resolve, Boss Immunity and knockdowns, is `implemented`.**
 
 - `AC-D10`, `AC-D11`, `AC-D16`, `AC-M03` and `AC-M08` are resolved. The Resolve bar fills for enemies as well as players. It overflows into a longer immunity, and it waits 5 seconds after filling before it drains. Champions and bosses spawn with Boss Immunity, and the target frame shows it. Knockdowns are a sim state. Reviving a unit removes its auras and empties its Resolve.
-- `AC-D08` is `in_progress`. Knockbacks now respect cover, Boss Immunity and Resolve immunity, and they add Resolve. The distance of a knockback is still an estimate of 4 meters for each point of momentum.
-- `AC-D09` is `open`. The old slow and guard fields still exist beside the aura system.
-- `AC-D15` is `open`. The optional action-style block and stagger rules have not been reviewed.
+- `AC-D08` is resolved. Knockbacks respect cover, Boss Immunity and Resolve immunity, and they add Resolve. A knockback is a ballistic throw from its record's momentum and pitch under the client's gravity of 25 m/s², so Force Push throws 12 m in 0.59 seconds. The launch speed for each point of momentum is an estimate. Knockbacks in records that act at once, such as Force Wave, Overload and Quick Shot, now happen, and a rank check on the way to a record stays with it.
+- `AC-D09` is resolved. The old slow and guard fields are gone, and a slow or guard without effect records goes on as an aura. Additive speed changes such as Swiftness add to the strongest speed buff.
+- `AC-D15` is resolved. The action-style block and stagger are an intentional option that SWTOR does not have. They are off by default, and SWTOR's own combat refuses to raise a block.
+- A root no longer fills Resolve. A root and the slow the same ability leaves now follow their records' Resolve gate, so the root goes on only while the target is not immune and the slow only while it is.
 
 The Resolve rates come from community sources: 25 points a second while draining, 100 a second for the white bar, and a grace time of 5 seconds. WP-6.3 still has to check them against the game.
 
 **WP-2.9, auras, Guard and the player's kit, is `in_progress`.**
 
 - `AC-D03`, `AC-D05`, `AC-M01` and `AC-M02` are resolved. The player's kit keeps Guard, cleanses, stun breakers, mezzes, threat drops and class buffs. Aura stacking respects the game's by-caster, by-tag and multi-target limits. Cleanses remove debuffs of their own category, and stun breakers can be used while stunned.
-- `AC-D04` is `in_progress`. Guard's range is now 15 meters. The combat still treats every attacker without an AI as a player, because it has no PvP zones.
-- `AC-M09` is `in_progress`. Guard is on the tank's ability bar, but there is no tether line between the guard and their ward.
-- `AC-D06`, `AC-D07` and `AC-M10` are `open`. Damage-over-time effects still guess their damage type. Absorb shields still estimate their size from the standard healing table, and healing over time and damage over time do not update when the caster's stats change.
-
-WP-2.7 (stealth and natural cover) is `in_progress`.
+- `AC-D04` is resolved. Guard's protection on the ward goes on from its record. The ward takes 5% less damage and makes 25% less threat. Half of each hit from an enemy player goes to the guardian within 15 meters, and hits from enemies with an AI are not split. OpenHero has no PvP zones, so an enemy player is a hostile unit without an AI.
+- `AC-M09` is `in_progress`. Guard's looping looks on the ward and the guardian hold while the guard lasts. The look and the icon that change when the two are out of range do not follow range yet.
+- `AC-D06`, `AC-D07` and `AC-M10` are resolved. Damage over time takes the damage type its record names. An absorb counts its healing-power coefficient times the caster's bonus healing, and only Saber Ward-like absorbs are limited to Force and tech attacks. An over-time tick reads the caster's talents for its ability at each tick, which is an inference.
 
 ## Validation Command
 

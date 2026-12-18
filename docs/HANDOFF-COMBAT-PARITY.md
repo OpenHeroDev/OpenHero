@@ -1,7 +1,8 @@
 # Handoff: combat parity, Phase 2
 
-This note records where the combat parity work stood on 17 December 2026,
-after WP-2.5, WP-2.6 and part of WP-2.7 were merged into `main`.
+This note records where the combat parity work stood on 18 December 2026.
+WP-2.8 was finished on `main` that day, and more of WP-2.7 and WP-2.9 was
+done there.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
 section is `docs/combat-parity-plan/README.md`. This note says what the
 last session did, what it inferred, and what the next session should pick
@@ -11,11 +12,11 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1 through WP-2.6 are implemented. WP-2.7, WP-2.8 and
-  WP-2.9 are in progress.
+- In Phase 2, WP-2.1 through WP-2.6 and WP-2.8 are implemented. WP-2.7
+  and WP-2.9 are in progress.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 59 are resolved, 15 are in progress, 118
+- Of the 229 in-scope findings, 67 are resolved, 12 are in progress, 113
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -332,6 +333,21 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   keep the old flat +20% ranged defense and pushback immunity.
 - Attacks whose effects ignore cover get no cover bonus against them, and
   they can leap to or pull a unit in cover.
+- An enemy checks for stealthed foes once every 0.2 to 0.5 seconds. Each
+  wait is worked out from the unit and the time, so a run repeats exactly.
+  Foes out of stealth are still noticed at every step.
+- An enemy whose detection score against a stealthed foe is at least 25
+  but under 50 becomes suspicious of it. It stops, turns to watch the
+  foe and reports one `Suspicious` event, which the combat log shows.
+- An interrupt keeps the tags of the record that does the interrupting.
+  Every class interrupt's lockout record carries the same interrupt tag,
+  and an aura immune to that tag stops the interrupt. Polarity Shift is
+  such an aura, and so is the cover effect's Unshakable, whose
+  description reads "Cannot be interrupted.".
+- An interrupt also keeps the tags its root record refuses on the
+  target. Distraction, Quell, Force Kick, Mind Snap and Disruption refuse
+  a target that carries an effect with the uninterruptible tag. Force
+  Barrier, Polarity Shift and Unshakable carry that tag.
 - A sub-effect's condition now holds back only that sub-effect's own
   actions. The aura builder puts a sub-effect's runtime condition on the
   whole aura only when the sub-effect is the record's own gate (it has no
@@ -345,6 +361,9 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
 - How the detection constants combine into one score.
 - That a damaging attack ends stealth even without the flag.
 - That a unit of unknown level counts as the same level as the looker.
+- What a suspicious enemy does. The game's data holds only the threshold.
+- That an interrupt the target is immune to still uses up the ability.
+  Only the interrupt does nothing.
 
 ### Known gaps left by WP-2.7
 
@@ -352,16 +371,30 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   earlier sub-effect already gave it counts as adding nothing, so its
   condition is dropped. None of the three records read one by one does
   this, but the other 116 changed auras were not read record by record.
-- Detection checks run every AI step, not every 0.2 to 0.5 seconds, and
-  there are no suspicion stages. Detection beyond the aggro radius is not
-  searched.
-- The talent parts of cover are left out: pushback resistance and the
-  Unshakable immunity come through effect conditions the kit does not
-  judge. Directional cover and interrupt immunity are not modelled.
-- `AE-M06` is open: world cover points, rolling to cover and the cover
+- Detection and suspicion beyond the aggro radius are not searched.
+- The suspicion has no mark over the enemy's head yet. Only the combat
+  log shows it.
+- Nothing in the player ability, talent or state records puts Unshakable
+  or the full pushback resistance on a unit in cover. The cover effect
+  gives the pushback resistance only while its wearer has an effect with
+  a certain tag, and no player record carries that tag. Leaving cover
+  removes Unshakable by its tag, so the game puts it on while the unit is
+  in cover, from the server. OpenHero honours Unshakable's immunity once
+  something applies it, but nothing applies it yet.
+- Directional cover is not in the data and is not modelled.
+- Force Barrier's state lasts only while its channel runs, and it heals
+  on each tick. The aura builder does not make an aura from such a
+  record, so Force Barrier does not make its user uninterruptible in
+  OpenHero.
+- `AE-M06` is open. Each area places cover points as room instances of
+  the cover point asset. Each holds a position, a scale, a facing and
+  other properties whose names are hashed with an unknown function. The
+  search for a nearby point, the roll range and the cover rules run on
+  the server. World cover points, rolling to cover and the cover
   animations are not started.
 - The plan's test `cover_blocks_interrupt_unless_ignores_cover` is not
   written, because the data shows no interrupt immunity in cover itself.
+  Unshakable is a separate effect.
 
 ### How it was checked
 
@@ -416,6 +449,149 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   removal-time strikes or the strike's own weapon damage, which the aura
   does not hold.
 
+## WP-2.8: Resolve and knockdowns (implemented)
+
+### What the game does
+
+- A knockback action names a momentum, a pitch in degrees above the
+  ground, a yaw, a center and a knockdown rule. The knockdown rule is
+  never, immediately, possibly or eventually.
+- The server works out a throw's path and sends the client only its
+  waypoints. The client's own gravity for a body in free fall is 25 m/s².
+- Many knockbacks sit in records that act at once, with no duration.
+  Force Wave and Overload throw their targets and then call a 3 second
+  stun on weak and standard enemies only. The rank check sits on the
+  sub-effect that makes the call.
+- Roots and the slows that replace them name an `ImmuneByResolve` gate
+  with a sign. The root goes on only while the target is not immune by
+  Resolve, and the slow only while it is.
+- Of the 313 player movement speed changes, 2 are marked additive. Both
+  are Swiftness's 5%, on the Sentinel and Marauder trees.
+- SWTOR has no player block key and no stagger.
+
+### What OpenHero does now
+
+- A knockback is a ballistic throw. Its distance is the launch speed
+  squared times the sine of twice the pitch, over the gravity. Its flight
+  time is twice the launch speed times the sine of the pitch, over the
+  gravity. Force Push throws 12 m in 0.59 seconds. Fragmentation
+  Grenade, Missile Blast, Thermal Grenade and Explosive Round throw 3.6 m
+  in 0.78 seconds. Force Wave and Overload throw 6.5 m in 0.55 seconds.
+- A knockback in a record that acts at once becomes a hidden aura that
+  lasts one step on each target hit. Rank, Resolve, cover and immunity
+  rules apply to it as to any aura. Force Wave, Overload, Cover Pulse,
+  Pulse Detonator, Quick Shot and Overload Shot threw no one before.
+- A rank check on a sub-effect that calls a record now stays with that
+  record. Force Wave's knockdown stun no longer lands on strong enemies.
+- An immediate knockdown lasts the throw's flight time plus the usual
+  0.8 seconds to stand up.
+- The `ImmuneByResolve` gate is read with its sign. Only stuns fill
+  Resolve now: hard stuns at 200 points a second and mezzes at 100. A
+  root fills none.
+- The unit's separate slow and guard fields are gone. A slow or a
+  defensive cooldown read without effect records goes on as an aura.
+- Additive speed changes add to the strongest speed buff. The other speed
+  buffs still compete, and the strongest slow applies after them.
+- The action style's block and stagger stay as an option that is off by
+  default. In SWTOR's own combat the sim refuses to raise a block, so
+  nothing can stagger. A block held when the player switches back to
+  SWTOR's combat now comes down; before, it stayed up and refused every
+  ability.
+
+### What was inferred
+
+- The launch speed for each point of momentum, 7.2 m/s. It is set so
+  Force Push throws about 12 m, because the scale is not in the data.
+- That an immediate knockdown lasts the flight plus the stand-up time.
+
+### Known gaps left by WP-2.8
+
+- Knockbacks reached only through a tick, a timer's end or an Else
+  branch are not followed. They include Concussion Charge, Series of
+  Shots, Backstab, Jet Boost, Orbital Strike, Mortar Volley, Deadly
+  Onslaught, Death From Above and Explosive Dart.
+- The center and the yaw of a throw are ignored. Every throw goes
+  straight away from its caster.
+- Force Push throws and knocks down strong enemies too, because its
+  records carry no rank check. Whether the game does the same is not
+  checked.
+
+### How it was checked
+
+- New `sim` tests cover a throw's own flight time, the Resolve gate's
+  two signs, additive speed, the record-less slow and guard as auras, and
+  lowering a block after the action style is switched off.
+- New `swtor_world` tests cover the ballistic throw.
+- `combat_flags_probe --trace` used Force Push, Force Wave, Overload,
+  Quick Shot and Plasma Grenade from the install in a running sim,
+  against a standard enemy and then a strong one. The numbers above come
+  from those runs. Force Wave and Overload stunned the standard enemy and
+  gave the strong one only the throw and the 5 second root. Neither
+  enemy's Resolve bar was full, so the slow that replaces the root stayed
+  off.
+- `combat_flags_probe --census` built every player ability's auras before
+  and after the change. The differences were 25 tick damage types, 6
+  absorbs, 10 knockbacks, 8 newly built auras and the new throw auras,
+  and nothing else.
+
+## WP-2.9: auras and Guard (in progress)
+
+### What the game does
+
+- Guard's protection on the ward is a passive record that ticks every 3
+  seconds. Its tick only checks the range to the guardian and switches
+  looks and an icon. It redirects 50% of the damage from enemy players
+  to the guardian, takes 5% off the ward's damage taken and 25% off its
+  threat. The record's range check names 16 m and the tooltip says 15 m.
+  The damage arc between the two plays only on a hit from a player.
+- Every ticking damage action names its damage type. Of the player
+  ticks, 31 are kinetic, 13 energy, 49 elemental and 35 internal.
+- An absorb names a share of standard health, a fixed amount and a
+  healing-power coefficient. Saber Ward's triggers name only Force and
+  tech attacks. Force Armor, Ballistic Damper and the others name any
+  attack.
+
+### What OpenHero does now
+
+- Guard's protection on the ward is built and goes on. The builder
+  refused it before, because the record ticks. A ticking record is now
+  allowed when nothing it ticks harms or heals.
+- Guard splits only hits from enemy players. OpenHero has no PvP zones,
+  so an enemy player is a hostile unit without an AI.
+- An ability's looping looks hold while any aura it put on the holder
+  lasts. Guard's looks on the ward and on the guardian stay up.
+- Damage over time takes its record's damage type.
+- An absorb counts its healing-power coefficient times the caster's bonus
+  healing. Only absorbs whose every trigger names Force or tech attacks
+  are limited to those attacks. Before, every absorb was limited to them.
+- An over-time tick applies the caster's talents for its ability at each
+  tick.
+- The HUD's made-up "Defensive Guard" effect slot is gone, because a
+  defensive cooldown now shows as its own aura.
+
+### What was inferred
+
+- That the game reads a tick's talents at each tick.
+- That a tick with no damage type of its own is internal when it comes
+  from a Force or tech ability.
+- The 15 m Guard range, from the tooltip, against the record's 16 m.
+
+### Known gaps left by WP-2.9
+
+- Guard's range look and its out-of-range icon do not follow range.
+- Heal ticks do not roll critical hits.
+
+### How it was checked
+
+- New `sim` and `swtor_world` tests cover Guard's aura, damage types,
+  absorbs and per-tick talents.
+- `combat_flags_probe --trace abl.jedi_knight.guard` put the guard on an
+  ally. An enemy with an AI hit the ward for 10,000: the ward lost 9,500
+  and the guardian lost nothing. An enemy player hit it for 10,000: each
+  lost 4,750.
+- The same trace showed Corrosive Dart ticking as internal, Plasma
+  Grenade as elemental, and Force Armor's absorb taking any attack.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -427,6 +603,20 @@ install. Run it with `OPENHERO_GAME_DIR` set to the install.
 - `--pushback` counts the casts, channels and instants that set
   `ablUsesSpellPushback`.
 - `--timers` lists the cooldown timers that more than one ability shares.
+- `--kind <n>` lists every player effect record holding an action of
+  that kind, with its parameters.
+- `--def <ability>...` prints each built aura, with its ticks, absorbs,
+  redirects, knockbacks and reactions.
+- `--census` prints every player ability's auras in a stable form, for
+  diffing two builds.
+- `--trace <ability>...` uses real abilities in a running sim against a
+  standard enemy and then a strong one, and prints the throws,
+  knockdowns, stuns, auras, hits and Guard's split.
+- `--interrupt <interrupt> <ward>...` has an enemy start a cast while
+  wearing each ward ability's auras, then uses the real interrupt on it.
+
+`effect_tree <out.txt> [prefix...]` writes ability effect records out
+whole, and `cover_points <area id>` lists an area's cover points.
 
 Run probes under `systemd-run --user --scope -p MemoryMax=8G`. A virtual
 memory limit (`ulimit -v`) breaks opening the install, because its archive
@@ -439,31 +629,23 @@ All of Phase 2 so far is merged into `main`. Work on from `main`; the
 
 ### WP-2.7: stealth and cover
 
-- Run the class stealth in the game, now that its 15 stealth levels apply.
-- `AE-M07`: the detection check interval and suspicion stages.
-- `AE-D11`: the talent parts of cover, directional cover.
-- `AE-M06`: world cover points and rolling to cover. The `cover_points`
-  probe lists the cover points an area places and their properties. Run
-  it with an area id.
+- Run the class stealth and a suspicious enemy in the game.
+- Give a suspicious enemy its mark over the head.
+- `AE-D11`: decide how to put Unshakable and the pushback resistance on
+  a unit in cover, since no player record does it.
+- `AE-M06`: world cover points and rolling to cover. Work out the cover
+  point properties' names, then the search radius and the roll.
 
-### WP-2.8: Resolve and knockdowns (worktree `OpenHero-p2-auras`)
+### WP-2.8: Resolve and knockdowns
 
-- `AC-D08` is in progress. The knockback distance is still an estimate of
-  4 meters for each point of momentum.
-- `AC-D09` is open. The old slow and stun fields still exist beside the
-  aura system.
-- `AC-D15` is open. The optional action-style block and stagger rules
-  have not been reviewed.
+- Follow knockbacks reached through ticks, timers and Else branches.
+- Read a throw's center and yaw.
 
-### WP-2.9: auras and Guard (worktree `OpenHero-p2-auras`)
+### WP-2.9: auras and Guard
 
-- `AC-D04` is in progress. Guard's damage split does not tell PvE from
-  PvP.
-- `AC-M09` is in progress. Guard has no tether line between the guard and
-  the ward.
-- `AC-D06`, `AC-D07` and `AC-M10` are open. Damage over time still guesses
-  its damage type, absorb shields still estimate their size, and effects
-  over time do not follow the caster's stat changes.
+- `AC-M09`: switch Guard's look and icon by range.
+- Build a channel's own state (Force Barrier) as an aura while the
+  channel runs.
 
 ## Building from a worktree
 
