@@ -711,6 +711,8 @@ fn trace_live_mission_rewards_end_to_end() {
         class: "jedi_knight".into(),
         advanced: "guardian",
         discipline: "defense",
+        level: 50,
+        ..Default::default()
     };
     let ctx = player.context(&install, &catalog);
     assert!(ctx.class_id.is_some() && ctx.discipline_id.is_some());
@@ -1498,6 +1500,8 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
         class: "jedi_knight".into(),
         advanced: "guardian",
         discipline: "defense",
+        level: 50,
+        ..Default::default()
     };
         let ctx = player.context(&install, &catalog);
         // Find a real quest item restricted away from jedi_knight, or use live RewardTables

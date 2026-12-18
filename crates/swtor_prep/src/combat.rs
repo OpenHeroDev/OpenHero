@@ -480,10 +480,15 @@ pub struct Pool {
     /// Hundredths a second (negative drains, as heat cooling does).
     pub per_second: Centi,
     /// Faster rates while the pool is fuller: each pair is a percentage of
-    /// the pool and the rate at or above it, highest first. A Trooper's
-    /// energy comes back faster the more of it is left. Below every step the
-    /// pool uses `per_second`.
-    pub steps: [(i64, Centi); 2],
+    /// the pool and the rate at or above it, highest first. Energy and
+    /// Energy Cells come back in four tiers: at or above the first step,
+    /// at or above the second, at or above the third, and below every
+    /// step, which uses `per_second`. Below every step the pool uses
+    /// `per_second`.
+    pub steps: [(i64, Centi); 3],
+    /// The pool counts up instead of down (Bounty Hunter Heat): `spend`
+    /// adds the cost up to `max`, and `gain` takes it off.
+    pub inverted: bool,
     last: Ms,
     carry: i64,
 }
@@ -494,7 +499,8 @@ impl Pool {
             current: current.clamp(0, max),
             max,
             per_second,
-            steps: [(i64::MAX, 0); 2],
+            steps: [(i64::MAX, 0); 3],
+            inverted: false,
             last: now,
             carry: 0,
         }
@@ -502,8 +508,14 @@ impl Pool {
 
     /// The same pool with faster rates while it is fuller (see
     /// [`Pool::steps`]).
-    pub fn with_steps(mut self, steps: [(i64, Centi); 2]) -> Pool {
+    pub fn with_steps(mut self, steps: [(i64, Centi); 3]) -> Pool {
         self.steps = steps;
+        self
+    }
+
+    /// The same pool counted up instead of down (see [`Pool::inverted`]).
+    pub fn inverted(mut self) -> Pool {
+        self.inverted = true;
         self
     }
 
@@ -524,28 +536,53 @@ impl Pool {
 
     /// Moves the pool on to `now`.
     pub fn advance(&mut self, now: Ms) {
+        self.advance_paced(now, 100);
+    }
+
+    /// Moves the pool on to `now`, its rate scaled by `pace` percent
+    /// (Alacrity: 110 gives 10% more in the same time).
+    pub fn advance_paced(&mut self, now: Ms, pace: u32) {
         let elapsed = now.saturating_sub(self.last) as i64;
         self.last = self.last.max(now);
-        let total = self.rate() * elapsed + self.carry;
-        let whole = total / 1000;
-        self.carry = total % 1000;
+        let scaled = self.rate() * i64::from(pace.max(1));
+        let total = scaled * elapsed + self.carry;
+        let whole = total / 100_000;
+        self.carry = total % 100_000;
         self.current = (self.current + whole).clamp(0, self.max);
         if self.current == self.max || self.current == 0 {
             self.carry = 0;
         }
     }
 
+    /// Whether the pool can pay `cost`: enough left, or (inverted) enough
+    /// room to hold the heat.
+    pub fn can_spend(&self, cost: Centi) -> bool {
+        if self.inverted {
+            self.current + cost <= self.max
+        } else {
+            self.current >= cost
+        }
+    }
+
     /// Spends `cost`, if there is that much; `false` changes nothing.
     pub fn spend(&mut self, cost: Centi) -> bool {
-        if self.current < cost {
+        if !self.can_spend(cost) {
             return false;
         }
-        self.current -= cost;
+        if self.inverted {
+            self.current += cost;
+        } else {
+            self.current -= cost;
+        }
         true
     }
 
     pub fn gain(&mut self, amount: Centi) {
-        self.current = (self.current + amount).clamp(0, self.max);
+        if self.inverted {
+            self.current = (self.current - amount).clamp(0, self.max);
+        } else {
+            self.current = (self.current + amount).clamp(0, self.max);
+        }
     }
 }
 
@@ -699,22 +736,53 @@ mod pool_step_tests {
 
     #[test]
     fn a_stepped_pool_refills_faster_when_fuller() {
-        // Hundredths of a point: 100 energy; 5 a second at 60% or more, 3 at
-        // 20% or more, else 2.
-        let steps = [(60, 500), (20, 300)];
-        let mut high = Pool::new(7000, 10_000, 200, 0).with_steps(steps);
+        // Hundredths of a point: 100 energy; 5 a second at 60% or more, 3
+        // at 40% or more, 2 at 20% or more, else 1.
+        let steps = [(60, 500), (40, 300), (20, 200)];
+        let mut high = Pool::new(7000, 10_000, 100, 0).with_steps(steps);
         high.advance(1_000);
         assert_eq!(high.current, 7500);
-        let mut mid = Pool::new(3000, 10_000, 200, 0).with_steps(steps);
-        mid.advance(1_000);
-        assert_eq!(mid.current, 3300);
-        let mut low = Pool::new(1000, 10_000, 200, 0).with_steps(steps);
+        let mut upper_mid = Pool::new(4000, 10_000, 100, 0).with_steps(steps);
+        upper_mid.advance(1_000);
+        assert_eq!(upper_mid.current, 4300);
+        let mut lower_mid = Pool::new(3000, 10_000, 100, 0).with_steps(steps);
+        lower_mid.advance(1_000);
+        assert_eq!(lower_mid.current, 3200);
+        let mut low = Pool::new(1000, 10_000, 100, 0).with_steps(steps);
         low.advance(1_000);
-        assert_eq!(low.current, 1200);
+        assert_eq!(low.current, 1100);
         // A plain pool keeps its one rate.
         let mut plain = Pool::new(1000, 10_000, 200, 0);
         plain.advance(1_000);
         assert_eq!(plain.current, 1200);
+        // Alacrity speeds the same rate, by its percent.
+        let mut fast = Pool::new(7000, 10_000, 100, 0).with_steps(steps);
+        fast.advance_paced(1_000, 110);
+        assert_eq!(fast.current, 7550);
+    }
+
+    #[test]
+    fn an_inverted_pool_counts_heat_up_and_cools_down() {
+        let mut heat = Pool::new(0, 10_000, -500, 0)
+            .with_steps([(80, -100), (60, -200), (40, -300)])
+            .inverted();
+        assert!(heat.spend(2_000));
+        assert_eq!(heat.current, 2_000);
+        assert_eq!(heat.rate(), -500, "under 40 heat: fastest cooling");
+        heat.advance(1_000);
+        assert_eq!(heat.current, 1_500);
+        heat.current = 5_000;
+        assert_eq!(heat.rate(), -300);
+        heat.current = 7_000;
+        assert_eq!(heat.rate(), -200);
+        heat.current = 9_000;
+        assert_eq!(heat.rate(), -100);
+        // Overheating is refused: the cost must fit under the cap.
+        assert!(heat.can_spend(1_000), "90 heat plus 10 reaches 100");
+        assert!(!heat.can_spend(1_001));
+        // Venting takes heat off.
+        heat.gain(1_000);
+        assert_eq!(heat.current, 8_000);
     }
 }
 

@@ -116,6 +116,87 @@ impl TargetRule {
     }
 }
 
+/// Which of an ability's cost fields pays for it (`ablForceCost`,
+/// `ablEnergyCost`, `ablActionPointCost`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CostSlot {
+    #[default]
+    None,
+    Force,
+    Energy,
+    ActionPoints,
+}
+
+/// A class's secondary resource bar: Centering/Fury, Upper Hand/Tactical
+/// Advantage, Supercharge or Energy Lode/Power Lode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StackKind {
+    /// Sentinel Centering and Marauder Fury, 0 to 30.
+    Centering,
+    /// Scoundrel Upper Hand and Operative Tactical Advantage, 0 to 3.
+    UpperHand,
+    /// Commando and Mercenary Supercharge, 0 to 10.
+    Supercharge,
+    /// Vanguard and Powertech Energy Lode (Power Lode), 0 to 4.
+    EnergyLode,
+}
+
+impl StackKind {
+    pub const ALL: [StackKind; 4] = [
+        StackKind::Centering,
+        StackKind::UpperHand,
+        StackKind::Supercharge,
+        StackKind::EnergyLode,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            StackKind::Centering => 0,
+            StackKind::UpperHand => 1,
+            StackKind::Supercharge => 2,
+            StackKind::EnergyLode => 3,
+        }
+    }
+
+    pub fn max(self) -> u32 {
+        match self {
+            StackKind::Centering => 30,
+            StackKind::UpperHand => 3,
+            StackKind::Supercharge => 10,
+            StackKind::EnergyLode => 4,
+        }
+    }
+}
+
+/// How many stacks of one secondary bar a unit holds, and its cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackPool {
+    pub count: u32,
+    pub max: u32,
+}
+
+impl StackPool {
+    pub fn new(max: u32) -> Self {
+        Self { count: 0, max }
+    }
+
+    pub fn can(&self, n: u32) -> bool {
+        self.count >= n
+    }
+
+    pub fn add(&mut self, n: u32) {
+        self.count = (self.count + n).min(self.max);
+    }
+
+    pub fn spend(&mut self, n: u32) -> bool {
+        if !self.can(n) {
+            return false;
+        }
+        self.count -= n;
+        true
+    }
+}
+
 /// Area-of-effect target filter shape (sphere, cone, or ground circle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AoE {
@@ -156,6 +237,9 @@ pub struct PeriodicInstance {
     pub attack: Attack,
     pub damage_type: DamageType,
     pub can_crit: bool,
+    /// The share of the damage a tick deals that the caster heals for, per
+    /// mille, with its lifesteal bonuses worked out when it was set.
+    pub lifesteal: i32,
 }
 
 /// Persistent ground hazard or healing area spawned by `TargetRule::PersistentGround`.
@@ -282,6 +366,12 @@ pub struct AbilityDef {
     pub id: AbilityId,
     /// Hundredths of the caster's resource.
     pub cost: Centi,
+    /// Which of its cost fields pays for it, for the HUD's cost slot.
+    pub cost_slot: CostSlot,
+    /// Secondary stacks it needs and spends (`None` when it needs none).
+    pub stack_cost: Option<(StackKind, u32)>,
+    /// Secondary stacks using it grants (`None` when it grants none).
+    pub stack_gain: Option<(StackKind, u32)>,
     /// Resource given back when it lands (builders).
     pub builds: Centi,
     pub cooldown: Ms,
@@ -292,6 +382,9 @@ pub struct AbilityDef {
     pub interruptible: bool,
     /// Per hit (per tick for a channel).
     pub damage: Centi,
+    /// The share of the damage it deals that the attacker heals for, per
+    /// mille (its damage action's `HealthStealPercentage`; 500 is half).
+    pub lifesteal: i32,
     /// A heal it performs instead of striking (`Heal`); `None` for a
     /// damage ability.
     pub heal: Option<Heal>,
@@ -594,17 +687,52 @@ impl Guard {
     }
 }
 
+/// `aoe` with `add` centimetres added to its radius (a sphere's or ground
+/// circle's radius, or a cone's reach).
+fn add_aoe_radius(aoe: AoE, add: i32) -> AoE {
+    match aoe {
+        AoE::Sphere {
+            radius_cm,
+            max_targets,
+        } => AoE::Sphere {
+            radius_cm: (radius_cm + add).max(0),
+            max_targets,
+        },
+        AoE::GroundCircle {
+            radius_cm,
+            max_targets,
+        } => AoE::GroundCircle {
+            radius_cm: (radius_cm + add).max(0),
+            max_targets,
+        },
+        AoE::Cone {
+            range_cm,
+            half_arc_deg,
+            max_targets,
+        } => AoE::Cone {
+            range_cm: (range_cm + add).max(0),
+            half_arc_deg,
+            max_targets,
+        },
+        AoE::None => AoE::None,
+    }
+}
+
 impl AbilityDef {
     pub fn instant(id: AbilityId, damage: Centi, range: i32) -> Self {
         AbilityDef {
             id,
             cost: 0,
+            cost_slot: CostSlot::None,
+            stack_cost: None,
+            stack_gain: None,
             builds: 0,
             cooldown: 0,
             on_gcd: true,
             activation: None,
             interruptible: false,
             damage,
+            lifesteal: 0,
             heal: None,
             range,
             min_range: 0,
@@ -678,6 +806,8 @@ pub struct Unit {
     pub hp: Centi,
     pub max_hp: Centi,
     pub resource: Pool,
+    /// Secondary class stacks, one pool per [`StackKind::ALL`].
+    pub stacks: [StackPool; 4],
     pub caster: Caster,
     pub position: [i32; 3],
     /// Alacrity as a pace in percent (100 = none).
@@ -812,6 +942,12 @@ impl Unit {
             pace: 100,
             gcd_until: 0,
             resource: Pool::new(0, 10_000, 0, 0),
+            stacks: [
+                StackPool::new(StackKind::Centering.max()),
+                StackPool::new(StackKind::UpperHand.max()),
+                StackPool::new(StackKind::Supercharge.max()),
+                StackPool::new(StackKind::EnergyLode.max()),
+            ],
             caster: Caster::new(id.0),
             god_mode: false,
             facing_deg: 0,
@@ -890,6 +1026,8 @@ pub enum Refusal {
     NoLineOfSight,
     InCombat,
     Cost,
+    /// It needs more secondary stacks than its user holds.
+    Stacks,
     Staggered,
     Blocking,
     /// Its user is silenced, and the ability is not usable while silenced.
@@ -1449,7 +1587,7 @@ impl World {
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
         for u in &mut self.units {
-            u.resource.advance(now);
+            u.resource.advance_paced(now, u.pace);
             if u.caster.activating.is_some() {
                 fired.extend(u.caster.advance(now));
             }
@@ -1733,27 +1871,13 @@ impl World {
                 continue;
             }
             if inst.is_heal {
-                let amount = self.aura_scaled_heal(inst.source, inst.target, inst.tick_amount);
-                let (before, after) = {
-                    let u = self.unit_mut(inst.target).unwrap();
-                    let before = u.hp;
-                    u.hp = (u.hp + amount).min(u.max_hp);
-                    (before, u.hp)
-                };
-                self.events.push(Event::Healed {
-                    by: inst.source,
-                    on: inst.target,
-                    ability: inst.ability,
-                    amount: after - before,
-                    critical: false,
-                });
-                self.record_heal_threat(inst.source, after - before);
-                self.after_heal(
+                self.periodic_heal(
                     inst.source,
                     inst.target,
                     inst.ability,
-                    after - before,
-                    false,
+                    inst.tick_amount,
+                    inst.attack,
+                    inst.can_crit,
                 );
             } else {
                 self.periodic_hit(inst);
@@ -1857,22 +1981,14 @@ impl World {
                 continue;
             }
             if zone.is_heal {
-                let amount = self.aura_scaled_heal(zone.source, t, zone.tick_amount);
-                let (before, after) = {
-                    let u = self.unit_mut(t).unwrap();
-                    let before = u.hp;
-                    u.hp = (u.hp + amount).min(u.max_hp);
-                    (before, u.hp)
-                };
-                self.events.push(Event::Healed {
-                    by: zone.source,
-                    on: t,
-                    ability: zone.ability,
-                    amount: after - before,
-                    critical: false,
-                });
-                self.record_heal_threat(zone.source, after - before);
-                self.after_heal(zone.source, t, zone.ability, after - before, false);
+                self.periodic_heal(
+                    zone.source,
+                    t,
+                    zone.ability,
+                    zone.tick_amount,
+                    zone.attack,
+                    zone.can_crit,
+                );
             } else {
                 self.periodic_hit(PeriodicInstance {
                     ability: zone.ability,
@@ -1886,6 +2002,7 @@ impl World {
                     attack: zone.attack,
                     damage_type: zone.damage_type,
                     can_crit: zone.can_crit,
+                    lifesteal: 0,
                 });
             }
         }
@@ -1893,6 +2010,46 @@ impl World {
         if targets.capacity() >= self.scratch.aoe_targets.capacity() {
             self.scratch.aoe_targets = targets;
         }
+    }
+
+    /// One tick of healing over time: the tick's own amount, the caster's
+    /// healing bonuses, and the caster's critical roll when the tick can
+    /// critical (a critical tick adds the caster's surge).
+    fn periodic_heal(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        ability: AbilityId,
+        tick_amount: Centi,
+        attack: Attack,
+        can_crit: bool,
+    ) {
+        let mut amount = self.aura_scaled_heal(source, target, tick_amount);
+        let mut critical = false;
+        if can_crit {
+            let stats = self.effective_stats(source, attack);
+            if self.rng.chance(stats.crit.max(0)) {
+                critical = true;
+                amount = amount * (1_000 + i64::from(stats.surge)) / 1_000;
+            }
+        }
+        let (before, after) = {
+            let Some(u) = self.unit_mut(target) else {
+                return;
+            };
+            let before = u.hp;
+            u.hp = (u.hp + amount).min(u.max_hp);
+            (before, u.hp)
+        };
+        self.events.push(Event::Healed {
+            by: source,
+            on: target,
+            ability,
+            amount: after - before,
+            critical,
+        });
+        self.record_heal_threat(source, after - before);
+        self.after_heal(source, target, ability, after - before, critical);
     }
 
     /// One tick of damage over time (or a proc's strike): resolved as a
@@ -1962,10 +2119,81 @@ impl World {
                 absorbed,
             });
             self.record_damage_threat(inst.source, inst.target, amount, 100);
+            self.leech(inst.source, inst.ability, amount, inst.lifesteal);
             if died {
                 self.falls(inst.target, inst.source);
             }
             self.after_hit(inst.source, inst.target, inst.ability, amount, critical);
+        }
+    }
+
+    /// Whether `who` is below 30% of its maximum health, which the
+    /// low-health damage talents count ("targets below 30% of max health").
+    fn target_low_health(&self, who: EntityId) -> bool {
+        self.unit(who)
+            .is_some_and(|u| u.max_hp > 0 && u.hp * 100 < u.max_hp * 30)
+    }
+
+    /// Extra damage `by`'s talents grant for `ability` against `target`'s
+    /// current state, per mille: more against targets below 30% of their
+    /// maximum health, and against targets carrying the bleed, burn or
+    /// accuracy-reduced debuff tag.
+    fn conditional_damage(&self, by: EntityId, target: EntityId, ability: AbilityId) -> i32 {
+        let mut sum = 0;
+        if self.target_low_health(target) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageLowHealth);
+        }
+        let tagged = |tag: i64| {
+            self.auras_on(target)
+                .any(|a| a.def.tags.contains(&tag))
+        };
+        if tagged(aura::TAG_DEBUFF_BLEED) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsBleeding);
+        }
+        if tagged(aura::TAG_DEBUFF_BURN) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsBurning);
+        }
+        if tagged(aura::TAG_DEBUFF_ACCURACY_REDUCED) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsAccuracyReduced);
+        }
+        sum
+    }
+
+    /// The share of the damage dealt that `by` heals for on `ability`, per
+    /// mille: the ability's (or tick's) `base` plus its fixed lifesteal
+    /// bonuses, then its percentage lifesteal bonuses.
+    fn lifesteal_per_mille(&self, by: EntityId, ability: AbilityId, base: i32) -> i32 {
+        let fixed = self.meta(by, ability, aura::MetaStat::LifestealFixed);
+        let percent = self.meta(by, ability, aura::MetaStat::LifestealPercent);
+        (base + fixed).max(0) * (1_000 + percent).max(0) / 1_000
+    }
+
+    /// Heals `by` for its lifesteal share of the damage `dealt` to its target.
+    fn leech(&mut self, by: EntityId, ability: AbilityId, dealt: Centi, steal: i32) {
+        if steal <= 0 || dealt <= 0 {
+            return;
+        }
+        let amount = dealt * i64::from(steal) / 1_000;
+        if amount <= 0 {
+            return;
+        }
+        let Some(u) = self.unit_mut(by) else {
+            return;
+        };
+        if !u.alive() {
+            return;
+        }
+        let before = u.hp;
+        u.hp = (u.hp + amount).min(u.max_hp);
+        let healed = u.hp - before;
+        if healed > 0 {
+            self.events.push(Event::Healed {
+                by,
+                on: by,
+                ability,
+                amount: healed,
+                critical: false,
+            });
         }
     }
 
@@ -2260,10 +2488,15 @@ impl World {
     /// Whether `who` is casting or channelling an ability that goes on
     /// while its user moves (`ablCanCastWhileMoving`).
     pub fn casts_while_moving(&self, who: EntityId) -> bool {
-        self.unit(who)
+        let Some(d) = self
+            .unit(who)
             .and_then(|u| u.caster.activating)
             .and_then(|a| self.abilities.get(a.ability as usize))
-            .is_some_and(|d| d.flags.cast_while_moving)
+        else {
+            return false;
+        };
+        d.flags.cast_while_moving
+            || self.meta(who, d.id, aura::MetaStat::CastWhileMoving) != 0
     }
 
     /// Whether `who` could use `ability` at all now, wherever it is aimed.
@@ -2302,8 +2535,13 @@ impl World {
         if def.charges.is_some_and(|(_, max, _)| max > 1) && self.charges_held(who, idx).0 == 0 {
             return Err(Refusal::Cooling);
         }
-        if u.resource.current < self.cost_of(who, def) {
+        if !u.resource.can_spend(self.cost_of(who, def)) {
             return Err(Refusal::Cost);
+        }
+        if let Some((kind, n)) = def.stack_cost
+            && !u.stacks[kind.index()].can(n)
+        {
+            return Err(Refusal::Stacks);
         }
         Ok(())
     }
@@ -2591,6 +2829,10 @@ impl World {
             return Err(Refusal::UnknownAbility);
         };
         let mut def = self.take_def_scratch(idx);
+        let radius_bonus = self.meta(who, def.id, aura::MetaStat::AoeRadius);
+        if radius_bonus != 0 {
+            def.aoe = add_aoe_radius(def.aoe, radius_bonus);
+        }
         let mut cast_until;
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
@@ -2608,6 +2850,30 @@ impl World {
         if let Some(Activation::Cast { ms }) = def.activation {
             let cast = ms as i64 + i64::from(self.meta(who, ability, aura::MetaStat::CastTime));
             def.activation = (cast > 0).then_some(Activation::Cast { ms: cast as Ms });
+        }
+        // Talents shorten or lengthen a channel (`STAT_abl_time_channeling`).
+        if let Some(Activation::Channel {
+            interval,
+            ticks,
+            ms,
+            at_once,
+        }) = def.activation
+        {
+            let change = i64::from(self.meta(who, ability, aura::MetaStat::ChannelTime));
+            if change != 0 {
+                let ms = (ms as i64 + change).max(0) as Ms;
+                let ticks = if interval > 0 {
+                    (ms / interval) as u32 + u32::from(at_once)
+                } else {
+                    ticks
+                };
+                def.activation = Some(Activation::Channel {
+                    interval,
+                    ticks: ticks.max(1),
+                    ms,
+                    at_once,
+                });
+            }
         }
         let gcd_change = i64::from(self.meta(who, ability, aura::MetaStat::Gcd));
         let charged = def.charges.filter(|(_, max, _)| *max > 1);
@@ -2652,6 +2918,12 @@ impl World {
             cast_until = u.caster.activating.map(|a| a.ends);
         }
         u.resource.spend(cost);
+        if let Some((kind, n)) = def.stack_cost {
+            u.stacks[kind.index()].spend(n);
+        }
+        if let Some((kind, n)) = def.stack_gain {
+            u.stacks[kind.index()].add(n);
+        }
         if def.on_gcd {
             // Alacrity shortens the cooldown in tenths of a second, so a
             // 7.15% gain is the first that reaches 1.4 s rather than 1.399 s.
@@ -2713,6 +2985,11 @@ impl World {
                 until: now + g.ms,
             });
         }
+        if matches!(def.activation, Some(Activation::Channel { .. })) {
+            for u in def.auras.iter().filter(|u| u.aura.channel_bound && u.on_self) {
+                self.apply_aura(who, who, &u.aura);
+            }
+        }
         if def.activation.is_none() && !toggled_off {
             self.launch(who, &def, target, ground_cm);
         }
@@ -2743,11 +3020,16 @@ impl World {
     /// Psychic Barrier, Polarity Shift and the like, which the sim reads as
     /// the stat's share of each push taken away.
     fn push_back_cast(&mut self, who: EntityId) {
-        let resist = self.aura_stat(who, aura::Stat::PushbackResist).clamp(0, 1_000);
         let Some(u) = self.unit(who) else { return };
         let Some(act) = u.caster.activating else {
             return;
         };
+        // Its own talents may resist pushback (`STAT_abl_time_pushback_modifier_percentage`).
+        let own = self
+            .abilities
+            .get(act.ability as usize)
+            .map_or(0, |d| self.meta(who, d.id, aura::MetaStat::PushbackResist));
+        let resist = (self.aura_stat(who, aura::Stat::PushbackResist) + own).clamp(0, 1_000);
         let flagged = self
             .abilities
             .get(act.ability as usize)
@@ -2773,6 +3055,17 @@ impl World {
 
     /// `who`'s reach with `def` now, in cm: its range with its talents'
     /// change (`STAT_abl_range_max`).
+    /// `def`'s threat multiplier with its talents' change
+    /// (`STAT_cbt_threat_generated_modifier_percentage`).
+    fn threat_multiplier_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
+        let pct = self.meta(who, def.id, aura::MetaStat::Threat);
+        if pct == 0 {
+            def.threat_multiplier
+        } else {
+            (def.threat_multiplier * (1_000 + pct) / 1_000).max(0)
+        }
+    }
+
     pub fn reach_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
         if def.range == 0 {
             return 0;
@@ -3215,7 +3508,8 @@ impl World {
         if def.off_hand.is_empty() {
             return;
         }
-        let attacker = self.effective_stats(by, def.attack);
+        let mut attacker = self.effective_stats(by, def.attack);
+        attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
         let off_hand = Stats {
             accuracy: attacker.accuracy - OFF_HAND_ACCURACY_CUT,
             ..attacker
@@ -3240,7 +3534,13 @@ impl World {
         attacker: &Stats,
         damage: Centi,
     ) {
-        let target = self.effective_stats(t, def.attack);
+        let mut target = self.effective_stats(t, def.attack);
+        let pen = self
+            .meta(by, def.id, aura::MetaStat::ArmorPen)
+            .clamp(0, 1_000);
+        if pen > 0 {
+            target.armour = target.armour * (1_000 - pen) / 1_000;
+        }
         let strike = Strike {
             attack: def.attack,
             damage_type: def.damage_type,
@@ -3284,7 +3584,7 @@ impl World {
             tu.blocking = false;
             tu.in_cover = false;
         }
-        self.record_damage_threat(by, t, amount, def.threat_multiplier);
+        self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
         self.events.push(Event::Hit {
             by,
             on: t,
@@ -3294,6 +3594,8 @@ impl World {
             shielded,
             absorbed,
         });
+        let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
+        self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
     }
 
@@ -3388,8 +3690,14 @@ impl World {
             u.resource.gain(builds)
         }
         // Its buffs on its user go on whatever it strikes; those for its
-        // group, companion or master go to them.
-        for u in def.auras.iter().filter(|u| u.on_self || u.whom.is_some()) {
+        // group, companion or master go to them. A channel's own state
+        // went on when the channel started and is not put on again by
+        // each tick.
+        for u in def
+            .auras
+            .iter()
+            .filter(|u| !u.aura.channel_bound && (u.on_self || u.whom.is_some()))
+        {
             match u.whom {
                 Some(w) => {
                     for to in self.reach(by, by, w, target) {
@@ -3521,6 +3829,7 @@ impl World {
                     attack: def.attack,
                     damage_type: def.damage_type,
                     can_crit: def.can_crit,
+                    lifesteal: 0,
                 });
             }
             self.apply_target_auras(by, t, def);
@@ -3586,7 +3895,8 @@ impl World {
         };
         let mut strike = strike;
         let more = self.meta(by, def.id, aura::MetaStat::Damage)
-            + self.cond_meta(by, t, def.id, aura::MetaStat::Damage);
+            + self.cond_meta(by, t, def.id, aura::MetaStat::Damage)
+            + self.conditional_damage(by, t, def.id);
         if more != 0 {
             strike.damage = strike.damage * i64::from(1_000 + more).max(0) / 1_000;
         }
@@ -3595,12 +3905,19 @@ impl World {
             + self.cond_meta(by, t, def.id, aura::MetaStat::Critical)
             + self.cond_stat(by, t, aura::Stat::Critical(def.attack));
         attacker.accuracy += self.meta(by, def.id, aura::MetaStat::Accuracy);
+        attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
         // The old flat cover bonus, for a unit without the game's cover
         // aura (which carries its own defense when its talent grants it).
         // An attack with `effIgnoresCover` gets none.
         let target_in_cover = !def.flags.ignores_cover
             && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
         let mut target = self.effective_stats(t, def.attack);
+        let pen = self
+            .meta(by, def.id, aura::MetaStat::ArmorPen)
+            .clamp(0, 1_000);
+        if pen > 0 {
+            target.armour = target.armour * (1_000 - pen) / 1_000;
+        }
         if target_in_cover && def.attack == Attack::Ranged {
             target.defence += COVER_RANGED_DEFENCE;
         }
@@ -3677,7 +3994,7 @@ impl World {
             self.set_stealth(t, false);
             self.push_back_cast(t);
         }
-        self.record_damage_threat(by, t, amount, def.threat_multiplier);
+        self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
         self.events.push(if blocked {
             Event::Blocked {
                 by,
@@ -3699,6 +4016,8 @@ impl World {
         if blocked && def.defence == Defence::Staggers {
             self.stagger(by);
         }
+        let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
+        self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
             self.follow_up_strikes(by, t, def);
@@ -3735,6 +4054,11 @@ impl World {
         if let Some(p) = def.periodic
             && !died
         {
+            let lifesteal = if p.is_heal {
+                0
+            } else {
+                self.lifesteal_per_mille(by, def.id, def.lifesteal)
+            };
             self.periodics.push(PeriodicInstance {
                 ability: def.id,
                 source: by,
@@ -3747,6 +4071,7 @@ impl World {
                 attack: def.attack,
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
+                lifesteal,
             });
         }
         if !died {
@@ -4668,6 +4993,7 @@ mod m1_tests {
                 attack: Attack::Force,
                 damage_type: DamageType::Internal,
                 can_crit: true,
+                lifesteal: 0,
             });
             w.periodics.push(PeriodicInstance {
                 ability: instant_hit,
@@ -4681,6 +5007,7 @@ mod m1_tests {
                 attack: Attack::Force,
                 damage_type: DamageType::Internal,
                 can_crit: false,
+                lifesteal: 0,
             });
             // Pre-populate unit hp slightly below max so HoTs actually heal and trigger `record_heal_threat`.
             w.units[(i * 2) as usize].hp = 9_000_000;

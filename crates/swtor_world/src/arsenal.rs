@@ -40,12 +40,14 @@ pub struct Practice {
     pub rank_percent: [i64; 6],
     /// A scale on every enemy hit, in percent.
     pub npc_damage_percent: i64,
-    /// Energy comes back faster the more is left: at or above
-    /// `energy_steps[0]` percent it returns `energy_rates[0]` a second, at or
-    /// above `energy_steps[1]` percent `energy_rates[1]`, and below that
-    /// `energy_rates[2]`. Whole points out of 100.
-    pub energy_steps: [i64; 2],
-    pub energy_rates: [i64; 3],
+    /// Energy and Energy Cells come back faster the more is left: at or
+    /// above `energy_steps[0]` percent it returns `energy_rates[0]` a second,
+    /// at or above `energy_steps[1]` percent `energy_rates[1]`, at or above
+    /// `energy_steps[2]` percent `energy_rates[2]`, and below that
+    /// `energy_rates[3]`. Whole points out of 100. Heat uses the same four
+    /// rates in reverse order ([verify] the slowest, in `energy_rates[3]`).
+    pub energy_steps: [i64; 3],
+    pub energy_rates: [i64; 4],
 }
 
 impl Default for Practice {
@@ -56,8 +58,10 @@ impl Default for Practice {
             npc_base_health: 40_000,
             rank_percent: [40, 100, 310, 600, 4_000, 4_000],
             npc_damage_percent: 100,
-            energy_steps: [60, 20],
-            energy_rates: [5, 3, 2],
+            // Four tiers: 60% and up at 5 a second, 40..59% at 3, 20..39%
+            // at 2, under 20% at 1 ([verify] the slowest rate).
+            energy_steps: [60, 40, 20],
+            energy_rates: [5, 3, 2, 1],
         }
     }
 }
@@ -76,8 +80,8 @@ impl Practice {
             let name = parts.next().unwrap_or_default();
             let values: Vec<i64> = parts.map_while(|v| v.parse().ok()).collect();
             let wanted = match name {
-                "energy_steps" => 2,
-                "energy_rates" => 3,
+                "energy_steps" => 3,
+                "energy_rates" => 4,
                 _ => 1,
             };
             if values.len() != wanted {
@@ -99,8 +103,10 @@ impl Practice {
                 "elite" => out.rank_percent[rank(NpcRank::Elite)] = value.max(1),
                 "champion" => out.rank_percent[rank(NpcRank::Champion)] = value.max(1),
                 "boss" => out.rank_percent[rank(NpcRank::Boss)] = value.max(1),
-                "energy_steps" => out.energy_steps = [values[0], values[1]],
-                "energy_rates" => out.energy_rates = [values[0], values[1], values[2]],
+                "energy_steps" => out.energy_steps = [values[0], values[1], values[2]],
+                "energy_rates" => {
+                    out.energy_rates = [values[0], values[1], values[2], values[3]]
+                }
                 other => {
                     return Err(format!("line {}: `{other}` is not a setting", index + 1));
                 }
@@ -123,12 +129,27 @@ impl Practice {
         ((points + 2) / 5 * 5).max(5) * 100
     }
 
-    /// A Trooper's energy pool: 100 points, full, refilling by the steps.
+    /// A Smuggler's, Agent's or Trooper's energy pool: 100 points, full,
+    /// refilling by the four steps.
     pub fn energy_pool(&self, now: u64) -> swtor_prep::combat::Pool {
-        let [high, mid] = self.energy_steps;
-        let [fast, middle, slow] = self.energy_rates;
-        swtor_prep::combat::Pool::new(10_000, 10_000, slow * 100, now)
-            .with_steps([(high, fast * 100), (mid, middle * 100)])
+        let [high, mid, low] = self.energy_steps;
+        let [fast, moderate, slow, very_slow] = self.energy_rates;
+        swtor_prep::combat::Pool::new(10_000, 10_000, very_slow * 100, now).with_steps([
+            (high, fast * 100),
+            (mid, moderate * 100),
+            (low, slow * 100),
+        ])
+    }
+
+    /// A Bounty Hunter's Heat: 0 at rest, 100 overheated. Abilities add heat
+    /// and it cools back down, fastest when coolest: 5 a second under 40
+    /// heat, 3 from 40 to 59, 2 from 60 to 79, and the slowest rate from
+    /// 80 up.
+    pub fn heat_pool(&self, now: u64) -> swtor_prep::combat::Pool {
+        let [fast, moderate, slow, very_slow] = self.energy_rates;
+        swtor_prep::combat::Pool::new(0, 10_000, -fast * 100, now)
+            .with_steps([(80, -very_slow * 100), (60, -slow * 100), (40, -moderate * 100)])
+            .inverted()
     }
 }
 
@@ -171,18 +192,53 @@ pub struct ClassKit {
 /// The resource a class's abilities use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resource {
-    /// The Jedi Knight's Focus and the Sith Warrior's Rage. It starts
-    /// empty, attacks build it, and it holds at most 12 points.
+    /// The Jedi Knight's Focus: starts empty, attacks build it, holds at
+    /// most 12 points, and drains away out of combat.
     Focus,
-    /// The Trooper's, Smuggler's and Imperial Agent's energy, and the
-    /// Bounty Hunter's heat, which plays as the same pool turned around. It
-    /// starts full at 100 points and comes back faster the more of it is
-    /// left.
+    /// The Sith Warrior's Rage: as Focus.
+    Rage,
+    /// The Jedi Consular's and Sith Inquisitor's Force: starts full and
+    /// comes back every second. `max` is 600 for the Sage and Sorcerer and
+    /// 100 for the Shadow and Assassin.
+    Force { max: u16 },
+    /// A Smuggler's or Imperial Agent's energy: starts full at 100 points
+    /// and comes back by four tiers, faster the more is left.
     Energy,
-    /// The Jedi Consular's and Sith Inquisitor's Force. It starts full at
-    /// 600 points and comes back at 8 points a second ([verify] both
-    /// numbers against the game).
-    Force,
+    /// A Bounty Hunter's heat: starts at 0, abilities add to it up to 100,
+    /// and it cools down by four tiers, faster the cooler it is.
+    Heat,
+    /// A Trooper's energy cells: 100 points shown as 12 cells, regenerating
+    /// by the same four tiers as energy.
+    Cells,
+}
+
+impl Resource {
+    /// The HUD resource style (`ENERGY_STYLE_*` in the HUD's ActionScript),
+    /// for a Trooper discipline (`""` when none is chosen).
+    ///
+    /// The Trooper bar has four ammo styles. Each maps to the cell passive
+    /// its discipline grants: Plasma Cell (all base Troopers, so Plasma and
+    /// Assault Specialist), Ion Cell (Shield Specialist), Armor-piercing
+    /// Cell (Gunnery) and High Energy Cell (Tactics, which uses the
+    /// armor-piercing clip). Combat Support Cell (Combat Medic) and the
+    /// default show the normal style. Which style Combat Support, High
+    /// Energy and Hyper Assault Cells show is inferred from the cell names
+    /// and clips; the game sets the style itself from the client side.
+    pub fn energy_style_for(self, discipline: &str) -> f64 {
+        match self {
+            Resource::Force { .. } => 1.0,
+            Resource::Focus => 2.0,
+            Resource::Rage => 3.0,
+            Resource::Energy => 4.0,
+            Resource::Heat => 5.0,
+            Resource::Cells => match discipline {
+                "shield_specialist" => 7.0,
+                "gunnery" | "tactics" => 8.0,
+                "plasmatech" | "assault_specialist" => 6.0,
+                _ => 9.0,
+            },
+        }
+    }
 }
 
 impl ClassKit {
@@ -208,6 +264,21 @@ impl ClassKit {
     /// The package a discipline's abilities are listed in.
     pub fn discipline_package(self, key: &str) -> String {
         format!("apc.{}.{}.{key}", self.class, self.advanced)
+    }
+
+    /// The discipline path's automatic tiers (`..._mods`). The Operative
+    /// Medic's package is `medicine_mods`, not `medic_mods`.
+    pub fn discipline_mods_package(self, key: &str) -> String {
+        let key = match (self.class, self.advanced, key) {
+            ("agent", "operative", "medic") => "medicine",
+            _ => key,
+        };
+        format!("apc.{}.{}.{key}_mods", self.class, self.advanced)
+    }
+
+    /// The advanced class's utility choice package.
+    pub fn utility_package(self) -> String {
+        format!("apc.{}.{}.utility", self.class, self.advanced)
     }
 
     /// The advanced class's disciplines, in name order, from the package
@@ -342,49 +413,49 @@ pub const CLASS_KITS: [ClassKit; 16] = [
         class: "trooper",
         advanced: "specialist",
         weapon: Weapon::BlasterRifle,
-        resource: Resource::Energy,
+        resource: Resource::Cells,
     },
     ClassKit {
         class: "trooper",
         advanced: "commando",
         weapon: Weapon::AssaultCannon,
-        resource: Resource::Energy,
+        resource: Resource::Cells,
     },
     ClassKit {
         class: "sith_warrior",
         advanced: "juggernaut",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Focus,
+        resource: Resource::Rage,
     },
     ClassKit {
         class: "sith_warrior",
         advanced: "marauder",
         weapon: Weapon::DualLightsabers,
-        resource: Resource::Focus,
+        resource: Resource::Rage,
     },
     ClassKit {
         class: "bounty_hunter",
         advanced: "powertech",
         weapon: Weapon::BlasterPistol,
-        resource: Resource::Energy,
+        resource: Resource::Heat,
     },
     ClassKit {
         class: "bounty_hunter",
         advanced: "mercenary",
         weapon: Weapon::DualBlasterPistols,
-        resource: Resource::Energy,
+        resource: Resource::Heat,
     },
     ClassKit {
         class: "jedi_consular",
         advanced: "sage",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 600 },
     },
     ClassKit {
         class: "jedi_consular",
         advanced: "shadow",
         weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 100 },
     },
     ClassKit {
         class: "smuggler",
@@ -402,13 +473,13 @@ pub const CLASS_KITS: [ClassKit; 16] = [
         class: "sith_inquisitor",
         advanced: "sorcerer",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 600 },
     },
     ClassKit {
         class: "sith_inquisitor",
         advanced: "assassin",
         weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 100 },
     },
     ClassKit {
         class: "agent",
@@ -557,6 +628,77 @@ fn build(
     Ok(def)
 }
 
+/// Sets the secondary stacks an ability costs and grants. The records
+/// encode stack counts as tags and charge effects that the sim does not
+/// evaluate as counters yet, so the rules here come from the audit
+/// (`docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md`) and are inferred where
+/// the data does not settle how fast a stack builds:
+///
+/// - Focus and Rage spenders grant Centering/Fury, one per point spent;
+///   Zen, Berserk, Transcendence, Predation, Inspiration and Bloodthirst
+///   need all 30.
+/// - Blaster Whip and Backstab grant Upper Hand/Tactical Advantage (one),
+///   and Sucker Punch and Laceration need and spend one.
+/// - Commando and Mercenary Supercharge builds one per energy-cost ability
+///   and needs 10 for Supercharged Cell and Gas. Vanguard and Powertech
+///   Energy Lode builds one per energy-cost strike and Cell Burst and
+///   Energy Burst need and spend one.
+fn assign_stacks(
+    kit: ClassKit,
+    discipline: Option<&str>,
+    a: &Ability,
+    def: &mut sim::AbilityDef,
+) {
+    use sim::StackKind::*;
+    let _ = discipline;
+    let tail = a.name.rsplit('.').next().unwrap_or("");
+    let tail = tail.split('/').next().unwrap_or(tail);
+    let energy = def.cost_slot == sim::CostSlot::Energy && def.cost > 0;
+    let points = def.cost_slot == sim::CostSlot::ActionPoints && def.cost > 0;
+    match kit.class {
+        "jedi_knight" | "sith_warrior" => {
+            if matches!(
+                tail,
+                "zen" | "berserk" | "transcendence" | "predation" | "inspiration" | "bloodthirst"
+            ) {
+                def.stack_cost = Some((Centering, 30));
+            } else if points {
+                def.stack_gain = Some((Centering, (def.cost / 100).max(1) as u32));
+            }
+        }
+        "smuggler" | "agent" if matches!(kit.advanced, "scoundrel" | "operative") => {
+            if matches!(tail, "sucker_punch" | "laceration") {
+                def.stack_cost = Some((UpperHand, 1));
+            } else if matches!(tail, "blaster_whip" | "backstab") {
+                def.stack_gain = Some((UpperHand, 1));
+            }
+        }
+        "trooper" => {
+            if tail.starts_with("supercharged_") {
+                def.stack_cost = Some((Supercharge, 10));
+            } else if tail == "cell_burst" {
+                def.stack_cost = Some((EnergyLode, 1));
+            } else if energy && kit.advanced == "commando" {
+                def.stack_gain = Some((Supercharge, 1));
+            } else if energy && kit.advanced == "specialist" && def.damage > 0 {
+                def.stack_gain = Some((EnergyLode, 1));
+            }
+        }
+        "bounty_hunter" => {
+            if tail.starts_with("supercharged_") {
+                def.stack_cost = Some((Supercharge, 10));
+            } else if tail == "energy_burst" {
+                def.stack_cost = Some((EnergyLode, 1));
+            } else if energy && kit.advanced == "mercenary" {
+                def.stack_gain = Some((Supercharge, 1));
+            } else if energy && kit.advanced == "powertech" && def.damage > 0 {
+                def.stack_gain = Some((EnergyLode, 1));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Scales every strike of `def` by `percent` (the practice settings' enemy
 /// damage): its fixed amounts, its follow-ups and their formulas.
 fn scale_damage(def: &mut sim::AbilityDef, percent: i64) {
@@ -610,10 +752,15 @@ pub fn player_kit(
         }
     }
     if let Some(key) = discipline {
-        let name = kit.discipline_package(key);
-        match source.fields_by_name(&name) {
-            Ok(fields) => packages.push(fields),
-            Err(error) => out.problems.push(format!("{name}: {error}")),
+        for name in [
+            kit.discipline_package(key),
+            kit.discipline_mods_package(key),
+            kit.utility_package(),
+        ] {
+            match source.fields_by_name(&name) {
+                Ok(fields) => packages.push(fields),
+                Err(error) => out.problems.push(format!("{name}: {error}")),
+            }
         }
     }
     if packages.is_empty() {
@@ -662,7 +809,10 @@ pub fn player_kit(
         .collect();
     if !conditionals.is_empty() {
         let ctx = crate::conditions::PlayerContext {
+            class_id: source.id_by_name(&format!("class.pc.{}", kit.class)),
+            advanced_class_id: source.id_by_name(&format!("class.pc.advanced.{}", kit.advanced)),
             discipline_id,
+            faction: Some(if kit.is_empire() { 2 } else { 1 }),
             level,
             abilities: known_set.iter().copied().collect(),
             ..Default::default()
@@ -698,6 +848,10 @@ pub fn player_kit(
         Err(error) => out.problems.push(format!("{TAKE_COVER}: {error}")),
     }
     // What its talents change in its abilities' numbers.
+    let charge_changes = read
+        .first()
+        .map(|(a, _)| crate::auras::talent_charges(&talents, &a.ability_ids))
+        .unwrap_or_default();
     if let Some((a, _)) = read.first() {
         let (talent_aura, unplayed) = crate::auras::talent_aura(&talents, &a.ability_ids);
         if let Some(t) = &talent_aura {
@@ -783,7 +937,15 @@ pub fn player_kit(
             continue;
         }
         match build(a, tables, keys, caster, is_interrupt) {
-            Ok(def) => {
+            Ok(mut def) => {
+                if let Some(&(max_add, recharge_add)) = charge_changes.get(&def.id) {
+                    let (initial, max, recharge) = def.charges.unwrap_or((1, 1, 0));
+                    let max = (max as i32 + max_add).max(1) as u32;
+                    let initial = (initial as i32 + max_add).clamp(1, max as i32) as u32;
+                    let recharge = (recharge as i64 + i64::from(recharge_add)).max(0) as u64;
+                    def.charges = Some((initial, max, recharge));
+                }
+                assign_stacks(kit, discipline, a, &mut def);
                 let id = def.id;
                 let striking = (!guards && !heals) || loadout::strikes(a) || taunts;
                 out.abilities.push((def, a.name.clone()));
@@ -1314,17 +1476,19 @@ mod tests {
     #[test]
     fn the_practice_file_reads_its_settings_and_refuses_a_typo() {
         let p = Practice::parse(
-            "# c\nlevel 50\nplayer_health 9000\nnpc_base_health 1000\nelite 250\nenergy_rates 6 4 1\n",
+            "# c\nlevel 50\nplayer_health 9000\nnpc_base_health 1000\nelite 250\nenergy_steps 60 40 20\nenergy_rates 6 4 3 1\n",
         )
         .unwrap();
         assert_eq!(p.level, 50);
         assert_eq!(p.player_health, 9_000);
         assert_eq!(p.health(NpcRank::Elite), 250_000);
         assert_eq!(p.health(NpcRank::Standard), 100_000);
-        assert_eq!(p.energy_rates, [6, 4, 1]);
+        assert_eq!(p.energy_steps, [60, 40, 20]);
+        assert_eq!(p.energy_rates, [6, 4, 3, 1]);
         assert!(Practice::parse("helth 5\n").is_err());
         assert!(Practice::parse("level many\n").is_err());
         assert!(Practice::parse("energy_steps 60\n").is_err());
+        assert!(Practice::parse("energy_rates 5 3 2\n").is_err());
     }
 
     #[test]
@@ -1430,9 +1594,76 @@ mod tests {
 
     #[test]
     fn a_trooper_starts_with_full_energy() {
-        let pool = Practice::default().energy_pool(0);
+        let mut pool = Practice::default().energy_pool(0);
         assert_eq!((pool.current, pool.max), (10_000, 10_000));
         assert_eq!(pool.rate(), 500);
+        // The four tiers: 60% and up, 40..59%, 20..39%, under 20%.
+        pool.current = 5_000;
+        assert_eq!(pool.rate(), 300);
+        pool.current = 3_000;
+        assert_eq!(pool.rate(), 200);
+        pool.current = 1_000;
+        assert_eq!(pool.rate(), 100);
+    }
+
+    #[test]
+    fn heat_runs_0_to_100_with_4_regen_brackets() {
+        let practice = Practice::default();
+        let mut heat = practice.heat_pool(0);
+        assert_eq!((heat.current, heat.max), (0, 10_000));
+        assert!(heat.inverted);
+        // A 20-heat ability (2,000 hundredths) adds 20 heat.
+        assert!(heat.spend(2_000));
+        assert_eq!(heat.current, 2_000);
+        // Cooling tiers, from under 40 heat to 80 and up.
+        heat.current = 2_000;
+        assert_eq!(heat.rate(), -500);
+        heat.current = 5_000;
+        assert_eq!(heat.rate(), -300);
+        heat.current = 7_000;
+        assert_eq!(heat.rate(), -200);
+        heat.current = 9_000;
+        assert_eq!(heat.rate(), -100);
+        // It cools as time passes, faster at low heat.
+        let mut cool = practice.heat_pool(0);
+        cool.current = 2_000;
+        cool.advance(1_000);
+        assert_eq!(cool.current, 1_500);
+        // At 95 heat, a 10-heat ability would overheat and is refused.
+        heat.current = 9_500;
+        assert!(!heat.can_spend(1_000));
+        assert!(heat.spend(500));
+        assert_eq!(heat.current, 10_000);
+    }
+
+    #[test]
+    fn shadow_assassin_100_force_cap() {
+        let shadow = advanced_kit("jedi_consular", "shadow").resource;
+        let assassin = advanced_kit("sith_inquisitor", "assassin").resource;
+        let sage = advanced_kit("jedi_consular", "sage").resource;
+        let sorcerer = advanced_kit("sith_inquisitor", "sorcerer").resource;
+        assert_eq!(shadow, Resource::Force { max: 100 });
+        assert_eq!(assassin, Resource::Force { max: 100 });
+        assert_eq!(sage, Resource::Force { max: 600 });
+        assert_eq!(sorcerer, Resource::Force { max: 600 });
+        assert_eq!(advanced_kit("jedi_knight", "guardian").resource, Resource::Focus);
+        assert_eq!(advanced_kit("sith_warrior", "marauder").resource, Resource::Rage);
+        assert_eq!(advanced_kit("trooper", "commando").resource, Resource::Cells);
+        assert_eq!(advanced_kit("bounty_hunter", "powertech").resource, Resource::Heat);
+        assert_eq!(advanced_kit("agent", "sniper").resource, Resource::Energy);
+        // The HUD style codes follow the HUD's ENERGY_STYLE_* list.
+        // Trooper cells pick their ammo style by discipline.
+        assert_eq!(Resource::Cells.energy_style_for(""), 9.0);
+        assert_eq!(Resource::Cells.energy_style_for("plasmatech"), 6.0);
+        assert_eq!(Resource::Cells.energy_style_for("shield_specialist"), 7.0);
+        assert_eq!(Resource::Cells.energy_style_for("gunnery"), 8.0);
+        assert_eq!(Resource::Cells.energy_style_for("tactics"), 8.0);
+        assert_eq!(Resource::Cells.energy_style_for("combat_medic"), 9.0);
+        assert_eq!(sage.energy_style_for(""), 1.0);
+        assert_eq!(Resource::Focus.energy_style_for(""), 2.0);
+        assert_eq!(Resource::Rage.energy_style_for(""), 3.0);
+        assert_eq!(Resource::Energy.energy_style_for(""), 4.0);
+        assert_eq!(Resource::Heat.energy_style_for(""), 5.0);
     }
 
     #[test]
@@ -1481,7 +1712,10 @@ mod tests {
     #[test]
     fn an_unknown_class_gets_the_jedi_knight() {
         assert_eq!(class_kit("trooper").weapon, Weapon::BlasterRifle);
-        assert_eq!(class_kit("jedi_consular").resource, Resource::Force);
+        assert_eq!(
+            class_kit("jedi_consular").resource,
+            Resource::Force { max: 600 }
+        );
         assert!(class_kit("agent").imperial());
         assert!(!class_kit("smuggler").imperial());
         assert_eq!(advanced_kit("agent", "sniper").advanced, "sniper");

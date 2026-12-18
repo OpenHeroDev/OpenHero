@@ -828,8 +828,25 @@ pub(super) fn sync_panels(
                     Some(ms) => {
                         let tables = &ms.rewards;
                         let level = m.level.unwrap_or(1).max(1);
-                        let player =
+                        let mut player =
                             super::mission_reward::RewardPlayer::new(&game, player_class(&game));
+                        if let (Some(inst), Some(cat)) =
+                            (install.as_deref(), catalog.as_deref())
+                        {
+                            player = player.with_inventory(&inventory, &inst.0, &cat.0);
+                            if let Some(arm) = armory.as_deref() {
+                                let ids = super::mission_reward::player_abilities(
+                                    arm,
+                                    &inst.0,
+                                    &cat.0,
+                                    &player.class,
+                                    player.advanced,
+                                    player.discipline,
+                                    game.stats_level.max(1),
+                                );
+                                player = player.with_abilities(ids);
+                            }
+                        }
                         let items = overlay.reward_looks.items(m, tables, &player);
                         (
                             m.image.clone().unwrap_or_default(),

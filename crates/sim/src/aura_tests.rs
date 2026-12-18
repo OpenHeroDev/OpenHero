@@ -429,6 +429,7 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
         can_crit: false,
+lifesteal: 0,
     });
     let mut w = world(vec![strike("t.cut", 0, vec![on_target(bleed)])]);
     use_(&mut w, ME, "t.cut");
@@ -443,6 +444,72 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
 }
 
 #[test]
+fn a_hot_tick_can_critical() {
+    let mut regen = AuraDef::new(ability("t.regen"), 3_000);
+    regen.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 1_000,
+        heal: true,
+        attack: Attack::Force,
+        damage_type: DamageType::Internal,
+        can_crit: true,
+lifesteal: 0,
+    });
+    let mut apply = AbilityDef::instant(ability("t.apply"), 0, 2_000);
+    apply.on_gcd = false;
+    apply.auras = vec![on_self(regen)];
+    let mut w = world(vec![apply]);
+    {
+        let me = w.unit_mut(ME).unwrap();
+        me.stats.crit = 1_000;
+        me.stats.surge = 500;
+        me.hp = 50_000;
+    }
+    use_(&mut w, ME, "t.apply");
+    let events = run(&mut w, 1_100);
+    let tick = events.iter().find_map(|e| match e {
+        Event::Healed {
+            ability: id,
+            amount,
+            critical,
+            ..
+        } if *id == ability("t.regen") => Some((*amount, *critical)),
+        _ => None,
+    });
+    assert_eq!(tick, Some((1_500, true)));
+}
+
+#[test]
+fn a_channel_state_aura_lasts_only_while_the_channel_runs() {
+    let mut state = AuraDef::new(ability("t.barrier"), 10_000);
+    state.channel_bound = true;
+    state.root = true;
+    state.immune.damage = true;
+    let mut barrier = AbilityDef::instant(ability("t.barrier"), 0, 2_000);
+    barrier.on_gcd = false;
+    barrier.activation = Some(Activation::channel(2_000, 1_000, true));
+    barrier.auras = vec![on_self(state)];
+    let mut w = world(vec![barrier]);
+    use_(&mut w, ME, "t.barrier");
+    assert!(w.auras_on(ME).any(|a| a.def.id == ability("t.barrier")));
+    assert!(w.rooted(ME));
+    // Ticks do not put it on a second time.
+    run(&mut w, 100);
+    assert_eq!(
+        w.auras_on(ME)
+            .filter(|a| a.def.id == ability("t.barrier"))
+            .count(),
+        1
+    );
+    let events = run(&mut w, 2_100);
+    assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.barrier")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::AuraRemoved { who, aura } if *who == ME && *aura == ability("t.barrier")
+    )));
+}
+
+#[test]
 fn runtime_target_condition_recheck() {
     // A bleed whose record asks for the target to be within 5 m.
     let mut bleed = AuraDef::new(ability("t.bleed"), 5_000);
@@ -454,6 +521,7 @@ fn runtime_target_condition_recheck() {
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
         can_crit: false,
+lifesteal: 0,
     });
     bleed.runtime = vec![Check::InRange {
         min_cm: None,
@@ -707,6 +775,7 @@ fn a_timer_reaction_runs_only_when_the_aura_runs_its_time() {
             attack: Attack::Tech,
             damage_type: DamageType::Elemental,
             can_crit: false,
+lifesteal: 0,
         })],
     )];
     let mut w = world(vec![strike("t.plant", 0, vec![on_target(bomb)])]);
@@ -1595,6 +1664,7 @@ fn a_dot_reads_its_abilitys_talents_at_each_tick() {
         attack: Attack::Tech,
         damage_type: DamageType::Elemental,
         can_crit: false,
+lifesteal: 0,
     });
     let mut w = world(vec![strike("t.cut", 0, vec![on_target(bleed)])]);
     use_(&mut w, ME, "t.cut");
@@ -1656,4 +1726,145 @@ fn a_resolve_gate_picks_the_root_or_the_slow() {
     w.apply_aura(FOE, ME, &slow);
     assert!(!w.rooted(ME), "the root waits for an empty bar");
     assert_eq!(w.aura_slow(ME), Some(30));
+}
+
+#[test]
+fn lifesteal_heals_the_attacker_for_its_share_with_talent_bonuses() {
+    // Leeching Strike's action has HealthStealPercentage 0.5: 500 per mille.
+    let mut hit = strike("t.leech", 1_000, vec![]);
+    hit.lifesteal = 500;
+    let mut w = world(vec![hit]);
+    w.units[0].hp = 50_000;
+    use_(&mut w, ME, "t.leech");
+    assert_eq!(hp(&w, ME), 50_500);
+
+    // +10% lifesteal added (Focused Insight): 500 + 100 = 600 per mille.
+    let mut tal = AuraDef::new(ability("t.leech_talent"), PERMANENT);
+    tal.meta = vec![MetaMod {
+        abilities: vec![ability("t.leech")],
+        tags: vec![],
+        stat: MetaStat::LifestealFixed,
+        value: 100,
+    }];
+    w.apply_aura(ME, ME, &tal);
+    w.units[0].hp = 50_000;
+    use_(&mut w, ME, "t.leech");
+    assert_eq!(hp(&w, ME), 50_600);
+
+    // +100% lifesteal (Parasitism): (500 + 100) * 2 = 1,200 per mille.
+    let mut pct = AuraDef::new(ability("t.leech_pct"), PERMANENT);
+    pct.meta = vec![MetaMod {
+        abilities: vec![ability("t.leech")],
+        tags: vec![],
+        stat: MetaStat::LifestealPercent,
+        value: 1_000,
+    }];
+    w.apply_aura(ME, ME, &pct);
+    w.units[0].hp = 50_000;
+    use_(&mut w, ME, "t.leech");
+    assert_eq!(hp(&w, ME), 51_200);
+
+    // A periodic tick's own lifesteal share heals its source on each tick.
+    let mut dot = AuraDef::new(ability("t.dot"), 3_000);
+    dot.positive = false;
+    dot.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 1_000,
+        heal: false,
+        attack: Attack::Tech,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+        lifesteal: 500,
+    });
+    let mut w2 = world(vec![strike("t.apply", 0, vec![on_target(dot)])]);
+    w2.units[0].hp = 50_000;
+    use_(&mut w2, ME, "t.apply");
+    run(&mut w2, 1_000);
+    assert_eq!(hp(&w2, ME), 50_500);
+}
+
+#[test]
+fn conditional_damage_talents_check_target_health_and_debuff_tags() {
+    let mut dots = AuraDef::new(ability("t.cond"), PERMANENT);
+    let m = |stat, value| MetaMod {
+        abilities: vec![ability("t.hit")],
+        tags: vec![],
+        stat,
+        value,
+    };
+    dots.meta = vec![
+        m(MetaStat::DamageLowHealth, 250),
+        m(MetaStat::DamageVsBleeding, 250),
+        m(MetaStat::DamageVsBurning, 250),
+        m(MetaStat::DamageVsAccuracyReduced, 150),
+    ];
+    let mut w = world(vec![strike("t.hit", 1_000, vec![])]);
+    w.apply_aura(ME, ME, &dots);
+    let hit = |w: &mut World| {
+        let before = hp(w, FOE);
+        use_(w, ME, "t.hit");
+        before - hp(w, FOE)
+    };
+    // Full health, no debuffs: normal damage.
+    assert_eq!(hit(&mut w), 1_000);
+    // Below 30% of max health: +25%.
+    w.units[1].hp = 29_000;
+    assert_eq!(hit(&mut w), 1_250);
+    w.units[1].hp = 30_000;
+    assert_eq!(hit(&mut w), 1_000);
+    w.units[1].hp = 100_000;
+    // Bleed, burn and accuracy-reduced tags each add their share.
+    let mut bleed = AuraDef::new(ability("t.bleed"), 10_000);
+    bleed.tags = vec![aura::TAG_DEBUFF_BLEED];
+    w.apply_aura(ME, FOE, &bleed);
+    assert_eq!(hit(&mut w), 1_250);
+    let mut burn = AuraDef::new(ability("t.burn"), 10_000);
+    burn.tags = vec![aura::TAG_DEBUFF_BURN];
+    w.apply_aura(ME, FOE, &burn);
+    assert_eq!(hit(&mut w), 1_500);
+    let mut unsteady = AuraDef::new(ability("t.unsteady"), 10_000);
+    unsteady.tags = vec![aura::TAG_DEBUFF_ACCURACY_REDUCED];
+    w.apply_aura(ME, FOE, &unsteady);
+    assert_eq!(hit(&mut w), 1_650);
+    // Low health stacks with all three.
+    w.units[1].hp = 10_000;
+    assert_eq!(hit(&mut w), 1_900);
+}
+
+#[test]
+fn aoe_radius_talent_widens_the_abilitys_sphere() {
+    let mut aoe = AbilityDef::instant(ability("t.aoe"), 1_000, 400);
+    aoe.on_gcd = false;
+    aoe.aoe = AoE::Sphere {
+        radius_cm: 510,
+        max_targets: 8,
+    };
+    let mut w = world(vec![aoe]);
+    // A third foe 520 cm from the target: outside 510 cm, inside 610 cm.
+    let far = EntityId(3);
+    let mut third = Unit::new(far, 100_000, [0, 820, 0], true);
+    third.target = Some(ME);
+    w.units.push(third);
+    for u in &mut w.units {
+        u.stats = Stats {
+            defence: 0,
+            crit: 0,
+            armour: 0,
+            resist: 0,
+            shield: 0,
+            ..Stats::PLAYER
+        };
+    }
+    use_(&mut w, ME, "t.aoe");
+    assert_eq!(hp(&w, far), 100_000);
+    let mut tal = AuraDef::new(ability("t.aoe_talent"), PERMANENT);
+    tal.meta = vec![MetaMod {
+        abilities: vec![ability("t.aoe")],
+        tags: vec![],
+        stat: MetaStat::AoeRadius,
+        value: 100,
+    }];
+    w.apply_aura(ME, ME, &tal);
+    use_(&mut w, ME, "t.aoe");
+    assert_eq!(hp(&w, far), 99_000);
 }

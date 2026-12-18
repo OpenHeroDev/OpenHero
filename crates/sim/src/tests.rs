@@ -1936,3 +1936,27 @@ fn an_immunity_or_a_refused_tag_stops_an_interrupt() {
         assert_eq!(kicked(&w), case == 2, "case {case}");
     }
 }
+
+#[test]
+fn secondary_stacks_gate_spend_and_build() {
+    let mut w = world();
+    let mut gain = AbilityDef::instant(ability("t.gain"), 100, 400);
+    gain.stack_gain = Some((StackKind::UpperHand, 1));
+    let mut spend = AbilityDef::instant(ability("t.spend"), 100, 400);
+    spend.stack_cost = Some((StackKind::UpperHand, 1));
+    w.abilities.push(gain);
+    w.abilities.push(spend);
+    let idx = StackKind::UpperHand.index();
+    assert_eq!(w.check_ready(ME, ability("t.spend")), Err(Refusal::Stacks));
+    use_(&mut w, "t.gain");
+    assert_eq!(w.unit(ME).unwrap().stacks[idx].count, 1);
+    // The stacks cap at the bar's maximum.
+    for _ in 0..5 {
+        run(&mut w, 2_000);
+        use_(&mut w, "t.gain");
+    }
+    assert_eq!(w.unit(ME).unwrap().stacks[idx].count, 3);
+    run(&mut w, 2_000);
+    use_(&mut w, "t.spend");
+    assert_eq!(w.unit(ME).unwrap().stacks[idx].count, 2);
+}

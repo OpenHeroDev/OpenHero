@@ -96,6 +96,22 @@ const TOUGHNESS_NONE: f64 = 1.0;
 const TOUGHNESS_PLAYER: f64 = 7.0;
 const TOUGHNESS_COMPANION: f64 = 8.0;
 
+/// A Trooper's energy cells show as 12 whole cells; the other pools show
+/// their whole points.
+fn resource_shown(u: &sim::Unit, resource: swtor_world::arsenal::Resource) -> f64 {
+    match resource {
+        swtor_world::arsenal::Resource::Cells => u.resource.current as f64 * 12.0 / 10_000.0,
+        _ => (u.resource.current as f64 / 100.0).round(),
+    }
+}
+
+fn resource_max_shown(u: &sim::Unit, resource: swtor_world::arsenal::Resource) -> f64 {
+    match resource {
+        swtor_world::arsenal::Resource::Cells => u.resource.max as f64 * 12.0 / 10_000.0,
+        _ => (u.resource.max as f64 / 100.0).round(),
+    }
+}
+
 /// The number an aura's tray slot is given: its record, its caster and its
 /// wearer, so two players' copies of one debuff are told apart, and a
 /// right-click (`cmdRemoveEffect`) finds it again.
@@ -112,12 +128,9 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     };
     let loadouts = &input::options::LOADOUTS;
     let loadout_key = loadouts[g.menu.gameplay.loadout.min(loadouts.len() - 1)].0;
-    let player_resource = kit_of(loadout_key, g.menu.gameplay.discipline_key()).resource;
-    let player_resource_style = match player_resource {
-        swtor_world::arsenal::Resource::Force => 1.0,
-        swtor_world::arsenal::Resource::Energy => 2.0,
-        swtor_world::arsenal::Resource::Focus => 3.0,
-    };
+    let discipline = g.menu.gameplay.discipline_key();
+    let player_resource = kit_of(loadout_key, discipline).resource;
+    let player_resource_style = player_resource.energy_style_for(discipline);
     let unit = |u: &sim::Unit, distance: Option<f64>| {
         let mut effects = Vec::new();
         for b in w
@@ -152,7 +165,18 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             .auras_on(u.id)
             .filter(|a| !a.def.hidden && !a.def.permanent())
         {
-            let text = crate::armory::effect_text(a.def.id);
+            let mut text = crate::armory::effect_text(a.def.id);
+            // Out of the guardian's reach, Guard shows the game's own
+            // out-of-range icon and description (`guard_desat`).
+            if let Some(alt) = a.def.out_of_range
+                && a.def
+                    .redirect
+                    .is_some_and(|r| !w.aura_in_range(a, r.range))
+            {
+                let alt = crate::armory::effect_text(alt);
+                text.icon = alt.icon;
+                text.description = alt.description;
+            }
             effects.push(flash::EffectSlot {
                 id: aura_slot_id(a.def.id, a.source, u.id),
                 name: text.name,
@@ -226,8 +250,8 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             level,
             hp: (u.hp as f64 / 100.0).round(),
             max_hp: (u.max_hp as f64 / 100.0).round(),
-            resource: (u.resource.current as f64 / 100.0).round(),
-            max_resource: (u.resource.max as f64 / 100.0).round(),
+            resource: resource_shown(u, player_resource),
+            max_resource: resource_max_shown(u, player_resource),
             resource_style: if u.id == PLAYER {
                 player_resource_style
             } else {
@@ -453,11 +477,14 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                                 sim::resolve::DamageType::Elemental => "Elemental",
                             };
                             let cost = d.cost as f64 / 100.0;
-                            let (energy_cost, force_cost, action_point_cost) = match player_resource
-                            {
-                                swtor_world::arsenal::Resource::Energy => (cost, 0.0, 0.0),
-                                swtor_world::arsenal::Resource::Force => (0.0, cost, 0.0),
-                                swtor_world::arsenal::Resource::Focus => (0.0, 0.0, cost),
+                            // Each cost goes to the slot its own record field
+                            // fills (`ablEnergyCost`, `ablForceCost`,
+                            // `ablActionPointCost`).
+                            let (energy_cost, force_cost, action_point_cost) = match d.cost_slot {
+                                sim::CostSlot::Energy => (cost, 0.0, 0.0),
+                                sim::CostSlot::Force => (0.0, cost, 0.0),
+                                sim::CostSlot::ActionPoints => (0.0, 0.0, cost),
+                                sim::CostSlot::None => (0.0, 0.0, 0.0),
                             };
                             (
                                 if d.on_gcd {

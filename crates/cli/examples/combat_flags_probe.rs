@@ -236,6 +236,7 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                     d.damage_type,
                     d.attack
                 );
+                println!("    stacks cost {:?} gain {:?}", d.stack_cost, d.stack_gain);
                 println!("    off-hand actions {:?}", a.off_hand);
                 for f in &d.off_hand {
                     println!("    off-hand strike {}..{}", f.amount(0, 0), f.amount(0, 1000));
@@ -262,6 +263,10 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                     println!(
                         "        on_self {} whom {:?} hidden {} tick {:?} absorb {:?} redirect {:?} knockback_ms {} reactions {}",
                         u.on_self, u.whom, u.aura.hidden, u.aura.tick, u.aura.absorb, u.aura.redirect, u.aura.knockback_ms, u.aura.reactions.len()
+                    );
+                    println!(
+                        "        root {} immune {:?} tags {:?} immune_tags {:?} out_of_range {:?} channel_bound {} duration {}",
+                        u.aura.root, u.aura.immune, u.aura.tags, u.aura.immune_tags, u.aura.out_of_range, u.aura.channel_bound, u.aura.duration
                     );
                     for r in &u.aura.reactions {
                         println!("            on {:?} every {} to {:?} checks {:?} deeds {:?}", r.on, r.every, r.to, r.checks, r.deeds);

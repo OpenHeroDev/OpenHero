@@ -884,6 +884,12 @@ pub fn definition(
     def.cost = a
         .cost()
         .map_or(0, |(_, amount)| (amount.max(0.0) * 100.0).round() as Centi);
+    def.cost_slot = match a.cost() {
+        Some(("Force", _)) => sim::CostSlot::Force,
+        Some(("energy", _)) => sim::CostSlot::Energy,
+        Some(("action points", _)) => sim::CostSlot::ActionPoints,
+        _ => sim::CostSlot::None,
+    };
     def.on_gcd = shape.on_gcd;
     def.activation = shape.activation;
     def.stun = a.controls.stun_ms.map_or(0, u64::from);
@@ -935,6 +941,12 @@ pub fn definition(
     } else {
         sim::Defence::Blockable
     };
+    // The share of its damage its attacker heals for (Leeching Strike's
+    // action has HealthStealPercentage 0.5); talents add to it or raise it.
+    def.lifesteal = a
+        .damage
+        .first()
+        .map_or(0, |d| (d.health_steal.max(0.0) * 1000.0).round() as i32);
     if !a.damage.is_empty() {
         let hit = damage_with_weapon(
             a,

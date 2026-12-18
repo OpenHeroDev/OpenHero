@@ -65,7 +65,20 @@ pub struct AuraTick {
     pub attack: Attack,
     pub damage_type: DamageType,
     pub can_crit: bool,
+    /// The share of the damage a tick deals that the aura's source heals
+    /// for, per mille (the action's `HealthStealPercentage`).
+    pub lifesteal: i32,
 }
+
+/// `tag.abl.debuff.bleed` (FNV-1a 64-bit, upper case), carried by bleed
+/// debuffs: a talent that grants extra damage against bleeding targets
+/// checks for it.
+pub const TAG_DEBUFF_BLEED: i64 = -5_643_010_121_147_927_334;
+/// `tag.abl.debuff.burn`: carried by burning debuffs.
+pub const TAG_DEBUFF_BURN: i64 = -6_420_945_024_899_329_533;
+/// `tag.abl.debuff.accuracy_reduced`: carried by accuracy debuffs, Unsteady
+/// among them.
+pub const TAG_DEBUFF_ACCURACY_REDUCED: i64 = -1_328_232_926_306_458_186;
 
 /// A shield on its wearer (`effAction_AbsorbDamage`): it takes `cut` per
 /// mille of each hit (of Force and tech attacks only, when `force_tech`),
@@ -173,6 +186,14 @@ pub struct AuraDef {
     /// A share of the damage its wearer takes goes to whoever put it on
     /// (`effAction_RedirectDamage`: Guard).
     pub redirect: Option<Redirect>,
+    /// The record of the same ability whose icon and description show
+    /// while the wearer is out of the redirect's range (`Guard`'s
+    /// "Out of range." record, `guard_desat`).
+    pub out_of_range: Option<AbilityId>,
+    /// This aura is a channel's own state: it lasts while its wearer is
+    /// activating the ability it came from (`from`), and comes off when
+    /// the channel ends.
+    pub channel_bound: bool,
     /// Attacks on its wearer come back at the attacker
     /// (`effAction_ReflectDamage`: Saber Reflect).
     pub reflect: Option<Reflect>,
@@ -589,6 +610,60 @@ pub enum MetaStat {
     /// The chance of its auras' procs, per mille added
     /// (`STAT_eff_trigger_proc_chance_percent_modifier_fixed`).
     ProcChance,
+    /// Its channel's length, ms (`STAT_abl_time_channeling`; negative
+    /// shorter).
+    ChannelTime,
+    /// Its auras' tick interval, ms (`STAT_eff_time_tick`; negative
+    /// shorter).
+    TickTime,
+    /// Extra damage on a critical hit, per mille added
+    /// (`STAT_cbt_*_critical_damage`): adds to the caster's surge.
+    CritDamage,
+    /// Armour penetration, per mille (`STAT_cbt_armor_penetration`): that
+    /// share of the target's armour reduction is taken away.
+    ArmorPen,
+    /// Its cast's pushback resistance, per mille added
+    /// (`STAT_abl_time_pushback_modifier_percentage`).
+    PushbackResist,
+    /// Nonzero lets it be used while its user moves
+    /// (`STAT_abl_cast_while_moving`).
+    CastWhileMoving,
+    /// Threat it generates, per mille more
+    /// (`STAT_cbt_threat_generated_modifier_percentage`).
+    Threat,
+    /// How much its auras' absorb can take, per mille more
+    /// (`STAT_eff_action_absorb_damage_max_modifier_percentage`).
+    AbsorbMax,
+    /// How far its knockback throws, per mille more
+    /// (`STAT_eff_action_ballistic_impulse_momentum_modifier_fixed`).
+    Knockback,
+    /// How many charges its auras start with, added
+    /// (`STAT_eff_charges_initial`).
+    AuraChargesInitial,
+    /// How many charges its auras can hold, added
+    /// (`STAT_eff_charges_max`).
+    AuraChargesMax,
+    /// Its area-of-effect radius, cm added
+    /// (`STAT_eff_target_aoe_sphere_radius_modifier_fixed`: 0.1 is one metre).
+    AoeRadius,
+    /// More damage against targets below 30% of their maximum health, per
+    /// mille (`STAT_cbt_damage_done_if_target_health_low_modifier_percentage`).
+    DamageLowHealth,
+    /// More damage against bleeding targets, per mille
+    /// (`STAT_cbt_damage_done_if_target_bleeding_modifier_percentage`).
+    DamageVsBleeding,
+    /// More damage against burning targets, per mille
+    /// (`STAT_cbt_damage_done_if_target_on_fire_modifier_percentage`).
+    DamageVsBurning,
+    /// More damage against targets whose accuracy is reduced, per mille
+    /// (`STAT_cbt_damage_done_if_target_accuracy_reduced_modifier_percentage`).
+    DamageVsAccuracyReduced,
+    /// The share of damage dealt that its attacker heals for, per mille
+    /// added (`STAT_abl_lifesteal_modifier_fixed`).
+    LifestealFixed,
+    /// That share, per mille more
+    /// (`STAT_abl_lifesteal_modifier_percentage`).
+    LifestealPercent,
 }
 
 impl AuraDef {
@@ -628,6 +703,8 @@ impl AuraDef {
             requires: vec![],
             runtime: vec![],
             redirect: None,
+            out_of_range: None,
+            channel_bound: false,
             reflect: None,
             conditional: vec![],
             ignore_alacrity: false,
@@ -818,6 +895,9 @@ impl World {
         {
             return;
         }
+        // Talents may change its tick, absorb, knockback or charges.
+        let tuned = self.tuned_aura(by, def);
+        let def = tuned.as_ref().unwrap_or(def);
         // A root under a full white bar slows by half instead of holding.
         let softened;
         let def = if def.root && !def.stun && self.resolve_immune(on) {
@@ -1110,6 +1190,53 @@ impl World {
             .sum()
     }
 
+    /// `def` with the talent changes to the ability that leaves it
+    /// (`STAT_eff_time_tick`, `STAT_eff_action_absorb_damage_max_modifier_percentage`,
+    /// `STAT_eff_action_ballistic_impulse_momentum_modifier_fixed`, `STAT_eff_charges_*`).
+    /// `None` when no talent changes it.
+    fn tuned_aura(&self, by: EntityId, def: &AuraDef) -> Option<AuraDef> {
+        let mut out: Option<AuraDef> = None;
+        let mut get = |stat: MetaStat| self.meta(by, def.from, stat);
+        if let Some(t) = def.tick {
+            let change = get(MetaStat::TickTime);
+            if change != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                if let Some(tick) = a.tick.as_mut() {
+                    tick.every = (t.every as i64 + i64::from(change))
+                        .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64) as Ms;
+                }
+            }
+        }
+        if let Some(ab) = def.absorb {
+            let pct = get(MetaStat::AbsorbMax);
+            if pct != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                if let Some(absorb) = a.absorb.as_mut() {
+                    absorb.amount = (ab.amount * i64::from(1_000 + pct).max(0) / 1_000).max(0);
+                }
+            }
+        }
+        if def.knockback > 0 {
+            let pct = get(MetaStat::Knockback);
+            if pct != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                a.knockback = (def.knockback * (1_000 + pct) / 1_000).max(0);
+            }
+        }
+        if let Some((initial, max)) = def.charges {
+            let di = get(MetaStat::AuraChargesInitial);
+            let dm = get(MetaStat::AuraChargesMax);
+            if di != 0 || dm != 0 {
+                let a = out.get_or_insert_with(|| def.clone());
+                a.charges = Some((
+                    (initial as i32 + di).max(0) as u32,
+                    (max as i32 + dm).max(1) as u32,
+                ));
+            }
+        }
+        out
+    }
+
     /// Whether a conditional change on an aura `who` wears holds against
     /// `other`: the unit it asks about carries an aura with its tag (put on
     /// by `who` when it must be its own).
@@ -1180,8 +1307,47 @@ impl World {
         out
     }
 
+    /// Ends the channel state auras whose wearer is no longer activating
+    /// the ability they came from.
+    fn end_channel_auras(&mut self, now: Ms) {
+        if !self.auras.iter().any(|a| a.def.channel_bound) {
+            return;
+        }
+        let units = &self.units;
+        let abilities = &self.abilities;
+        for a in &mut self.auras {
+            if !a.def.channel_bound || a.ends <= now {
+                continue;
+            }
+            let still = units
+                .iter()
+                .find(|u| u.id == a.target)
+                .is_some_and(|u| {
+                    u.caster.activating.is_some_and(|c| {
+                        abilities
+                            .get(c.ability as usize)
+                            .is_some_and(|d| d.id == a.def.from)
+                    })
+                });
+            if !still {
+                a.ends = now;
+                a.cut = true;
+            }
+        }
+    }
+
+    /// Whether the source of `a` is alive and within `range` cm of its
+    /// wearer, as its redirect (Guard) reads the distance.
+    pub fn aura_in_range(&self, a: &Aura, range: i32) -> bool {
+        let (Some(s), Some(t)) = (self.unit(a.source), self.unit(a.target)) else {
+            return false;
+        };
+        s.alive() && crate::dist2(s.position, t.position) <= i64::from(range).pow(2)
+    }
+
     /// Damage and healing over time, then the auras that ran out.
     pub(crate) fn tick_auras(&mut self, now: Ms) {
+        self.end_channel_auras(now);
         // Resolve drains at 25/s while not full; a full bar holds its 5 s
         // grace, then its white bar drains at 100/s.
         for u in &mut self.units {
@@ -1270,10 +1436,18 @@ impl World {
         } else {
             MetaStat::Damage
         };
-        let more = self.meta(by, from, stat);
+        let mut more = self.meta(by, from, stat);
+        if !t.heal && self.target_low_health(on) {
+            more += self.meta(by, from, MetaStat::DamageLowHealth);
+        }
         if more != 0 {
             amount = amount * i64::from(1_000 + more).max(0) / 1_000;
         }
+        let lifesteal = if t.heal {
+            0
+        } else {
+            self.lifesteal_per_mille(by, from, t.lifesteal)
+        };
         let inst = crate::PeriodicInstance {
             ability: id,
             source: by,
@@ -1286,6 +1460,7 @@ impl World {
             attack: t.attack,
             damage_type: t.damage_type,
             can_crit: t.can_crit,
+            lifesteal,
         };
         // `tick_periodics`, which runs next this step, applies it with every
         // multiplier, as it does the ability-borne ones.

@@ -466,6 +466,9 @@ pub const PARAM_CONE_RANGE: i64 = 63;
 pub const PARAM_CONE_ARC: i64 = 70;
 pub const PARAM_SPELL_TYPE: i64 = 129;
 pub const PARAM_COEFFICIENT: i64 = 136;
+/// The share of a damage action's damage that the attacker heals for
+/// (`HealthStealPercentage`): 0.5 is half the damage dealt.
+pub const PARAM_HEALTH_STEAL: i64 = 257;
 
 /// Client damage class from `PARAM_SPELL_TYPE` (int 129) and the action kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -514,6 +517,9 @@ pub struct Damage {
     pub standard_health_max: f32,
     /// Added to 1 and multiplied in.
     pub amount_modifier: f32,
+    /// The share of the damage dealt that its attacker heals for, as a
+    /// fraction (`HealthStealPercentage`: 0.5 is half the damage dealt).
+    pub health_steal: f32,
 }
 
 fn field(fields: &[Field], id: u64) -> Option<&Value> {
@@ -870,6 +876,7 @@ fn collect_actions(fields: &[Field], out: &mut Vec<Action>) {
                 standard_health_min: at(PARAM_STANDARD_HEALTH_MIN),
                 standard_health_max: at(PARAM_STANDARD_HEALTH_MAX),
                 amount_modifier: at(PARAM_AMOUNT_MODIFIER),
+                health_steal: at(PARAM_HEALTH_STEAL),
             },
             floats,
             ints,
@@ -1131,7 +1138,8 @@ mod effect_tests {
                 coefficient: 1.5,
                 standard_health_min: 0.1,
                 standard_health_max: 0.2,
-                amount_modifier: 0.05
+                amount_modifier: 0.05,
+                health_steal: 0.0
             }
         );
         assert_eq!(d[1].coefficient, 1.0);

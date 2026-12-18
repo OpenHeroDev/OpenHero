@@ -2906,6 +2906,7 @@ pub(crate) fn apply_ability_on_world(
                 attack: def.attack,
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
+                lifesteal: 0,
             });
             applied = true;
         }

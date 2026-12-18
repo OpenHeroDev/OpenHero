@@ -522,6 +522,25 @@ pub fn holds_on(r: &EffectRecord) -> bool {
         })
 }
 
+/// A channel's own state record: the passive, lasting-free record of an
+/// ability that channels, when it puts its state on its user for the
+/// channel's length (Force Barrier's root and damage immunity,
+/// Telekinetic Throw's tags). Unlike `holds_on`, it ends with the channel.
+pub fn channel_state(a: &Ability, r: &EffectRecord) -> bool {
+    a.numbers.channeling_seconds.unwrap_or(0.0) > 0.0
+        && r.passive
+        && !r.lasts()
+        && r.actions().any(|(s, x)| {
+            s.triggers.is_empty()
+                && matches!(
+                    x.kind,
+                    known::ACTION_STAT_MODIFIER
+                        | effect::ACTION_GRANT_IMMUNITY
+                        | effect::ACTION_IMMOBILIZE
+                )
+        })
+}
+
 /// How an ability's strike flies (`effAction_InvokeProjectile`): in a set
 /// time (`TimedProjectile`, `TravelTime`) or at its speed (`TravelSpeed`,
 /// in units of 10 m a second, as ranges are).
@@ -611,7 +630,8 @@ impl Walk<'_> {
             && r.subs
                 .first()
                 .is_some_and(|s| s.filters.contains(&effect::FILTER_CASTER));
-        if r.lasts() || holds_on(r) {
+        let channel = self.records[i].0 == 1 && channel_state(self.ability, r);
+        if r.lasts() || holds_on(r) || channel {
             if seen.insert(i) {
                 let on_self = caster_mark || self.on_self(r, to_caster);
                 out.auras.push((i, on_self));
@@ -761,6 +781,13 @@ pub fn meta_of(action: &known::Action) -> Option<sim::aura::MetaMod> {
         114 | 120 | 232 | 233 => (MetaStat::Accuracy, per_mille(amount / 100.0)),
         64 => (MetaStat::Cooldown, (amount * 1000.0).round() as i32),
         68..=70 => (MetaStat::CostFlat, (amount * 100.0).round() as i32),
+        104 => (MetaStat::AoeRadius, (amount * 1000.0).round() as i32),
+        220 => (MetaStat::DamageLowHealth, per_mille(amount / 100.0)),
+        221 => (MetaStat::DamageVsBleeding, per_mille(amount / 100.0)),
+        250 => (MetaStat::DamageVsBurning, per_mille(amount / 100.0)),
+        389 => (MetaStat::DamageVsAccuracyReduced, per_mille(amount / 100.0)),
+        391 => (MetaStat::LifestealFixed, per_mille(amount / 100.0)),
+        392 => (MetaStat::LifestealPercent, per_mille(amount / 100.0)),
         _ => return None,
     };
     Some(MetaMod {
@@ -1306,6 +1333,7 @@ impl Build<'_> {
                                 attack,
                                 damage_type: tick_damage_type(action, attack, self.caster),
                                 can_crit: true,
+                                lifesteal: per_mille(action.damage.health_steal),
                             }),
                         ));
                     }
@@ -1497,6 +1525,10 @@ impl Build<'_> {
         };
         let standard_healing = tables.at(Kind::Healing, key, level).unwrap_or(0) as f32;
         let sub_gates = gates_with(&r.subs, &a.known_abilities, Some(a));
+        // Which damage types (1 Kinetic, 2 Energy, 3 Elemental, 4 Internal)
+        // its `GrantImmunity` actions cover: all four make it immune to
+        // all damage (Force Barrier).
+        let mut immune_damage_types = [false; 4];
         for (s, gate) in r.subs.iter().zip(&sub_gates) {
             if matches!(gate, Gate::Never) {
                 continue;
@@ -1604,6 +1636,7 @@ impl Build<'_> {
                                 attack,
                                 damage_type: tick_damage_type(action, attack, caster),
                                 can_crit: true,
+                                lifesteal: per_mille(action.damage.health_steal),
                             });
                         }
                     }
@@ -1619,6 +1652,7 @@ impl Build<'_> {
                                 attack: Attack::Force,
                                 damage_type: DamageType::Internal,
                                 can_crit: true,
+                                lifesteal: 0,
                             });
                         }
                     }
@@ -1664,6 +1698,11 @@ impl Build<'_> {
                     effect::ACTION_REMOVE_EFFECT if on_damage => def.breaks_on_damage = true,
                     effect::ACTION_GRANT_IMMUNITY if immediate(&s.triggers) => {
                         def.immune_tags.extend(action.tags.iter().copied());
+                        for kind in action.int_lists.iter().flat_map(|(_, list)| list.iter()) {
+                            if (1..=4).contains(kind) {
+                                immune_damage_types[*kind as usize - 1] = true;
+                            }
+                        }
                     }
                     effect::ACTION_MODIFY_META_STAT if immediate(&s.triggers) => {
                         if let Some(m) = meta_of(action) {
@@ -1685,6 +1724,7 @@ impl Build<'_> {
                                 players: true,
                                 range: GUARD_RANGE_CM,
                             });
+                            def.out_of_range = out_of_range_record(a, r, GUARD_RANGE_CM);
                         }
                     }
                     // Saber Reflect: attacks of the kinds it lists come back.
@@ -1724,8 +1764,48 @@ impl Build<'_> {
                 def.runtime.push(check.clone());
             }
         }
+        if immune_damage_types.iter().all(|d| *d) {
+            def.immune.damage = true;
+        }
         def
     }
+}
+
+/// The record an ability's aura calls to show it out of range (`Guard`'s
+/// "Out of range." record): a lasting record with an icon whose gate asks
+/// the aura's source to be farther than `range_cm` from the wearer. The
+/// game marks such a record hidden (`IsHidden` on its duration), as it does
+/// the look records, so a hidden record with an icon can be the one.
+fn out_of_range_record(a: &Ability, r: &EffectRecord, range_cm: i32) -> Option<play::AbilityId> {
+    for (s, action) in r.actions() {
+        if action.kind != known::ACTION_CALL_EFFECT {
+            continue;
+        }
+        let Some(c) = Call::of(s, action) else { continue };
+        let Some((_, name, cr)) = a.effect_records.iter().find(|(n, _, _)| *n == c.effect) else {
+            continue;
+        };
+        if cr.icon.is_none() {
+            continue;
+        }
+        let Some(checks) = record_gate_checks(cr, &a.known_abilities, Some(a)) else {
+            continue;
+        };
+        let away = checks.iter().any(|c| {
+            matches!(
+                c,
+                Check::InRange {
+                    min_cm: Some(min),
+                    negated: false,
+                    ..
+                } if *min > range_cm
+            )
+        });
+        if away {
+            return Some(play::rotation::ability(name));
+        }
+    }
+    None
 }
 
 /// Every aura an ability leaves, ready for `sim::AbilityDef::auras`.
@@ -1737,6 +1817,14 @@ pub fn uses(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Vec<Au
         .map(|&(i, on_self)| {
             let (_, name, r) = &a.effect_records[i];
             let mut aura = aura_def(a, name, r, on_self, tables, keys, caster);
+            if channel_state(a, r) {
+                aura.channel_bound = true;
+                if aura.duration == 0 {
+                    aura.duration = (a.numbers.channeling_seconds.unwrap_or(0.0) * 1000.0)
+                        .round()
+                        .max(0.0) as u64;
+                }
+            }
             for (_, checks) in p.requires.iter().filter(|(j, _)| *j == i) {
                 for c in checks {
                     if !aura.requires.contains(c) {
@@ -2104,6 +2192,37 @@ pub fn talent_aura(
                 228 => (MetaStat::ProcChance, (amount * 10.0).round() as i32),
                 // Reach, in units of 10 m as ranges are: cm.
                 71 => (MetaStat::Range, (amount * 1000.0).round() as i32),
+                // Seconds: its channel's length, its auras' tick interval.
+                63 => (MetaStat::ChannelTime, (amount * 1000.0).round() as i32),
+                67 => (MetaStat::TickTime, (amount * 1000.0).round() as i32),
+                // Shares: extra critical damage, armour penetration,
+                // pushback resistance, threat, absorb and knockback.
+                117 | 123 | 134 | 136 => (MetaStat::CritDamage, per_mille(amount)),
+                166 => (MetaStat::ArmorPen, per_mille(amount)),
+                249 => (MetaStat::PushbackResist, per_mille(amount)),
+                81 => (MetaStat::Threat, per_mille(amount)),
+                77 => (MetaStat::AbsorbMax, per_mille(amount)),
+                84 => (MetaStat::Knockback, per_mille(amount)),
+                // A flag: nonzero lets the ability be used while moving.
+                390 => (MetaStat::CastWhileMoving, i32::from(amount != 0.0)),
+                // Counts: its auras' starting and maximum charges.
+                60 => (MetaStat::AuraChargesInitial, amount.round() as i32),
+                61 => (MetaStat::AuraChargesMax, amount.round() as i32),
+                // Reach: its area-of-effect radius, in units of 10 m as
+                // ranges are: cm.
+                104 => (MetaStat::AoeRadius, (amount * 1000.0).round() as i32),
+                // Shares: more damage against targets below 30% health, or
+                // carrying the bleed, burn or accuracy-reduced debuff.
+                220 => (MetaStat::DamageLowHealth, per_mille(amount)),
+                221 => (MetaStat::DamageVsBleeding, per_mille(amount)),
+                250 => (MetaStat::DamageVsBurning, per_mille(amount)),
+                389 => (MetaStat::DamageVsAccuracyReduced, per_mille(amount)),
+                // Shares: lifesteal added or multiplied.
+                391 => (MetaStat::LifestealFixed, per_mille(amount)),
+                392 => (MetaStat::LifestealPercent, per_mille(amount)),
+                // Ability charges are changed on the definition by
+                // [`talent_charges`].
+                422 | 423 => continue,
                 other => {
                     unplayed.push(format!("{}: STAT {other} {amount} not played", t.name));
                     continue;
@@ -2124,6 +2243,30 @@ pub fn talent_aura(
     def.hidden = true;
     def.meta = meta;
     (Some(def), unplayed)
+}
+
+/// The changes talents make to abilities' charges: for each ability,
+/// `(max charges added, recharge time added in ms)`. `STAT_abl_charges_max`
+/// (422) adds charges; `stat_abl_charges_recharge_time` (423) is in seconds
+/// and negative shortens the recharge.
+pub fn talent_charges(
+    talents: &[crate::loadout::Talent],
+    ids: &BTreeMap<u64, play::AbilityId>,
+) -> BTreeMap<play::AbilityId, (i32, i32)> {
+    let mut out: BTreeMap<play::AbilityId, (i32, i32)> = BTreeMap::new();
+    for t in talents {
+        for &(stat, amount, ability) in &t.modifiers {
+            let Some(&id) = ids.get(&ability) else {
+                continue;
+            };
+            match stat {
+                422 => out.entry(id).or_default().0 += amount.round() as i32,
+                423 => out.entry(id).or_default().1 += (amount * 1000.0).round() as i32,
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Every ability a proc in `kit` can light on the bar: the abilities its
@@ -2675,9 +2818,54 @@ mod tests {
                 (sim::aura::MetaStat::Cooldown, -3_000),
                 (sim::aura::MetaStat::Damage, 300),
                 (sim::aura::MetaStat::ProcRest, -3_000),
+                (sim::aura::MetaStat::CritDamage, 150),
             ]
         );
-        assert_eq!(unplayed.len(), 1);
+        assert!(unplayed.is_empty());
+        // Ability charges are changed on the definition, not by the aura.
+        let charged = vec![crate::loadout::Talent {
+            id: 2,
+            name: "tal.charges".into(),
+            level: 1,
+            modifiers: vec![(422, 1.0, 7), (423, -10.0, 7)],
+        }];
+        let changes = talent_charges(&charged, &ids);
+        assert_eq!(changes.get(&slash), Some(&(1, -10_000)));
+        let (_, unplayed) = talent_aura(&charged, &ids);
+        assert!(unplayed.is_empty());
+        // Area radius, conditional damage and lifesteal are played too.
+        let extra = vec![crate::loadout::Talent {
+            id: 3,
+            name: "tal.extra".into(),
+            level: 1,
+            modifiers: vec![
+                (104, 0.1, 7),
+                (220, 0.25, 7),
+                (221, 0.25, 7),
+                (250, 0.25, 7),
+                (389, 0.15, 7),
+                (391, 0.1, 7),
+                (392, 1.0, 7),
+            ],
+        }];
+        let (aura, unplayed) = talent_aura(&extra, &ids);
+        let aura = aura.unwrap();
+        assert_eq!(
+            aura.meta
+                .iter()
+                .map(|m| (m.stat, m.value))
+                .collect::<Vec<_>>(),
+            vec![
+                (sim::aura::MetaStat::AoeRadius, 100),
+                (sim::aura::MetaStat::DamageLowHealth, 250),
+                (sim::aura::MetaStat::DamageVsBleeding, 250),
+                (sim::aura::MetaStat::DamageVsBurning, 250),
+                (sim::aura::MetaStat::DamageVsAccuracyReduced, 150),
+                (sim::aura::MetaStat::LifestealFixed, 100),
+                (sim::aura::MetaStat::LifestealPercent, 1_000),
+            ]
+        );
+        assert!(unplayed.is_empty());
     }
 
     fn bare(name: &str) -> Ability {
@@ -3063,6 +3251,121 @@ mod tests {
         let armor = build(&[1], 2.0);
         assert!(!armor.force_tech);
         assert_eq!(armor.amount, 200_000, "2 x 1,000 bonus healing, in hundredths");
+    }
+
+    /// A channel's state record (Force Barrier): its record 1 is a passive
+    /// with no duration. It becomes a channel-bound aura: root, immunity
+    /// to all four damage types and the dispel it does at once.
+    #[test]
+    fn a_channels_state_record_is_bound_to_the_channel() {
+        let mut a = bare("abl.test.barrier");
+        a.numbers.target_rule = Some(0);
+        a.numbers.max_range_metres = Some(0.0);
+        a.numbers.channeling_seconds = Some(10.0);
+        let immune = |list: Vec<i64>, tags: Vec<i64>| Action {
+            kind: effect::ACTION_GRANT_IMMUNITY,
+            tags,
+            int_lists: vec![(1, list)],
+            ..Action::default()
+        };
+        let mut state = EffectRecord {
+            passive: true,
+            hidden: false,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            tick_ms: Some(1_000),
+            subs: vec![
+                sub(vec![], vec![]),
+                sub(
+                    vec![],
+                    vec![
+                        action(effect::ACTION_IMMOBILIZE, vec![], vec![]),
+                        immune(vec![1], vec![]),
+                        immune(vec![2], vec![]),
+                        immune(vec![3], vec![]),
+                        immune(vec![4], vec![]),
+                        immune(vec![5], vec![77]),
+                    ],
+                ),
+            ],
+            ..EffectRecord::default()
+        };
+        state.charges = Some((1, 4));
+        a.effect_records = vec![(1, "abl.test.barrier/1/1".into(), state)];
+        assert!(channel_state(&a, &a.effect_records[0].2));
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(u.len(), 1);
+        let aura = &u[0].aura;
+        assert!(aura.channel_bound && u[0].on_self);
+        assert_eq!(aura.duration, 10_000);
+        assert!(aura.root);
+        assert!(aura.immune.damage);
+        assert_eq!(aura.immune_tags, vec![77]);
+        assert_eq!(aura.charges, Some((1, 4)));
+        // Not channeling: the same record is not picked up.
+        a.numbers.channeling_seconds = None;
+        assert!(plan(&a).auras.is_empty());
+    }
+
+    /// Guard's out-of-range record: the ward aura holds its redirect and
+    /// names the visible record its tick calls to show it out of range.
+    #[test]
+    fn guard_names_its_out_of_range_record() {
+        let mut a = bare("abl.test.guard");
+        let away = |min: f32| Condition {
+            kind: effect::COND_IN_RANGE,
+            min: Some(min),
+            max: Some(75.0),
+            range_type: Some(1),
+            ..Condition::default()
+        };
+        // The game marks its duration hidden, as the dump of Guard shows.
+        let out = EffectRecord {
+            duration_ms: Some(3_000),
+            hidden: true,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            icon: Some("guard_desat".into()),
+            subs: vec![sub(vec![away(1.61)], vec![])],
+            ..EffectRecord::default()
+        };
+        let near = EffectRecord {
+            duration_ms: Some(3_000),
+            hidden: true,
+            icon: Some("guard".into()),
+            subs: vec![sub(vec![away(0.0)], vec![])],
+            ..EffectRecord::default()
+        };
+        let mut call_tick = sub(vec![], vec![call(5, effect::ACTOR_TARGET), call(6, effect::ACTOR_TARGET)]);
+        call_tick.triggers = vec![effect::TRIGGER_ON_TICK, effect::TRIGGER_ON_APPLY];
+        let protect = EffectRecord {
+            passive: true,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            tick_ms: Some(3_000),
+            subs: vec![
+                sub(vec![], vec![]),
+                sub(
+                    vec![],
+                    vec![action(
+                        effect::ACTION_REDIRECT_DAMAGE,
+                        vec![],
+                        vec![(effect::P_AMOUNT_PERCENT, 0.5)],
+                    )],
+                ),
+                call_tick,
+            ],
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![
+            (1, "abl.test.guard/1/1".into(), protect),
+            (5, "abl.test.guard/1/5".into(), out),
+            (6, "abl.test.guard/1/6".into(), near),
+        ];
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(u.len(), 1);
+        assert!(u[0].aura.redirect.is_some());
+        assert_eq!(
+            u[0].aura.out_of_range,
+            Some(play::rotation::ability("abl.test.guard/1/5"))
+        );
     }
 
 }
