@@ -5383,6 +5383,7 @@ pub(crate) fn stream_area_npcs(
         return;
     };
     if pending.pending.is_empty() {
+        release_look_textures(pending);
         return;
     }
     let origin = if let Some(walk) = walk.as_deref() {
@@ -5403,6 +5404,7 @@ pub(crate) fn stream_area_npcs(
         })
         .collect();
     if ready_indices.is_empty() {
+        release_look_textures(pending);
         return;
     }
     // A waiting cutscene's cast first, then the nearest.
@@ -5551,10 +5553,13 @@ pub(crate) fn stream_area_npcs(
                         viewer_bodies::prefetch_look_models(&install, l);
                     }
                     let jobs: Vec<_> = look.as_ref().map(|l| l.material_jobs()).unwrap_or_default();
+                    // The same cap the dressing asks for
+                    // (`Library::at_dressed`), so the dressing finds these
+                    // materials instead of decoding them again.
                     let libraries = viewer_bodies::decode_look_materials_capped(
                         &install,
                         &jobs,
-                        viewer::materials::PROP_MAX_SIDE,
+                        viewer::materials::HEAD_MAX_SIDE,
                     );
                     let skins = look
                         .as_ref()
@@ -5714,6 +5719,21 @@ pub(crate) fn stream_area_npcs(
         read.remove(&key);
         prepared.remove(&key);
     }
+}
+
+/// Frees the NPC look textures held in system memory once no NPC in range
+/// waits to be dressed and no look is being read on a worker. The GPU keeps
+/// its copy of every texture a dressed NPC wears. Without this, every texture
+/// decoded for every NPC stayed in memory until the area was left.
+fn release_look_textures(pending: &mut PendingAreaNpcs) {
+    if !pending.reading.is_empty() || !pending.look_library.holds_decoded() {
+        return;
+    }
+    let bytes = pending.look_library.release_decoded();
+    bevy::log::info!(
+        "perf: released {:.0} MB of NPC look textures from system memory",
+        bytes as f64 / 1.0e6
+    );
 }
 
 /// Assigns per-room [`viewer::uber::RoomLighting`] handles to any newly spawned

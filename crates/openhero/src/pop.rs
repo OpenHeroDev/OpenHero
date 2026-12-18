@@ -126,6 +126,10 @@ pub(crate) struct SimPopArea {
     area_id: String,
     rng: u64,
     absorbed_templates: HashSet<(String, usize)>,
+    /// The look library's release count when `absorbed_templates` was last
+    /// valid. A release drops the absorbed materials, so the templates must
+    /// be decoded again.
+    absorbed_release: u64,
     pending_slots: HashSet<(usize, usize)>,
     pending: Vec<Task<Option<BuiltPopNpc>>>,
     seat_registry: sim::pop::SeatRegistry,
@@ -297,7 +301,9 @@ fn build_pop_npc_worker(
 
     let (libraries, skins, images) = if need_decode {
         let jobs = look.material_jobs();
-        let libs = decode_look_materials_capped(&install, &jobs, viewer::materials::PROP_MAX_SIDE);
+        // The same cap the dressing asks for (`Library::at_dressed`), so
+        // the dressing finds these materials instead of decoding them again.
+        let libs = decode_look_materials_capped(&install, &jobs, viewer::materials::HEAD_MAX_SIDE);
         let skins = prepare_look_skins(&install, &look);
         let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
@@ -572,6 +578,15 @@ pub(crate) fn update_sim_pop(
         for (entity, _, _) in &pop_npcs {
             world.commands.entity(entity).despawn();
         }
+    }
+
+    // The area streamer frees the look library's decoded textures once its
+    // NPCs are dressed, so the templates absorbed before then are decoded
+    // again on a worker instead of on the main thread.
+    let releases = pending_npcs.look_library.releases();
+    if pop_area.absorbed_release != releases {
+        pop_area.absorbed_release = releases;
+        pop_area.absorbed_templates.clear();
     }
 
     // Load catalog + pool look templates once off-thread when first enabled.

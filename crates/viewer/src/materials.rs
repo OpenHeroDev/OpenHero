@@ -310,6 +310,10 @@ pub struct Library {
     pub track_upscale: bool,
     /// Pairs of 1x and (lazily populated) 2x image handles for character materials.
     pub upscale_pairs: Vec<UpscalePair>,
+    /// How many times [`Library::release_decoded`] has dropped the decoded
+    /// textures. A caller that skips decoding because this library already
+    /// holds a look's materials checks it, and decodes again after a release.
+    releases: u64,
 }
 
 impl Default for Library {
@@ -333,6 +337,7 @@ impl Default for Library {
             animated: Vec::new(),
             track_upscale: false,
             upscale_pairs: Vec::new(),
+            releases: 0,
         }
     }
 }
@@ -494,10 +499,55 @@ impl Library {
 
     /// Keeps skins a worker painted ([`prepare_skin`]) for the materials
     /// that will ask for them.
+    /// A skin whose material this library has already built is dropped,
+    /// because nothing would ever take it.
     pub fn add_prepared(&mut self, skins: Vec<PreparedSkin>) {
         for skin in skins {
+            if self.materials.contains_key(&skin.key) {
+                continue;
+            }
             self.prepared.insert(skin.key.clone(), skin);
         }
+    }
+
+    /// Whether the library holds decoded textures or images that have not
+    /// been sent to the GPU yet.
+    pub fn holds_decoded(&self) -> bool {
+        self.inner.holds_decoded() || !self.prebuilt.is_empty() || !self.prepared.is_empty()
+    }
+
+    /// Drops the decoded textures, the worker-built images and the painted
+    /// skins this library holds in system memory, and returns how many bytes
+    /// of pixels they held. The materials and images already built stay, so
+    /// a look dressed again reuses them. The GPU keeps its copy of every
+    /// image a material uses.
+    ///
+    /// Call it only when no look waits to be dressed from what the library
+    /// absorbed. A material asked for afterwards is read and decoded again.
+    /// Its images are keyed by their content, so a texture decoded again
+    /// finds the image it made the first time instead of making a second.
+    pub fn release_decoded(&mut self) -> usize {
+        let image_bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len);
+        let mut bytes = self.inner.release_decoded();
+        bytes += self.prebuilt.values().map(image_bytes).sum::<usize>();
+        bytes += self
+            .prepared
+            .values()
+            .flat_map(|skin| [&skin.base, &skin.scarred, &skin.gloss])
+            .flatten()
+            .map(image_bytes)
+            .sum::<usize>();
+        self.prebuilt.clear();
+        self.prebuilt.shrink_to_fit();
+        self.prepared.clear();
+        self.prepared.shrink_to_fit();
+        self.releases += 1;
+        bytes
+    }
+
+    /// How many times [`Library::release_decoded`] has run.
+    pub fn releases(&self) -> u64 {
+        self.releases
     }
 
     fn capped(

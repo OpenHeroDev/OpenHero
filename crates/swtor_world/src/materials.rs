@@ -12,7 +12,7 @@
 //! Nothing is stored, and nothing is guessed: a file the install lacks, or
 //! one that cannot be read, is reported rather than stood in for.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fmt_swtor::dds::{self, Decoded};
@@ -2043,6 +2043,49 @@ impl Library {
         decoded
     }
 
+    /// Whether the library still holds any resolved material or decoded
+    /// texture.
+    pub fn holds_decoded(&self) -> bool {
+        !self.materials.is_empty() || !self.textures.is_empty() || !self.gpu_textures.is_empty()
+    }
+
+    /// Drops every resolved material and every decoded texture the library
+    /// holds, and returns how many bytes of pixels they held. Each texture
+    /// is counted once, however many materials share it. The texel count
+    /// starts again from zero, so later textures get the whole budget. The
+    /// sampler states are kept, because they are small. The run's counts and
+    /// problems are kept for the report. A material asked for again is read
+    /// and decoded again.
+    pub fn release_decoded(&mut self) -> usize {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut bytes = 0;
+        let held = self
+            .textures
+            .values()
+            .flatten()
+            .cloned()
+            .chain(maps_of(self.materials.values()).into_iter().map(|(map, _)| map));
+        for map in held {
+            if seen.insert(Arc::as_ptr(&map) as usize) {
+                bytes += map.rgba.len() + map.mips.iter().map(Vec::len).sum::<usize>();
+            }
+        }
+        bytes += self
+            .gpu_textures
+            .values()
+            .flatten()
+            .map(|tex| tex.data.len())
+            .sum::<usize>();
+        self.materials.clear();
+        self.materials.shrink_to_fit();
+        self.textures.clear();
+        self.textures.shrink_to_fit();
+        self.gpu_textures.clear();
+        self.gpu_textures.shrink_to_fit();
+        self.texels = 0;
+        bytes
+    }
+
     /// Iterates over every resolved material currently held in this library.
     pub fn resolved_materials(&self) -> impl Iterator<Item = &Arc<Resolved>> {
         self.materials.values().flatten()
@@ -3543,6 +3586,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn release_decoded_frees_each_texture_once_and_resets_the_budget() {
+        let mut library = Library::with_budget(1_000);
+        let shared = Arc::new(Decoded::new(2, 2, vec![7; 16]));
+        let raw = |path: &str| TexKey::Raw {
+            min_mip: 0,
+            max_side: 512,
+            path: path.to_string(),
+        };
+        library.textures.insert(raw("a.dds"), Some(shared.clone()));
+        library.textures.insert(raw("b.dds"), Some(shared));
+        library.textures.insert(raw("missing.dds"), None);
+        library.texels = 900;
+        assert!(library.holds_decoded());
+        // Both keys hold the same texture, so its 16 bytes count once.
+        assert_eq!(library.release_decoded(), 16);
+        assert!(!library.holds_decoded());
+        assert_eq!(library.texels, 0);
+        assert_eq!(library.release_decoded(), 0);
     }
 
     #[test]
