@@ -237,6 +237,7 @@ pub fn update_dock(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        crate::ui_sound::request("play_gui_interface_buttonclick");
         match *action {
             CharSheetAction::SpinLeft => {
                 if let Some(ref mut vr) = virtual_room {

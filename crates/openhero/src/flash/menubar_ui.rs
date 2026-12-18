@@ -489,6 +489,7 @@ pub fn update_dock(
 
     for (inter, toggle) in &toggles {
         if *inter == Interaction::Pressed {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
             let i = toggle.0 as usize;
             state.config.enabled[i] = !state.config.enabled[i];
             changed = true;
@@ -497,6 +498,7 @@ pub fn update_dock(
 
     for (inter, hide) in &hide_btns {
         if *inter == Interaction::Pressed {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
             state.config.hide_item(&hide.0);
             state.dragging = None;
             changed = true;
@@ -505,6 +507,7 @@ pub fn update_dock(
 
     for inter in &resets {
         if *inter == Interaction::Pressed {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
             state.config = MenubarConfig::default();
             state.dragging = None;
             changed = true;
@@ -698,6 +701,7 @@ pub fn update_issue_dock(
 
     for inter in &pressed_q {
         if *inter == Interaction::Pressed {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
             open_issue_reporter();
         }
     }
