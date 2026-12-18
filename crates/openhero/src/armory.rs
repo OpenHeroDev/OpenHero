@@ -563,7 +563,7 @@ pub(crate) fn finish_clips_build(mut commands: Commands, build: Option<ResMut<Cl
 /// sound event, and every sound file's Ogg bytes (or `None` where it could
 /// not be read).
 pub(crate) struct SoundsRead {
-    pub(crate) banks: swtor_world::sfx::SoundBanks,
+    pub(crate) banks: std::sync::Arc<swtor_world::sfx::SoundBanks>,
     pub(crate) events: Vec<(String, Vec<Vec<swtor_world::sfx::SoundRef>>)>,
     pub(crate) combat_events: Vec<(String, Vec<swtor_world::sfx::SoundRef>)>,
     pub(crate) files: Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>,
@@ -585,6 +585,10 @@ pub(crate) struct PendingSounds {
 pub(crate) fn start_pending_sounds(
     mut commands: Commands,
     pending: Option<Res<PendingSounds>>,
+    ui_banks: (
+        Option<Res<crate::ui_sound::UiBanksLoad>>,
+        Option<Res<viewer_music::sfx::SfxBanks>>,
+    ),
     loading: (
         Option<Res<AreaLoad>>,
         Option<Res<PendingAreaBuild>>,
@@ -592,6 +596,10 @@ pub(crate) fn start_pending_sounds(
     ),
 ) {
     let Some(pending) = pending else { return };
+    // The start-up bank read is still running: wait for it, and then reuse it.
+    if ui_banks.0.is_some() {
+        return;
+    }
     if loading.0.is_some() || loading.1.is_some() || loading.2.is_some() {
         return;
     }
@@ -600,6 +608,7 @@ pub(crate) fn start_pending_sounds(
         pending.install.clone(),
         pending.catalog.clone(),
         pending.wanted.clone(),
+        ui_banks.1.map(|b| b.0.clone()),
     );
     commands.remove_resource::<PendingSounds>();
 }
@@ -609,10 +618,14 @@ pub(crate) fn start_sounds_build(
     install: std::sync::Arc<tor_vfs::Install>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
     wanted: Vec<(play::AbilityId, String)>,
+    shared_banks: Option<std::sync::Arc<swtor_world::sfx::SoundBanks>>,
 ) {
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         let started = std::time::Instant::now();
-        let banks = swtor_world::sfx::SoundBanks::load(&install.root)?;
+        let banks = match shared_banks {
+            Some(banks) => banks,
+            None => std::sync::Arc::new(swtor_world::sfx::SoundBanks::load(&install.root)?),
+        };
         let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,
             install: &install,
@@ -738,7 +751,7 @@ pub(crate) fn finish_sounds_build(
     );
     println!("{line}");
     game.log.push(line);
-    commands.insert_resource(viewer_music::sfx::SfxBanks(std::sync::Arc::new(read.banks)));
+    commands.insert_resource(viewer_music::sfx::SfxBanks(read.banks));
 }
 
 /// Each of an area's spawners' conversation (as `area_spawners_from` lists
