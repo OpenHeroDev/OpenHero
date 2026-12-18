@@ -134,6 +134,13 @@ pub struct Network {
     pub states: Vec<String>,
     /// Control parameter names (`ControlParameters|<name>`) exposed by chunk kind 0.
     pub control_parameters: Vec<String>,
+    /// The node graph of chunk kind 0, when it could be read.
+    pub graph: Option<crate::mph_graph::Graph>,
+    /// Every clip record's name, by record index, as the graph's clip nodes
+    /// count them. Unlike [`Network::clips`], this keeps records whose
+    /// track map is incomplete, because a clip node names a record either
+    /// way.
+    pub records: Vec<String>,
 }
 
 impl Network {
@@ -173,6 +180,56 @@ impl Network {
             .iter()
             .find(|clip| clip.name.eq_ignore_ascii_case(wanted))
             .map(|clip| clip.events.as_slice())
+    }
+
+    /// The clip the graph plays for the state or node called `state`, for
+    /// the given control-parameter values. See [`crate::mph_graph::Graph::walk`].
+    pub fn state_clip(
+        &self,
+        state: &str,
+        inputs: &dyn Fn(&str) -> Option<f32>,
+        pick: &mut dyn FnMut(&[f32]) -> usize,
+    ) -> Result<String, crate::mph_graph::WalkError> {
+        use crate::mph_graph::WalkError;
+        let graph = self
+            .graph
+            .as_ref()
+            .ok_or_else(|| WalkError::NoState(state.to_string()))?;
+        let start = graph
+            .node(state)
+            .ok_or_else(|| WalkError::NoState(state.to_string()))?;
+        self.node_clip(start, inputs, pick)
+    }
+
+    /// The clip the graph plays from node `start`.
+    pub fn node_clip(
+        &self,
+        start: u32,
+        inputs: &dyn Fn(&str) -> Option<f32>,
+        pick: &mut dyn FnMut(&[f32]) -> usize,
+    ) -> Result<String, crate::mph_graph::WalkError> {
+        use crate::mph_graph::WalkError;
+        let graph = self.graph.as_ref().ok_or(WalkError::Broken(start))?;
+        let record = graph.walk(start, inputs, pick)?;
+        self.records
+            .get(record as usize)
+            .cloned()
+            .ok_or(WalkError::Broken(record))
+    }
+
+    /// Every clip a walk from the state called `state` could reach.
+    pub fn state_clips(&self, state: &str) -> Vec<String> {
+        let Some(graph) = self.graph.as_ref() else {
+            return Vec::new();
+        };
+        let Some(start) = graph.node(state) else {
+            return Vec::new();
+        };
+        graph
+            .reachable_clips(start)
+            .into_iter()
+            .filter_map(|r| self.records.get(r as usize).cloned())
+            .collect()
     }
 
     /// When a clip first fires event `id`, as a fraction of its length.
@@ -308,11 +365,17 @@ pub fn read(file: &[u8]) -> Result<Network, Error> {
     for (kind, _, data) in &chunks {
         if *kind == CLIPS {
             clips(data, &network.rigs, &maps, &tracks, &mut network.clips)?;
+            if network.records.is_empty() {
+                network.records = record_names(data).unwrap_or_default();
+            }
         }
     }
     for (kind, _, data) in &chunks {
         if *kind == NETWORK_DEF {
             parse_network_def_strings(data, &mut network.states, &mut network.control_parameters);
+            if network.graph.is_none() {
+                network.graph = crate::mph_graph::Graph::read(data);
+            }
         }
     }
     Ok(network)
@@ -568,6 +631,25 @@ fn clips(
         }
     }
     Ok(())
+}
+
+/// The name of every clip record in the first rig's group, by record
+/// index. Every rig's group lists the same clips in the same order.
+fn record_names(data: &[u8]) -> Result<Vec<String>, Error> {
+    let names = names(data)?;
+    let table = pointer(data, 8, 0)?;
+    let group = pointer(data, table, 0)?;
+    let count = word(data, group + 16)? as usize;
+    if count > 100_000 {
+        return Err(Error::Bad(format!("{count} clips on one rig")));
+    }
+    let records = pointer(data, group + 24, group)?;
+    (0..count)
+        .map(|j| {
+            let id = word(data, records + j * 88 + 80)?;
+            Ok(names.get(&id).cloned().unwrap_or_default())
+        })
+        .collect()
 }
 
 /// The clip names of a folder's chunk, by id.

@@ -102,6 +102,56 @@ pub struct Action {
     /// table combines them with `and`, `or` and `not`; the flat list is
     /// enough to tell copies of one action apart by weapon or posture.
     pub conditions: Vec<Condition>,
+    /// The same conditions as the table combines them, when it writes any.
+    pub when: Option<Cond>,
+    /// The control parameters the action sets while it plays, with their
+    /// values (`SaberLockDisposition` = `0.6`).
+    pub controls: Vec<(String, f32)>,
+}
+
+/// A condition on a character's inputs, combined the way the table writes
+/// it. An `<and>` or an `<or>` holds two or more parts, and a `<not>` one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cond {
+    Input { input: String, value: String },
+    All(Vec<Cond>),
+    Any(Vec<Cond>),
+    Not(Box<Cond>),
+}
+
+impl Cond {
+    /// Whether the condition holds when `value_of` gives each input's
+    /// current value. An input it does not give fails its test.
+    pub fn holds(&self, value_of: &dyn Fn(&str) -> Option<String>) -> bool {
+        match self {
+            Cond::Input { input, value } => {
+                value_of(input).is_some_and(|v| v.eq_ignore_ascii_case(value))
+            }
+            Cond::All(parts) => parts.iter().all(|p| p.holds(value_of)),
+            Cond::Any(parts) => parts.iter().any(|p| p.holds(value_of)),
+            Cond::Not(part) => !part.holds(value_of),
+        }
+    }
+}
+
+/// One network a provider can use, and when it uses it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Literal {
+    /// The network's file name (`humanoid_action_combat_melee_saber.mph`).
+    pub fqn: String,
+    /// When this network is the one used. `None` means always.
+    pub when: Option<Cond>,
+}
+
+/// A named group of networks (`<symbolic>`), which an action names as its
+/// `actionProvider`. The first network whose conditions hold is the one
+/// that plays the action.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Symbolic {
+    pub name: String,
+    /// The layer the group plays on (`loco`, `overlay`), when it names one.
+    pub switch_type: Option<String>,
+    pub literals: Vec<Literal>,
 }
 
 impl Action {
@@ -196,6 +246,11 @@ pub struct ActionTable {
     pub events: Vec<Event>,
     /// The animation network files the table names, without duplicates.
     pub networks: Vec<String>,
+    /// The named network groups, in the table's order.
+    pub symbolics: Vec<Symbolic>,
+    /// Every input and its values, in order. A network's control parameter
+    /// `input_X` holds the 1-based index of input `X`'s value.
+    pub inputs: Vec<(String, Vec<String>)>,
     /// Case-folded action name -> indices in `actions` for O(1) lookup.
     by_name: std::collections::HashMap<String, Vec<usize>>,
 }
@@ -232,6 +287,38 @@ impl ActionTable {
             }
         }
         indices.first().map(|&i| &self.actions[i])
+    }
+
+    /// The 1-based index of `value` among the values of input `input`, as a
+    /// network's `input_<input>` control parameter holds it.
+    pub fn input_index(&self, input: &str, value: &str) -> Option<usize> {
+        let (_, values) = self
+            .inputs
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(input))?;
+        values
+            .iter()
+            .position(|v| v.eq_ignore_ascii_case(value))
+            .map(|i| i + 1)
+    }
+
+    /// The network an action provider plays on, for the character's
+    /// current input values: the first of its group whose conditions hold.
+    pub fn network_for(
+        &self,
+        provider: &str,
+        value_of: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<&str> {
+        let group = self
+            .symbolics
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(provider))?;
+        group
+            .literals
+            .iter()
+            .filter(|l| !l.fqn.is_empty())
+            .find(|l| l.when.as_ref().is_none_or(|c| c.holds(value_of)))
+            .map(|l| l.fqn.as_str())
     }
 
     /// The name of the event with id `id`.
@@ -308,7 +395,37 @@ pub fn read(bytes: &[u8]) -> Result<ActionTable, MatError> {
             }
         }
     }
+    if let Some(inputs) = root.child("inputs") {
+        for input in inputs.children.iter().filter(|e| e.name == "input") {
+            let Some(name) = input.attribute("name") else {
+                continue;
+            };
+            let values = input
+                .children
+                .iter()
+                .filter(|e| e.name == "value")
+                .filter_map(|e| e.attribute("name").map(str::to_string))
+                .collect();
+            table.inputs.push((name.to_string(), values));
+        }
+    }
     if let Some(networks) = root.child("networks") {
+        for group in networks.children.iter().filter(|e| e.name == "symbolic") {
+            let literals = group
+                .children
+                .iter()
+                .filter(|e| e.name == "literal")
+                .map(|l| Literal {
+                    fqn: l.attribute("fqn").unwrap_or_default().trim().to_string(),
+                    when: l.child("conditions").and_then(cond_of_children),
+                })
+                .collect();
+            table.symbolics.push(Symbolic {
+                name: group.attribute("name").unwrap_or_default().to_string(),
+                switch_type: group.attribute("switchType").map(str::to_string),
+                literals,
+            });
+        }
         let mut found = Vec::new();
         collect_fqns(networks, &mut found);
         for fqn in found {
@@ -386,7 +503,15 @@ fn action(element: &Element) -> Action {
                     out.inputs.push((name.to_string(), value.to_string()));
                 }
             }
-            "conditions" => collect_conditions(child, false, &mut out.conditions),
+            "conditions" => {
+                collect_conditions(child, false, &mut out.conditions);
+                out.when = cond_of_children(child);
+            }
+            "cp" => {
+                if let (Some(name), Some(value)) = (child.attribute("name"), number(child.attribute("value"))) {
+                    out.controls.push((name.to_string(), value));
+                }
+            }
             _ => {}
         }
     }
@@ -410,6 +535,29 @@ fn collect_conditions(element: &Element, negated: bool, out: &mut Vec<Condition>
             "not" => collect_conditions(child, !negated, out),
             _ => collect_conditions(child, negated, out),
         }
+    }
+}
+
+/// The condition an element's children make, combined with `and`.
+fn cond_of_children(element: &Element) -> Option<Cond> {
+    let mut parts: Vec<Cond> = element.children.iter().filter_map(cond_of).collect();
+    match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some(Cond::All(parts)),
+    }
+}
+
+fn cond_of(element: &Element) -> Option<Cond> {
+    match element.name.as_str() {
+        "input" => Some(Cond::Input {
+            input: element.attribute("name")?.to_string(),
+            value: element.attribute("value")?.to_string(),
+        }),
+        "and" => Some(Cond::All(element.children.iter().filter_map(cond_of).collect())),
+        "or" => Some(Cond::Any(element.children.iter().filter_map(cond_of).collect())),
+        "not" => cond_of_children(element).map(|c| Cond::Not(Box::new(c))),
+        _ => cond_of_children(element),
     }
 }
 
@@ -515,6 +663,55 @@ mod tests {
             crit.inputs,
             vec![("OverlayActionType".into(), "Crit".into())]
         );
+    }
+
+    /// A made-up table with inputs and conditional network groups.
+    const CHOOSER: &str = "<?xml version=\"1.0\"?>
+<aam>
+  <inputs>
+    <input name=\"Weapon\"><value name=\"None\" /><value name=\"Saber\" /><value name=\"Pistol\" /></input>
+  </inputs>
+  <networks>
+    <symbolic name=\"by_weapon\" switchType=\"overlay\">
+      <literal fqn=\"saber.mph\"><conditions><input name=\"Weapon\" value=\"Saber\" /></conditions></literal>
+      <literal fqn=\"ranged.mph\"><conditions><or><input name=\"Weapon\" value=\"Pistol\" /><input name=\"Weapon\" value=\"Rifle\" /></or></conditions></literal>
+      <literal fqn=\"other.mph\"><conditions><not><input name=\"Weapon\" value=\"None\" /></not></conditions></literal>
+    </symbolic>
+  </networks>
+  <actions>
+    <action name=\"Parry\" actionProvider=\"by_weapon\">
+      <conditions><and><input name=\"Weapon\" value=\"Saber\" /><not><input name=\"BrainState\" value=\"Dead\" /></not></and></conditions>
+      <sa path=\"A|Parry\" />
+    </action>
+  </actions>
+</aam>";
+
+    #[test]
+    fn picks_networks_and_actions_by_their_conditions() {
+        let t = read(CHOOSER.as_bytes()).unwrap();
+        assert_eq!(t.input_index("weapon", "Pistol"), Some(3));
+        assert_eq!(t.input_index("Weapon", "Rifle"), None);
+        let group = &t.symbolics[0];
+        assert_eq!(group.switch_type.as_deref(), Some("overlay"));
+        let with = |weapon: &'static str| move |input: &str| (input == "Weapon").then(|| weapon.to_string());
+        assert_eq!(t.network_for("BY_WEAPON", &with("Saber")), Some("saber.mph"));
+        assert_eq!(t.network_for("by_weapon", &with("Rifle")), Some("ranged.mph"));
+        assert_eq!(t.network_for("by_weapon", &with("Polearm")), Some("other.mph"));
+        assert_eq!(t.network_for("by_weapon", &with("None")), None);
+        assert_eq!(t.network_for("missing", &with("Saber")), None);
+
+        let parry = t.find("Parry", None).unwrap();
+        let cond = parry.when.as_ref().unwrap();
+        let state = |weapon: &'static str, brain: &'static str| {
+            move |input: &str| match input {
+                "Weapon" => Some(weapon.to_string()),
+                "BrainState" => Some(brain.to_string()),
+                _ => None,
+            }
+        };
+        assert!(cond.holds(&state("Saber", "Lucid")));
+        assert!(!cond.holds(&state("Saber", "Dead")));
+        assert!(!cond.holds(&state("Pistol", "Lucid")));
     }
 
     #[test]

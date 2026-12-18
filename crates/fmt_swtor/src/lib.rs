@@ -63,6 +63,7 @@ pub mod mapnotes;
 pub mod mat;
 pub mod math;
 pub mod mph;
+pub mod mph_graph;
 pub mod palette;
 pub mod qst;
 pub mod rules;

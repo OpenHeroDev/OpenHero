@@ -55,6 +55,30 @@ pub fn table_for_body(install: &tor_vfs::Install, body_type: &str) -> Result<Act
     }
 }
 
+static TABLE_CACHE: std::sync::Mutex<
+    Option<std::collections::HashMap<String, Option<std::sync::Arc<ActionTable>>>>,
+> = std::sync::Mutex::new(None);
+
+/// [`table_for_body`], read once per body type and kept for the run.
+pub fn cached_table_for_body(
+    install: &tor_vfs::Install,
+    body_type: &str,
+) -> Option<std::sync::Arc<ActionTable>> {
+    let key = body_type.trim().to_ascii_lowercase();
+    if let Ok(guard) = TABLE_CACHE.lock()
+        && let Some(hit) = guard.as_ref().and_then(|m| m.get(&key))
+    {
+        return hit.clone();
+    }
+    let table = table_for_body(install, &key).ok().map(std::sync::Arc::new);
+    if let Ok(mut guard) = TABLE_CACHE.lock() {
+        guard
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(key, table.clone());
+    }
+    table
+}
+
 fn merge_tables(base: &mut ActionTable, extra: ActionTable) {
     base.actions.extend(extra.actions);
     for evt in extra.events {
@@ -65,6 +89,16 @@ fn merge_tables(base: &mut ActionTable, extra: ActionTable) {
     for net in extra.networks {
         if !base.networks.contains(&net) {
             base.networks.push(net);
+        }
+    }
+    for group in extra.symbolics {
+        if !base.symbolics.iter().any(|g| g.name == group.name) {
+            base.symbolics.push(group);
+        }
+    }
+    for input in extra.inputs {
+        if !base.inputs.iter().any(|(n, _)| *n == input.0) {
+            base.inputs.push(input);
         }
     }
 }
@@ -164,16 +198,12 @@ pub fn plays(
         .collect()
 }
 
-/// Resolves an action's Morpheme state path (such as
-/// `CombatSaber|Action|Special|Attack|Sp1`) against the `.mph` networks listed
-/// in `table.networks` under `body_folder` (for example
-/// `"/resources/anim/humanoid/bmanew"`). Returns the `.jba` clip names carried
-/// by the matching network's clip chunk, if any network defines that state.
 static NETWORK_CACHE: std::sync::Mutex<
     Option<std::collections::HashMap<String, Option<std::sync::Arc<fmt_swtor::mph::Network>>>>,
 > = std::sync::Mutex::new(None);
 
-fn cached_network(
+/// A network from the install, read once and kept for the run.
+pub fn cached_network(
     install: &tor_vfs::Install,
     path: &str,
 ) -> Option<std::sync::Arc<fmt_swtor::mph::Network>> {
@@ -196,28 +226,198 @@ fn cached_network(
     parsed
 }
 
-pub fn resolve_network_clips(
+/// The character's state that picks an action's copy, its network and its
+/// clip.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActionInputs {
+    /// Named input values, as the action table writes them (`Weapon` =
+    /// `Saber`, `Stance` = `Combat`, `EnemyQuadrant` = `E`).
+    pub values: Vec<(String, String)>,
+    /// Control parameters given as numbers (`ImpactDirection` = `-90`).
+    pub controls: Vec<(String, f32)>,
+}
+
+impl ActionInputs {
+    /// Sets the named input `input` to `value`, replacing any earlier value.
+    pub fn set(&mut self, input: &str, value: &str) -> &mut Self {
+        self.values.retain(|(k, _)| !k.eq_ignore_ascii_case(input));
+        self.values.push((input.to_string(), value.to_string()));
+        self
+    }
+
+    /// Sets the control parameter `name` to `value`.
+    pub fn set_control(&mut self, name: &str, value: f32) -> &mut Self {
+        self.controls.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        self.controls.push((name.to_string(), value));
+        self
+    }
+
+    fn value(&self, input: &str) -> Option<String> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(input))
+            .map(|(_, v)| v.clone())
+    }
+}
+
+/// The clip an action plays, as the action table and its network pick it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAction {
+    /// The copy of the action whose conditions held.
+    pub action: Action,
+    /// The clip's name, without `.jba`.
+    pub clip: String,
+    /// The network file that picked it, or `None` for a clip the table
+    /// names outright.
+    pub network: Option<String>,
+}
+
+/// Resolves the action called `name` for a body whose clips live in
+/// `body_folder` (`/resources/anim/humanoid/bmanew`).
+///
+/// 1. The first copy of the action whose conditions hold for `inputs` is
+///    the one used. An action none of whose copies fit (a `Parry` asked of
+///    a body with a gun) plays nothing.
+/// 2. A copy that names its clip plays that clip.
+/// 3. Otherwise its `actionProvider` names a group of networks, and the
+///    first network of the group whose conditions hold is the one used.
+/// 4. The inputs the action sets (`OverlayActionType` = `Crit`) and its
+///    control parameters (`SaberLockDisposition` = `0.6`) are laid over
+///    `inputs`, and the network's graph is walked from the action's state to
+///    one clip. An action that sends a request instead of naming a state
+///    (the damage overlays) starts from the network's top state machine's
+///    second state, the one the request moves to from its idle state
+///    (inferred from the overlay network, whose first state is empty).
+pub fn resolve_action(
     install: &tor_vfs::Install,
     body_folder: &str,
     table: &ActionTable,
-    state: &str,
-) -> Vec<String> {
-    let folder = body_folder.trim_end_matches('/');
-    let wanted = state.trim();
-    if wanted.is_empty() {
-        return Vec::new();
+    name: &str,
+    inputs: &ActionInputs,
+    pick: &mut dyn FnMut(&[f32]) -> usize,
+) -> Result<ResolvedAction, String> {
+    let base = |input: &str| inputs.value(input);
+    let action = table
+        .all(name)
+        .find(|a| a.when.as_ref().is_none_or(|c| c.holds(&base)))
+        .ok_or_else(|| format!("no copy of action {name} fits these inputs"))?
+        .clone();
+    if let Some(clip) = &action.clip {
+        return Ok(ResolvedAction {
+            clip: clip.clone(),
+            action,
+            network: None,
+        });
     }
-    for net in &table.networks {
-        let file = net.replace('\\', "/").to_ascii_lowercase();
-        let path = format!("{folder}/{file}");
-        let Some(parsed) = cached_network(install, &path) else {
-            continue;
-        };
-        if parsed.has_state(wanted) {
-            return parsed.clips.iter().map(|c| c.name.clone()).collect();
+    let value_of = |input: &str| {
+        action
+            .inputs
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(input))
+            .map(|(_, v)| v.clone())
+            .or_else(|| inputs.value(input))
+    };
+    let fqn = table
+        .network_for(&action.provider, &value_of)
+        .ok_or_else(|| format!("provider {} has no network for these inputs", action.provider))?
+        .to_string();
+    let path = format!(
+        "{}/{}",
+        body_folder.trim_end_matches('/'),
+        fqn.replace('\\', "/").to_ascii_lowercase()
+    );
+    let network =
+        cached_network(install, &path).ok_or_else(|| format!("{path}: not read"))?;
+    let control = |cp: &str| -> Option<f32> {
+        if let Some(input) = cp.strip_prefix("input_") {
+            let value = value_of(input)?;
+            return table.input_index(input, &value).map(|i| i as f32);
         }
+        action
+            .controls
+            .iter()
+            .chain(inputs.controls.iter())
+            .find(|(k, _)| k.eq_ignore_ascii_case(cp))
+            .map(|(_, v)| *v)
+    };
+    let clip = match (&action.state, &action.request) {
+        (Some(state), _) => network
+            .state_clip(state, &control, pick)
+            .map_err(|e| format!("{path} {state}: {e:?}"))?,
+        (None, Some(_)) => {
+            let graph = network
+                .graph
+                .as_ref()
+                .ok_or_else(|| format!("{path}: no graph"))?;
+            let start = graph
+                .nodes
+                .iter()
+                .find_map(|n| match n {
+                    fmt_swtor::mph_graph::Node::StateMachine { children, .. } => {
+                        children.get(1).copied()
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| format!("{path}: no state for a request"))?;
+            network
+                .node_clip(start, &control, pick)
+                .map_err(|e| format!("{path} request: {e:?}"))?
+        }
+        (None, None) => return Err(format!("action {name} names no clip, state or request")),
+    };
+    Ok(ResolvedAction {
+        action,
+        clip,
+        network: Some(fqn),
+    })
+}
+
+/// Every clip the action called `name` could play for a body whose inputs
+/// are `inputs`, for any attacker side, height or stroke: a table clip, or
+/// every clip its network state can reach.
+pub fn action_clips(
+    install: &tor_vfs::Install,
+    body_folder: &str,
+    table: &ActionTable,
+    name: &str,
+    inputs: &ActionInputs,
+) -> Vec<String> {
+    let base = |input: &str| inputs.value(input);
+    let Some(action) = table
+        .all(name)
+        .find(|a| a.when.as_ref().is_none_or(|c| c.holds(&base)))
+    else {
+        return Vec::new();
+    };
+    if let Some(clip) = &action.clip {
+        return vec![clip.clone()];
     }
-    Vec::new()
+    let value_of = |input: &str| {
+        action
+            .inputs
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(input))
+            .map(|(_, v)| v.clone())
+            .or_else(|| inputs.value(input))
+    };
+    let Some(fqn) = table.network_for(&action.provider, &value_of) else {
+        return Vec::new();
+    };
+    let path = format!(
+        "{}/{}",
+        body_folder.trim_end_matches('/'),
+        fqn.replace('\\', "/").to_ascii_lowercase()
+    );
+    let Some(network) = cached_network(install, &path) else {
+        return Vec::new();
+    };
+    match &action.state {
+        Some(state) => network.state_clips(state),
+        None => network.records.clone(),
+    }
 }
 
 /// Joins a script's actions to the table's entries.
