@@ -469,6 +469,7 @@ pub(crate) fn teleport(world: &mut World, marker: &Marker) {
         let facing = nose.x.atan2(-nose.z).rem_euclid(std::f32::consts::TAU);
         game.facing = facing;
         game.body_yaw = facing;
+        game.loco_bearing = 0.0;
         game.rig.yaw = facing;
     }
     let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);

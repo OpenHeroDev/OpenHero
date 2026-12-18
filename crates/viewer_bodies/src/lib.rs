@@ -4428,10 +4428,6 @@ pub fn body_type_set(
     let run = pick(&["mv_run_forward", "run"], &walk);
     let walk_back = pick(&["mv_walk_back", "walk_back"], &walk);
     let run_back = pick(&["mv_run_back", "run_back"], &run);
-    let strafe_left = strafe_clip(&walk, 90.0, -12.0);
-    let strafe_right = strafe_clip(&walk, -90.0, 12.0);
-    let run_strafe_left = strafe_clip(&run, 90.0, -12.0);
-    let run_strafe_right = strafe_clip(&run, -90.0, 12.0);
     let idle_bone = viewer::model::match_bones(&skeleton, &idle);
     let walk_bone = viewer::model::match_bones(&skeleton, &walk);
     let run_bone = viewer::model::match_bones(&skeleton, &run);
@@ -4457,19 +4453,11 @@ pub fn body_type_set(
         run: std::sync::Arc::new(run),
         walk_back: std::sync::Arc::new(walk_back),
         run_back: std::sync::Arc::new(run_back),
-        strafe_left: std::sync::Arc::new(strafe_left),
-        strafe_right: std::sync::Arc::new(strafe_right),
-        run_strafe_left: std::sync::Arc::new(run_strafe_left),
-        run_strafe_right: std::sync::Arc::new(run_strafe_right),
         idle_bone,
-        walk_bone: walk_bone.clone(),
-        run_bone: run_bone.clone(),
+        walk_bone,
+        run_bone,
         walk_back_bone,
         run_back_bone,
-        strafe_left_bone: walk_bone.clone(),
-        strafe_right_bone: walk_bone.clone(),
-        run_strafe_left_bone: run_bone.clone(),
-        run_strafe_right_bone: run_bone,
         rest_joint_transforms,
         base_inverse_binds,
     })
@@ -4479,9 +4467,8 @@ pub fn body_type_set(
 /// another.
 pub const MANNEQUIN_SKELETON: &str = swtor_world::clips::SKELETON;
 
-/// The clip a moving body plays. `StrafeLeft` and its three siblings are
-/// synthesized from the walk and run clips; the install has no side-step
-/// clip of its own.
+/// The clip a moving body plays. Sideways and diagonal movement rotate the
+/// lower body by the locomotion bearing and play the forward or backward clip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Gait {
     #[default]
@@ -4490,23 +4477,15 @@ pub enum Gait {
     Run,
     WalkBack,
     RunBack,
-    StrafeLeft,
-    StrafeRight,
-    RunStrafeLeft,
-    RunStrafeRight,
 }
 
 /// The gaits in the order the locomotion weights use.
-pub const GAITS: [Gait; 9] = [
+pub const GAITS: [Gait; 5] = [
     Gait::Idle,
     Gait::Walk,
     Gait::Run,
     Gait::WalkBack,
     Gait::RunBack,
-    Gait::StrafeLeft,
-    Gait::StrafeRight,
-    Gait::RunStrafeLeft,
-    Gait::RunStrafeRight,
 ];
 
 impl Gait {
@@ -4516,13 +4495,13 @@ impl Gait {
 }
 
 /// Only the idle has weight when nothing moves.
-pub fn idle_weights() -> [f32; 9] {
-    let mut weights = [0.0; 9];
+pub fn idle_weights() -> [f32; 5] {
+    let mut weights = [0.0; 5];
     weights[Gait::Idle.index()] = 1.0;
     weights
 }
 
-pub fn normalize_weights(weights: &mut [f32; 9]) {
+pub fn normalize_weights(weights: &mut [f32; 5]) {
     let sum: f32 = weights.iter().sum();
     if sum > 1e-6 {
         for weight in weights.iter_mut() {
@@ -4533,32 +4512,24 @@ pub fn normalize_weights(weights: &mut [f32; 9]) {
     }
 }
 
-/// A Morpheme-style 2D blend over the movement direction, with the sprint
-/// toggle blending the walk clips into the run clips. The four direction
-/// weights are the lobes of the angle, so a diagonal moves half forward and
-/// half sideways, and the pose turns half way with it.
-pub fn locomotion_weights(movement: (f32, f32), facing: f32, sprinting: bool) -> [f32; 9] {
-    use std::f32::consts::TAU;
-    let mut weights = [0.0; 9];
+/// Picks the locomotion clip from the movement bearing relative to `facing`
+/// using SWTOR's `95°` forward-vs-backpedal threshold and the sprint toggle.
+pub fn locomotion_weights(movement: (f32, f32), facing: f32, sprinting: bool) -> [f32; 5] {
+    use std::f32::consts::{PI, TAU};
+    let mut weights = [0.0; 5];
     if movement == (0.0, 0.0) {
         weights[Gait::Idle.index()] = 1.0;
         return weights;
     }
-    let off = (movement.0.atan2(movement.1) - facing).rem_euclid(TAU);
-    let (sin, cos) = off.sin_cos();
-    let (forward, back) = (cos.max(0.0), (-cos).max(0.0));
-    let (right, left) = (sin.max(0.0), (-sin).max(0.0));
-    let sum = (forward + back + left + right).max(1e-6);
-    let run = if sprinting { 1.0 } else { 0.0 };
-    let walk = 1.0 - run;
-    weights[Gait::Walk.index()] = forward / sum * walk;
-    weights[Gait::Run.index()] = forward / sum * run;
-    weights[Gait::WalkBack.index()] = back / sum * walk;
-    weights[Gait::RunBack.index()] = back / sum * run;
-    weights[Gait::StrafeLeft.index()] = left / sum * walk;
-    weights[Gait::StrafeRight.index()] = right / sum * walk;
-    weights[Gait::RunStrafeLeft.index()] = left / sum * run;
-    weights[Gait::RunStrafeRight.index()] = right / sum * run;
+    let rel_deg = ((movement.0.atan2(movement.1) - facing + PI).rem_euclid(TAU) - PI).to_degrees();
+    let is_fwd = !play::steer::bearing_is_backpedal(rel_deg);
+    let gait = match (is_fwd, sprinting) {
+        (true, false) => Gait::Walk,
+        (true, true) => Gait::Run,
+        (false, false) => Gait::WalkBack,
+        (false, true) => Gait::RunBack,
+    };
+    weights[gait.index()] = 1.0;
     weights
 }
 
@@ -4581,19 +4552,11 @@ pub struct AnimationSet {
     pub run: std::sync::Arc<fmt_swtor::jba::Jba>,
     pub walk_back: std::sync::Arc<fmt_swtor::jba::Jba>,
     pub run_back: std::sync::Arc<fmt_swtor::jba::Jba>,
-    pub strafe_left: std::sync::Arc<fmt_swtor::jba::Jba>,
-    pub strafe_right: std::sync::Arc<fmt_swtor::jba::Jba>,
-    pub run_strafe_left: std::sync::Arc<fmt_swtor::jba::Jba>,
-    pub run_strafe_right: std::sync::Arc<fmt_swtor::jba::Jba>,
     pub idle_bone: Vec<Option<usize>>,
     pub walk_bone: Vec<Option<usize>>,
     pub run_bone: Vec<Option<usize>>,
     pub walk_back_bone: Vec<Option<usize>>,
     pub run_back_bone: Vec<Option<usize>>,
-    pub strafe_left_bone: Vec<Option<usize>>,
-    pub strafe_right_bone: Vec<Option<usize>>,
-    pub run_strafe_left_bone: Vec<Option<usize>>,
-    pub run_strafe_right_bone: Vec<Option<usize>>,
     /// Rest pose joint transforms from `pose_world(&skeleton, &idle, &idle_bone, 0.0)`.
     pub rest_joint_transforms: Vec<Transform>,
     /// Skeleton inverse bind matrices from `inverse_bindposes(&skeleton)`.
@@ -4608,10 +4571,6 @@ impl AnimationSet {
             Gait::Run => (&self.run, &self.run_bone),
             Gait::WalkBack => (&self.walk_back, &self.walk_back_bone),
             Gait::RunBack => (&self.run_back, &self.run_back_bone),
-            Gait::StrafeLeft => (&self.strafe_left, &self.strafe_left_bone),
-            Gait::StrafeRight => (&self.strafe_right, &self.strafe_right_bone),
-            Gait::RunStrafeLeft => (&self.run_strafe_left, &self.run_strafe_left_bone),
-            Gait::RunStrafeRight => (&self.run_strafe_right, &self.run_strafe_right_bone),
         }
     }
 }
@@ -5014,7 +4973,7 @@ pub struct SkinnedBody {
     /// The spawner it stands for, when it is an area NPC.
     pub spawner: Option<String>,
     /// The blend weights, in [`GAITS`] order. NPCs hold the idle at 1.
-    pub weights: [f32; 9],
+    pub weights: [f32; 5],
     /// Progress through the blended cycle, 0 to 1. The clips are sampled at
     /// this same fraction of their own length, so their feet stay in step
     /// while their lengths differ.
@@ -5425,7 +5384,9 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 
 /// The yaw the player's chest wants, relative to the direction the body
 /// faces, as a Bevy turn about +Y. The action camera's soft target wins,
-/// then the classic camera's tab target, then the camera's own yaw.
+/// then the classic camera's tab target, then the camera's own yaw in
+/// Action mode, or `g.facing` when `strafe_body_turn` is disabled so the
+/// spine counter-twists forward.
 pub fn aim_twist(g: &Game) -> f32 {
     let Some(me) = g.world.unit(PLAYER) else {
         return 0.0;
@@ -5434,6 +5395,7 @@ pub fn aim_twist(g: &Game) -> f32 {
     let want = match target.and_then(|t| g.world.unit(t)) {
         Some(u) => targeting::face_yaw(me.position.map(|v| v as f32), u.position.map(|v| v as f32)),
         None if g.rig.mode == Mode::Action => g.rig.yaw,
+        None if viewer::tune::Movement::current().strafe_body_turn <= 0.5 => g.facing,
         None => return 0.0,
     };
     aim_offset(want, g.body_yaw)
@@ -5592,7 +5554,7 @@ pub fn world_from_transforms(places: &[Transform]) -> Vec<fmt_swtor::gr2::Mat4> 
 /// lengths stay exact through every gait transition.
 pub fn pose_blended_local(
     set: &AnimationSet,
-    weights: &[f32; 9],
+    weights: &[f32; 5],
     phase: f32,
 ) -> Vec<viewer::model::LocalBone> {
     let mut scratch = viewer::model::PoseScratch::default();
@@ -5604,7 +5566,7 @@ pub fn pose_blended_local(
 /// zero heap allocations once `scratch` is warmed.
 pub fn pose_blended_local_into(
     set: &AnimationSet,
-    weights: &[f32; 9],
+    weights: &[f32; 5],
     phase: f32,
     scratch: &mut viewer::model::PoseScratch,
 ) {
@@ -5769,7 +5731,7 @@ pub fn attach_drivers(
 type PosedBody = (
     usize,
     bool,
-    [u32; 9],
+    [u32; 5],
     u32,
     u32,
     Vec<Transform>,
@@ -6044,10 +6006,9 @@ pub fn animate_skinned_bodies(
         };
         let skip_visual_pose = !on_screen || sim_idle_far || rate_throttled;
         let target = if player && !in_cutscene {
-            // Against the drawn body's yaw: in the classic camera the body
-            // turns to the way it moves, so it runs straight ahead (or backs
-            // straight away) rather than side-stepping.
-            locomotion_weights(game.movement, game.body_yaw, !game.walking)
+            // Compare movement against steering `facing` (not lagging `body_yaw`)
+            // so turning into or out of a strafe never flashes `RunBack`.
+            locomotion_weights(game.movement, game.facing, !game.walking)
         } else if npc_moving && !in_cutscene {
             // An NPC faces where it goes, so it walks or runs straight ahead.
             locomotion_weights((0.0, 1.0), 0.0, !npc_walking)
@@ -6276,8 +6237,8 @@ pub fn animate_skinned_bodies(
                     ..Default::default()
                 }
             };
-            // The drawn body's yaw, so a turn in place follows what is seen.
-            let facing = player.then_some(game.body_yaw);
+            // Steering facing, so releasing a strafe key never fires TurnLeft/TurnRight.
+            let facing = player.then_some(game.facing);
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
             // Emit clip-event combat and landing sounds from full/upper layers.
             let notes = d.drain_layer_events(&mut bank, install, &body.set);
@@ -6300,15 +6261,18 @@ pub fn animate_skinned_bodies(
                 && !d.driver.dead()
                 && d.pose.as_ref().is_none_or(|p| p.full.is_none())
             {
-                let role = if motion.running {
-                    swtor_world::clipset::Role::RunForward
-                } else {
-                    swtor_world::clipset::Role::WalkForward
+                let backing =
+                    target[Gait::WalkBack.index()] + target[Gait::RunBack.index()] > 0.5;
+                let (role, fallback) = match (backing, motion.running) {
+                    (false, true) => (swtor_world::clipset::Role::RunForward, "mv_run_forward"),
+                    (false, false) => (swtor_world::clipset::Role::WalkForward, "mv_walk_forward"),
+                    (true, true) => (swtor_world::clipset::Role::RunBack, "mv_run_back"),
+                    (true, false) => (swtor_world::clipset::Role::WalkBack, "mv_walk_back"),
                 };
                 let clip_name = d
                     .sets()
                     .clip(d.driver.stance(), role)
-                    .unwrap_or("mv_run_forward");
+                    .unwrap_or(fallback);
                 let loaded = bank.clip(install, &body.set.folder, &body.set.skeleton, clip_name);
                 let clip_len = loaded.as_ref().map_or(0.8, |l| l.clip.length.max(0.1));
                 let cur_t = body.phase * clip_len;
@@ -6994,20 +6958,12 @@ pub fn load_animations(
         walk: walk.clone(),
         run: walk.clone(),
         walk_back: walk.clone(),
-        run_back: walk.clone(),
-        strafe_left: walk.clone(),
-        strafe_right: walk.clone(),
-        run_strafe_left: walk.clone(),
-        run_strafe_right: walk,
+        run_back: walk,
         idle_bone,
         walk_bone: walk_bone.clone(),
         run_bone: walk_bone.clone(),
         walk_back_bone: walk_bone.clone(),
-        run_back_bone: walk_bone.clone(),
-        strafe_left_bone: walk_bone.clone(),
-        strafe_right_bone: walk_bone.clone(),
-        run_strafe_left_bone: walk_bone.clone(),
-        run_strafe_right_bone: walk_bone,
+        run_back_bone: walk_bone,
         rest_joint_transforms,
         base_inverse_binds,
     });
@@ -7513,37 +7469,6 @@ pub fn uses_walk_clip(moving: bool, id: Option<EntityId>) -> bool {
     moving && id == Some(PLAYER)
 }
 
-/// A side-step made from a forward clip: the pelvis is yawed a quarter turn
-/// so its leg swing runs across the body, while the torso (a sibling of the
-/// pelvis under `Root`) keeps facing forward. The root sways sideways over
-/// the cycle. `side` is the pelvis yaw in degrees; `sway` is the root's
-/// sideways travel in clip units, where a hundred is about a metre.
-pub fn strafe_clip(walk: &fmt_swtor::jba::Jba, side: f32, sway: f32) -> fmt_swtor::jba::Jba {
-    use fmt_swtor::math::{Quat, V3};
-    let mut clip = walk.clone();
-    let yaw = Quat::from_axis_degrees(V3::Z, side);
-    let pelvis = clip
-        .bones
-        .iter()
-        .position(|bone| bone.name.as_deref() == Some("Pelvis"));
-    let root = clip
-        .bones
-        .iter()
-        .position(|bone| bone.name.as_deref() == Some("Root"));
-    let Some(pelvis) = pelvis else {
-        return clip;
-    };
-    for frame in 0..clip.frames {
-        let turn = clip.bones[pelvis].rotations[frame];
-        clip.bones[pelvis].rotations[frame] = (yaw * turn).normalized();
-        if let Some(root) = root {
-            let phase = frame as f32 / clip.frames.max(1) as f32 * std::f32::consts::TAU;
-            clip.bones[root].translations[frame].x += sway * phase.sin();
-        }
-    }
-    clip
-}
-
 /// Pose every animated body. The player switches to the walk clip while the
 /// sim is moving; the demo mannequin and area NPCs stay idle.
 pub fn posed_mannequin(
@@ -7772,7 +7697,7 @@ mod tests {
 mod gait_tests {
     use super::*;
 
-    fn weight(weights: [f32; 9], gait: Gait) -> f32 {
+    fn weight(weights: [f32; 5], gait: Gait) -> f32 {
         weights[gait.index()]
     }
 
@@ -7793,22 +7718,20 @@ mod gait_tests {
 
     #[test]
     fn sides_and_diagonals_blend() {
-        // Facing +y, moving +x is to the right, and -x is to the left.
+        // Strafes (±90°) and forward diagonals (±45°) use the forward walk/run clip.
         let right = locomotion_weights((1.0, 0.0), 0.0, false);
-        assert!((weight(right, Gait::StrafeRight) - 1.0).abs() < 1e-5);
+        assert!((weight(right, Gait::Walk) - 1.0).abs() < 1e-5);
         let left = locomotion_weights((-1.0, 0.0), 0.0, false);
-        assert!((weight(left, Gait::StrafeLeft) - 1.0).abs() < 1e-5);
-        // Facing +x, moving +y is to the player's left.
+        assert!((weight(left, Gait::Walk) - 1.0).abs() < 1e-5);
         let left = locomotion_weights((0.0, 1.0), std::f32::consts::FRAC_PI_2, false);
-        assert!((weight(left, Gait::StrafeLeft) - 1.0).abs() < 1e-5);
-        // A diagonal is half forward and half sideways.
-        let diagonal = locomotion_weights((1.0, 1.0), 0.0, false);
-        assert!((weight(diagonal, Gait::Walk) - 0.5).abs() < 1e-5);
-        assert!((weight(diagonal, Gait::StrafeRight) - 0.5).abs() < 1e-5);
-        assert!((diagonal.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-        let diagonal = locomotion_weights((1.0, 1.0), 0.0, true);
-        assert!((weight(diagonal, Gait::Run) - 0.5).abs() < 1e-5);
-        assert!((weight(diagonal, Gait::RunStrafeRight) - 0.5).abs() < 1e-5);
+        assert!((weight(left, Gait::Walk) - 1.0).abs() < 1e-5);
+        let fwd_diag = locomotion_weights((1.0, 1.0), 0.0, true);
+        assert!((weight(fwd_diag, Gait::Run) - 1.0).abs() < 1e-5);
+        // Back diagonals (±135°) exceed the 95° threshold and backpedal.
+        let back_diag = locomotion_weights((1.0, -1.0), 0.0, false);
+        assert!((weight(back_diag, Gait::WalkBack) - 1.0).abs() < 1e-5);
+        let back_diag_run = locomotion_weights((-1.0, -1.0), 0.0, true);
+        assert!((weight(back_diag_run, Gait::RunBack) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -7970,31 +7893,6 @@ mod gait_tests {
         head_look_transforms(&skeleton, &mut places, 0.5, 0.0);
         let fwd = places[1].rotation * Vec3::Z;
         assert!((fwd.x.atan2(fwd.z) - 0.5).abs() < 1e-3, "fwd={fwd:?}");
-    }
-
-    #[test]
-    fn a_strafe_yaws_the_lower_body_and_sways_the_root() {
-        use fmt_swtor::jba::{BoneKeys, Jba};
-        use fmt_swtor::math::{Quat, V3};
-        let bone = |name: &str| BoneKeys {
-            name: Some(name.into()),
-            decoding: Default::default(),
-            rotations: vec![Quat::IDENTITY; 3],
-            translations: vec![V3::ZERO; 3],
-            moves: false,
-        };
-        let walk = Jba {
-            length: 2.0 / 30.0,
-            fps: 30.0,
-            frames: 3,
-            bones: vec![bone("Root"), bone("Pelvis")],
-            root_motion: Default::default(),
-        };
-        let strafe = strafe_clip(&walk, 90.0, 12.0);
-        assert!(strafe.bones[1].rotations[0].same_turn(Quat::from_axis_degrees(V3::Z, 90.0), 1e-4));
-        assert_eq!(strafe.bones[0].translations[0].x, 0.0);
-        let expected = 12.0 * (std::f32::consts::TAU / 3.0).sin();
-        assert!((strafe.bones[0].translations[1].x - expected).abs() < 1e-3);
     }
 }
 
@@ -8530,20 +8428,12 @@ mod m3_tests {
             walk: walk.clone(),
             run: walk.clone(),
             walk_back: walk.clone(),
-            run_back: walk.clone(),
-            strafe_left: walk.clone(),
-            strafe_right: walk.clone(),
-            run_strafe_left: walk.clone(),
-            run_strafe_right: walk,
+            run_back: walk,
             idle_bone,
             walk_bone: walk_bone.clone(),
             run_bone: walk_bone.clone(),
             walk_back_bone: walk_bone.clone(),
-            run_back_bone: walk_bone.clone(),
-            strafe_left_bone: walk_bone.clone(),
-            strafe_right_bone: walk_bone.clone(),
-            run_strafe_left_bone: walk_bone.clone(),
-            run_strafe_right_bone: walk_bone,
+            run_back_bone: walk_bone,
             rest_joint_transforms,
             base_inverse_binds,
         })
@@ -8719,7 +8609,7 @@ mod m3_tests {
     fn pose_scratch_and_driven_apply_parity_and_zero_alloc() {
         let skeleton = make_skeleton_20();
         let set = make_animation_set(skeleton);
-        let weights = [0.6, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let weights = [0.6, 0.4, 0.0, 0.0, 0.0];
         let phase = 0.37;
         let aim = 0.28;
         let look_at = Some((0.22, -0.1));
@@ -9039,23 +8929,27 @@ mod m1_tests {
             walk: walk.clone(),
             run: walk.clone(),
             walk_back: walk.clone(),
-            run_back: walk.clone(),
-            strafe_left: walk.clone(),
-            strafe_right: walk.clone(),
-            run_strafe_left: walk.clone(),
-            run_strafe_right: walk,
+            run_back: walk,
             idle_bone,
             walk_bone: walk_bone.clone(),
             run_bone: walk_bone.clone(),
             walk_back_bone: walk_bone.clone(),
-            run_back_bone: walk_bone.clone(),
-            strafe_left_bone: walk_bone.clone(),
-            strafe_right_bone: walk_bone.clone(),
-            run_strafe_left_bone: walk_bone.clone(),
-            run_strafe_right_bone: walk_bone,
+            run_back_bone: walk_bone,
             rest_joint_transforms,
             base_inverse_binds,
         })
+    }
+
+    #[test]
+    fn aim_twist_counter_rotates_in_action_mode() {
+        let mut g = make_test_game();
+        g.world = sim::demo::demo_world().0;
+        g.facing = 0.4;
+        g.loco_bearing = 0.8;
+        g.body_yaw = g.facing + g.loco_bearing;
+        g.rig.mode = play::camera::Mode::Action;
+        g.rig.yaw = g.facing;
+        assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
     }
 
     fn make_test_game() -> Game {
@@ -9106,6 +9000,7 @@ mod m1_tests {
             mouse_run: false,
             zoom_target: 4.0,
             body_yaw: 0.0,
+            loco_bearing: 0.0,
             npcs: vec![],
             foe_names: Default::default(),
             overlay_requests: vec![],

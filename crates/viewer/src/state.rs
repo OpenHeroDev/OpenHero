@@ -124,6 +124,10 @@ pub struct Game {
     /// classic camera it turns toward the way the body moves, as SWTOR's
     /// does, while `facing` stays the steering direction.
     pub body_yaw: f32,
+    /// Signed locomotion bearing offset from `facing` in radians (within
+    /// `±95°`). Kept as a signed scalar so strafe reversals sweep smoothly
+    /// through `0°` and `body_yaw = (facing + loco_bearing).rem_euclid(TAU)`.
+    pub loco_bearing: f32,
     /// NPC anchors read from the area's spawners.
     pub npcs: Vec<Npc>,
     /// What each dressed practice foe is called on the target frame, from

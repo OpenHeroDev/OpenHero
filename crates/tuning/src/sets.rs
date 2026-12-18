@@ -203,11 +203,12 @@ crate::tunables! {
         smart_camera: f32 = 1.0,
         /// 1: in the classic camera the body turns to the way it moves, as
         /// SWTOR's does (a strafe runs sideways, a back-diagonal backs away).
-        /// 0: the body keeps the facing and the side-steps synthesized from
-        /// the walk play instead.
+        /// 0 (and the Action camera): the lower body clamps its bearing to
+        /// `aim_limit_degrees` and the spine counter-twists forward.
         strafe_body_turn: f32 = 1.0,
-        /// How fast the body turns to the way it moves, as a rate a second.
-        body_turn_rate: f32 = 12.0,
+        /// How fast the locomotion bearing ramps toward its target, in degrees
+        /// a second (matches SWTOR's 700 deg/s linear ramp).
+        body_turn_rate: f32 = 700.0,
         /// Upward speed a jump leaves the feet with, in metres a second.
         jump_speed: f32 = 10.5,
         /// Gravity, in metres a second squared (`-2.5` world units/s^2).

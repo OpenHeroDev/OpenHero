@@ -579,21 +579,21 @@ pub fn world_from_transforms_into(places: &[Transform], out: &mut Vec<Mat4>) {
     }
 }
 
-/// Normalizes a 9-gait locomotion weight array so its positive entries sum to 1.
-pub fn normalize_weights(weights: &mut [f32; 9]) {
+/// Normalizes a 5-gait locomotion weight array so its positive entries sum to 1.
+pub fn normalize_weights(weights: &mut [f32; 5]) {
     let sum: f32 = weights.iter().copied().sum();
     if sum > 1e-5 {
         for weight in weights.iter_mut() {
             *weight /= sum;
         }
     } else {
-        *weights = [0.0; 9];
+        *weights = [0.0; 5];
         weights[0] = 1.0;
     }
 }
 
 /// Eases `weights` toward `target` over `dt` seconds using `LOCOMOTION_EASE`.
-pub fn ease_weights(weights: &mut [f32; 9], target: [f32; 9], dt: f32) {
+pub fn ease_weights(weights: &mut [f32; 5], target: [f32; 5], dt: f32) {
     let k = 1.0 - (-dt.max(0.0) / LOCOMOTION_EASE).exp();
     for (weight, goal) in weights.iter_mut().zip(target) {
         *weight += (goal - *weight) * k;

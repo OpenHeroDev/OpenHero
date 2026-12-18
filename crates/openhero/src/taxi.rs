@@ -1003,6 +1003,7 @@ pub(crate) fn fly(
     let nose = Vec3::new(ride.yaw.sin(), 0.0, ride.yaw.cos());
     game.facing = nose.x.atan2(-nose.z).rem_euclid(std::f32::consts::TAU);
     game.body_yaw = game.facing;
+    game.loco_bearing = 0.0;
     // The camera swings round behind the speeder unless the player is
     // holding it.
     if !game.orbit {
