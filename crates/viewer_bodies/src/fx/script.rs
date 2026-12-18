@@ -477,27 +477,40 @@ fn apply(
                 }
             }
             Output::Action(i) => {
-                // A caster animation goes to the caster's body. An action on
-                // the target and an overlay reaction carry no clips; the
-                // target's reactions come from the fight's hit.
+                // A caster animation goes to the caster's body, with the
+                // clips the action table names for it. Any other action, an
+                // overlay or one on the target, goes to that body, which
+                // picks its clip from its own action table and networks.
                 let a = &script.actions[i];
                 let choices = r.plan.action_clips.get(i).cloned().unwrap_or_default();
                 if log_on() {
                     println!(
-                        "script {} {why}: step {} action {:?} {} ({} clip choices)",
+                        "script {} {why}: step {} action {:?} {}{} ({} clip choices)",
                         r.plan.name,
                         a.step,
                         a.who,
                         a.action,
+                        if a.overlay { " (overlay)" } else { "" },
                         choices.len()
                     );
                 }
-                if !choices.is_empty() {
+                use fmt_swtor::gom::epp::Who;
+                if a.who == Who::Caster && !a.overlay {
                     crate::driven::push_script_action(crate::driven::ScriptAction {
                         who: r.caster,
                         ability: r.ability,
+                        action: a.action.clone(),
                         choices,
                     });
+                    continue;
+                }
+                match crate::driven::target_action(a, r.caster, r.target, r.ability, r.run.result().0) {
+                    Ok(t) => crate::driven::push_target_action(t),
+                    Err(why_not) => {
+                        if log_on() {
+                            println!("script {} {why}: {} plays nothing: {why_not}", r.plan.name, a.action);
+                        }
+                    }
                 }
             }
         }

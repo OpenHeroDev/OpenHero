@@ -460,34 +460,6 @@ pub fn folder_clips(paths: &str, folder: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Incoming attack direction relative to the defender's facing, using SWTOR's
-/// 45° (front) and 135° (rear) impact quadrant thresholds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImpactQuadrant {
-    Front,
-    Left,
-    Right,
-    Rear,
-}
-
-impl ImpactQuadrant {
-    /// Classifies a relative yaw angle in radians (attacker direction minus
-    /// defender facing, where positive is left and 0 is directly in front).
-    pub fn from_relative_yaw(rad: f32) -> Self {
-        let deg = ((rad.to_degrees() + 180.0).rem_euclid(360.0)) - 180.0;
-        let abs = deg.abs();
-        if abs <= 45.0 {
-            ImpactQuadrant::Front
-        } else if abs >= 135.0 {
-            ImpactQuadrant::Rear
-        } else if deg > 0.0 {
-            ImpactQuadrant::Left
-        } else {
-            ImpactQuadrant::Right
-        }
-    }
-}
-
 /// SWTOR incapacitation and stun clip families (`Damage|Incapacitations`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum IncapKind {
@@ -635,60 +607,6 @@ pub fn incap_clips(kind: IncapKind) -> (&'static str, &'static str, &'static str
     }
 }
 
-/// Returns the `(start, loop, end)` clip names for a paired lightsaber lock.
-/// `side_a` selects fighter A (`a`) versus fighter B (`b`), and `variant`
-/// selects variant 1 or 2. `start` is intentionally empty because SWTOR's
-/// shipping `cb_saber_lock_start_*` files are frozen T-pose stubs; the driver
-/// blends directly into the real `loop` clip and exits via `end`.
-pub fn saber_lock_clips(side_a: bool, variant: u8) -> (String, String, String) {
-    let side = if side_a { "a" } else { "b" };
-    let v = if variant.is_multiple_of(2) { 1 } else { 2 };
-    (
-        String::new(),
-        format!("cb_saber_lock_loop_{side}_right_{v}"),
-        format!("cb_saber_lock_end_{side}_right_{v}"),
-    )
-}
-
-/// Returns weapon block clips for active blocking (`Event::Blocked`) and
-/// shielded hits (`Event::Hit { shielded: true }`).
-pub fn block_clips(weapon: Weapon, crit: bool) -> Vec<String> {
-    let token = match weapon {
-        Weapon::Saber | Weapon::DualSaber | Weapon::Staff => weapon.token(),
-        _ => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    if crit {
-        out.push(format!("cb_{token}_crit_block_right_1"));
-    }
-    out.push(format!("cb_{token}_block_high_right_1"));
-    out.push(format!("cb_{token}_block_low_right_1"));
-    out
-}
-
-/// Returns evade and dodge clips for ranged weapons and unarmed fighters.
-pub fn dodge_clips(weapon: Weapon, left: bool) -> Vec<String> {
-    match weapon {
-        Weapon::Pistol | Weapon::DualPistol => vec![
-            "ev_pistol_dodge_1".to_string(),
-            "ev_dodge_right_1".to_string(),
-        ],
-        Weapon::Cannon => vec![
-            "ev_bfg_dodge_right_1".to_string(),
-            "ev_dodge_right_1".to_string(),
-        ],
-        Weapon::Rifle | Weapon::Unarmed => {
-            let side = if left {
-                "ev_dodge_normal_left"
-            } else {
-                "ev_dodge_normal_right"
-            };
-            vec!["ev_dodge_right_1".to_string(), side.to_string()]
-        }
-        Weapon::Saber | Weapon::DualSaber | Weapon::Staff => vec!["ev_dodge_right_1".to_string()],
-    }
-}
-
 /// Returns cover crouch idle clip for ranged weapons when taking cover.
 pub fn cover_idle_clips(weapon: Weapon) -> Vec<String> {
     match weapon {
@@ -706,69 +624,6 @@ pub fn cover_idle_clips(weapon: Weapon) -> Vec<String> {
         ],
         _ => Vec::new(),
     }
-}
-
-/// The clips a body holding `weapon` may defend with, best first, against
-/// an attack that played `attack` (the attacker's clip, when known).
-///
-/// A blade parries a melee blow (`cb_saber_parry_high_right_1`) and
-/// deflects a blaster bolt (`cb_saber_deflect_high_right_1`). Bare hands
-/// parry melee blows and dodge ranged shots, and gun users dodge incoming
-/// attacks with their weapon's `ev_*_dodge_*` clips.
-pub fn defence_clips(weapon: Weapon, attack: Option<&str>, ranged: bool) -> Vec<String> {
-    defence_clips_with_quadrant(weapon, attack, ranged, None)
-}
-
-/// Like [`defence_clips`], additionally using the defender's [`ImpactQuadrant`]
-/// when the attacker's clip does not name a compass direction.
-pub fn defence_clips_with_quadrant(
-    weapon: Weapon,
-    attack: Option<&str>,
-    ranged: bool,
-    quadrant: Option<ImpactQuadrant>,
-) -> Vec<String> {
-    let token = match weapon {
-        Weapon::Saber | Weapon::DualSaber | Weapon::Staff => weapon.token(),
-        Weapon::Unarmed if !ranged => weapon.token(),
-        _ => {
-            let left = matches!(quadrant, Some(ImpactQuadrant::Left));
-            return dodge_clips(weapon, left);
-        }
-    };
-    let kind = if ranged { "deflect" } else { "parry" };
-    let mut out = Vec::new();
-    let direction = attack
-        .and_then(|clip| {
-            ["north", "south", "east", "west"]
-                .into_iter()
-                .find(|d| clip.contains(&format!("_{d}_")))
-        })
-        .or(match quadrant {
-            Some(ImpactQuadrant::Left) => Some("west"),
-            Some(ImpactQuadrant::Right) => Some("east"),
-            Some(ImpactQuadrant::Rear) => Some("south"),
-            _ => None,
-        });
-    if let Some(d) = direction {
-        out.push(format!("cb_{token}_{kind}_{d}_right"));
-        out.push(format!("cb_{token}_{kind}_{d}_right_1"));
-    }
-    out.push(format!("cb_{token}_{kind}_high_right_1"));
-    out.push(format!("cb_{token}_{kind}_low_right_1"));
-    if !ranged {
-        match weapon {
-            Weapon::Saber => {
-                out.push("cb_knight_saber_parry_1".to_string());
-                out.push("cb_consular_saber_parry_1".to_string());
-                out.push("cb_inquisitor_saber_parry_1".to_string());
-            }
-            Weapon::Staff => {
-                out.push("cb_inquisitor_pole_parry_1".to_string());
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -887,51 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blade_parries_blows_and_deflects_bolts() {
-        assert_eq!(
-            defence_clips(Weapon::Saber, Some("cb_saber_attack_right_3"), false)[0],
-            "cb_saber_parry_high_right_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Staff, Some("cb_rifle_fire_2"), true)[0],
-            "cb_pole_deflect_high_right_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::DualSaber, Some("cb_saber_attack_east_right"), false)[0],
-            "cb_2saber_parry_east_right"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Unarmed, None, false)[0],
-            "cb_unarmed_parry_high_right_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Unarmed, None, true)[0],
-            "ev_dodge_right_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Rifle, None, false)[0],
-            "ev_dodge_right_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Pistol, None, true)[0],
-            "ev_pistol_dodge_1"
-        );
-        assert_eq!(
-            defence_clips(Weapon::Cannon, None, false)[0],
-            "ev_bfg_dodge_right_1"
-        );
-        assert_eq!(
-            block_clips(Weapon::Saber, true)[0],
-            "cb_saber_crit_block_right_1"
-        );
-        assert_eq!(
-            saber_lock_clips(true, 0),
-            (
-                String::new(),
-                "cb_saber_lock_loop_a_right_1".to_string(),
-                "cb_saber_lock_end_a_right_1".to_string(),
-            )
-        );
+    fn incapacitations_name_their_clips() {
         assert_eq!(
             IncapKind::from_action_name("SpecialDamageChoke"),
             Some(IncapKind::Choke)
@@ -943,22 +754,6 @@ mod tests {
                 "dg_incap_shock_loop",
                 "dg_incap_shock_end"
             )
-        );
-        assert_eq!(
-            ImpactQuadrant::from_relative_yaw(0.0),
-            ImpactQuadrant::Front
-        );
-        assert_eq!(
-            ImpactQuadrant::from_relative_yaw(std::f32::consts::FRAC_PI_2),
-            ImpactQuadrant::Left
-        );
-        assert_eq!(
-            ImpactQuadrant::from_relative_yaw(-std::f32::consts::FRAC_PI_2),
-            ImpactQuadrant::Right
-        );
-        assert_eq!(
-            ImpactQuadrant::from_relative_yaw(std::f32::consts::PI),
-            ImpactQuadrant::Rear
         );
     }
 }

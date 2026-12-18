@@ -256,6 +256,30 @@ pub(crate) struct AreaEnemySpec {
     pub(crate) aggro_cm: i32,
     pub(crate) reach_cm: i32,
     pub(crate) dual_wielding: bool,
+    /// The melee weapon the enemy carries, for how it avoids attacks.
+    pub(crate) blade: sim::Blade,
+}
+
+/// The melee weapon a set of weapon meshes holds, for how its holder
+/// avoids attacks. A melee item with a blade colour, or whose model is a
+/// lightsaber, counts as a lightsaber.
+pub(crate) fn blade_of_meshes(weapons: &swtor_world::appearance::WeaponMeshes) -> sim::Blade {
+    match &weapons.melee {
+        Some(path) if weapons.blade.is_some() || path.to_ascii_lowercase().contains("saber") => {
+            sim::Blade::Lightsaber
+        }
+        Some(_) => sim::Blade::Melee,
+        None => sim::Blade::None,
+    }
+}
+
+/// The melee weapon a class's weapon setup holds.
+pub(crate) fn blade_of_class(weapon: swtor_world::arsenal::Weapon) -> sim::Blade {
+    use swtor_world::arsenal::Weapon as W;
+    match weapon {
+        W::Lightsaber | W::DualLightsabers | W::DoubleBladedLightsaber => sim::Blade::Lightsaber,
+        _ => sim::Blade::None,
+    }
 }
 
 /// Placed area NPC entities awaiting hostility check and `Brain::swtor` wiring.
@@ -2128,9 +2152,10 @@ pub(crate) fn ability_script_plans(
 
 /// The clips a caster action can play, in order of preference: the clip the
 /// action table gives it, then the action's own name (often a clip's name
-/// too), then the clips of the network state the table sends it to. Each
-/// carries the table's flags for the action. `weapon` is the action table's
-/// weapon value (`Saber`, `Rifle`).
+/// too). Each carries the table's flags for the action. `weapon` is the
+/// action table's weapon value (`Saber`, `Rifle`). An action that names a
+/// network state instead of a clip is resolved by the body through its own
+/// networks when it plays.
 pub(crate) fn action_choices(
     table: &fmt_swtor::aam::ActionTable,
     action: &str,
@@ -2141,7 +2166,6 @@ pub(crate) fn action_choices(
     let mut names: Vec<String> = Vec::new();
     names.extend(entry.and_then(|e| e.clip.clone()));
     names.push(action.to_string());
-    names.extend(network_action_clips(action));
     let mut out: Vec<swtor_world::appearance_script::ClipChoice> = Vec::new();
     for clip in names {
         if out.iter().any(|c| c.clip == clip) {
@@ -2882,6 +2906,7 @@ pub(crate) fn spawn_enemy(
     unit.level = level;
     unit.own_damage = own_damage(&kit);
     unit.dual_wielding = weapons.dual_wielding();
+    unit.blade = blade_of_meshes(&weapons);
     unit.speed = 12;
     let mut brain = sim::ai::Brain::swtor(
         sim_at,
@@ -3146,6 +3171,7 @@ pub(crate) fn arm_area_enemies(
                 unit.facing_deg = (ahead.x.atan2(-ahead.z).to_degrees().round() as i32).rem_euclid(360);
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
+                unit.blade = spec.blade;
                 unit.stats.armour = spec.fight.armour;
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
@@ -3396,6 +3422,7 @@ fn build_area_enemy_spec(
         aggro_cm,
         reach_cm,
         dual_wielding: weapons.dual_wielding(),
+        blade: blade_of_meshes(&weapons),
     }))
 }
 
@@ -3498,44 +3525,6 @@ pub(crate) fn ability_sound_events(
             }
         }
     }
-    out
-}
-
-/// Clips for an action the table sends to an animation network (see
-/// `data/combat/action_clips.txt`): `SaberSpecial2Attack4` plays
-/// `cb_saber_sp2_attack_right_4` (or the double-bladed saber's copy), and
-/// the settings file names the rest ([verify] until the networks are read).
-pub(crate) fn network_action_clips(action: &str) -> Vec<String> {
-    let mut out = vec![];
-    if let Some(rest) = action.strip_prefix("SaberSpecial")
-        && let Some((special, attack)) = rest.split_once("Attack")
-        && special.chars().all(|c| c.is_ascii_digit())
-        && attack.chars().all(|c| c.is_ascii_digit())
-        && !special.is_empty()
-        && !attack.is_empty()
-    {
-        for weapon in ["saber", "2saber"] {
-            out.push(format!("cb_{weapon}_sp{special}_attack_right_{attack}"));
-        }
-    }
-    static TABLE: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        combat_setting("action_clips.txt")
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let line = line.split('#').next()?.trim();
-                let (action, clip) = line.split_once(char::is_whitespace)?;
-                Some((action.to_string(), clip.trim().to_string()))
-            })
-            .collect()
-    });
-    out.extend(
-        table
-            .iter()
-            .filter(|(a, _)| a == action)
-            .map(|(_, clip)| clip.clone()),
-    );
     out
 }
 
@@ -3819,6 +3808,7 @@ pub(crate) fn arm_player(
     sync_player_gear(g, armory, gear, level);
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.dual_wielding = class.weapon.dual_wielding();
+        me.blade = blade_of_class(class.weapon);
         me.hp = me.max_hp;
         // A Knight's Focus starts empty and is built by attacks, up to 12.
         // A Trooper's energy starts full at 100 and comes back faster the
@@ -3932,19 +3922,20 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install
         let Some((fight, aggro)) = armory.foes.get(record) else {
             continue;
         };
-        let dual_wielding = armory
+        let weapons = armory
             .catalog
             .fields_by_name(install, record)
             .ok()
-            .is_some_and(|fields| {
+            .map(|fields| {
                 viewer::appearance::weapon_meshes_for_record(
                     install,
                     &armory.catalog,
                     &fields,
                     "bmf",
                 )
-                .dual_wielding()
             });
+        let dual_wielding = weapons.as_ref().is_some_and(|w| w.dual_wielding());
+        let blade = weapons.as_ref().map_or(sim::Blade::None, blade_of_meshes);
         let kit = &fight.kit;
         if kit.bar.is_empty() {
             continue;
@@ -3959,6 +3950,7 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install
             u.stats.armour = fight.armour;
             u.own_damage = own_damage(kit);
             u.dual_wielding = dual_wielding;
+            u.blade = blade;
             let mut brain = sim::ai::Brain::swtor(
                 home,
                 kit.bar.clone(),
@@ -4113,6 +4105,7 @@ mod event_pair_tests {
                 aggro_cm: 1200,
                 reach_cm: 500,
                 dual_wielding: false,
+                blade: sim::Blade::None,
             })
         };
         cache.insert(open_key.clone(), make_spec(400_000));
@@ -4152,6 +4145,190 @@ mod script_selection_tests {
         p.gate
             .as_ref()
             .is_none_or(|g| g.open(&g.program.plays(state), Some(result)))
+    }
+
+    /// Traces real abilities from the install through the compiled reaction
+    /// path: the ability's script plans, the script runner with a combat
+    /// result, the routing of each target action, the reaction inputs and
+    /// the network walk to a clip. Every printed line is one reaction that
+    /// would play. Without an install it does nothing.
+    #[test]
+    fn live_reactions_resolve_through_the_networks() {
+        use swtor_world::appearance_script::{Context, EffResult, Output, Run};
+        let Some(root) = tor_vfs::Install::find() else { return };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
+        let table =
+            swtor_world::actions::table(&install, swtor_world::actions::HUMANOID_ACTIONS).unwrap();
+        let folder = "/resources/anim/humanoid/bmanew";
+        let caster = play::EntityId(1);
+        let target = play::EntityId(2);
+        // Every clip note the scripts wait for on a strike: the clip's
+        // start, the weapon's swing and hit on each hand, a shot, the end.
+        let notes = [0u32, 18, 64, 12, 65, 7, 1, 2];
+        let mut seen: std::collections::BTreeMap<(String, i64, String), Vec<String>> =
+            Default::default();
+        let mut pick_first = |_: &[f32]| 0usize;
+        // Slash, and the first abilities of four classes whose scripts ask
+        // the target for a defence.
+        let defence = |a: &str| {
+            ["parry", "deflect", "dodge", "glance", "block"]
+                .iter()
+                .any(|d| a.eq_ignore_ascii_case(d))
+        };
+        let mut traced: Vec<(String, &str)> = vec![("abl.jedi_knight.slash".into(), "Saber")];
+        for (prefix, weapon) in [
+            ("abl.jedi_knight.", "Saber"),
+            ("abl.sith_warrior.", "Saber"),
+            ("abl.smuggler.", "Pistol"),
+            ("abl.agent.", "Rifle"),
+        ] {
+            let found = catalog.names_starting_with(prefix).into_iter().find(|name| {
+                ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon)
+                    .iter()
+                    .any(|p| p.script.actions.iter().any(|a| a.who == fmt_swtor::gom::epp::Who::Target && defence(&a.action)))
+            });
+            if let Some(name) = found {
+                traced.push((name, weapon));
+            }
+        }
+        assert!(traced.len() >= 4, "{traced:?}");
+        for (ability, weapon) in &traced {
+            let ability = ability.as_str();
+            let results: &[i64] = &[1, 32, 31, 53, 62, 30];
+            let id = play::AbilityId(1);
+            let plans = ability_script_plans(&install, &catalog, &source, Some(&table), ability, weapon);
+            assert!(!plans.is_empty(), "{ability}: no script plans");
+            for &result in results {
+                for plan in &plans {
+                    if let Some(g) = &plan.gate
+                        && !g.open(&g.program.plays(&swtor_world::effect_program::State::default()), Some(result))
+                    {
+                        continue;
+                    }
+                    let ctx = Context {
+                        target_exists: true,
+                        caster_weapons: plan.caster_weapons.clone(),
+                        ..Default::default()
+                    };
+                    let mut run = Run::new(&plan.script);
+                    run.add_result(EffResult(result));
+                    let mut out = run.start(&plan.script, &ctx);
+                    for n in notes {
+                        out.extend(run.caster_note(&plan.script, &ctx, n));
+                    }
+                    out.extend(run.end(&plan.script, &ctx));
+                    for o in out {
+                        let Output::Action(i) = o else { continue };
+                        let a = &plan.script.actions[i];
+                        let routed = viewer_bodies::driven::target_action(a, caster, Some(target), id, result);
+                        let line = match routed {
+                            Err(why) => format!("{} plays nothing ({why})", a.action),
+                            Ok(t) => {
+                                let mut clips = Vec::new();
+                                for (defender, bearing) in [
+                                    (swtor_world::clipset::Weapon::Saber, 0.0),
+                                    (swtor_world::clipset::Weapon::Saber, -90.0),
+                                    (swtor_world::clipset::Weapon::Rifle, 180.0),
+                                ] {
+                                    let inputs = viewer_bodies::driven::reaction_inputs(defender, false, bearing);
+                                    let c = swtor_world::actions::resolve_action(
+                                        &install, folder, &table, &t.action, &inputs, &mut pick_first,
+                                    )
+                                    .map(|r| r.clip)
+                                    .unwrap_or_else(|e| format!("none ({e})"));
+                                    clips.push(format!("{defender:?}@{bearing}: {c}"));
+                                }
+                                format!("{} -> {}", t.action, clips.join(", "))
+                            }
+                        };
+                        println!("{ability} result {result} {} step {}: {line}", plan.name, a.step);
+                        seen.entry((ability.to_string(), result, a.action.clone()))
+                            .or_default()
+                            .push(line);
+                    }
+                }
+            }
+        }
+        // A landed blow of Slash shows its damage overlays; a parried one
+        // shows none.
+        let slash = |result: i64, action: &str| {
+            seen.get(&("abl.jedi_knight.slash".into(), result, action.into()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(
+            slash(32, "OverlayCritDamage")
+                .iter()
+                .any(|l| l.contains("Saber@0: ad_dg_saber_2h_crit_damage_north")),
+            "{:?}",
+            slash(32, "OverlayCritDamage")
+        );
+        // A two-step value node (the rifle damage network's cover switch)
+        // walks to a clip.
+        let any_damage_rifle = seen
+            .iter()
+            .filter(|((_, r, a), _)| *r == 1 && a == "Damage")
+            .flat_map(|(_, lines)| lines)
+            .any(|l| l.contains("Rifle@180: dg_"));
+        assert!(any_damage_rifle, "no Damage reaction resolved for a rifle");
+        assert!(
+            slash(31, "OverlayDamage").iter().all(|l| l.contains("plays nothing")),
+            "{:?}",
+            slash(31, "OverlayDamage")
+        );
+    }
+
+    /// Resolves every target action named in the file `REACTION_LIST` (one
+    /// per line) for eight weapons and four sides, and prints the actions
+    /// whose walk stops at a node it cannot read or at a broken graph. Run by
+    /// hand with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn census_reaction_walks() {
+        use swtor_world::clipset::Weapon;
+        let Some(root) = tor_vfs::Install::find() else { return };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table =
+            swtor_world::actions::table(&install, swtor_world::actions::HUMANOID_ACTIONS).unwrap();
+        let list = std::fs::read_to_string(std::env::var("REACTION_LIST").unwrap()).unwrap();
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for action in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            for weapon in [
+                Weapon::Unarmed, Weapon::Saber, Weapon::DualSaber, Weapon::Staff,
+                Weapon::Pistol, Weapon::DualPistol, Weapon::Rifle, Weapon::Cannon,
+            ] {
+                for bearing in [0.0, -90.0, 180.0, 90.0] {
+                    let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
+                    let r = swtor_world::actions::resolve_action(
+                        &install, "/resources/anim/humanoid/bmanew", &table, action, &inputs, &mut |_| 0,
+                    );
+                    let key = match &r {
+                        Ok(_) => "ok".to_string(),
+                        Err(e) if e.contains("Unread") || e.contains("Broken") || e.contains("NoState") => {
+                            println!("{action} {weapon:?} {bearing}: {e}");
+                            "walk".into()
+                        }
+                        Err(e) if e.contains("fits these inputs") => {
+                            if std::env::var("REACTION_ALL").is_ok() {
+                                println!("{action} {weapon:?} {bearing}: {e}");
+                            }
+                            "no copy fits".into()
+                        }
+                        Err(e) if e.contains("no action") => "not in table".into(),
+                        Err(e) => {
+                            if std::env::var("REACTION_ALL").is_ok() {
+                                println!("{action} {weapon:?} {bearing}: {e}");
+                            }
+                            "other".into()
+                        }
+                    };
+                    *counts.entry(key).or_default() += 1;
+                }
+            }
+        }
+        println!("{counts:?}");
     }
 
     /// Lists, for every ability of three classes, the caster animations each

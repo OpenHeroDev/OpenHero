@@ -119,8 +119,6 @@ pub enum Request {
     Use(ActionClip),
     /// Stop a looping action (a cast or a channel ends).
     StopAction,
-    /// The body was hit. `crit` picks the critical reaction.
-    Hurt { crit: bool },
     /// The body died. `on_back` picks which death pose it ends in.
     Die { on_back: bool, clip: Option<String> },
     /// The body was knocked down.
@@ -150,16 +148,6 @@ pub enum Request {
     },
     /// Ends an active stun or incapacitation early, playing its `end` clip.
     EndStun,
-    /// The body enters a paired lightsaber lock for `hold` seconds, playing
-    /// `start`, looping `loop_clip`, and finishing with `end`.
-    SaberLock {
-        start: String,
-        loop_clip: String,
-        end: String,
-        hold: f32,
-    },
-    /// Breaks an active lightsaber lock early, playing its `end` clip.
-    BreakSaberLock,
     /// The body is staggered or interrupted.
     Stagger,
     /// The body enters or leaves cover.
@@ -418,8 +406,6 @@ pub struct Driver {
     pub defences: Vec<(String, bool)>,
     /// Remaining duration of an active stun loop and its exit clip, if stunned.
     stun: Option<(f32, String)>,
-    /// Remaining hold duration of an active paired saberlock and its exit clip.
-    saber_lock: Option<(f32, String)>,
     /// Whether the body is currently taking cover.
     in_cover: bool,
     /// Whether the body is currently stealthed.
@@ -446,7 +432,6 @@ impl Driver {
             defence: None,
             defences: Vec::new(),
             stun: None,
-            saber_lock: None,
             in_cover: false,
             stealthed: false,
             drawn_by_hand: false,
@@ -463,10 +448,6 @@ impl Driver {
 
     pub fn stunned(&self) -> bool {
         self.stun.is_some()
-    }
-
-    pub fn in_saber_lock(&self) -> bool {
-        self.saber_lock.is_some()
     }
 
     pub fn in_cover(&self) -> bool {
@@ -496,7 +477,6 @@ impl Driver {
                 if self.stun.is_some() {
                     return;
                 }
-                self.saber_lock = None;
                 self.enter_combat(sets, lengths);
                 if a.full_body {
                     self.replace_full(Layer::new(&a));
@@ -508,7 +488,6 @@ impl Driver {
                 if self.stun.is_some() {
                     return;
                 }
-                self.saber_lock = None;
                 a.full_body = true;
                 self.replace_full(Layer::new(&a));
             }
@@ -522,17 +501,6 @@ impl Driver {
                     }
                 }
             }
-            Request::Hurt { crit } => {
-                self.calm = 0.0;
-                let role = if crit { Role::HurtCrit } else { Role::Hurt };
-                // A reaction never cuts off the body's own ability.
-                let busy = self.upper.as_ref().is_some_and(|l| l.leaving.is_none());
-                if !busy && let Some(a) = one_shot(role, self.stance) {
-                    let mut layer = Layer::new(&a);
-                    layer.yields = true;
-                    self.upper = Some(layer);
-                }
-            }
             Request::Defend { clip, after } => {
                 self.enter_combat(sets, lengths);
                 self.defence = Some((after.max(0.0), clip));
@@ -540,7 +508,6 @@ impl Driver {
             Request::Die { on_back, clip } => {
                 self.defence = None;
                 self.stun = None;
-                self.saber_lock = None;
                 self.in_cover = false;
                 let clip = clip.or_else(|| self.pick_death(sets, on_back));
                 self.dead = true;
@@ -567,7 +534,6 @@ impl Driver {
             Request::KnockDown { on_back } => {
                 self.defence = None;
                 self.stun = None;
-                self.saber_lock = None;
                 self.in_cover = false;
                 self.calm = 0.0;
                 let role = if on_back {
@@ -590,7 +556,6 @@ impl Driver {
             Request::Revive => {
                 self.defence = None;
                 self.stun = None;
-                self.saber_lock = None;
                 self.in_cover = false;
                 self.dead = false;
                 self.full = None;
@@ -605,7 +570,6 @@ impl Driver {
                 duration,
             } => {
                 self.defence = None;
-                self.saber_lock = None;
                 self.in_cover = false;
                 self.enter_combat(sets, lengths);
                 let loop_len = lengths.length(&loop_clip).unwrap_or(1.0);
@@ -630,47 +594,6 @@ impl Driver {
             }
             Request::EndStun => {
                 if let Some((_, end_clip)) = self.stun.take() {
-                    self.transition_full_to_end(&end_clip, lengths);
-                }
-            }
-            Request::SaberLock {
-                start,
-                loop_clip,
-                end,
-                hold,
-            } => {
-                if self.stun.is_some() {
-                    return;
-                }
-                self.defence = None;
-                self.in_cover = false;
-                self.enter_combat(sets, lengths);
-                let loop_len = lengths.length(&loop_clip).unwrap_or(1.0);
-                let mut layer = if !start.is_empty()
-                    && let Some(start_len) = lengths.length(&start)
-                {
-                    let mut a = ActionClip::once(&start, start_len);
-                    a.full_body = true;
-                    a.locked = true;
-                    a.blend_in = Some(0.12);
-                    let mut l = Layer::new(&a);
-                    l.then.push_back((loop_clip.clone(), loop_len));
-                    l
-                } else {
-                    let mut a = ActionClip::once(&loop_clip, loop_len);
-                    a.full_body = true;
-                    a.locked = true;
-                    a.looped = true;
-                    a.blend_in = Some(0.15);
-                    Layer::new(&a)
-                };
-                layer.holds = true;
-                self.replace_full(layer);
-                self.upper = None;
-                self.saber_lock = Some((hold.max(0.4), end));
-            }
-            Request::BreakSaberLock => {
-                if let Some((_, end_clip)) = self.saber_lock.take() {
                     self.transition_full_to_end(&end_clip, lengths);
                 }
             }
@@ -823,19 +746,6 @@ impl Driver {
             }
             if *left <= 0.0 {
                 let (_, end_clip) = self.stun.take().unwrap();
-                self.transition_full_to_end(&end_clip, lengths);
-            }
-        }
-        if let Some((left, _)) = self.saber_lock.as_mut() {
-            *left -= dt;
-            if let Some(layer) = self.full.as_mut()
-                && layer.then.is_empty()
-                && !layer.looped
-            {
-                layer.looped = true;
-            }
-            if *left <= 0.0 {
-                let (_, end_clip) = self.saber_lock.take().unwrap();
                 self.transition_full_to_end(&end_clip, lengths);
             }
         }
@@ -1408,23 +1318,30 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_plays_a_reaction_but_never_cuts_off_an_ability() {
+    fn a_reaction_never_cuts_off_an_ability() {
         let s = sets();
         let mut d = settled(Weapon::Saber, &s);
         d.request(Request::EnterCombat, &s, &lengths);
-        run(&mut d, 2.0, Motion::default(), &s);
-        d.request(Request::Hurt { crit: true }, &s, &lengths);
-        let pose = run(&mut d, 0.1, Motion::default(), &s);
-        assert_eq!(pose.upper.unwrap().clip, "dg_saber_crit_damage_right_1");
         run(&mut d, 2.0, Motion::default(), &s);
         d.request(
             Request::Action(ActionClip::once("cb_test_swing", 1.0)),
             &s,
             &lengths,
         );
-        d.request(Request::Hurt { crit: false }, &s, &lengths);
+        d.request(
+            Request::Defend {
+                clip: ActionClip::once("cb_saber_parry_high_right_1", 1.0),
+                after: 0.0,
+            },
+            &s,
+            &lengths,
+        );
         let pose = run(&mut d, 0.1, Motion::default(), &s);
         assert_eq!(pose.upper.unwrap().clip, "cb_test_swing");
+        assert_eq!(
+            d.defences,
+            vec![("cb_saber_parry_high_right_1".to_string(), false)]
+        );
     }
 
     #[test]
@@ -1445,7 +1362,7 @@ mod tests {
         assert_eq!(full.weight, 1.0);
         assert_eq!(full.time, 1.0, "the death holds its last frame");
         assert!(pose.locked);
-        d.request(Request::Hurt { crit: false }, &s, &lengths);
+        d.request(Request::Stagger, &s, &lengths);
         d.request(Request::EnterCombat, &s, &lengths);
         let pose = run(&mut d, 0.1, Motion::default(), &s);
         assert!(pose.upper.is_none());
@@ -1605,12 +1522,12 @@ mod tests {
     }
 
     #[test]
-    fn a_defence_cuts_off_a_hit_reaction_and_reports_itself() {
+    fn a_defence_cuts_off_a_stagger_and_reports_itself() {
         let s = sets();
         let mut d = settled(Weapon::Saber, &s);
         d.request(Request::EnterCombat, &s, &lengths);
         run(&mut d, 2.0, Motion::default(), &s);
-        d.request(Request::Hurt { crit: false }, &s, &lengths);
+        d.request(Request::Stagger, &s, &lengths);
         let hurt = run(&mut d, 0.05, Motion::default(), &s)
             .upper
             .map(|l| l.clip);
@@ -1657,36 +1574,6 @@ mod tests {
         let p3 = run(&mut d, 1.0, Motion::default(), &s);
         assert!(!d.stunned());
         assert_eq!(p3.full.as_ref().unwrap().clip, "dg_incap_stun_end");
-    }
-
-    #[test]
-    fn saber_lock_plays_start_loop_and_breaks_to_end() {
-        let s = sets();
-        let mut d = settled(Weapon::Saber, &s);
-        d.request(
-            Request::SaberLock {
-                start: "cb_saber_lock_start_a_right_1".into(),
-                loop_clip: "cb_saber_lock_loop_a_right_1".into(),
-                end: "cb_saber_lock_end_a_right_1".into(),
-                hold: 1.5,
-            },
-            &s,
-            &lengths,
-        );
-        assert!(d.in_saber_lock());
-        let p1 = run(&mut d, 0.2, Motion::default(), &s);
-        assert!(p1.locked);
-        assert_eq!(
-            p1.full.as_ref().unwrap().clip,
-            "cb_saber_lock_start_a_right_1"
-        );
-        d.request(Request::BreakSaberLock, &s, &lengths);
-        assert!(!d.in_saber_lock());
-        let p2 = run(&mut d, 0.1, Motion::default(), &s);
-        assert_eq!(
-            p2.full.as_ref().unwrap().clip,
-            "cb_saber_lock_end_a_right_1"
-        );
     }
 
     #[test]

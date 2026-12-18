@@ -115,14 +115,6 @@ crate::tunables! {
         /// How far the player's chest turns toward a target before it stops,
         /// in degrees.
         aim_limit_degrees: f32 = 60.0,
-        /// Chance (0 to 1) that a melee parry between two lightsaber fighters
-        /// enters a paired saberlock.
-        saberlock_chance: f32 = 0.50,
-        /// Minimum seconds between saberlocks for the same fighter.
-        saberlock_cooldown: f32 = 5.0,
-        /// How long a paired saberlock holds its clash loop before breaking,
-        /// in seconds.
-        saberlock_duration: f32 = 1.2,
     }
 }
 

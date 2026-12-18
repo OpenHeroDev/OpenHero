@@ -2728,9 +2728,21 @@ pub(crate) fn preview(
             .as_ref()
             .and_then(|r| r.body.clone())
             .unwrap_or_else(|| screen.model.body_type().code.to_string());
-        let played = swtor_world::actions::table_for_body(install, &body_code)
-            .map(|t| swtor_world::actions::join(&script, &t, None))
+        let table = swtor_world::actions::cached_table_for_body(install, &body_code);
+        let played = table
+            .as_deref()
+            .map(|t| swtor_world::actions::join(&script, t, None))
             .unwrap_or_default();
+        // An action that names a network state plays the clip the body's
+        // own networks pick for a saber in the combat stance (the screen's
+        // weapon, inferred).
+        let anim_path = body.set.anim_path.clone();
+        let mut network_inputs = swtor_world::actions::ActionInputs::default();
+        network_inputs
+            .set("Weapon", "Saber")
+            .set("Stance", "Combat")
+            .set("Posture", "Posture_Upright")
+            .set("BrainState", "Lucid");
         let folder = body.set.folder.clone();
         let skeleton = body.set.skeleton.clone();
         let mut local_names = None;
@@ -2754,7 +2766,15 @@ pub(crate) fn preview(
                 candidates.extend(p.clip().map(str::to_string));
             }
             candidates.push(action.action.clone());
-            candidates.extend(crate::armory::network_action_clips(&action.action));
+            if let (Some(t), Some(path)) = (table.as_deref(), anim_path.as_deref()) {
+                candidates.extend(swtor_world::actions::action_clips(
+                    install,
+                    path,
+                    t,
+                    &action.action,
+                    &network_inputs,
+                ));
+            }
             let Some((name, clip, bone_map)) = candidates.iter().find_map(|c| {
                 viewer_bodies::load_gesture_clip(
                     &mut gestures,

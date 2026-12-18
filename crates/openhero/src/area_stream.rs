@@ -6860,6 +6860,8 @@ mod m4_tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "bmnnew".into(),
+            anim_path: None,
+            actions: None,
             skeleton: std::sync::Arc::new(skeleton),
             compiled,
             idle: idle.clone(),

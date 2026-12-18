@@ -85,40 +85,13 @@ pub fn clip_event_sound(event_id: u32, weapon: Weapon) -> Option<(&'static str, 
     }
 }
 
-/// Returns fallback Wwise sound events `(event, gain)` for a combat defense
-/// outcome when the ability's own `epp` script does not supply an outcome-gated
-/// sound.
-pub fn defence_outcome_sounds(
-    defender_weapon: Weapon,
-    ranged: bool,
-    blocked: bool,
-) -> Vec<(&'static str, f32)> {
-    let is_blade = matches!(
-        defender_weapon,
-        Weapon::Saber | Weapon::DualSaber | Weapon::Staff
-    );
-    if blocked {
-        if is_blade {
-            return vec![(SABER_CLASH, 0.85), (SHIELD_ABSORB, 0.55)];
-        }
-        return vec![(SHIELD_ABSORB, 0.80)];
-    }
-    if ranged && is_blade {
-        vec![(SABER_DEFLECT_1, 0.85), (SABER_DEFLECT_2, 0.75)]
-    } else if is_blade {
-        vec![(SABER_CLASH, 0.85)]
-    } else {
-        vec![(ARMOR_FOLEY, 0.45)]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
 
     #[test]
-    fn maps_clip_events_and_defence_outcomes() {
+    fn maps_clip_events() {
         assert_eq!(
             clip_event_sound(aam::FS_LEFT_TOE_RUN, Weapon::Saber),
             Some((FOOTSTEP_RUN, 0.25))
@@ -131,14 +104,6 @@ mod tests {
         assert_eq!(
             clip_event_sound(aam::SOUND_BODYFALL_TORSO, Weapon::Rifle),
             Some((BODYFALL_STONE, 0.65))
-        );
-        assert_eq!(
-            defence_outcome_sounds(Weapon::Saber, true, false),
-            vec![(SABER_DEFLECT_1, 0.85), (SABER_DEFLECT_2, 0.75)]
-        );
-        assert_eq!(
-            defence_outcome_sounds(Weapon::Saber, false, false),
-            vec![(SABER_CLASH, 0.85)]
         );
     }
 }

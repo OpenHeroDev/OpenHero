@@ -21,7 +21,6 @@ pub mod fx_budget;
 pub mod fx_eval;
 pub mod held_hits;
 pub mod projectile_oracle;
-pub mod saberlock;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -62,7 +61,6 @@ impl Plugin for BodiesPlugin {
             .init_resource::<driven::PlayerLocked>()
             .init_resource::<driven::Bolts>()
             .init_resource::<driven::CombatSoundQueue>()
-            .init_resource::<saberlock::SaberLocks>()
             .init_resource::<blaster::BlasterBatchSystem>()
             .init_resource::<fx_batches::FxModelBatches>()
             .init_resource::<fx_batches::FxAccumTrailState>()
@@ -4447,8 +4445,11 @@ pub fn body_type_set(
         0.0,
     ));
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
+    let actions = swtor_world::actions::cached_table_for_body(install, body_type);
     Ok(AnimationSet {
         folder,
+        anim_path: library.clone(),
+        actions,
         skeleton: std::sync::Arc::new(skeleton),
         compiled,
         idle: std::sync::Arc::new(idle),
@@ -4568,6 +4569,11 @@ pub struct AnimationSet {
     /// Animation folder name under `/resources/anim/` (`bfnnew`, `bmnnew`,
     /// `protocol`, ...), used to resolve cutscene gesture clips lazily.
     pub folder: String,
+    /// The full install path of the folder that holds the body's clips and
+    /// animation networks (`/resources/anim/humanoid/bmanew`), when known.
+    pub anim_path: Option<String>,
+    /// The action table the body type's character specification names.
+    pub actions: Option<std::sync::Arc<fmt_swtor::aam::ActionTable>>,
     pub skeleton: std::sync::Arc<fmt_swtor::gr2::Model>,
     pub compiled: std::sync::Arc<viewer::model::CompiledSkeleton>,
     pub idle: std::sync::Arc<fmt_swtor::jba::Jba>,
@@ -5837,11 +5843,7 @@ pub fn animate_skinned_bodies(
     mut asks: ResMut<driven::Asks>,
     mut locked: ResMut<driven::PlayerLocked>,
     walk: Res<Walk>,
-    (mut bolts, mut saber_locks, mut combat_sounds): (
-        ResMut<driven::Bolts>,
-        ResMut<saberlock::SaberLocks>,
-        ResMut<driven::CombatSoundQueue>,
-    ),
+    (mut bolts, mut combat_sounds): (ResMut<driven::Bolts>, ResMut<driven::CombatSoundQueue>),
     (
         mut stats,
         mut actor_positions,
@@ -5852,7 +5854,6 @@ pub fn animate_skinned_bodies(
         mut throttle_accum,
         mut posed_once,
         mut pending,
-        mut attackers,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -5863,33 +5864,20 @@ pub fn animate_skinned_bodies(
         Local<std::collections::HashMap<Entity, f32>>,
         Local<std::collections::HashSet<Entity>>,
         Local<driven::Pending>,
-        // Each attacker's weapon kind (whether it shoots, whether it is a blade),
-        // the clip of its latest ability, and whether that clip strikes with the
-        // weapon (it has a blow or a shot), which a defender's choice of defence reads.
-        Local<std::collections::HashMap<EntityId, (bool, bool, Option<String>, bool)>>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let stats_on =
         *STATS_ON.get_or_init(|| std::env::var("OPENHERO_ANIM_STATS").is_ok_and(|v| v == "1"));
     let t_all = std::time::Instant::now();
-    let dt_frame = time.delta_secs().clamp(0.0, 0.1);
-    for (a, b) in saber_locks.tick(dt_frame) {
-        combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-            a,
-            driven::LoopKind::SaberLock,
-        ));
-        combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-            b,
-            driven::LoopKind::SaberLock,
-        ));
-    }
     // Asks that wait (a blow's reaction until the swing lands) count down
     // here, and the ones that are due go to their bodies this frame.
     let asked = pending.due(std::mem::take(&mut asks.0), time.delta_secs());
     // The caster animations the script runner asked for. A body that is not
     // driven this frame drops its own.
     let script_actions = driven::take_script_actions();
+    // The target actions the attackers' appearance scripts asked for.
+    let target_actions = driven::take_target_actions();
     if bodies.is_empty() {
         return;
     }
@@ -5997,6 +5985,7 @@ pub fn animate_skinned_bodies(
                         .as_ref()
                         .is_none_or(|p| p.full.is_none() && p.upper.is_none())
                     && d.driver.defences.is_empty()
+                    && d.overlay.is_none()
             })
             && matches!((dist_sq, anim_dist_sq), (Some(d2), Some(limit_sq)) if d2 > limit_sq);
         if posed_once.len() > 256 {
@@ -6113,23 +6102,19 @@ pub fn animate_skinned_bodies(
             let my_pos = transform.translation;
             let my_fwd = transform.rotation * Vec3::Z;
             let my_yaw = my_fwd.x.atan2(my_fwd.z);
-            let is_blade = matches!(
-                d.driver.weapon,
-                swtor_world::clipset::Weapon::Saber
-                    | swtor_world::clipset::Weapon::DualSaber
-                    | swtor_world::clipset::Weapon::Staff
-            );
-            let quadrant_from = |by: EntityId| -> Option<swtor_world::clipset::ImpactQuadrant> {
+            // The attacker's direction from where this body faces, in
+            // degrees, positive to the body's left.
+            let bearing_of = |by: EntityId| -> Option<f32> {
                 let attacker = game.world.unit(by)?;
-                let atk_pos = to_bevy(attacker.position);
-                let delta = atk_pos - my_pos;
+                let delta = to_bevy(attacker.position) - my_pos;
                 if delta.xz().length_squared() < 1e-4 {
                     return None;
                 }
                 let atk_yaw = delta.x.atan2(delta.z);
-                Some(swtor_world::clipset::ImpactQuadrant::from_relative_yaw(
-                    atk_yaw - my_yaw,
-                ))
+                let rel = (atk_yaw - my_yaw + std::f32::consts::PI)
+                    .rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                Some(rel.to_degrees())
             };
             d.script_actions.clear();
             if !script_actions.is_empty() {
@@ -6142,227 +6127,15 @@ pub fn animate_skinned_bodies(
             d.activating = id
                 .and_then(|i| game.world.unit(i))
                 .is_some_and(|u| u.caster.activating.is_some());
-            for (who, ask, lands_in) in &asked {
-                if Some(*who) == id
-                    && let driven::Ask::Block { by, crit } = *ask
-                {
-                    let (ranged, _, attack, _) = attackers
-                        .get(&by)
-                        .cloned()
-                        .unwrap_or((false, false, None, true));
-                    let lands_in = lands_in.unwrap_or(driven::HIT_DELAY);
-                    let chosen = d
-                        .block(&mut bank, install, &body.set, lands_in, crit)
-                        .or_else(|| {
-                            d.defend_with_quadrant(
-                                &mut bank,
-                                install,
-                                &body.set,
-                                lands_in,
-                                attack.as_deref(),
-                                ranged,
-                                quadrant_from(by),
-                            )
-                        });
-                    if chosen.is_some() {
-                        for (ev, gain) in swtor_world::combat_audio::defence_outcome_sounds(
-                            d.driver.weapon,
-                            ranged,
-                            true,
-                        ) {
-                            combat_sounds
-                                .0
-                                .push(driven::CombatSoundEvent::one_shot(ev, my_pos, gain));
-                        }
-                    }
-                    continue;
-                }
-                if Some(*who) == id
-                    && let driven::Ask::Defend { by, hit } = *ask
-                {
-                    let (ranged, attacker_blade, attack, weapon_blow) = attackers
-                        .get(&by)
-                        .cloned()
-                        .unwrap_or((false, false, None, true));
-                    let lands_in = lands_in.unwrap_or(driven::HIT_DELAY);
-                    // A critical blow always shows, and so does a Force or
-                    // tech attack, which has no blade or bolt to meet. A true
-                    // `Event::Defended` (`hit.is_none()`) always plays a parry,
-                    // deflect, or dodge for any weapon.
-                    let can_defend =
-                        hit.is_none() || (hit != Some(true) && weapon_blow && is_blade);
-                    // Paired saberlock between two lightsaber fighters in melee.
-                    let anim_tune = viewer::tune::Animation::current();
-                    let in_melee = game
-                        .world
-                        .unit(by)
-                        .is_some_and(|u| to_bevy(u.position).distance(my_pos) <= 3.5);
-                    if can_defend
-                        && !ranged
-                        && is_blade
-                        && attacker_blade
-                        && in_melee
-                        && !d.driver.dead()
-                        && !d.driver.stunned()
-                        && let Some(variant) = saber_locks.try_start(
-                            by,
-                            *who,
-                            anim_tune.saberlock_chance,
-                            anim_tune.saberlock_cooldown,
-                            anim_tune.saberlock_duration,
-                        )
-                    {
-                        let hold = anim_tune.saberlock_duration.max(0.4);
-                        let lock_wait = driven::Wait::Seconds((lands_in - 0.05).max(0.0));
-                        asks.0.push((
-                            by,
-                            driven::Ask::SaberLock {
-                                side_a: true,
-                                variant,
-                                hold,
-                            },
-                            lock_wait,
-                        ));
-                        asks.0.push((
-                            *who,
-                            driven::Ask::SaberLock {
-                                side_a: false,
-                                variant,
-                                hold,
-                            },
-                            lock_wait,
-                        ));
-                        combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
-                            swtor_world::combat_audio::SABER_CLASH,
-                            my_pos,
-                            0.9,
-                        ));
-                        combat_sounds.0.push(driven::CombatSoundEvent::start_loop(
-                            *who,
-                            driven::LoopKind::SaberLock,
-                            swtor_world::combat_audio::SABER_LOCK_LOOP,
-                            my_pos,
-                            0.65,
-                        ));
-                        continue;
-                    }
-                    let chosen = if !can_defend {
-                        None
-                    } else {
-                        d.defend_with_quadrant(
-                            &mut bank,
-                            install,
-                            &body.set,
-                            lands_in,
-                            attack.as_deref(),
-                            ranged,
-                            quadrant_from(by),
-                        )
-                    };
-                    if chosen.is_some() {
-                        for (ev, gain) in swtor_world::combat_audio::defence_outcome_sounds(
-                            d.driver.weapon,
-                            ranged,
-                            false,
-                        ) {
-                            combat_sounds
-                                .0
-                                .push(driven::CombatSoundEvent::one_shot(ev, my_pos, gain));
-                        }
-                        // Visually ricochet deflected blaster bolts off the blade.
-                        if ranged && is_blade {
-                            let from_blade = my_pos + Vec3::Y * 1.25 + my_fwd * 0.45;
-                            let side = if by.0.wrapping_add(who.0).is_multiple_of(2) {
-                                1.0
-                            } else {
-                                -1.0
-                            };
-                            let right = Vec3::new(my_fwd.z, 0.0, -my_fwd.x);
-                            let ricochet_dir =
-                                (my_fwd * 0.65 + right * (0.65 * side) + Vec3::Y * 0.35)
-                                    .normalize_or_zero();
-                            bolts.0.push(driven::BoltRequest {
-                                muzzle: None,
-                                fallback_from: from_blade,
-                                to: from_blade + ricochet_dir * 16.0,
-                                wait_secs: lands_in,
-                                config_id: blaster::DEFAULT_BLASTER_CONFIG_ID,
-                                speed_m: None,
-                                crystal_color: None,
-                                projectile_name: None,
-                                caster: None,
-                                target: None,
-                                ability: None,
-                            });
-                        }
-                    } else if let Some(crit) = hit {
-                        asks.0.push((
-                            *who,
-                            driven::Ask::Hurt { crit },
-                            driven::Wait::Seconds(lands_in),
-                        ));
-                    }
-                    if driven::driver_log_enabled() {
-                        match chosen {
-                            Some((clip, after)) => eprintln!(
-                                "defend: #{} meets #{}'s {} with {clip}, starting in {after:.2} s; the blow lands in {lands_in:.2} s{}",
-                                who.0,
-                                by.0,
-                                attack.as_deref().unwrap_or("attack"),
-                                if hit.is_some() {
-                                    " (it lands)"
-                                } else {
-                                    " (defended)"
-                                }
-                            ),
-                            None => eprintln!(
-                                "defend: #{} takes #{}'s blow with a hit reaction",
-                                who.0, by.0
-                            ),
-                        }
-                    }
-                    continue;
-                }
+            for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
+                let bearing = bearing_of(ta.by).unwrap_or(0.0);
+                d.react(ta, bearing, &mut bank, install, &body.set);
+            }
+            for (who, ask, _lands_in) in &asked {
                 if Some(*who) == id {
-                    if matches!(
-                        ask,
-                        driven::Ask::Die | driven::Ask::Stun { .. } | driven::Ask::KnockDown { .. }
-                    ) && let Some((a, b)) = saber_locks.break_for(*who)
-                    {
-                        let other = if a == *who { b } else { a };
-                        asks.0.push((
-                            other,
-                            driven::Ask::BreakSaberLock,
-                            driven::Wait::Seconds(0.0),
-                        ));
-                        combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-                            a,
-                            driven::LoopKind::SaberLock,
-                        ));
-                        combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-                            b,
-                            driven::LoopKind::SaberLock,
-                        ));
-                    }
                     d.ask(*ask, &mut bank, install, &body.set);
                     if matches!(ask, driven::Ask::Ability(_)) {
                         pending.strike(*who, d.strike);
-                        attackers.insert(
-                            *who,
-                            (
-                                driven::shoots(d.driver.weapon),
-                                is_blade,
-                                d.ability_clip.clone(),
-                                // A gun's fire clip is a shot even when it marks no
-                                // firing frame (`cb_rifle_fire_2` marks none).
-                                d.strike.is_some()
-                                    || d.fire.is_some()
-                                    || (driven::shoots(d.driver.weapon)
-                                        && d.ability_clip
-                                            .as_deref()
-                                            .is_some_and(|c| c.contains("_fire"))),
-                            ),
-                        );
                         if driven::driver_log_enabled() {
                             let clip = d.ability_clip.as_deref().unwrap_or("no clip");
                             match d.strike {
@@ -6591,15 +6364,15 @@ pub fn animate_skinned_bodies(
             } else {
                 d.prev_loco_time = None;
             }
-            // What each due defence did, for the log.
+            // What each due reaction did, for the log.
             let done = std::mem::take(&mut d.driver.defences);
             if !done.is_empty() && driven::driver_log_enabled() {
                 for (clip, played) in done {
                     let me = sim.map_or(0, |b| b.0.0);
                     if played {
-                        eprintln!("parry: #{me} plays {clip}");
+                        eprintln!("reaction: #{me} plays {clip}");
                     } else {
-                        eprintln!("parry: #{me} is busy with its own ability and lets {clip} go");
+                        eprintln!("reaction: #{me} is busy with its own ability and lets {clip} go");
                     }
                 }
             }
@@ -7194,6 +6967,8 @@ pub fn load_animations(
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     let set = std::sync::Arc::new(AnimationSet {
         folder: String::new(),
+        anim_path: None,
+        actions: None,
         skeleton,
         compiled,
         idle,
@@ -8730,6 +8505,8 @@ mod m3_tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "test_rig".into(),
+            anim_path: None,
+            actions: None,
             skeleton: std::sync::Arc::new(skeleton),
             compiled,
             idle: idle.clone(),
@@ -9237,6 +9014,8 @@ mod m1_tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "bmnnew".into(),
+            anim_path: None,
+            actions: None,
             skeleton: std::sync::Arc::new(skeleton),
             compiled,
             idle: idle.clone(),

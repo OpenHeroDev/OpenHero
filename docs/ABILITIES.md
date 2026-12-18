@@ -129,16 +129,12 @@ actions (type 3, string parameter 8). A script's name starts with `epp.`, and
 play, then joins each one to the humanoid action table (`am_humanoid.xml`).
 
 - **An action the table gives a clip plays that clip.** Most actions do.
-- **The rest name a state in an animation network**, and the networks are not
-read yet. Those fall back to the action's own name, which is usually its
-clip's name too (`cb_saber_hilt_strike`).
-- **A saber state follows a naming rule.** `SaberSpecial2Attack4` plays
-`cb_saber_sp2_attack_right_4`, which is the pair Slash's own script shows.
-- **`data/combat/action_clips.txt` covers the rest**, one line at a time:
-the action's name and the clip to play. The rifle actions are there
-(`RangeShoot` plays `cb_rifle_fire_1`), and so is the blade barrage's first
-part. Every line was matched by name against the install's clip list, so the
-file is ours and `[verify]`.
+- **The rest name a state in an animation network.** The body reads the
+network its action table names for its weapon and walks the network's graph
+from that state to one clip, using its own inputs (its weapon, its stance,
+and the attacker's side for a reaction). `SaberSpecial2Attack4` resolves to
+`cb_saber_sp2_attack_right_4` this way, and `RangeShoot` to a rifle shot.
+`docs/MORPHEME-NETWORK-GRAPH.md` describes the graph.
 - **A body only plays a clip that fits its weapon.** A name holding a weapon
 token is offered only to that weapon, and a name holding none plays for
 anyone. A double-bladed saber clip never plays on a single blade.
@@ -163,8 +159,8 @@ numbers above were. The catalog does not guess them:
   (`data/combat/standard_keys.txt`, `$OPENHERO_STANDARD_KEYS`) instead of a
   constant, and `tor combat` prints every key at the levels abilities train
   at so one tooltip settles it;
-- the clip for a network state that the naming rule and
-  `data/combat/action_clips.txt` do not cover.
+- the network node types the graph walker does not read yet (look-at and
+  pitch nodes, and transitions), which the combat states do not reach.
 
 The umbrella groups of `docs/DESIGN.md` §16 are filled in from these once they
 are known, by our own classification of what the fields say — never by a

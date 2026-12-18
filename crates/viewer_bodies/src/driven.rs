@@ -228,11 +228,10 @@ impl ClipBank {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoopKind {
     SaberHum,
-    SaberLock,
 }
 
 /// One combat or locomotion Wwise sound cue emitted by the animation driver,
-/// clip event tracks, saber blades, or saberlock coordinator.
+/// clip event tracks or saber blades.
 #[derive(Debug, Clone)]
 pub struct CombatSoundEvent {
     pub event: &'static str,
@@ -292,8 +291,6 @@ pub enum Ask {
     /// The body uses an object: its interact ability's clips play on the
     /// whole body, and the weapon stays as it is (no combat stance).
     Use(play::AbilityId),
-    /// The body was hit.
-    Hurt { crit: bool },
     /// The body died.
     Die,
     /// The body is in a fight.
@@ -302,13 +299,6 @@ pub enum Ask {
     Holster,
     /// The body's cast or channel broke off.
     Stop,
-    /// A blow from `by` is coming. The body parries, deflects, or dodges in
-    /// time to meet it, through [`Driven::defend`]. `hit` is `None` when the
-    /// body defended against the attack, and whether the blow was critical
-    /// when it landed.
-    Defend { by: EntityId, hit: Option<bool> },
-    /// The body actively blocked or shielded an incoming blow from `by`.
-    Block { by: EntityId, crit: bool },
     /// The body was stunned or incapacitated with `kind` for `duration` seconds.
     Stun {
         kind: swtor_world::clipset::IncapKind,
@@ -320,14 +310,6 @@ pub enum Ask {
     KnockDown { on_back: bool },
     /// The body was staggered or interrupted.
     Stagger,
-    /// The body enters a paired lightsaber lock.
-    SaberLock {
-        side_a: bool,
-        variant: u8,
-        hold: f32,
-    },
-    /// Breaks an active lightsaber lock early.
-    BreakSaberLock,
     /// Enters or exits cover posture.
     SetCover(bool),
     /// Enters or exits stealth posture.
@@ -482,6 +464,8 @@ fn script_clip(
 pub struct ScriptAction {
     pub who: EntityId,
     pub ability: play::AbilityId,
+    /// The action's name, as the script writes it.
+    pub action: String,
     pub choices: Vec<swtor_world::appearance_script::ClipChoice>,
 }
 
@@ -498,6 +482,142 @@ pub fn push_script_action(action: ScriptAction) {
 /// Takes the caster animations asked for since the last call.
 pub fn take_script_actions() -> Vec<ScriptAction> {
     std::mem::take(&mut *SCRIPT_ACTIONS.lock().unwrap())
+}
+
+/// An action an appearance script asked the target to play: a defence
+/// (`Parry`, `Deflect`, `Dodge`), a damage overlay (`OverlayDamage`,
+/// `OverlayCritDamage`) or any other action the script names for the
+/// target. The target's own body picks the clip through its action table
+/// and animation networks, from where the attacker stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetAction {
+    /// The body that plays it.
+    pub who: EntityId,
+    /// The attacker, whose position picks the side the reaction faces.
+    pub by: EntityId,
+    pub ability: play::AbilityId,
+    /// The action's name, as the script writes it.
+    pub action: String,
+    /// True when the script plays it as an overlay.
+    pub overlay: bool,
+}
+
+static TARGET_ACTIONS: std::sync::Mutex<Vec<TargetAction>> = std::sync::Mutex::new(Vec::new());
+
+/// The target action a script's action becomes, for a run whose combat
+/// result is `result` (`effResult`), or why it plays nothing. A caster
+/// action that is not an overlay is not a target action. An overlay on the
+/// caster plays on the caster, facing the target.
+///
+/// A damage overlay (`OverlayDamage`, `OverlayCritDamage`) shows a blow that
+/// landed. Many scripts play one with no result gate, so a parried, dodged,
+/// missed or resisted attack shows none (inferred).
+pub fn target_action(
+    action: &fmt_swtor::gom::epp::PlayAction,
+    caster: EntityId,
+    target: Option<EntityId>,
+    ability: play::AbilityId,
+    result: i64,
+) -> Result<TargetAction, &'static str> {
+    use fmt_swtor::gom::epp::Who;
+    let (who, by) = match action.who {
+        Who::Caster if !action.overlay => return Err("a caster action"),
+        Who::Caster => (Some(caster), target.unwrap_or(caster)),
+        Who::Target => (target, caster),
+    };
+    let who = who.ok_or("the run has no target")?;
+    let damage = action.action.eq_ignore_ascii_case("OverlayDamage")
+        || action.action.eq_ignore_ascii_case("OverlayCritDamage");
+    if damage && !matches!(result, 1 | 32 | 63 | 111) {
+        return Err("a damage overlay on a blow that did not land");
+    }
+    Ok(TargetAction {
+        who,
+        by,
+        ability,
+        action: action.action.clone(),
+        overlay: action.overlay,
+    })
+}
+
+/// Asks a target's body to play a script's target action.
+pub fn push_target_action(action: TargetAction) {
+    TARGET_ACTIONS.lock().unwrap().push(action);
+}
+
+/// Takes the target actions asked for since the last call.
+pub fn take_target_actions() -> Vec<TargetAction> {
+    std::mem::take(&mut *TARGET_ACTIONS.lock().unwrap())
+}
+
+/// The `EnemyQuadrant` input value for an attacker at `bearing` degrees
+/// from where the body faces, positive to the body's left. Under 45 degrees
+/// either way is the front (`N`), from 45 to 135 degrees is a side (`E` on
+/// the right, `W` on the left), and the rest is behind (`S`). The 45 and
+/// 135 degree limits are the client's. That a positive bearing is the left
+/// is inferred from the networks, whose `E` clips match the right side.
+pub fn enemy_quadrant(bearing: f32) -> &'static str {
+    let d = bearing;
+    if d.abs() < 45.0 {
+        "N"
+    } else if d.abs() <= 135.0 {
+        if d <= 0.0 { "E" } else { "W" }
+    } else {
+        "S"
+    }
+}
+
+/// The `ImpactDirection` control parameter for an attacker at `bearing`
+/// degrees, positive to the body's left: 180 (or -180) for a blow from the
+/// front, 0 from behind, -90 from the right and 90 from the left, which is
+/// how the overlay network places its forward, back, right and left
+/// clips. The client turns this value a further 90 degrees either way for
+/// one input whose name is not known; OpenHero leaves that turn out
+/// (inferred).
+pub fn impact_direction(bearing: f32) -> f32 {
+    (180.0 - bearing + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// A chooser for a network's random switches: it picks a child by the
+/// switch's weights, from a small generator seeded by `seed`.
+fn weighted_pick(seed: &mut u32) -> impl FnMut(&[f32]) -> usize + '_ {
+    move |weights: &[f32]| -> usize {
+        *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let total: f32 = weights.iter().map(|w| w.max(0.0)).sum();
+        if total <= 0.0 || weights.is_empty() {
+            return 0;
+        }
+        let mut r = ((*seed >> 8) as f32 / (1u32 << 24) as f32) * total;
+        for (i, w) in weights.iter().enumerate() {
+            r -= w.max(0.0);
+            if r < 0.0 {
+                return i;
+            }
+        }
+        weights.len() - 1
+    }
+}
+
+/// The inputs a body sets when it plays a reaction: its weapon, the
+/// combat stance, standing, awake (or stunned), and the attacker's side from
+/// `bearing`, the attacker's direction in degrees from where the body faces,
+/// positive to the left.
+pub fn reaction_inputs(
+    weapon: Weapon,
+    stunned: bool,
+    bearing: f32,
+) -> swtor_world::actions::ActionInputs {
+    let mut inputs = swtor_world::actions::ActionInputs::default();
+    inputs
+        .set("Weapon", weapon.table_value())
+        .set("Stance", "Combat")
+        .set("Posture", "Posture_Upright")
+        .set("BrainState", if stunned { "Stunned" } else { "Lucid" })
+        .set("OverridePosture", "None")
+        .set("Ballistic", "No")
+        .set("EnemyQuadrant", enemy_quadrant(bearing))
+        .set_control("ImpactDirection", impact_direction(bearing));
+    inputs
 }
 
 /// The `PlayStunAnim` incapacitation clip family recorded per ability id.
@@ -733,6 +853,58 @@ fn vary(
 }
 
 #[cfg(test)]
+mod reaction_side_tests {
+    use super::*;
+
+    #[test]
+    fn the_attackers_side_names_its_quadrant() {
+        assert_eq!(enemy_quadrant(0.0), "N");
+        assert_eq!(enemy_quadrant(44.9), "N");
+        assert_eq!(enemy_quadrant(-45.0), "E");
+        assert_eq!(enemy_quadrant(-135.0), "E");
+        assert_eq!(enemy_quadrant(45.0), "W");
+        assert_eq!(enemy_quadrant(135.0), "W");
+        assert_eq!(enemy_quadrant(135.1), "S");
+        assert_eq!(enemy_quadrant(-180.0), "S");
+    }
+
+    #[test]
+    fn the_attackers_side_gives_the_impact_direction() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(close(impact_direction(0.0).abs(), 180.0), "front");
+        assert!(close(impact_direction(180.0), 0.0), "behind");
+        assert!(close(impact_direction(-90.0), -90.0), "right");
+        assert!(close(impact_direction(90.0), 90.0), "left");
+        assert!(close(impact_direction(-45.0), -135.0));
+    }
+
+    #[test]
+    fn a_damage_overlay_shows_only_a_blow_that_landed() {
+        use fmt_swtor::gom::epp::{PlayAction, Who};
+        let overlay = |name: &str, who: Who| PlayAction {
+            who,
+            overlay: true,
+            action: name.into(),
+            step: 1, trigger: None, float_87: None, clip_end: None, clip_speed: None,
+        };
+        let (a, t, id) = (EntityId(1), EntityId(2), play::AbilityId(7));
+        for landed in [1, 32, 63, 111] {
+            assert!(target_action(&overlay("OverlayDamage", Who::Target), a, Some(t), id, landed).is_ok());
+        }
+        for turned in [3, 10, 30, 31, 53, 62] {
+            assert!(target_action(&overlay("OverlayCritDamage", Who::Target), a, Some(t), id, turned).is_err());
+        }
+        let parry = target_action(&overlay("Parry", Who::Target), a, Some(t), id, 31).unwrap();
+        assert_eq!((parry.who, parry.by), (t, a));
+        let own = target_action(&overlay("OverlayDamage", Who::Caster), a, Some(t), id, 1).unwrap();
+        assert_eq!((own.who, own.by), (a, t), "a caster overlay plays on the caster");
+        let swing = PlayAction { who: Who::Caster, overlay: false, action: "Attack".into(), step: 1, trigger: None, float_87: None, clip_end: None, clip_speed: None };
+        assert!(target_action(&swing, a, Some(t), id, 1).is_err());
+        assert!(target_action(&overlay("Parry", Who::Target), a, None, id, 31).is_err());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -848,8 +1020,9 @@ pub struct Driven {
     /// The clip the last ability ask played, for the log and for the
     /// defender's choice of defence.
     pub ability_clip: Option<String>,
-    /// The defence variant played last, so the next one differs.
-    last_defence: Option<String>,
+    /// The overlay the body plays on top of everything else (a damage
+    /// reaction): its clip, its time and its length.
+    pub overlay: Option<(String, f32, f32)>,
     /// The script caster animations sent to this body this frame, not yet
     /// played.
     pub script_actions: Vec<ScriptAction>,
@@ -906,7 +1079,7 @@ impl Driven {
             strike: None,
             fire: None,
             ability_clip: None,
-            last_defence: None,
+            overlay: None,
             script_actions: Vec::new(),
             activating: false,
             prev_full_event: None,
@@ -939,7 +1112,7 @@ impl Driven {
             strike: None,
             fire: None,
             ability_clip: None,
-            last_defence: None,
+            overlay: None,
             script_actions: Vec::new(),
             activating: false,
             prev_full_event: None,
@@ -997,13 +1170,9 @@ impl Driven {
         let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
         let mut extra_clips: Vec<String> = Vec::new();
         let request = match ask {
-            // A defence or block needs the attacker's timing, so it goes
-            // through `defend_with_quadrant` or `block` instead.
-            Ask::Defend { .. } | Ask::Block { .. } => return,
             Ask::Fight => Request::EnterCombat,
             Ask::Holster => Request::ToggleWeapon,
             Ask::Stop => Request::StopAction,
-            Ask::Hurt { crit } => Request::Hurt { crit },
             Ask::Die => Request::Die {
                 on_back: self.seed.is_multiple_of(2),
                 clip: None,
@@ -1021,24 +1190,6 @@ impl Driven {
             Ask::EndStun => Request::EndStun,
             Ask::KnockDown { on_back } => Request::KnockDown { on_back },
             Ask::Stagger => Request::Stagger,
-            Ask::SaberLock {
-                side_a,
-                variant,
-                hold,
-            } => {
-                let (s, l, e) = swtor_world::clipset::saber_lock_clips(side_a, variant);
-                if !s.is_empty() {
-                    extra_clips.push(s.clone());
-                }
-                extra_clips.extend([l.clone(), e.clone()]);
-                Request::SaberLock {
-                    start: s,
-                    loop_clip: l,
-                    end: e,
-                    hold,
-                }
-            }
-            Ask::BreakSaberLock => Request::BreakSaberLock,
             Ask::SetCover(on) => Request::SetCover(on),
             Ask::SetStealth(on) => Request::SetStealth(on),
             Ask::Ability(id) | Ask::Use(id) => {
@@ -1055,7 +1206,11 @@ impl Driven {
                 };
                 let picked = mine
                     .iter()
-                    .find_map(|a| pick_clip(&a.choices, self.driver.weapon, &mut lengths));
+                    .find_map(|a| pick_clip(&a.choices, self.driver.weapon, &mut lengths))
+                    .or_else(|| {
+                        mine.iter()
+                            .find_map(|a| self.network_choice(&a.action, install, set, &mut lengths))
+                    });
                 // Legacy: an action that names a state of the animation
                 // network, such as the NPC flurry's `Attack`, has no clip
                 // OpenHero can read yet, so it plays the weapon's stock
@@ -1210,10 +1365,10 @@ impl Driven {
         let creature = self.sets.creature;
         let weapon = self.driver.weapon;
         let picked = actions.iter().find_map(|a| {
-            pick_clip(&a.choices, weapon, |name| {
-                bank.length(install, &folder, &skeleton, name)
-            })
-            .map(|(c, l)| (a.ability, c, l))
+            let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
+            pick_clip(&a.choices, weapon, &mut lengths)
+                .or_else(|| self.network_choice(&a.action, install, set, &mut lengths))
+                .map(|(c, l)| (a.ability, c, l))
         });
         let Some((ability, choice, length)) = picked else {
             if driver_log_enabled() {
@@ -1235,122 +1390,140 @@ impl Driven {
         self.ability_clip = Some(name);
     }
 
-    /// Defends against a blow that lands in `lands_in` seconds.
-    #[allow(clippy::too_many_arguments)]
-    pub fn defend(
+    /// The clip the body's own action table and networks give one of its
+    /// own actions that names a network state instead of a clip (`Attack`,
+    /// `RangeShoot`, `SaberSpecial1Attack1`), with the table's flags and its
+    /// length. A random switch in the network picks by its weights.
+    fn network_choice(
         &mut self,
-        bank: &mut ClipBank,
+        action: &str,
         install: &tor_vfs::Install,
         set: &AnimationSet,
-        lands_in: f32,
-        attack: Option<&str>,
-        ranged: bool,
-    ) -> Option<(String, f32)> {
-        self.defend_with_quadrant(bank, install, set, lands_in, attack, ranged, None)
+        lengths: &mut impl FnMut(&str) -> Option<f32>,
+    ) -> Option<(swtor_world::appearance_script::ClipChoice, f32)> {
+        let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
+        else {
+            return None;
+        };
+        let mut inputs = swtor_world::actions::ActionInputs::default();
+        inputs
+            .set("Weapon", self.driver.weapon.table_value())
+            .set("Stance", "Combat")
+            .set("Posture", "Posture_Upright")
+            .set("BrainState", "Lucid")
+            .set("OverridePosture", "None")
+            .set("Ballistic", "No");
+        let mut pick = weighted_pick(&mut self.seed);
+        let resolved = swtor_world::actions::resolve_action(
+            install, anim_path, table, action, &inputs, &mut pick,
+        )
+        .inspect_err(|e| {
+            if driver_log_enabled() {
+                eprintln!("driver #{}: {action}: {e}", self.id);
+            }
+        })
+        .ok()?;
+        let length = lengths(&resolved.clip)?;
+        let e = &resolved.action;
+        let full = e.full_body || e.locked;
+        Some((
+            swtor_world::appearance_script::ClipChoice {
+                clip: resolved.clip,
+                full_body: full,
+                locked: full,
+                looped: e.ambient,
+                blend_in: e.blend_in,
+                blend_out: e.blend_out,
+            },
+            length,
+        ))
     }
 
-    /// Defends against a blow using the attacker's clip, ranged flag, and
-    /// impact quadrant. Blades parry or deflect; ranged weapons and unarmed
-    /// fighters against ranged shots dodge.
-    #[allow(clippy::too_many_arguments)]
-    pub fn defend_with_quadrant(
+    /// Plays a target action an appearance script asked for: a defence, a
+    /// damage overlay or another reaction. The clip comes from the body's
+    /// own action table and animation networks (see
+    /// [`swtor_world::actions::resolve_action`]), for `bearing`, the
+    /// attacker's direction in degrees from where the body faces, positive
+    /// to the left. A random switch in the network picks by its weights.
+    /// Returns the clip that plays.
+    ///
+    /// An overlay plays on top of every other layer. Any other action plays
+    /// on the upper body, or the whole body when the table says so, and
+    /// gives way to the body's own ability. A locked action (a saber lock's
+    /// loop or end) replaces what the body is doing.
+    pub fn react(
         &mut self,
+        action: &TargetAction,
+        bearing: f32,
         bank: &mut ClipBank,
         install: &tor_vfs::Install,
         set: &AnimationSet,
-        lands_in: f32,
-        attack: Option<&str>,
-        ranged: bool,
-        quadrant: Option<swtor_world::clipset::ImpactQuadrant>,
-    ) -> Option<(String, f32)> {
-        if self.driver.dead() || self.driver.stunned() || self.driver.in_saber_lock() {
+    ) -> Option<String> {
+        if self.driver.dead() {
             return None;
         }
+        let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
+        else {
+            return None;
+        };
         // Into the fight first, with the draw clip's length known.
         self.ask(Ask::Fight, bank, install, set);
+        let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
+        let mut pick = weighted_pick(&mut self.seed);
+        let resolved = match swtor_world::actions::resolve_action(
+            install,
+            anim_path,
+            table,
+            &action.action,
+            &inputs,
+            &mut pick,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                if driver_log_enabled() {
+                    eprintln!("react: #{} {}: {e}", self.id, action.action);
+                }
+                return None;
+            }
+        };
         let folder = set.folder.clone();
         let skeleton = set.skeleton.clone();
-        let present = bank.folder_clips(install, &folder);
-        let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
-        let (name, length) = swtor_world::clipset::defence_clips_with_quadrant(
-            self.driver.weapon,
-            attack,
-            ranged,
-            quadrant,
-        )
-        .into_iter()
-        .filter(|name| present.contains(name))
-        .find_map(|name| lengths(&name).map(|length| (name, length)))?;
-        let (name, length) = vary(
-            name,
-            length,
-            &present,
-            &mut lengths,
-            &mut self.seed,
-            &mut self.last_defence,
-        );
-        let contact = bank
-            .clip(install, &folder, &skeleton, &name)
-            .and_then(|loaded| loaded.strike)
-            .unwrap_or(0.3 * length);
-        // Anticipate impact by 30 ms and use a crisp 60 ms blend-in so the
-        // weapon reaches full guard position as the strike lands.
-        let lead = 0.03;
-        let after = (lands_in - contact - lead).max(0.0);
-        let mut clip = ActionClip::once(&name, length);
-        clip.start = (contact - lands_in + lead).max(0.0);
-        clip.blend_in = Some(0.06);
-        clip.blend_out = Some(0.22);
-        let none = |_: &str| None;
-        self.driver
-            .request(Request::Defend { clip, after }, &self.sets, &none);
-        Some((name, after))
-    }
-
-    /// Plays a weapon block clip (`cb_*_block_*` or `cb_*_crit_block_*`) timed
-    /// to meet a blow landing in `lands_in` seconds.
-    pub fn block(
-        &mut self,
-        bank: &mut ClipBank,
-        install: &tor_vfs::Install,
-        set: &AnimationSet,
-        lands_in: f32,
-        crit: bool,
-    ) -> Option<(String, f32)> {
-        if self.driver.dead() || self.driver.stunned() || self.driver.in_saber_lock() {
-            return None;
+        let length = bank.length(install, &folder, &skeleton, &resolved.clip)?;
+        let entry = &resolved.action;
+        let overlay_layer = table
+            .symbolics
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(&entry.provider))
+            .and_then(|g| g.switch_type.as_deref())
+            .is_some_and(|t| t.eq_ignore_ascii_case("overlay"));
+        if driver_log_enabled() {
+            eprintln!(
+                "react: #{} plays {} as {} ({}), attacker #{} at {bearing:.0} degrees",
+                self.id,
+                action.action,
+                resolved.clip,
+                resolved.network.as_deref().unwrap_or("table clip"),
+                action.by.0
+            );
         }
-        self.ask(Ask::Fight, bank, install, set);
-        let folder = set.folder.clone();
-        let skeleton = set.skeleton.clone();
-        let present = bank.folder_clips(install, &folder);
-        let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
-        let (name, length) = swtor_world::clipset::block_clips(self.driver.weapon, crit)
-            .into_iter()
-            .filter(|name| present.contains(name))
-            .find_map(|name| lengths(&name).map(|length| (name, length)))?;
-        let (name, length) = vary(
-            name,
-            length,
-            &present,
-            &mut lengths,
-            &mut self.seed,
-            &mut self.last_defence,
-        );
-        let contact = bank
-            .clip(install, &folder, &skeleton, &name)
-            .and_then(|loaded| loaded.strike)
-            .unwrap_or(0.25 * length);
-        let lead = 0.03;
-        let after = (lands_in - contact - lead).max(0.0);
-        let mut clip = ActionClip::once(&name, length);
-        clip.start = (contact - lands_in + lead).max(0.0);
-        clip.blend_in = Some(0.06);
-        clip.blend_out = Some(0.22);
+        if overlay_layer {
+            self.overlay = Some((resolved.clip.clone(), 0.0, length));
+            return Some(resolved.clip);
+        }
+        let mut clip = ActionClip::once(&resolved.clip, length);
+        clip.full_body = entry.full_body || self.sets.creature;
+        clip.locked = entry.locked;
+        clip.looped = entry.ambient;
+        clip.blend_in = Some(entry.blend_in.unwrap_or(table.header.blend_in));
+        clip.blend_out = Some(entry.blend_out.unwrap_or(table.header.blend_out));
         let none = |_: &str| None;
-        self.driver
-            .request(Request::Defend { clip, after }, &self.sets, &none);
-        Some((name, after))
+        let request = if entry.locked {
+            Request::Action(clip)
+        } else {
+            Request::Defend { clip, after: 0.0 }
+        };
+        self.driver.request(request, &self.sets, &none);
+        Some(resolved.clip)
     }
 
     /// Drains all discrete clip events crossed on the active full-body and
@@ -1436,6 +1609,12 @@ impl Driven {
             motion.turn_rate = turn / dt;
         }
         self.last_facing = facing;
+        if let Some((_, time, length)) = self.overlay.as_mut() {
+            *time += dt;
+            if *time >= *length {
+                self.overlay = None;
+            }
+        }
         // The ability animation finished when no action layer plays.
         if !self.driver.swinging() && crate::fx::caster_action_playing(play::EntityId(self.id)) {
             crate::fx::caster_action_finished(play::EntityId(self.id), false);
@@ -1568,6 +1747,22 @@ impl Driven {
                 layer(local, upper, upper_mask);
             }
         }
+        // An overlay lays its turns over the pose; a whole-pose overlay clip
+        // blends over the upper body. It fades in and out over 0.1 s
+        // (OpenHero's own blend, inferred).
+        if let Some((clip, time, length)) = &self.overlay
+            && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, clip)
+        {
+            let t = time.min(loaded.clip.length.max(0.0));
+            let w = (time / 0.1).min((length - time) / 0.1).clamp(0.0, 1.0);
+            let scratch = &mut self.sample_scratch;
+            viewer::model::sample_local_into(&set.compiled, &loaded.clip, &loaded.bones, t, scratch);
+            if viewer::blend::is_additive(&loaded.clip) {
+                viewer::blend::add_local(local, scratch, &loaded.bones, w);
+            } else {
+                viewer::blend::blend_local_masked(local, scratch, w, self.upper_mask.as_deref());
+            }
+        }
         match &mut self.last {
             Some(buf) => buf.clone_from(local),
             None => self.last = Some(local.clone()),
@@ -1601,6 +1796,8 @@ fn build_set(
     let base_inverse_binds = base.base_inverse_binds.clone();
     Some(AnimationSet {
         folder: base.folder.clone(),
+        anim_path: base.anim_path.clone(),
+        actions: base.actions.clone(),
         skeleton: base.skeleton.clone(),
         compiled: base.compiled.clone(),
         idle: Arc::new(idle.clip.clone()),
@@ -1647,44 +1844,21 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                 asks.0.push((by, Ask::Ability(ability), NOW));
             }
             Event::Hit {
-                by,
-                on,
-                ability,
-                critical,
-                shielded,
-                ..
+                by, on, ability, ..
             } => {
+                // The target's defence or damage reaction comes from the
+                // attacker's appearance script (`TargetAction`).
                 asks.0.push((by, Ask::Fight, NOW));
                 asks.0.push((on, Ask::Fight, NOW));
                 if ability_knockdown(ability) {
                     asks.0
                         .push((on, Ask::KnockDown { on_back: true }, Wait::Strike(by)));
-                } else if shielded {
-                    asks.0
-                        .push((on, Ask::Block { by, crit: critical }, Wait::Meet(by)));
-                } else {
-                    asks.0.push((
-                        on,
-                        Ask::Defend {
-                            by,
-                            hit: Some(critical),
-                        },
-                        Wait::Meet(by),
-                    ));
                 }
                 hit_by.insert(on, by);
             }
-            Event::Blocked { by, on, .. } => {
+            Event::Blocked { by, on, .. } | Event::Defended { by, on, .. } => {
                 asks.0.push((by, Ask::Fight, NOW));
                 asks.0.push((on, Ask::Fight, NOW));
-                asks.0
-                    .push((on, Ask::Block { by, crit: false }, Wait::Meet(by)));
-            }
-            Event::Defended { by, on, .. } => {
-                asks.0.push((by, Ask::Fight, NOW));
-                asks.0.push((on, Ask::Fight, NOW));
-                asks.0
-                    .push((on, Ask::Defend { by, hit: None }, Wait::Meet(by)));
             }
             Event::Stunned {
                 who,

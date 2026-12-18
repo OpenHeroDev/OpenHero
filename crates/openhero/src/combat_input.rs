@@ -3565,17 +3565,14 @@ pub(crate) fn step(
                     who,
                     driven::LoopKind::SaberHum,
                 ));
-                combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
-                    who,
-                    driven::LoopKind::SaberLock,
-                ));
             }
             _ => {}
         }
         // The combat result each hit shows, by the client's numbers: 1 hit,
-        // 32 critical hit, 3 resisted and 31 parried. OpenHero's fight does
-        // not say whether a defended attack was parried, deflected or
-        // dodged, so a defence shows as a parry (inferred).
+        // 32 critical hit, 63 glancing hit (a shielded hit), 3 resisted,
+        // and 30, 31, 53 and 62 for a miss, a parry, a deflection and a
+        // dodge. A shielded hit counts as a glance, as the server emulator
+        // reports it (inferred). A blocked hit counts as a plain hit.
         let cue = match *e {
             Event::Used { by, ability, .. } => {
                 let target = g.world.unit(by).and_then(|u| u.target);
@@ -3586,9 +3583,20 @@ pub(crate) fn step(
                 on,
                 ability,
                 critical,
+                shielded,
                 ..
-            }
-            | Event::Healed {
+            } => Some((
+                by,
+                Some(on),
+                ability,
+                true,
+                Some(match (critical, shielded) {
+                    (true, _) => 32,
+                    (false, true) => 63,
+                    (false, false) => 1,
+                }),
+            )),
+            Event::Healed {
                 by,
                 on,
                 ability,
@@ -3605,8 +3613,11 @@ pub(crate) fn step(
                 by, on, ability, ..
             } => Some((by, Some(on), ability, true, Some(1))),
             Event::Defended {
-                by, on, ability, ..
-            } => Some((by, Some(on), ability, true, Some(31))),
+                by,
+                on,
+                ability,
+                how,
+            } => Some((by, Some(on), ability, true, Some(how.eff_result()))),
             Event::Resisted {
                 by, on, ability, ..
             } => Some((by, Some(on), ability, true, Some(3))),
