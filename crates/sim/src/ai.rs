@@ -159,6 +159,13 @@ pub struct Brain {
     /// Optional non-lethal damage floor percentage (e.g. `Some(50)` clamps
     /// unengaged mobs to 50% HP).
     pub non_lethal_floor_pct: Option<u8>,
+    /// When it next looks for stealthed foes. The game checks every 0.2
+    /// to 0.5 seconds rather than every step (`stealth::detect_interval`).
+    pub next_detect: Ms,
+    /// A stealthed foe it is suspicious of: its detection score against
+    /// that foe reached the suspicion threshold but not the threshold that
+    /// gives the foe away. It stops and watches that foe.
+    pub suspect: Option<EntityId>,
 }
 
 impl Brain {
@@ -178,6 +185,8 @@ impl Brain {
             forced: None,
             patrol: None,
             non_lethal_floor_pct: None,
+            next_detect: 0,
+            suspect: None,
         }
     }
 
@@ -205,6 +214,8 @@ impl Brain {
             forced: None,
             patrol: None,
             non_lethal_floor_pct: None,
+            next_detect: 0,
+            suspect: None,
         }
     }
 
@@ -389,6 +400,15 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             b.abilities.len(),
         )
     };
+    // Stealthed foes are looked for only when the unit's detection check
+    // comes round, every 0.2 to 0.5 seconds.
+    let detect_due = w.units[idx]
+        .brain
+        .as_ref()
+        .is_some_and(|b| now >= b.next_detect);
+    if detect_due && let Some(b) = &mut w.units[idx].brain {
+        b.next_detect = now + crate::stealth::detect_interval(id, now);
+    }
     let leash_sq = (leash as i64).pow(2);
     let aggro_sq = (aggro as i64).pow(2);
     let leashed = |p: [i32; 3]| dist2(p, home) <= leash_sq;
@@ -460,7 +480,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
                                 let d = dist2(u.position, position);
                                 if d <= aggro_sq
-                                    && w.detects(&w.units[idx], u, d)
+                                    && (!u.stealthed
+                                        || detect_due && w.detects(&w.units[idx], u, d))
                                     && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
                                     best = Some((d, u.id));
                                 }
@@ -476,7 +497,10 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             .iter()
             .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
             .map(|u| (dist2(u.position, position), u))
-            .filter(|&(d, u)| d <= aggro_sq && w.detects(&w.units[idx], u, d))
+            .filter(|&(d, u)| {
+                d <= aggro_sq
+                    && (!u.stealthed || detect_due && w.detects(&w.units[idx], u, d))
+            })
             .min_by_key(|&(d, u)| (d, u.id))
             .map(|(_, u)| u.id)
     });
@@ -498,6 +522,16 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 hp,
                 max_hp,
             });
+        }
+        // A suspicious unit stops where it is and turns to watch the
+        // stealthed foe it half noticed ([inferred]: the game's suspicion
+        // threshold is in its data, but what a suspicious enemy does is
+        // decided on its server).
+        if !gave_up && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
+            if let Some(f) = facing_toward(position, at) {
+                w.units[idx].facing_deg = f;
+            }
+            return;
         }
         if dist2(position, home) > 100 * 100 {
             if w.units[idx]
@@ -650,6 +684,43 @@ fn step_toward(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed:
     if let (Some(f), Some(u)) = (facing_toward(from, to), w.unit_mut(id)) {
         u.facing_deg = f;
     }
+}
+
+/// Updates whom the unit at `idx` is suspicious of, on its detection
+/// check, and returns where that foe stands. A new suspicion is reported
+/// once with `Event::Suspicious`.
+fn suspicion(
+    w: &mut World,
+    idx: usize,
+    due: bool,
+    aggro_sq: i64,
+    leashed: &dyn Fn([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
+    let me = &w.units[idx];
+    let before = me.brain.as_ref().and_then(|b| b.suspect);
+    let suspect = if due {
+        w.units
+            .iter()
+            .filter(|u| {
+                u.alive() && u.stealthed && me.alignment.opposes(u.alignment) && leashed(u.position)
+            })
+            .map(|u| (dist2(u.position, me.position), u))
+            .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
+            .min_by_key(|&(d, u)| (d, u.id))
+            .map(|(_, u)| u.id)
+    } else {
+        before.filter(|&s| w.unit(s).is_some_and(|u| u.alive() && u.stealthed))
+    };
+    let who = me.id;
+    if let Some(b) = &mut w.units[idx].brain {
+        b.suspect = suspect;
+    }
+    if let Some(of) = suspect
+        && before != Some(of)
+    {
+        w.events.push(crate::Event::Suspicious { who, of });
+    }
+    suspect.and_then(|s| w.unit(s)).map(|u| u.position)
 }
 
 /// The facing, in degrees (0 along +y, 90 along +x), that looks from

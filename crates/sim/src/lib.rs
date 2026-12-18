@@ -1029,6 +1029,12 @@ pub enum Event {
         who: EntityId,
         in_cover: bool,
     },
+    /// An enemy became suspicious of a stealthed foe: it half noticed it
+    /// and stops to watch it.
+    Suspicious {
+        who: EntityId,
+        of: EntityId,
+    },
     /// No enemy is fighting the unit any more.
     LeftCombat {
         who: EntityId,

@@ -1496,8 +1496,62 @@ fn an_enemy_notices_a_stealthed_player_only_by_detection() {
     run(&mut w, 500);
     assert_eq!(w.unit(FOE).unwrap().target, None, "4 m away, a class stealth hides");
     w.unit_mut(ME).unwrap().position = [0, 320, 0];
-    run(&mut w, 100);
+    // The next detection check comes within half a second.
+    run(&mut w, 500);
     assert_eq!(w.unit(FOE).unwrap().target, Some(ME), "within 1 m it is seen");
+}
+
+#[test]
+fn a_half_seen_stealthed_player_makes_an_enemy_suspicious() {
+    let mut w = world(vec![strike("t.poke", 100, vec![])]);
+    {
+        let foe = w.unit_mut(FOE).unwrap();
+        foe.target = None;
+        foe.position = [0, 400, 0];
+        foe.facing_deg = 90;
+        foe.toughness = 3;
+        foe.brain = Some(crate::ai::Brain::new([0, 400, 0], vec![ability("t.poke")], 2_000));
+    }
+    // 4 m to the enemy's side gives a score of 20; facing it, 75. Eight
+    // stealth levels take 40 off: 35 is suspicious but not seen.
+    let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
+    hide.stealth = true;
+    hide.stats.push((Stat::StealthLevel, 8_000));
+    w.set_stealth(ME, true);
+    w.apply_aura(ME, ME, &hide);
+    run(&mut w, 500);
+    assert_eq!(w.unit(FOE).unwrap().brain.as_ref().unwrap().suspect, None);
+    w.unit_mut(FOE).unwrap().facing_deg = 180;
+    let mut events = vec![];
+    for _ in 0..20 {
+        w.step(&[]);
+        events.extend(w.events.drain(..));
+    }
+    let foe = w.unit(FOE).unwrap();
+    assert_eq!(foe.target, None, "a score of 35 does not give the player away");
+    assert_eq!(foe.brain.as_ref().unwrap().suspect, Some(ME));
+    assert_eq!(foe.facing_deg, 180, "it watches the player");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Suspicious { who: FOE, of: ME }))
+            .count(),
+        1,
+        "the suspicion is reported once"
+    );
+    // Out of stealth, it is seen at once on the next check.
+    w.set_stealth(ME, false);
+    run(&mut w, 500);
+    assert_eq!(w.unit(FOE).unwrap().target, Some(ME));
+}
+
+#[test]
+fn detection_checks_wait_between_a_fifth_and_half_a_second() {
+    let waits: Vec<_> = (0..200u32)
+        .map(|i| crate::stealth::detect_interval(EntityId(i % 7), u64::from(i) * 25))
+        .collect();
+    assert!(waits.iter().all(|w| (200..=500).contains(w)));
+    assert!(waits.iter().any(|&w| w < 260) && waits.iter().any(|&w| w > 440));
 }
 
 #[test]

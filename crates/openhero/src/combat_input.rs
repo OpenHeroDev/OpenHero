@@ -3845,6 +3845,7 @@ pub(crate) fn step(
                 who.0,
                 if in_cover { "took cover" } else { "left cover" }
             ),
+            Event::Suspicious { who, of } => format!("#{} grew suspicious of #{}", who.0, of.0),
             Event::LeftCombat { who } => format!("#{} left combat", who.0),
             Event::Leashed { who, hp, max_hp } => {
                 format!(

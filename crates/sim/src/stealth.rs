@@ -17,6 +17,11 @@
 //!   stealthed one away even under a vanish.
 //! - An enemy notices the stealthed unit at a score of 50 or more, and a
 //!   player at 25 or more.
+//! - An enemy whose score is at least 25 but under 50 is suspicious of the
+//!   stealthed unit. It stops and turns to watch it ([inferred]).
+//! - An enemy runs this check once every 0.2 to 0.5 seconds, not every
+//!   step. OpenHero picks each wait from the unit and the time, so a run
+//!   repeats exactly.
 //!
 //! With those numbers, a standard enemy of the same level sees a unit with
 //! no stealth levels from 8 metres in front, 2.5 metres to its side and 2
@@ -25,7 +30,7 @@
 
 use play::EntityId;
 
-use crate::{ImpactQuadrant, Unit, World, aura::Stat, impact_quadrant};
+use crate::{ImpactQuadrant, Ms, Unit, World, aura::Stat, impact_quadrant};
 
 /// `dcvStealthBaseDetect`.
 pub const BASE: i64 = 100;
@@ -51,6 +56,25 @@ pub const AUTO_BONUS: i64 = 500;
 pub const NPC_THRESHOLD: i64 = 50;
 /// `dcvStealthDetectPlayerThreshold`.
 pub const PLAYER_THRESHOLD: i64 = 25;
+/// `dcvStealthDetectSuspiciousThreshold`: an enemy at this score or more,
+/// but under `NPC_THRESHOLD`, is suspicious.
+pub const SUSPICIOUS_THRESHOLD: i64 = 25;
+/// The shortest and longest wait between an enemy's detection checks, in
+/// milliseconds (`dcvStealthDetectInterval` minimum and maximum).
+pub const INTERVAL_MIN_MS: Ms = 200;
+pub const INTERVAL_MAX_MS: Ms = 500;
+
+/// How long the unit `who` waits after a check at `now` before its next
+/// one: a spread between the two limits that depends only on the unit and
+/// the time, so it draws nothing from the world's random numbers.
+pub fn detect_interval(who: EntityId, now: Ms) -> Ms {
+    let mut x = u64::from(who.0) ^ (now as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 29;
+    let span = (INTERVAL_MAX_MS - INTERVAL_MIN_MS) as u64 + 1;
+    INTERVAL_MIN_MS + (x % span) as Ms
+}
 
 /// The rank's change to a looker's score (`toughness`, `cbtToughness_*`).
 fn rank_mod(toughness: u8) -> i64 {
@@ -112,6 +136,16 @@ impl World {
             PLAYER_THRESHOLD
         };
         self.detection_score(looker, target, d2) >= threshold
+    }
+
+    /// Whether the enemy `looker` is suspicious of the stealthed `target`:
+    /// its score is at the suspicion threshold but short of noticing.
+    pub fn suspects(&self, looker: &Unit, target: &Unit, d2: i64) -> bool {
+        if !target.stealthed || looker.brain.is_none() {
+            return false;
+        }
+        let score = self.detection_score(looker, target, d2);
+        (SUSPICIOUS_THRESHOLD..NPC_THRESHOLD).contains(&score)
     }
 }
 

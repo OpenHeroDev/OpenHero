@@ -219,6 +219,7 @@ pub fn format_event(
                 "RemoveEffect: Cover"
             }
         ),
+        Event::Suspicious { who, of } => format!("#{} grew suspicious of #{}", who.0, of.0),
         Event::LeftCombat { who } => {
             format!("[{ts}] [{}] [] [] [Event: ExitCombat] ()", unit_name(who))
         }
