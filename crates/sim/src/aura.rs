@@ -65,7 +65,20 @@ pub struct AuraTick {
     pub attack: Attack,
     pub damage_type: DamageType,
     pub can_crit: bool,
+    /// The share of the damage a tick deals that the aura's source heals
+    /// for, per mille (the action's `HealthStealPercentage`).
+    pub lifesteal: i32,
 }
+
+/// `tag.abl.debuff.bleed` (FNV-1a 64-bit, upper case), carried by bleed
+/// debuffs: a talent that grants extra damage against bleeding targets
+/// checks for it.
+pub const TAG_DEBUFF_BLEED: i64 = -5_643_010_121_147_927_334;
+/// `tag.abl.debuff.burn`: carried by burning debuffs.
+pub const TAG_DEBUFF_BURN: i64 = -6_420_945_024_899_329_533;
+/// `tag.abl.debuff.accuracy_reduced`: carried by accuracy debuffs, Unsteady
+/// among them.
+pub const TAG_DEBUFF_ACCURACY_REDUCED: i64 = -1_328_232_926_306_458_186;
 
 /// A shield on its wearer (`effAction_AbsorbDamage`): it takes `cut` per
 /// mille of each hit (of Force and tech attacks only, when `force_tech`),
@@ -630,6 +643,27 @@ pub enum MetaStat {
     /// How many charges its auras can hold, added
     /// (`STAT_eff_charges_max`).
     AuraChargesMax,
+    /// Its area-of-effect radius, cm added
+    /// (`STAT_eff_target_aoe_sphere_radius_modifier_fixed`: 0.1 is one metre).
+    AoeRadius,
+    /// More damage against targets below 30% of their maximum health, per
+    /// mille (`STAT_cbt_damage_done_if_target_health_low_modifier_percentage`).
+    DamageLowHealth,
+    /// More damage against bleeding targets, per mille
+    /// (`STAT_cbt_damage_done_if_target_bleeding_modifier_percentage`).
+    DamageVsBleeding,
+    /// More damage against burning targets, per mille
+    /// (`STAT_cbt_damage_done_if_target_on_fire_modifier_percentage`).
+    DamageVsBurning,
+    /// More damage against targets whose accuracy is reduced, per mille
+    /// (`STAT_cbt_damage_done_if_target_accuracy_reduced_modifier_percentage`).
+    DamageVsAccuracyReduced,
+    /// The share of damage dealt that its attacker heals for, per mille
+    /// added (`STAT_abl_lifesteal_modifier_fixed`).
+    LifestealFixed,
+    /// That share, per mille more
+    /// (`STAT_abl_lifesteal_modifier_percentage`).
+    LifestealPercent,
 }
 
 impl AuraDef {
@@ -1402,10 +1436,18 @@ impl World {
         } else {
             MetaStat::Damage
         };
-        let more = self.meta(by, from, stat);
+        let mut more = self.meta(by, from, stat);
+        if !t.heal && self.target_low_health(on) {
+            more += self.meta(by, from, MetaStat::DamageLowHealth);
+        }
         if more != 0 {
             amount = amount * i64::from(1_000 + more).max(0) / 1_000;
         }
+        let lifesteal = if t.heal {
+            0
+        } else {
+            self.lifesteal_per_mille(by, from, t.lifesteal)
+        };
         let inst = crate::PeriodicInstance {
             ability: id,
             source: by,
@@ -1418,6 +1460,7 @@ impl World {
             attack: t.attack,
             damage_type: t.damage_type,
             can_crit: t.can_crit,
+            lifesteal,
         };
         // `tick_periodics`, which runs next this step, applies it with every
         // multiplier, as it does the ability-borne ones.

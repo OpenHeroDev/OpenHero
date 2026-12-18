@@ -13,11 +13,11 @@ up.
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
 - In Phase 2, WP-2.1 through WP-2.6 and WP-2.8 are implemented. WP-2.7
-  and WP-2.9 are in progress. WP-3.1 and WP-3.3 are in progress and
-  WP-3.2 is implemented on branch `combat-p3/resources`.
+  and WP-2.9 are in progress. WP-3.1 is in progress, and WP-3.2 and
+  WP-3.3 are implemented on branch `combat-p3/resources`.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 78 are resolved, 13 are in progress, 101
+- Of the 229 in-scope findings, 80 are resolved, 13 are in progress, 99
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -754,7 +754,7 @@ Still open in WP-3.1:
   build rates are inferred.
 - The HUD has no secondary stack bar yet; the pools live in the sim.
 
-### WP-3.3: discipline packages and tank stances (in progress)
+### WP-3.3: discipline packages and tank stances (implemented)
 
 - `CR-D08`: the tank stances already carry Threat +2000 from their
   records, and the sim's threat multiplier turns that into three times
@@ -771,15 +771,17 @@ Still open in WP-3.1:
   ids, and the record ids of the abilities and talents in the player's
   kit. Achievements stay empty because OpenHero has no achievement
   system.
-- `CR-M06` is in progress. `talent_aura` now maps 16 more `STAT_*` ids:
-  channel time (63), tick interval (67), critical damage (117, 123, 134,
-  136), armour penetration (166), pushback resistance (249), cast while
-  moving (390), threat (81), absorb maximum (77), knockback (84), aura
-  starting and maximum charges (60, 61), and ability charges (422, 423,
-  applied to the definition by `talent_charges`). A census of all 1823
-  `apc.*` packages found 23 ids in `tal.*` modifiers; 7 still show as not
-  played: 104 (area radius), 220, 221, 250 and 389 (conditional damage),
-  and 391 and 392 (lifesteal). Their game rules are not verified yet.
+- `CR-M06` is resolved. `talent_aura` maps all 23 `STAT_*` ids found in
+  `tal.*` modifiers. The last seven are area radius (104, +1 m to a
+  sphere's radius: +100 cm), conditional damage (220 below 30% target
+  health, 221 against a target with the bleed tag, 250 against a target
+  with the burn tag, 389 against a target with the accuracy-reduced tag)
+  and lifesteal (391 adds its share, 392 multiplies it). `Damage` now
+  carries `HealthStealPercentage`, and the sim heals the attacker for
+  that share of damage dealt on hits and over-time ticks. The tag hashes
+  are FNV-1a 64-bit of the upper-case tag name, checked against
+  `tag.abl.debuff.trauma` in the records. A level 75 census of all 1823
+  `apc.*` packages showed no unplayed modifiers.
 
 ## Building from a worktree
 

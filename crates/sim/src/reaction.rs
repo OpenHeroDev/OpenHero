@@ -499,6 +499,7 @@ impl World {
                         attack: t.attack,
                         damage_type: t.damage_type,
                         can_crit: t.can_crit,
+                        lifesteal: t.lifesteal,
                     };
                     self.periodic_hit(inst);
                 }

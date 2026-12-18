@@ -781,6 +781,13 @@ pub fn meta_of(action: &known::Action) -> Option<sim::aura::MetaMod> {
         114 | 120 | 232 | 233 => (MetaStat::Accuracy, per_mille(amount / 100.0)),
         64 => (MetaStat::Cooldown, (amount * 1000.0).round() as i32),
         68..=70 => (MetaStat::CostFlat, (amount * 100.0).round() as i32),
+        104 => (MetaStat::AoeRadius, (amount * 1000.0).round() as i32),
+        220 => (MetaStat::DamageLowHealth, per_mille(amount / 100.0)),
+        221 => (MetaStat::DamageVsBleeding, per_mille(amount / 100.0)),
+        250 => (MetaStat::DamageVsBurning, per_mille(amount / 100.0)),
+        389 => (MetaStat::DamageVsAccuracyReduced, per_mille(amount / 100.0)),
+        391 => (MetaStat::LifestealFixed, per_mille(amount / 100.0)),
+        392 => (MetaStat::LifestealPercent, per_mille(amount / 100.0)),
         _ => return None,
     };
     Some(MetaMod {
@@ -1326,6 +1333,7 @@ impl Build<'_> {
                                 attack,
                                 damage_type: tick_damage_type(action, attack, self.caster),
                                 can_crit: true,
+                                lifesteal: per_mille(action.damage.health_steal),
                             }),
                         ));
                     }
@@ -1628,6 +1636,7 @@ impl Build<'_> {
                                 attack,
                                 damage_type: tick_damage_type(action, attack, caster),
                                 can_crit: true,
+                                lifesteal: per_mille(action.damage.health_steal),
                             });
                         }
                     }
@@ -1643,6 +1652,7 @@ impl Build<'_> {
                                 attack: Attack::Force,
                                 damage_type: DamageType::Internal,
                                 can_crit: true,
+                                lifesteal: 0,
                             });
                         }
                     }
@@ -2198,6 +2208,18 @@ pub fn talent_aura(
                 // Counts: its auras' starting and maximum charges.
                 60 => (MetaStat::AuraChargesInitial, amount.round() as i32),
                 61 => (MetaStat::AuraChargesMax, amount.round() as i32),
+                // Reach: its area-of-effect radius, in units of 10 m as
+                // ranges are: cm.
+                104 => (MetaStat::AoeRadius, (amount * 1000.0).round() as i32),
+                // Shares: more damage against targets below 30% health, or
+                // carrying the bleed, burn or accuracy-reduced debuff.
+                220 => (MetaStat::DamageLowHealth, per_mille(amount)),
+                221 => (MetaStat::DamageVsBleeding, per_mille(amount)),
+                250 => (MetaStat::DamageVsBurning, per_mille(amount)),
+                389 => (MetaStat::DamageVsAccuracyReduced, per_mille(amount)),
+                // Shares: lifesteal added or multiplied.
+                391 => (MetaStat::LifestealFixed, per_mille(amount)),
+                392 => (MetaStat::LifestealPercent, per_mille(amount)),
                 // Ability charges are changed on the definition by
                 // [`talent_charges`].
                 422 | 423 => continue,
@@ -2810,6 +2832,39 @@ mod tests {
         let changes = talent_charges(&charged, &ids);
         assert_eq!(changes.get(&slash), Some(&(1, -10_000)));
         let (_, unplayed) = talent_aura(&charged, &ids);
+        assert!(unplayed.is_empty());
+        // Area radius, conditional damage and lifesteal are played too.
+        let extra = vec![crate::loadout::Talent {
+            id: 3,
+            name: "tal.extra".into(),
+            level: 1,
+            modifiers: vec![
+                (104, 0.1, 7),
+                (220, 0.25, 7),
+                (221, 0.25, 7),
+                (250, 0.25, 7),
+                (389, 0.15, 7),
+                (391, 0.1, 7),
+                (392, 1.0, 7),
+            ],
+        }];
+        let (aura, unplayed) = talent_aura(&extra, &ids);
+        let aura = aura.unwrap();
+        assert_eq!(
+            aura.meta
+                .iter()
+                .map(|m| (m.stat, m.value))
+                .collect::<Vec<_>>(),
+            vec![
+                (sim::aura::MetaStat::AoeRadius, 100),
+                (sim::aura::MetaStat::DamageLowHealth, 250),
+                (sim::aura::MetaStat::DamageVsBleeding, 250),
+                (sim::aura::MetaStat::DamageVsBurning, 250),
+                (sim::aura::MetaStat::DamageVsAccuracyReduced, 150),
+                (sim::aura::MetaStat::LifestealFixed, 100),
+                (sim::aura::MetaStat::LifestealPercent, 1_000),
+            ]
+        );
         assert!(unplayed.is_empty());
     }
 

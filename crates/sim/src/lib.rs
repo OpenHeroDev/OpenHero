@@ -237,6 +237,9 @@ pub struct PeriodicInstance {
     pub attack: Attack,
     pub damage_type: DamageType,
     pub can_crit: bool,
+    /// The share of the damage a tick deals that the caster heals for, per
+    /// mille, with its lifesteal bonuses worked out when it was set.
+    pub lifesteal: i32,
 }
 
 /// Persistent ground hazard or healing area spawned by `TargetRule::PersistentGround`.
@@ -379,6 +382,9 @@ pub struct AbilityDef {
     pub interruptible: bool,
     /// Per hit (per tick for a channel).
     pub damage: Centi,
+    /// The share of the damage it deals that the attacker heals for, per
+    /// mille (its damage action's `HealthStealPercentage`; 500 is half).
+    pub lifesteal: i32,
     /// A heal it performs instead of striking (`Heal`); `None` for a
     /// damage ability.
     pub heal: Option<Heal>,
@@ -681,6 +687,37 @@ impl Guard {
     }
 }
 
+/// `aoe` with `add` centimetres added to its radius (a sphere's or ground
+/// circle's radius, or a cone's reach).
+fn add_aoe_radius(aoe: AoE, add: i32) -> AoE {
+    match aoe {
+        AoE::Sphere {
+            radius_cm,
+            max_targets,
+        } => AoE::Sphere {
+            radius_cm: (radius_cm + add).max(0),
+            max_targets,
+        },
+        AoE::GroundCircle {
+            radius_cm,
+            max_targets,
+        } => AoE::GroundCircle {
+            radius_cm: (radius_cm + add).max(0),
+            max_targets,
+        },
+        AoE::Cone {
+            range_cm,
+            half_arc_deg,
+            max_targets,
+        } => AoE::Cone {
+            range_cm: (range_cm + add).max(0),
+            half_arc_deg,
+            max_targets,
+        },
+        AoE::None => AoE::None,
+    }
+}
+
 impl AbilityDef {
     pub fn instant(id: AbilityId, damage: Centi, range: i32) -> Self {
         AbilityDef {
@@ -695,6 +732,7 @@ impl AbilityDef {
             activation: None,
             interruptible: false,
             damage,
+            lifesteal: 0,
             heal: None,
             range,
             min_range: 0,
@@ -1909,6 +1947,7 @@ impl World {
                     attack: zone.attack,
                     damage_type: zone.damage_type,
                     can_crit: zone.can_crit,
+                    lifesteal: 0,
                 });
             }
         }
@@ -2025,10 +2064,81 @@ impl World {
                 absorbed,
             });
             self.record_damage_threat(inst.source, inst.target, amount, 100);
+            self.leech(inst.source, inst.ability, amount, inst.lifesteal);
             if died {
                 self.falls(inst.target, inst.source);
             }
             self.after_hit(inst.source, inst.target, inst.ability, amount, critical);
+        }
+    }
+
+    /// Whether `who` is below 30% of its maximum health, which the
+    /// low-health damage talents count ("targets below 30% of max health").
+    fn target_low_health(&self, who: EntityId) -> bool {
+        self.unit(who)
+            .is_some_and(|u| u.max_hp > 0 && u.hp * 100 < u.max_hp * 30)
+    }
+
+    /// Extra damage `by`'s talents grant for `ability` against `target`'s
+    /// current state, per mille: more against targets below 30% of their
+    /// maximum health, and against targets carrying the bleed, burn or
+    /// accuracy-reduced debuff tag.
+    fn conditional_damage(&self, by: EntityId, target: EntityId, ability: AbilityId) -> i32 {
+        let mut sum = 0;
+        if self.target_low_health(target) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageLowHealth);
+        }
+        let tagged = |tag: i64| {
+            self.auras_on(target)
+                .any(|a| a.def.tags.contains(&tag))
+        };
+        if tagged(aura::TAG_DEBUFF_BLEED) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsBleeding);
+        }
+        if tagged(aura::TAG_DEBUFF_BURN) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsBurning);
+        }
+        if tagged(aura::TAG_DEBUFF_ACCURACY_REDUCED) {
+            sum += self.meta(by, ability, aura::MetaStat::DamageVsAccuracyReduced);
+        }
+        sum
+    }
+
+    /// The share of the damage dealt that `by` heals for on `ability`, per
+    /// mille: the ability's (or tick's) `base` plus its fixed lifesteal
+    /// bonuses, then its percentage lifesteal bonuses.
+    fn lifesteal_per_mille(&self, by: EntityId, ability: AbilityId, base: i32) -> i32 {
+        let fixed = self.meta(by, ability, aura::MetaStat::LifestealFixed);
+        let percent = self.meta(by, ability, aura::MetaStat::LifestealPercent);
+        (base + fixed).max(0) * (1_000 + percent).max(0) / 1_000
+    }
+
+    /// Heals `by` for its lifesteal share of the damage `dealt` to its target.
+    fn leech(&mut self, by: EntityId, ability: AbilityId, dealt: Centi, steal: i32) {
+        if steal <= 0 || dealt <= 0 {
+            return;
+        }
+        let amount = dealt * i64::from(steal) / 1_000;
+        if amount <= 0 {
+            return;
+        }
+        let Some(u) = self.unit_mut(by) else {
+            return;
+        };
+        if !u.alive() {
+            return;
+        }
+        let before = u.hp;
+        u.hp = (u.hp + amount).min(u.max_hp);
+        let healed = u.hp - before;
+        if healed > 0 {
+            self.events.push(Event::Healed {
+                by,
+                on: by,
+                ability,
+                amount: healed,
+                critical: false,
+            });
         }
     }
 
@@ -2664,6 +2774,10 @@ impl World {
             return Err(Refusal::UnknownAbility);
         };
         let mut def = self.take_def_scratch(idx);
+        let radius_bonus = self.meta(who, def.id, aura::MetaStat::AoeRadius);
+        if radius_bonus != 0 {
+            def.aoe = add_aoe_radius(def.aoe, radius_bonus);
+        }
         let mut cast_until;
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
@@ -3424,6 +3538,8 @@ impl World {
             shielded,
             absorbed,
         });
+        let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
+        self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
     }
 
@@ -3657,6 +3773,7 @@ impl World {
                     attack: def.attack,
                     damage_type: def.damage_type,
                     can_crit: def.can_crit,
+                    lifesteal: 0,
                 });
             }
             self.apply_target_auras(by, t, def);
@@ -3722,7 +3839,8 @@ impl World {
         };
         let mut strike = strike;
         let more = self.meta(by, def.id, aura::MetaStat::Damage)
-            + self.cond_meta(by, t, def.id, aura::MetaStat::Damage);
+            + self.cond_meta(by, t, def.id, aura::MetaStat::Damage)
+            + self.conditional_damage(by, t, def.id);
         if more != 0 {
             strike.damage = strike.damage * i64::from(1_000 + more).max(0) / 1_000;
         }
@@ -3841,6 +3959,8 @@ impl World {
         if blocked && def.defence == Defence::Staggers {
             self.stagger(by);
         }
+        let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
+        self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
             self.follow_up_strikes(by, t, def);
@@ -3877,6 +3997,11 @@ impl World {
         if let Some(p) = def.periodic
             && !died
         {
+            let lifesteal = if p.is_heal {
+                0
+            } else {
+                self.lifesteal_per_mille(by, def.id, def.lifesteal)
+            };
             self.periodics.push(PeriodicInstance {
                 ability: def.id,
                 source: by,
@@ -3889,6 +4014,7 @@ impl World {
                 attack: def.attack,
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
+                lifesteal,
             });
         }
         if !died {
@@ -4784,6 +4910,7 @@ mod m1_tests {
                 attack: Attack::Force,
                 damage_type: DamageType::Internal,
                 can_crit: true,
+                lifesteal: 0,
             });
             w.periodics.push(PeriodicInstance {
                 ability: instant_hit,
@@ -4797,6 +4924,7 @@ mod m1_tests {
                 attack: Attack::Force,
                 damage_type: DamageType::Internal,
                 can_crit: false,
+                lifesteal: 0,
             });
             // Pre-populate unit hp slightly below max so HoTs actually heal and trigger `record_heal_threat`.
             w.units[(i * 2) as usize].hp = 9_000_000;

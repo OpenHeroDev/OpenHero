@@ -28,14 +28,14 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 This section was last updated on 2026-12-18. At that point, 19 of the 40 work packages had been started:
 
-- 15 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6, WP-2.8 and WP-3.2).
-- 4 are `in_progress` (WP-2.7, WP-2.9, WP-3.1 and WP-3.3, the last three on branch `combat-p3/resources`).
+- 16 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6, WP-2.8, WP-3.2 and WP-3.3).
+- 3 are `in_progress` (WP-2.7, WP-2.9 and WP-3.1, the last two on branch `combat-p3/resources`).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 79 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 12 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-D19`, `CR-M01` and `CR-M02`).
-- 14 are `in_progress`.
+- 80 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 13 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-D19`, `CR-M01`, `CR-M02` and `CR-M06`).
+- 13 are `in_progress`.
 - 99 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
@@ -141,13 +141,13 @@ The Resolve rates come from community sources: 25 points a second while draining
 
 - `CR-M01` and `CR-M02` are resolved. `sim::Unit` holds a stack pool for Centering/Fury (0..30), Upper Hand/Tactical Advantage (0..3), Supercharge (0..10) and Energy Lode (0..4). `AbilityDef.stack_cost` gates and spends them (`Refusal::Stacks`), and `stack_gain` adds them when used. `arsenal::player_kit` sets these from the class: Focus/Rage spenders build Centering or Fury and the 30-stack abilities spend all of it; Blaster Whip and Backstab grant Upper Hand and Sucker Punch and Laceration spend one; Supercharged Cell and Gas need 10 Supercharge; Cell Burst and Energy Burst spend an Energy Lode. The build rates for Supercharge and Energy Lode are inferred.
 
-**WP-3.3, discipline packages and tank stances, is `in_progress` on branch `combat-p3/resources`.**
+**WP-3.3, discipline packages and tank stances, is `implemented` on branch `combat-p3/resources`.**
 
 - `CR-D08` is resolved. The six tank stances carry Threat +2000 in their auras, so a player in one makes three times threat.
 - `CR-D09` is resolved. `player_kit` loads the discipline's `_mods` package (Operative Medic uses `medicine_mods`) and the advanced class's `utility` package. Choosing individual tiers and utilities belongs to WP-3.4; for now every ability in those packages is loaded up to the player's level.
 - `CR-D10` is resolved. `player_kit` fills the condition context with class, advanced class, discipline, faction, level and known abilities.
 - `CR-D19` is resolved. Mission reward conditions get class, advanced class, discipline, faction, the player's level, worn and carried item record ids, and the record ids of the abilities and talents in the player's kit. Achievements stay empty because OpenHero has no achievement system.
-- `CR-M06` is in progress. `talent_aura` maps 16 more `STAT_*` ids: channel time (63), tick interval (67), critical damage (117, 123, 134, 136), armour penetration (166), pushback resistance (249), cast while moving (390), threat (81), absorb maximum (77), knockback (84), aura charges (60, 61), and ability charges (422, 423). Seven ids still show as not played: 104 (area radius), 220, 221, 250 and 389 (conditional damage), and 391 and 392 (lifesteal).
+- `CR-M06` is resolved. `talent_aura` maps all 23 `STAT_*` ids that `tal.*` modifiers use. The last seven are area radius (104, +1 m to Flame Sweep and Explosive Surge), conditional damage (220 below 30% target health, 221 against bleeding targets, 250 against burning targets, 389 against targets with reduced accuracy) and lifesteal (391 adds its share, 392 multiplies it). `Damage` now carries `HealthStealPercentage`, so Leeching Strike and similar actions heal their attacker for their share of the damage dealt, on hits and over-time ticks. A level 75 census of all class packages shows no unplayed modifiers.
 - `AC-D06`, `AC-D07` and `AC-M10` are resolved. Damage over time takes the damage type its record names. An absorb counts its healing-power coefficient times the caster's bonus healing, and only Saber Ward-like absorbs are limited to Force and tech attacks. An over-time tick reads the caster's talents for its ability at each tick, which is an inference.
 
 ## Validation Command

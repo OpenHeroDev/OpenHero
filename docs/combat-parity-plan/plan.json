@@ -1123,7 +1123,7 @@
       "subsystem": "classes_and_resources",
       "title": "Load Discipline _mods and .utility Packages and Set Tank Stances",
       "description": "Load .utility and _mods apc.* packages in swtor_world::arsenal, map remaining tal.* STAT_* modifiers, populate full PlayerContext for cnd.* conditionals and mission rewards, and set Unit.tank_stance for tank disciplines.",
-      "status": "in_progress",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -5349,8 +5349,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 256,
       "swtor_rule": "**Unmapped `tal.*` `STAT_*` modifiers are silently dropped.** Any talent modifier outside the 22 IDs in `swtor_world::auras::talent_aura` (`crates/swtor_world/src/auras.rs:1414-1437`) is recorded as `\"STAT {other} {amount} not played\"` and never modifies resource regeneration, armor penetration, damage reduction, pushback resistance, or ability upgrades.",
-      "openhero_behavior": "`talent_aura` maps 16 more `STAT_*` ids: channel time (63), tick interval (67), critical damage (117, 123, 134, 136), armour penetration (166), pushback resistance (249), cast while moving (390), threat (81), absorb maximum (77), knockback (84), aura charges (60, 61), and ability charges (422, 423). Seven ids still show as not played: 104 (area radius), 220, 221, 250 and 389 (conditional damage), and 391 and 392 (lifesteal).",
-      "impact": "Most `tal.*` stat modifiers now change the sim; 7 ids remain unplayed and are reported by name.",
+      "openhero_behavior": "`talent_aura` maps all 23 `STAT_*` ids found in `tal.*` modifiers. The last seven are area radius (104, cm added to the ability's area), conditional damage (220 below 30% target health, 221 against bleeding targets, 250 against burning targets, 389 against targets with reduced accuracy), and lifesteal (391 added, 392 multiplied). A damage action's `HealthStealPercentage` is now parsed and its share heals the attacker on hits and over-time ticks. A level 75 kit census over all 1823 `apc.*` packages reports no unplayed modifiers.",
+      "impact": "All `tal.*` stat modifiers found in class packages now change the sim.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -5362,7 +5362,7 @@
       "work_package_ids": [
         "WP-3.3"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "CR-M07",

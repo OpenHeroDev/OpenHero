@@ -467,6 +467,7 @@ mod tests {
             attack: Attack::Tech,
             damage_type: DamageType::Elemental,
             can_crit: true,
+            lifesteal: 0,
         });
         w.flights.push(Flight {
             at: 500,

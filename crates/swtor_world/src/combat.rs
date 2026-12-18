@@ -941,6 +941,12 @@ pub fn definition(
     } else {
         sim::Defence::Blockable
     };
+    // The share of its damage its attacker heals for (Leeching Strike's
+    // action has HealthStealPercentage 0.5); talents add to it or raise it.
+    def.lifesteal = a
+        .damage
+        .first()
+        .map_or(0, |d| (d.health_steal.max(0.0) * 1000.0).round() as i32);
     if !a.damage.is_empty() {
         let hit = damage_with_weapon(
             a,
