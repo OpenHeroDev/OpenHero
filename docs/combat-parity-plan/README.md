@@ -26,17 +26,17 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-This section was last updated on 2026-12-18. At that point, 16 of the 40 work packages had been started:
+This section was last updated on 2026-12-18. At that point, 17 of the 40 work packages had been started:
 
 - 14 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6 and WP-2.8).
-- 2 are `in_progress` (WP-2.7 and WP-2.9).
+- 3 are `in_progress` (WP-2.7, WP-2.9 and WP-3.1, the last on branch `combat-p3/resources`).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 67 are `resolved` (59 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
-- 12 are `in_progress`.
-- 113 are `open`.
+- 72 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 5 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D06` and `CR-D07`).
+- 13 are `in_progress`.
+- 107 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -127,7 +127,15 @@ The Resolve rates come from community sources: 25 points a second while draining
 
 - `AC-D03`, `AC-D05`, `AC-M01` and `AC-M02` are resolved. The player's kit keeps Guard, cleanses, stun breakers, mezzes, threat drops and class buffs. Aura stacking respects the game's by-caster, by-tag and multi-target limits. Cleanses remove debuffs of their own category, and stun breakers can be used while stunned.
 - `AC-D04` is resolved. Guard's protection on the ward goes on from its record. The ward takes 5% less damage and makes 25% less threat. Half of each hit from an enemy player goes to the guardian within 15 meters, and hits from enemies with an AI are not split. OpenHero has no PvP zones, so an enemy player is a hostile unit without an AI.
-- `AC-M09` is `in_progress`. Guard's looping looks on the ward and the guardian hold while the guard lasts. The look and the icon that change when the two are out of range do not follow range yet.
+- `AC-M09` is `in_progress` (branch `combat-p3/resources`). Guard's looping looks on the ward and the guardian hold while the guard lasts. When the guardian is more than 15 m away, the ward's buff shows Guard's out-of-range record `/24/5` (`guard_desat` icon and "Out of range." text). The two look records (`/24/4`, `/24/6`) still do not play by range.
+- Heal-over-time ticks roll critical hits (branch `combat-p3/resources`).
+- A channel's own state record is an aura that lasts while the channel runs. Force Barrier is now built: rooted, immune to damage and tagged effects, and its debuff dispel (branch `combat-p3/resources`). Its per-tick heal and Enduring Bastion charges are still not built.
+
+**WP-3.1, class resources, is `in_progress` on branch `combat-p3/resources`.**
+
+- `CR-D01`, `CR-D03`, `CR-D04`, `CR-D06` and `CR-D07` are resolved. The resource enum is split into Force (600 or 100 max), Rage, Focus, Energy, Heat and Cells. Energy and Heat take three thresholds and four regen rates, scaled by Alacrity. Heat is an inverted 0..100 pool. The HUD gets its own style code per resource and shows the Trooper's pool as 12 cells. The player's cost slots follow the ability's cost kind.
+- `CR-D05` is `in_progress`. All Trooper disciplines use the 12-cell style for now; which discipline shows styles 7 to 9 is not read from the game yet.
+- `AC-D14` is still open.
 - `AC-D06`, `AC-D07` and `AC-M10` are resolved. Damage over time takes the damage type its record names. An absorb counts its healing-power coefficient times the caster's bonus healing, and only Saber Ward-like absorbs are limited to Force and tech attacks. An over-time tick reads the caster's talents for its ability at each tick, which is an inference.
 
 ## Validation Command

@@ -13,10 +13,11 @@ up.
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
 - In Phase 2, WP-2.1 through WP-2.6 and WP-2.8 are implemented. WP-2.7
-  and WP-2.9 are in progress.
+  and WP-2.9 are in progress. WP-3.1 is in progress on branch
+  `combat-p3/resources`.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 67 are resolved, 12 are in progress, 113
+- Of the 229 in-scope findings, 72 are resolved, 13 are in progress, 107
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -568,6 +569,24 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   tick.
 - The HUD's made-up "Defensive Guard" effect slot is gone, because a
   defensive cooldown now shows as its own aura.
+- When the guardian is farther than the 15 m redirect range, Guard's buff
+  slot on the ward shows the game's own out-of-range record
+  (`abl.jedi_knight.guard/24/5`): the `guard_desat` icon and the
+  description "Out of range.". The record is found from the records
+  the ward's tick calls that have an icon and whose range check asks
+  for more than 15 m. The game marks `/24/5` hidden in its data, as it
+  does the look records, so a hidden record with an icon is allowed.
+- Heal-over-time ticks roll the caster's critical chance and add its
+  surge on a critical, as a direct heal does. The caster's auras for that
+  attack type count. Ground-zone heal ticks use the same rule.
+- A channel's own state record (record 1 of a channeling ability) is
+  built as an aura that lasts while the wearer is activating the ability,
+  not for a fixed time. Force Barrier's record is one: while the channel
+  runs, the wearer is rooted, immune to all four damage types (its
+  `GrantImmunity` actions cover Kinetic, Energy, Elemental and Internal),
+  immune to the effect tags it names, and its immediate `Dispel` removes
+  debuffs carrying those tags. The aura comes off the moment the channel
+  ends, breaks or is cancelled.
 
 ### What was inferred
 
@@ -578,8 +597,17 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
 
 ### Known gaps left by WP-2.9
 
-- Guard's range look and its out-of-range icon do not follow range.
-- Heal ticks do not roll critical hits.
+- Guard's two hidden look records (`/24/4` `guard_aura` and `/24/6`
+  `guard_caster_aura`) are not played by range. The texture, effect and
+  sound of each is not cued from an aura going on or coming off, so the
+  range switch shows only in the buff icon and description.
+- Force Barrier's per-tick 1% maximum-health heal and its Enduring
+  Bastion charges (+1 every second and at 2, 4 and 6 seconds) are not
+  built into the aura. The heal's amount is a share of maximum health,
+  which the aura tick model does not carry yet, and tick reactions are
+  not run.
+- OpenHero has no PvP flag, so a hostile unit without an AI stands in
+  for an enemy player.
 
 ### How it was checked
 
@@ -591,6 +619,15 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   lost 4,750.
 - The same trace showed Corrosive Dart ticking as internal, Plasma
   Grenade as elemental, and Force Armor's absorb taking any attack.
+- `combat_flags_probe --def abl.jedi_consular.force_barrier` on the
+  retail install shows one aura that is rooted, immune to damage, has
+  its 35 immune tags, is bound to the channel, and lasts the 8 s
+  channel. It still does not heal on ticks (see the gaps).
+- `combat_flags_probe --def abl.jedi_knight.guard` shows the ward aura
+  with its redirect and the out-of-range record
+  `abl.jedi_knight.guard/24/5` (id `8318430974553261872`).
+- The HUD's switch of Guard's icon and text was not viewed in the
+  viewer.
 
 ## The probes
 
@@ -624,7 +661,9 @@ maps count against the limit.
 
 ## What to pick up next
 
-All of Phase 2 so far is merged into `main`. Work on from `main`; the
+All of Phase 2 so far is merged into `main`, except the work on branch
+`combat-p3/resources` in worktree `OpenHero-p3-resources`. That branch
+holds the new WP-2.9 work and the first part of WP-3.1. The old
 `combat-p2/*` worktrees are no longer needed.
 
 ### WP-2.7: stealth and cover
@@ -643,9 +682,48 @@ All of Phase 2 so far is merged into `main`. Work on from `main`; the
 
 ### WP-2.9: auras and Guard
 
-- `AC-M09`: switch Guard's look and icon by range.
-- Build a channel's own state (Force Barrier) as an aura while the
-  channel runs.
+- `AC-M09`: play Guard's range look records (`/24/4` and `/24/6`) when
+  the ward's distance from the guardian crosses the range.
+- OpenHero has no PvP flag to tell an enemy player from a hostile NPC.
+
+### WP-3.1: class resources (in progress)
+
+Done in `combat-p3/resources`:
+
+- `swtor_world::arsenal::Resource` is now `Focus`, `Rage`,
+  `Force { max }` (600 for Sage and Sorcerer, 100 for Shadow and
+  Assassin), `Energy`, `Heat` and `Cells`. Each of the 16 `CLASS_KITS`
+  entries has its own.
+- `Practice` takes three thresholds (`energy_steps`) and four rates
+  (`energy_rates`, default 5, 3, 2 and 1 a second). `energy_pool` builds
+  the four energy tiers; `heat_pool` builds an inverted 0..100 Heat pool
+  that starts at 0, adds the cost of each ability, refuses a cost that
+  would pass 100, and cools at the four rates in reverse (5 under 40
+  heat, 3 from 40 to 59, 2 from 60 to 79, 1 from 80).
+- `Pool` takes three steps and a base rate (four tiers), has an
+  `inverted` flag for Heat, `can_spend`, and `advance_paced(now, pace)`
+  that scales the rate by the unit's Alacrity pace. `World::step` calls
+  it with `Unit.pace`, and `check_ready` uses `can_spend`.
+- `arm_player` gives Focus and Rage a 0..12 pool that drains out of
+  combat, Force a 600-point pool at 8 a second or a 100-point pool at
+  10 a second (`[verify]` the 10), Energy and Cells the four-tier 100
+  pool, and Heat the inverted cooling pool.
+- `hud_bridge` sends the HUD's own `ENERGY_STYLE_*` code for each
+  resource (Force 1, Focus 2, Rage 3, Energy 4, Heat 5, Cells 6) and
+  shows the Trooper's pool as 12 cells.
+- `AbilityDef.cost_slot` records which cost field the ability fills and
+  the HUD's quickbar slots follow it (`ablEnergyCost`, `ablForceCost`,
+  `ablActionPointCost`).
+
+Still open in WP-3.1:
+
+- `CR-D05`: which of the four Trooper ammo styles (6 to 9) each
+  discipline or cell shows is not read from the game; all use 6 for now.
+- `AC-D14`: out-of-combat regen constants are still estimates, and
+  Sprint is still a movement override, not an aura.
+- Trooper cell cost scale: costs use the ability's own energy cost field.
+- Whether Alacrity should scale Heat cooling the same way is inferred
+  from the audit note.
 
 ## Building from a worktree
 

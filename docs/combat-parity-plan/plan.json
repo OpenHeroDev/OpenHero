@@ -1026,7 +1026,7 @@
       "subsystem": "classes_and_resources",
       "title": "Split Resource Enum into Distinct Pools and 4-Tier Alacrity Regen",
       "description": "Replace the 3-variant Resource enum in swtor_world::arsenal with distinct Force (100 vs 600), Focus/Rage, 4-tier Energy, inverted 0..100 Heat, and 12-Cell Ammo models, scaling regen by Unit.pace in swtor_prep::combat::Pool::advance.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -4547,7 +4547,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 152,
       "swtor_rule": "Although `sim::aura::Redirect` and `World::deflect` implement damage transfer, `swtor_world::arsenal::player_kit` filters out `Guard` because it has `max_range_metres > 0` and deals no damage or healing, and `sim` has no PvP flag (`setTargetPvpFlagged`) distinguishing PvP players from PvE friendly NPCs.",
-      "openhero_behavior": "In progress in WP-2.9. Guard's looping looks on the ward and on the guardian now hold while the guard lasts. The look that changes with range and the out-of-range icon are not switched by range. The damage arc between the two plays only on a hit from an enemy player, which OpenHero has only as hostile units without AI.",
+      "openhero_behavior": "In progress in WP-2.9. Guard's looping looks on the ward and on the guardian hold while the guard lasts. The ward's buff slot switches to the game's out-of-range record (`abl.jedi_knight.guard/24/5`, icon `guard_desat`, description \"Out of range.\") when the guardian is beyond the 15 m redirect range. The hidden look records the tick calls (`/24/4` `guard_aura` and `/24/6` `guard_caster_aura`) are not yet played by the range. The damage arc between the two plays only on a hit from an enemy player, which OpenHero has only as hostile units without AI.",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4765,8 +4765,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 212,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 212.",
-      "openhero_behavior": "OpenHero ignores the distinction between Focus and Rage, Force `100` and Force `600`, Smuggler/Agent Energy, Trooper 12 Energy Cells, and Bounty Hunter Heat in `crates/swtor_world/src/arsenal.rs:170-183` and `crates/swtor_world/src/arsenal.rs:320-417`.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "Resolved in WP-3.1. `Resource` is `Focus`, `Rage`, `Force { max }` (600 for Sage and Sorcerer, 100 for Shadow and Assassin), `Energy`, `Heat` and `Cells`; `CLASS_KITS` gives each of the 16 combat styles its own.",
+      "impact": "Fixed in WP-3.1.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4778,7 +4778,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D02",
@@ -4811,8 +4811,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 214,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 214.",
-      "openhero_behavior": "`arm_player` (`crates/openhero/src/armory.rs:3692-3694`) gives every `Resource::Force` style (`sage`, `sorcerer`, `shadow`, `assassin`) `60_000` centi-Force (`600` points) and `800` centi-Force/s (`8/s`) regeneration, whereas Shadow and Assassin use a `100` Force pool (`~10/s` `[UNVERIFIED]` regen). Meanwhile `swtor_prep::stats::Sheet::default` (`crates/swtor_prep/src/stats.rs:341`) defines `force_pool: 100.0` but never feeds `sim::Unit.resource`.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "Resolved in WP-3.1. `arm_player` gives the Shadow and Assassin a 100-point Force pool (10,000 hundredths) and the Sage and Sorcerer a 600-point pool. The rates are 8 a second for 600 and 10 a second for 100 (`[verify]` the 10).",
+      "impact": "Fixed in WP-3.1.",
       "verified_swtor_rule": false,
       "requires_ssd2": true,
       "crates": [
@@ -4827,7 +4827,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D04",
@@ -4837,8 +4837,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 215,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 215.",
-      "openhero_behavior": "Powertech and Mercenary use `Resource::Energy` (`100` down to `0`, regenerating upward) in `crates/swtor_world/src/arsenal.rs:357-368` and `crates/openhero/src/armory.rs:3691`, instead of starting at `0` Heat, adding cost toward `100`, and cooling down faster at `0..39` Heat than at `80..100` Heat.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "Resolved in WP-3.1. The Bounty Hunter's Heat starts at 0, abilities add their cost up to 100, an ability that would pass 100 is refused, and it cools at 5 a second under 40 heat, 3 from 40 to 59, 2 from 60 to 79 and the slowest rate from 80 up (`[verify]` that slowest rate).",
+      "impact": "Fixed in WP-3.1.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4852,7 +4852,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D05",
@@ -4862,8 +4862,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 216,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 216.",
-      "openhero_behavior": "Commando and Vanguard (`specialist`) are assigned `Resource::Energy` (`100` points, style `2.0`) rather than `12`-cell HUD scaling and `ENERGY_STYLE_AMMO_*` (`6.0..=9.0`) matched to active cell/discipline.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "In progress in WP-3.1. Commando and Vanguard use `Resource::Cells`, and the HUD shows their pool as 12 cells with the first ammo style (6.0, `ENERGY_STYLE_AMMO_PLASMA`). Which of the four ammo styles (6 to 9) each discipline and cell shows is not yet read from the game. Costs still use the ability's own energy cost field.",
+      "impact": "Partly fixed in WP-3.1.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [],
@@ -4871,7 +4871,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "CR-D06",
@@ -4881,8 +4881,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 217,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 217.",
-      "openhero_behavior": "`Practice::default` (`crates/swtor_world/src/arsenal.rs:51-63`) defines `energy_steps: [60, 20]` and `energy_rates: [5, 3, 2]` with `Pool::steps: [(i64, Centi); 2]` (`crates/swtor_prep/src/combat.rs:582`), omitting SWTOR's 4-tier breakdown (`>=60%`, `40%..59%`, `20%..39%`, `<20%`) matching `ENERGY_REGEN_FAST` through `ENERGY_REGEN_VERY_SLOW`. Furthermore, `Pool::advance` (`crates/swtor_prep/src/combat.rs:622-632`) never scales regeneration rate by `Unit.pace` (Alacrity).",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "Resolved in WP-3.1. Energy and Energy Cells regenerate in four tiers (at or above 60%: 5 a second, 40..59%: 3, 20..39%: 2, under 20%: 1, `[verify]` the last), Heat cools by the four rates in reverse, and `Pool::advance_paced` scales the rate by the unit's Alacrity pace each step.",
+      "impact": "Fixed in WP-3.1.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4896,7 +4896,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D07",
@@ -4906,8 +4906,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 218,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 218.",
-      "openhero_behavior": "**Quickbar cost slots follow `player_resource` instead of AS2 `abl*Cost` semantics.** `hud_bridge::flash_feed` (`crates/openhero/src/hud_bridge.rs:462-468`) routes `AbilityDef.cost` into `(energy_cost, force_cost, action_point_cost)` solely by `player_resource`, rather than preserving the underlying `ablForceCost`, `ablEnergyCost`, and `action_point_cost` distinction.",
-      "impact": "Divergence in classes and resources.",
+      "openhero_behavior": "Resolved in WP-3.1. `AbilityDef.cost_slot` records which cost field the ability fills (`ablForceCost`, `ablEnergyCost`, `ablActionPointCost`), and the HUD's cost slot follows it instead of the player's resource.",
+      "impact": "Fixed in WP-3.1.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -4919,7 +4919,7 @@
       "work_package_ids": [
         "WP-3.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D08",
