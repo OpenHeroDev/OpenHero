@@ -326,6 +326,12 @@ pub struct AbilityDef {
     /// Interrupts the target's interruptible cast, locking that ability for
     /// this many ms (0: not an interrupt).
     pub interrupts: Ms,
+    /// The tags of the effect that does the interrupting. An aura immune
+    /// to one of them (Unshakable in cover, Force Barrier) stops it.
+    pub interrupt_tags: Vec<i64>,
+    /// The interrupt does nothing to a target that carries an aura with
+    /// one of these tags (its record's `NotHasEffect` gate on the target).
+    pub interrupt_unless: Vec<i64>,
     /// Stuns the target for this many ms when it lands (0: no stun). A
     /// stunned unit cannot act or move, and its cast breaks.
     pub stun: Ms,
@@ -619,6 +625,8 @@ impl AbilityDef {
             damage_type: DamageType::Kinetic,
             can_crit: true,
             interrupts: 0,
+            interrupt_tags: vec![],
+            interrupt_unless: vec![],
             stun: 0,
             slow: None,
             guard: None,
@@ -3396,8 +3404,10 @@ impl World {
                 }
             }
         }
-        // An interrupt breaks an interruptible cast and locks that ability.
+        // An interrupt breaks an interruptible cast and locks that ability,
+        // unless the target is immune to it.
         if def.interrupts > 0
+            && !self.interrupt_immune(t, def)
             && let Some(CastEvent::Broken { ability, .. }) = self
                 .unit_mut(t)
                 .unwrap()
@@ -3921,6 +3931,16 @@ impl World {
                 ability: id,
             });
         }
+    }
+
+    /// Whether `t` is immune to `def`'s interrupt: one of its auras is
+    /// immune to the interrupting effect's tags, or carries a tag the
+    /// interrupt's record refuses.
+    pub fn interrupt_immune(&self, t: EntityId, def: &AbilityDef) -> bool {
+        self.auras_on(t).any(|a| {
+            a.def.immune_tags.iter().any(|g| def.interrupt_tags.contains(g))
+                || a.def.tags.iter().any(|g| def.interrupt_unless.contains(g))
+        })
     }
 
     /// Whether `who` carries debuff `d` (from `AbilityDef::debuff`).

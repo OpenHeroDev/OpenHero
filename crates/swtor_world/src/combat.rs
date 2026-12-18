@@ -1045,6 +1045,8 @@ pub fn definition(
         {
             def.interrupts = ms;
         }
+        def.interrupt_tags = plan.interrupt_tags.clone();
+        def.interrupt_unless = plan.interrupt_unless.clone();
     }
     // Heals that live only in lasting records (Enure's on-apply heal, a
     // talent's heal on damage taken) are the auras' to play, not a heal

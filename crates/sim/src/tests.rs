@@ -1895,3 +1895,44 @@ fn a_block_comes_down_when_the_action_style_is_switched_off() {
     w.step(&[(ME, Intent::Block(true))]);
     assert!(!w.unit(ME).unwrap().blocking, "SWTOR's own combat raises none");
 }
+
+#[test]
+fn an_immunity_or_a_refused_tag_stops_an_interrupt() {
+    let kicked = |w: &World| {
+        w.events
+            .iter()
+            .any(|e| matches!(e, Event::Interrupted { who: FOE, .. }))
+    };
+    let kick = |w: &mut World| {
+        w.step(&[(
+            ME,
+            Intent::Use {
+                ability: ability("t.kick"),
+                aim: Aim::Target(FOE),
+            },
+        )]);
+    };
+    for case in 0..3 {
+        let mut w = arena();
+        {
+            let k = w.abilities.iter_mut().find(|a| a.id == ability("t.kick")).unwrap();
+            k.interrupt_tags = vec![7];
+            k.interrupt_unless = vec![9];
+        }
+        let mut ward = aura::AuraDef::new(ability("t.ward"), 10_000);
+        ward.positive = true;
+        match case {
+            // Immune to the interrupting effect's tag (Unshakable).
+            0 => ward.immune_tags = vec![7],
+            // Carries the tag the interrupt refuses (Force Barrier).
+            1 => ward.tags = vec![9],
+            // Neither: the interrupt lands.
+            _ => ward.tags = vec![3],
+        }
+        w.apply_aura(FOE, FOE, &ward);
+        foe_uses(&mut w, "foe.zap");
+        run(&mut w, 500);
+        kick(&mut w);
+        assert_eq!(kicked(&w), case == 2, "case {case}");
+    }
+}

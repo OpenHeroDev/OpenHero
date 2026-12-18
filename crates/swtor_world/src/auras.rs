@@ -421,6 +421,11 @@ pub struct Plan {
     pub whoms: Vec<(usize, Whom)>,
     /// The target's cast is interrupted, locked for this long.
     pub interrupt_ms: Option<u64>,
+    /// The tags of the record that interrupts, which an immunity names.
+    pub interrupt_tags: Vec<i64>,
+    /// Tags the records on the way to the interrupt refuse on the target
+    /// (`NotHasEffect`): a target carrying one is not interrupted.
+    pub interrupt_unless: Vec<i64>,
     /// Some record stuns, roots or slows: the auras carry it.
     pub controls: bool,
     /// Rank checks a lasting record takes from the sub-effects that call
@@ -472,6 +477,18 @@ pub fn plan(a: &Ability) -> Plan {
     for (i, (n, _, _)) in records.iter().enumerate() {
         if *n >= 1 && !called.contains(n) {
             walk.visit(i, None, None, &[], 0, &mut seen, &mut out);
+        }
+    }
+    // The root record (number 0) checks the target before the rest runs.
+    // A target it refuses is not interrupted: Distraction refuses a target
+    // that carries an uninterruptible effect.
+    if out.interrupt_ms.is_some()
+        && let Some(&root) = by_number.get(&0)
+    {
+        for t in walk.refused_tags(&records[root].2) {
+            if !out.interrupt_unless.contains(&t) {
+                out.interrupt_unless.push(t);
+            }
         }
     }
     out
@@ -552,6 +569,27 @@ impl Walk<'_> {
         }
     }
 
+    /// The tags a record refuses on its target: each sub-effect with no
+    /// actions and no triggers whose condition is that the target carries
+    /// no effect with one of them (`NotHasEffect` by tag).
+    fn refused_tags(&self, r: &EffectRecord) -> Vec<i64> {
+        let gates = gates_with(&r.subs, self.known, Some(self.ability));
+        r.subs
+            .iter()
+            .zip(gates)
+            .filter(|(s, _)| s.actions.is_empty() && s.triggers.is_empty())
+            .filter_map(|(_, g)| match g {
+                Gate::When(Check::HasTag {
+                    who: Whom::Wearer,
+                    tags,
+                    negated: true,
+                }) => Some(tags),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn visit(
         &self,
@@ -614,6 +652,16 @@ impl Walk<'_> {
                 }
                 if action.kind == known::ACTION_ABILITY_INTERRUPT {
                     out.interrupt_ms = Some(crate::arsenal::INTERRUPT_LOCK_MS);
+                    for t in &r.tags {
+                        if !out.interrupt_tags.contains(t) {
+                            out.interrupt_tags.push(*t);
+                        }
+                    }
+                    for t in self.refused_tags(r) {
+                        if !out.interrupt_unless.contains(&t) {
+                            out.interrupt_unless.push(t);
+                        }
+                    }
                 }
             }
         }
@@ -2911,6 +2959,47 @@ mod tests {
         let (backstab, _) = ballistic_throw(1.0, 1.0);
         assert!(backstab < 20, "{backstab}");
         assert_eq!(ballistic_throw(0.0, 20.0), (0, 0));
+    }
+
+    /// Distraction: the root record refuses a target carrying an
+    /// uninterruptible effect, and the record it calls interrupts and is
+    /// tagged as an interrupt. The plan keeps both tag sets.
+    #[test]
+    fn an_interrupt_keeps_its_tags_and_the_tags_its_root_refuses() {
+        let mut a = bare("abl.test.kick");
+        a.numbers.target_rule = Some(1);
+        let refuse = Condition {
+            kind: effect::COND_HAS_EFFECT,
+            negated: true,
+            actor: Some(3),
+            tag: Some(9),
+            ..Condition::default()
+        };
+        let root = EffectRecord {
+            subs: vec![SubEffect::default(), sub(vec![refuse], vec![])],
+            ..EffectRecord::default()
+        };
+        let hit = EffectRecord {
+            subs: vec![SubEffect::default(), sub(vec![], vec![call(2, effect::ACTOR_TARGET)])],
+            ..EffectRecord::default()
+        };
+        let lock = EffectRecord {
+            tags: vec![7],
+            subs: vec![
+                SubEffect::default(),
+                sub(vec![], vec![action(known::ACTION_ABILITY_INTERRUPT, vec![], vec![])]),
+            ],
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![
+            (0, "abl.test.kick/1/0".into(), root),
+            (1, "abl.test.kick/1/1".into(), hit),
+            (2, "abl.test.kick/1/2".into(), lock),
+        ];
+        let p = plan(&a);
+        assert!(p.interrupt_ms.is_some());
+        assert_eq!(p.interrupt_tags, vec![7]);
+        assert_eq!(p.interrupt_unless, vec![9]);
     }
 
     /// A tick's damage type is the record's own, else the weapon's.
