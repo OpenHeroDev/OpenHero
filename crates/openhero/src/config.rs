@@ -662,6 +662,7 @@ pub(crate) fn new_game(scripted: bool) -> Game {
         creating: false,
         flash_hud: false,
         flash_prefs_open: false,
+        flash_window_open: false,
         menu: Menu {
             action_style: action,
             subtitle: load_subtitles(),

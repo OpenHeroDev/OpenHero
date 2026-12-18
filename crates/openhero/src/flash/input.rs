@@ -180,8 +180,14 @@ pub(super) fn pointer(
                 schedule_sync(&mut overlay);
             }
         }
+        // B also opens the inventory, unless the key scheme gives B to
+        // another action (the action scheme frees the cursor with it).
+        let b_taken = kb_profile.binds.iter().any(|(binding, &act)| {
+            act != input::Action::Inventory
+                && matches!(&binding.source, input::Source::Key(name) if name == "KeyB")
+        });
         if action_just_pressed(input::Action::Inventory)
-            || keys.just_pressed(KeyCode::KeyB)
+            || (!b_taken && keys.just_pressed(KeyCode::KeyB))
             || scripted(KeyCode::KeyB)
         {
             overlay.inventory_open = !overlay.inventory_open;
@@ -394,6 +400,37 @@ pub(super) fn pointer(
         && !mouse.pressed(MouseButton::Middle)
     {
         o.held = false;
+    }
+}
+
+/// Notes whether any HUD window is open, so an open window frees the mouse
+/// in the action camera. The preferences window has its own flag.
+pub(super) fn window_open(
+    overlay: Res<Overlay>,
+    mut game: ResMut<crate::Game>,
+    taxi: Option<Res<crate::taxi::TaxiWindow>>,
+    elevator: Option<Res<crate::elevators::ElevatorWindow>>,
+    vendor: Option<Res<super::vendor::VendorSession>>,
+    rewards: Option<Res<super::mission_reward::PendingRewards>>,
+) {
+    let o = &*overlay;
+    let open = o.game_options_open
+        || o.char_sheet_open
+        || o.inventory_open
+        || o.mission_log_open
+        || o.death_window_open
+        || o.abilities_open
+        || o.map_open
+        || o.layout_editor_open
+        || o.ship_open
+        || o.crew_skills_open
+        || o.loot_open
+        || taxi.is_some()
+        || elevator.is_some()
+        || vendor.is_some_and(|v| v.open)
+        || rewards.is_some_and(|r| r.window_open);
+    if game.flash_window_open != open {
+        game.flash_window_open = open;
     }
 }
 

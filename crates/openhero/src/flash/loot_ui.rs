@@ -153,6 +153,7 @@ pub(super) fn sync(
     mut state: Local<State>,
 ) {
     let Some(mut o) = overlay else { return };
+    o.loot_open = state.window.corpse.is_some();
     let (Some(install), Some(catalog)) = (install, catalog) else {
         return;
     };

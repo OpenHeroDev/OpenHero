@@ -223,6 +223,10 @@ pub struct Game {
     pub flash_hud: bool,
     /// Whether SWTOR's `PreferencesWindow` is currently open.
     pub flash_prefs_open: bool,
+    /// Whether any other window of the Flash HUD is open: the Escape menu,
+    /// the character sheet, the inventory, the map and the like. The HUD
+    /// sets it each frame. An open window frees the mouse.
+    pub flash_window_open: bool,
     /// The character creator is open ([`creator::CreatorScreen`]): its own
     /// system takes the keys, and the player stands still.
     pub creating: bool,

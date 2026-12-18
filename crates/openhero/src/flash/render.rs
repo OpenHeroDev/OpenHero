@@ -673,6 +673,7 @@ impl Overlay {
             layout_editor_open: false,
             ship_open: false,
             crew_skills_open: false,
+            loot_open: false,
             inventory_init_sent: false,
             area_map: None,
             area_map_rx: None,

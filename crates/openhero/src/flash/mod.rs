@@ -398,6 +398,8 @@ pub(crate) struct Overlay {
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
     pub(super) crew_skills_open: bool,
+    /// The loot window shows a corpse's or a chest's items.
+    pub(super) loot_open: bool,
     pub(crate) inventory_init_sent: bool,
     /// Cached real SWTOR area map texture + world-space bounds for the active area.
     pub(super) area_map: Option<AreaMapCache>,
@@ -512,7 +514,8 @@ impl Plugin for FlashHudPlugin {
             // report closing a window of its own on the same key.
             .add_systems(
                 Update,
-                input::escape
+                (input::escape, input::window_open)
+                    .chain()
                     .after(crate::read_input)
                     .run_if(resource_exists::<Overlay>),
             )

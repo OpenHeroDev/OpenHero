@@ -82,6 +82,8 @@ pub enum Action {
     ToggleActionCamera,
     /// In action camera: free the cursor while held, for the UI.
     ShowCursor,
+    /// In action camera: free the cursor, or lock it again.
+    FreeCursor,
     Menu,
     Map,
     Inventory,
@@ -261,6 +263,7 @@ impl Profile {
             .bind(Source::Key("KeyQ".into()), none, Action::Block)
             .bind(Source::Key("KeyV".into()), none, Action::ToggleActionCamera)
             .bind(Source::Key("AltLeft".into()), none, Action::ShowCursor)
+            .bind(Source::Key("KeyB".into()), none, Action::FreeCursor)
             .bind(Source::Key("ShiftLeft".into()), none, Action::Dodge)
             // Right Shift runs, because Shift is the dodge key here.
             .bind(Source::Key("ShiftRight".into()), none, Action::Sprint);
@@ -391,7 +394,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 25] = [
+const SIMPLE_ACTIONS: [(Action, &str); 26] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -412,6 +415,7 @@ const SIMPLE_ACTIONS: [(Action, &str); 25] = [
     (Action::CameraReset, "camera_reset"),
     (Action::ToggleActionCamera, "toggle_action_camera"),
     (Action::ShowCursor, "show_cursor"),
+    (Action::FreeCursor, "free_cursor"),
     (Action::Menu, "menu"),
     (Action::Map, "map"),
     (Action::Inventory, "inventory"),
@@ -636,6 +640,7 @@ impl HeldActions {
             Action::CameraReset => 70,
             Action::Holster => 71,
             Action::Sit => 72,
+            Action::FreeCursor => 73,
         };
         Some(1u128 << idx)
     }

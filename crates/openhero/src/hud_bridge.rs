@@ -992,6 +992,7 @@ fn update_reticle(
     let target_vis = if g.rig.mode == Mode::Action
         && !g.menu.open
         && !g.flash_prefs_open
+        && !g.flash_window_open
         && !g.creating
         && g.talk.is_none()
     {

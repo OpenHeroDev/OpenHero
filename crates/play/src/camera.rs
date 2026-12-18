@@ -22,6 +22,9 @@ pub struct Rig {
     pub shoulder: f32,
     /// The cursor is free (classic, or `ShowCursor` held in action mode).
     pub cursor_free: bool,
+    /// The player freed the cursor in action mode with `FreeCursor`, and it
+    /// stays free until they press it again or leave action mode.
+    pub cursor_released: bool,
 }
 
 impl Default for Rig {
@@ -33,6 +36,7 @@ impl Default for Rig {
             distance: 6.5,
             shoulder: 0.0,
             cursor_free: true,
+            cursor_released: false,
         }
     }
 }
@@ -156,6 +160,7 @@ impl Rig {
             Mode::Action => Mode::Classic,
         };
         self.cursor_free = self.mode == Mode::Classic;
+        self.cursor_released = false;
         self.shoulder = if self.mode == Mode::Action { 0.6 } else { 0.0 };
     }
 

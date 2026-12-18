@@ -2035,6 +2035,9 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
         match *a {
             // The action camera belongs to the action style.
             Action::ToggleActionCamera if g.world.rules.action => g.rig.toggle(),
+            Action::FreeCursor if g.rig.mode == Mode::Action => {
+                g.rig.cursor_released = !g.rig.cursor_released;
+            }
             Action::Interact => g.interact = true,
             Action::Menu => {
                 if g.flash_hud {
@@ -2145,6 +2148,7 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
             Action::Jump => g.queued.push(Intent::Jump),
             Action::Holster => g.holster = true,
             Action::Sit => g.sit = true,
+            Action::FreeCursor => {}
             Action::Walk => {
                 g.walking = !g.walking;
                 g.log
@@ -2178,7 +2182,12 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
         }
     }
     if g.rig.mode == Mode::Action {
-        g.rig.cursor_free = f.held.contains(&Action::ShowCursor);
+        // An open menu frees the cursor too, so it can be clicked.
+        g.rig.cursor_free = f.held.contains(&Action::ShowCursor)
+            || g.rig.cursor_released
+            || g.menu.open
+            || g.flash_prefs_open
+            || g.flash_window_open;
     }
     let from_pad = f.last_device == Device::Gamepad;
     g.rig.look(f.look.0, f.look.1, g.orbit, from_pad);

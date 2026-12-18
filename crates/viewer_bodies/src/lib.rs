@@ -9126,6 +9126,7 @@ mod m1_tests {
             menu: viewer::options::Menu::default(),
             flash_hud: false,
             flash_prefs_open: false,
+            flash_window_open: false,
             creating: false,
         }
     }
