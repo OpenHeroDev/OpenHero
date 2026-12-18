@@ -1860,3 +1860,24 @@ fn an_enemy_keeps_its_target_until_another_passes_110_percent() {
     assert!(switched, "past 110%: the switch is reported");
     assert_eq!(w.unit(FOE).unwrap().target, Some(ME));
 }
+
+#[test]
+fn cast_while_moving_flag() {
+    let mut w = world();
+    let mut channel = AbilityDef::instant(ability("t.onslaught"), 1_000, 3_000);
+    channel.activation = Some(Activation::channel(3_000, 1_000, false));
+    channel.flags.cast_while_moving = true;
+    w.abilities.push(channel);
+    use_(&mut w, "t.onslaught");
+    for _ in 0..20 {
+        w.step(&[(ME, Intent::Move { x: 1.0, y: 0.0 })]);
+        assert!(
+            !w.events.iter().any(|e| matches!(e, Event::CastBroken { .. })),
+            "the channel goes on while its user moves"
+        );
+    }
+    assert!(w.unit(ME).unwrap().caster.activating.is_some());
+    // A jump does not break it either.
+    w.step(&[(ME, Intent::Jump)]);
+    assert!(w.unit(ME).unwrap().caster.activating.is_some());
+}

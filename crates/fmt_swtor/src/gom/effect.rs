@@ -179,6 +179,9 @@ pub const COND_IS_DEAD: i64 = 34;
 pub const ACTION_BALLISTIC_IMPULSE: i64 = 9;
 pub const ACTION_REMOVE_EFFECT: i64 = 13;
 pub const ACTION_IMMOBILIZE: i64 = 28;
+/// The wearer cannot use abilities, except those marked usable while
+/// silenced (`effAction_Silence`).
+pub const ACTION_SILENCE: i64 = 162;
 pub const ACTION_GRANT_IMMUNITY: i64 = 18;
 pub const ACTION_MODIFY_CHARGES: i64 = 41;
 pub const ACTION_MODIFY_META_STAT: i64 = 88;

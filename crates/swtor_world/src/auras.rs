@@ -442,7 +442,10 @@ pub fn plan(a: &Ability) -> Plan {
             }
             if matches!(
                 action.kind,
-                known::ACTION_STUN | effect::ACTION_IMMOBILIZE | known::ACTION_MOVEMENT_SPEED
+                known::ACTION_STUN
+                    | effect::ACTION_IMMOBILIZE
+                    | effect::ACTION_SILENCE
+                    | known::ACTION_MOVEMENT_SPEED
             ) {
                 out.controls = true;
             }
@@ -1425,6 +1428,7 @@ impl Build<'_> {
                             .map_or(sim::aura::Knockdown::Never, sim::aura::Knockdown::from_gom);
                     }
                     effect::ACTION_IMMOBILIZE if immediate(&s.triggers) => def.root = true,
+                    effect::ACTION_SILENCE if immediate(&s.triggers) => def.silence = true,
                     known::ACTION_HEAL if immediate(&s.triggers) => {
                         if let Some(p) = action.float(known::PARAM_MULTIPLIER)
                             && p > 0.0

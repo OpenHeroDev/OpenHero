@@ -3300,6 +3300,9 @@ pub(crate) fn step(
                 me.position[0] = (walk.motion.feet.x * 100.0).round() as i32;
                 me.position[1] = (-walk.motion.feet.z * 100.0).round() as i32;
                 me.position[2] = (walk.motion.feet.y * 100.0).round() as i32;
+                // Abilities that need their user on the ground
+                // (`ablRequiresGroundedCaster`) are refused in the air.
+                me.airborne = !walk.motion.grounded;
             }
         }
     }
@@ -3764,6 +3767,17 @@ pub(crate) fn step(
                 ..
             } => format!(
                 "#{} STUNNED by {} for {:.1} s",
+                who.0,
+                name_of(ability),
+                until.saturating_sub(now) as f32 / 1000.0
+            ),
+            Event::Silenced {
+                who,
+                ability,
+                until,
+                ..
+            } => format!(
+                "#{} SILENCED by {} for {:.1} s",
                 who.0,
                 name_of(ability),
                 until.saturating_sub(now) as f32 / 1000.0

@@ -134,6 +134,11 @@ pub const ABILITY_FIELDS: &[(u64, &str, &str)] = &[
         "bool: it can be used while its user is silenced (ablUseableWhileSilenced)",
     ),
     (
+        0x4000_001c_c2be_3ef5,
+        "modal_group",
+        "int: abilities with the same value are toggles, and only one of them is on at a time (ablModalGroup; every Guard shares one, every mount another)",
+    ),
+    (
         0x4000_0001_97d6_d791,
         "breaks_stealth",
         "bool: using it ends its user's stealth (ablBreaksStealth)",
@@ -231,6 +236,9 @@ pub struct Ability {
     pub useable_while_silenced: bool,
     /// Using it ends its user's stealth (`ablBreaksStealth`).
     pub breaks_stealth: bool,
+    /// Abilities with the same group are toggles, and only one of them is
+    /// on at a time (`ablModalGroup`).
+    pub modal_group: Option<i64>,
     /// Its target must be in its user's line of sight
     /// (`ablIsLineOfSightChecked`).
     pub line_of_sight_checked: bool,
@@ -301,6 +309,9 @@ impl Ability {
                 (Some("useable_while_stunned"), Value::Bool(v)) => a.useable_while_stunned = *v,
                 (Some("useable_while_silenced"), Value::Bool(v)) => a.useable_while_silenced = *v,
                 (Some("breaks_stealth"), Value::Bool(v)) => a.breaks_stealth = *v,
+                (Some("modal_group"), Value::Int(v) | Value::Enum(v)) if *v != 0 => {
+                    a.modal_group = Some(*v)
+                }
                 (Some("line_of_sight_checked"), Value::Bool(v)) => {
                     a.line_of_sight_checked = *v
                 }
