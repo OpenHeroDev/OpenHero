@@ -32,6 +32,7 @@ pub mod pop;
 pub mod quests;
 pub mod reaction;
 pub mod resolve;
+pub mod stealth;
 pub mod tuning;
 
 pub use pop::{Alignment, PopArchetype, PopBehavior};
@@ -479,6 +480,10 @@ pub struct AbilityFlags {
     /// Abilities with the same group are toggles, and only one of them is
     /// on for a user at a time (`ablModalGroup`).
     pub modal_group: Option<i64>,
+    /// One of its effects ignores cover (`effIgnoresCover`): a target in
+    /// cover gets no cover defense against it and can be leapt to or
+    /// pulled.
+    pub ignores_cover: bool,
 }
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
@@ -664,6 +669,14 @@ pub struct Unit {
     /// The unit is in the air: jumping, falling or leaping. The viewer sets
     /// it for the player each step, from the player's movement.
     pub airborne: bool,
+    /// Its level, for stealth detection. 0 means unknown, and counts as
+    /// the same level as anyone.
+    pub level: u8,
+    /// What taking cover puts on it, from the game's cover effect as its
+    /// talents and abilities switch it on (`swtor_world::auras::cover_aura`).
+    /// `None` falls back to the old flat rule: +20% ranged defense and no
+    /// cast pushback in cover.
+    pub cover_aura: Option<aura::AuraDef>,
     /// A knockdown holds the unit prone until this time.
     pub knocked_down_until: Ms,
     /// A slow: the percentage of normal speed, and when it ends.
@@ -755,6 +768,8 @@ impl Unit {
             staggerable: true,
             stunned_until: 0,
             airborne: false,
+            level: 0,
+            cover_aura: None,
             knocked_down_until: 0,
             slowed: (100, 0),
             guarded: None,
@@ -1556,7 +1571,31 @@ impl World {
         }
         u.in_cover = !u.in_cover;
         let in_cover = u.in_cover;
+        self.cover_changed(who, in_cover);
+    }
+
+    /// Tells the world `who` entered or left cover: the event, and the
+    /// unit's cover aura put on or taken off.
+    fn cover_changed(&mut self, who: EntityId, in_cover: bool) {
         self.events.push(Event::CoverChanged { who, in_cover });
+        if in_cover {
+            if let Some(def) = self.unit(who).and_then(|u| u.cover_aura.clone()) {
+                self.apply_aura(who, who, &def);
+            }
+            return;
+        }
+        let now = self.now;
+        let mut cut = false;
+        for a in &mut self.auras {
+            if a.target == who && a.def.cover && a.ends > now {
+                a.ends = now;
+                a.cut = true;
+                cut = true;
+            }
+        }
+        if cut {
+            self.expire_auras(now);
+        }
     }
 
     /// Sets stealth state on `who`, emitting `Event::StealthChanged` on change.
@@ -1565,6 +1604,22 @@ impl World {
         if u.stealthed != stealthed {
             u.stealthed = stealthed;
             self.events.push(Event::StealthChanged { who, stealthed });
+            // Leaving stealth takes off the effects that came with it,
+            // such as the stealth levels a class stealth grants.
+            if !stealthed {
+                let now = self.now;
+                let mut cut = false;
+                for a in &mut self.auras {
+                    if a.target == who && a.def.stealth && a.ends > now {
+                        a.ends = now;
+                        a.cut = true;
+                        cut = true;
+                    }
+                }
+                if cut {
+                    self.expire_auras(now);
+                }
+            }
         }
     }
 
@@ -2010,10 +2065,7 @@ impl World {
                     }
                 }
                 if exited_cover {
-                    self.events.push(Event::CoverChanged {
-                        who,
-                        in_cover: false,
-                    });
+                    self.cover_changed(who, false);
                 }
                 if let Some(ability) = broken_id {
                     self.events.push(Event::CastBroken { by: who, ability });
@@ -2070,10 +2122,7 @@ impl World {
             }
         }
         if exited_cover {
-            self.events.push(Event::CoverChanged {
-                who,
-                in_cover: false,
-            });
+            self.cover_changed(who, false);
         }
         if let Some(ability) = broken_id {
             self.events.push(Event::CastBroken { by: who, ability });
@@ -2251,7 +2300,7 @@ impl World {
             if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
                 return Err(Refusal::TooClose);
             }
-            if (def.leap || def.pull) && t.in_cover {
+            if (def.leap || def.pull) && t.in_cover && !def.flags.ignores_cover {
                 return Err(Refusal::TargetInCover);
             }
             if t.id != who && !self.target_in_arc(u, t, def) {
@@ -2566,8 +2615,11 @@ impl World {
         if def.stealth {
             let next = !self.unit(who).is_some_and(|u| u.stealthed);
             self.set_stealth(who, next);
-        } else if def.damage > 0 || def.taunt || def.stun > 0 {
-            // Offensive abilities break stealth immediately.
+        } else if def.flags.breaks_stealth || def.damage > 0 {
+            // An ability marked `ablBreaksStealth` ends its user's stealth
+            // when used, whether it harms or heals. So does any damaging
+            // attack, though Backstab and Eviscerate lack the mark
+            // (inferred).
             self.set_stealth(who, false);
         }
         if let Some(g) = def.guard
@@ -2620,7 +2672,11 @@ impl World {
             .abilities
             .get(act.ability as usize)
             .is_some_and(|d| d.flags.uses_pushback);
-        if !matches!(act.activation, Activation::Cast { .. }) || !flagged || u.in_cover {
+        // Cover stops pushback only by the old flat rule; a unit with the
+        // game's cover aura gets the pushback stat from it when its talent
+        // grants it.
+        let cover_stops = u.in_cover && u.cover_aura.is_none();
+        if !matches!(act.activation, Activation::Cast { .. }) || !flagged || cover_stops {
             return;
         }
         let push = (CAST_PUSHBACK_MS * (1_000 - resist) as Ms / 1_000)
@@ -3475,7 +3531,11 @@ impl World {
             .and_then(|u| u.guarded)
             .filter(|(_, until)| now < *until)
             .map(|(g, _)| g);
-        let target_in_cover = self.unit(t).is_some_and(|u| u.in_cover);
+        // The old flat cover bonus, for a unit without the game's cover
+        // aura (which carries its own defense when its talent grants it).
+        // An attack with `effIgnoresCover` gets none.
+        let target_in_cover = !def.flags.ignores_cover
+            && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
         let mut target = self.effective_stats(t, def.attack);
         if let Some(g) = guard {
             target.defence += g.defence;
@@ -4260,23 +4320,15 @@ mod m1_tests {
         }
         let leash_sq = (b.leash as i64).pow(2);
         let aggro_sq = (b.aggro as i64).pow(2);
-        let stealth_aggro_sq = ((b.aggro / 2) as i64).pow(2);
         w.units
             .iter()
             .filter(|u| {
                 u.alive() && u.hostile != me.hostile && dist2(u.position, b.home) <= leash_sq
             })
-            .map(|u| (dist2(u.position, me.position), u.stealthed, u.id))
-            .filter(|&(d, stealthed, _)| {
-                let lim = if stealthed {
-                    stealth_aggro_sq
-                } else {
-                    aggro_sq
-                };
-                d <= lim
-            })
-            .min_by_key(|&(d, _, id)| (d, id))
-            .map(|(_, _, id)| id)
+            .map(|u| (dist2(u.position, me.position), u))
+            .filter(|&(d, u)| d <= aggro_sq && w.detects(me, u, d))
+            .min_by_key(|&(d, u)| (d, u.id))
+            .map(|(_, u)| u.id)
     }
 
     #[test]

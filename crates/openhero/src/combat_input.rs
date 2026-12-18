@@ -3303,6 +3303,7 @@ pub(crate) fn step(
                 // Abilities that need their user on the ground
                 // (`ablRequiresGroundedCaster`) are refused in the air.
                 me.airborne = !walk.motion.grounded;
+                me.level = g.player_level;
             }
         }
     }

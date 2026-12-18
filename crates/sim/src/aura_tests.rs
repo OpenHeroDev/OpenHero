@@ -1448,3 +1448,54 @@ fn a_cast_modal_toggle_comes_off_at_once() {
     run(&mut w, 2_000);
     assert!(!on(&w), "and it stays off");
 }
+
+#[test]
+fn abl_breaks_stealth_flag() {
+    let mut probe = strike("t.probe", 0, vec![]);
+    probe.flags.breaks_stealth = true;
+    let mut w = world(vec![probe, strike("t.dart", 0, vec![]), strike("t.stab", 100, vec![])]);
+    w.set_stealth(ME, true);
+    use_(&mut w, ME, "t.dart");
+    assert!(w.unit(ME).unwrap().stealthed, "an unmarked harmless ability keeps stealth");
+    use_(&mut w, ME, "t.probe");
+    assert!(!w.unit(ME).unwrap().stealthed, "a marked ability ends it, even with no damage");
+    w.set_stealth(ME, true);
+    use_(&mut w, ME, "t.stab");
+    assert!(!w.unit(ME).unwrap().stealthed, "a damaging attack ends it too");
+}
+
+#[test]
+fn leaving_stealth_takes_off_its_stealth_levels() {
+    let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
+    hide.stealth = true;
+    hide.stats.push((Stat::StealthLevel, 15_000));
+    let mut w = world(vec![]);
+    w.set_stealth(ME, true);
+    w.apply_aura(ME, ME, &hide);
+    assert_eq!(w.stealth_level(ME), 15);
+    w.set_stealth(ME, false);
+    assert_eq!(w.stealth_level(ME), 0);
+}
+
+#[test]
+fn an_enemy_notices_a_stealthed_player_only_by_detection() {
+    let mut w = world(vec![strike("t.poke", 100, vec![])]);
+    {
+        let foe = w.unit_mut(FOE).unwrap();
+        foe.target = None;
+        foe.position = [0, 400, 0];
+        foe.facing_deg = 180;
+        foe.toughness = 3;
+        foe.brain = Some(crate::ai::Brain::new([0, 400, 0], vec![ability("t.poke")], 2_000));
+    }
+    let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
+    hide.stealth = true;
+    hide.stats.push((Stat::StealthLevel, 15_000));
+    w.set_stealth(ME, true);
+    w.apply_aura(ME, ME, &hide);
+    run(&mut w, 500);
+    assert_eq!(w.unit(FOE).unwrap().target, None, "4 m away, a class stealth hides");
+    w.unit_mut(ME).unwrap().position = [0, 320, 0];
+    run(&mut w, 100);
+    assert_eq!(w.unit(FOE).unwrap().target, Some(ME), "within 1 m it is seen");
+}

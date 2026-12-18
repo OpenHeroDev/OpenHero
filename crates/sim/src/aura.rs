@@ -44,6 +44,11 @@ pub enum Stat {
     /// `abl_time_pushback_modifier_percentage`: the share of cast pushback
     /// taken away (1000: none at all, as in cover).
     PushbackResist,
+    /// `cbtStealthEffectiveLevel` (stat 49), in levels per mille: a class
+    /// stealth gives 15, a vanish 100 (`stealth`).
+    StealthLevel,
+    /// `cbtStealthDetectEffectiveLevel` (stat 50), in levels per mille.
+    DetectionLevel,
 }
 
 /// What an aura does each tick: damage (or healing) per tick, from the
@@ -101,6 +106,11 @@ pub struct AuraDef {
     /// The wearer cannot use abilities while it lasts, except those marked
     /// usable while silenced (`effAction_Silence`).
     pub silence: bool,
+    /// It came with stealth (`effAction_BecomeStealthed`), so leaving
+    /// stealth takes it off.
+    pub stealth: bool,
+    /// It came with cover, so leaving cover takes it off.
+    pub cover: bool,
     /// The wearer moves at this percentage of its speed.
     pub slow: Option<u32>,
     pub tick: Option<AuraTick>,
@@ -583,6 +593,8 @@ impl AuraDef {
             stun: false,
             root: false,
             silence: false,
+            stealth: false,
+            cover: false,
             slow: None,
             tick: None,
             heal_on_apply: 0,
