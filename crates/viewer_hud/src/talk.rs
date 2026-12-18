@@ -127,8 +127,12 @@ pub fn talk_pointer(
         if choice.0 >= count {
             continue;
         }
+        if *interaction == Interaction::Hovered && t.selected != choice.0 {
+            viewer::ui_sound::request("play_gui_interface_rollover");
+        }
         t.selected = choice.0;
         if *interaction == Interaction::Pressed && t.walk.pick_for(&t.class, t.female, choice.0) {
+            viewer::ui_sound::request("play_gui_interface_buttonrelease");
             t.walk.skip_silent_routing(&t.class, t.female);
             t.selected = 0;
             break;

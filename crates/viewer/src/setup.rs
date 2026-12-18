@@ -295,6 +295,7 @@ fn handle_buttons(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        crate::ui_sound::request("play_gui_interface_buttonclick");
         trigger_action(*button, &mut state, &mut exit);
     }
 }
