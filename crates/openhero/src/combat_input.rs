@@ -2092,16 +2092,21 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                 g.queued.push(Intent::SetTarget(Some(PLAYER)));
             }
             Action::FocusTarget => {
+                // The game's "swap focus and primary target": the target
+                // becomes the focus, and the old focus, while it lives,
+                // becomes the target.
                 let cur = g.world.unit(PLAYER).and_then(|u| u.target);
-                if cur.is_some() && g.focus_target == cur {
-                    g.focus_target = None;
-                    g.log.push("focus target cleared".into());
-                } else {
-                    g.focus_target = cur;
-                    if let Some(f) = cur {
-                        g.log.push(format!("focus target set to #{}", f.0));
-                    }
-                }
+                let old = g
+                    .focus_target
+                    .filter(|f| g.world.unit(*f).is_some_and(|u| u.alive()));
+                g.focus_target = cur;
+                g.picked_npc = None;
+                g.soft.current = old;
+                g.queued.push(Intent::SetTarget(old));
+                g.log.push(match cur {
+                    Some(f) => format!("focus target set to #{}", f.0),
+                    None => "focus target cleared".into(),
+                });
             }
             Action::TakeCover => {
                 g.world.toggle_cover(PLAYER);

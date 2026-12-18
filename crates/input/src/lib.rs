@@ -89,7 +89,8 @@ pub enum Action {
     Walk,
     /// Toggles autorun (forward movement until W, S, or AutoRun is pressed again).
     AutoRun,
-    /// Sets or clears the persistent focus target.
+    /// Swaps the focus target and the primary target (the game's
+    /// `SwapFocusAndPrimaryTarget`).
     FocusTarget,
     /// Targets the player character directly (F1).
     TargetSelf,
@@ -239,8 +240,11 @@ impl Profile {
             .bind(Source::Key("KeyZ".into()), none, Action::Holster)
             .bind(Source::Key("KeyX".into()), none, Action::Sit)
             .bind(Source::Key("NumLock".into()), none, Action::AutoRun)
+            // The game's own defaults: F1 targets the player, and Alt+F
+            // swaps the focus target and the primary target. F2 to F5
+            // target the group's members, which OpenHero does not have.
             .bind(Source::Key("F1".into()), none, Action::TargetSelf)
-            .bind(Source::Key("F2".into()), none, Action::FocusTarget)
+            .bind(Source::Key("Alt+KeyF".into()), none, Action::FocusTarget)
             .bind(Source::Key("KeyC".into()), none, Action::TakeCover)
             .bind(Source::Key("Home".into()), none, Action::CameraReset);
         p
@@ -762,12 +766,40 @@ impl Mapper {
         };
     }
 
+    /// The chord a key makes with the Ctrl and Alt keys held now, such as
+    /// `Alt+KeyF`. `None` when no modifier is held or `s` is not a key or is
+    /// a modifier itself.
+    fn chord_of(&self, s: &Source) -> Option<Source> {
+        let Source::Key(k) = s else { return None };
+        const CTRL: [&str; 2] = ["ControlLeft", "ControlRight"];
+        const ALT: [&str; 2] = ["AltLeft", "AltRight"];
+        if CTRL.contains(&k.as_str()) || ALT.contains(&k.as_str()) {
+            return None;
+        }
+        let held = |names: [&str; 2]| names.iter().any(|n| self.down.contains(&Source::Key((*n).into())));
+        let mut prefix = String::new();
+        if held(CTRL) {
+            prefix.push_str("Ctrl+");
+        }
+        if held(ALT) {
+            prefix.push_str("Alt+");
+        }
+        (!prefix.is_empty()).then(|| Source::Key(format!("{prefix}{k}")))
+    }
+
+    /// Presses `s`. A key pressed with Ctrl or Alt held starts the chord's
+    /// action when the chord is bound (`Alt+KeyF`), and the key's own
+    /// action otherwise, so a held modifier never stops movement keys.
     pub fn press(&mut self, s: Source) {
         self.device(&s);
         if !self.down.insert(s.clone()) {
             return;
         }
-        if let Some(a) = self.lookup(&s) {
+        let action = self
+            .chord_of(&s)
+            .and_then(|c| self.lookup(&c))
+            .or_else(|| self.lookup(&s));
+        if let Some(a) = action {
             self.active.insert(s, a);
             // Already held from another device: one action, not two presses.
             if self.frame.held.insert(a) {
@@ -879,6 +911,40 @@ pub fn radial_dead_zone(x: f32, y: f32, dead: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use PadButton::*;
+
+    #[test]
+    fn alt_f_swaps_the_focus_and_f_still_interacts() {
+        let key = |k: &str| Source::Key(k.into());
+        let mut m = Mapper::new(vec![Profile::keyboard_mouse()]);
+        m.press(key("KeyF"));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::Interact]);
+        m.release(key("KeyF"));
+        m.finish(0.016);
+        m.press(key("AltLeft"));
+        m.press(key("KeyF"));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::FocusTarget]);
+        // Releasing the key releases the chord's action, whatever the
+        // modifier did first.
+        m.release(key("AltLeft"));
+        m.release(key("KeyF"));
+        assert_eq!(m.finish(0.016).released, vec![Action::FocusTarget]);
+    }
+
+    #[test]
+    fn a_modifier_held_does_not_stop_an_unbound_chord_key() {
+        let key = |k: &str| Source::Key(k.into());
+        let mut m = Mapper::new(vec![Profile::keyboard_mouse()]);
+        m.press(key("ControlLeft"));
+        m.press(key("F1"));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::TargetSelf]);
+    }
+
+    #[test]
+    fn f2_no_longer_sets_the_focus() {
+        let mut m = Mapper::new(vec![Profile::keyboard_mouse()]);
+        m.press(Source::Key("F2".into()));
+        assert!(m.finish(0.016).pressed.is_empty());
+    }
 
     #[test]
     fn chords_pick_bars() {
