@@ -165,25 +165,6 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 caster_is_player: a.source == PLAYER,
             });
         }
-        if let Some((guard, until)) = u.guarded
-            && until > w.now
-        {
-            effects.push(flash::EffectSlot {
-                id: 0x7000_0001 ^ u.id.0,
-                name: "Defensive Guard".into(),
-                description: format!(
-                    "Reduces incoming weapon damage by {}% and Force/Tech damage by {}%.",
-                    guard.weapon_cut, guard.force_cut
-                )
-                .into(),
-                icon: "saberward".into(),
-                positive: true,
-                quantity: 0,
-                ends: until as i64,
-                length: guard.ms as i64,
-                caster_is_player: u.id == PLAYER,
-            });
-        }
         if u.stunned_until > w.now && !aura_stun {
             effects.push(flash::EffectSlot {
                 id: 0x7000_0002 ^ u.id.0,

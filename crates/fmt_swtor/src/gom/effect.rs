@@ -81,8 +81,22 @@ pub const P_MAX_STACK_COUNT: i64 = 24;
 pub const P_INTERVAL: i64 = 29;
 pub const P_KNOCKDOWN: i64 = 47;
 pub const P_MOMENTUM: i64 = 48;
+/// `effParam_Pitch`: a knockback's launch angle above the ground, degrees.
+pub const P_PITCH: i64 = 49;
+/// `effParam_MovementSpeedModificationIsAdditive`: a speed change that adds
+/// to the others instead of competing with them.
+pub const P_SPEED_IS_ADDITIVE: i64 = 656;
+/// `effParam_Yaw`: a knockback's turn off its direction, degrees.
+pub const P_YAW: i64 = 50;
+/// `effParam_ImpulseCenter` (`cbtImpulseCenter_*`): where a knockback
+/// throws from (1 the caster, 2 the target, 3 the primary target, 4 a
+/// random point, 5 the ground target, 6 the caster's own ground target).
+pub const P_IMPULSE_CENTER: i64 = 149;
 pub const P_ICON: i64 = 65;
 pub const P_MAX_DAMAGE_ABSORBED: i64 = 88;
+/// `effParam_HealingPowerCoefficient`: scales the caster's bonus healing in
+/// an absorb's size.
+pub const P_HEALING_POWER_COEFFICIENT: i64 = 132;
 pub const P_INITIAL_CHARGES: i64 = 97;
 pub const P_MAX_CHARGES: i64 = 98;
 pub const P_FROM_ACTOR: i64 = 147;

@@ -973,11 +973,13 @@ fn a_slow_cuts_speed_until_it_ends() {
             .iter()
             .any(|e| matches!(e, Event::Slowed { percent: 50, .. }))
     );
-    let now = w.now;
-    assert_eq!(w.unit(FOE).unwrap().speed_at(now), full / 2);
+    assert_eq!(w.speed_of(FOE), full / 2);
+    assert!(
+        w.auras_on(FOE).any(|a| a.def.slow == Some(50)),
+        "the slow is an aura on the foe"
+    );
     run(&mut w, 3_100);
-    let now = w.now;
-    assert_eq!(w.unit(FOE).unwrap().speed_at(now), full);
+    assert_eq!(w.speed_of(FOE), full);
 }
 
 #[test]

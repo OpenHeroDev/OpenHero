@@ -6625,7 +6625,7 @@ pub fn animate_skinned_bodies(
             // At Sprint speed the run clip plays faster, by the share
             // `data/tuning/movement.txt` gives, so the feet keep up.
             let pace = game.world.unit(PLAYER).map_or(1.0, |u| {
-                let ratio = u.speed_at(game.world.now) as f32 / sim::BASE_RUN_SPEED as f32;
+                let ratio = u.speed as f32 / sim::BASE_RUN_SPEED as f32;
                 1.0 + (ratio - 1.0).max(0.0) * viewer::tune::Movement::current().sprint_clip_speedup
             });
             body.phase = (body.phase + dt * pace / length) % 1.0;

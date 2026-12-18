@@ -112,7 +112,7 @@ fn a_reapplied_aura_refreshes_and_stacks_up_to_its_limit() {
     assert_eq!(w.aura_stat(FOE, Stat::DamageTaken), 200);
     // Damage taken +20%.
     assert_eq!(
-        w.aura_scaled_damage(ME, FOE, 1_000, DamageType::Kinetic),
+        w.aura_scaled_damage(ME, FOE, 1_000, Attack::Melee, DamageType::Kinetic),
         1_200
     );
 }
@@ -1118,18 +1118,18 @@ fn a_conditional_stat_holds_against_a_marked_target() {
     let mut w = world(vec![strike("t.hit", 1_000, vec![])]);
     w.apply_aura(ME, ME, &passive);
     assert_eq!(
-        w.aura_scaled_damage(ME, FOE, 1_000, DamageType::Kinetic),
+        w.aura_scaled_damage(ME, FOE, 1_000, Attack::Melee, DamageType::Kinetic),
         1_000
     );
     // Someone else's mark does not count.
     w.apply_aura(FOE, FOE, &mark);
     assert_eq!(
-        w.aura_scaled_damage(ME, FOE, 1_000, DamageType::Kinetic),
+        w.aura_scaled_damage(ME, FOE, 1_000, Attack::Melee, DamageType::Kinetic),
         1_000
     );
     w.apply_aura(ME, FOE, &mark);
     assert_eq!(
-        w.aura_scaled_damage(ME, FOE, 1_000, DamageType::Kinetic),
+        w.aura_scaled_damage(ME, FOE, 1_000, Attack::Melee, DamageType::Kinetic),
         1_100
     );
 }
@@ -1498,4 +1498,108 @@ fn an_enemy_notices_a_stealthed_player_only_by_detection() {
     w.unit_mut(ME).unwrap().position = [0, 320, 0];
     run(&mut w, 100);
     assert_eq!(w.unit(FOE).unwrap().target, Some(ME), "within 1 m it is seen");
+}
+
+#[test]
+fn a_knockback_flies_for_its_own_time() {
+    let mut push = AuraDef::new(ability("t.push"), 2_000);
+    push.knockback = 1_200;
+    push.knockback_ms = 590;
+    let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push)])]);
+    use_(&mut w, ME, "t.push_use");
+    let leap = w.unit(FOE).unwrap().leaping.expect("thrown");
+    assert_eq!(leap.end - leap.start, 590);
+    assert_eq!(leap.to[1] - leap.from[1], 1_200);
+}
+
+#[test]
+fn an_additive_speed_buff_adds_to_the_fastest_one() {
+    let mut sprint = AuraDef::new(ability("t.sprint"), 10_000);
+    sprint.speed = Some(150);
+    let mut dash = AuraDef::new(ability("t.dash"), 10_000);
+    dash.speed = Some(130);
+    let mut swift = AuraDef::new(ability("t.swift"), 10_000);
+    swift.speed_add = 5;
+    let mut w = world(vec![]);
+    let base = w.unit(ME).unwrap().speed;
+    w.apply_aura(ME, ME, &sprint);
+    w.apply_aura(ME, ME, &dash);
+    assert_eq!(w.speed_of(ME), base * 150 / 100, "the fastest wins");
+    w.apply_aura(ME, ME, &swift);
+    assert_eq!(w.speed_of(ME), base * 155 / 100, "additive points add on");
+}
+
+#[test]
+fn a_dot_reads_its_abilitys_talents_at_each_tick() {
+    let mut bleed = AuraDef::new(ability("t.bleed"), 6_000);
+    bleed.from = ability("t.cut");
+    bleed.positive = false;
+    bleed.tick = Some(AuraTick {
+        every: 2_000,
+        amount: 1_000,
+        heal: false,
+        attack: Attack::Tech,
+        damage_type: DamageType::Elemental,
+        can_crit: false,
+    });
+    let mut w = world(vec![strike("t.cut", 0, vec![on_target(bleed)])]);
+    use_(&mut w, ME, "t.cut");
+    let before = hp(&w, FOE);
+    run(&mut w, 2_000);
+    assert_eq!(before - hp(&w, FOE), 1_000);
+    // A talent that raises the ability's damage counts from the next tick.
+    let mut talent = AuraDef::new(ability("t.talent"), PERMANENT);
+    talent.meta = vec![MetaMod {
+        abilities: vec![ability("t.cut")],
+        tags: vec![],
+        stat: MetaStat::Damage,
+        value: 300,
+    }];
+    w.apply_aura(ME, ME, &talent);
+    let before = hp(&w, FOE);
+    run(&mut w, 2_000);
+    assert_eq!(before - hp(&w, FOE), 1_300);
+}
+
+#[test]
+fn a_record_less_guard_and_slow_are_auras() {
+    let mut ward = AbilityDef::instant(ability("t.ward"), 0, 0);
+    ward.on_gcd = false;
+    ward.guard = Some(Guard {
+        ms: 5_000,
+        defence: 0,
+        weapon_cut: 0,
+        force_cut: 400,
+    });
+    let mut bolt = strike("t.bolt", 1_000, vec![]);
+    bolt.attack = Attack::Force;
+    let mut w = world(vec![ward, bolt, strike("t.slash", 1_000, vec![])]);
+    use_(&mut w, ME, "t.ward");
+    assert!(w.auras_on(ME).any(|a| a.def.id == ability("t.ward")));
+    use_(&mut w, FOE, "t.bolt");
+    assert_eq!(100_000 - hp(&w, ME), 600, "Force damage cut by 40%");
+    run(&mut w, 100);
+    use_(&mut w, FOE, "t.slash");
+    assert_eq!(100_000 - hp(&w, ME), 1_600, "weapon damage not cut");
+}
+
+#[test]
+fn a_resolve_gate_picks_the_root_or_the_slow() {
+    let mut root = AuraDef::new(ability("t.root"), 5_000);
+    root.root = true;
+    root.resolve_gate = Some(false);
+    let mut slow = AuraDef::new(ability("t.slow"), 5_000);
+    slow.slow = Some(30);
+    slow.resolve_gate = Some(true);
+    let mut w = world(vec![]);
+    w.apply_aura(FOE, ME, &root);
+    w.apply_aura(FOE, ME, &slow);
+    assert!(w.rooted(ME));
+    assert_eq!(w.aura_slow(ME), None, "the slow waits for a full white bar");
+    w.remove_aura(ME, ability("t.root"));
+    w.fill_resolve_points(ME, resolve_bar::FULL);
+    w.apply_aura(FOE, ME, &root);
+    w.apply_aura(FOE, ME, &slow);
+    assert!(!w.rooted(ME), "the root waits for an empty bar");
+    assert_eq!(w.aura_slow(ME), Some(30));
 }

@@ -29,6 +29,10 @@ pub enum Stat {
     /// `cbt_melee_defense`, `cbt_ranged_defense`, `cbt_force_defense`,
     /// `cbt_tech_defense`: avoiding (or resisting) that kind of attack.
     Defence(Attack),
+    /// Damage taken from one kind of attack. No effect record names it;
+    /// it holds the cuts of a defensive cooldown read without effect
+    /// records (`Guard`).
+    KindDamageTaken(Attack),
     /// `cbt_damage_reduction_<type>`: damage of that type taken.
     Reduction(DamageType),
     /// `cbt_<kind>_critical_chance`, for that kind of attack.
@@ -121,14 +125,22 @@ pub struct AuraDef {
     /// Ends when its wearer takes damage (`OnDamageTaken` removes it): the
     /// crowd control that damage breaks.
     pub breaks_on_damage: bool,
-    /// Resolve keeps it off a target that is immune (`ImmuneByResolve`).
-    pub resolve: bool,
+    /// Its record's `ImmuneByResolve` gate: `Some(false)` goes on only
+    /// while the wearer is not immune by Resolve (a root), `Some(true)`
+    /// only while it is (the slow the same ability leaves instead).
+    pub resolve_gate: Option<bool>,
     /// Throws the wearer this far from its source, in cm, when applied
     /// (`effAction_BallisticImpulse`: Force Push).
     pub knockback: i32,
+    /// How long that throw is in the air (0: [`KNOCKBACK_MS`]).
+    pub knockback_ms: Ms,
     /// The wearer moves at this percentage of its speed when it is faster
     /// than 100 (`ModifyMovementSpeed` above 100%: Nimble Master, sprints).
     pub speed: Option<u32>,
+    /// Percentage points it adds to the wearer's speed on top of the
+    /// strongest speed buff, for each stack
+    /// (`MovementSpeedModificationIsAdditive`: Swiftness's 5).
+    pub speed_add: u32,
     /// Charges it starts with and can hold (`SetCharges`): procs that build
     /// up, or are spent a charge at a time. It comes off at none left,
     /// unless it keeps at zero (`SetPersistAtZeroCharge`).
@@ -600,8 +612,10 @@ impl AuraDef {
             heal_on_apply: 0,
             absorb: None,
             breaks_on_damage: false,
-            resolve: false,
+            resolve_gate: None,
             knockback: 0,
+            knockback_ms: 0,
+            speed_add: 0,
             speed: None,
             charges: None,
             persist_at_zero: false,
@@ -798,6 +812,12 @@ impl World {
         if !u.alive() {
             return;
         }
+        if def
+            .resolve_gate
+            .is_some_and(|immune| immune != self.resolve_immune(on))
+        {
+            return;
+        }
         // A root under a full white bar slows by half instead of holding.
         let softened;
         let def = if def.root && !def.stun && self.resolve_immune(on) {
@@ -964,9 +984,17 @@ impl World {
             });
         }
         if def.knockback > 0 && by != on {
-            let moved = self.knock_back(by, on, def.knockback);
+            let flight = if def.knockback_ms > 0 {
+                def.knockback_ms
+            } else {
+                KNOCKBACK_MS
+            };
+            let moved = self.knock_back(by, on, def.knockback, flight);
             if moved && def.knockdown != Knockdown::Never {
-                self.knock_down(by, on, def.id, duration);
+                // An instant throw keeps its target down for its flight;
+                // a lasting one for the aura's time.
+                let down = if duration == 0 { flight } else { duration };
+                self.knock_down(by, on, def.id, down);
             }
         }
         if def.stun {
@@ -976,8 +1004,10 @@ impl World {
             let until = self.now.saturating_add(duration);
             self.silence(by, on, def.id, until);
         }
-        if def.stun || def.breaks_on_damage {
-            self.fill_resolve(on, duration, def.stun && !def.breaks_on_damage);
+        // A hard stun fills Resolve at 200 a second and a mezz (a stun that
+        // damage breaks) at 100. A root fills none, even one damage breaks.
+        if def.stun {
+            self.fill_resolve(on, duration, !def.breaks_on_damage);
         }
     }
 
@@ -1214,13 +1244,36 @@ impl World {
                     continue;
                 }
             }
-            self.over_time(a.source, a.target, a.def.id, t, a.stacks);
+            self.over_time(a.source, a.target, a.def.id, a.def.from, t, a.stacks);
         }
         self.expire_auras(now);
     }
 
-    fn over_time(&mut self, by: EntityId, on: EntityId, id: AbilityId, t: AuraTick, stacks: u32) {
-        let amount = t.amount * i64::from(stacks.max(1));
+    /// One tick of damage or healing over time. The tick is worked out
+    /// when it lands, not when the aura went on: the caster's buffs, its
+    /// talents' changes to the ability that put the aura on (`from`), the
+    /// target's debuffs and the critical roll are all read at the tick
+    /// ([inferred]: SWTOR's over-time effects follow the caster's stat
+    /// changes while they run).
+    fn over_time(
+        &mut self,
+        by: EntityId,
+        on: EntityId,
+        id: AbilityId,
+        from: AbilityId,
+        t: AuraTick,
+        stacks: u32,
+    ) {
+        let mut amount = t.amount * i64::from(stacks.max(1));
+        let stat = if t.heal {
+            MetaStat::Healing
+        } else {
+            MetaStat::Damage
+        };
+        let more = self.meta(by, from, stat);
+        if more != 0 {
+            amount = amount * i64::from(1_000 + more).max(0) / 1_000;
+        }
         let inst = crate::PeriodicInstance {
             ability: id,
             source: by,
@@ -1295,6 +1348,7 @@ impl World {
         by: EntityId,
         on: EntityId,
         amount: Centi,
+        attack: Attack,
         damage_type: DamageType,
     ) -> Centi {
         if self.immune(on).damage {
@@ -1310,11 +1364,12 @@ impl World {
                 + self.cond_stat(on, by, Stat::DamageTaken),
         )
         .max(0);
+        let kind = i64::from(1_000 + self.aura_stat(on, Stat::KindDamageTaken(attack))).max(0);
         let cut = i64::from(
             self.aura_stat(on, Stat::Reduction(damage_type))
                 .clamp(0, 1_000),
         );
-        amount * done / 1_000 * taken / 1_000 * (1_000 - cut) / 1_000
+        amount * done / 1_000 * taken / 1_000 * kind / 1_000 * (1_000 - cut) / 1_000
     }
 
     /// Healing `by` gives `on` after both sides' auras.
@@ -1413,14 +1468,22 @@ impl World {
         if self.rooted(who) {
             return 0;
         }
-        let mut base = u.speed_at(self.now);
-        // The fastest speed buff, then the strongest slow.
-        if let Some(p) = self
+        let mut base = u.speed;
+        // The fastest speed buff, plus the points of every additive one
+        // ([inferred]: the 311 non-additive speed changes in the install do
+        // not stack with each other), then the strongest slow.
+        let fastest = self
             .auras_on(who)
             .filter_map(|a| a.def.speed)
             .max()
             .filter(|p| *p > 100)
-        {
+            .unwrap_or(100);
+        let added: u32 = self
+            .auras_on(who)
+            .map(|a| a.def.speed_add * a.stacks.max(1))
+            .sum();
+        let p = fastest + added;
+        if p > 100 {
             base = base * p as i32 / 100;
         }
         match self.aura_slow(who) {
@@ -1444,7 +1507,8 @@ impl World {
     }
 }
 
-/// How long a knockback's flight takes ([estimate]).
+/// How long a knockback's flight takes when its aura names no time of its
+/// own ([estimate]).
 pub const KNOCKBACK_MS: Ms = 600;
 /// How long a knocked-down unit takes to stand up after its knockdown
 /// ends ([estimate]).
@@ -1454,7 +1518,7 @@ impl World {
     /// Throws `on` straight away from `by`, `cm` further off, along the
     /// ground: a boss, a unit in cover or one with a full white bar stays
     /// put. A knockback adds Resolve.
-    pub fn knock_back(&mut self, by: EntityId, on: EntityId, cm: i32) -> bool {
+    pub fn knock_back(&mut self, by: EntityId, on: EntityId, cm: i32, flight: Ms) -> bool {
         let now = self.now;
         let (Some(from), Some(to)) = (
             self.unit(by).map(|u| u.position),
@@ -1480,7 +1544,7 @@ impl World {
                 from: at,
                 to: end,
                 start: now,
-                end: now + KNOCKBACK_MS,
+                end: now + flight.max(crate::TICK),
             });
         }
         true

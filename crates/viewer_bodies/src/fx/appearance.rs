@@ -371,8 +371,8 @@ pub fn watch_activations(
 }
 
 /// Whether the fight shows `ability`'s lasting effect running on `holder`:
-/// its effect or debuff in the fight's effect list, or the guard, stun or
-/// slow state the ability gives, while that state lasts.
+/// its effect or debuff in the fight's effect list, an aura it put on the
+/// holder, or the stun it gives, while that lasts.
 fn fight_shows(g: &Game, holder: EntityId, ability: AbilityId, debuff: Option<AbilityId>) -> bool {
     let w = &g.world;
     if w.has_debuff(holder, ability) || debuff.is_some_and(|d| w.has_debuff(holder, d)) {
@@ -381,9 +381,12 @@ fn fight_shows(g: &Game, holder: EntityId, ability: AbilityId, debuff: Option<Ab
     let (Some(def), Some(u)) = (w.ability(ability), w.unit(holder)) else {
         return false;
     };
-    (def.guard.is_some() && u.guarded.is_some_and(|(_, until)| w.now < until))
+    // Any aura the ability put on the holder: its records' buffs and
+    // debuffs (Guard's protection on the ward and its mark on the
+    // guardian), and a guard or slow read without effect records.
+    w.auras_on(holder)
+        .any(|a| a.def.id == ability || a.def.from == ability)
         || (def.stun > 0 && w.now < u.stunned_until)
-        || (def.slow.is_some() && w.now < u.slowed.1)
 }
 
 /// Ends the effects of every appearance that ended this frame.

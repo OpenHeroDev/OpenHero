@@ -564,6 +564,30 @@ pub struct Guard {
     pub force_cut: i32,
 }
 
+impl Guard {
+    /// The aura it puts on its user: its defence against weapon attacks and
+    /// its cuts to weapon and to Force and tech damage taken.
+    pub fn aura(&self, id: AbilityId) -> aura::AuraDef {
+        use aura::Stat;
+        let mut a = aura::AuraDef::new(id, self.ms);
+        a.positive = true;
+        for kind in [Attack::Melee, Attack::Ranged] {
+            if self.defence != 0 {
+                a.stats.push((Stat::Defence(kind), self.defence));
+            }
+            if self.weapon_cut != 0 {
+                a.stats.push((Stat::KindDamageTaken(kind), -self.weapon_cut));
+            }
+        }
+        if self.force_cut != 0 {
+            for kind in [Attack::Force, Attack::Tech] {
+                a.stats.push((Stat::KindDamageTaken(kind), -self.force_cut));
+            }
+        }
+        a
+    }
+}
+
 impl AbilityDef {
     pub fn instant(id: AbilityId, damage: Centi, range: i32) -> Self {
         AbilityDef {
@@ -679,10 +703,6 @@ pub struct Unit {
     pub cover_aura: Option<aura::AuraDef>,
     /// A knockdown holds the unit prone until this time.
     pub knocked_down_until: Ms,
-    /// A slow: the percentage of normal speed, and when it ends.
-    pub slowed: (u32, Ms),
-    /// A guard on the unit, and when it ends.
-    pub guarded: Option<(Guard, Ms)>,
     /// A leap under way. The unit does not move by itself until it lands.
     pub leaping: Option<Leap>,
     /// How an enemy decides what to do (`ai`); `None` for players.
@@ -771,8 +791,6 @@ impl Unit {
             level: 0,
             cover_aura: None,
             knocked_down_until: 0,
-            slowed: (100, 0),
-            guarded: None,
             leaping: None,
             brain: None,
             stats: if hostile {
@@ -836,15 +854,6 @@ impl Unit {
         }
     }
 
-    /// Its speed at `now`, with any slow on it.
-    pub fn speed_at(&self, now: Ms) -> i32 {
-        let (percent, until) = self.slowed;
-        if now < until {
-            self.speed * percent as i32 / 100
-        } else {
-            self.speed
-        }
-    }
     /// Whether `other` is on the other side.
     pub fn opposes(&self, other: &Unit) -> bool {
         self.alignment.opposes(other.alignment)
@@ -1839,7 +1848,7 @@ impl World {
         } = resolve::resolve(strike, &attacker, &target, &mut self.rng)
         {
             let amount =
-                self.aura_scaled_damage(inst.source, inst.target, amount, inst.damage_type);
+                self.aura_scaled_damage(inst.source, inst.target, amount, inst.attack, inst.damage_type);
             let amount = self.deflect(
                 inst.source,
                 inst.target,
@@ -2624,15 +2633,15 @@ impl World {
             // (inferred).
             self.set_stealth(who, false);
         }
-        if let Some(g) = def.guard
-            && let Some(u) = self.unit_mut(who)
-        {
-            let until = now + g.ms;
-            u.guarded = Some((g, until));
+        // A defensive cooldown without effect records goes on as an aura
+        // on its user, as the records' own guards do.
+        if let Some(g) = def.guard {
+            let aura = g.aura(def.id);
+            self.apply_aura(who, who, &aura);
             self.events.push(Event::Guarded {
                 who,
                 ability,
-                until,
+                until: now + g.ms,
             });
         }
         if def.activation.is_none() && !toggled_off {
@@ -3114,7 +3123,6 @@ impl World {
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
-        guard: Option<Guard>,
     ) {
         let attacker = self.effective_stats(by, def.attack);
         for (i, &follow_up) in def.follow_ups.iter().enumerate() {
@@ -3122,9 +3130,9 @@ impl World {
                 return;
             }
             let damage = self.follow_up_amount(by, def, i, follow_up);
-            self.extra_strike(by, t, def, guard, &attacker, damage);
+            self.extra_strike(by, t, def, &attacker, damage);
         }
-        self.off_hand_strikes(by, t, def, guard);
+        self.off_hand_strikes(by, t, def);
     }
 
     /// A dual-wielder's off-hand strikes: each rolls to hit on its own, at
@@ -3134,7 +3142,6 @@ impl World {
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
-        guard: Option<Guard>,
     ) {
         if def.off_hand.is_empty() {
             return;
@@ -3150,7 +3157,7 @@ impl World {
             }
             let roll = (self.rng.next_u64() % 1001) as i32;
             let damage = f.amount(0, roll);
-            self.extra_strike(by, t, def, guard, &off_hand, damage);
+            self.extra_strike(by, t, def, &off_hand, damage);
         }
     }
 
@@ -3161,14 +3168,10 @@ impl World {
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
-        guard: Option<Guard>,
         attacker: &Stats,
         damage: Centi,
     ) {
-        let mut target = self.effective_stats(t, def.attack);
-        if let Some(g) = guard {
-            target.defence += g.defence;
-        }
+        let target = self.effective_stats(t, def.attack);
         let strike = Strike {
             attack: def.attack,
             damage_type: def.damage_type,
@@ -3176,7 +3179,7 @@ impl World {
             can_crit: def.can_crit,
             periodic: false,
         };
-        let (mut amount, critical, shielded) =
+        let (amount, critical, shielded) =
             match resolve::resolve(strike, attacker, &target, &mut self.rng) {
                 Outcome::Hit {
                     amount,
@@ -3200,15 +3203,7 @@ impl World {
                     return;
                 }
             };
-        if let Some(g) = guard {
-            let cut = if def.attack.is_weapon() {
-                g.weapon_cut
-            } else {
-                g.force_cut
-            };
-            amount = amount * i64::from(1_000 - cut.clamp(0, 1_000)) / 1_000;
-        }
-        let scaled = self.aura_scaled_damage(by, t, amount, def.damage_type);
+        let scaled = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
         let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
         let (amount, absorbed) = self.soak(t, scaled, def.attack);
         let tu = self.unit_mut(t).unwrap();
@@ -3528,20 +3523,12 @@ impl World {
             + self.cond_meta(by, t, def.id, aura::MetaStat::Critical)
             + self.cond_stat(by, t, aura::Stat::Critical(def.attack));
         attacker.accuracy += self.meta(by, def.id, aura::MetaStat::Accuracy);
-        let guard = self
-            .unit(t)
-            .and_then(|u| u.guarded)
-            .filter(|(_, until)| now < *until)
-            .map(|(g, _)| g);
         // The old flat cover bonus, for a unit without the game's cover
         // aura (which carries its own defense when its talent grants it).
         // An attack with `effIgnoresCover` gets none.
         let target_in_cover = !def.flags.ignores_cover
             && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
         let mut target = self.effective_stats(t, def.attack);
-        if let Some(g) = guard {
-            target.defence += g.defence;
-        }
         if target_in_cover && def.attack == Attack::Ranged {
             target.defence += COVER_RANGED_DEFENCE;
         }
@@ -3555,7 +3542,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def, guard);
+                    self.off_hand_strikes(by, t, def);
                     return;
                 }
                 Outcome::Resisted => {
@@ -3566,7 +3553,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def, guard);
+                    self.off_hand_strikes(by, t, def);
                     return;
                 }
                 Outcome::Hit {
@@ -3576,16 +3563,8 @@ impl World {
                 } => (amount, critical, shielded),
             };
         // Both sides' buffs and debuffs: damage done and taken, reductions.
-        amount = self.aura_scaled_damage(by, t, amount, def.damage_type);
-        // A guard cuts what gets through.
-        if let Some(g) = guard {
-            let cut = if def.attack.is_weapon() {
-                g.weapon_cut
-            } else {
-                g.force_cut
-            };
-            amount = amount * i64::from(1_000 - cut.clamp(0, 1_000)) / 1_000;
-        }
+        // A defensive cooldown's cut is one of the target's auras.
+        amount = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
         // Then the action style's block, if on.
         let blocked = self.unit(t).unwrap().blocking && def.defence != Defence::Unblockable;
         if blocked {
@@ -3649,18 +3628,22 @@ impl World {
         }
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
-            self.follow_up_strikes(by, t, def, guard);
+            self.follow_up_strikes(by, t, def);
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
             self.stun(by, t, def.id, def.stun);
         }
+        // A slow without effect records goes on as an aura, so resolve,
+        // immunities and the strongest-slow rule treat it as the records'
+        // own slows.
         if let Some((percent, ms)) = def.slow
             && !died
-            && let Some(tu) = self.unit_mut(t)
         {
             let until = now + ms;
-            tu.slowed = (percent, until);
+            let mut aura = aura::AuraDef::new(def.id, ms);
+            aura.slow = Some(percent);
+            self.apply_aura(by, t, &aura);
             self.events.push(Event::Slowed {
                 who: t,
                 by,
@@ -3775,8 +3758,13 @@ impl World {
                 }
             }
         }
-        // Redirects: each guardian in reach takes its share.
-        let from_player = self.unit(by).is_some_and(|u| u.brain.is_none());
+        // Redirects: each guardian in reach takes its share. Guard takes
+        // only enemy players' attacks (PvP): a unit with no brain that is
+        // on the other side from the ward.
+        let from_player = match (self.unit(by), self.unit(on)) {
+            (Some(b), Some(w)) => b.brain.is_none() && b.opposes(w),
+            _ => false,
+        };
         let mut guards = std::mem::take(&mut self.scratch.deflect_guards);
         guards.clear();
         for a in &self.auras {
@@ -3971,12 +3959,8 @@ impl World {
             eat(u.knocked_down_until as i64);
             eat(u.resolve as i64);
             eat(u.resolve_immune_until as i64);
-            eat(i64::from(u.slowed.0) ^ (u.slowed.1 as i64));
             eat(u.leaping.map_or(-1, |l| {
                 (l.end as i64) ^ i64::from(l.to[0]) ^ i64::from(l.to[1])
-            }));
-            eat(u.guarded.map_or(-1, |(g, until)| {
-                (until as i64) ^ i64::from(g.defence) ^ (i64::from(g.weapon_cut) << 16)
             }));
             eat(u.target.map_or(-1, |t| t.0 as i64));
             eat(i64::from(u.facing_deg));

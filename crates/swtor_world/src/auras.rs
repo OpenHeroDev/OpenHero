@@ -72,7 +72,7 @@ pub fn holds(c: &effect::Condition, known: &BTreeSet<u64>) -> bool {
         // The target's rank: judged when the aura goes on.
         | COND_IF_TOUGHNESS => true,
         // ImmuneByResolve: the sim checks resolve when the aura lands.
-        79 => true,
+        COND_IMMUNE_BY_RESOLVE => true,
         _ => false,
     }
 }
@@ -423,6 +423,14 @@ pub struct Plan {
     pub interrupt_ms: Option<u64>,
     /// Some record stuns, roots or slows: the auras carry it.
     pub controls: bool,
+    /// Rank checks a lasting record takes from the sub-effects that call
+    /// it (Force Wave's knockdown stun reaches only weak and standard
+    /// enemies, because the sub-effect that calls it checks their rank).
+    pub requires: Vec<(usize, Vec<Check>)>,
+    /// The knockbacks of records that act at once (Force Wave, Overload):
+    /// the record, the sub-effect holding the throw and the rank checks
+    /// on the way to it.
+    pub throws: Vec<(usize, usize, Vec<Check>)>,
 }
 
 /// Follows the calls from the records nothing calls.
@@ -463,7 +471,7 @@ pub fn plan(a: &Ability) -> Plan {
     let mut seen = BTreeSet::new();
     for (i, (n, _, _)) in records.iter().enumerate() {
         if *n >= 1 && !called.contains(n) {
-            walk.visit(i, None, None, 0, &mut seen, &mut out);
+            walk.visit(i, None, None, &[], 0, &mut seen, &mut out);
         }
     }
     out
@@ -475,9 +483,19 @@ pub fn plan(a: &Ability) -> Plan {
 /// aside. Guard's protection on its ally and its mark on the guardian
 /// are such records; they hold until taken off.
 pub fn holds_on(r: &EffectRecord) -> bool {
+    // A tick rate is allowed when nothing it ticks harms or heals. Guard's
+    // protection ticks every 3 seconds only to check its range and show
+    // its look.
+    let ticks_amounts = r.actions().any(|(s, x)| {
+        s.triggers.contains(&effect::TRIGGER_ON_TICK)
+            && matches!(
+                x.kind,
+                known::ACTION_DAMAGE | known::ACTION_WEAPON_DAMAGE | known::ACTION_HEAL
+            )
+    });
     r.passive
         && !r.lasts()
-        && r.tick_ms.is_none()
+        && (r.tick_ms.is_none() || !ticks_amounts)
         && r.actions().any(|(s, x)| {
             s.triggers.is_empty()
                 && matches!(
@@ -534,11 +552,13 @@ impl Walk<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         &self,
         i: usize,
         to_caster: Option<bool>,
         group: Option<Whom>,
+        inherited: &[Check],
         depth: u32,
         seen: &mut BTreeSet<usize>,
         out: &mut Plan,
@@ -560,23 +580,37 @@ impl Walk<'_> {
                 if let Some(w) = group {
                     out.whoms.push((i, w));
                 }
+                if !inherited.is_empty() && !on_self {
+                    out.requires.push((i, inherited.to_vec()));
+                }
             }
             return;
         }
-        for (s, ok) in r
+        for (k, (s, ok)) in r
             .subs
             .iter()
             .zip(runs_with(&r.subs, self.known, Some(self.ability)))
+            .enumerate()
         {
             if !ok || !immediate(&s.triggers) {
                 continue;
             }
+            // The rank checks on the way here, and this sub-effect's own.
+            let mut checks = inherited.to_vec();
+            checks.extend(toughness_checks(s, Whom::Wearer));
             for action in &s.actions {
                 if let Some(c) = Call::of(s, action)
                     && let Some(&j) = self.by_number.get(&c.effect)
                 {
                     let group = group_of(&s.filters).or(group);
-                    self.visit(j, Some(c.to_caster), group, depth + 1, seen, out);
+                    let passed: &[Check] = if c.to_caster { &[] } else { &checks };
+                    self.visit(j, Some(c.to_caster), group, passed, depth + 1, seen, out);
+                }
+                if action.kind == effect::ACTION_BALLISTIC_IMPULSE
+                    && to_caster != Some(true)
+                    && !out.throws.iter().any(|(x, y, _)| (*x, *y) == (i, k))
+                {
+                    out.throws.push((i, k, checks.clone()));
                 }
                 if action.kind == known::ACTION_ABILITY_INTERRUPT {
                     out.interrupt_ms = Some(crate::arsenal::INTERRUPT_LOCK_MS);
@@ -586,10 +620,60 @@ impl Walk<'_> {
     }
 }
 
-/// How far one unit of a knockback's momentum (`effParam_Momentum`) throws,
-/// in cm: Force Push (3) throws about 12 m ([estimate]: the distance is
-/// the server's physics).
-pub const KNOCKBACK_CM_PER_MOMENTUM: f32 = 400.0;
+/// The launch speed one unit of a knockback's momentum (`effParam_Momentum`)
+/// gives, in cm a second ([estimate]). The server works out the throw and
+/// sends the client only its path, so the scale is not in the data. It is
+/// set so that Force Push (momentum 3 at a pitch of 20 degrees) throws
+/// about 12 m.
+pub const KNOCKBACK_CM_S_PER_MOMENTUM: f32 = 720.0;
+
+/// The client's gravity for a body in free fall, in cm a second squared
+/// (25 m/s²).
+pub const FALL_GRAVITY_CM_S2: f32 = 2_500.0;
+
+/// A knockback's throw as a ballistic arc: launched at its momentum's
+/// speed and its pitch (`effParam_Pitch`, degrees above the ground), under
+/// the client's gravity. Gives the ground distance in cm and the time in
+/// the air in ms. A steep pitch (Orbital Strike's 88 degrees) throws a
+/// unit up more than back, and a flat one (Backstab's 1 degree) only
+/// knocks it down where it stands.
+pub fn ballistic_throw(momentum: f32, pitch_degrees: f32) -> (i32, u64) {
+    if momentum <= 0.0 {
+        return (0, 0);
+    }
+    let speed = momentum * KNOCKBACK_CM_S_PER_MOMENTUM;
+    let pitch = pitch_degrees.clamp(0.0, 90.0).to_radians();
+    let distance = speed * speed * (2.0 * pitch).sin() / FALL_GRAVITY_CM_S2;
+    let flight = 2.0 * speed * pitch.sin() / FALL_GRAVITY_CM_S2;
+    // At least 1 cm, so the throw still counts as one and knocks down.
+    (
+        (distance.round() as i32).max(1),
+        (flight * 1_000.0).round() as u64,
+    )
+}
+
+/// `effCondition_ImmuneByResolve`.
+const COND_IMMUNE_BY_RESOLVE: i64 = 79;
+
+/// `cbtSpellType_Tech` and `cbtSpellType_Force` on a trigger.
+const SPELL_TYPE_TECH: i64 = 2;
+const SPELL_TYPE_FORCE: i64 = 3;
+
+/// The damage type of a ticking damage action: the record's own
+/// `effParam_DamageType` (Kinetic, Energy, Elemental or Internal), else the
+/// weapon's for a weapon strike, as a direct hit has it.
+fn tick_damage_type(action: &known::Action, attack: Attack, caster: Caster) -> DamageType {
+    match action.int(known::PARAM_DAMAGE_TYPE) {
+        Some(known::DAMAGE_ENERGY) => DamageType::Energy,
+        Some(known::DAMAGE_ELEMENTAL) => DamageType::Elemental,
+        Some(known::DAMAGE_INTERNAL) => DamageType::Internal,
+        Some(known::DAMAGE_KINETIC) => DamageType::Kinetic,
+        _ if attack.is_weapon() && caster.weapon.is_some_and(|w| w.energy) => DamageType::Energy,
+        _ if attack.is_weapon() => DamageType::Kinetic,
+        // A Force or tech tick that names no type ([inferred]: internal).
+        _ => DamageType::Internal,
+    }
+}
 
 /// An ability's tags, as talents and procs name it: its first effect
 /// record's (`/<level>/0`) `SetTags`, and its own record id, which some
@@ -639,8 +723,8 @@ pub fn meta_of(action: &known::Action) -> Option<sim::aura::MetaMod> {
     })
 }
 
-/// How far a guardian may be from its ally for Guard to take its share, cm:
-/// SWTOR's Guard reach is 15 m.
+/// How far a guardian may be from its ally for Guard to take its share, cm.
+/// Guard's description names 15 m.
 pub const GUARD_RANGE_CM: i32 = 1_500;
 
 /// A conditional stat change (`ApplyConditionalStatMod`,
@@ -1172,11 +1256,7 @@ impl Build<'_> {
                                 amount: (w.min + w.max) / 2,
                                 heal: false,
                                 attack,
-                                damage_type: if attack.is_weapon() {
-                                    DamageType::Kinetic
-                                } else {
-                                    DamageType::Internal
-                                },
+                                damage_type: tick_damage_type(action, attack, self.caster),
                                 can_crit: true,
                             }),
                         ));
@@ -1353,10 +1433,12 @@ impl Build<'_> {
             tags: r.stack_tags.clone(),
             multi_target: r.stack_multi_target,
         };
-        def.resolve = r
+        def.resolve_gate = r
             .subs
             .first()
-            .is_some_and(|s| s.actions.is_empty() && s.conditions.contains(&79));
+            .filter(|s| s.actions.is_empty())
+            .and_then(|s| s.checks.iter().find(|c| c.kind == COND_IMMUNE_BY_RESOLVE))
+            .map(|c| !c.negated);
         let key = keys.key(caster.attacker);
         let level = crate::combat::read_level(a, caster.level);
         let share = match caster.attacker {
@@ -1421,6 +1503,8 @@ impl Build<'_> {
                         {
                             if p < 100.0 {
                                 def.slow = Some(p.round() as u32);
+                            } else if p > 100.0 && action.flag(effect::P_SPEED_IS_ADDITIVE) {
+                                def.speed_add += (p - 100.0).round() as u32;
                             } else if p > 100.0 {
                                 def.speed = Some(p.round() as u32);
                             }
@@ -1429,7 +1513,10 @@ impl Build<'_> {
                     known::ACTION_STUN if immediate(&s.triggers) => def.stun = true,
                     effect::ACTION_BALLISTIC_IMPULSE if immediate(&s.triggers) => {
                         let momentum = action.float(effect::P_MOMENTUM).unwrap_or(0.0);
-                        def.knockback = (momentum * KNOCKBACK_CM_PER_MOMENTUM).round() as i32;
+                        let pitch = action.float(effect::P_PITCH).unwrap_or(0.0);
+                        let (cm, ms) = ballistic_throw(momentum, pitch);
+                        def.knockback = cm;
+                        def.knockback_ms = ms;
                         def.knockdown = action
                             .int(effect::P_KNOCKDOWN)
                             .map_or(sim::aura::Knockdown::Never, sim::aura::Knockdown::from_gom);
@@ -1467,14 +1554,7 @@ impl Build<'_> {
                                 amount: (w.min + w.max) / 2,
                                 heal: false,
                                 attack,
-                                // Over-time damage is internal or elemental in
-                                // SWTOR; the record's damage type is not named
-                                // yet ([verify]).
-                                damage_type: if attack.is_weapon() {
-                                    DamageType::Kinetic
-                                } else {
-                                    DamageType::Internal
-                                },
+                                damage_type: tick_damage_type(action, attack, caster),
                                 can_crit: true,
                             });
                         }
@@ -1499,9 +1579,30 @@ impl Build<'_> {
                         let d = action.damage;
                         let share = (d.standard_health_min + d.standard_health_max) / 2.0;
                         let fixed = action.float(known::PARAM_AMOUNT).unwrap_or(0.0);
-                        // A bubble holds a share of standard health ([estimate]:
-                        // the healing table at the caster's level, as a heal).
-                        let pool = (share * standard_healing + fixed).max(0.0);
+                        // A bubble holds what a heal of the same numbers
+                        // would: its healing-power coefficient times the
+                        // caster's bonus healing, plus its share of the
+                        // standard healing at the caster's level.
+                        let coefficient =
+                            action.float(effect::P_HEALING_POWER_COEFFICIENT).unwrap_or(0.0);
+                        let pool = (coefficient * caster.bonus_damage
+                            + share * standard_healing
+                            + fixed)
+                            .max(0.0);
+                        // It takes only Force and tech attacks when every
+                        // trigger that wakes it names one of those spell
+                        // types (Saber Ward, Diversion). Spell type 1 on a
+                        // trigger takes any attack.
+                        let spell_types: Vec<Option<i64>> = s
+                            .trigger_info
+                            .iter()
+                            .filter(|t| t.kind == 12)
+                            .map(|t| t.spell_type)
+                            .collect();
+                        let force_tech = !spell_types.is_empty()
+                            && spell_types
+                                .iter()
+                                .all(|t| matches!(t, Some(SPELL_TYPE_TECH | SPELL_TYPE_FORCE)));
                         def.absorb = Some(Absorb {
                             amount: (pool * 100.0).round() as i64,
                             cut: if percent > 0.0 {
@@ -1509,9 +1610,7 @@ impl Build<'_> {
                             } else {
                                 1_000
                             },
-                            // A damage-type parameter limits it to Force and tech
-                            // attacks, as Saber Ward's 25% ([verify]).
-                            force_tech: action.int(13).is_some() && percent > 0.0,
+                            force_tech,
                         });
                     }
                     effect::ACTION_REMOVE_EFFECT if on_damage => def.breaks_on_damage = true,
@@ -1524,8 +1623,12 @@ impl Build<'_> {
                         }
                     }
                     // Guard: half of what hits the ally goes to the guardian,
-                    // of players' attacks, as its description says, while in
-                    // the 16 m its range check names (`InRange` 1.6).
+                    // of enemy players' attacks only, as its description
+                    // says, while the guardian is within the 15 m the
+                    // description names. (The record's own range check, on
+                    // its look and its range icon, says 1.6 tens of metres.)
+                    // Enemies' attacks are never redirected, so in PvE Guard
+                    // gives only its 5% damage cut and 25% threat cut.
                     effect::ACTION_REDIRECT_DAMAGE if immediate(&s.triggers) => {
                         let share = action.float(effect::P_AMOUNT_PERCENT).unwrap_or(0.0);
                         if share > 0.0 {
@@ -1580,17 +1683,78 @@ impl Build<'_> {
 /// Every aura an ability leaves, ready for `sim::AbilityDef::auras`.
 pub fn uses(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Vec<AuraUse> {
     let p = plan(a);
-    p.auras
+    let mut out: Vec<AuraUse> = p
+        .auras
         .iter()
         .map(|&(i, on_self)| {
             let (_, name, r) = &a.effect_records[i];
+            let mut aura = aura_def(a, name, r, on_self, tables, keys, caster);
+            for (_, checks) in p.requires.iter().filter(|(j, _)| *j == i) {
+                for c in checks {
+                    if !aura.requires.contains(c) {
+                        aura.requires.push(c.clone());
+                    }
+                }
+            }
             AuraUse {
-                aura: aura_def(a, name, r, on_self, tables, keys, caster),
+                aura,
                 on_self,
                 whom: p.whoms.iter().find(|(j, _)| *j == i).map(|(_, w)| *w),
             }
         })
-        .collect()
+        .collect();
+    // Throws go first: the records throw before they call the stun that
+    // holds the target down (Force Wave), and a stun first would fill the
+    // target's Resolve and keep the throw off.
+    let throws: Vec<AuraUse> = p
+        .throws
+        .iter()
+        .filter_map(|(i, k, checks)| throw_def(a, *i, *k, checks))
+        .map(|aura| AuraUse {
+            aura,
+            on_self: false,
+            whom: None,
+        })
+        .collect();
+    out.splice(0..0, throws);
+    out
+}
+
+/// An instant knockback (a record with no duration, such as Force Wave's)
+/// as a hidden aura that lasts one step on each target it reaches: it
+/// throws the target, and knocks it down when its record says so, through
+/// the same rank, Resolve, cover and immunity rules as a lasting one.
+fn throw_def(a: &Ability, i: usize, k: usize, checks: &[Check]) -> Option<AuraDef> {
+    let (_, name, r) = &a.effect_records[i];
+    let s = r.subs.get(k)?;
+    let action = s
+        .actions
+        .iter()
+        .find(|x| x.kind == effect::ACTION_BALLISTIC_IMPULSE)?;
+    let momentum = action.float(effect::P_MOMENTUM).unwrap_or(0.0);
+    let pitch = action.float(effect::P_PITCH).unwrap_or(0.0);
+    let (cm, ms) = ballistic_throw(momentum, pitch);
+    if cm <= 0 {
+        return None;
+    }
+    let mut def = AuraDef::new(play::rotation::ability(&format!("{name}#throw{k}")), 0);
+    def.from = a.id;
+    def.hidden = true;
+    def.positive = false;
+    def.knockback = cm;
+    def.knockback_ms = ms;
+    def.knockdown = action
+        .int(effect::P_KNOCKDOWN)
+        .map_or(sim::aura::Knockdown::Never, sim::aura::Knockdown::from_gom);
+    def.requires = checks.to_vec();
+    if let Some(g) = gate_sub(r) {
+        for c in toughness_checks(g, Whom::Wearer) {
+            if !def.requires.contains(&c) {
+                def.requires.push(c);
+            }
+        }
+    }
+    Some(def)
 }
 
 /// Where an aura's on-screen text and icon are: its record's own name,
@@ -2490,6 +2654,8 @@ mod tests {
         let mut a = bare("abl.test.guard");
         let protect = EffectRecord {
             passive: true,
+            // The install's Guard ticks every 3 seconds for its range check.
+            tick_ms: Some(3_000),
             buff_type: Some(effect::BUFF_POSITIVE),
             subs: vec![
                 sub(vec![], vec![]),
@@ -2730,4 +2896,84 @@ mod tests {
             ]
         );
     }
+
+    /// A knockback's throw follows its momentum and pitch: Force Push's 3
+    /// at 20 degrees throws about 12 m, a steep throw goes up more than
+    /// back, and a flat one barely moves its target.
+    #[test]
+    fn a_knockback_is_a_ballistic_throw() {
+        let (push, push_ms) = ballistic_throw(3.0, 20.0);
+        assert!((1_150..=1_250).contains(&push), "{push}");
+        assert!((550..=650).contains(&push_ms), "{push_ms}");
+        let (orbital, orbital_ms) = ballistic_throw(1.1, 88.0);
+        assert!(orbital < 50, "{orbital}");
+        assert!(orbital_ms > 500, "{orbital_ms}");
+        let (backstab, _) = ballistic_throw(1.0, 1.0);
+        assert!(backstab < 20, "{backstab}");
+        assert_eq!(ballistic_throw(0.0, 20.0), (0, 0));
+    }
+
+    /// A tick's damage type is the record's own, else the weapon's.
+    #[test]
+    fn over_time_damage_takes_its_records_damage_type() {
+        let typed = |t| action(known::ACTION_DAMAGE, vec![(known::PARAM_DAMAGE_TYPE, t)], vec![]);
+        let c = caster();
+        for (t, want) in [
+            (known::DAMAGE_KINETIC, DamageType::Kinetic),
+            (known::DAMAGE_ENERGY, DamageType::Energy),
+            (known::DAMAGE_ELEMENTAL, DamageType::Elemental),
+            (known::DAMAGE_INTERNAL, DamageType::Internal),
+        ] {
+            assert_eq!(tick_damage_type(&typed(t), Attack::Tech, c), want);
+        }
+        let plain = action(known::ACTION_WEAPON_DAMAGE, vec![], vec![]);
+        assert_eq!(tick_damage_type(&plain, Attack::Melee, c), DamageType::Kinetic);
+        assert_eq!(tick_damage_type(&plain, Attack::Force, c), DamageType::Internal);
+    }
+
+    /// An absorb takes only Force and tech attacks when every trigger that
+    /// wakes it names one of those spell types, as Saber Ward's does, and
+    /// any attack when a trigger names spell type 1, as Force Armor's does.
+    /// Its size counts the caster's bonus healing by its coefficient.
+    #[test]
+    fn an_absorb_reads_its_triggers_and_its_healing_coefficient() {
+        let build = |spell_types: &[i64], coefficient: f32| {
+            let mut a = bare("abl.test.ward");
+            let mut s = sub(
+                vec![],
+                vec![action(
+                    known::ACTION_ABSORB_DAMAGE,
+                    vec![(known::PARAM_DAMAGE_TYPE, known::DAMAGE_NONE)],
+                    vec![
+                        (known::PARAM_MULTIPLIER, 1.0),
+                        (effect::P_HEALING_POWER_COEFFICIENT, coefficient),
+                    ],
+                )],
+            );
+            s.triggers = spell_types.iter().map(|_| 12).collect();
+            s.trigger_info = spell_types
+                .iter()
+                .map(|t| effect::Trigger {
+                    kind: 12,
+                    spell_type: Some(*t),
+                    ..effect::Trigger::default()
+                })
+                .collect();
+            let mut r = lasting(effect::BUFF_POSITIVE, vec![], vec![]);
+            r.subs[1] = s;
+            a.effect_records = vec![(1, "abl.test.ward/1/1".into(), r)];
+            let mut c = caster();
+            c.bonus_damage = 1_000.0;
+            uses(&a, &Tables::default(), &Keys::default(), c)[0]
+                .aura
+                .absorb
+                .unwrap()
+        };
+        let saber_ward = build(&[3, 2], 0.0);
+        assert!(saber_ward.force_tech);
+        let armor = build(&[1], 2.0);
+        assert!(!armor.force_tech);
+        assert_eq!(armor.amount, 200_000, "2 x 1,000 bonus healing, in hundredths");
+    }
+
 }

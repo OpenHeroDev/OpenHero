@@ -153,8 +153,6 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.stagger_immune_until = 0;
         me.stunned_until = 0;
         me.knocked_down_until = 0;
-        me.slowed = (100, 0);
-        me.guarded = None;
         me.leaping = None;
         me.gcd_until = now;
         me.in_combat = false;
@@ -338,7 +336,6 @@ mod tests {
         let me = w.units.iter_mut().find(|u| u.id == ME).unwrap();
         me.hp = 0;
         me.stunned_until = 3_000;
-        me.slowed = (50, 3_000);
         me.blocking = true;
         assert!(!me.alive());
         assert!(revive(&mut w, ME, [12, 34, 56]));
@@ -348,7 +345,6 @@ mod tests {
         assert!(me.alive());
         assert!(!me.blocking);
         assert_eq!(me.stunned_until, 0);
-        assert_eq!(me.slowed, (100, 0));
     }
 
     #[test]
