@@ -255,9 +255,94 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                         "    aura {:?} stacks {} ignore_alacrity {} knockback {} knockdown {:?} stacking {:?}",
                         u.aura.id, u.aura.max_stacks, u.aura.ignore_alacrity, u.aura.knockback, u.aura.knockdown, u.aura.stacking
                     );
+                    println!(
+                        "        stealth {} speed {:?} stats {:?} runtime {:?} requires {:?}",
+                        u.aura.stealth, u.aura.speed.or(u.aura.slow), u.aura.stats, u.aura.runtime, u.aura.requires
+                    );
                 }
             }
         }
+    }
+}
+
+/// With `--stealth <ability>...`: each stealth ability built as the sim's
+/// definition, used by a player in a running sim, then used again. It
+/// prints the player's stealth level after each use, and the distances in
+/// front of a normal enemy at which that enemy notices the player.
+fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, names: &[String]) {
+    use play::{EntityId, Intent};
+    use sim::{Unit, World};
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let keys = swtor_world::combat::Keys::default();
+    let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
+    let caster = swtor_world::combat::Caster {
+        off_hand: saber,
+        attacker: swtor_world::combat::Attacker::Player,
+        level: 75,
+        bonus_damage: 0.0,
+        weapon: saber,
+    };
+    const ME: EntityId = EntityId(1);
+    const FOE: EntityId = EntityId(2);
+    for name in names {
+        let fields = match catalog.fields_by_name(install, name) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("{name}: {e}");
+                continue;
+            }
+        };
+        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) {
+            Ok(d) => d,
+            Err(e) => {
+                println!("{name}: {e}");
+                continue;
+            }
+        };
+        let id = d.id;
+        let mut w = World::default();
+        let me = Unit::new(ME, 100_000, [0, 0, 0], false);
+        // A normal enemy 30 m away, facing the player, not in combat.
+        let mut foe = Unit::new(FOE, 100_000, [0, 3_000, 0], true);
+        foe.facing_deg = 180;
+        foe.brain = Some(sim::ai::Brain::new([0, 3_000, 0], vec![], 0));
+        w.units = vec![me, foe];
+        w.abilities = vec![d];
+        // Uses it, prints any refusal, then waits 3 seconds, past the
+        // global cooldown.
+        let use_it = |w: &mut World| {
+            w.step(&[(ME, Intent::Use { ability: id, aim: play::Aim::None })]);
+            for e in &w.events {
+                if matches!(e, sim::Event::Refused { .. }) {
+                    println!("    {e:?}");
+                }
+            }
+            for _ in 0..3_000 / sim::TICK {
+                w.step(&[]);
+            }
+        };
+        use_it(&mut w);
+        let on = w.unit(ME).unwrap().stealthed;
+        let level = w.stealth_level(ME);
+        let speed = w.speed_of(ME);
+        let looker = w.unit(FOE).unwrap().clone();
+        let mut seen_at = vec![];
+        for cm in [3_000, 1_500, 1_000, 500, 300, 200, 150, 100, 50] {
+            let mut target = w.unit(ME).unwrap().clone();
+            target.position = [0, 3_000 - cm, 0];
+            let d2 = i64::from(cm) * i64::from(cm);
+            if w.detects(&looker, &target, d2) {
+                seen_at.push(cm);
+            }
+        }
+        use_it(&mut w);
+        println!(
+            "{name}: first use stealthed {on} level {level} speed {speed} seen at {seen_at:?} cm; second use stealthed {} level {}",
+            w.unit(ME).unwrap().stealthed,
+            w.stealth_level(ME)
+        );
     }
 }
 
@@ -569,6 +654,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--def") {
         let names: Vec<String> = std::env::args().skip(2).collect();
         defs(&install, &catalog, &names);
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--stealth") {
+        let names: Vec<String> = std::env::args().skip(2).collect();
+        stealth(&install, &catalog, &names);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--enums") {

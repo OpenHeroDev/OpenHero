@@ -332,6 +332,13 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   keep the old flat +20% ranged defense and pushback immunity.
 - Attacks whose effects ignore cover get no cover bonus against them, and
   they can leap to or pull a unit in cover.
+- A sub-effect's condition now holds back only that sub-effect's own
+  actions. The aura builder puts a sub-effect's runtime condition on the
+  whole aura only when the sub-effect is the record's own gate (it has no
+  actions) or when the sub-effect adds something to the aura, such as a
+  stat or a slow. Before this, the class stealths carried the condition of
+  an on-apply sub-effect that runs only after a vanish, so the sim never
+  put the class stealth aura on, and its 15 stealth levels never applied.
 
 ### What was inferred
 
@@ -341,13 +348,10 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
 
 ### Known gaps left by WP-2.7
 
-- The class stealth's own 15 stealth levels do not apply. The stealth
-  record has a sub-effect that runs when stealth goes on, gated on
-  "came from a vanish". The aura builder copies every sub-effect's
-  runtime gate onto the whole aura, so the 15 levels need that gate too.
-  The fix belongs in `auras::Build::aura_body`: a sub-effect's gate
-  should stay with that sub-effect's own actions. A first attempt that
-  skipped only trigger-gated sub-effects did not help and was reverted.
+- A gated sub-effect that sets a field of the aura to the value an
+  earlier sub-effect already gave it counts as adding nothing, so its
+  condition is dropped. None of the three records read one by one does
+  this, but the other 116 changed auras were not read record by record.
 - Detection checks run every AI step, not every 0.2 to 0.5 seconds, and
   there are no suspicion stages. Detection beyond the aggro radius is not
   searched.
@@ -374,6 +378,44 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   `openhero`, `play` and `viewer_bodies` pass.
 - It has not been run in the game yet.
 
+### The sub-effect gate fix (2026-12-18)
+
+- The `--def` mode of `combat_flags_probe` now prints each aura's stealth,
+  speed, stats, runtime conditions and rank conditions.
+- The Sorcerer, Sage, Scoundrel and Operative class stealths now build an
+  aura with stealth, 85% movement speed and 15 stealth levels. Its only
+  runtime condition is that the wearer is a player.
+- The new `--stealth` mode of `combat_flags_probe` uses each stealth
+  ability in a running sim and uses it again 3 seconds later. Each of the
+  four class stealths hid the player with 15 stealth levels and 85%
+  movement speed, and the second use ended stealth and took the levels
+  away. Force Cloak, Disappearing Act and Cloaking Screen gave 100 stealth
+  levels, and their cooldown refused the second use. A normal enemy of the
+  same level noticed the player only within 1 metre with either 15 or 100
+  stealth levels, because the inferred detection score stays below 50
+  beyond that.
+- All 2,672 player abilities were built before and after the change. 119
+  auras lost runtime conditions, and nothing else about any aura changed.
+  The conditions removed were: 64 "the wearer is alive", 18 "the caster
+  lacks a tag", 17 "the caster has a tag", 16 "the wearer lacks a tag",
+  13 "the caster is alive", 10 "the caster is dual wielding", 8 "the
+  caster is a player", 6 "the wearer has a tag", 4 "within 7 m", 4 "the
+  wearer is not the primary target", 3 "the wearer is a player", 2 "the
+  wearer is not a player", 2 "the strike hit", 2 "the wearer is dead",
+  2 "the caster is not dual wielding", 2 "within 4 m", 2 "within 30 m"
+  (range type 2), 1 "within 30 m" (range type 1), 1 "the caster is in
+  combat" and 1 "within 40 m". Many were copies of a condition the aura
+  kept, or pairs such as "is a player" and "is not a player" that no unit
+  could pass together. Electro Net's slow carried such a pair, so it
+  never went on before.
+- `effect_tree` looked for the Agent's abilities under
+  `abl.imperial_agent.`, but the install names them `abl.agent.`. It now
+  lists both, and the census above includes the Agent's 206 abilities.
+- Electro Net, Leg Slash and Cyclone Slash were read record by record.
+  Their dropped conditions sat on sub-effects whose actions are calls,
+  removal-time strikes or the strike's own weapon damage, which the aura
+  does not hold.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -397,7 +439,7 @@ All of Phase 2 so far is merged into `main`. Work on from `main`; the
 
 ### WP-2.7: stealth and cover
 
-- Fix the class stealth's 15 stealth levels (see the known gaps above).
+- Run the class stealth in the game, now that its 15 stealth levels apply.
 - `AE-M07`: the detection check interval and suspicion stages.
 - `AE-D11`: the talent parts of cover, directional cover.
 - `AE-M06`: world cover points and rolling to cover.

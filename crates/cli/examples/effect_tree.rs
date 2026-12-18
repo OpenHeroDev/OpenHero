@@ -27,6 +27,8 @@ const PLAYER: &[&str] = &[
     "abl.bounty_hunter.",
     "abl.smuggler.",
     "abl.imperial_agent.",
+    // The Agent's abilities are named `abl.agent.`, not `abl.imperial_agent.`.
+    "abl.agent.",
     "abl.player.",
     "abl.jedi_wizard.",
     "abl.sith_sorcerer.",
