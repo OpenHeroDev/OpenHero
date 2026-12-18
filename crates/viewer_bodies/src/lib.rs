@@ -19,6 +19,7 @@ pub mod fx;
 pub mod fx_batches;
 pub mod fx_budget;
 pub mod fx_eval;
+pub mod held_hits;
 pub mod projectile_oracle;
 pub mod saberlock;
 
@@ -67,6 +68,7 @@ impl Plugin for BodiesPlugin {
             .init_resource::<fx_batches::FxAccumTrailState>()
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
+            .init_resource::<held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
             .init_resource::<fx::FxAppearances>()
@@ -86,6 +88,7 @@ impl Plugin for BodiesPlugin {
                     // The script runner starts a use's scripts before the
                     // bodies take the use, so each body plays the caster
                     // animation its scripts asked for in the same frame.
+                    held_hits::release_held_hits,
                     fx::spawn_fx,
                     fx::watch_activations,
                     animate_skinned_bodies,

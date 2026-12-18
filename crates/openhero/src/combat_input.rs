@@ -2715,6 +2715,7 @@ fn use_animation(
                 on_hit: false,
                 ground_pos: None,
                 result: None,
+                part: viewer_bodies::fx::HitPart::Whole,
             });
             asks.0
                 .push((PLAYER, driven::Ask::Use(id), driven::Wait::Seconds(0.0)));
@@ -3076,6 +3077,7 @@ pub(crate) fn step(
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
     mut fx_cues: ResMut<viewer_bodies::fx::FxCues>,
     mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
+    mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     locked: Res<driven::PlayerLocked>,
     mut index: ResMut<QuestIndex>,
     (shared_install, shared_catalog, armory): (
@@ -3492,7 +3494,20 @@ pub(crate) fn step(
         }
     }
     let now = g.world.now;
-    driven::asks_from_events_at(&g.world.events, now, &mut asks);
+    held_hits.sim_step(now);
+    // A landing carried by a projectile shows when the projectile lands, as
+    // the client holds an event until its projectile collides. Its result
+    // still goes to the use's scripts at once.
+    let (shown_now, mut held) = viewer_bodies::held_hits::split_events(&g.world.events, |a| {
+        g.world.ability(a).is_some_and(|d| d.travel.is_some())
+            || viewer_bodies::fx::ability_launches_projectile(a)
+    });
+    driven::asks_from_events_at(&shown_now, now, &mut asks);
+    for h in &mut held {
+        let mut reactions = driven::Asks::default();
+        driven::asks_from_events_at(&h.events, now, &mut reactions);
+        h.asks = reactions.0;
+    }
     if std::mem::take(&mut g.holster) {
         info!("holster: the player draws or puts away their weapon");
         asks.0
@@ -3515,11 +3530,15 @@ pub(crate) fn step(
             }
             Event::Resisted { on, .. } => {
                 if let Some(u) = g.world.unit(on) {
-                    combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
+                    let sound = driven::CombatSoundEvent::one_shot(
                         swtor_world::combat_audio::DEFLECTION_CAST,
                         to_bevy(u.position),
                         0.45,
-                    ));
+                    );
+                    match held.iter_mut().find(|h| h.events.contains(e)) {
+                        Some(h) => h.sounds.push(sound),
+                        None => combat_sounds.0.push(sound),
+                    }
                 }
             }
             Event::CoverChanged { who, .. } | Event::StealthChanged { who, .. } => {
@@ -3630,15 +3649,32 @@ pub(crate) fn step(
             } else {
                 None
             };
-            fx_cues.0.push(viewer_bodies::fx::FxCue {
+            let cue = viewer_bodies::fx::FxCue {
                 caster,
                 target,
                 ability,
                 on_hit,
                 ground_pos,
                 result,
-            });
+                part: viewer_bodies::fx::HitPart::Whole,
+            };
+            match held.iter_mut().find(|h| on_hit && h.events.contains(e)) {
+                Some(h) => {
+                    fx_cues.0.push(viewer_bodies::fx::FxCue {
+                        part: viewer_bodies::fx::HitPart::Result,
+                        ..cue
+                    });
+                    h.cues.push(viewer_bodies::fx::FxCue {
+                        part: viewer_bodies::fx::HitPart::Effects,
+                        ..cue
+                    });
+                }
+                None => fx_cues.0.push(cue),
+            }
         }
+    }
+    for h in held {
+        held_hits.hold(now, h);
     }
     for e in g.world.events.clone() {
         if let Some(ref mut file) = g.combat_log_file {

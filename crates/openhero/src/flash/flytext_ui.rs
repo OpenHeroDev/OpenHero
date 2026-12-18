@@ -25,23 +25,10 @@ const FLYTEXT_HEIGHT_OFFSET: f32 = 1.9;
 /// Experience awarded on defeating a hostile NPC (matches `flash.rs`).
 const KILL_XP_REWARD: u32 = 150;
 
-/// A ranged combat hit waiting for its visual projectile to arrive before popping flytext.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingImpactFlytext {
-    pub caster: play::EntityId,
-    pub target: play::EntityId,
-    pub ability: play::AbilityId,
-    pub label: String,
-    pub kind: FlytextKind,
-    pub fallback_pos: [f32; 3],
-    pub age: f32,
-}
-
 /// Runtime state and queue for floating combat text.
 #[derive(Resource, Debug)]
 pub(crate) struct FlytextState {
     pub queue: FlytextQueue,
-    pub pending_impacts: Vec<PendingImpactFlytext>,
     pub enabled: bool,
     pub scale: f32,
     last_sim_now: Option<u64>,
@@ -51,7 +38,6 @@ impl Default for FlytextState {
     fn default() -> Self {
         Self {
             queue: FlytextQueue::new(),
-            pending_impacts: Vec::new(),
             enabled: true,
             scale: 1.0,
             last_sim_now: None,
@@ -286,7 +272,7 @@ pub(crate) fn ingest_combat_events(
 pub(crate) fn update_flytext(
     time: Res<Time>,
     mut state: ResMut<FlytextState>,
-    mut oracle: Option<ResMut<viewer_bodies::projectile_oracle::ProjectileOracle>>,
+    mut held: Option<ResMut<viewer_bodies::held_hits::HeldHits>>,
     game: Res<crate::Game>,
     overlay: Option<Res<Overlay>>,
     creating: Option<Res<crate::creator::CreatorScreen>>,
@@ -315,9 +301,8 @@ pub(crate) fn update_flytext(
         if !state.queue.is_empty() {
             state.queue.clear();
         }
-        state.pending_impacts.clear();
-        if let Some(ref mut o) = oracle {
-            let _ = o.drain_impacts();
+        if let Some(ref mut h) = held {
+            let _ = h.drain_released_events();
         }
         state.last_sim_now = Some(game.world.now);
         for (_, _, _, _, _, _, _, mut vis) in &mut slots {
@@ -329,7 +314,6 @@ pub(crate) fn update_flytext(
     // Clear stale world-space numbers if the simulation clock reset (for example on area load).
     if state.last_sim_now.is_some_and(|prev| game.world.now < prev) {
         state.queue.clear();
-        state.pending_impacts.clear();
     }
 
     let unit_pos = |id: play::EntityId| -> Option<[f32; 3]> {
@@ -340,106 +324,41 @@ pub(crate) fn update_flytext(
     };
 
     // Only ingest `game.world.events` when the simulation clock actually moved
-    // so paused frames never duplicate the previous tick's events.
+    // so paused frames never duplicate the previous tick's events. A landing
+    // carried by a projectile is held until the projectile lands, and its
+    // numbers show when it is released.
     if state.last_sim_now != Some(game.world.now) {
         state.last_sim_now = Some(game.world.now);
         let world = &game.world;
-        let mut immediate_events = Vec::with_capacity(world.events.len());
-        for ev in &world.events {
-            if let Event::Hit {
-                by,
-                on,
-                ability,
-                amount,
-                critical,
-                shielded,
-                absorbed,
-                ..
-            } = *ev
-                && oracle
-                    .as_ref()
-                    .is_some_and(|o| o.has_active_for(by, on, ability))
-            {
-                let pts = display_amount(amount);
-                if pts > 0
-                    && let Some(pos) = unit_pos(on)
-                {
-                    let is_incoming = on == crate::PLAYER;
-                    let kind = if is_incoming {
-                        FlytextKind::IncomingDamage
-                    } else if critical {
-                        FlytextKind::CriticalDamage
-                    } else {
-                        FlytextKind::Damage
-                    };
-                    let label = hit_label(pts, is_incoming, critical, shielded, absorbed);
-                    state.pending_impacts.push(PendingImpactFlytext {
-                        caster: by,
-                        target: on,
-                        ability,
-                        label,
-                        kind,
-                        fallback_pos: pos,
-                        age: 0.0,
-                    });
-                }
-                continue;
-            }
-            immediate_events.push(ev.clone());
-        }
+        let shown: Vec<Event> = world
+            .events
+            .iter()
+            .filter(|e| !held.as_ref().is_some_and(|h| h.is_held(world.now, e)))
+            .cloned()
+            .collect();
         ingest_combat_events(
             &mut state.queue,
-            &immediate_events,
+            &shown,
             unit_pos,
             |id| world.unit(id).is_some_and(|u| u.hostile),
             crate::PLAYER,
         );
     }
+    if let Some(ref mut h) = held {
+        let released = h.drain_released_events();
+        if !released.is_empty() {
+            let world = &game.world;
+            ingest_combat_events(
+                &mut state.queue,
+                &released,
+                unit_pos,
+                |id| world.unit(id).is_some_and(|u| u.hostile),
+                crate::PLAYER,
+            );
+        }
+    }
 
     let dt = time.delta_secs();
-    if let Some(ref mut o) = oracle {
-        let impacts = o.drain_impacts();
-        if !impacts.is_empty() && !state.pending_impacts.is_empty() {
-            let mut spawned: Vec<(String, FlytextKind, [f32; 3])> = Vec::new();
-            state.pending_impacts.retain(|p| {
-                let matched = impacts.iter().any(|ev| {
-                    ev.caster == p.caster
-                        && ev.ability == p.ability
-                        && ev.target.is_none_or(|t| t == p.target)
-                });
-                if matched {
-                    let pos = unit_pos(p.target).unwrap_or(p.fallback_pos);
-                    spawned.push((p.label.clone(), p.kind, pos));
-                    false
-                } else {
-                    true
-                }
-            });
-            for (label, kind, pos) in spawned {
-                state.queue.spawn(label, kind, pos);
-            }
-        }
-    }
-    if !state.pending_impacts.is_empty() {
-        let mut flushed: Vec<(String, FlytextKind, [f32; 3])> = Vec::new();
-        state.pending_impacts.retain_mut(|p| {
-            p.age += dt;
-            let still_flying = oracle
-                .as_ref()
-                .is_some_and(|o| o.has_active_for(p.caster, p.target, p.ability));
-            if p.age >= 1.5 || (!still_flying && p.age >= 0.12) {
-                let pos = unit_pos(p.target).unwrap_or(p.fallback_pos);
-                flushed.push((p.label.clone(), p.kind, pos));
-                false
-            } else {
-                true
-            }
-        });
-        for (label, kind, pos) in flushed {
-            state.queue.spawn(label, kind, pos);
-        }
-    }
-
     state.queue.tick(dt);
 
     if state.queue.is_empty() {
