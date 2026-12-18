@@ -1322,6 +1322,9 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdPlaySound", _) => {
+                if let Some(Value::String(sound)) = args.first() {
+                    crate::ui_sound::request(sound);
+                }
                 if let Some(Value::String(sound)) = args.first()
                     && o.prefs_open
                     && sound.to_ascii_lowercase().contains("close")

@@ -60,8 +60,9 @@ pub(crate) struct Bridge {
     pub(crate) drag_ended: bool,
 }
 
-/// The commands the HUD sends that the host acts on. The HUD makes many
-/// more, such as `cmdPlaySound`, which nothing answers yet.
+/// The commands the HUD sends that the host acts on. The HUD makes some
+/// more that the host ignores. `cmdPlaySound` carries a Wwise event name,
+/// and the host plays it as an interface sound.
 ///
 /// A bar slot sends `cmdUseAbility` (`abilityID`, `containerID`) when populated
 /// as `ICONBUTTONID_TYPE_ABILITY`, or `cmdUseQckLink` (`slot`) when populated

@@ -168,6 +168,9 @@ crate::tunables! {
         footstep_volume: f32 = 1.0,
         /// How far away, in metres, footsteps and armor foley fade to silence.
         footstep_reach: f32 = 14.0,
+        /// Interface sound volume, from 0 (silent) to 1, for button clicks
+        /// and window sounds.
+        interface_volume: f32 = 0.5,
     }
 }
 

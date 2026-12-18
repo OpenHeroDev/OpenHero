@@ -150,6 +150,7 @@ mod target_ring;
 mod window_brand;
 #[cfg(feature = "flash_hud")]
 mod taxi;
+mod ui_sound;
 mod uploads;
 
 #[global_allocator]
@@ -354,6 +355,15 @@ fn main() {
         light_focus.in_set(Stage::Lighting).before(LightingSet),
     )
     .add_systems(Startup, viewer::crash::refuse_software_adapter)
+    .init_resource::<ui_sound::UiSounds>()
+    .add_systems(Startup, ui_sound::start_ui_banks)
+    .add_systems(Update, ui_sound::finish_ui_banks)
+    .add_systems(
+        Update,
+        ui_sound::play_ui_sounds
+            .in_set(Stage::Audio)
+            .after(MusicSet),
+    )
     .add_systems(
         Update,
         (play_fx_sounds, play_combat_sounds, step_fx_sound_fades)
