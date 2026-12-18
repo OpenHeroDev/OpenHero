@@ -1206,27 +1206,43 @@ fn apply_nodes(
                     .map_or_else(|| format!("{q:016x}"), |m| m.label().to_string())
             };
             lines.push(match event {
-                Event::Granted { quest, step } => format!(
-                    "New mission: {}: {}",
-                    title(quest),
-                    task_line(missions, quest, step)
-                ),
-                Event::TaskDone { quest, step, key } => format!(
-                    "mission {}: {} done",
-                    title(quest),
-                    missions
-                        .get(quest)
-                        .and_then(|m| m.tasks_at(step).iter().find(|t| t.key == key))
-                        .and_then(|t| t.text.clone())
-                        .unwrap_or_else(|| "a task".into())
-                ),
-                Event::Advanced { quest, to, .. } => format!(
-                    "mission {}: now {}",
-                    title(quest),
-                    task_line(missions, quest, to)
-                ),
+                Event::Granted { quest, step } => {
+                    crate::ui_sound::request("play_gui_interface_questgranted");
+                    format!(
+                        "New mission: {}: {}",
+                        title(quest),
+                        task_line(missions, quest, step)
+                    )
+                }
+                Event::TaskDone { quest, step, key } => {
+                    if missions.get(quest).is_none_or(|m| !m.hidden) {
+                        crate::ui_sound::request("play_gui_interface_questupdated");
+                    }
+                    format!(
+                        "mission {}: {} done",
+                        title(quest),
+                        missions
+                            .get(quest)
+                            .and_then(|m| m.tasks_at(step).iter().find(|t| t.key == key))
+                            .and_then(|t| t.text.clone())
+                            .unwrap_or_else(|| "a task".into())
+                    )
+                }
+                Event::Advanced { quest, to, .. } => {
+                    if missions.get(quest).is_none_or(|m| !m.hidden) {
+                        crate::ui_sound::request("play_gui_interface_questupdated");
+                    }
+                    format!(
+                        "mission {}: now {}",
+                        title(quest),
+                        task_line(missions, quest, to)
+                    )
+                }
                 Event::Completed { quest } => {
                     done.push(quest);
+                    if missions.get(quest).is_none_or(|m| !m.hidden) {
+                        crate::ui_sound::request("play_gui_interface_questcomplete");
+                    }
                     format!("mission {}: complete", title(quest))
                 }
                 Event::Set { quest, variable } => {

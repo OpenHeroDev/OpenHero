@@ -713,6 +713,7 @@ impl VendorSession {
                 offer.item.name, offer.buy_price
             ),
         );
+        crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
         true
     }
 
@@ -775,6 +776,7 @@ impl VendorSession {
             0x66CCFF,
             format!("Sold {} for {gained} credits.", item.name),
         );
+        crate::ui_sound::request("play_gui_interface_vendor_sellitem");
         true
     }
 
@@ -841,6 +843,7 @@ impl VendorSession {
             0x66CCFF,
             format!("Sold {sold_count} junk item(s) for {total_credits} credits."),
         );
+        crate::ui_sound::request("play_gui_interface_vendor_sellitem");
         sold_count
     }
 
@@ -894,6 +897,7 @@ impl VendorSession {
             0x66CCFF,
             format!("Bought back {} for {price} credits.", entry.item.name),
         );
+        crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
         true
     }
 }

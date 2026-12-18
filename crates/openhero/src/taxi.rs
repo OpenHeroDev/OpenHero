@@ -339,6 +339,7 @@ pub(crate) fn track(
         }
         if added {
             taxis.generation = taxis.generation.wrapping_add(1);
+            crate::ui_sound::request("play_gui_interface_taxidiscovery");
         }
         save_discovered(&taxis);
         game.log
@@ -392,6 +393,7 @@ pub(crate) fn open(
     }
     if taxis.discovered.insert(origin.record.clone()) {
         taxis.generation = taxis.generation.wrapping_add(1);
+        crate::ui_sound::request("play_gui_interface_taxidiscovery");
         save_discovered(&taxis);
     }
     taxis.sent = missions

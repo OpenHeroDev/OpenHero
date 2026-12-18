@@ -728,6 +728,7 @@ pub(super) fn drain_hud_commands(
                 if let Some(id) = full_id {
                     game.world.quests.abandon(id);
                     o.untracked_quests.remove(&target_id);
+                    crate::ui_sound::request("play_gui_interface_questabandoned");
                 }
             }
             ("cmdResetQuest", Some(qid)) => {
