@@ -1,4 +1,6 @@
 # OpenHero
+<img width="2335" height="452" alt="openherotemplogolong" src="https://github.com/user-attachments/assets/a8706eda-53a0-4ded-89dd-299f1a65fa66" />
+
 
 An open-source engine in Rust for games built on **HeroEngine**.
 
