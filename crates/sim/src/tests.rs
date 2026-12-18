@@ -1881,3 +1881,15 @@ fn cast_while_moving_flag() {
     w.step(&[(ME, Intent::Jump)]);
     assert!(w.unit(ME).unwrap().caster.activating.is_some());
 }
+
+#[test]
+fn a_block_comes_down_when_the_action_style_is_switched_off() {
+    let mut w = arena();
+    w.step(&[(ME, Intent::Block(true))]);
+    assert!(w.unit(ME).unwrap().blocking);
+    w.rules.action = false;
+    w.step(&[(ME, Intent::Block(false))]);
+    assert!(!w.unit(ME).unwrap().blocking, "the block comes down");
+    w.step(&[(ME, Intent::Block(true))]);
+    assert!(!w.unit(ME).unwrap().blocking, "SWTOR's own combat raises none");
+}

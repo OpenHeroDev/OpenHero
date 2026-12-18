@@ -2012,8 +2012,10 @@ impl World {
                 }
                 self.move_by(who, dx, dy);
             }
-            // SWTOR has no player block: only the action style does.
-            Intent::Block(_) if !self.rules.action => {}
+            // SWTOR has no player block: only the action style raises one.
+            // Lowering one still works, so a block held when the player
+            // switches back to SWTOR's own combat comes down.
+            Intent::Block(true) if !self.rules.action => {}
             Intent::Block(on) => {
                 let now = self.now;
                 let Some(u) = self.unit_mut(who) else { return };
