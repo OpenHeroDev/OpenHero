@@ -1,0 +1,195 @@
+# Interface sound event census (2026-12-17)
+
+Produced with `tor sound-events --decode` against the Steam install, and the exported movie scripts in `OpenHero_Reference/hud_dump/`.
+Each line is: constant, event name, layers and choices per layer, and whether the first choice of every layer decodes to Ogg.
+
+## (a) The 162 entries of the GUISoundEvents table
+
+GUI_ACTIVITY_WINDOW_DAILIES_LOOP_END	Stop_gui_galactic_command_main_dailies_lp	NONE
+GUI_ACTIVITY_WINDOW_DAILIES_LOOP_START	Play_gui_galactic_command_main_dailies_lp	3 layers choices [3, 1, 1] decodes
+GUI_ACTIVITY_WINDOW_EPISODES_LOOP_END	Stop_gui_galactic_command_main_episodes_lp	NONE
+GUI_ACTIVITY_WINDOW_EPISODES_LOOP_START	Play_gui_galactic_command_main_episodes_lp	3 layers choices [3, 1, 1] decodes
+GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_END	Stop_gui_galactic_command_main_flashpoints_lp	NONE
+GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_START	Play_gui_galactic_command_main_flashpoints_lp	3 layers choices [3, 1, 1] decodes
+GUI_ACTIVITY_WINDOW_GENERIC_DESELECT	Play_gui_galactic_command_deselect_main	1 layers choices [1] decodes
+GUI_ACTIVITY_WINDOW_GENERIC_SELECT	Play_gui_galactic_command_select_main	NONE
+GUI_ACTIVITY_WINDOW_JOIN_QUEUE	Play_gui_galactic_command_queue_join	1 layers choices [1] decodes
+GUI_ACTIVITY_WINDOW_LAUNCH_MISSION_NOW	Play_gui_galactic_command_launch_mission_now	1 layers choices [2] decodes
+GUI_ACTIVITY_WINDOW_LEAVE_QUEUE	Play_gui_galactic_command_queue_leave	1 layers choices [1] decodes
+GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_END	Stop_gui_galactic_command_main_operations_lp	NONE
+GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_START	Play_gui_galactic_command_main_operations_lp	2 layers choices [3, 1] decodes
+GUI_ACTIVITY_WINDOW_PULLDOWN_CLICK	Play_gui_galactic_command_dropdown_click	1 layers choices [1] decodes
+GUI_ACTIVITY_WINDOW_PULLDOWN_SELECTION_MADE	Play_gui_galactic_command_dropdown_select	1 layers choices [2] decodes
+GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_END	Stop_gui_galactic_command_main_starfighter_lp	NONE
+GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_START	Play_gui_galactic_command_main_starfighter_lp	2 layers choices [3, 1] decodes
+GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_END	Stop_gui_galactic_command_main_uprisings_lp	NONE
+GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_START	Play_gui_galactic_command_main_uprisings_lp	3 layers choices [3, 1, 1] decodes
+GUI_ACTIVITY_WINDOW_WARZONES_LOOP_END	Stop_gui_galactic_command_main_warzones_lp	NONE
+GUI_ACTIVITY_WINDOW_WARZONES_LOOP_START	Play_gui_galactic_command_main_warzones_lp	2 layers choices [3, 1] decodes
+GUI_COMLINK_MESSAGE	Play_sfx_gui_commlink_message_incoming	1 layers choices [1] decodes
+GUI_COMLINK_RING	Play_sfx_gui_commlink_ring	1 layers choices [1] decodes
+GUI_COMMAND_RANK_UP	Play_gui_galactic_command_rank_up	1 layers choices [1] decodes
+GUI_CONFIRM_AMPLIFIER_ASSIGN	GUI_ConfirmAmplifierAssign	NONE
+GUI_CONFIRM_AMPLIFIER_CHARGE	GUI_ConfirmAmplifierCharge	NONE
+GUI_CONFIRM_AMPLIFIER_LOSE_OPTIONS	GUI_ConfirmAmplifierLoseOptions	NONE
+GUI_DISCIPLINE_ADVCLASS_SELECT_AGENT	Play_gui_interface_advance_class_choose_agent	1 layers choices [1] decodes
+GUI_DISCIPLINE_ADVCLASS_SELECT_BOUNTY_HUNTER	Play_gui_interface_advance_class_choose_bountyhunter	1 layers choices [1] decodes
+GUI_DISCIPLINE_ADVCLASS_SELECT_JEDI	Play_gui_interface_advance_class_choose_jedi	1 layers choices [1] decodes
+GUI_DISCIPLINE_ADVCLASS_SELECT_SITH	Play_gui_interface_advance_class_choose_sith	1 layers choices [1] decodes
+GUI_DISCIPLINE_ADVCLASS_SELECT_SMUGGLER	Play_gui_interface_advance_class_choose_smuggler	1 layers choices [1] decodes
+GUI_DISCIPLINE_ADVCLASS_SELECT_TROOPER	Play_gui_interface_advance_class_choose_trooper	1 layers choices [1] decodes
+GUI_DISCIPLINE_UTILITY_CANCEL	Play_gui_interface_skill_confirm_commit_cancel	1 layers choices [4] decodes
+GUI_DISCIPLINE_UTILITY_COMMIT	Play_gui_interface_skill_confirm_commit_commit	2 layers choices [2, 2] decodes
+GUI_DISCIPLINE_UTILITY_DESELECT	Play_gui_interface_skill_utility_deselect	1 layers choices [1] decodes
+GUI_DISCIPLINE_UTILITY_NO_POINTS	Play_gui_interface_skill_utility_no_points	1 layers choices [1] decodes
+GUI_DISCIPLINE_UTILITY_SELECT	Play_gui_interface_skill_utility_select	2 layers choices [1, 1] decodes
+GUI_DISCIPLINE_UTILITY_UNLOCK_TIER	Play_gui_interface_next_level_unlock_shimmer	1 layers choices [2] decodes
+GUI_DVL_FACTION_MOVE_DARK	Play_gui_galactic_command_faction_move_dark	1 layers choices [3] decodes
+GUI_DVL_FACTION_MOVE_LIGHT	Play_gui_galactic_command_faction_move_light	1 layers choices [4] decodes
+GUI_DVL_FACTION_MOVE_MAX_DARK	Play_gui_galactic_command_faction_affrim_dark	1 layers choices [1] decodes
+GUI_DVL_FACTION_MOVE_MAX_LIGHT	Play_gui_galactic_command_faction_affirm_light	1 layers choices [1] decodes
+GUI_DVL_FACTION_SELECT_DARK	Play_gui_galactic_command_faction_select_dark	1 layers choices [2] decodes
+GUI_DVL_FACTION_SELECT_LIGHT	Play_gui_galactic_command_faction_select_light	1 layers choices [2] decodes
+GUI_DYNAMIC_EVENT_BANNER_INTRO	Play_sfx_gui_dynamic_events_intro	2 layers choices [1, 3] decodes
+GUI_DYNAMIC_EVENT_BANNER_OUTRO	Play_sfx_gui_dynamic_events_outro	2 layers choices [2, 3] decodes
+GUI_GALACTIC_COMMAND_STASH_CLAIM_LOOT	Play_gui_galactic_command_claim_loot	1 layers choices [3] decodes
+GUI_GALACTIC_COMMAND_STASH_CRATE_OPEN	Play_gui_galactic_command_crate_open	1 layers choices [1] decodes
+GUI_GALACTIC_COMMAND_STASH_DISINTEGRATE	Play_gui_galactic_command_dissolve_loot	1 layers choices [1] decodes
+GUI_GALACTIC_COMMAND_STASH_REVEAL_LOOT	Play_gui_galactic_command_crate_reveal_loot	1 layers choices [5] decodes
+GUI_GALAXYMAP_SOUND_EXIT_POI	Play_gui_galaxy_map_exit_worldmap	1 layers choices [1] decodes
+GUI_GALAXYMAP_SOUND_POI_CLICKED	Play_gui_galaxy_map_select_world	1 layers choices [1] decodes
+GUI_GALAXYMAP_SOUND_REGION_CLICKED	Play_gui_galaxy_map_select_region	1 layers choices [1] decodes
+GUI_GALAXYMAP_SOUND_SPACEWHOOSH_SMALL	Play_gui_galaxymap_spacewhoosh_small	1 layers choices [2] decodes
+GUI_INTERFACE_GROUPFINDER_ENTERQUEUE	Play_gui_interface_groupfinder_enterqueue	1 layers choices [1] decodes
+GUI_INTERFACE_GROUPFINDER_JOINCONFIRM	Play_gui_interface_groupfinder_joinconfirm	1 layers choices [1] decodes
+GUI_INTERFACE_GROUPFINDER_WINDOWPOPUP	Play_gui_interface_groupfinder_queuecomplete_stinger	1 layers choices [1] decodes
+GUI_INTERFACE_LEGACY_TREE_FAIL	Play_gui_legacy_membercancel	1 layers choices [1] decodes
+GUI_INTERFACE_LEGACY_TREE_PICKUP	Play_gui_legacy_memberpickup	2 layers choices [1, 1] decodes
+GUI_INTERFACE_LEGACY_TREE_PLACED	Play_gui_legacy_memberplaced	2 layers choices [1, 1] decodes
+GUI_INTERFACE_LEGACY_TREE_ROLLOVER	Play_gui_legacy_rollover	1 layers choices [1] decodes
+GUI_INTERFACE_MTXSTORE_ITEMCLAIM	Play_mtx_item_claimed	1 layers choices [1] decodes
+GUI_INTERFACE_MTXSTORE_ITEMPURCHASE	Play_mtx_purchase_item	1 layers choices [3] decodes
+GUI_INTERFACE_MTXSTORE_ITEMRETURN	Play_mtx_return_item	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_ABILITIESWINDOWOPEN	play_gui_interface_abilitieswindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_ABILITYLEARN	play_gui_interface_abilitylearn	2 layers choices [1, 2] decodes
+GUI_INTERFACE_SOUND_ACHIEVEMENTDISCOVERY	play_gui_interface_achievementdiscovery	2 layers choices [1, 1] decodes
+GUI_INTERFACE_SOUND_ACTIVITYWINDOWOPEN	Play_gui_galactic_command_open	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_APPLYSETTINGS	play_gui_interface_applysettings	2 layers choices [3, 2] decodes
+GUI_INTERFACE_SOUND_BANKWINDOWOPEN	play_gui_interface_bankwindowopen	3 layers choices [1, 1, 1] decodes
+GUI_INTERFACE_SOUND_BINDPOINTACTIVATE	play_gui_interface_bindpointactivate	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_BUTTONCLICK	play_gui_interface_buttonclick	2 layers choices [1, 1] decodes
+GUI_INTERFACE_SOUND_BUTTONCLICK_SMALL	play_gui_interface_buttonclick_small	2 layers choices [7, 1] decodes
+GUI_INTERFACE_SOUND_BUTTONRELEASE	play_gui_interface_buttonrelease	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CHARACTERSELECT_CHARHIGHLIGHT	play_gui_interface_characterselect_charhighlight	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_CHARACTERSELECT_DELETECONFIRM	play_gui_interface_characterselect_deleteconfirm	2 layers choices [1, 2] decodes
+GUI_INTERFACE_SOUND_CHARACTERSELECT_PLAYBUTTON	play_gui_interface_characterselect_playbutton	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CHARACTERSELECT_PROGRESS	play_gui_interface_characterselect_progress	2 layers choices [2, 3] decodes
+GUI_INTERFACE_SOUND_CHARACTERWINDOWOPEN	play_gui_interface_characterwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CHATWINDOWCLOSE	play_gui_interface_chatwindowclose	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CHATWINDOWOPEN	play_gui_interface_chatwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CODEXDISCOVERY	play_gui_interface_codexdiscovery	2 layers choices [8, 1] decodes
+GUI_INTERFACE_SOUND_CONTEXTMENU_POPUPCLOSE	play_gui_interface_contextmenu_popupclose	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_CONTEXTMENU_POPUP	play_gui_interface_contextmenu_popup	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_CRAFTINGWINDOWOPEN	play_gui_interface_craftingwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_CREWSKILLSWINDOWOPEN	play_gui_interface_crewskillswindowopen	2 layers choices [8, 1] decodes
+GUI_INTERFACE_SOUND_DARKSIDEPOINTS	play_gui_interface_darksidepoints	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_DISCIPLINE_COMMIT	play_gui_interface_skilltree_commit	2 layers choices [2, 2] decodes
+GUI_INTERFACE_SOUND_DROPDOWN_DEACTIVATE	play_gui_interface_dropdown_deactivate	1 layers choices [4] decodes
+GUI_INTERFACE_SOUND_DROPDOWN	play_gui_interface_dropdown	1 layers choices [4] decodes
+GUI_INTERFACE_SOUND_ERROR	play_gui_interface_error	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_FACTION_HOLO_IMP	Play_kotfe_faction_select_rollover_blue	1 layers choices [4] decodes
+GUI_INTERFACE_SOUND_FACTION_HOLO_REP	Play_kotfe_faction_select_rollover_red	1 layers choices [4] decodes
+GUI_INTERFACE_SOUND_GENERALWINDOWCLOSE	play_gui_interface_generalwindowclose	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_GENERALWINDOWOPEN	play_gui_interface_generalwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_GROUPINVITE_CONFIRM	play_gui_interface_groupinvite_confirm	2 layers choices [3, 2] decodes
+GUI_INTERFACE_SOUND_GUILD_LEVELUP	Play_gui_state_levelup_guild_achievement	2 layers choices [1, 2] decodes
+GUI_INTERFACE_SOUND_HOLORING	play_gui_interface_holoring	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_INCOMINGMESSAGE	play_gui_interface_incomingmessage	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_INVENTORYWINDOWOPEN	play_gui_interface_inventorywindowopen	3 layers choices [1, 1, 1] decodes
+GUI_INTERFACE_SOUND_LARGEICONHIGHLIGHT	play_gui_interface_largeiconhighlight	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_LEGACY_ROLLOVER	Play_gui_legacy_rollover	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_LEGACYWINDOWOPEN	play_gui_legacy_windowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_LIGHTSIDEPOINTS	play_gui_interface_lightsidepoints	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_LOGOUT_CONFIRM	play_gui_interface_logout_confirm	2 layers choices [1, 3] decodes
+GUI_INTERFACE_SOUND_LOOTWINDOWOPEN	play_gui_interface_lootwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_MAILBOXWINDOWOPEN	play_gui_interface_mailboxwindowopen	2 layers choices [1, 1] decodes
+GUI_INTERFACE_SOUND_MAPLOCATION_ROLLOVER	play_gui_interface_maplocation_rollover	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_MAPSWITCH	play_gui_interface_mapswitch	1 layers choices [8] decodes
+GUI_INTERFACE_SOUND_MAPWINDOWOPEN	play_gui_interface_mapwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_MISSIONWINDOWOPEN	play_gui_interface_missionwindowopen	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_MTXWINDOWCLOSE	Play_mtx_menu_close	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_MTXWINDOWOPEN	Play_mtx_menu_open	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_POPUPWINDOW	play_gui_interface_popupwindow	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_PVP_FLAGGED	Play_gui_state_pvp_flagged	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_QUESTABANDONED	play_gui_interface_questabandoned	2 layers choices [8, 1] decodes
+GUI_INTERFACE_SOUND_QUESTCOMPLETE	play_gui_interface_questcomplete	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_QUESTGRANTED	play_gui_interface_questgranted	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_QUESTUPDATED	play_gui_interface_questupdated	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_QUITGAME	play_gui_interface_quitgame	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_REPAIRITEMS	play_gui_interface_repairitems	1 layers choices [2] decodes
+GUI_INTERFACE_SOUND_ROLLOVER	play_gui_interface_rollover	1 layers choices [4] decodes
+GUI_INTERFACE_SOUND_SKILL_ACTIVATE	play_gui_interface_skill_activate	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_SKILLBAR_ROTATE	play_gui_interface_skillbar_rotate	2 layers choices [1, 2] decodes
+GUI_INTERFACE_SOUND_SKILLBUFF_CANCEL	play_gui_interface_skillbuff_cancel	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_SKILLWINDOWOPEN	play_gui_interface_skillwindowopen	2 layers choices [1, 4] decodes
+GUI_INTERFACE_SOUND_SOCIAL_NOTIFICATION	Play_gui_interface_socialpopup	3 layers choices [2, 2, 1] decodes
+GUI_INTERFACE_SOUND_SOCIALWINDOWOPEN	play_gui_interface_socialwindowopen	2 layers choices [1, 1] decodes
+GUI_INTERFACE_SOUND_SWTOR_LOGO_ANIM	Play_kotfe_swtor_logo_reveal	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_TAXIDISCOVERY	play_gui_interface_taxidiscovery	3 layers choices [2, 8, 2] decodes
+GUI_INTERFACE_SOUND_TEMPORARY_ABILITY_BAR_APPEAR	play_gui_temp_ability_bar_open	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_TOOLBAR_LOCK	play_gui_interface_toolbar_lock	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_TOOLBAR_UNLOCK	play_gui_interface_toolbar_unlock	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_TUTORIAL	Play_gui_interface_tutorialpopup	2 layers choices [3, 2] decodes
+GUI_INTERFACE_SOUND_VENDOR_PURCHASEITEM	play_gui_interface_vendor_purchaseitem	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_VENDOR_SELLITEM	play_gui_interface_vendor_sellitem	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_VIEWMAIL	play_gui_interface_viewmail	1 layers choices [8] decodes
+GUI_INTERFACE_SOUND_WARZONEQUEUE	play_gui_interface_warzonequeue	2 layers choices [2, 2] decodes
+GUI_INTERFACE_SOUND_WINDOWTAB	play_gui_interface_windowtab	1 layers choices [3] decodes
+GUI_INTERFACE_SOUND_ZOOMIN	play_gui_interface_zoomin	1 layers choices [1] decodes
+GUI_INTERFACE_SOUND_ZOOMOUT	play_gui_interface_zoomout	1 layers choices [1] decodes
+GUI_INTERFACE_STOP_SOUND_HOLORING	Stop_gui_interface_holoring	NONE
+GUI_INVENTORY_SOUND_DESTROY_DEFAULT	play_gui_inventory_destroy_default	1 layers choices [3] decodes
+GUI_MACROBINOCULARS_PLAY_SOUND_AMBIENT	Play_macrobinoculars_ambient_loop	2 layers choices [2, 1] decodes
+GUI_MACROBINOCULARS_PLAY_SOUND_SCAN	Play_macrobinoculars_scan_object_loop	2 layers choices [1, 1] decodes
+GUI_MACROBINOCULARS_SOUND_HIGHLIGHT	Play_macrobinoculars_highlight	1 layers choices [1] decodes
+GUI_MACROBINOCULARS_SOUND_SUCCESS	Play_macrobinoculars_success	2 layers choices [1, 2] decodes
+GUI_MACROBINOCULARS_SOUND_ZOOM_IN	Play_macrobinouclars_zoom_in	1 layers choices [1] decodes
+GUI_MACROBINOCULARS_SOUND_ZOOM_OUT	Play_macrobinoculars_zoom_out	1 layers choices [1] decodes
+GUI_MACROBINOCULARS_STOP_SOUND_AMBIENT	Stop_macrobinoculars_ambient_loop	NONE
+GUI_MACROBINOCULARS_STOP_SOUND_SCAN	Stop_macrobinoculars_scan_object_loop	NONE
+GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_END	Stop_sfx_mtx_pack_holocron_mousover_glow_loop_01	NONE
+GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_START	Play_sfx_mtx_pack_holocron_mousover_glow_loop_01	1 layers choices [1] decodes
+GUI_PACK_OPENING_MOUSE_OVER_HOLO_SNICK	Play_sfx_mtx_pack_holocron_mousover_snick	1 layers choices [4] decodes
+GUI_PACK_OPENING_NEXT_ITEM_PAGE	Play_sfx_mtx_pack_drop_open_next_set	3 layers choices [1, 1, 1] decodes
+GUI_PACK_OPENING_OPEN_BRONZE	Play_sfx_mtx_pack_open_bronze_item	7 layers choices [5, 3, 3, 9, 4, 4, 1] decodes
+GUI_PACK_OPENING_OPEN_COMMON	Play_sfx_mtx_pack_open_common_item	3 layers choices [4, 1, 4] decodes
+GUI_PACK_OPENING_OPEN_GOLD	Play_sfx_mtx_pack_open_gold_item	9 layers choices [5, 3, 3, 4, 4, 4, 4, 1, 1] decodes
+GUI_PACK_OPENING_OPEN_PLATINUM	Play_sfx_mtx_pack_open_platinum_item	10 layers choices [5, 3, 3, 4, 4, 4, 1, 3, 4, 1] decodes
+GUI_PACK_OPENING_OPEN_SILVER	Play_sfx_mtx_pack_open_silver_item	7 layers choices [5, 3, 3, 9, 4, 4, 1] decodes
+GUI_PACK_OPENING_PACK_OPEN	Play_sfx_mtx_pack_drop_open	6 layers choices [5, 1, 1, 1, 3, 1] decodes
+
+Table entries that do not resolve (15 of 162), complete list.
+Twelve of them are `Stop_*` events, which hold a stop action and no sound. The other three groups are `Play_gui_galactic_command_select_main` and the three `GUI_ConfirmAmplifier*` names, which are not in the banks.
+
+GUI_ACTIVITY_WINDOW_DAILIES_LOOP_END	Stop_gui_galactic_command_main_dailies_lp
+GUI_ACTIVITY_WINDOW_EPISODES_LOOP_END	Stop_gui_galactic_command_main_episodes_lp
+GUI_ACTIVITY_WINDOW_FLASHPOINTS_LOOP_END	Stop_gui_galactic_command_main_flashpoints_lp
+GUI_ACTIVITY_WINDOW_GENERIC_SELECT	Play_gui_galactic_command_select_main
+GUI_ACTIVITY_WINDOW_OPERATIONS_LOOP_END	Stop_gui_galactic_command_main_operations_lp
+GUI_ACTIVITY_WINDOW_STARFIGHTER_LOOP_END	Stop_gui_galactic_command_main_starfighter_lp
+GUI_ACTIVITY_WINDOW_UPRISINGS_LOOP_END	Stop_gui_galactic_command_main_uprisings_lp
+GUI_ACTIVITY_WINDOW_WARZONES_LOOP_END	Stop_gui_galactic_command_main_warzones_lp
+GUI_CONFIRM_AMPLIFIER_ASSIGN	GUI_ConfirmAmplifierAssign
+GUI_CONFIRM_AMPLIFIER_CHARGE	GUI_ConfirmAmplifierCharge
+GUI_CONFIRM_AMPLIFIER_LOSE_OPTIONS	GUI_ConfirmAmplifierLoseOptions
+GUI_INTERFACE_STOP_SOUND_HOLORING	Stop_gui_interface_holoring
+GUI_MACROBINOCULARS_STOP_SOUND_AMBIENT	Stop_macrobinoculars_ambient_loop
+GUI_MACROBINOCULARS_STOP_SOUND_SCAN	Stop_macrobinoculars_scan_object_loop
+GUI_PACK_OPENING_MOUSE_OVER_HOLO_LOOP_END	Stop_sfx_mtx_pack_holocron_mousover_glow_loop_01
+
+## (b) Event names used outside the table that resolve to a sound
+
+None. A second pass over every exported movie script looked up 505 event-like strings (`play_*`, `gui_*` and `ui_*`). Every one that resolves to a sound is already in the table above. The strings that do not resolve are settings keys, not sounds.
+
+Literals outside the table that do not resolve: 355 (mostly settings keys, not sounds). 0 resolve.
+Total literals looked up: 505.

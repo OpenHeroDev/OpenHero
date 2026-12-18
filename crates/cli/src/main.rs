@@ -3113,6 +3113,58 @@ fn main() {
                 }
             }
         }
+        Some("sound-events") => {
+            // Looks Wwise events up in the sound banks: each one's layers
+            // and variants, and with --decode whether the first variant of
+            // every layer decodes to Ogg. Names come from the arguments or
+            // from --file <path> (one per line).
+            let install = open(None);
+            let mut names: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with("--"))
+                .filter(|a| flag("--file") != Some(a.as_str()))
+                .cloned()
+                .collect();
+            if let Some(path) = flag("--file") {
+                let text = std::fs::read_to_string(path).expect("event list");
+                names.extend(
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(String::from),
+                );
+            }
+            let decode = args.iter().any(|a| a == "--decode");
+            let banks = match swtor_world::sfx::SoundBanks::load(&install.root) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1)
+                }
+            };
+            println!("{} events read", banks.event_count());
+            for name in names {
+                let layers = banks.event(&name);
+                if layers.is_empty() {
+                    println!("{name}\tNONE");
+                    continue;
+                }
+                let sizes: Vec<usize> = layers.iter().map(Vec::len).collect();
+                let status = if decode {
+                    let ok = layers
+                        .iter()
+                        .all(|l| l.first().is_some_and(|s| banks.ogg(&install, *s).is_ok()));
+                    if ok { "decodes" } else { "DECODE-FAILS" }
+                } else {
+                    "-"
+                };
+                println!(
+                    "{name}\t{} layers\tchoices {sizes:?}\t{status}",
+                    layers.len()
+                );
+            }
+        }
         Some("weapons") => {
             // The weapon meshes each named NPC record carries.
             let install = open(flag("--names"));
