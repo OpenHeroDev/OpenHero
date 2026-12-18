@@ -15,7 +15,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
 use swtor_world::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
-use swtor_world::effect_program::{EffectProgram, Play, State};
+use swtor_world::effect_program::{EffectProgram, Play, Site, State};
 use viewer::state::Game;
 
 use super::*;
@@ -244,7 +244,22 @@ impl FxScripts {
         let mut runs: Vec<(*const EffectProgram, Vec<Play>)> = Vec::new();
         // A script two sub-effects play starts once for a cue.
         let mut started: Vec<&str> = Vec::new();
+        // The flurry blows the damage of each open script site lands.
+        let mut hit_sites: Vec<(*const EffectProgram, Site, &str)> = Vec::new();
         for plan in plans.iter().filter(|p| p.start == start) {
+            if let Some(gate) = &plan.gate
+                && start == Start::Hit
+            {
+                let key = Arc::as_ptr(&gate.program);
+                if !runs.iter().any(|(k, _)| *k == key) {
+                    let state = effect_state(game, cue.caster, cue.target, &plan.caster_weapons, random, true);
+                    runs.push((key, gate.program.plays(&state)));
+                }
+                let plays = &runs.iter().find(|(k, _)| *k == key).unwrap().1;
+                if gate.open(plays, cue.result) {
+                    hit_sites.push((key, gate.site, plan.name.as_str()));
+                }
+            }
             if started.iter().any(|n| n.eq_ignore_ascii_case(&plan.name)) {
                 continue;
             }
@@ -303,6 +318,33 @@ impl FxScripts {
             let out = r.run.start(&r.plan.script, &ctx);
             let mut fx = Effects { commands, shake, game };
             apply(&mut fx, r, out, instances, "start");
+        }
+        // One count per effect program; the program with the most blows
+        // decides.
+        let blows = plans
+            .iter()
+            .filter_map(|p| p.gate.as_ref())
+            .filter(|g| hit_sites.iter().any(|(k, _, _)| *k == Arc::as_ptr(&g.program)))
+            .map(|g| {
+                let key = Arc::as_ptr(&g.program);
+                let sites: Vec<(Site, &str)> = hit_sites
+                    .iter()
+                    .filter(|(k, _, _)| *k == key)
+                    .map(|(_, s, n)| (*s, *n))
+                    .collect();
+                swtor_world::effect_program::flurry_blows(&g.program, &sites)
+            })
+            .max()
+            .unwrap_or(1);
+        if blows >= 2 {
+            if log_on() {
+                println!("hit of ability {} by #{} lands as {blows} flurry blows", cue.ability.0, cue.caster.0);
+            }
+            crate::driven::push_flurry_hit(crate::driven::FlurryHit {
+                who: cue.caster,
+                ability: cue.ability,
+                blows,
+            });
         }
     }
 }

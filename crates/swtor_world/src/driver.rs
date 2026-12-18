@@ -980,10 +980,6 @@ pub enum Wait<K> {
     /// starts. When the attacker plays no clip with that event, the ask
     /// waits [`HIT_DELAY`] instead.
     Strike(K),
-    /// Until the attacker has started its clip, and no longer. The ask is
-    /// then due at once, with the seconds left before the attacker's blow
-    /// lands, so its body can time a defence to meet the blow.
-    Meet(K),
 }
 
 /// Asks waiting for their time, counted down a frame at a time.
@@ -1014,10 +1010,8 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
     }
 
     /// Takes in this frame's asks, counts every wait down by `frame`
-    /// seconds, and returns the asks that are due. An ask that waited with
-    /// [`Wait::Meet`] comes with the seconds left before the attacker's
-    /// blow lands; every other ask comes with `None`.
-    pub fn due(&mut self, new: Vec<(K, A, Wait<K>)>, frame: f32) -> Vec<(K, A, Option<f32>)> {
+    /// seconds, and returns the asks that are due.
+    pub fn due(&mut self, new: Vec<(K, A, Wait<K>)>, frame: f32) -> Vec<(K, A)> {
         let mut asked = Vec::new();
         // A blow's wait is settled once the attacker has had a frame to
         // start its clip. The seconds count from the frame the clip started,
@@ -1025,14 +1019,10 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
         let strikes = std::mem::take(&mut self.strikes);
         let lands = |by: &K| strikes.get(by).copied().flatten().unwrap_or(HIT_DELAY);
         self.waiting
-            .retain_mut(|(who, ask, wait, seen)| match *wait {
+            .retain_mut(|(_, _, wait, seen)| match *wait {
                 Wait::Strike(by) if *seen => {
                     *wait = Wait::Seconds(lands(&by));
                     true
-                }
-                Wait::Meet(by) if *seen => {
-                    asked.push((*who, *ask, Some((lands(&by) - frame).max(0.0))));
-                    false
                 }
                 _ => true,
             });
@@ -1042,14 +1032,14 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
         );
         self.waiting
             .retain_mut(|(who, ask, wait, seen)| match wait {
-                Wait::Strike(_) | Wait::Meet(_) => {
+                Wait::Strike(_) => {
                     *seen = true;
                     true
                 }
                 Wait::Seconds(left) => {
                     *left -= frame;
                     if *left <= 0.0 {
-                        asked.push((*who, *ask, None));
+                        asked.push((*who, *ask));
                         false
                     } else {
                         true
@@ -1425,7 +1415,7 @@ mod tests {
             waited += 0.016;
             due = pending.due(Vec::new(), 0.016);
         }
-        assert_eq!(due, vec![(2, "hurt", None)]);
+        assert_eq!(due, vec![(2, "hurt")]);
         assert!((waited - 0.272f32).abs() < 0.02, "{waited}");
     }
 
@@ -1438,7 +1428,7 @@ mod tests {
                     vec![(2, "hurt", Wait::Strike(9)), (3, "now", Wait::Seconds(0.0))],
                     0.016
                 )
-                .contains(&(3, "now", None))
+                .contains(&(3, "now"))
         );
         let mut waited = 0.0;
         let mut due = Vec::new();
@@ -1446,7 +1436,7 @@ mod tests {
             waited += 0.016;
             due = pending.due(Vec::new(), 0.016);
         }
-        assert_eq!(due, vec![(2, "hurt", None)]);
+        assert_eq!(due, vec![(2, "hurt")]);
         assert!((waited - HIT_DELAY).abs() < 0.02, "{waited}");
         // A clip that lands no blow also leaves the plain delay.
         pending.due(vec![(4, "hurt", Wait::Strike(5))], 0.016);
@@ -1458,24 +1448,6 @@ mod tests {
             due = pending.due(Vec::new(), 0.016);
         }
         assert!((waited - HIT_DELAY).abs() < 0.02, "{waited}");
-    }
-
-    #[test]
-    fn a_defence_learns_when_the_blow_lands() {
-        let mut pending: Pending<u32, &str> = Pending::default();
-        // Frame 1: the defended attack arrives, and the attacker starts a
-        // swing whose blow lands 0.27 s in.
-        assert!(
-            pending
-                .due(vec![(2, "defend", Wait::Meet(1))], 0.016)
-                .is_empty()
-        );
-        pending.strike(1, Some(0.27));
-        // Frame 2: the defence is due at once, with the time left.
-        let due = pending.due(Vec::new(), 0.016);
-        assert_eq!(due.len(), 1);
-        assert_eq!((due[0].0, due[0].1), (2, "defend"));
-        assert!((due[0].2.unwrap() - 0.254).abs() < 1e-4);
     }
 
     #[test]

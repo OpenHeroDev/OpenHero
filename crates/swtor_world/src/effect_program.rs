@@ -53,6 +53,12 @@ const EFFECT_TAGS: u64 = 0x4000_0004_e7d5_47be;
 /// `effAction` numbers.
 const ACTION_PLAY_APPEARANCE: i64 = 3;
 const ACTION_CALL_EFFECT: i64 = 5;
+const ACTION_WEAPON_DAMAGE: i64 = 8;
+const ACTION_SPELL_DAMAGE: i64 = 91;
+/// `effParam_FlurryBlowsMin` and `effParam_FlurryBlowsMax`: how many blows
+/// a damage action lands as a flurry.
+const PARAM_FLURRY_BLOWS_MIN: i64 = 155;
+const PARAM_FLURRY_BLOWS_MAX: i64 = 156;
 /// `effParam` numbers.
 const PARAM_SCRIPT: i64 = 8;
 const PARAM_ACTOR: i64 = 9;
@@ -165,6 +171,10 @@ pub enum Action {
     /// effect list, when the hit's result is one of `results` (`effResult`
     /// numbers). An empty list needs no result.
     Call { effect: usize, results: Vec<i64> },
+    /// Deals weapon damage (`WeaponDamage`, 8) or spell damage
+    /// (`SpellDamage`, 91). `blows` is how many flurry blows it lands
+    /// (`effParam_FlurryBlowsMax`, int 156; 1 when unset).
+    Damage { blows: u32 },
     /// Any other action.
     Other(i64),
 }
@@ -371,6 +381,15 @@ fn read_action(a: &[Field]) -> Action {
             },
             _ => Action::Other(kind),
         },
+        ACTION_WEAPON_DAMAGE | ACTION_SPELL_DAMAGE => {
+            let int = |key| param(a, INTS, key).and_then(enum_key);
+            let min = int(PARAM_FLURRY_BLOWS_MIN).unwrap_or(1);
+            let max = int(PARAM_FLURRY_BLOWS_MAX).unwrap_or(1);
+            // The emulator reads the pair the same way: a pair out of
+            // order or out of range counts as one blow.
+            let blows = if (1..=255).contains(&min) && (min..=255).contains(&max) { max } else { 1 };
+            Action::Damage { blows: blows as u32 }
+        }
         _ => Action::Other(kind),
     }
 }
@@ -555,7 +574,7 @@ impl EffectProgram {
                         let need = if need.is_empty() { results.clone() } else { need.clone() };
                         self.walk(*callee, Some(phase), need, check, out, applied, path);
                     }
-                    Action::Other(_) => {}
+                    Action::Damage { .. } | Action::Other(_) => {}
                 }
             }
         }
@@ -565,6 +584,153 @@ impl EffectProgram {
         }
         path.pop();
     }
+}
+
+impl EffectProgram {
+    /// How many flurry blows the damage at a script's site lands: the
+    /// largest blow count among the damage actions of its sub-effect, or 0
+    /// when the sub-effect deals no damage.
+    pub fn blows_at(&self, site: Site) -> u32 {
+        self.effects
+            .get(site.effect)
+            .and_then(|e| e.subs.get(site.sub))
+            .map_or(0, |sub| {
+                sub.actions
+                    .iter()
+                    .filter_map(|a| match a {
+                        Action::Damage { blows } => Some(*blows),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+    }
+}
+
+/// How many blows one hit of an ability lands as a flurry, from the script
+/// sites the hit opens: each one's place in the program and its script.
+/// The count follows the emulator's reading of an attack:
+///
+/// - The main swing lands the blows its damage row names
+///   (`effParam_FlurryBlowsMax`), the most of any open site.
+/// - A single-weapon basic attack (Strike) opens with a one-blow damaging
+///   reaction. That is a script whose name ends in `_reaction`, in the
+///   sub-effect just before a two-blow swing of the same effect. It adds
+///   one blow, three in all.
+///
+/// Separate damage sites of one hit (a damage-over-time tick, a channel
+/// tick, an off-hand strike) are separate hits, not blows of one swing.
+/// Fewer than two blows is no flurry, and the count stops at 10, the
+/// largest value of the `ChainCounter` input.
+pub fn flurry_blows(program: &EffectProgram, sites: &[(Site, &str)]) -> u32 {
+    let Some(&(main, main_blows)) = sites
+        .iter()
+        .map(|(s, _)| (*s, program.blows_at(*s)))
+        .collect::<Vec<_>>()
+        .iter()
+        .max_by_key(|(s, n)| (*n, std::cmp::Reverse(s.sub)))
+    else {
+        return 1;
+    };
+    let opening = main_blows == 2
+        && main.sub > 0
+        && sites.iter().any(|(s, script)| {
+            s.effect == main.effect
+                && s.sub + 1 == main.sub
+                && script.to_ascii_lowercase().ends_with("_reaction")
+                && program.blows_at(*s) == 1
+        });
+    let total = main_blows + u32::from(opening);
+    if total >= 2 { total.min(10) } else { 1 }
+}
+
+/// How one hit of an ability's damage is split into flurry blows, read from
+/// one effect record (see [`flurry_damage`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlurryDamage {
+    /// The one-blow damaging reaction that opens the flurry (Strike's
+    /// first blow), when there is one.
+    pub opening: Option<fmt_swtor::gom::known::Damage>,
+    /// The main swing's damage, shared among its blows.
+    pub main: fmt_swtor::gom::known::Damage,
+    /// How many blows the main swing lands.
+    pub blows: u32,
+}
+
+/// The flurry an effect record's damage lands as, the way the emulator
+/// reads it:
+///
+/// - The main swing is the first sub-effect whose only damage action is a
+///   weapon strike (`WeaponDamage`, 8) of two or more blows
+///   (`effParam_FlurryBlowsMax`). Each blow deals an equal share of it.
+/// - A single-weapon basic attack opens with a one-blow weapon strike in
+///   the sub-effect just before. That sub-effect has no conditions, plays a
+///   script whose name ends in `_reaction`, and its main swing lands
+///   exactly two blows. Neither strike deals standard health.
+///
+/// `None` when no sub-effect lands more than one blow.
+pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
+    use fmt_swtor::gom::known;
+    let Some(Value::List(subs)) = get(fields, SUB_EFFECTS) else {
+        return None;
+    };
+    let subs: Vec<&[Field]> = subs
+        .iter()
+        .filter_map(|s| match s {
+            Value::Object(o) => Some(o.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let int = |a: &known::Action, key: i64| a.ints.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let blows_of = |a: &known::Action| {
+        let min = int(a, PARAM_FLURRY_BLOWS_MIN).unwrap_or(1);
+        let max = int(a, PARAM_FLURRY_BLOWS_MAX).unwrap_or(1);
+        if (1..=255).contains(&min) && (min..=255).contains(&max) { max as u32 } else { 1 }
+    };
+    // The only damage action of a sub-effect, when it is a weapon strike.
+    let strike = |sub: &[Field]| {
+        let damage: Vec<known::Action> = known::actions(sub)
+            .into_iter()
+            .filter(|a| a.kind == ACTION_WEAPON_DAMAGE || a.kind == ACTION_SPELL_DAMAGE)
+            .collect();
+        match damage.as_slice() {
+            [a] if a.kind == ACTION_WEAPON_DAMAGE => Some(a.clone()),
+            _ => None,
+        }
+    };
+    let no_standard_health =
+        |d: &known::Damage| d.standard_health_min == 0.0 && d.standard_health_max == 0.0;
+    for (i, sub) in subs.iter().enumerate() {
+        let Some(main) = strike(sub) else { continue };
+        let blows = blows_of(&main);
+        if blows < 2 {
+            continue;
+        }
+        let opening = (blows == 2 && i > 0)
+            .then(|| subs[i - 1])
+            .filter(|prev| {
+                let parsed = read_sub_effect(prev);
+                parsed.conditions.is_empty()
+                    && parsed.actions.iter().any(|a| {
+                        matches!(a, Action::Play(s) if s.to_ascii_lowercase().ends_with("_reaction"))
+                    })
+            })
+            .and_then(|prev| strike(prev))
+            .filter(|o| blows_of(o) == 1 && no_standard_health(&o.damage) && no_standard_health(&main.damage))
+            .map(|o| o.damage);
+        return Some(FlurryDamage { opening, main: main.damage, blows: blows.min(10) });
+    }
+    None
+}
+
+/// The time between a flurry's blows, in milliseconds, for `blows` blows:
+/// the emulator's spacing of a multi-hit attack's follow-up hits, 900 ms
+/// shared among the blows after the first and held between 140 and 320 ms.
+/// The client reads no such value; the game's own stat
+/// (`cbtFlurryBlowDelay`) is not known (inferred).
+pub fn flurry_spacing_ms(blows: u32) -> u32 {
+    let follow_ups = blows.saturating_sub(1).max(1);
+    (900 / follow_ups).clamp(140, 320)
 }
 
 fn dedup(plays: Vec<Play>) -> Vec<Play> {
@@ -685,6 +851,61 @@ fn check(c: &Condition, s: &State, called: bool, else_ok: bool, applied: &[i64])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn damage(blows: u32) -> Action {
+        Action::Damage { blows }
+    }
+
+    /// Strike's shape: a one-blow `_reaction` in sub-effect 1, then a
+    /// two-blow swing in sub-effect 2 of the same effect.
+    fn strike_program() -> EffectProgram {
+        let sub = |actions| SubEffect { actions, ..SubEffect::default() };
+        EffectProgram {
+            effects: vec![Effect {
+                subs: vec![
+                    sub(vec![]),
+                    sub(vec![damage(1), Action::Play("epp.strike_reaction".into())]),
+                    sub(vec![damage(2), Action::Play("epp.strike_real".into())]),
+                    sub(vec![damage(1), damage(1), Action::Play("epp.tick".into())]),
+                ],
+                ..Effect::default()
+            }],
+        }
+    }
+
+    fn site(sub: usize) -> Site {
+        Site { effect: 0, sub, action: 1 }
+    }
+
+    #[test]
+    fn a_basic_attack_lands_its_opening_and_its_two_blow_swing() {
+        let p = strike_program();
+        assert_eq!(p.blows_at(site(2)), 2);
+        assert_eq!(p.blows_at(site(0)), 0);
+        let both = [(site(1), "epp.strike_reaction"), (site(2), "epp.strike_real")];
+        assert_eq!(flurry_blows(&p, &both), 3);
+        // Without its reaction the swing is two blows.
+        assert_eq!(flurry_blows(&p, &both[1..]), 2);
+        // A script that is not a reaction does not open the flurry.
+        assert_eq!(flurry_blows(&p, &[(site(1), "epp.strike_other"), both[1]]), 2);
+    }
+
+    #[test]
+    fn separate_damage_sites_are_separate_hits() {
+        let p = strike_program();
+        // Two one-blow damage actions in one sub-effect are not a flurry.
+        assert_eq!(flurry_blows(&p, &[(site(3), "epp.tick")]), 1);
+        assert_eq!(flurry_blows(&p, &[(site(1), "epp.strike_reaction")]), 1);
+        assert_eq!(flurry_blows(&p, &[]), 1);
+    }
+
+    #[test]
+    fn the_blows_are_spaced_as_the_emulator_spaces_follow_up_hits() {
+        assert_eq!(flurry_spacing_ms(3), 320);
+        assert_eq!(flurry_spacing_ms(2), 320);
+        assert_eq!(flurry_spacing_ms(7), 150);
+        assert_eq!(flurry_spacing_ms(10), 140);
+    }
 
     fn cond(key: u64, kind: i64, negated: bool) -> Condition {
         Condition {

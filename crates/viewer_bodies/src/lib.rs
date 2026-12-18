@@ -5878,6 +5878,9 @@ pub fn animate_skinned_bodies(
     let script_actions = driven::take_script_actions();
     // The target actions the attackers' appearance scripts asked for.
     let target_actions = driven::take_target_actions();
+    // The hits the script runner found land as flurries.
+    let flurry_hits = driven::take_flurry_hits();
+    driven::set_flurry_random(game.menu.gameplay.random_flurry);
     if bodies.is_empty() {
         return;
     }
@@ -6131,7 +6134,7 @@ pub fn animate_skinned_bodies(
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);
             }
-            for (who, ask, _lands_in) in &asked {
+            for (who, ask) in &asked {
                 if Some(*who) == id {
                     d.ask(*ask, &mut bank, install, &body.set);
                     if matches!(ask, driven::Ask::Ability(_)) {
@@ -6234,6 +6237,12 @@ pub fn animate_skinned_bodies(
             // Script animations that no use took this frame: a later step
             // of a running script.
             d.play_script_actions(&mut bank, install, &body.set);
+            // A hit that lands as a flurry replays the ability's swing for
+            // each later blow.
+            for hit in flurry_hits.iter().filter(|h| Some(h.who) == id) {
+                d.start_flurry(hit, &mut bank, install, &body.set);
+            }
+            d.advance_flurry(time.delta_secs(), &mut bank, install, &body.set);
             let alive = id
                 .and_then(|id| game.world.unit(id))
                 .is_some_and(|u| u.alive());

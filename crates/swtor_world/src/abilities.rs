@@ -247,6 +247,9 @@ pub struct Ability {
     /// (`known::off_hand_actions`): a dual-wielder lands each after the
     /// main hand's.
     pub off_hand: Vec<Damage>,
+    /// How its strike splits into flurry blows (Strike's three), from the
+    /// first of its effects that lands more than one blow.
+    pub flurry: Option<crate::effect_program::FlurryDamage>,
     /// Where its on-screen name is: a string table (`str.abl`) and an id
     /// whose variant 0 is the name. See [`english_name`].
     pub name_ref: Option<(String, u64)>,
@@ -498,6 +501,7 @@ impl Ability {
             damage: effects.damage,
             follow_ups: known::follow_up_actions(&fields.fields),
             off_hand: known::off_hand_actions(&fields.fields),
+            flurry: None,
             heal: effects.heal,
             meta: known::effect_meta(&fields.fields),
             scripts: {
@@ -546,6 +550,9 @@ impl Ability {
                 .extend(known::follow_up_actions(&fields.fields));
             self.off_hand
                 .extend(known::off_hand_actions(&fields.fields));
+            if self.flurry.is_none() {
+                self.flurry = crate::effect_program::flurry_damage(&fields.fields);
+            }
             self.heal.extend(effects.heal);
             let meta = known::effect_meta(&fields.fields);
             self.controls.to_target |= meta.to_target;

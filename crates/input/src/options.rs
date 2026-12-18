@@ -46,6 +46,8 @@ pub enum Row {
     AbilityQueue,
     /// Whether activating an ability automatically faces the target.
     AutoFaceTarget,
+    /// Whether a basic attack's flurry swings come in a random order.
+    RandomFlurry,
     /// Whether activating an offensive ability with no target acquires the nearest hostile.
     AutoTargetClosest,
     /// Whether the player takes no damage in combat.
@@ -101,6 +103,7 @@ pub const ROWS: &[Row] = &[
     Row::SmartCamera,
     Row::AbilityQueue,
     Row::AutoFaceTarget,
+    Row::RandomFlurry,
     Row::AutoTargetClosest,
     Row::GodMode,
     Row::Autoplay,
@@ -597,6 +600,9 @@ pub struct Gameplay {
     pub ability_queue_ms: u32,
     /// When true, activating an ability automatically turns to face the target.
     pub auto_face_target: bool,
+    /// When true, the swings of a flurry (Strike's three) come in a random
+    /// order instead of the game's first, second, third.
+    pub random_flurry: bool,
     /// When true, activating an offensive ability with no target selects the closest hostile.
     pub auto_target_closest: bool,
     /// When true, the player cannot lose health or die in combat.
@@ -621,6 +627,7 @@ impl Default for Gameplay {
             smart_camera: true,
             ability_queue_ms: 500,
             auto_face_target: true,
+            random_flurry: false,
             auto_target_closest: true,
             god_mode: false,
             autoplay: false,
@@ -720,7 +727,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\n",
+            "loadout {}\ndiscipline {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\n",
             self.loadout_key(),
             self.discipline_key(),
             u8::from(self.cloth_physics),
@@ -736,7 +743,8 @@ impl Gameplay {
             u8::from(self.auto_face_target),
             u8::from(self.auto_target_closest),
             u8::from(self.god_mode),
-            u8::from(self.autoplay)
+            u8::from(self.autoplay),
+            u8::from(self.random_flurry)
         )
     }
 
@@ -807,6 +815,7 @@ impl Gameplay {
                 "auto_target_closest" => out.auto_target_closest = value == "1" || value == "true",
                 "god_mode" => out.god_mode = value == "1" || value == "true",
                 "autoplay" => out.autoplay = value == "1" || value == "true",
+                "random_flurry" => out.random_flurry = value == "1" || value == "true",
                 _ => {}
             }
         }
@@ -1217,6 +1226,16 @@ impl Menu {
                 );
                 return Outcome::Stay;
             }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::RandomFlurry => {
+                self.gameplay.random_flurry = !self.gameplay.random_flurry;
+                self.dirty = true;
+                self.note = if self.gameplay.random_flurry {
+                    "A basic attack's swings come in a random order.".into()
+                } else {
+                    "A basic attack's swings come in the game's order.".into()
+                };
+                return Outcome::Stay;
+            }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::AutoTargetClosest => {
                 self.gameplay.auto_target_closest = !self.gameplay.auto_target_closest;
                 self.dirty = true;
@@ -1334,6 +1353,7 @@ impl Menu {
                 | Row::SmartCamera
                 | Row::AbilityQueue
                 | Row::AutoFaceTarget
+                | Row::RandomFlurry
                 | Row::AutoTargetClosest
                 | Row::GodMode
                 | Row::Autoplay
@@ -1469,6 +1489,10 @@ impl Menu {
             Row::AutoFaceTarget => (
                 "Auto-face target".into(),
                 on_off(self.gameplay.auto_face_target).into(),
+            ),
+            Row::RandomFlurry => (
+                "Random basic attack swings".into(),
+                on_off(self.gameplay.random_flurry).into(),
             ),
             Row::AutoTargetClosest => (
                 "Auto-target closest".into(),
@@ -1680,6 +1704,7 @@ mod tests {
             shadow_distance: 180,
             god_mode: true,
             autoplay: true,
+            random_flurry: true,
             ..Gameplay::default()
         };
         assert_eq!(Gameplay::from_text(&saved.to_text()), saved);

@@ -4331,6 +4331,183 @@ mod script_selection_tests {
         println!("{counts:?}");
     }
 
+    /// Resolves the attack and reaction actions for the creature and droid
+    /// body types in `data/anim/bodies.txt`, through each body's own action
+    /// table and networks, and prints what each gives. Run by hand with
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn census_creature_actions() {
+        let Some(root) = tor_vfs::Install::find() else { return };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let bodies = include_str!("../../../data/anim/bodies.txt");
+        let actions = ["Attack", "Attack2", "Attack4", "Attack5", "Attack6", "KillBlow", "RangeShoot", "RangeFire", "Damage", "OverlayDamage", "Parry", "Dodge"];
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for line in bodies.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let mut parts = line.split_whitespace();
+            let (Some(body), Some(folder)) = (parts.next(), parts.next()) else { continue };
+            if folder.starts_with("humanoid") {
+                continue;
+            }
+            let Some(table) = swtor_world::actions::cached_table_for_body(&install, body) else {
+                println!("{body}: no action table");
+                continue;
+            };
+            let anim_path = format!("/resources/anim/{folder}");
+            let mut row = Vec::new();
+            for action in actions {
+                let inputs = viewer_bodies::driven::reaction_inputs(swtor_world::clipset::Weapon::Unarmed, false, 0.0);
+                let r = swtor_world::actions::resolve_action(&install, &anim_path, &table, action, &inputs, &mut |_| 0);
+                match r {
+                    Ok(r) => {
+                        *counts.entry(format!("{action} ok")).or_default() += 1;
+                        row.push(format!("{action}={}", r.clip));
+                    }
+                    Err(e) => {
+                        *counts.entry(format!("{action} fails")).or_default() += 1;
+                        row.push(format!("{action}: {}", e.chars().take(90).collect::<String>()));
+                    }
+                }
+            }
+            println!("{body}: {}", row.join(" | "));
+        }
+        println!("{counts:?}");
+    }
+
+    /// Finds the abilities of the eight classes whose hit lands as a
+    /// flurry, counting each open hit site's blows as the script runner
+    /// does, and resolves each blow's swing with its `ChainCounter` value.
+    /// Strike must land three blows that play the three slash clips in
+    /// order. Without an install it does nothing.
+    #[test]
+    fn live_flurries_play_their_swings_in_order() {
+        use swtor_world::appearance_script::Start;
+        use swtor_world::effect_program::{State, flurry_blows, flurry_spacing_ms};
+        let Some(root) = tor_vfs::Install::find() else { return };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
+        let table =
+            swtor_world::actions::table(&install, swtor_world::actions::HUMANOID_ACTIONS).unwrap();
+        let mut names: Vec<(String, &str)> = vec![("abl.flurry.jedi_knight.strike_optimize".into(), "Saber")];
+        for (prefix, weapon) in [
+            ("abl.flurry.", "Saber"),
+            ("abl.jedi_knight.", "Saber"),
+            ("abl.sith_warrior.", "Saber"),
+            ("abl.jedi_consular.", "Saber"),
+            ("abl.sith_inquisitor.", "Saber"),
+            ("abl.trooper.", "Rifle"),
+            ("abl.bounty_hunter.", "Pistol"),
+            ("abl.smuggler.", "Pistol"),
+            ("abl.agent.", "Rifle"),
+        ] {
+            names.extend(catalog.names_starting_with(prefix).into_iter().map(|n| (n, weapon)));
+        }
+        let mut strike = None;
+        let mut found = 0;
+        for (name, weapon) in &names {
+            let plans = ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon);
+            let mut sites = Vec::new();
+            let mut program = None;
+            for p in plans.iter().filter(|p| p.start == Start::Hit) {
+                if let Some(g) = &p.gate
+                    && g.open(&g.program.plays(&State::default()), Some(1))
+                {
+                    sites.push((g.site, p.name.as_str()));
+                    program = Some(g.program.clone());
+                }
+            }
+            let Some(program) = program else { continue };
+            let site_blows: Vec<u32> = sites.iter().map(|(s, _)| program.blows_at(*s)).collect();
+            let blows = flurry_blows(&program, &sites);
+            if blows < 2 {
+                continue;
+            }
+            found += 1;
+            // The caster action the use plays first, which the blows replay.
+            let action = plans
+                .iter()
+                .filter(|p| p.start == Start::Use)
+                .flat_map(|p| p.script.actions.iter())
+                .find(|a| a.who == fmt_swtor::gom::epp::Who::Caster && !a.overlay)
+                .map(|a| a.action.clone());
+            let mut clips = Vec::new();
+            let mut changes = false;
+            if let Some(action) = &action {
+                let w = match *weapon {
+                    "Rifle" => swtor_world::clipset::Weapon::Rifle,
+                    "Pistol" => swtor_world::clipset::Weapon::Pistol,
+                    _ => swtor_world::clipset::Weapon::Saber,
+                };
+                changes = swtor_world::actions::changes_with_blows(
+                    &install,
+                    "/resources/anim/humanoid/bmanew",
+                    &table,
+                    action,
+                    &viewer_bodies::driven::reaction_inputs(w, false, 0.0),
+                );
+                for chain in 1..=blows {
+                    let mut inputs = viewer_bodies::driven::reaction_inputs(w, false, 0.0);
+                    inputs.set("ChainCounter", &chain.to_string());
+                    let c = swtor_world::actions::resolve_action(
+                        &install, "/resources/anim/humanoid/bmanew", &table, action, &inputs, &mut |_| 0,
+                    )
+                    .map(|r| r.clip)
+                    .unwrap_or_else(|e| format!("none ({})", e.chars().take(60).collect::<String>()));
+                    clips.push(c);
+                }
+            }
+            println!(
+                "{name}: {blows} blows {site_blows:?}, {} ms apart, action {action:?}, {}: {clips:?}",
+                flurry_spacing_ms(blows),
+                if changes { "a swing per blow" } else { "one clip" }
+            );
+            if name.ends_with("strike_optimize") || name.ends_with("assault_optimize") {
+                assert!(changes, "{name} plays a swing per blow");
+            }
+            if name == "abl.flurry.jedi_knight.strike_optimize" && strike.is_none() {
+                strike = Some((blows, clips));
+            }
+        }
+        println!("{found} abilities land as flurries");
+        // The fight lands each blow as its own strike: the opening as the
+        // first hit and the swing's two blows as follow-ups at half of the
+        // swing each. Hammer Shot shares its one shot among seven blows.
+        let (tables, _) = swtor_world::combat::Tables::read(&source);
+        let keys = swtor_world::combat::Keys::default();
+        let caster = swtor_world::combat::Caster {
+            off_hand: None,
+            attacker: swtor_world::combat::Attacker::Player,
+            level: 75,
+            bonus_damage: 0.0,
+            weapon: tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75),
+        };
+        for (n, follow_ups) in [
+            ("abl.flurry.jedi_knight.strike_optimize", 2),
+            ("abl.flurry.sith_warrior.assault_optimize", 2),
+            ("abl.trooper.hammer_shot", 6),
+        ] {
+            let (book, _) = swtor_world::abilities::Catalog::read(&source, &[n.to_string()]);
+            let a = book.by_name(n).expect(n);
+            let def = swtor_world::combat::definition_from_record(a, &tables, &keys, caster).unwrap();
+            println!(
+                "{n}: flurry {:?}; first hit {} with formula percent {:?}; follow-ups {:?} at percent {:?}",
+                a.flurry,
+                def.damage,
+                def.formula.map(|f| f.percent),
+                def.follow_ups,
+                def.follow_up_formulas.iter().map(|f| f.percent).collect::<Vec<_>>()
+            );
+            assert_eq!(def.follow_ups.len(), follow_ups, "{n}");
+        }
+        let (blows, clips) = strike.expect("Strike lands as a flurry");
+        assert_eq!(blows, 3);
+        assert_eq!(
+            clips,
+            ["cb_knight_saber_slash_1", "cb_knight_saber_slash_2", "cb_knight_saber_slash_3"]
+        );
+    }
+
     /// Lists, for every ability of three classes, the caster animations each
     /// script plays and the phase the script starts in. Run by hand with
     /// `--ignored --nocapture`.

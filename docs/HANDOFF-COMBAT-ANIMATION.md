@@ -74,6 +74,35 @@ Each character carries its blade kind (none, melee or lightsaber), taken
 from its weapon meshes or its class. The combat log and the floating combat
 text show the new results.
 
+### Flurry blows
+
+A basic attack such as Strike lands its damage as several blows, and each
+blow plays its own swing.
+
+- A damage action names its blow count with `effParam_FlurryBlowsMin` and
+  `effParam_FlurryBlowsMax` (ints 155 and 156). A missing count is one blow.
+- Strike, Assault and both Saber Strikes open with a one-blow damaging
+  reaction (a script whose name ends in `_reaction`). A two-blow swing in
+  the next sub-effect follows it. That makes three blows in all.
+- Other abilities land the blows of one damage row. Hammer Shot and Rapid
+  Shots land seven blows, and NPC flurries land two or three.
+- The fight lands the opening as the first hit. Each blow of the swing
+  follows as its own strike, with its own to-hit roll and an equal share of
+  the swing's damage. For Strike at level 75 that is 153 damage, then 155
+  and 155. A flurry with no opening shares its one roll among all its
+  blows.
+- The body replays the ability's action for each blow after the first. It
+  sets the network input `ChainCounter` to the blow's number, so
+  `Knight|SlashChain` and the matching states of the other classes play
+  their first, second and third swing.
+- An action whose clip does not change with `ChainCounter` plays only its
+  one clip, because a gun's burst shows every shot in that clip.
+- The blows are 320 ms apart for three blows and 150 ms apart for seven
+  blows. The gap is 900 ms divided by the blows after the first, held
+  between 140 and 320 ms.
+- The option "Random basic attack swings" plays the swings in a random
+  order. It is off by default, because the game plays them in order.
+
 ## Inferences
 
 These rules are OpenHero's own, because neither the game data nor the
@@ -93,6 +122,15 @@ client settles them.
    whose name is not known. OpenHero leaves that turn out.
 7. An overlay fades in and out over 0.1 seconds.
 8. The CCS preview uses a lightsaber, the combat stance, standing and awake.
+9. The server sets `ChainCounter` to each blow's number. The input is
+   synchronized from the server, no client code sets it, and the retail
+   game plays three different swings for Strike.
+10. The gap between blows is the emulator's gap between follow-up hits.
+    The game's own stat for it (`cbtFlurryBlowDelay`) has no known value.
+11. The opening rule and the damage shares come from the emulator, not
+    from the shipped server.
+12. A blow count given as a range uses its largest value. The emulator
+    picks a random count inside the range.
 
 ## Checks run
 
@@ -105,6 +143,12 @@ client settles them.
 - The two codex tests `async_codex_drops_stale_area_task_without_setting_last_area`
   and `async_codex_rapid_a_to_b_to_a_switch_handles_pending_and_cached_states`
   failed on one run and passed on the next, so they depend on timing.
+- The `openhero` test `live_flurries_play_their_swings_in_order` finds 84
+  abilities whose hit lands as a flurry. Six of them play a swing per blow:
+  Strike, Assault, the Consular's and the Inquisitor's Saber Strike, and
+  the NPC warrior and inquisitor stance flurries. It checks that Strike
+  plays `cb_knight_saber_slash_1`, `_2` and `_3` in order, and that the
+  fight lands Strike and Assault as three hits and Hammer Shot as seven.
 - The `openhero` test `live_reactions_resolve_through_the_networks` traces
   five real abilities from the install through the script runner, the
   routing and the network walk.
@@ -128,3 +172,10 @@ client settles them.
 - Overlay clips report no clip notes to the target's scripts.
 - A reaction plays at once when its script step fires.
 - The reactions have not been checked on screen yet.
+- An NPC's basic flurry (`abl.flurry.npc.melee` and the creature flurries)
+  plays through the stock attack fallback, which starts no flurry. Those
+  NPCs swing once for all their blows.
+- All the blows' damage lands at the moment of the hit, as the emulator
+  sends it. Only the swings are spread out.
+- A share is a whole percentage, so seven blows deal 98% of the shot in
+  all (14% each).

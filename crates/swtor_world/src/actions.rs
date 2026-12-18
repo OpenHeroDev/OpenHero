@@ -273,6 +273,29 @@ pub struct ResolvedAction {
     pub network: Option<String>,
 }
 
+/// Whether an action plays a different swing for each blow of a flurry:
+/// whether its first and second blows (`ChainCounter` 1 and 2) resolve to
+/// different clips, as `Knight|SlashChain` does. A random switch takes its
+/// first child for the check. An action whose clip stays the same (a gun's
+/// burst) shows every blow in its one clip.
+pub fn changes_with_blows(
+    install: &tor_vfs::Install,
+    body_folder: &str,
+    table: &ActionTable,
+    name: &str,
+    inputs: &ActionInputs,
+) -> bool {
+    let clip = |n: u32| {
+        let mut i = inputs.clone();
+        i.set("ChainCounter", &n.to_string());
+        resolve_action(install, body_folder, table, name, &i, &mut |_| 0).map(|r| r.clip).ok()
+    };
+    match (clip(1), clip(2)) {
+        (Some(a), Some(b)) => !a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
+}
+
 /// Resolves the action called `name` for a body whose clips live in
 /// `body_folder` (`/resources/anim/humanoid/bmanew`).
 ///

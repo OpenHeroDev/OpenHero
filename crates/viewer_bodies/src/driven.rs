@@ -550,6 +550,69 @@ pub fn take_target_actions() -> Vec<TargetAction> {
     std::mem::take(&mut *TARGET_ACTIONS.lock().unwrap())
 }
 
+/// A hit whose damage lands as a flurry of blows (Strike's three), sent by
+/// the script runner to the attacker's body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlurryHit {
+    pub who: EntityId,
+    pub ability: play::AbilityId,
+    /// How many blows, 2 or more.
+    pub blows: u32,
+}
+
+static FLURRY_HITS: std::sync::Mutex<Vec<FlurryHit>> = std::sync::Mutex::new(Vec::new());
+
+/// Sends a flurry hit to the attacker's body. The hits of one area attack
+/// on several targets arrive as one flurry.
+pub fn push_flurry_hit(hit: FlurryHit) {
+    let mut queue = FLURRY_HITS.lock().unwrap();
+    if !queue.iter().any(|h| h.who == hit.who && h.ability == hit.ability) {
+        queue.push(hit);
+    }
+}
+
+/// Takes this frame's flurry hits.
+pub fn take_flurry_hits() -> Vec<FlurryHit> {
+    std::mem::take(&mut *FLURRY_HITS.lock().unwrap())
+}
+
+/// Whether a flurry's swings come in a random order rather than first,
+/// second, third (OpenHero's own option; the game plays them in order).
+static FLURRY_RANDOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets whether a flurry's swings come in a random order.
+pub fn set_flurry_random(on: bool) {
+    FLURRY_RANDOM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The `ChainCounter` value of each blow of a flurry of `blows` blows, in
+/// the order they play: 1, 2, 3 and on, or the same values shuffled when
+/// `random` is on. The server counts the blows in the game: the input is
+/// synchronized and no client code sets it (inferred).
+pub fn flurry_order(blows: u32, random: bool, seed: &mut u32) -> Vec<u32> {
+    let mut order: Vec<u32> = (1..=blows).collect();
+    if random {
+        for i in (1..order.len()).rev() {
+            *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let j = ((*seed >> 16) as usize) % (i + 1);
+            order.swap(i, j);
+        }
+    }
+    order
+}
+
+/// A flurry the body is playing: the action its swings replay, the
+/// `ChainCounter` value of each blow still to come, and the seconds until
+/// the next one.
+#[derive(Clone, Debug)]
+pub struct Flurry {
+    pub ability: play::AbilityId,
+    pub action: String,
+    pub left: Vec<u32>,
+    pub next_in: f32,
+    pub spacing: f32,
+}
+
 /// The `EnemyQuadrant` input value for an attacker at `bearing` degrees
 /// from where the body faces, positive to the body's left. Under 45 degrees
 /// either way is the front (`N`), from 45 to 135 degrees is a side (`E` on
@@ -857,6 +920,22 @@ mod reaction_side_tests {
     use super::*;
 
     #[test]
+    fn a_flurry_counts_its_blows_in_order_unless_the_option_shuffles_them() {
+        let mut seed = 7;
+        assert_eq!(flurry_order(3, false, &mut seed), vec![1, 2, 3]);
+        assert_eq!(seed, 7);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let mut order = flurry_order(3, true, &mut seed);
+            seen.insert(order.clone());
+            order.sort();
+            assert_eq!(order, vec![1, 2, 3]);
+        }
+        // Over many uses the shuffle reaches more than one order.
+        assert!(seen.len() > 1);
+    }
+
+    #[test]
     fn the_attackers_side_names_its_quadrant() {
         assert_eq!(enemy_quadrant(0.0), "N");
         assert_eq!(enemy_quadrant(44.9), "N");
@@ -1023,6 +1102,14 @@ pub struct Driven {
     /// The overlay the body plays on top of everything else (a damage
     /// reaction): its clip, its time and its length.
     pub overlay: Option<(String, f32, f32)>,
+    /// The action of the ability the body last started, which a flurry's
+    /// later blows replay.
+    pub ability_action: Option<(play::AbilityId, String)>,
+    /// The flurry the body is playing, if any.
+    pub flurry: Option<Flurry>,
+    /// Whether the body's current use already started its flurry. Each
+    /// blow's hit reaches the body, and only the first one starts it.
+    pub flurry_started: bool,
     /// The script caster animations sent to this body this frame, not yet
     /// played.
     pub script_actions: Vec<ScriptAction>,
@@ -1080,6 +1167,9 @@ impl Driven {
             fire: None,
             ability_clip: None,
             overlay: None,
+            ability_action: None,
+            flurry: None,
+            flurry_started: false,
             script_actions: Vec::new(),
             activating: false,
             prev_full_event: None,
@@ -1113,6 +1203,9 @@ impl Driven {
             fire: None,
             ability_clip: None,
             overlay: None,
+            ability_action: None,
+            flurry: None,
+            flurry_started: false,
             script_actions: Vec::new(),
             activating: false,
             prev_full_event: None,
@@ -1204,12 +1297,25 @@ impl Driven {
                     self.script_actions = rest;
                     mine
                 };
+                // A new ability ends any flurry still playing.
+                self.flurry = None;
+                self.flurry_started = false;
+                self.ability_action = None;
                 let picked = mine
                     .iter()
-                    .find_map(|a| pick_clip(&a.choices, self.driver.weapon, &mut lengths))
+                    .find_map(|a| {
+                        pick_clip(&a.choices, self.driver.weapon, &mut lengths)
+                            .map(|p| (p, a.action.clone()))
+                    })
                     .or_else(|| {
-                        mine.iter()
-                            .find_map(|a| self.network_choice(&a.action, install, set, &mut lengths))
+                        mine.iter().find_map(|a| {
+                            self.network_choice(&a.action, None, install, set, &mut lengths)
+                                .map(|p| (p, a.action.clone()))
+                        })
+                    })
+                    .map(|(p, action)| {
+                        self.ability_action = Some((id, action));
+                        p
                     });
                 // Legacy: an action that names a state of the animation
                 // network, such as the NPC flurry's `Attack`, has no clip
@@ -1367,7 +1473,7 @@ impl Driven {
         let picked = actions.iter().find_map(|a| {
             let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
             pick_clip(&a.choices, weapon, &mut lengths)
-                .or_else(|| self.network_choice(&a.action, install, set, &mut lengths))
+                .or_else(|| self.network_choice(&a.action, None, install, set, &mut lengths))
                 .map(|(c, l)| (a.ability, c, l))
         });
         let Some((ability, choice, length)) = picked else {
@@ -1390,6 +1496,128 @@ impl Driven {
         self.ability_clip = Some(name);
     }
 
+    /// Starts a flurry for a hit of `hit.ability` that lands as `hit.blows`
+    /// blows. The body replays the ability's action once for each blow
+    /// after the first, with the network's `ChainCounter` input set to the
+    /// blow's number, so a chain state such as `Knight|SlashChain` plays its
+    /// first, second and third swing. An action without such a state plays
+    /// its one clip again. The first blow is the swing already playing; with
+    /// the random order on it is played again with its own number.
+    pub fn start_flurry(
+        &mut self,
+        hit: &FlurryHit,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        let Some((ability, action)) = self.ability_action.clone() else {
+            return;
+        };
+        if ability != hit.ability || self.driver.dead() || self.flurry_started {
+            return;
+        }
+        self.flurry_started = true;
+        let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
+        else {
+            return;
+        };
+        let inputs = reaction_inputs(self.driver.weapon, false, 0.0);
+        if !swtor_world::actions::changes_with_blows(install, anim_path, table, &action, &inputs) {
+            if driver_log_enabled() {
+                eprintln!(
+                    "driver #{}: {action} lands {} blows in its one clip",
+                    self.id, hit.blows
+                );
+            }
+            return;
+        }
+        let random = FLURRY_RANDOM.load(std::sync::atomic::Ordering::Relaxed);
+        let mut order = flurry_order(hit.blows, random, &mut self.seed);
+        let spacing =
+            swtor_world::effect_program::flurry_spacing_ms(hit.blows) as f32 / 1000.0;
+        let first = order.remove(0);
+        if driver_log_enabled() {
+            eprintln!(
+                "driver #{}: {action} lands as {} blows, {spacing:.2} s apart, chain order {first} then {order:?}",
+                self.id, hit.blows
+            );
+        }
+        self.flurry = Some(Flurry {
+            ability,
+            action,
+            left: order,
+            next_in: spacing,
+            spacing,
+        });
+        if first != 1 {
+            self.play_blow(first, bank, install, set);
+        }
+    }
+
+    /// Counts a flurry down by `dt` seconds and plays each blow that is due.
+    pub fn advance_flurry(
+        &mut self,
+        dt: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        if self.driver.dead() || self.driver.stunned() {
+            self.flurry = None;
+            return;
+        }
+        let Some(f) = self.flurry.as_mut() else { return };
+        f.next_in -= dt;
+        if f.next_in > 0.0 {
+            return;
+        }
+        if f.left.is_empty() {
+            self.flurry = None;
+            return;
+        }
+        let chain = f.left.remove(0);
+        f.next_in += f.spacing;
+        let done = f.left.is_empty();
+        self.play_blow(chain, bank, install, set);
+        if done {
+            self.flurry = None;
+        }
+    }
+
+    /// Plays one blow of the flurry: the ability's action with
+    /// `ChainCounter` at `chain`.
+    fn play_blow(
+        &mut self,
+        chain: u32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        let Some((_, action)) = self.ability_action.clone() else {
+            return;
+        };
+        let folder = set.folder.clone();
+        let skeleton = set.skeleton.clone();
+        let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
+        let Some((choice, length)) =
+            self.network_choice(&action, Some(chain), install, set, &mut lengths)
+        else {
+            return;
+        };
+        let name = choice.clip.clone();
+        let clip = script_clip(&choice, name.clone(), length, self.sets.creature, self.activating);
+        let bank = std::cell::RefCell::new(bank);
+        let known = |n: &str| bank.borrow_mut().length(install, &folder, &skeleton, n);
+        self.driver.request(Request::Action(clip), &self.sets, &known);
+        if driver_log_enabled() {
+            eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
+        }
+        self.ability_clip = Some(name.clone());
+        let loaded = bank.borrow_mut().clip(install, &folder, &skeleton, &name);
+        self.strike = loaded.as_ref().and_then(|l| l.strike);
+        self.fire = loaded.as_ref().and_then(|l| l.fire);
+    }
+
     /// The clip the body's own action table and networks give one of its
     /// own actions that names a network state instead of a clip (`Attack`,
     /// `RangeShoot`, `SaberSpecial1Attack1`), with the table's flags and its
@@ -1397,6 +1625,7 @@ impl Driven {
     fn network_choice(
         &mut self,
         action: &str,
+        chain: Option<u32>,
         install: &tor_vfs::Install,
         set: &AnimationSet,
         lengths: &mut impl FnMut(&str) -> Option<f32>,
@@ -1413,6 +1642,9 @@ impl Driven {
             .set("BrainState", "Lucid")
             .set("OverridePosture", "None")
             .set("Ballistic", "No");
+        if let Some(n) = chain {
+            inputs.set("ChainCounter", &n.to_string());
+        }
         let mut pick = weighted_pick(&mut self.seed);
         let resolved = swtor_world::actions::resolve_action(
             install, anim_path, table, action, &inputs, &mut pick,

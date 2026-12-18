@@ -969,6 +969,56 @@ pub fn definition(
                 caster.weapon,
             )?);
         }
+        // A flurry's blows (Strike's three) land as the first hit and
+        // follow-ups, each rolled on its own, the way the emulator lands
+        // them. A basic attack's opening reaction is the first hit, and
+        // its main swing's blows each deal an equal share of the swing.
+        // A flurry with no opening shares its one swing among all its
+        // blows, the first hit included. The split applies only when the
+        // first damage action is the opening or the swing itself.
+        if let Some(f) = a.flurry {
+            let blows = f.blows.max(2);
+            let percent = (100 / blows as i64).max(1);
+            let first_is = |d: known::Damage| a.damage.first() == Some(&d);
+            let (follow_ups, split_first) = match f.opening {
+                Some(o) if first_is(o) => (blows, false),
+                None if first_is(f.main) => (blows - 1, true),
+                _ => (0, false),
+            };
+            if split_first {
+                def.damage = def.damage * percent / 100;
+                if let Some(formula) = def.formula.as_mut() {
+                    formula.percent = formula.percent * percent / 100;
+                }
+            }
+            if follow_ups > 0 {
+                let hit = worked_action(
+                    a,
+                    f.main,
+                    tables,
+                    Kind::Damage,
+                    key,
+                    level,
+                    caster.bonus_damage,
+                    share,
+                    caster.weapon,
+                )?;
+                let amount = (hit.min + hit.max) / 2 * percent / 100;
+                let formula = if def.formula.is_some() {
+                    let mut m = damage_formula(a, f.main, tables, key, level, share, caster.weapon)?;
+                    m.percent = m.percent * percent / 100;
+                    Some(m)
+                } else {
+                    None
+                };
+                for _ in 0..follow_ups {
+                    def.follow_ups.push(amount.max(1));
+                    if let Some(m) = formula {
+                        def.follow_up_formulas.push(m);
+                    }
+                }
+            }
+        }
         for strike in &a.follow_ups {
             let hit = worked_action(
                 a,
