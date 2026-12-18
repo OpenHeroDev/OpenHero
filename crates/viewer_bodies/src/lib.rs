@@ -6130,6 +6130,14 @@ pub fn animate_skinned_bodies(
             d.activating = id
                 .and_then(|i| game.world.unit(i))
                 .is_some_and(|u| u.caster.activating.is_some());
+            if let Some(i) = id {
+                driven::set_body_weapon(i, d.driver.weapon);
+            }
+            d.target_bearing = id
+                .and_then(|i| game.world.unit(i))
+                .and_then(|u| u.target)
+                .filter(|t| Some(*t) != id)
+                .and_then(bearing_of);
             for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);

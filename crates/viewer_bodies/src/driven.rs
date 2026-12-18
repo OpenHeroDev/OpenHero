@@ -469,6 +469,47 @@ pub struct ScriptAction {
     pub choices: Vec<swtor_world::appearance_script::ClipChoice>,
 }
 
+/// The weapon each body holds, as the bodies last saw it. The script runner
+/// reads it for the target's weapon checks, such as Strike's opening roll,
+/// which picks a parry or a glance only against a target with a melee
+/// weapon.
+static BODY_WEAPONS: std::sync::Mutex<Option<HashMap<EntityId, Weapon>>> =
+    std::sync::Mutex::new(None);
+
+/// Records the weapon `who`'s body holds.
+pub fn set_body_weapon(who: EntityId, weapon: Weapon) {
+    if let Ok(mut map) = BODY_WEAPONS.lock() {
+        map.get_or_insert_with(Default::default).insert(who, weapon);
+    }
+}
+
+/// The weapon in each weapon slot of `weapon`, as the appearance scripts'
+/// weapon checks read them: (`cbtSlot`, `cbtType`). The slots are 2 primary
+/// ranged, 3 secondary melee, 4 secondary ranged and 5 primary melee. The
+/// types are 2 blaster, 3 lightsaber, 6 rifle, 7 polesaber and 8 cannon.
+pub fn weapon_slots(weapon: Weapon) -> Vec<(i64, i64)> {
+    match weapon {
+        Weapon::Unarmed => Vec::new(),
+        Weapon::Saber => vec![(5, 3)],
+        Weapon::DualSaber => vec![(5, 3), (3, 3)],
+        Weapon::Staff => vec![(5, 7)],
+        Weapon::Pistol => vec![(2, 2)],
+        Weapon::DualPistol => vec![(2, 2), (4, 2)],
+        Weapon::Rifle => vec![(2, 6)],
+        Weapon::Cannon => vec![(2, 8)],
+    }
+}
+
+/// The weapon slots of `who`'s body, or none when no body reported one.
+pub fn body_weapon_slots(who: EntityId) -> Vec<(i64, i64)> {
+    BODY_WEAPONS
+        .lock()
+        .ok()
+        .and_then(|map| map.as_ref().and_then(|m| m.get(&who).copied()))
+        .map(weapon_slots)
+        .unwrap_or_default()
+}
+
 /// The caster animations the script runner asked for since the bodies last
 /// looked. The runner runs before the bodies in a frame, so the animations
 /// of a use reach the body with the use itself.
@@ -680,6 +721,47 @@ pub fn reaction_inputs(
         .set("Ballistic", "No")
         .set("EnemyQuadrant", enemy_quadrant(bearing))
         .set_control("ImpactDirection", impact_direction(bearing));
+    inputs
+}
+
+/// The inputs a body sets when it plays one of its own actions that names a
+/// network state, such as an NPC's `Attack` or a gun's `RangeShoot`:
+/// its weapon, the combat stance, standing and awake, the side its target
+/// stands on, the stroke and the hand.
+///
+/// - `EnemyQuadrant` is the side of the body's target, from `bearing`
+///   (degrees from where the body faces, positive to the left). A body
+///   facing its target uses `N`, the networks' forward swings. Without it
+///   the network's default, `S`, swings behind the body.
+/// - `AttackStroke` alternates `Odd` and `Even` from one swing to the next,
+///   starting with `Odd`.
+/// - A body with two weapons swings with its main hand (`WeaponSlot`
+///   `Primary`) for two swings and its off hand (`Secondary`) for the next
+///   two, so all four of the network's stroke and hand pairs play.
+///
+/// The game's server sets `EnemyQuadrant` and `AttackStroke` (both are
+/// synchronized inputs), and the client sets `WeaponSlot`; the order of the
+/// strokes and hands is OpenHero's own (inferred).
+pub fn caster_inputs(
+    weapon: Weapon,
+    bearing: f32,
+    swing: u32,
+) -> swtor_world::actions::ActionInputs {
+    let mut inputs = swtor_world::actions::ActionInputs::default();
+    let two_weapons = matches!(weapon, Weapon::DualSaber | Weapon::DualPistol);
+    inputs
+        .set("Weapon", weapon.table_value())
+        .set("Stance", "Combat")
+        .set("Posture", "Posture_Upright")
+        .set("BrainState", "Lucid")
+        .set("OverridePosture", "None")
+        .set("Ballistic", "No")
+        .set("EnemyQuadrant", enemy_quadrant(bearing))
+        .set("AttackStroke", if swing.is_multiple_of(2) { "Odd" } else { "Even" })
+        .set(
+            "WeaponSlot",
+            if two_weapons && (swing / 2) % 2 == 1 { "Secondary" } else { "Primary" },
+        );
     inputs
 }
 
@@ -920,6 +1002,50 @@ mod reaction_side_tests {
     use super::*;
 
     #[test]
+    fn a_bodys_reported_weapon_fills_the_scripts_target_weapon_checks() {
+        // Strike's opening roll checks the target's primary melee slot (5)
+        // for a lightsaber (3) or a polesaber (7).
+        let who = EntityId(9_001);
+        assert!(body_weapon_slots(who).is_empty());
+        set_body_weapon(who, Weapon::DualSaber);
+        assert!(body_weapon_slots(who).contains(&(5, 3)));
+        set_body_weapon(who, Weapon::Staff);
+        assert_eq!(body_weapon_slots(who), vec![(5, 7)]);
+        assert!(weapon_slots(Weapon::Rifle).iter().all(|(slot, _)| *slot != 5));
+    }
+
+    #[test]
+    fn a_body_swings_at_the_side_its_target_stands_on_and_changes_stroke_and_hand() {
+        let value = |i: &swtor_world::actions::ActionInputs, k: &str| {
+            i.values.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap()
+        };
+        // A target in front is the forward quadrant, not the network's
+        // default (behind).
+        let front = caster_inputs(Weapon::DualSaber, 10.0, 0);
+        assert_eq!(value(&front, "EnemyQuadrant"), "N");
+        assert_eq!(value(&caster_inputs(Weapon::Saber, -90.0, 0), "EnemyQuadrant"), "E");
+        // Strokes alternate, and two weapons change hands every two swings.
+        let swings: Vec<(String, String)> = (0..4)
+            .map(|n| {
+                let i = caster_inputs(Weapon::DualSaber, 0.0, n);
+                (value(&i, "AttackStroke"), value(&i, "WeaponSlot"))
+            })
+            .collect();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            swings,
+            vec![
+                pair("Odd", "Primary"),
+                pair("Even", "Primary"),
+                pair("Odd", "Secondary"),
+                pair("Even", "Secondary"),
+            ]
+        );
+        // One weapon always swings with the main hand.
+        assert!((0..4).all(|n| value(&caster_inputs(Weapon::Saber, 0.0, n), "WeaponSlot") == "Primary"));
+    }
+
+    #[test]
     fn a_flurry_counts_its_blows_in_order_unless_the_option_shuffles_them() {
         let mut seed = 7;
         assert_eq!(flurry_order(3, false, &mut seed), vec![1, 2, 3]);
@@ -1117,6 +1243,12 @@ pub struct Driven {
     /// script clip loops only then; otherwise it plays one pass, because
     /// nothing in the fight would end it (inferred).
     pub activating: bool,
+    /// The direction of the unit's target this frame, in degrees from where
+    /// the body faces, positive to the left. `None` when it has no target.
+    pub target_bearing: Option<f32>,
+    /// How many of its own network actions the body has resolved, which
+    /// picks the stroke and the hand of the next swing.
+    swings: u32,
     /// Previous clip and sample time for the full-body layer, for clip-event dispatch.
     prev_full_event: Option<(String, f32)>,
     /// Previous clip and sample time for the upper-body layer, for clip-event dispatch.
@@ -1172,6 +1304,8 @@ impl Driven {
             flurry_started: false,
             script_actions: Vec::new(),
             activating: false,
+            target_bearing: None,
+            swings: 0,
             prev_full_event: None,
             prev_upper_event: None,
             prev_loco_time: None,
@@ -1208,6 +1342,8 @@ impl Driven {
             flurry_started: false,
             script_actions: Vec::new(),
             activating: false,
+            target_bearing: None,
+            swings: 0,
             prev_full_event: None,
             prev_upper_event: None,
             prev_loco_time: None,
@@ -1634,14 +1770,11 @@ impl Driven {
         else {
             return None;
         };
-        let mut inputs = swtor_world::actions::ActionInputs::default();
-        inputs
-            .set("Weapon", self.driver.weapon.table_value())
-            .set("Stance", "Combat")
-            .set("Posture", "Posture_Upright")
-            .set("BrainState", "Lucid")
-            .set("OverridePosture", "None")
-            .set("Ballistic", "No");
+        let mut inputs = caster_inputs(
+            self.driver.weapon,
+            self.target_bearing.unwrap_or(0.0),
+            self.swings,
+        );
         if let Some(n) = chain {
             inputs.set("ChainCounter", &n.to_string());
         }
@@ -1656,6 +1789,14 @@ impl Driven {
         })
         .ok()?;
         let length = lengths(&resolved.clip)?;
+        // Only a swing that plays moves on to the next stroke and hand.
+        self.swings = self.swings.wrapping_add(1);
+        if driver_log_enabled() {
+            eprintln!(
+                "driver #{}: {action} plays {} (target at {:?} degrees)",
+                self.id, resolved.clip, self.target_bearing
+            );
+        }
         let e = &resolved.action;
         let full = e.full_body || e.locked;
         Some((
@@ -1679,10 +1820,12 @@ impl Driven {
     /// to the left. A random switch in the network picks by its weights.
     /// Returns the clip that plays.
     ///
-    /// An overlay plays on top of every other layer. Any other action plays
-    /// on the upper body, or the whole body when the table says so, and
-    /// gives way to the body's own ability. A locked action (a saber lock's
-    /// loop or end) replaces what the body is doing.
+    /// An overlay plays on top of every other layer. That covers the
+    /// overlay network's clips and any action the script plays as an
+    /// overlay, such as a parry. Any other action plays on the upper body,
+    /// or the whole body when the table says so, and gives way to the
+    /// body's own ability. A locked action (a saber lock's loop or end, a
+    /// killing blow) replaces what the body is doing.
     pub fn react(
         &mut self,
         action: &TargetAction,
@@ -1738,7 +1881,11 @@ impl Driven {
                 action.by.0
             );
         }
-        if overlay_layer {
+        // A reaction the script plays as an overlay, such as a parry or a
+        // dodge, plays on top of the body's own swing, so a body that is
+        // attacking still shows it. Only a locked one (a killing blow)
+        // replaces what the body is doing (inferred).
+        if overlay_layer || (action.overlay && !entry.locked) {
             self.overlay = Some((resolved.clip.clone(), 0.0, length));
             return Some(resolved.clip);
         }

@@ -4374,6 +4374,43 @@ mod script_selection_tests {
         println!("{counts:?}");
     }
 
+    /// Resolves an NPC's basic swing and a gun's shots with the inputs a
+    /// body sets for its own actions. The swings must face the target and
+    /// change hands, and the shots must be the standing ones. Without an
+    /// install it does nothing.
+    #[test]
+    fn live_npc_swings_face_their_target_and_guns_fire_the_standing_shot() {
+        use swtor_world::clipset::Weapon;
+        let Some(root) = tor_vfs::Install::find() else { return };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table =
+            swtor_world::actions::table(&install, swtor_world::actions::HUMANOID_ACTIONS).unwrap();
+        let folder = "/resources/anim/humanoid/bmanew";
+        let resolve = |action: &str, weapon: Weapon, swing: u32| {
+            let inputs = viewer_bodies::driven::caster_inputs(weapon, 0.0, swing);
+            swtor_world::actions::resolve_action(&install, folder, &table, action, &inputs, &mut |_| 0)
+                .map(|r| r.clip)
+                .unwrap()
+        };
+        // The NPC flurry's `Attack` with two lightsabers swings forward with
+        // each hand in turn.
+        let swings: Vec<String> = (0..4).map(|n| resolve("Attack", Weapon::DualSaber, n)).collect();
+        println!("dual saber swings: {swings:?}");
+        assert!(swings.iter().all(|c| c.starts_with("cb_2saber_attack_right_")), "{swings:?}");
+        assert!(swings.iter().any(|c| c.ends_with("_1") || c.ends_with("_2") || c.ends_with("_3")));
+        assert!(swings.iter().any(|c| c.ends_with("_6") || c.ends_with("_7") || c.ends_with("_8")));
+        let single = resolve("Attack", Weapon::Saber, 0);
+        assert!(single.starts_with("cb_saber_attack_right_"), "{single}");
+        // A gun's shots play the standing shot, not the one made on the move.
+        for (action, weapon, clip) in [
+            ("RangeShoot", Weapon::Pistol, "cb_pistol_fire_1"),
+            ("RangeFireRapid", Weapon::Pistol, "cb_pistol_fire_3"),
+            ("RangeShoot", Weapon::Rifle, "cb_rifle_fire_1"),
+        ] {
+            assert_eq!(resolve(action, weapon, 0), clip, "{action} with a {weapon:?}");
+        }
+    }
+
     /// Finds the abilities of the eight classes whose hit lands as a
     /// flurry, counting each open hit site's blows as the script runner
     /// does, and resolves each blow's swing with its `ChainCounter` value.

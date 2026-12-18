@@ -31,8 +31,11 @@
 //!   network's clip chunk.
 //! - **Two-way blend** (`0x65`). Words 2 and 3 are the two sources and word
 //!   4 the node that gives the blend weight.
-//! - **Additive blend** (`0x6b`). Word 2 is an additive source (a look-at)
-//!   and word 3 the base it is laid over.
+//! - **Additive blend** (`0x6b`). Word 2 is the layer and word 3 the base
+//!   it is laid over. The layer is either a node type this reader does not
+//!   read (`0x6d`, over saber throws and some Force powers) or a standing
+//!   shot laid over the same shot made on the move (`cb_pistol_fire_1` over
+//!   `mv_cb_pistol_fire_1`).
 //! - **Operator** (`0x70`). Word 2 is the input node, word 3 the operation,
 //!   and words 4 and 5 its two constants. Operation 0 multiplies, operation
 //!   2 divides, operation 3 subtracts, and operation 10 clamps between the
@@ -264,7 +267,13 @@ impl Graph {
     /// - A value blend goes to the child whose value is nearest the input.
     /// - A two-way blend goes to its first source while the weight is under
     ///   one half, and to its second otherwise.
-    /// - An additive blend goes to its base.
+    /// - An additive blend goes to its layer when the layer leads to a clip,
+    ///   and to its base otherwise. A gun's fire states lay the standing shot
+    ///   (`cb_pistol_fire_1`) over the shot made on the move
+    ///   (`mv_cb_pistol_fire_1`), and the standing shot is the one that
+    ///   points at the target. A layer that leads to no clip is worked out
+    ///   by the game itself (the aim over a saber throw), so the walk
+    ///   takes the base (inferred).
     pub fn walk(
         &self,
         start: u32,
@@ -314,7 +323,13 @@ impl Graph {
                     let w = self.value(*weight, inputs).unwrap_or(0.0);
                     if w < 0.5 { *a } else { *b }
                 }
-                Node::Additive { base, .. } => *base,
+                Node::Additive { layer, base } => {
+                    if self.layer_has_clip(*layer) {
+                        *layer
+                    } else {
+                        *base
+                    }
+                }
                 Node::Control { .. } | Node::Operator { .. } => {
                     return Err(WalkError::Broken(id));
                 }
@@ -322,6 +337,11 @@ impl Graph {
             };
         }
         Err(WalkError::Broken(id))
+    }
+
+    /// Whether the layer of an additive blend leads to any clip.
+    fn layer_has_clip(&self, layer: u32) -> bool {
+        !self.reachable_clips(layer).is_empty()
     }
 
     /// Every clip record a walk from `start` could reach, for any input
@@ -349,7 +369,7 @@ impl Graph {
                 }
                 Node::Value { children, .. } => children.iter().map(|c| c.0).collect(),
                 Node::Blend2 { a, b, .. } => vec![*a, *b],
-                Node::Additive { base, .. } => vec![*base],
+                Node::Additive { layer, base } => vec![*layer, *base],
                 _ => Vec::new(),
             };
             stack.extend(next.into_iter().rev());

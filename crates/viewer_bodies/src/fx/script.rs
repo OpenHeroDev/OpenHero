@@ -158,6 +158,9 @@ impl FxScripts {
             target_exists: target.is_some(),
             target_is_caster: target == Some(caster),
             caster_weapons: self.runs[i].plan.caster_weapons.clone(),
+            target_weapons: target
+                .map(crate::driven::body_weapon_slots)
+                .unwrap_or_default(),
             random: self.random(),
             same_appearance_played: same,
             ..Default::default()
