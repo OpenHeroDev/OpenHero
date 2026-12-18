@@ -10,11 +10,11 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1, WP-2.2, WP-2.3, WP-2.4 and WP-2.6 are implemented.
-  WP-2.8 and WP-2.9 are in progress. WP-2.5 and WP-2.7 are not started.
+- In Phase 2, WP-2.1 through WP-2.6 are implemented. WP-2.8 and WP-2.9
+  are in progress. WP-2.7 is not started.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 55 are resolved, 13 are in progress, 124
+- Of the 229 in-scope findings, 58 are resolved, 13 are in progress, 121
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -192,6 +192,95 @@ These changes are on the `combat-p2/exec` branch.
 - The unit tests for `sim`, `viewer_bodies` and `openhero` pass.
 - It has not been run in the game yet.
 
+## WP-2.5: casting while moving, silence, modal toggles and the focus key
+
+WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
+`combat-p2/exec` (WP-2.6).
+
+### What the game does
+
+- The client's ability-use check script refuses an ability with the
+  result "caster silenced" when its user is silenced and the ability
+  lacks `ablUseableWhileSilenced`. It does not look at the attack type,
+  so a silence stops every ability without the flag. Silence is effect
+  action 162. In the game data, only enemy, boss and event effects use
+  it.
+- `ablModalGroup` groups abilities that are toggles. Only one member of
+  a group is on for a user at a time. Every Guard shares one group, and
+  each class's stealth has its own group. Mounts share one group,
+  companions share one, and Phase Walk, Hololocate and High Noon share
+  one.
+- Six player abilities carry `ablCanCastWhileMoving`, and all six are
+  channels: Deadly Onslaught, Force Choke, Cascading Debris, Depredating
+  Volts, Artillery Blitz and Force Stasis.
+- Among player abilities, only the Sage's and the Sorcerer's Force
+  Barrier carry `ablUseableWhileSilenced`.
+- The game's default bindings are in the input binding registry. They
+  put Target Self on F1, Target Group Member 1 to 4 on F2 to F5, Swap
+  Focus and Primary Target on Alt+F, Assist Focus Target on Ctrl+F and
+  Focus Target Override on End.
+
+### What OpenHero does now
+
+- `check_ready` refuses a non-exempt ability with `Refusal::Silenced`
+  while its user is silenced. It refuses a grounded-caster ability with
+  `Refusal::NotGrounded` while its user is airborne. The viewer sets the
+  player's `airborne` flag from their movement each step.
+- A silence aura comes from effect action 162. It sends
+  `Event::Silenced`, which shows "Silenced" combat text and writes a
+  combat log line. It also breaks a cast that is not exempt.
+- `World::switch_modal` runs when a modal ability is used. It takes off
+  the effects the user put on with the other members of the group. If
+  the same ability's effects are already on the same unit, it takes them
+  off instead. That use then puts nothing on and starts no cast bar.
+- Movement and jumps do not break a cast or channel of an ability with
+  `ablCanCastWhileMoving`.
+- Alt+F swaps the focus target and the primary target. The input mapper
+  now reads Ctrl and Alt chords on keys. A chord falls back to the key's
+  own binding when the chord is unbound.
+
+### What was inferred
+
+- A silence breaks a cast under way, as a stun does.
+- A jump does not break a cast that goes on while moving.
+- Using a modal toggle that has a cast bar a second time takes it off at
+  once, with no cast.
+- A silence does not fill Resolve, and Resolve immunity does not stop
+  it. None of the data checked says either way.
+
+### Known gaps left by WP-2.5
+
+- The ability bar still shows silenced, stunned and grounded-only
+  abilities as ready.
+- Talents that grant casting while moving to an ability are not read.
+- The player's airborne flag lags the movement by one step.
+- Pacify and disarm effects were not found, so `AC-M04` stays in
+  progress.
+- In the trace, Guard's own aura on the guardian did not go on. That
+  aura needs a tag on its user, and the test character lacked the tag.
+  This predates WP-2.5 and belongs to WP-2.9.
+- Toggling a modal ability off still spends its cost and starts the
+  global cooldown.
+
+### How it was checked
+
+- New `sim` tests cover a channel that goes on while its user moves and
+  jumps, silence against a flagged and an unflagged ability, a grounded
+  ability in the air, a modal group of two toggles, and a modal toggle
+  with a cast bar. New `input` tests cover Alt+F, a held modifier with
+  an unbound chord, and F2.
+- A trace built real class kits from the install and ran them in the
+  sim. The six move-cast channels kept going over 3.6 meters of
+  movement. Force Barrier passed the check while silenced, and the other
+  abilities were refused. Stealth went on with one use and off with the
+  next. The six grounded-caster abilities in the kits were refused in
+  the air: Mad Dash, Blade Blitz, Exfiltrate, Scamper, Hightail It and
+  Covered Escape.
+- The unit tests for `sim`, `input`, `swtor_world`, `openhero` and
+  `viewer_bodies` pass. One live data test in the outfit catalog fails on
+  a lightsaber's tuning effect. This work does not touch that code.
+- It has not been run in the game yet.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -211,17 +300,9 @@ maps count against the limit.
 ## What to pick up next
 
 Each remaining Phase 2 package has a worktree on its own branch. The
-branches still point at the commit before WP-2.3, so rebase each onto
-`main` before starting.
-
-### WP-2.5: casting while moving and stun overrides (worktree `OpenHero-p2-cc`)
-
-- `AE-M04` is in progress. The flags `ablCanCastWhileMoving`,
-  `ablUseableWhileStunned` and `ablUseableWhileSilenced` are decoded, but
-  movement still breaks every channel beyond a 50 cm settle step.
-- `AE-M08` and `AC-M04` are open. Silence and pacify crowd control, and
-  the modal toggle groups, are missing.
-- `AE-D15` is open. The focus target keybind is missing.
+branches still point at the commit before WP-2.3. Rebase each onto
+`combat-p2/cc` before starting, so the progress docs stack without
+conflicts. `combat-p2/cc` holds WP-2.6 and WP-2.5 on top of `main`.
 
 ### WP-2.7: stealth and natural cover (worktree `OpenHero-p2-stealth`)
 

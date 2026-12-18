@@ -742,7 +742,7 @@
       "subsystem": "ability_execution",
       "title": "Implement Move-Casting, Stun/Silence Overrides, Modal Groups, and Keybind Fixes",
       "description": "Honor ablCanCastWhileMoving, ablRequiresGroundedCaster, ablUseableWhileStunned, and ablUseableWhileSilenced in check_ready/move_by; add Silence lockout state and ablModalGroup mutual exclusion; and fix F2 Party Member 1 vs Alt+F Focus Target keybind.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -757,31 +757,45 @@
       "crates": [
         "sim",
         "input",
-        "swtor_world"
+        "swtor_world",
+        "fmt_swtor",
+        "openhero"
       ],
       "files": [
         "crates/sim/src/lib.rs",
+        "crates/sim/src/aura.rs",
         "crates/input/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs"
+        "crates/swtor_world/src/auras.rs",
+        "crates/fmt_swtor/src/gom/known.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "symbols": [
         "check_ready",
         "move_by",
+        "switch_modal",
+        "silence",
+        "Mapper::press",
         "Profile::keyboard_mouse"
       ],
       "acceptance_criteria": [
-        "Abilities with ablCanCastWhileMoving do not break on Intent::Move",
-        "Silenced units cannot cast Force/Tech abilities unless ablUseableWhileSilenced is set",
-        "F2 targets Party Member 1 and Alt+F sets Focus Target in Profile::keyboard_mouse"
+        "Abilities with ablCanCastWhileMoving do not break on Intent::Move or Intent::Jump",
+        "Silenced units cannot use any ability unless ablUseableWhileSilenced is set",
+        "Abilities with ablRequiresGroundedCaster are refused while the user is airborne",
+        "Abilities that share an ablModalGroup are toggles with one active per user",
+        "Profile::keyboard_mouse follows the game's default bindings: F1 Target Self, Alt+F swap focus and primary target, F2 left for Target Group Member 1"
       ],
       "verification": {
         "commands": [
-          "cargo test -p sim",
-          "cargo test -p input"
+          "cargo test --release -p sim",
+          "cargo test --release -p input"
         ],
         "tests_to_add": [
           "cast_while_moving_flag",
-          "silence_blocks_non_exempt_abilities"
+          "silence_blocks_non_exempt_abilities",
+          "a_grounded_ability_waits_for_the_ground",
+          "a_modal_group_keeps_one_toggle_on",
+          "a_cast_modal_toggle_comes_off_at_once",
+          "alt_f_swaps_the_focus_and_f_still_interacts"
         ]
       }
     },
@@ -2569,21 +2583,22 @@
       "title": "Focus target keybind",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 155,
-      "swtor_rule": "Classic `SWTOR` binds `F1` to Target Self, `F2` to Party Member 1, and `Alt+F` to Focus Target `[UNVERIFIED]`",
-      "openhero_behavior": "`Profile::keyboard_mouse` binds `F1` to `Action::TargetSelf` and `F2` to `Action::FocusTarget`",
-      "impact": "Players pressing `F2` toggle focus target instead of party slot targeting",
-      "verified_swtor_rule": false,
+      "swtor_rule": "The game's default bindings (`sysDefaultBinding1` in the input binding registry) put `TargetSelf` on `F1`, `TargetGroupMember1` to `TargetGroupMember4` on `F2` to `F5`, `SwapFocusAndPrimaryTarget` on `ALT+F`, `AssistFocusTarget` on `CTRL+F` and `FocusTargetOverride` on `END`",
+      "openhero_behavior": "Resolved in WP-2.5. `Profile::keyboard_mouse` binds `F1` to `Action::TargetSelf` and `Alt+KeyF` to `Action::FocusTarget`, which swaps the focus and primary targets. `F2` is unbound until OpenHero has groups. The mapper reads Ctrl and Alt chords on keys",
+      "impact": "Fixed",
+      "verified_swtor_rule": true,
       "requires_ssd2": true,
       "crates": [
         "input"
       ],
       "files": [
-        "crates/input/src/lib.rs"
+        "crates/input/src/lib.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M01",
@@ -2671,8 +2686,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 162,
       "swtor_rule": "`docs/census/fields-by-kind.txt` counts `ablCanCastWhileMoving` (`412`), `ablRequiresGroundedCaster` (`17`), `ablUseableWhileStunned` (`427`), and `ablUseableWhileSilenced` (`469`), yet none are parsed in `crates/swtor_world/src/abilities.rs` or honored in `sim::World::check_ready` (`crates/sim/src/lib.rs`).",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 162).",
-      "impact": "Missing feature in ability execution.",
+      "openhero_behavior": "Resolved in WP-1.5 and WP-2.5. The four flags are decoded. `check_ready` refuses a non-exempt ability while its user is stunned, staggered, knocked down or silenced, and refuses a grounded-caster ability while its user is airborne. A cast or channel with `ablCanCastWhileMoving` goes on while its user moves or jumps",
+      "impact": "Fixed",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
@@ -2681,13 +2696,15 @@
       ],
       "files": [
         "crates/sim/src/lib.rs",
-        "crates/swtor_world/src/abilities.rs"
+        "crates/fmt_swtor/src/gom/known.rs",
+        "crates/swtor_world/src/combat.rs",
+        "crates/openhero/src/combat_input.rs"
       ],
       "work_package_ids": [
         "WP-1.5",
         "WP-2.5"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-M05",
@@ -2768,21 +2785,24 @@
       "title": "Silence crowd control and modal toggle groups",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 166,
-      "swtor_rule": "`sim::Unit` implements `staggered_until` and `stunned_until` (`crates/sim/src/lib.rs`), but lacks a silence lockout state and `ablModalGroup` (`1,491` occurrences in `docs/census/fields-by-kind.txt`) mutual exclusion.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-ABILITY-EXECUTION.md line 166).",
-      "impact": "Missing feature in ability execution.",
+      "swtor_rule": "Silence (`effAction_Silence`, action 162) refuses every ability that lacks `ablUseableWhileSilenced`, whatever its attack type (the client's ability-use check script returns `effResultCasterSilenced`). Abilities sharing an `ablModalGroup` value are toggles with one active per user: every Guard shares one group, each class stealth has its own, mounts share one, and the location markers share one",
+      "openhero_behavior": "Resolved in WP-2.5. `AuraDef::silence` comes from effect action 162, `World::silenced` gates `check_ready`, and a silence breaks a non-exempt cast. `AbilityFlags::modal_group` comes from `ablModalGroup`, and `World::switch_modal` takes off the other members' effects and toggles the same ability off on a second use, with no cast bar",
+      "impact": "Fixed",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
         "sim"
       ],
       "files": [
-        "crates/sim/src/lib.rs"
+        "crates/sim/src/lib.rs",
+        "crates/sim/src/aura.rs",
+        "crates/swtor_world/src/auras.rs",
+        "crates/fmt_swtor/src/gom/known.rs"
       ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-M09",
@@ -4407,19 +4427,23 @@
       "title": "Silence / pacify and ability lockout crowd control",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 147,
-      "swtor_rule": "Aside from single-ability interrupt lockouts (`Caster::locked`), `sim::Unit` and `sim::aura::AuraDef` do not model silence (blocking Force/tech casts) or pacify/disarm effects, nor do they check `ablUseableWhileSilenced`.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-AURAS-AND-CC.md line 147).",
+      "swtor_rule": "Silence refuses every ability without `ablUseableWhileSilenced`, not only Force and tech attacks (client ability-use check script). Pacify and disarm effects have not been located in the game data",
+      "openhero_behavior": "Silence is implemented in WP-2.5 (see `AE-M08`). Pacify and disarm are not modelled, and whether a silence fills Resolve is unknown, so it does not",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
         "sim"
       ],
-      "files": [],
+      "files": [
+        "crates/sim/src/aura.rs",
+        "crates/sim/src/lib.rs",
+        "crates/swtor_world/src/auras.rs"
+      ],
       "work_package_ids": [
         "WP-2.5"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "AC-M05",

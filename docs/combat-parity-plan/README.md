@@ -26,17 +26,17 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-This section was last updated on 2026-12-17. At that point, 14 of the 40 work packages had been started:
+This section was last updated on 2026-12-17. At that point, 15 of the 40 work packages had been started:
 
-- 12 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4 and WP-2.6).
+- 13 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5 and WP-2.6).
 - 2 are `in_progress` (WP-2.8 and WP-2.9).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 55 are `resolved` (47 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
+- 58 are `resolved` (50 from Phase 1 and Phase 2 implementation, plus 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`).
 - 13 are `in_progress`.
-- 124 are `open`.
+- 121 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1
@@ -70,7 +70,7 @@ Phase 1 also left these known gaps, which no finding names:
 
 ### Phase 2
 
-Phase 2 has five work packages `implemented`, two `in_progress` and two `not_started`.
+Phase 2 has six work packages `implemented`, two `in_progress` and one `not_started`.
 
 **WP-2.1, effect condition logic, is `implemented`.** Auras now combine their conditions with the game's postfix logic, so OR, NOT and Else work the same way as in effect scripts. Conditions on a unit's live state, such as being in combat, in cover, stealthed or in range, are checked when the aura lands and before each tick.
 
@@ -91,6 +91,14 @@ Phase 2 has five work packages `implemented`, two `in_progress` and two `not_sta
 
 - `AE-D02`, `AE-D08`, `AE-D09`, `AE-D12`, `AE-D14` and `AE-M02` are resolved. A ground effect with no tick interval in its data now ticks once over its whole duration, instead of once a second. The game data has not yet confirmed this.
 - `AE-M09` is `in_progress`. An enemy's cast now shows a warning ring for the whole cast, but only for abilities centered on a point on the ground. Cones and areas around the caster show no warning yet.
+
+**WP-2.5, casting while moving, silence, modal toggles and the focus key, is `implemented`.**
+
+- `AE-M04` is resolved. A cast or channel of an ability marked castable while moving goes on while its user moves or jumps. The player abilities with that mark are Deadly Onslaught, Force Choke, Cascading Debris, Depredating Volts, Artillery Blitz and Force Stasis. An ability that needs a grounded caster is refused while its user is in the air.
+- `AE-M08` is resolved. A silence stops its target from using every ability that is not marked usable while silenced, whatever kind of attack it is. The game's own ability check works this way, so the plan's old "Force and tech only" wording was wrong. Among player abilities, only the Sage's and the Sorcerer's Force Barrier carry the mark. Abilities that share a modal group are toggles, and only one of them is on for a user at a time. Every Guard shares one group, each class's stealth has its own, and mounts and the location markers have theirs.
+- `AE-D15` is resolved. The game's default bindings put Target Self on F1, the four group members on F2 to F5, and Swap Focus and Primary Target on Alt+F. OpenHero now binds Alt+F to swap the focus and primary targets, and leaves F2 free until it has groups.
+- `AC-M04` is `in_progress`. Silence is done. Pacify and disarm effects have not been found in the game data yet.
+- Three rules are inferences. A silence breaks a cast under way, as a stun does. A jump does not break a cast that goes on while moving. Using a modal toggle with a cast bar a second time takes it off at once, with no cast.
 
 **WP-2.6, projectile timing, is `implemented`.** The client keeps a combat event that belongs to a projectile until that projectile collides, and only then plays it. OpenHero now does the same. The sim still lands the damage at its own flight time, so health, threat and the combat log change then. What the player sees of the hit waits for the visual bolt: the target's hit effects, its reaction, its death, the resisted sound and the damage number. The hit's result still goes to the scripts of the use at once, because those scripts can choose their launch by the result.
 
@@ -114,7 +122,7 @@ The Resolve rates come from community sources: 25 points a second while draining
 - `AC-M09` is `in_progress`. Guard is on the tank's ability bar, but there is no tether line between the guard and their ward.
 - `AC-D06`, `AC-D07` and `AC-M10` are `open`. Damage-over-time effects still guess their damage type. Absorb shields still estimate their size from the standard healing table, and healing over time and damage over time do not update when the caster's stats change.
 
-WP-2.5 (casting while moving and stun overrides) and WP-2.7 (stealth and natural cover) are `not_started`.
+WP-2.7 (stealth and natural cover) is `not_started`.
 
 ## Validation Command
 
