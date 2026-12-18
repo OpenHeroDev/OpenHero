@@ -962,6 +962,9 @@ fn run(
     let mut window_start = Instant::now();
     let mut last_dock_poll = Instant::now() - Duration::from_secs(1);
     let mut pending_menubar: Option<crate::menubar::MenubarConfig> = None;
+    // The last menubar layout the game sent. A new root movie starts with
+    // the default menubar, so this is applied again after a root change.
+    let mut last_menubar: Option<crate::menubar::MenubarConfig> = None;
     let mut dialog_state = crate::dialog::DialogState::default();
     let mut queued_cmd: Option<Command> = None;
     let mut global_scale: Option<f64> = None;
@@ -1126,6 +1129,7 @@ fn run(
                     discrete_event = true;
                 }
                 Ok(Command::Menubar(cfg)) => {
+                    last_menubar = Some(cfg.clone());
                     if !hud.apply_menubar(&cfg) {
                         pending_menubar = Some(cfg);
                     } else {
@@ -1178,7 +1182,7 @@ fn run(
                                 hud.set_global_scale(scale);
                             }
                             nameplates_told = false;
-                            pending_menubar = None;
+                            pending_menubar = last_menubar.clone();
                             dialog_state = crate::dialog::DialogState::default();
                             if let Ok(mut d) = prefs_dock.lock() {
                                 *d = crate::PrefsDockState::default();
