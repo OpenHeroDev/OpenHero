@@ -443,6 +443,71 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
 }
 
 #[test]
+fn a_hot_tick_can_critical() {
+    let mut regen = AuraDef::new(ability("t.regen"), 3_000);
+    regen.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 1_000,
+        heal: true,
+        attack: Attack::Force,
+        damage_type: DamageType::Internal,
+        can_crit: true,
+    });
+    let mut apply = AbilityDef::instant(ability("t.apply"), 0, 2_000);
+    apply.on_gcd = false;
+    apply.auras = vec![on_self(regen)];
+    let mut w = world(vec![apply]);
+    {
+        let me = w.unit_mut(ME).unwrap();
+        me.stats.crit = 1_000;
+        me.stats.surge = 500;
+        me.hp = 50_000;
+    }
+    use_(&mut w, ME, "t.apply");
+    let events = run(&mut w, 1_100);
+    let tick = events.iter().find_map(|e| match e {
+        Event::Healed {
+            ability: id,
+            amount,
+            critical,
+            ..
+        } if *id == ability("t.regen") => Some((*amount, *critical)),
+        _ => None,
+    });
+    assert_eq!(tick, Some((1_500, true)));
+}
+
+#[test]
+fn a_channel_state_aura_lasts_only_while_the_channel_runs() {
+    let mut state = AuraDef::new(ability("t.barrier"), 10_000);
+    state.channel_bound = true;
+    state.root = true;
+    state.immune.damage = true;
+    let mut barrier = AbilityDef::instant(ability("t.barrier"), 0, 2_000);
+    barrier.on_gcd = false;
+    barrier.activation = Some(Activation::channel(2_000, 1_000, true));
+    barrier.auras = vec![on_self(state)];
+    let mut w = world(vec![barrier]);
+    use_(&mut w, ME, "t.barrier");
+    assert!(w.auras_on(ME).any(|a| a.def.id == ability("t.barrier")));
+    assert!(w.rooted(ME));
+    // Ticks do not put it on a second time.
+    run(&mut w, 100);
+    assert_eq!(
+        w.auras_on(ME)
+            .filter(|a| a.def.id == ability("t.barrier"))
+            .count(),
+        1
+    );
+    let events = run(&mut w, 2_100);
+    assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.barrier")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::AuraRemoved { who, aura } if *who == ME && *aura == ability("t.barrier")
+    )));
+}
+
+#[test]
 fn runtime_target_condition_recheck() {
     // A bleed whose record asks for the target to be within 5 m.
     let mut bleed = AuraDef::new(ability("t.bleed"), 5_000);

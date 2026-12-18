@@ -40,12 +40,14 @@ pub struct Practice {
     pub rank_percent: [i64; 6],
     /// A scale on every enemy hit, in percent.
     pub npc_damage_percent: i64,
-    /// Energy comes back faster the more is left: at or above
-    /// `energy_steps[0]` percent it returns `energy_rates[0]` a second, at or
-    /// above `energy_steps[1]` percent `energy_rates[1]`, and below that
-    /// `energy_rates[2]`. Whole points out of 100.
-    pub energy_steps: [i64; 2],
-    pub energy_rates: [i64; 3],
+    /// Energy and Energy Cells come back faster the more is left: at or
+    /// above `energy_steps[0]` percent it returns `energy_rates[0]` a second,
+    /// at or above `energy_steps[1]` percent `energy_rates[1]`, at or above
+    /// `energy_steps[2]` percent `energy_rates[2]`, and below that
+    /// `energy_rates[3]`. Whole points out of 100. Heat uses the same four
+    /// rates in reverse order ([verify] the slowest, in `energy_rates[3]`).
+    pub energy_steps: [i64; 3],
+    pub energy_rates: [i64; 4],
 }
 
 impl Default for Practice {
@@ -56,8 +58,10 @@ impl Default for Practice {
             npc_base_health: 40_000,
             rank_percent: [40, 100, 310, 600, 4_000, 4_000],
             npc_damage_percent: 100,
-            energy_steps: [60, 20],
-            energy_rates: [5, 3, 2],
+            // Four tiers: 60% and up at 5 a second, 40..59% at 3, 20..39%
+            // at 2, under 20% at 1 ([verify] the slowest rate).
+            energy_steps: [60, 40, 20],
+            energy_rates: [5, 3, 2, 1],
         }
     }
 }
@@ -76,8 +80,8 @@ impl Practice {
             let name = parts.next().unwrap_or_default();
             let values: Vec<i64> = parts.map_while(|v| v.parse().ok()).collect();
             let wanted = match name {
-                "energy_steps" => 2,
-                "energy_rates" => 3,
+                "energy_steps" => 3,
+                "energy_rates" => 4,
                 _ => 1,
             };
             if values.len() != wanted {
@@ -99,8 +103,10 @@ impl Practice {
                 "elite" => out.rank_percent[rank(NpcRank::Elite)] = value.max(1),
                 "champion" => out.rank_percent[rank(NpcRank::Champion)] = value.max(1),
                 "boss" => out.rank_percent[rank(NpcRank::Boss)] = value.max(1),
-                "energy_steps" => out.energy_steps = [values[0], values[1]],
-                "energy_rates" => out.energy_rates = [values[0], values[1], values[2]],
+                "energy_steps" => out.energy_steps = [values[0], values[1], values[2]],
+                "energy_rates" => {
+                    out.energy_rates = [values[0], values[1], values[2], values[3]]
+                }
                 other => {
                     return Err(format!("line {}: `{other}` is not a setting", index + 1));
                 }
@@ -123,12 +129,27 @@ impl Practice {
         ((points + 2) / 5 * 5).max(5) * 100
     }
 
-    /// A Trooper's energy pool: 100 points, full, refilling by the steps.
+    /// A Smuggler's, Agent's or Trooper's energy pool: 100 points, full,
+    /// refilling by the four steps.
     pub fn energy_pool(&self, now: u64) -> swtor_prep::combat::Pool {
-        let [high, mid] = self.energy_steps;
-        let [fast, middle, slow] = self.energy_rates;
-        swtor_prep::combat::Pool::new(10_000, 10_000, slow * 100, now)
-            .with_steps([(high, fast * 100), (mid, middle * 100)])
+        let [high, mid, low] = self.energy_steps;
+        let [fast, moderate, slow, very_slow] = self.energy_rates;
+        swtor_prep::combat::Pool::new(10_000, 10_000, very_slow * 100, now).with_steps([
+            (high, fast * 100),
+            (mid, moderate * 100),
+            (low, slow * 100),
+        ])
+    }
+
+    /// A Bounty Hunter's Heat: 0 at rest, 100 overheated. Abilities add heat
+    /// and it cools back down, fastest when coolest: 5 a second under 40
+    /// heat, 3 from 40 to 59, 2 from 60 to 79, and the slowest rate from
+    /// 80 up.
+    pub fn heat_pool(&self, now: u64) -> swtor_prep::combat::Pool {
+        let [fast, moderate, slow, very_slow] = self.energy_rates;
+        swtor_prep::combat::Pool::new(0, 10_000, -fast * 100, now)
+            .with_steps([(80, -very_slow * 100), (60, -slow * 100), (40, -moderate * 100)])
+            .inverted()
     }
 }
 
@@ -171,18 +192,41 @@ pub struct ClassKit {
 /// The resource a class's abilities use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resource {
-    /// The Jedi Knight's Focus and the Sith Warrior's Rage. It starts
-    /// empty, attacks build it, and it holds at most 12 points.
+    /// The Jedi Knight's Focus: starts empty, attacks build it, holds at
+    /// most 12 points, and drains away out of combat.
     Focus,
-    /// The Trooper's, Smuggler's and Imperial Agent's energy, and the
-    /// Bounty Hunter's heat, which plays as the same pool turned around. It
-    /// starts full at 100 points and comes back faster the more of it is
-    /// left.
+    /// The Sith Warrior's Rage: as Focus.
+    Rage,
+    /// The Jedi Consular's and Sith Inquisitor's Force: starts full and
+    /// comes back every second. `max` is 600 for the Sage and Sorcerer and
+    /// 100 for the Shadow and Assassin.
+    Force { max: u16 },
+    /// A Smuggler's or Imperial Agent's energy: starts full at 100 points
+    /// and comes back by four tiers, faster the more is left.
     Energy,
-    /// The Jedi Consular's and Sith Inquisitor's Force. It starts full at
-    /// 600 points and comes back at 8 points a second ([verify] both
-    /// numbers against the game).
-    Force,
+    /// A Bounty Hunter's heat: starts at 0, abilities add to it up to 100,
+    /// and it cools down by four tiers, faster the cooler it is.
+    Heat,
+    /// A Trooper's energy cells: 100 points shown as 12 cells, regenerating
+    /// by the same four tiers as energy.
+    Cells,
+}
+
+impl Resource {
+    /// The HUD resource style (`ENERGY_STYLE_*` in the HUD's ActionScript).
+    pub fn energy_style(self) -> f64 {
+        match self {
+            Resource::Force { .. } => 1.0,
+            Resource::Focus => 2.0,
+            Resource::Rage => 3.0,
+            Resource::Energy => 4.0,
+            Resource::Heat => 5.0,
+            // The Trooper cells have four styles (plasma, ion, armor
+            // piercing, normal); which discipline shows which is [verify],
+            // so all four show plasma for now.
+            Resource::Cells => 6.0,
+        }
+    }
 }
 
 impl ClassKit {
@@ -342,49 +386,49 @@ pub const CLASS_KITS: [ClassKit; 16] = [
         class: "trooper",
         advanced: "specialist",
         weapon: Weapon::BlasterRifle,
-        resource: Resource::Energy,
+        resource: Resource::Cells,
     },
     ClassKit {
         class: "trooper",
         advanced: "commando",
         weapon: Weapon::AssaultCannon,
-        resource: Resource::Energy,
+        resource: Resource::Cells,
     },
     ClassKit {
         class: "sith_warrior",
         advanced: "juggernaut",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Focus,
+        resource: Resource::Rage,
     },
     ClassKit {
         class: "sith_warrior",
         advanced: "marauder",
         weapon: Weapon::DualLightsabers,
-        resource: Resource::Focus,
+        resource: Resource::Rage,
     },
     ClassKit {
         class: "bounty_hunter",
         advanced: "powertech",
         weapon: Weapon::BlasterPistol,
-        resource: Resource::Energy,
+        resource: Resource::Heat,
     },
     ClassKit {
         class: "bounty_hunter",
         advanced: "mercenary",
         weapon: Weapon::DualBlasterPistols,
-        resource: Resource::Energy,
+        resource: Resource::Heat,
     },
     ClassKit {
         class: "jedi_consular",
         advanced: "sage",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 600 },
     },
     ClassKit {
         class: "jedi_consular",
         advanced: "shadow",
         weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 100 },
     },
     ClassKit {
         class: "smuggler",
@@ -402,13 +446,13 @@ pub const CLASS_KITS: [ClassKit; 16] = [
         class: "sith_inquisitor",
         advanced: "sorcerer",
         weapon: Weapon::Lightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 600 },
     },
     ClassKit {
         class: "sith_inquisitor",
         advanced: "assassin",
         weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force,
+        resource: Resource::Force { max: 100 },
     },
     ClassKit {
         class: "agent",
@@ -1314,17 +1358,19 @@ mod tests {
     #[test]
     fn the_practice_file_reads_its_settings_and_refuses_a_typo() {
         let p = Practice::parse(
-            "# c\nlevel 50\nplayer_health 9000\nnpc_base_health 1000\nelite 250\nenergy_rates 6 4 1\n",
+            "# c\nlevel 50\nplayer_health 9000\nnpc_base_health 1000\nelite 250\nenergy_steps 60 40 20\nenergy_rates 6 4 3 1\n",
         )
         .unwrap();
         assert_eq!(p.level, 50);
         assert_eq!(p.player_health, 9_000);
         assert_eq!(p.health(NpcRank::Elite), 250_000);
         assert_eq!(p.health(NpcRank::Standard), 100_000);
-        assert_eq!(p.energy_rates, [6, 4, 1]);
+        assert_eq!(p.energy_steps, [60, 40, 20]);
+        assert_eq!(p.energy_rates, [6, 4, 3, 1]);
         assert!(Practice::parse("helth 5\n").is_err());
         assert!(Practice::parse("level many\n").is_err());
         assert!(Practice::parse("energy_steps 60\n").is_err());
+        assert!(Practice::parse("energy_rates 5 3 2\n").is_err());
     }
 
     #[test]
@@ -1430,9 +1476,70 @@ mod tests {
 
     #[test]
     fn a_trooper_starts_with_full_energy() {
-        let pool = Practice::default().energy_pool(0);
+        let mut pool = Practice::default().energy_pool(0);
         assert_eq!((pool.current, pool.max), (10_000, 10_000));
         assert_eq!(pool.rate(), 500);
+        // The four tiers: 60% and up, 40..59%, 20..39%, under 20%.
+        pool.current = 5_000;
+        assert_eq!(pool.rate(), 300);
+        pool.current = 3_000;
+        assert_eq!(pool.rate(), 200);
+        pool.current = 1_000;
+        assert_eq!(pool.rate(), 100);
+    }
+
+    #[test]
+    fn heat_runs_0_to_100_with_4_regen_brackets() {
+        let practice = Practice::default();
+        let mut heat = practice.heat_pool(0);
+        assert_eq!((heat.current, heat.max), (0, 10_000));
+        assert!(heat.inverted);
+        // A 20-heat ability (2,000 hundredths) adds 20 heat.
+        assert!(heat.spend(2_000));
+        assert_eq!(heat.current, 2_000);
+        // Cooling tiers, from under 40 heat to 80 and up.
+        heat.current = 2_000;
+        assert_eq!(heat.rate(), -500);
+        heat.current = 5_000;
+        assert_eq!(heat.rate(), -300);
+        heat.current = 7_000;
+        assert_eq!(heat.rate(), -200);
+        heat.current = 9_000;
+        assert_eq!(heat.rate(), -100);
+        // It cools as time passes, faster at low heat.
+        let mut cool = practice.heat_pool(0);
+        cool.current = 2_000;
+        cool.advance(1_000);
+        assert_eq!(cool.current, 1_500);
+        // At 95 heat, a 10-heat ability would overheat and is refused.
+        heat.current = 9_500;
+        assert!(!heat.can_spend(1_000));
+        assert!(heat.spend(500));
+        assert_eq!(heat.current, 10_000);
+    }
+
+    #[test]
+    fn shadow_assassin_100_force_cap() {
+        let shadow = advanced_kit("jedi_consular", "shadow").resource;
+        let assassin = advanced_kit("sith_inquisitor", "assassin").resource;
+        let sage = advanced_kit("jedi_consular", "sage").resource;
+        let sorcerer = advanced_kit("sith_inquisitor", "sorcerer").resource;
+        assert_eq!(shadow, Resource::Force { max: 100 });
+        assert_eq!(assassin, Resource::Force { max: 100 });
+        assert_eq!(sage, Resource::Force { max: 600 });
+        assert_eq!(sorcerer, Resource::Force { max: 600 });
+        assert_eq!(advanced_kit("jedi_knight", "guardian").resource, Resource::Focus);
+        assert_eq!(advanced_kit("sith_warrior", "marauder").resource, Resource::Rage);
+        assert_eq!(advanced_kit("trooper", "commando").resource, Resource::Cells);
+        assert_eq!(advanced_kit("bounty_hunter", "powertech").resource, Resource::Heat);
+        assert_eq!(advanced_kit("agent", "sniper").resource, Resource::Energy);
+        // The HUD style codes follow the HUD's ENERGY_STYLE_* list.
+        assert_eq!(sage.energy_style(), 1.0);
+        assert_eq!(Resource::Focus.energy_style(), 2.0);
+        assert_eq!(Resource::Rage.energy_style(), 3.0);
+        assert_eq!(Resource::Energy.energy_style(), 4.0);
+        assert_eq!(Resource::Heat.energy_style(), 5.0);
+        assert_eq!(Resource::Cells.energy_style(), 6.0);
     }
 
     #[test]
@@ -1481,7 +1588,10 @@ mod tests {
     #[test]
     fn an_unknown_class_gets_the_jedi_knight() {
         assert_eq!(class_kit("trooper").weapon, Weapon::BlasterRifle);
-        assert_eq!(class_kit("jedi_consular").resource, Resource::Force);
+        assert_eq!(
+            class_kit("jedi_consular").resource,
+            Resource::Force { max: 600 }
+        );
         assert!(class_kit("agent").imperial());
         assert!(!class_kit("smuggler").imperial());
         assert_eq!(advanced_kit("agent", "sniper").advanced, "sniper");

@@ -116,6 +116,17 @@ impl TargetRule {
     }
 }
 
+/// Which of an ability's cost fields pays for it (`ablForceCost`,
+/// `ablEnergyCost`, `ablActionPointCost`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CostSlot {
+    #[default]
+    None,
+    Force,
+    Energy,
+    ActionPoints,
+}
+
 /// Area-of-effect target filter shape (sphere, cone, or ground circle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AoE {
@@ -282,6 +293,8 @@ pub struct AbilityDef {
     pub id: AbilityId,
     /// Hundredths of the caster's resource.
     pub cost: Centi,
+    /// Which of its cost fields pays for it, for the HUD's cost slot.
+    pub cost_slot: CostSlot,
     /// Resource given back when it lands (builders).
     pub builds: Centi,
     pub cooldown: Ms,
@@ -599,6 +612,7 @@ impl AbilityDef {
         AbilityDef {
             id,
             cost: 0,
+            cost_slot: CostSlot::None,
             builds: 0,
             cooldown: 0,
             on_gcd: true,
@@ -1394,7 +1408,7 @@ impl World {
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
         for u in &mut self.units {
-            u.resource.advance(now);
+            u.resource.advance_paced(now, u.pace);
             if u.caster.activating.is_some() {
                 fired.extend(u.caster.advance(now));
             }
@@ -1678,27 +1692,13 @@ impl World {
                 continue;
             }
             if inst.is_heal {
-                let amount = self.aura_scaled_heal(inst.source, inst.target, inst.tick_amount);
-                let (before, after) = {
-                    let u = self.unit_mut(inst.target).unwrap();
-                    let before = u.hp;
-                    u.hp = (u.hp + amount).min(u.max_hp);
-                    (before, u.hp)
-                };
-                self.events.push(Event::Healed {
-                    by: inst.source,
-                    on: inst.target,
-                    ability: inst.ability,
-                    amount: after - before,
-                    critical: false,
-                });
-                self.record_heal_threat(inst.source, after - before);
-                self.after_heal(
+                self.periodic_heal(
                     inst.source,
                     inst.target,
                     inst.ability,
-                    after - before,
-                    false,
+                    inst.tick_amount,
+                    inst.attack,
+                    inst.can_crit,
                 );
             } else {
                 self.periodic_hit(inst);
@@ -1802,22 +1802,14 @@ impl World {
                 continue;
             }
             if zone.is_heal {
-                let amount = self.aura_scaled_heal(zone.source, t, zone.tick_amount);
-                let (before, after) = {
-                    let u = self.unit_mut(t).unwrap();
-                    let before = u.hp;
-                    u.hp = (u.hp + amount).min(u.max_hp);
-                    (before, u.hp)
-                };
-                self.events.push(Event::Healed {
-                    by: zone.source,
-                    on: t,
-                    ability: zone.ability,
-                    amount: after - before,
-                    critical: false,
-                });
-                self.record_heal_threat(zone.source, after - before);
-                self.after_heal(zone.source, t, zone.ability, after - before, false);
+                self.periodic_heal(
+                    zone.source,
+                    t,
+                    zone.ability,
+                    zone.tick_amount,
+                    zone.attack,
+                    zone.can_crit,
+                );
             } else {
                 self.periodic_hit(PeriodicInstance {
                     ability: zone.ability,
@@ -1838,6 +1830,46 @@ impl World {
         if targets.capacity() >= self.scratch.aoe_targets.capacity() {
             self.scratch.aoe_targets = targets;
         }
+    }
+
+    /// One tick of healing over time: the tick's own amount, the caster's
+    /// healing bonuses, and the caster's critical roll when the tick can
+    /// critical (a critical tick adds the caster's surge).
+    fn periodic_heal(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        ability: AbilityId,
+        tick_amount: Centi,
+        attack: Attack,
+        can_crit: bool,
+    ) {
+        let mut amount = self.aura_scaled_heal(source, target, tick_amount);
+        let mut critical = false;
+        if can_crit {
+            let stats = self.effective_stats(source, attack);
+            if self.rng.chance(stats.crit.max(0)) {
+                critical = true;
+                amount = amount * (1_000 + i64::from(stats.surge)) / 1_000;
+            }
+        }
+        let (before, after) = {
+            let Some(u) = self.unit_mut(target) else {
+                return;
+            };
+            let before = u.hp;
+            u.hp = (u.hp + amount).min(u.max_hp);
+            (before, u.hp)
+        };
+        self.events.push(Event::Healed {
+            by: source,
+            on: target,
+            ability,
+            amount: after - before,
+            critical,
+        });
+        self.record_heal_threat(source, after - before);
+        self.after_heal(source, target, ability, after - before, critical);
     }
 
     /// One tick of damage over time (or a proc's strike): resolved as a
@@ -2247,7 +2279,7 @@ impl World {
         if def.charges.is_some_and(|(_, max, _)| max > 1) && self.charges_held(who, idx).0 == 0 {
             return Err(Refusal::Cooling);
         }
-        if u.resource.current < self.cost_of(who, def) {
+        if !u.resource.can_spend(self.cost_of(who, def)) {
             return Err(Refusal::Cost);
         }
         Ok(())
@@ -2657,6 +2689,11 @@ impl World {
                 ability,
                 until: now + g.ms,
             });
+        }
+        if matches!(def.activation, Some(Activation::Channel { .. })) {
+            for u in def.auras.iter().filter(|u| u.aura.channel_bound && u.on_self) {
+                self.apply_aura(who, who, &u.aura);
+            }
         }
         if def.activation.is_none() && !toggled_off {
             self.launch(who, &def, target, ground_cm);
@@ -3332,8 +3369,14 @@ impl World {
             u.resource.gain(builds)
         }
         // Its buffs on its user go on whatever it strikes; those for its
-        // group, companion or master go to them.
-        for u in def.auras.iter().filter(|u| u.on_self || u.whom.is_some()) {
+        // group, companion or master go to them. A channel's own state
+        // went on when the channel started and is not put on again by
+        // each tick.
+        for u in def
+            .auras
+            .iter()
+            .filter(|u| !u.aura.channel_bound && (u.on_self || u.whom.is_some()))
+        {
             match u.whom {
                 Some(w) => {
                     for to in self.reach(by, by, w, target) {

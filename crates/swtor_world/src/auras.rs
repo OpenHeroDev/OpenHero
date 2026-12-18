@@ -522,6 +522,25 @@ pub fn holds_on(r: &EffectRecord) -> bool {
         })
 }
 
+/// A channel's own state record: the passive, lasting-free record of an
+/// ability that channels, when it puts its state on its user for the
+/// channel's length (Force Barrier's root and damage immunity,
+/// Telekinetic Throw's tags). Unlike `holds_on`, it ends with the channel.
+pub fn channel_state(a: &Ability, r: &EffectRecord) -> bool {
+    a.numbers.channeling_seconds.unwrap_or(0.0) > 0.0
+        && r.passive
+        && !r.lasts()
+        && r.actions().any(|(s, x)| {
+            s.triggers.is_empty()
+                && matches!(
+                    x.kind,
+                    known::ACTION_STAT_MODIFIER
+                        | effect::ACTION_GRANT_IMMUNITY
+                        | effect::ACTION_IMMOBILIZE
+                )
+        })
+}
+
 /// How an ability's strike flies (`effAction_InvokeProjectile`): in a set
 /// time (`TimedProjectile`, `TravelTime`) or at its speed (`TravelSpeed`,
 /// in units of 10 m a second, as ranges are).
@@ -611,7 +630,8 @@ impl Walk<'_> {
             && r.subs
                 .first()
                 .is_some_and(|s| s.filters.contains(&effect::FILTER_CASTER));
-        if r.lasts() || holds_on(r) {
+        let channel = self.records[i].0 == 1 && channel_state(self.ability, r);
+        if r.lasts() || holds_on(r) || channel {
             if seen.insert(i) {
                 let on_self = caster_mark || self.on_self(r, to_caster);
                 out.auras.push((i, on_self));
@@ -1497,6 +1517,10 @@ impl Build<'_> {
         };
         let standard_healing = tables.at(Kind::Healing, key, level).unwrap_or(0) as f32;
         let sub_gates = gates_with(&r.subs, &a.known_abilities, Some(a));
+        // Which damage types (1 Kinetic, 2 Energy, 3 Elemental, 4 Internal)
+        // its `GrantImmunity` actions cover: all four make it immune to
+        // all damage (Force Barrier).
+        let mut immune_damage_types = [false; 4];
         for (s, gate) in r.subs.iter().zip(&sub_gates) {
             if matches!(gate, Gate::Never) {
                 continue;
@@ -1664,6 +1688,11 @@ impl Build<'_> {
                     effect::ACTION_REMOVE_EFFECT if on_damage => def.breaks_on_damage = true,
                     effect::ACTION_GRANT_IMMUNITY if immediate(&s.triggers) => {
                         def.immune_tags.extend(action.tags.iter().copied());
+                        for kind in action.int_lists.iter().flat_map(|(_, list)| list.iter()) {
+                            if (1..=4).contains(kind) {
+                                immune_damage_types[*kind as usize - 1] = true;
+                            }
+                        }
                     }
                     effect::ACTION_MODIFY_META_STAT if immediate(&s.triggers) => {
                         if let Some(m) = meta_of(action) {
@@ -1685,6 +1714,7 @@ impl Build<'_> {
                                 players: true,
                                 range: GUARD_RANGE_CM,
                             });
+                            def.out_of_range = out_of_range_record(a, r, GUARD_RANGE_CM);
                         }
                     }
                     // Saber Reflect: attacks of the kinds it lists come back.
@@ -1724,8 +1754,48 @@ impl Build<'_> {
                 def.runtime.push(check.clone());
             }
         }
+        if immune_damage_types.iter().all(|d| *d) {
+            def.immune.damage = true;
+        }
         def
     }
+}
+
+/// The record an ability's aura calls to show it out of range (`Guard`'s
+/// "Out of range." record): a lasting record with an icon whose gate asks
+/// the aura's source to be farther than `range_cm` from the wearer. The
+/// game marks such a record hidden (`IsHidden` on its duration), as it does
+/// the look records, so a hidden record with an icon can be the one.
+fn out_of_range_record(a: &Ability, r: &EffectRecord, range_cm: i32) -> Option<play::AbilityId> {
+    for (s, action) in r.actions() {
+        if action.kind != known::ACTION_CALL_EFFECT {
+            continue;
+        }
+        let Some(c) = Call::of(s, action) else { continue };
+        let Some((_, name, cr)) = a.effect_records.iter().find(|(n, _, _)| *n == c.effect) else {
+            continue;
+        };
+        if cr.icon.is_none() {
+            continue;
+        }
+        let Some(checks) = record_gate_checks(cr, &a.known_abilities, Some(a)) else {
+            continue;
+        };
+        let away = checks.iter().any(|c| {
+            matches!(
+                c,
+                Check::InRange {
+                    min_cm: Some(min),
+                    negated: false,
+                    ..
+                } if *min > range_cm
+            )
+        });
+        if away {
+            return Some(play::rotation::ability(name));
+        }
+    }
+    None
 }
 
 /// Every aura an ability leaves, ready for `sim::AbilityDef::auras`.
@@ -1737,6 +1807,14 @@ pub fn uses(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Vec<Au
         .map(|&(i, on_self)| {
             let (_, name, r) = &a.effect_records[i];
             let mut aura = aura_def(a, name, r, on_self, tables, keys, caster);
+            if channel_state(a, r) {
+                aura.channel_bound = true;
+                if aura.duration == 0 {
+                    aura.duration = (a.numbers.channeling_seconds.unwrap_or(0.0) * 1000.0)
+                        .round()
+                        .max(0.0) as u64;
+                }
+            }
             for (_, checks) in p.requires.iter().filter(|(j, _)| *j == i) {
                 for c in checks {
                     if !aura.requires.contains(c) {
@@ -3063,6 +3141,121 @@ mod tests {
         let armor = build(&[1], 2.0);
         assert!(!armor.force_tech);
         assert_eq!(armor.amount, 200_000, "2 x 1,000 bonus healing, in hundredths");
+    }
+
+    /// A channel's state record (Force Barrier): its record 1 is a passive
+    /// with no duration. It becomes a channel-bound aura: root, immunity
+    /// to all four damage types and the dispel it does at once.
+    #[test]
+    fn a_channels_state_record_is_bound_to_the_channel() {
+        let mut a = bare("abl.test.barrier");
+        a.numbers.target_rule = Some(0);
+        a.numbers.max_range_metres = Some(0.0);
+        a.numbers.channeling_seconds = Some(10.0);
+        let immune = |list: Vec<i64>, tags: Vec<i64>| Action {
+            kind: effect::ACTION_GRANT_IMMUNITY,
+            tags,
+            int_lists: vec![(1, list)],
+            ..Action::default()
+        };
+        let mut state = EffectRecord {
+            passive: true,
+            hidden: false,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            tick_ms: Some(1_000),
+            subs: vec![
+                sub(vec![], vec![]),
+                sub(
+                    vec![],
+                    vec![
+                        action(effect::ACTION_IMMOBILIZE, vec![], vec![]),
+                        immune(vec![1], vec![]),
+                        immune(vec![2], vec![]),
+                        immune(vec![3], vec![]),
+                        immune(vec![4], vec![]),
+                        immune(vec![5], vec![77]),
+                    ],
+                ),
+            ],
+            ..EffectRecord::default()
+        };
+        state.charges = Some((1, 4));
+        a.effect_records = vec![(1, "abl.test.barrier/1/1".into(), state)];
+        assert!(channel_state(&a, &a.effect_records[0].2));
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(u.len(), 1);
+        let aura = &u[0].aura;
+        assert!(aura.channel_bound && u[0].on_self);
+        assert_eq!(aura.duration, 10_000);
+        assert!(aura.root);
+        assert!(aura.immune.damage);
+        assert_eq!(aura.immune_tags, vec![77]);
+        assert_eq!(aura.charges, Some((1, 4)));
+        // Not channeling: the same record is not picked up.
+        a.numbers.channeling_seconds = None;
+        assert!(plan(&a).auras.is_empty());
+    }
+
+    /// Guard's out-of-range record: the ward aura holds its redirect and
+    /// names the visible record its tick calls to show it out of range.
+    #[test]
+    fn guard_names_its_out_of_range_record() {
+        let mut a = bare("abl.test.guard");
+        let away = |min: f32| Condition {
+            kind: effect::COND_IN_RANGE,
+            min: Some(min),
+            max: Some(75.0),
+            range_type: Some(1),
+            ..Condition::default()
+        };
+        // The game marks its duration hidden, as the dump of Guard shows.
+        let out = EffectRecord {
+            duration_ms: Some(3_000),
+            hidden: true,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            icon: Some("guard_desat".into()),
+            subs: vec![sub(vec![away(1.61)], vec![])],
+            ..EffectRecord::default()
+        };
+        let near = EffectRecord {
+            duration_ms: Some(3_000),
+            hidden: true,
+            icon: Some("guard".into()),
+            subs: vec![sub(vec![away(0.0)], vec![])],
+            ..EffectRecord::default()
+        };
+        let mut call_tick = sub(vec![], vec![call(5, effect::ACTOR_TARGET), call(6, effect::ACTOR_TARGET)]);
+        call_tick.triggers = vec![effect::TRIGGER_ON_TICK, effect::TRIGGER_ON_APPLY];
+        let protect = EffectRecord {
+            passive: true,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            tick_ms: Some(3_000),
+            subs: vec![
+                sub(vec![], vec![]),
+                sub(
+                    vec![],
+                    vec![action(
+                        effect::ACTION_REDIRECT_DAMAGE,
+                        vec![],
+                        vec![(effect::P_AMOUNT_PERCENT, 0.5)],
+                    )],
+                ),
+                call_tick,
+            ],
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![
+            (1, "abl.test.guard/1/1".into(), protect),
+            (5, "abl.test.guard/1/5".into(), out),
+            (6, "abl.test.guard/1/6".into(), near),
+        ];
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        assert_eq!(u.len(), 1);
+        assert!(u[0].aura.redirect.is_some());
+        assert_eq!(
+            u[0].aura.out_of_range,
+            Some(play::rotation::ability("abl.test.guard/1/5"))
+        );
     }
 
 }

@@ -173,6 +173,14 @@ pub struct AuraDef {
     /// A share of the damage its wearer takes goes to whoever put it on
     /// (`effAction_RedirectDamage`: Guard).
     pub redirect: Option<Redirect>,
+    /// The record of the same ability whose icon and description show
+    /// while the wearer is out of the redirect's range (`Guard`'s
+    /// "Out of range." record, `guard_desat`).
+    pub out_of_range: Option<AbilityId>,
+    /// This aura is a channel's own state: it lasts while its wearer is
+    /// activating the ability it came from (`from`), and comes off when
+    /// the channel ends.
+    pub channel_bound: bool,
     /// Attacks on its wearer come back at the attacker
     /// (`effAction_ReflectDamage`: Saber Reflect).
     pub reflect: Option<Reflect>,
@@ -628,6 +636,8 @@ impl AuraDef {
             requires: vec![],
             runtime: vec![],
             redirect: None,
+            out_of_range: None,
+            channel_bound: false,
             reflect: None,
             conditional: vec![],
             ignore_alacrity: false,
@@ -1180,8 +1190,47 @@ impl World {
         out
     }
 
+    /// Ends the channel state auras whose wearer is no longer activating
+    /// the ability they came from.
+    fn end_channel_auras(&mut self, now: Ms) {
+        if !self.auras.iter().any(|a| a.def.channel_bound) {
+            return;
+        }
+        let units = &self.units;
+        let abilities = &self.abilities;
+        for a in &mut self.auras {
+            if !a.def.channel_bound || a.ends <= now {
+                continue;
+            }
+            let still = units
+                .iter()
+                .find(|u| u.id == a.target)
+                .is_some_and(|u| {
+                    u.caster.activating.is_some_and(|c| {
+                        abilities
+                            .get(c.ability as usize)
+                            .is_some_and(|d| d.id == a.def.from)
+                    })
+                });
+            if !still {
+                a.ends = now;
+                a.cut = true;
+            }
+        }
+    }
+
+    /// Whether the source of `a` is alive and within `range` cm of its
+    /// wearer, as its redirect (Guard) reads the distance.
+    pub fn aura_in_range(&self, a: &Aura, range: i32) -> bool {
+        let (Some(s), Some(t)) = (self.unit(a.source), self.unit(a.target)) else {
+            return false;
+        };
+        s.alive() && crate::dist2(s.position, t.position) <= i64::from(range).pow(2)
+    }
+
     /// Damage and healing over time, then the auras that ran out.
     pub(crate) fn tick_auras(&mut self, now: Ms) {
+        self.end_channel_auras(now);
         // Resolve drains at 25/s while not full; a full bar holds its 5 s
         // grace, then its white bar drains at 100/s.
         for u in &mut self.units {

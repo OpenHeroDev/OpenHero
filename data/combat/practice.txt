@@ -38,8 +38,10 @@ boss 4000
 # hard while the enemies' damage is still being settled.
 npc_damage_percent 100
 
-# A Trooper's energy, out of 100, comes back faster the more of it is left.
-# At or above the first step it returns the first rate each second, at or
-# above the second step the second rate, and below that the third rate.
-energy_steps 60 20
-energy_rates 5 3 2
+# Energy and Energy Cells, out of 100, come back faster the more is left.
+# At or above the first step they return the first rate each second, at or
+# above the second step the second, at or above the third step the third,
+# and below that the fourth. Heat cools faster the cooler it is, with the
+# same four rates in reverse (steps at 80, 60 and 40 heat).
+energy_steps 60 40 20
+energy_rates 5 3 2 1

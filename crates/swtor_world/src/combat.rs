@@ -884,6 +884,12 @@ pub fn definition(
     def.cost = a
         .cost()
         .map_or(0, |(_, amount)| (amount.max(0.0) * 100.0).round() as Centi);
+    def.cost_slot = match a.cost() {
+        Some(("Force", _)) => sim::CostSlot::Force,
+        Some(("energy", _)) => sim::CostSlot::Energy,
+        Some(("action points", _)) => sim::CostSlot::ActionPoints,
+        _ => sim::CostSlot::None,
+    };
     def.on_gcd = shape.on_gcd;
     def.activation = shape.activation;
     def.stun = a.controls.stun_ms.map_or(0, u64::from);

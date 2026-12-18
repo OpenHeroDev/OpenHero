@@ -3820,22 +3820,32 @@ pub(crate) fn arm_player(
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.dual_wielding = class.weapon.dual_wielding();
         me.hp = me.max_hp;
-        // A Knight's Focus starts empty and is built by attacks, up to 12.
-        // A Trooper's energy starts full at 100 and comes back faster the
-        // more of it is left. A Consular's Force starts full at 600 and
-        // comes back at 8 a second. The pools count hundredths.
+        // Focus and Rage start empty and are built by attacks, up to 12,
+        // and drain out of combat. Energy (Smuggler, Agent) and the
+        // Trooper's cells start full at 100 and come back by four tiers. A
+        // Consular's or Inquisitor's Force starts full: 600 for the Sage
+        // and Sorcerer at 8 a second, 100 for the Shadow and Assassin at
+        // 10 a second ([verify] the 10). A Bounty Hunter's Heat starts at
+        // 0 and counts up to 100. The pools count hundredths.
         me.resource = match class.resource {
-            swtor_world::arsenal::Resource::Focus => {
+            swtor_world::arsenal::Resource::Focus
+            | swtor_world::arsenal::Resource::Rage => {
                 swtor_prep::combat::Pool::new(0, 1_200, 0, now)
             }
-            swtor_world::arsenal::Resource::Energy => armory.practice.energy_pool(now),
-            swtor_world::arsenal::Resource::Force => {
-                swtor_prep::combat::Pool::new(60_000, 60_000, 800, now)
+            swtor_world::arsenal::Resource::Force { max } => {
+                let per_second = if max >= 600 { 800 } else { 1_000 };
+                let max_centi = i64::from(max) * 100;
+                swtor_prep::combat::Pool::new(max_centi, max_centi, per_second, now)
             }
+            swtor_world::arsenal::Resource::Energy
+            | swtor_world::arsenal::Resource::Cells => armory.practice.energy_pool(now),
+            swtor_world::arsenal::Resource::Heat => armory.practice.heat_pool(now),
         };
         // Focus and Rage drain away out of combat; the other pools refill.
         me.out_of_combat_drain = match class.resource {
-            swtor_world::arsenal::Resource::Focus => sim::tuning::OUT_OF_COMBAT_FOCUS_DRAIN,
+            swtor_world::arsenal::Resource::Focus | swtor_world::arsenal::Resource::Rage => {
+                sim::tuning::OUT_OF_COMBAT_FOCUS_DRAIN
+            }
             _ => 0,
         };
     }
