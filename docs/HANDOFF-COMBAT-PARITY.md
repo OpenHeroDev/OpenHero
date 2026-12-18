@@ -1,6 +1,6 @@
 # Handoff: combat parity, Phase 2
 
-This note records where the combat parity work stood on 16 December 2026.
+This note records where the combat parity work stood on 17 December 2026.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
 section is `docs/combat-parity-plan/README.md`. This note says what the
 last session did, what it inferred, and what the next session should pick
@@ -10,11 +10,11 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1, WP-2.2, WP-2.3 and WP-2.4 are implemented. WP-2.8
-  and WP-2.9 are in progress. WP-2.5, WP-2.6 and WP-2.7 are not started.
+- In Phase 2, WP-2.1, WP-2.2, WP-2.3, WP-2.4 and WP-2.6 are implemented.
+  WP-2.8 and WP-2.9 are in progress. WP-2.5 and WP-2.7 are not started.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 54 are resolved, 13 are in progress, 125
+- Of the 229 in-scope findings, 55 are resolved, 13 are in progress, 124
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -125,6 +125,73 @@ These changes were merged into `main` from the `combat-p2/exec` branch.
   sim, and used against a target. The traced hit times, pushback, cover
   and shared cooldowns matched the rules above.
 
+## WP-2.6: projectile timing
+
+These changes are on the `combat-p2/exec` branch.
+
+### The client's rule
+
+- The client's event script keeps every combat event that names a
+  projectile's transaction. When the projectile is in flight, the event is
+  attached to it and plays when the projectile collides. When the event
+  arrives before its projectile launches, it waits for the launch.
+- Each waiting event also has a deadline, and a 1-second timer plays any
+  event past its deadline. The length of that deadline is a constant in the
+  script's data section, which the decompiled script does not show.
+- The server's travel time reaches the visual effects through the
+  `ServerTravelTime` script binding, so the effects can match it.
+
+### What OpenHero does now
+
+- The sim still lands a projectile's damage at its own flight time.
+  Health, threat, the combat log and the chat's combat lines change then.
+- `viewer_bodies::held_hits` holds what the player sees of a landing
+  whose ability has a sim flight or launches a projectile from its
+  scripts. That is the target's hit scripts, its reaction, a death the
+  landing caused, the resisted sound and the damage numbers.
+- The landing's result goes to the use's scripts at once, through a cue
+  that carries only the result (`HitPart::Result`). The client knows the
+  result before launch, and some launch steps choose by it.
+- A held landing is released when a projectile of the same caster and
+  ability lands on one of its targets, oldest landing first. It is also
+  released when nothing is coming: no projectile in flight, and no use of
+  that ability still waiting to launch one.
+- A released reaction plays at once, because the bolt has already reached
+  the body.
+- The flytext's own wait for the bolt is removed. It now shows held
+  landings when they are released.
+- When the sim clock goes back, as on an area load, every held landing is
+  dropped.
+
+### Inferences to confirm
+
+- A landing whose projectile never launches is shown after 6 seconds. This
+  is the client's longest flight of 5 seconds plus the 1 second it keeps a
+  constant-time projectile. The client's own deadline was not found.
+- A bolt that lands before the sim's hit waits 2 seconds for that hit.
+- OpenHero's fight has no transaction numbers, so landings are matched to
+  bolts by caster, ability and target. A channel whose script fires more
+  bolts than the sim lands ticks can release a later tick early.
+
+### Known gaps left by WP-2.6
+
+- The sim works out a hit's result when it lands, not when the ability is
+  used. The use's scripts therefore get the result late when the sim's
+  flight is slower than the visual bolt.
+- The visual bolt does not read the sim's travel time. The
+  `ServerTravelTime` binding still sets only durations named after it.
+
+### How it was checked
+
+- The new `held_hits` tests cover holding, release on collision and on
+  timeout, a bolt that lands first, a bolt at another target, oldest-first
+  release, the 6-second limit and a rewound sim clock.
+- `flight_impact_matches_oracle_transaction` runs a real sim flight of
+  300 ms against an oracle bolt of 0.5 seconds. The hit shows on the step
+  the bolt collides, after the sim has landed it.
+- The unit tests for `sim`, `viewer_bodies` and `openhero` pass.
+- It has not been run in the game yet.
+
 ## The probes
 
 `crates/cli/examples/combat_flags_probe.rs` reads the combat flags from the
@@ -146,13 +213,6 @@ maps count against the limit.
 Each remaining Phase 2 package has a worktree on its own branch. The
 branches still point at the commit before WP-2.3, so rebase each onto
 `main` before starting.
-
-### WP-2.6: projectile timing (worktree `OpenHero-p2-exec`)
-
-- `AE-D13` is open. The client's projectile timing and the sim's flights
-  are worked out separately, so a bolt's visual arrival and its hit can
-  disagree. The sim's flight should be the authority. WP-2.3 was this
-  package's only dependency.
 
 ### WP-2.5: casting while moving and stun overrides (worktree `OpenHero-p2-cc`)
 
