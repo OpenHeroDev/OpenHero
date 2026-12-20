@@ -221,13 +221,17 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
     // Resources every run keeps that the area filled: emptied, not taken.
     world.insert_resource(viewer::AreaStages(Vec::new()));
     // What the area added to the main camera (its fog, sky, depth of
-    // field) goes too; the camera itself stays.
+    // field) goes too; the camera itself stays. The components the Graphics
+    // settings put on the camera stay as well, because they belong to the
+    // settings, not to the area. Taking DLSS's motion vector prepass away
+    // here crashed the renderer on the next frame.
+    let settings_owned = crate::graphics::settings_camera_components(world);
     if let Some(camera) = main_camera(world) {
         let added: Vec<ComponentId> = world
             .inspect_entity(camera)
             .map(|i| {
                 i.map(|c| c.id())
-                    .filter(|id| !base.camera.contains(id))
+                    .filter(|id| !base.camera.contains(id) && !settings_owned.contains(id))
                     .collect()
             })
             .unwrap_or_default();

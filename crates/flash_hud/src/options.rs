@@ -101,6 +101,14 @@ pub struct GraphicsOptions {
     pub grass_quality: String,
     pub grass_distance: f64,
     pub colorblind: String,
+    /// The upscaler's name, such as "FSR 1.0".
+    pub upscaler: String,
+    /// The upscaling quality mode's name, such as "Quality".
+    pub upscale_quality: String,
+    /// Sharpening after upscaling, 0 to 1.
+    pub upscale_sharpness: f64,
+    /// True when this graphics card can run DLSS.
+    pub dlss_available: bool,
 }
 
 impl Default for GraphicsOptions {
@@ -123,6 +131,10 @@ impl Default for GraphicsOptions {
             grass_quality: "High".to_string(),
             grass_distance: 50.0,
             colorblind: "Off".to_string(),
+            upscaler: "Off".to_string(),
+            upscale_quality: "Quality".to_string(),
+            upscale_sharpness: f64::from(input::options::DEFAULT_UPSCALE_SHARPNESS),
+            dlss_available: false,
         }
     }
 }
@@ -274,6 +286,36 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "High",
             &g.anti_aliasing,
             &input::options::ANTI_ALIASING,
+        ),
+        record_enum(
+            "openhero_upscaler",
+            "Upscaler",
+            if g.dlss_available {
+                "Draws the 3D world at a lower resolution and upscales it to the window, which raises the frame rate. FSR 1.0 is AMD's upscaler and runs on any graphics card. DLSS is NVIDIA's upscaler and also anti-aliases, so the Anti Aliasing option does nothing while DLSS is on. The interface is always drawn at full resolution."
+            } else {
+                "Draws the 3D world at a lower resolution and upscales it to the window, which raises the frame rate. FSR 1.0 is AMD's upscaler and runs on any graphics card. DLSS is NVIDIA's upscaler and needs an NVIDIA RTX graphics card with the Vulkan renderer on Linux. This computer cannot run DLSS, so choosing it uses FSR 1.0 instead. The interface is always drawn at full resolution."
+            },
+            "Off",
+            &g.upscaler,
+            &input::options::UPSCALERS,
+        ),
+        record_enum(
+            "openhero_upscale_quality",
+            "Upscaling Quality",
+            "Sets the resolution the upscaler draws the 3D world at. Native draws at 100% of the window's width and height, Quality at 67%, Balanced at 59%, Performance at 50% and Ultra Performance at 33%. A lower resolution runs faster but looks softer. At Native, DLSS only anti-aliases and FSR 1.0 only sharpens.",
+            "Quality",
+            &g.upscale_quality,
+            &input::options::UPSCALE_QUALITY.map(|(n, _)| n),
+        ),
+        record_float(
+            "openhero_upscale_sharpness",
+            "Upscaling Sharpness",
+            "Sets how strongly the picture is sharpened after upscaling, from 0 (no sharpening) to 1. It applies only while an upscaler is on.",
+            f64::from(input::options::DEFAULT_UPSCALE_SHARPNESS),
+            g.upscale_sharpness,
+            0.0,
+            1.0,
+            0.05,
         ),
         record_enum(
             "openhero_anisotropy",

@@ -679,7 +679,7 @@ fn swtor_contact_shadow(
         if uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 {
             continue;
         }
-        let sample_frag_xy = view_bindings::view.viewport.xy + uv * view_bindings::view.viewport.zw;
+        let sample_frag_xy = view_bindings::view.main_pass_viewport.xy + uv * view_bindings::view.main_pass_viewport.zw;
         let scene_ndc = prepass_depth(vec4<f32>(sample_frag_xy, 0.0, 1.0), 0u);
         let scene_z = depth_ndc_to_view_z(scene_ndc);
         let ray_z = depth_ndc_to_view_z(ndc.z);

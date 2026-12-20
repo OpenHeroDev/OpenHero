@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 19] = [
+const IDS: [&str; 22] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -33,6 +33,9 @@ const IDS: [&str; 19] = [
     "openhero_grass_quality",
     "openhero_grass_distance",
     "openhero_colorblind",
+    "openhero_upscaler",
+    "openhero_upscale_quality",
+    "openhero_upscale_sharpness",
 ];
 
 pub(super) fn is_graphics_option(id: &str) -> bool {
@@ -107,10 +110,33 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma and the colour-blind filter are not part of any preset.
-    let preset_owned = !matches!(id, "openhero_gamma" | "openhero_colorblind");
+    // Gamma, the colour-blind filter and the upscaler options are not part
+    // of any preset.
+    let preset_owned = !matches!(
+        id,
+        "openhero_gamma"
+            | "openhero_colorblind"
+            | "openhero_upscaler"
+            | "openhero_upscale_quality"
+            | "openhero_upscale_sharpness"
+    );
     let g = &mut gp.graphics;
     match id {
+        "openhero_upscaler" => {
+            if let Some(i) = o::index_of(&o::UPSCALERS, val) {
+                g.upscaler = i;
+            }
+        }
+        "openhero_upscale_quality" => {
+            if let Some(i) = o::index_of(&o::UPSCALE_QUALITY.map(|(n, _)| n), val) {
+                g.upscale_quality = i;
+            }
+        }
+        "openhero_upscale_sharpness" => {
+            if let Some(v) = number(val) {
+                g.upscale_sharpness = v.clamp(0.0, 1.0);
+            }
+        }
         "openhero_gamma" => {
             if let Some(v) = number(val) {
                 g.gamma = v.clamp(o::GAMMA_MIN, o::GAMMA_MAX);
@@ -224,6 +250,15 @@ mod tests {
         // Gamma is not part of a preset.
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_gamma", "1.2");
+        assert_eq!(gp.graphics.preset_name(), "High");
+        // Nor are the upscaler options.
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_upscaler", "DLSS");
+        apply_play(&mut gp, "openhero_upscale_quality", "Performance");
+        apply_play(&mut gp, "openhero_upscale_sharpness", "0.8");
+        assert_eq!(gp.graphics.upscaler, o::UPSCALER_DLSS);
+        assert_eq!(gp.graphics.upscale_quality_name(), "Performance");
+        assert!((gp.graphics.upscale_sharpness - 0.8).abs() < 1e-6);
         assert_eq!(gp.graphics.preset_name(), "High");
     }
 

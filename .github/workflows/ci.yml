@@ -26,7 +26,15 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Linux libraries (window, input, gamepads)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev clang libvulkan-dev
+      # DLSS upscaling needs NVIDIA's DLSS SDK to build on Linux (see
+      # scripts/fetch-dlss-sdk.sh). Its environment variable wins over the
+      # path in .cargo/config.toml.
+      - name: NVIDIA DLSS SDK
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 -b v310.5.3 https://github.com/NVIDIA/DLSS.git "$RUNNER_TEMP/DLSS"
+          echo "DLSS_SDK=$RUNNER_TEMP/DLSS" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --locked
@@ -39,7 +47,15 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Linux libraries (window, input, gamepads)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev clang libvulkan-dev
+      # DLSS upscaling needs NVIDIA's DLSS SDK to build on Linux (see
+      # scripts/fetch-dlss-sdk.sh). Its environment variable wins over the
+      # path in .cargo/config.toml.
+      - name: NVIDIA DLSS SDK
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 -b v310.5.3 https://github.com/NVIDIA/DLSS.git "$RUNNER_TEMP/DLSS"
+          echo "DLSS_SDK=$RUNNER_TEMP/DLSS" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check

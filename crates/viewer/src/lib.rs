@@ -18,6 +18,7 @@ pub mod display;
 pub mod drawn;
 pub mod eye;
 pub mod force_ghost;
+pub mod fsr;
 pub mod garment;
 pub mod garment_scrolling;
 pub mod glass;

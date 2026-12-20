@@ -1,18 +1,230 @@
 //! Applies the Graphics page's renderer settings every frame: bloom, gamma,
-//! the colour-blind filter, anti-aliasing, the texture anisotropy cap, the
-//! prop view distance, and turning every shadow off.
+//! the colour-blind filter, anti-aliasing, the upscaler, the texture
+//! anisotropy cap, the prop view distance, and turning every shadow off.
 //!
 //! The shadow map size, cascades and distance are applied by
 //! `scene_setup::sync_shadow_settings`, grass by `grass::stream`, and the
 //! window settings by `viewer::display`.
 
+use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+#[cfg(target_os = "linux")]
+use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode};
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::prelude::*;
+use bevy::render::camera::MipBias;
+use input::options::{Graphics, UPSCALER_DLSS, UPSCALER_FSR};
 use viewer::MainCamera;
 use viewer::colorcube::{ColorblindMode, ColorblindSettings};
+use viewer::fsr::Fsr1Upscale;
 use viewer::swtor_bloom::PostProcessSettings;
 
 use crate::Game;
+
+/// The upscaler the main camera actually uses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Upscaler {
+    Off,
+    /// FSR 1.0, drawing the 3D world at this share of the window's width
+    /// and height. At 1.0 it only sharpens.
+    Fsr(f32),
+    /// DLSS, drawing the 3D world at this share of the window's width and
+    /// height. At 1.0 it only anti-aliases (NVIDIA's DLAA).
+    Dlss(f32),
+}
+
+/// The upscaler the settings ask for. DLSS falls back to FSR 1.0 at the
+/// same quality when this computer cannot run it.
+pub(crate) fn effective_upscaler(g: Graphics, dlss_available: bool) -> Upscaler {
+    match g.upscaler() {
+        UPSCALER_DLSS if dlss_available => Upscaler::Dlss(g.render_scale()),
+        UPSCALER_DLSS | UPSCALER_FSR => Upscaler::Fsr(g.render_scale()),
+        _ => Upscaler::Off,
+    }
+}
+
+/// True when the main camera draws through DLSS. DLSS needs the depth
+/// prepass, so `scene_setup::sync_shadow_settings` keeps it on meanwhile.
+pub(crate) fn dlss_active(g: Graphics) -> bool {
+    matches!(
+        effective_upscaler(g, viewer::fsr::dlss_available()),
+        Upscaler::Dlss(_)
+    )
+}
+
+/// Records at start-up whether this computer can run DLSS. Bevy decides it
+/// while the renderer starts, before the first frame.
+#[cfg(target_os = "linux")]
+pub(crate) fn note_dlss_support(
+    supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
+) {
+    let available = supported.is_some();
+    viewer::fsr::set_dlss_available(available);
+    if available {
+        info!("upscaler: DLSS is available");
+    } else {
+        info!("upscaler: DLSS is not available on this computer; the DLSS choice uses FSR 1.0");
+    }
+}
+
+/// The DLSS mode for a render scale from `input::options::UPSCALE_QUALITY`.
+#[cfg(target_os = "linux")]
+fn dlss_mode(scale: f32) -> DlssPerfQualityMode {
+    if scale >= 0.99 {
+        DlssPerfQualityMode::Dlaa
+    } else if scale >= 0.65 {
+        DlssPerfQualityMode::Quality
+    } else if scale >= 0.55 {
+        DlssPerfQualityMode::Balanced
+    } else if scale >= 0.45 {
+        DlssPerfQualityMode::Performance
+    } else {
+        DlssPerfQualityMode::UltraPerformance
+    }
+}
+
+/// The texture mip bias for a render scale. FSR 1.0 uses `log2(scale)`, as
+/// AMD advises, and DLSS one step sharper, as NVIDIA advises.
+fn mip_bias(upscaler: Upscaler) -> Option<f32> {
+    match upscaler {
+        Upscaler::Fsr(scale) if scale < 1.0 => Some(scale.log2()),
+        Upscaler::Dlss(scale) => Some(scale.log2() - 1.0),
+        _ => None,
+    }
+}
+
+/// The DLSS components, including the ones `Dlss` requires and adds by
+/// itself: high dynamic range, the motion vector prepass and the jitter.
+/// They all come off together when DLSS is turned off. The depth prepass
+/// stays, because `scene_setup::sync_shadow_settings` manages it.
+#[cfg(target_os = "linux")]
+type DlssBundle = (
+    Dlss,
+    bevy::camera::Hdr,
+    bevy::core_pipeline::prepass::MotionVectorPrepass,
+    bevy::render::camera::TemporalJitter,
+);
+
+/// Puts the chosen upscaler's components on the main camera: FSR 1.0's
+/// [`Fsr1Upscale`], or DLSS, plus Bevy's contrast-adaptive sharpening and
+/// the texture mip bias for either. Each component is written only when it
+/// differs, so change detection stays quiet.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sync_upscaler(
+    mut commands: Commands,
+    game: Res<Game>,
+    cameras: Query<
+        (
+            Entity,
+            Option<&Fsr1Upscale>,
+            Option<&ContrastAdaptiveSharpening>,
+            Option<&MipBias>,
+            UpscalerDlssQuery,
+        ),
+        With<MainCamera>,
+    >,
+) {
+    let g = game.menu.gameplay.graphics;
+    let upscaler = effective_upscaler(g, viewer::fsr::dlss_available());
+    let sharpness = g.upscale_sharpness();
+    for (camera, fsr, cas, bias, dlss) in &cameras {
+        let mut entity = commands.entity(camera);
+
+        let wanted_fsr = match upscaler {
+            Upscaler::Fsr(scale) if scale < 1.0 => Some(Fsr1Upscale { scale }),
+            _ => None,
+        };
+        match (wanted_fsr, fsr) {
+            (Some(w), Some(f)) if w == *f => {}
+            (Some(w), _) => {
+                entity.insert(w);
+            }
+            (None, Some(_)) => {
+                entity.remove::<Fsr1Upscale>();
+            }
+            (None, None) => {}
+        }
+
+        sync_dlss(&mut entity, upscaler, dlss);
+
+        let wants_cas = upscaler != Upscaler::Off && sharpness > 0.0;
+        match cas {
+            Some(c) if wants_cas && c.enabled && c.sharpening_strength == sharpness => {}
+            _ if wants_cas => {
+                entity.insert(ContrastAdaptiveSharpening {
+                    enabled: true,
+                    sharpening_strength: sharpness,
+                    denoise: false,
+                });
+            }
+            Some(_) => {
+                entity.remove::<ContrastAdaptiveSharpening>();
+            }
+            None => {}
+        }
+
+        match (mip_bias(upscaler), bias) {
+            (Some(w), Some(b)) if b.0 == w => {}
+            (Some(w), _) => {
+                entity.insert(MipBias(w));
+            }
+            (None, Some(_)) => {
+                entity.remove::<MipBias>();
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+type UpscalerDlssQuery = Option<&'static Dlss>;
+#[cfg(not(target_os = "linux"))]
+type UpscalerDlssQuery = ();
+
+#[cfg(target_os = "linux")]
+fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss>) {
+    match (upscaler, dlss) {
+        (Upscaler::Dlss(scale), current) => {
+            let mode = dlss_mode(scale);
+            if current.is_none_or(|d| d.perf_quality_mode != mode) {
+                entity.insert(Dlss {
+                    perf_quality_mode: mode,
+                    ..default()
+                });
+            }
+        }
+        (_, Some(_)) => {
+            entity.remove::<DlssBundle>();
+        }
+        (_, None) => {}
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sync_dlss(_: &mut EntityCommands, _: Upscaler, _: ()) {}
+
+/// The main camera components the Graphics settings own: anti-aliasing,
+/// the upscalers and their sharpening and mip bias, and the prepasses. An
+/// area switch keeps them on the camera (`area_switch::unload_area`), so the
+/// renderer never loses one of them in the middle of a frame.
+pub(crate) fn settings_camera_components(
+    world: &World,
+) -> Vec<bevy::ecs::component::ComponentId> {
+    let components = world.components();
+    #[allow(unused_mut)]
+    let mut ids = vec![
+        components.component_id::<Smaa>(),
+        components.component_id::<ContrastAdaptiveSharpening>(),
+        components.component_id::<MipBias>(),
+        components.component_id::<Fsr1Upscale>(),
+        components.component_id::<bevy::core_pipeline::prepass::DepthPrepass>(),
+        components.component_id::<bevy::core_pipeline::prepass::MotionVectorPrepass>(),
+        components.component_id::<bevy::camera::Hdr>(),
+        components.component_id::<bevy::render::camera::TemporalJitter>(),
+    ];
+    #[cfg(target_os = "linux")]
+    ids.push(components.component_id::<Dlss>());
+    ids.into_iter().flatten().collect()
+}
 
 /// Copies the settings into the resources, components and globals the
 /// renderer reads. Each value is written only when it differs, so Bevy's
@@ -47,7 +259,10 @@ pub(crate) fn sync_graphics(
         colorblind.mode = mode;
     }
 
+    // DLSS anti-aliases by itself, so SMAA comes off while it runs.
+    let dlss = dlss_active(g);
     let preset = match g.anti_aliasing {
+        _ if dlss => None,
         0 => None,
         1 => Some(SmaaPreset::Low),
         2 => Some(SmaaPreset::Medium),

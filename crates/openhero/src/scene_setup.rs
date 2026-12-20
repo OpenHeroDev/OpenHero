@@ -197,7 +197,10 @@ pub(crate) fn sync_shadow_settings(
 
     let force_disable_prepass =
         std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0");
-    let need_prepass = !force_disable_prepass && tier >= 1;
+    // DLSS reads the depth prepass, so it stays on while DLSS runs even at
+    // the lowest shadow quality.
+    let need_prepass =
+        (!force_disable_prepass && tier >= 1) || crate::graphics::dlss_active(graphics);
     for (cam_ent, has_prepass) in &main_cam {
         if need_prepass && !has_prepass {
             commands

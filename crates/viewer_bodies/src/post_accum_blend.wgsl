@@ -28,7 +28,14 @@ fn fragment(
         discard;
     }
     let w = clamp(accum_ext.decay_rate, 0.0, 0.99) * clamp(accum_ext.blend_weight, 0.0, 1.0);
-    let screen_uv = vertex_output.position.xy / max(view.viewport.zw, vec2<f32>(1.0, 1.0));
+    // While an upscaler is on, the main pass fills only the top left
+    // `main_pass_viewport.zw` pixels of the view's textures. `content` is
+    // that corner's share of the full texture, `screen_uv` runs from 0 to 1
+    // across the drawn picture, and texture reads scale it back by
+    // `content`. Without an upscaler `content` is 1.
+    let content = view.main_pass_viewport.zw / max(view.viewport.zw, vec2<f32>(1.0, 1.0));
+    let screen_uv = (vertex_output.position.xy - view.main_pass_viewport.xy)
+        / max(view.main_pass_viewport.zw, vec2<f32>(1.0, 1.0));
     let from_center = screen_uv - vec2<f32>(0.5, 0.5);
     let radial = length(from_center);
 #ifdef SCREEN_SPACE_TRANSMISSION
@@ -43,7 +50,7 @@ fn fragment(
             screen_uv - from_center * (fi * step_scale),
             vec2<f32>(0.001, 0.001),
             vec2<f32>(0.999, 0.999),
-        );
+        ) * content;
         accum += textureSampleLevel(
             bevy_pbr::mesh_view_bindings::view_transmission_texture,
             bevy_pbr::mesh_view_bindings::view_transmission_sampler,

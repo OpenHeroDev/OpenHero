@@ -1,11 +1,13 @@
 //! The Graphics page's settings that are not window settings: the quality
 //! preset and the options it sets, bloom, gamma, anti-aliasing, texture
-//! filtering, shadow maps, view distance, grass and the colour-blind filter.
+//! filtering, shadow maps, view distance, grass, the colour-blind filter
+//! and the upscaler.
 //!
 //! The names on screen and the option list follow SWTOR's own Preferences
 //! window (its `Graphics_*` options and the labels in the preferences string
 //! table). The values each choice stands for are OpenHero's: the game's own
-//! numbers for most of these choices are not known.
+//! numbers for most of these choices are not known. The game has no
+//! upscaler options; those three are OpenHero's own.
 //!
 //! Window mode, resolution, vertical sync and the frame rate limit live in
 //! the viewer's `display.txt` instead, because they must be read before the
@@ -23,6 +25,33 @@ pub const ANTI_ALIASING: [&str; 5] = ["Off", "Low", "Medium", "High", "Ultra"];
 /// [`ANTI_ALIASING`]'s default: High, the SMAA preset the camera used before
 /// this option existed.
 pub const DEFAULT_ANTI_ALIASING: usize = 3;
+
+/// Upscalers. "Off" draws the 3D world at the window's full resolution.
+/// "FSR 1.0" is AMD's FidelityFX Super Resolution 1.0, a spatial upscaler
+/// that runs on any graphics card. "DLSS" is NVIDIA's Deep Learning Super
+/// Sampling, which needs an NVIDIA RTX card and the Vulkan renderer.
+pub const UPSCALERS: [&str; 3] = ["Off", "FSR 1.0", "DLSS"];
+/// The index of "FSR 1.0" in [`UPSCALERS`].
+pub const UPSCALER_FSR: usize = 1;
+/// The index of "DLSS" in [`UPSCALERS`].
+pub const UPSCALER_DLSS: usize = 2;
+
+/// Upscaling quality modes: the name on screen and the share of the
+/// window's width and height the 3D world is drawn at. The shares are the
+/// ones AMD and NVIDIA publish for their modes of the same names. "Native"
+/// draws at full resolution: DLSS then only anti-aliases (NVIDIA's DLAA),
+/// and FSR 1.0 only sharpens.
+pub const UPSCALE_QUALITY: [(&str, f32); 5] = [
+    ("Native", 1.0),
+    ("Quality", 1.0 / 1.5),
+    ("Balanced", 1.0 / 1.7),
+    ("Performance", 0.5),
+    ("Ultra Performance", 1.0 / 3.0),
+];
+/// [`UPSCALE_QUALITY`]'s default: Quality.
+pub const DEFAULT_UPSCALE_QUALITY: usize = 1;
+/// The upscaler's default sharpening strength, from 0 (none) to 1.
+pub const DEFAULT_UPSCALE_SHARPNESS: f32 = 0.5;
 
 /// Texture anisotropy levels: the name on screen and the sampler's largest
 /// anisotropy (1 is plain trilinear filtering).
@@ -100,6 +129,12 @@ pub struct Graphics {
     pub grass_distance: u32,
     /// Index into [`COLORBLIND`].
     pub colorblind: usize,
+    /// Index into [`UPSCALERS`].
+    pub upscaler: usize,
+    /// Index into [`UPSCALE_QUALITY`].
+    pub upscale_quality: usize,
+    /// Sharpening after upscaling, 0 to 1.
+    pub upscale_sharpness: f32,
 }
 
 impl Default for Graphics {
@@ -118,6 +153,9 @@ impl Default for Graphics {
             grass_quality: DEFAULT_GRASS_QUALITY,
             grass_distance: DEFAULT_GRASS_DISTANCE,
             colorblind: 0,
+            upscaler: 0,
+            upscale_quality: DEFAULT_UPSCALE_QUALITY,
+            upscale_sharpness: DEFAULT_UPSCALE_SHARPNESS,
         }
     }
 }
@@ -296,10 +334,40 @@ impl Graphics {
         COLORBLIND[self.colorblind.min(COLORBLIND.len() - 1)]
     }
 
+    pub fn upscaler(self) -> usize {
+        self.upscaler.min(UPSCALERS.len() - 1)
+    }
+
+    pub fn upscaler_name(self) -> &'static str {
+        UPSCALERS[self.upscaler()]
+    }
+
+    pub fn upscale_quality(self) -> usize {
+        self.upscale_quality.min(UPSCALE_QUALITY.len() - 1)
+    }
+
+    pub fn upscale_quality_name(self) -> &'static str {
+        UPSCALE_QUALITY[self.upscale_quality()].0
+    }
+
+    /// The share of the window's width and height the 3D world is drawn at
+    /// while an upscaler is on.
+    pub fn render_scale(self) -> f32 {
+        UPSCALE_QUALITY[self.upscale_quality()].1
+    }
+
+    pub fn upscale_sharpness(self) -> f32 {
+        if self.upscale_sharpness.is_finite() {
+            self.upscale_sharpness.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_UPSCALE_SHARPNESS
+        }
+    }
+
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -313,6 +381,9 @@ impl Graphics {
             key(self.grass_quality_name()),
             self.grass_distance(),
             key(self.colorblind_name()),
+            key(self.upscaler_name()),
+            key(self.upscale_quality_name()),
+            self.upscale_sharpness(),
         )
     }
 
@@ -384,6 +455,24 @@ impl Graphics {
                     self.colorblind = i;
                 }
             }
+            "upscaler" => {
+                if let Some(i) = pick(&UPSCALERS) {
+                    self.upscaler = i;
+                }
+            }
+            "upscale_quality" => {
+                let names: Vec<&str> = UPSCALE_QUALITY.iter().map(|(n, _)| *n).collect();
+                if let Some(i) = pick(&names) {
+                    self.upscale_quality = i;
+                }
+            }
+            "upscale_sharpness" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.upscale_sharpness = v.clamp(0.0, 1.0);
+                }
+            }
             _ => return false,
         }
         true
@@ -420,6 +509,9 @@ mod tests {
             grass_quality: 1,
             grass_distance: 90,
             colorblind: 2,
+            upscaler: UPSCALER_DLSS,
+            upscale_quality: 4,
+            upscale_sharpness: 0.25,
         };
         let mut back = Graphics::default();
         for line in g.to_text().lines() {
@@ -435,10 +527,18 @@ mod tests {
         assert!(g.read_line("anti_aliasing", "msaa"));
         assert!(g.read_line("gamma", "NaN"));
         assert!(g.read_line("shadow_cascades", "9"));
+        assert!(g.read_line("upscaler", "xess"));
+        assert!(g.read_line("upscale_quality", "extreme"));
+        assert!(g.read_line("upscale_sharpness", "inf"));
         assert!(!g.read_line("loadout", "trooper"));
         assert_eq!(g.anti_aliasing, DEFAULT_ANTI_ALIASING);
         assert_eq!(g.gamma, 1.0);
         assert_eq!(g.shadow_cascades, MAX_SHADOW_CASCADES);
+        assert_eq!(g.upscaler, 0);
+        assert_eq!(g.upscale_quality, DEFAULT_UPSCALE_QUALITY);
+        assert_eq!(g.upscale_sharpness, DEFAULT_UPSCALE_SHARPNESS);
+        assert!(g.read_line("upscaler", "fsr_1.0"));
+        assert_eq!(g.upscaler, UPSCALER_FSR);
     }
 
     #[test]

@@ -42,6 +42,17 @@ png = "0.18"
 mimalloc = { version = "0.1.48", default-features = false }
 winit = { version = "0.30", default-features = false }
 
+# NVIDIA DLSS upscaling (Bevy's `dlss` feature, through `dlss_wgpu`), on
+# Linux only. Building it needs NVIDIA's DLSS SDK at the path in the
+# `DLSS_SDK` variable, which `.cargo/config.toml` points at
+# `../SDKs/DLSS-310.5.3` (see `scripts/fetch-dlss-sdk.sh`), plus clang and
+# the Vulkan headers. DLSS runs only on NVIDIA RTX cards with the Vulkan
+# backend; elsewhere the Upscaler option uses FSR 1.0 instead. Windows
+# builds leave DLSS out: `dlss_wgpu`'s build script picks its libraries by
+# the host system, so it cannot cross-compile from Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+bevy = { workspace = true, features = ["dlss"] }
+
 [features]
 # SWTOR's own HUD, run in Ruffle. Built by default; shown when
 # OPENHERO_FLASH_HUD is set.

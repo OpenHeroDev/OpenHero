@@ -83,11 +83,17 @@ fn fragment(
     let shimmer = (base.rgb * 2.0 - vec3<f32>(1.0)) * dist_ext.strength_alpha_max.x;
     var refracted = dist_ext.fresnel_hue0.rgb * (0.5 + 0.5 * fresnel) + abs(shimmer) * 0.35;
 #ifdef SCREEN_SPACE_TRANSMISSION
+    // While an upscaler is on, the main pass fills only the top left
+    // `main_pass_viewport.zw` pixels of the full-size transmission texture,
+    // so the refracted read is kept inside that corner. Without an upscaler
+    // the corner is the whole texture.
+    let full_size = max(view.viewport.zw, vec2<f32>(1.0, 1.0));
+    let content = view.main_pass_viewport.zw / full_size;
     let screen_uv = clamp(
-        vertex_output.position.xy / max(view.viewport.zw, vec2<f32>(1.0, 1.0))
-            + shimmer.xy * 0.035 * alpha,
-        vec2<f32>(0.001, 0.001),
-        vec2<f32>(0.999, 0.999),
+        vertex_output.position.xy / full_size
+            + shimmer.xy * 0.035 * alpha * content,
+        vec2<f32>(0.001, 0.001) * content,
+        vec2<f32>(0.999, 0.999) * content,
     );
     let bg = textureSampleLevel(
         bevy_pbr::mesh_view_bindings::view_transmission_texture,

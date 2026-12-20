@@ -1,0 +1,11 @@
+# Build settings shared by every checkout and worktree.
+
+[env]
+# NVIDIA's DLSS SDK, which the Linux build of `openhero` needs for DLSS
+# upscaling. The path is relative to the checkout, so every worktree beside
+# the main checkout shares one copy. `scripts/fetch-dlss-sdk.sh` downloads
+# it. A `DLSS_SDK` set in the environment (as CI does) wins over this one.
+DLSS_SDK = { value = "../SDKs/DLSS-310.5.3", relative = true }
+# `dlss_wgpu` reads the Vulkan headers from `$VULKAN_SDK/include`. The
+# system's own headers in /usr/include/vulkan are enough.
+VULKAN_SDK = "/usr"

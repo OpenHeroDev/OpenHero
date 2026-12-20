@@ -30,7 +30,15 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Linux libraries (window, input, gamepads)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev clang libvulkan-dev poppler-utils
+      # DLSS upscaling needs NVIDIA's DLSS SDK to build on Linux (see
+      # scripts/fetch-dlss-sdk.sh). Its environment variable wins over the
+      # path in .cargo/config.toml.
+      - name: NVIDIA DLSS SDK
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 -b v310.5.3 https://github.com/NVIDIA/DLSS.git "$RUNNER_TEMP/DLSS"
+          echo "DLSS_SDK=$RUNNER_TEMP/DLSS" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --locked -p openhero -p cli
@@ -46,6 +54,14 @@ jobs:
           # folder a release was unzipped into).
           cp -r data "$dir/"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          # The DLSS library, found beside the program at run time, and
+          # NVIDIA's notices from section 9.5 and 9.6 of the DLSS
+          # programming guide, which must ship with it.
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp "$DLSS_SDK/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.5.3" "$dir/"
+            pdftotext -layout "$DLSS_SDK/doc/DLSS_Programming_Guide_Release.pdf" - \
+              | awk '/^9\.5 Notices/ {on=1} /^9\.7 / {on=0} on' > "$dir/NVIDIA_DLSS_NOTICES.txt"
+          fi
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$dir.zip" "$dir"; else zip -r "$dir.zip" "$dir"; fi
       - uses: actions/upload-artifact@v4
         with:

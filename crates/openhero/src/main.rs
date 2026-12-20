@@ -196,6 +196,7 @@ fn main() {
     }
     if no_install || std::env::args().any(|arg| arg == "--setup") {
         let mut app = App::new();
+        insert_dlss_project_id(&mut app);
         app.add_plugins(
             DefaultPlugins
                 .set(render_plugin())
@@ -279,6 +280,7 @@ fn main() {
     );
 
     let mut app = App::new();
+    insert_dlss_project_id(&mut app);
     // The loading screen's workers run on the async compute pool below the
     // frame's own threads: at the same priority they took the cores from the
     // render and frame systems, and loading-screen frames ran 100-400 ms.
@@ -320,6 +322,7 @@ fn main() {
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
     .add_plugins(viewer::display::DisplayPlugin)
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
+    .add_plugins(viewer::fsr::Fsr1Plugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)
     .add_plugins(viewer::uber::UberPlugin)
     .add_plugins(viewer::eye::EyePlugin)
@@ -430,12 +433,14 @@ fn main() {
     // picker or starts loading what the run asked for. The area's own
     // start-up work runs in `AreaStartup` once the loading screen is up.
     .add_systems(Startup, (setup_base, choose_start).chain())
+    .add_systems(PreStartup, note_dlss_support)
     .add_systems(
         Update,
         (
             story_start_progress,
             scene_setup::sync_shadow_settings,
             graphics::sync_graphics,
+            graphics::sync_upscaler,
         ),
     )
     // After every lighting system has chosen its shadow casters.
@@ -853,6 +858,28 @@ fn preferred_backends(
     } else {
         bevy::render::settings::Backends::all()
     })
+}
+
+/// OpenHero's DLSS project id, which NVIDIA's DLSS library asks every
+/// program for. Bevy's DLSS start-up reads it, so it must be in the app
+/// before `DefaultPlugins`. The id is a random one made for OpenHero.
+#[cfg(target_os = "linux")]
+fn insert_dlss_project_id(app: &mut App) {
+    app.insert_resource(bevy::anti_alias::dlss::DlssProjectId(
+        bevy::asset::uuid::Uuid::from_u128(0x53e3f623_2e85_4df8_80b1_c9c80af1c78d),
+    ));
+}
+
+#[cfg(not(target_os = "linux"))]
+fn insert_dlss_project_id(_: &mut App) {}
+
+#[cfg(target_os = "linux")]
+use graphics::note_dlss_support;
+
+/// Without DLSS in the build, the DLSS choice always uses FSR 1.0.
+#[cfg(not(target_os = "linux"))]
+fn note_dlss_support() {
+    viewer::fsr::set_dlss_available(false);
 }
 
 fn render_plugin() -> bevy::render::RenderPlugin {

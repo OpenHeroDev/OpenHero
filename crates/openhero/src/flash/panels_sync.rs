@@ -297,6 +297,10 @@ pub(super) fn build_graphics(
         grass_quality: gr.grass_quality_name().to_string(),
         grass_distance: f64::from(gr.grass_distance()),
         colorblind: gr.colorblind_name().to_string(),
+        upscaler: gr.upscaler_name().to_string(),
+        upscale_quality: gr.upscale_quality_name().to_string(),
+        upscale_sharpness: f64::from(gr.upscale_sharpness()),
+        dlss_available: viewer::fsr::dlss_available(),
     }
 }
 
