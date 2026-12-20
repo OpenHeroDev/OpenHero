@@ -1,0 +1,243 @@
+//! The Preferences window's Graphics page: applies each option the window
+//! sends back.
+//!
+//! The window sends `cmdOptionPreChangeCallback` on every control change and
+//! `cmdSetOptionValue` on Apply, and it echoes every value the host pushes
+//! with `refreshOption`. So each handler first checks whether the value
+//! differs from the one OpenHero already has, and changes nothing when it
+//! does not. Only a real change by hand turns the quality preset to Custom,
+//! and an echo never starts another refresh.
+
+use bevy::prelude::*;
+use input::options::{self as o, Gameplay};
+use viewer::display::{Display, DisplayMode};
+
+/// The option ids this module handles.
+const IDS: [&str; 19] = [
+    "openhero_graphics_preset",
+    "openhero_window_mode",
+    "openhero_resolution",
+    "openhero_vsync",
+    "openhero_frame_limit",
+    "openhero_gamma",
+    "openhero_anti_aliasing",
+    "openhero_anisotropy",
+    "openhero_shadow_quality",
+    "openhero_shadow_map_size",
+    "openhero_shadow_cascades",
+    "openhero_shadow_distance",
+    "openhero_bloom",
+    "openhero_view_distance",
+    "openhero_prop_detail",
+    "openhero_ground_clutter",
+    "openhero_grass_quality",
+    "openhero_grass_distance",
+    "openhero_colorblind",
+];
+
+pub(super) fn is_graphics_option(id: &str) -> bool {
+    IDS.contains(&id)
+}
+
+fn truthy(val: &str) -> bool {
+    val == "true" || val == "1"
+}
+
+fn number(val: &str) -> Option<f32> {
+    val.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+/// Applies one Graphics option. Play settings are saved to `gameplay.txt`
+/// and window settings to `display.txt`, each only when something changed.
+pub(super) fn apply(game: &mut crate::Game, display: &mut ResMut<Display>, id: &str, val: &str) {
+    let before = game.menu.gameplay;
+    match id {
+        "openhero_window_mode" | "openhero_resolution" | "openhero_vsync"
+        | "openhero_frame_limit" => {
+            apply_display(display, id, val);
+            return;
+        }
+        _ => apply_play(&mut game.menu.gameplay, id, val),
+    }
+    if game.menu.gameplay != before {
+        crate::config::save_gameplay(game);
+    }
+}
+
+fn apply_display(display: &mut ResMut<Display>, id: &str, val: &str) {
+    // Read through `Deref` first, so an echo does not mark the display
+    // changed (that would set the window mode again).
+    let mut next: Display = (**display).clone();
+    match id {
+        "openhero_window_mode" => {
+            next.mode = match val {
+                "Fullscreen (Windowed)" => DisplayMode::Borderless,
+                "Fullscreen" => DisplayMode::Fullscreen,
+                "Windowed" => DisplayMode::Window,
+                _ => next.mode,
+            };
+        }
+        "openhero_resolution" => {
+            if let Some(size) = viewer::display::size_named(val) {
+                next.size = Some(size);
+            }
+        }
+        "openhero_vsync" => next.vsync = truthy(val),
+        "openhero_frame_limit" => {
+            if let Some(v) = number(val) {
+                let limit = (v.round() as u32).min(240);
+                next.frame_limit = (limit > 0).then_some(limit);
+            }
+        }
+        _ => {}
+    }
+    if next != **display {
+        next.save();
+        **display = next;
+    }
+}
+
+fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
+    if id == "openhero_graphics_preset" {
+        if let Some(i) = o::index_of(&o::GRAPHICS_PRESETS, val)
+            && i != gp.graphics.preset
+        {
+            gp.apply_graphics_preset(i);
+        }
+        return;
+    }
+    let original = *gp;
+    // Gamma and the colour-blind filter are not part of any preset.
+    let preset_owned = !matches!(id, "openhero_gamma" | "openhero_colorblind");
+    let g = &mut gp.graphics;
+    match id {
+        "openhero_gamma" => {
+            if let Some(v) = number(val) {
+                g.gamma = v.clamp(o::GAMMA_MIN, o::GAMMA_MAX);
+            }
+        }
+        "openhero_colorblind" => {
+            if let Some(i) = o::index_of(&o::COLORBLIND, val) {
+                g.colorblind = i;
+            }
+        }
+        "openhero_anti_aliasing" => {
+            if let Some(i) = o::index_of(&o::ANTI_ALIASING, val) {
+                g.anti_aliasing = i;
+            }
+        }
+        "openhero_anisotropy" => {
+            if let Some(i) = o::index_of(&o::ANISOTROPY.map(|(n, _)| n), val) {
+                g.anisotropy = i;
+            }
+        }
+        "openhero_shadow_quality" => {
+            if val.eq_ignore_ascii_case("off") {
+                g.shadows = false;
+            } else if let Some(i) = o::SHADOW_QUALITY
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(val) || p.key.eq_ignore_ascii_case(val))
+            {
+                g.shadows = true;
+                // Only a different quality resets the map options; turning
+                // shadows back on at the same quality keeps them.
+                if i != original.shadow_quality {
+                    gp.set_shadow_quality(i);
+                }
+            }
+        }
+        "openhero_shadow_map_size" => {
+            if let Ok(v) = val.trim().parse::<usize>()
+                && o::SHADOW_MAP_SIZES.contains(&v)
+            {
+                g.shadow_map_size = v;
+            }
+        }
+        "openhero_shadow_cascades" => {
+            if let Some(v) = number(val) {
+                g.shadow_cascades = (v.round() as usize).clamp(1, o::MAX_SHADOW_CASCADES);
+            }
+        }
+        "openhero_shadow_distance" => {
+            if let Some(v) = number(val) {
+                gp.shadow_distance =
+                    (v.round() as u32).clamp(o::SHADOW_DISTANCE_MIN, o::SHADOW_DISTANCE_MAX);
+            }
+        }
+        "openhero_bloom" => g.bloom = truthy(val),
+        "openhero_view_distance" => {
+            if let Some(i) = o::index_of(&o::VIEW_DISTANCE.map(|(n, _)| n), val) {
+                g.view_distance = i;
+            }
+        }
+        // `occlude` reads the level from the menu.
+        "openhero_prop_detail" => {
+            if let Some(i) = o::PROP_DETAIL.iter().position(|(_, name, _)| *name == val) {
+                gp.prop_detail = i;
+            }
+        }
+        "openhero_ground_clutter" => g.ground_clutter = truthy(val),
+        "openhero_grass_quality" => {
+            if let Some(i) = o::index_of(&o::GRASS_QUALITY.map(|(n, _)| n), val) {
+                g.grass_quality = i;
+            }
+        }
+        "openhero_grass_distance" => {
+            if let Some(v) = number(val) {
+                g.grass_distance =
+                    (v.round() as u32).clamp(o::GRASS_DISTANCE_MIN, o::GRASS_DISTANCE_MAX);
+            }
+        }
+        _ => {}
+    }
+    if preset_owned && *gp != original {
+        gp.graphics_customised();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn echoed_values_do_not_turn_the_preset_custom() {
+        let mut gp = Gameplay::default();
+        gp.apply_graphics_preset(4);
+        let ultra = gp;
+        // The window echoes every value the preset pushed.
+        apply_play(&mut gp, "openhero_anti_aliasing", "Ultra");
+        apply_play(&mut gp, "openhero_shadow_quality", "High");
+        apply_play(&mut gp, "openhero_shadow_map_size", "4096");
+        apply_play(&mut gp, "openhero_shadow_distance", "260");
+        apply_play(&mut gp, "openhero_prop_detail", "Ultra");
+        apply_play(&mut gp, "openhero_graphics_preset", "Ultra");
+        assert_eq!(gp, ultra);
+        assert_eq!(gp.graphics.preset_name(), "Ultra");
+    }
+
+    #[test]
+    fn a_real_change_turns_the_preset_custom() {
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_bloom", "false");
+        assert!(!gp.graphics.bloom);
+        assert_eq!(gp.graphics.preset_name(), "Custom");
+        // Gamma is not part of a preset.
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_gamma", "1.2");
+        assert_eq!(gp.graphics.preset_name(), "High");
+    }
+
+    #[test]
+    fn shadow_quality_off_and_back_keeps_the_map_options() {
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_shadow_map_size", "4096");
+        apply_play(&mut gp, "openhero_shadow_quality", "Off");
+        assert!(!gp.graphics.shadows);
+        apply_play(&mut gp, "openhero_shadow_quality", "Medium");
+        assert!(gp.graphics.shadows);
+        assert_eq!(gp.graphics.shadow_map_size, 4096);
+        apply_play(&mut gp, "openhero_shadow_quality", "High");
+        assert_eq!(gp.shadow_quality, 2);
+        assert_eq!(gp.graphics.shadow_map_size, 2048);
+    }
+}

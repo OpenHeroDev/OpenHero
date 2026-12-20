@@ -21,6 +21,7 @@ pub(crate) mod destroy;
 mod discipline;
 mod docks;
 mod flytext_ui;
+mod graphics_opts;
 mod holocom;
 pub(crate) mod input;
 pub(crate) mod inventory_ui;

@@ -2794,6 +2794,7 @@ dependencies = [
  "fmt_swtor",
  "futures",
  "image",
+ "input",
  "miniz_oxide 0.9.1",
  "ruffle_core",
  "ruffle_render",

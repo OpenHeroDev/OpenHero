@@ -752,7 +752,7 @@ pub(crate) fn terrain_image(
         mag_filter: bevy::image::ImageFilterMode::Linear,
         min_filter: bevy::image::ImageFilterMode::Linear,
         mipmap_filter: bevy::image::ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: viewer::capped_anisotropy(8),
         ..default()
     });
     Some(img)
@@ -3628,16 +3628,7 @@ pub(crate) fn show_area(
                 }
             }
             if use_prop_chunks && total_streamed_props > 0 {
-                let load_radius = if draw_distance > 0.0 {
-                    draw_distance.max(120.0) + 40.0
-                } else {
-                    240.0
-                };
-                let large_load_radius = if draw_distance > 0.0 {
-                    (draw_distance * 2.5).max(450.0)
-                } else {
-                    500.0
-                };
+                let (load_radius, large_load_radius) = prop_load_radii(draw_distance);
                 commands.insert_resource(PropChunks {
                     regular: PropChunkTier {
                         cell_size: PROP_CHUNK_SIZE,
@@ -3843,6 +3834,7 @@ fn spawn_area_ground(
                 bevy::light::NotShadowCaster,
             ));
         }
+        let grass_graphics = game.menu.gameplay.graphics;
         if let Some(parsed) = parsed_area.filter(|p| p.0.area_id == id)
             && let Some(line) = grass::setup(
                 commands,
@@ -3853,6 +3845,7 @@ fn spawn_area_ground(
                 materials,
                 images,
                 |path, images| load_terrain_image(&install, path, true, false, images),
+                &grass_graphics,
             )
         {
             println!("{line}");
@@ -4845,6 +4838,16 @@ pub(crate) fn stream_prop_tier(
 
 /// Streams XZ chunks of static area props into and out of the ECS around the
 /// camera so large hubs and outdoor planets keep only nearby props alive.
+/// How far around the camera regular and landmark prop chunks load, for a
+/// prop draw distance in metres (0: distance culling off).
+pub(crate) fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
+    if draw_distance > 0.0 {
+        (draw_distance.max(120.0) + 40.0, (draw_distance * 2.5).max(450.0))
+    } else {
+        (240.0, 500.0)
+    }
+}
+
 pub(crate) fn stream_prop_chunks(
     mut commands: Commands,
     camera: Query<&Transform, With<MainCamera>>,
@@ -4852,12 +4855,29 @@ pub(crate) fn stream_prop_chunks(
     mut area: Option<ResMut<AreaMaterials>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut last_draw_setting: Local<Option<f32>>,
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
     let (Ok(cam), Some(chunks)) = (camera.single(), chunks.as_deref_mut()) else {
         return;
     };
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
+    // The View Distance option changes the load radii live. The unload
+    // radii keep their margins (60 m and 100 m) past them.
+    let draw_distance = viewer::draw_distance();
+    let (regular, large) = prop_load_radii(draw_distance);
+    if last_draw_setting
+        .replace(draw_distance)
+        .is_some_and(|prev| prev != draw_distance)
+        && ((regular - chunks.regular.load_radius).abs() > 0.5
+            || (large - chunks.large.load_radius).abs() > 0.5)
+    {
+        chunks.regular.load_radius = regular;
+        chunks.regular.unload_radius = regular + 60.0;
+        chunks.large.load_radius = large;
+        chunks.large.unload_radius = large + 100.0;
+        chunks.last_eye = None;
+    }
     let initial = chunks.last_eye.is_none();
     if !initial
         && chunks
@@ -4955,6 +4975,7 @@ pub(crate) fn occlude(
     mut had_pending_reveals: Local<bool>,
     mut last_occluder_count: Local<usize>,
     mut grid_buf: Local<Option<Occlusion>>,
+    mut last_draw_setting: Local<Option<f32>>,
 ) {
     let _slow = SlowSystem::new("occlude");
     let started = std::time::Instant::now();
@@ -4970,6 +4991,17 @@ pub(crate) fn occlude(
     let budget = viewer::prop_budget_override().unwrap_or_else(|| game.menu.gameplay.prop_budget());
     if budget != area.prop_budget {
         area.prop_budget = budget;
+        *last_view = None;
+    }
+    // The View Distance option, likewise, once it changes (an area loads
+    // with the current one). An area loaded with distance culling off
+    // (`OPENHERO_DRAW_DISTANCE=off`) keeps it off.
+    let draw_distance = viewer::draw_distance();
+    if last_draw_setting.replace(draw_distance).is_some_and(|prev| prev != draw_distance)
+        && area.draw_distance > 0.0
+        && draw_distance > 0.0
+    {
+        area.draw_distance = draw_distance;
         *last_view = None;
     }
     if !area.enabled && area.draw_distance <= 0.0 && area.prop_budget == 0 {

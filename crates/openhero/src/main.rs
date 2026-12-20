@@ -133,6 +133,7 @@ mod config;
 #[cfg(feature = "flash_hud")]
 mod flash;
 mod grass;
+mod graphics;
 mod harness;
 mod hover_glow;
 mod loot;
@@ -390,6 +391,10 @@ fn main() {
     )
     .add_systems(Update, sync_character_texture_options);
     let game = new_game(shot.is_some());
+    // Areas can load before `graphics::sync_graphics` first runs, so the
+    // settings textures and prop culling read are set now.
+    viewer::set_draw_distance_setting(game.menu.gameplay.graphics.view_distance_metres());
+    viewer::set_anisotropy_cap(game.menu.gameplay.graphics.max_anisotropy());
     let shadow_spec = game.menu.gameplay.shadow_quality_spec();
     let shadow_tier = game.menu.gameplay.shadow_quality.min(2) as u32;
     let point_shadow_size = match shadow_tier {
@@ -401,7 +406,7 @@ fn main() {
     // The active Shadow Quality preset controls both the directional shadow map resolution
     // and the nearby spot-light shadow budget (`LampShadowLimit`).
     app.insert_resource(bevy::light::DirectionalLightShadowMap {
-        size: shadow_spec.shadow_map_size,
+        size: game.menu.gameplay.graphics.shadow_map_size(),
     })
     .insert_resource(bevy::light::PointLightShadowMap {
         size: point_shadow_size,
@@ -430,8 +435,11 @@ fn main() {
         (
             story_start_progress,
             scene_setup::sync_shadow_settings,
+            graphics::sync_graphics,
         ),
     )
+    // After every lighting system has chosen its shadow casters.
+    .add_systems(PostUpdate, graphics::force_shadows_off)
     .add_systems(Update, area_switch::cycle_for_testing)
     .add_systems(Update, area_exits::travel_when_asked)
     .add_systems(

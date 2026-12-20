@@ -1,0 +1,461 @@
+//! The Graphics page's settings that are not window settings: the quality
+//! preset and the options it sets, bloom, gamma, anti-aliasing, texture
+//! filtering, shadow maps, view distance, grass and the colour-blind filter.
+//!
+//! The names on screen and the option list follow SWTOR's own Preferences
+//! window (its `Graphics_*` options and the labels in the preferences string
+//! table). The values each choice stands for are OpenHero's: the game's own
+//! numbers for most of these choices are not known.
+//!
+//! Window mode, resolution, vertical sync and the frame rate limit live in
+//! the viewer's `display.txt` instead, because they must be read before the
+//! window opens.
+
+/// Graphics quality presets as the game names them, then "Custom", which the
+/// preset shows once any option it sets was changed by hand.
+pub const GRAPHICS_PRESETS: [&str; 6] = ["Low", "Medium", "High", "Very High", "Ultra", "Custom"];
+/// The index of "Custom" in [`GRAPHICS_PRESETS`].
+pub const PRESET_CUSTOM: usize = 5;
+
+/// Anti-aliasing levels. "Off" removes SMAA from the main camera; the others
+/// are SMAA's own Low, Medium, High and Ultra presets.
+pub const ANTI_ALIASING: [&str; 5] = ["Off", "Low", "Medium", "High", "Ultra"];
+/// [`ANTI_ALIASING`]'s default: High, the SMAA preset the camera used before
+/// this option existed.
+pub const DEFAULT_ANTI_ALIASING: usize = 3;
+
+/// Texture anisotropy levels: the name on screen and the sampler's largest
+/// anisotropy (1 is plain trilinear filtering).
+pub const ANISOTROPY: [(&str, u16); 5] = [
+    ("Off", 1),
+    ("2x", 2),
+    ("4x", 4),
+    ("8x", 8),
+    ("16x", 16),
+];
+/// [`ANISOTROPY`]'s default: 16x, the cap colour textures used before.
+pub const DEFAULT_ANISOTROPY: usize = 4;
+
+/// Directional shadow map sizes in pixels, as the Shadow Map Resolution
+/// option offers them.
+pub const SHADOW_MAP_SIZES: [usize; 4] = [512, 1024, 2048, 4096];
+/// The most cascades Bevy's directional shadows support.
+pub const MAX_SHADOW_CASCADES: usize = 4;
+
+/// View distance levels: the name on screen and the distance in metres at
+/// which placed props stop drawing.
+pub const VIEW_DISTANCE: [(&str, f32); 4] = [
+    ("Low", 100.0),
+    ("Medium", 150.0),
+    ("High", 200.0),
+    ("Ultra", 300.0),
+];
+/// [`VIEW_DISTANCE`]'s default: High, the 200 m the viewer used before.
+pub const DEFAULT_VIEW_DISTANCE: usize = 2;
+
+/// Grass quality levels: the name on screen and the share of the area's
+/// painted grass blades that are drawn (1.0 is every blade the game paints).
+pub const GRASS_QUALITY: [(&str, f32); 3] = [("Low", 0.35), ("Medium", 0.65), ("High", 1.0)];
+/// [`GRASS_QUALITY`]'s default: High.
+pub const DEFAULT_GRASS_QUALITY: usize = 2;
+
+/// Grass render distance range and default, in metres.
+pub const GRASS_DISTANCE_MIN: u32 = 10;
+pub const GRASS_DISTANCE_MAX: u32 = 150;
+pub const DEFAULT_GRASS_DISTANCE: u32 = 50;
+
+/// Full screen gamma range and default. A higher value brightens the
+/// picture's mid-tones.
+pub const GAMMA_MIN: f32 = 0.5;
+pub const GAMMA_MAX: f32 = 1.5;
+
+/// Colour-blind filter modes, as the game names them.
+pub const COLORBLIND: [&str; 4] = ["Off", "Protanopia", "Deuteranopia", "Tritanopia"];
+
+/// The Graphics page's renderer settings, kept in `gameplay.txt`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Graphics {
+    /// Index into [`GRAPHICS_PRESETS`].
+    pub preset: usize,
+    /// When false, no light casts a shadow map, whatever the shadow quality.
+    pub shadows: bool,
+    /// Index into [`ANTI_ALIASING`].
+    pub anti_aliasing: usize,
+    /// Index into [`ANISOTROPY`].
+    pub anisotropy: usize,
+    /// Directional shadow map size in pixels, one of [`SHADOW_MAP_SIZES`].
+    pub shadow_map_size: usize,
+    /// Directional shadow cascades, 1 to [`MAX_SHADOW_CASCADES`].
+    pub shadow_cascades: usize,
+    pub bloom: bool,
+    /// Picture gamma, [`GAMMA_MIN`] to [`GAMMA_MAX`]; 1.0 leaves it unchanged.
+    pub gamma: f32,
+    /// Index into [`VIEW_DISTANCE`].
+    pub view_distance: usize,
+    /// When false, no terrain grass is drawn.
+    pub ground_clutter: bool,
+    /// Index into [`GRASS_QUALITY`].
+    pub grass_quality: usize,
+    /// Grass render distance in metres.
+    pub grass_distance: u32,
+    /// Index into [`COLORBLIND`].
+    pub colorblind: usize,
+}
+
+impl Default for Graphics {
+    fn default() -> Self {
+        Self {
+            preset: 2,
+            shadows: true,
+            anti_aliasing: DEFAULT_ANTI_ALIASING,
+            anisotropy: DEFAULT_ANISOTROPY,
+            shadow_map_size: 1024,
+            shadow_cascades: 4,
+            bloom: true,
+            gamma: 1.0,
+            view_distance: DEFAULT_VIEW_DISTANCE,
+            ground_clutter: true,
+            grass_quality: DEFAULT_GRASS_QUALITY,
+            grass_distance: DEFAULT_GRASS_DISTANCE,
+            colorblind: 0,
+        }
+    }
+}
+
+/// Everything one quality preset sets. The shadow quality, shadow distance
+/// and prop detail fields are indexes and metres for `Gameplay`'s own
+/// options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresetValues {
+    pub anti_aliasing: usize,
+    pub anisotropy: usize,
+    pub shadows: bool,
+    pub shadow_quality: usize,
+    pub shadow_map_size: usize,
+    pub shadow_cascades: usize,
+    pub shadow_distance: u32,
+    pub bloom: bool,
+    pub view_distance: usize,
+    pub prop_detail: usize,
+    pub ground_clutter: bool,
+    pub grass_quality: usize,
+    pub grass_distance: u32,
+}
+
+/// The values of the presets Low, Medium, High, Very High and Ultra, in
+/// [`GRAPHICS_PRESETS`] order.
+pub const PRESET_VALUES: [PresetValues; 5] = [
+    // Low
+    PresetValues {
+        anti_aliasing: 0,
+        anisotropy: 1,
+        shadows: true,
+        shadow_quality: 0,
+        shadow_map_size: 1024,
+        shadow_cascades: 2,
+        shadow_distance: 80,
+        bloom: false,
+        view_distance: 0,
+        prop_detail: 0,
+        ground_clutter: false,
+        grass_quality: 0,
+        grass_distance: 30,
+    },
+    // Medium
+    PresetValues {
+        anti_aliasing: 1,
+        anisotropy: 2,
+        shadows: true,
+        shadow_quality: 1,
+        shadow_map_size: 1024,
+        shadow_cascades: 3,
+        shadow_distance: 110,
+        bloom: true,
+        view_distance: 1,
+        prop_detail: 1,
+        ground_clutter: true,
+        grass_quality: 0,
+        grass_distance: 40,
+    },
+    // High: the defaults every option had before this page existed.
+    PresetValues {
+        anti_aliasing: 3,
+        anisotropy: 4,
+        shadows: true,
+        shadow_quality: 1,
+        shadow_map_size: 1024,
+        shadow_cascades: 4,
+        shadow_distance: 140,
+        bloom: true,
+        view_distance: 2,
+        prop_detail: 2,
+        ground_clutter: true,
+        grass_quality: 2,
+        grass_distance: 50,
+    },
+    // Very High
+    PresetValues {
+        anti_aliasing: 3,
+        anisotropy: 4,
+        shadows: true,
+        shadow_quality: 2,
+        shadow_map_size: 2048,
+        shadow_cascades: 4,
+        shadow_distance: 180,
+        bloom: true,
+        view_distance: 2,
+        prop_detail: 2,
+        ground_clutter: true,
+        grass_quality: 2,
+        grass_distance: 70,
+    },
+    // Ultra
+    PresetValues {
+        anti_aliasing: 4,
+        anisotropy: 4,
+        shadows: true,
+        shadow_quality: 2,
+        shadow_map_size: 4096,
+        shadow_cascades: 4,
+        shadow_distance: 260,
+        bloom: true,
+        view_distance: 3,
+        prop_detail: 3,
+        ground_clutter: true,
+        grass_quality: 2,
+        grass_distance: 100,
+    },
+];
+
+impl Graphics {
+    pub fn preset_name(self) -> &'static str {
+        GRAPHICS_PRESETS[self.preset.min(GRAPHICS_PRESETS.len() - 1)]
+    }
+
+    pub fn anti_aliasing_name(self) -> &'static str {
+        ANTI_ALIASING[self.anti_aliasing.min(ANTI_ALIASING.len() - 1)]
+    }
+
+    pub fn anisotropy_name(self) -> &'static str {
+        ANISOTROPY[self.anisotropy.min(ANISOTROPY.len() - 1)].0
+    }
+
+    /// The largest sampler anisotropy textures may use.
+    pub fn max_anisotropy(self) -> u16 {
+        ANISOTROPY[self.anisotropy.min(ANISOTROPY.len() - 1)].1
+    }
+
+    /// The shadow map size, snapped to one of [`SHADOW_MAP_SIZES`].
+    pub fn shadow_map_size(self) -> usize {
+        SHADOW_MAP_SIZES
+            .iter()
+            .copied()
+            .find(|&s| s >= self.shadow_map_size)
+            .unwrap_or(SHADOW_MAP_SIZES[SHADOW_MAP_SIZES.len() - 1])
+    }
+
+    pub fn shadow_cascades(self) -> usize {
+        self.shadow_cascades.clamp(1, MAX_SHADOW_CASCADES)
+    }
+
+    pub fn gamma(self) -> f32 {
+        if self.gamma.is_finite() {
+            self.gamma.clamp(GAMMA_MIN, GAMMA_MAX)
+        } else {
+            1.0
+        }
+    }
+
+    pub fn view_distance_name(self) -> &'static str {
+        VIEW_DISTANCE[self.view_distance.min(VIEW_DISTANCE.len() - 1)].0
+    }
+
+    /// The prop draw distance in metres.
+    pub fn view_distance_metres(self) -> f32 {
+        VIEW_DISTANCE[self.view_distance.min(VIEW_DISTANCE.len() - 1)].1
+    }
+
+    pub fn grass_quality_name(self) -> &'static str {
+        GRASS_QUALITY[self.grass_quality.min(GRASS_QUALITY.len() - 1)].0
+    }
+
+    /// The share of painted grass blades drawn, 0 when ground clutter is off.
+    pub fn grass_density(self) -> f32 {
+        if !self.ground_clutter {
+            return 0.0;
+        }
+        GRASS_QUALITY[self.grass_quality.min(GRASS_QUALITY.len() - 1)].1
+    }
+
+    pub fn grass_distance(self) -> u32 {
+        self.grass_distance
+            .clamp(GRASS_DISTANCE_MIN, GRASS_DISTANCE_MAX)
+    }
+
+    pub fn colorblind_name(self) -> &'static str {
+        COLORBLIND[self.colorblind.min(COLORBLIND.len() - 1)]
+    }
+
+    /// One line per setting, appended to `gameplay.txt`.
+    pub fn to_text(self) -> String {
+        format!(
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\n",
+            key(self.preset_name()),
+            u8::from(self.shadows),
+            key(self.anti_aliasing_name()),
+            key(self.anisotropy_name()),
+            self.shadow_map_size(),
+            self.shadow_cascades(),
+            u8::from(self.bloom),
+            self.gamma(),
+            key(self.view_distance_name()),
+            u8::from(self.ground_clutter),
+            key(self.grass_quality_name()),
+            self.grass_distance(),
+            key(self.colorblind_name()),
+        )
+    }
+
+    /// Reads one `gameplay.txt` line's key and value. Returns false when the
+    /// key is not a graphics setting. A bad value keeps the current one.
+    pub fn read_line(&mut self, name: &str, value: &str) -> bool {
+        let on = value == "1" || value.eq_ignore_ascii_case("true");
+        let pick = |list: &[&str]| list.iter().position(|n| key(n) == key(value));
+        match name {
+            "graphics_preset" => {
+                if let Some(i) = pick(&GRAPHICS_PRESETS) {
+                    self.preset = i;
+                }
+            }
+            "shadows" => self.shadows = on,
+            "anti_aliasing" => {
+                if let Some(i) = pick(&ANTI_ALIASING) {
+                    self.anti_aliasing = i;
+                }
+            }
+            "anisotropy" => {
+                let names: Vec<&str> = ANISOTROPY.iter().map(|(n, _)| *n).collect();
+                if let Some(i) = pick(&names) {
+                    self.anisotropy = i;
+                }
+            }
+            "shadow_map_size" => {
+                if let Ok(v) = value.parse::<usize>() {
+                    self.shadow_map_size = v;
+                    self.shadow_map_size = self.shadow_map_size();
+                }
+            }
+            "shadow_cascades" => {
+                if let Ok(v) = value.parse::<usize>() {
+                    self.shadow_cascades = v.clamp(1, MAX_SHADOW_CASCADES);
+                }
+            }
+            "bloom" => self.bloom = on,
+            "gamma" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.gamma = v.clamp(GAMMA_MIN, GAMMA_MAX);
+                }
+            }
+            "view_distance" => {
+                let names: Vec<&str> = VIEW_DISTANCE.iter().map(|(n, _)| *n).collect();
+                if let Some(i) = pick(&names) {
+                    self.view_distance = i;
+                }
+            }
+            "ground_clutter" => self.ground_clutter = on,
+            "grass_quality" => {
+                let names: Vec<&str> = GRASS_QUALITY.iter().map(|(n, _)| *n).collect();
+                if let Some(i) = pick(&names) {
+                    self.grass_quality = i;
+                }
+            }
+            "grass_distance" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.grass_distance =
+                        (v.round() as u32).clamp(GRASS_DISTANCE_MIN, GRASS_DISTANCE_MAX);
+                }
+            }
+            "colorblind" => {
+                if let Some(i) = pick(&COLORBLIND) {
+                    self.colorblind = i;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// A name on screen as a settings word: lower case, spaces as underscores.
+fn key(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace(' ', "_")
+}
+
+/// Finds a choice by its name on screen, ignoring case.
+pub fn index_of(list: &[&str], name: &str) -> Option<usize> {
+    list.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphics_text_round_trips() {
+        let g = Graphics {
+            preset: PRESET_CUSTOM,
+            shadows: false,
+            anti_aliasing: 0,
+            anisotropy: 2,
+            shadow_map_size: 4096,
+            shadow_cascades: 2,
+            bloom: false,
+            gamma: 1.25,
+            view_distance: 3,
+            ground_clutter: false,
+            grass_quality: 1,
+            grass_distance: 90,
+            colorblind: 2,
+        };
+        let mut back = Graphics::default();
+        for line in g.to_text().lines() {
+            let (k, v) = line.split_once(' ').unwrap();
+            assert!(back.read_line(k, v), "{line}");
+        }
+        assert_eq!(back, g);
+    }
+
+    #[test]
+    fn bad_values_keep_defaults_and_unknown_keys_are_refused() {
+        let mut g = Graphics::default();
+        assert!(g.read_line("anti_aliasing", "msaa"));
+        assert!(g.read_line("gamma", "NaN"));
+        assert!(g.read_line("shadow_cascades", "9"));
+        assert!(!g.read_line("loadout", "trooper"));
+        assert_eq!(g.anti_aliasing, DEFAULT_ANTI_ALIASING);
+        assert_eq!(g.gamma, 1.0);
+        assert_eq!(g.shadow_cascades, MAX_SHADOW_CASCADES);
+    }
+
+    #[test]
+    fn helpers_clamp_and_snap() {
+        let g = Graphics {
+            shadow_map_size: 1500,
+            shadow_cascades: 0,
+            ..Graphics::default()
+        };
+        assert_eq!(g.shadow_map_size(), 2048);
+        assert_eq!(g.shadow_cascades(), 1);
+        let off = Graphics {
+            ground_clutter: false,
+            ..Graphics::default()
+        };
+        assert_eq!(off.grass_density(), 0.0);
+        assert_eq!(Graphics::default().grass_density(), 1.0);
+        assert_eq!(Graphics::default().view_distance_metres(), 200.0);
+    }
+}

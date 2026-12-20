@@ -7,8 +7,10 @@
 //! ground it stands on. The game draws camera-facing billboards; crossed
 //! cards need no shader of their own and read the same from the side.
 //!
-//! `OPENHERO_GRASS_DENSITY` scales the blade count (1 is the game's own,
-//! 0 turns grass off) and `OPENHERO_GRASS_DISTANCE` the reach in metres.
+//! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
+//! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
+//! (1 is the game's own count, 0 turns grass off for the run) and
+//! `OPENHERO_GRASS_DISTANCE` (metres) override them when set.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -25,26 +27,38 @@ const CHUNK_CELLS: usize = 16;
 const STARTS_PER_FRAME: usize = 3;
 const IN_FLIGHT: usize = 6;
 
-fn density() -> f32 {
-    static VAL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+/// `OPENHERO_GRASS_DENSITY`, when set.
+fn density_override() -> Option<f32> {
+    static VAL: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *VAL.get_or_init(|| {
         std::env::var("OPENHERO_GRASS_DENSITY")
             .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(1.0f32)
-            .clamp(0.0, 4.0)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 4.0))
     })
 }
 
-fn reach() -> f32 {
-    static VAL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+/// `OPENHERO_GRASS_DISTANCE`, when set.
+fn reach_override() -> Option<f32> {
+    static VAL: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *VAL.get_or_init(|| {
         std::env::var("OPENHERO_GRASS_DISTANCE")
             .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(50.0f32)
-            .clamp(10.0, 300.0)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(10.0, 300.0))
     })
+}
+
+/// The share of painted blades drawn: the override, or the Graphics page's.
+fn density(graphics: &input::options::Graphics) -> f32 {
+    density_override().unwrap_or_else(|| graphics.grass_density())
+}
+
+/// How far grass reaches in metres: the override, or the Graphics page's.
+fn reach(graphics: &input::options::Graphics) -> f32 {
+    reach_override().unwrap_or_else(|| graphics.grass_distance() as f32)
 }
 
 /// One grass kind as the viewer draws it.
@@ -77,6 +91,8 @@ pub struct GrassField {
     ramp: viewer::uber::SwtorRoomHandle,
     /// Chunks that turned out to hold no grass at all.
     empty: HashSet<ChunkKey>,
+    /// The density the loaded and pending chunks were built with.
+    built_density: f32,
 }
 
 /// Sets up an area's grass from its terrain tiles. `load_texture` reads one
@@ -92,8 +108,12 @@ pub fn setup(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     mut load_texture: impl FnMut(&str, &mut Assets<Image>) -> Option<Handle<Image>>,
+    graphics: &input::options::Graphics,
 ) -> Option<String> {
-    if density() <= 0.0 || tiles.is_empty() {
+    // Only the run's override turns grass off for good. The Graphics
+    // page's Ground Clutter switch is read by `stream`, so the field is
+    // kept and grass can come back without reloading the area.
+    if density_override().is_some_and(|d| d <= 0.0) || tiles.is_empty() {
         return None;
     }
     let mut kinds = Vec::new();
@@ -155,8 +175,8 @@ pub fn setup(
         "grass: {} kind(s) over {} chunk(s), density x{}, reach {} m",
         kinds.len(),
         centres.len(),
-        density(),
-        reach()
+        density(graphics),
+        reach(graphics)
     );
     let centres_map: HashMap<ChunkKey, Vec2> = centres.iter().copied().collect();
     commands.insert_resource(GrassField {
@@ -168,6 +188,7 @@ pub fn setup(
         pending: HashMap::new(),
         ramp: outdoor_ramp,
         empty: HashSet::new(),
+        built_density: density(graphics),
     });
     Some(line)
 }
@@ -179,13 +200,33 @@ pub fn stream(
     field: Option<ResMut<GrassField>>,
     camera: Query<&Transform, With<viewer::MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    game: Res<crate::Game>,
 ) {
     let _slow = crate::SlowSystem::new("grass::stream");
     let Some(mut field) = field else { return };
+    let graphics = game.menu.gameplay.graphics;
+    let wanted_density = density(&graphics);
+    // A new density (or grass turned off) rebuilds every chunk: drop what
+    // is drawn and what is being built.
+    if (wanted_density - field.built_density).abs() > 0.001 {
+        let field = &mut *field;
+        for (_, entities) in field.loaded.drain() {
+            for e in entities {
+                commands.entity(e).despawn();
+            }
+        }
+        field.pending.clear();
+        field.empty.clear();
+        field.built_density = wanted_density;
+    }
+    if wanted_density <= 0.0 {
+        return;
+    }
     let Ok(cam) = camera.single() else { return };
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
+    let reach = reach(&graphics);
     // A chunk is 32 m across: count its half-diagonal into the reach.
-    let near = reach() + 23.0;
+    let near = reach + 23.0;
     let far = near + 30.0;
 
     // Finished builds.
@@ -194,7 +235,7 @@ pub fn stream(
         .iter_mut()
         .filter_map(|(key, task)| block_on(poll_once(task)).map(|built| (*key, built)))
         .collect();
-    let fade_end = reach();
+    let fade_end = reach;
     let fade_start = (fade_end - 10.0).max(5.0);
     let grass_fade = viewer::vegetation::VegetationDistanceFade {
         start: fade_start,
@@ -269,18 +310,26 @@ pub fn stream(
     for (_, key) in wanted.into_iter().take(room) {
         let tiles = field.tiles.clone();
         let kinds = field.kinds.clone();
-        let task = pool.spawn(async move { build_chunk(&tiles[key.0], &kinds, key.1, key.2) });
+        let task = pool.spawn(async move {
+            build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density)
+        });
         field.pending.insert(key, task);
     }
 }
 
 /// Scatters and meshes every kind in one chunk of one tile.
-fn build_chunk(tile: &PlacedTile, kinds: &[Kind], cx: usize, cy: usize) -> ChunkMeshes {
+fn build_chunk(
+    tile: &PlacedTile,
+    kinds: &[Kind],
+    cx: usize,
+    cy: usize,
+    density: f32,
+) -> ChunkMeshes {
     let xs = cx * CHUNK_CELLS..(cx + 1) * CHUNK_CELLS;
     let ys = cy * CHUNK_CELLS..(cy + 1) * CHUNK_CELLS;
     let mut out = Vec::new();
     for (k, kind) in kinds.iter().enumerate() {
-        let blades = scatter(tile, &kind.detail, xs.clone(), ys.clone(), density());
+        let blades = scatter(tile, &kind.detail, xs.clone(), ys.clone(), density);
         if blades.is_empty() {
             continue;
         }

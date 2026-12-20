@@ -1350,7 +1350,7 @@ impl Library {
         {
             return cached.clone();
         }
-        let max_aniso = policy.max_anisotropy();
+        let max_aniso = crate::capped_anisotropy(policy.max_anisotropy());
         if let Some(mut built) = self.prebuilt.remove(&key) {
             built.asset_usage = usages;
             let made = add_image_aniso(built, images, sampler, max_aniso);
@@ -1847,7 +1847,7 @@ pub(crate) fn gloss_image(decoded: &Decoded, images: &mut Assets<Image>) -> Hand
         build_image_with_usages(decoded, true, policy, RenderAssetUsages::RENDER_WORLD),
         images,
         None,
-        policy.max_anisotropy(),
+        crate::capped_anisotropy(policy.max_anisotropy()),
     )
 }
 

@@ -74,7 +74,7 @@ pub use front_end::{
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
-pub use options::OpenHeroOptions;
+pub use options::{GraphicsOptions, OpenHeroOptions};
 pub use thread::{Frame, HudThread, Status};
 
 use backends::{Log, SwtorFsCommands, SwtorUiBackend};
@@ -935,8 +935,27 @@ impl FlashHud {
     }
 
     /// Update the OpenHero option values shown in `PreferencesWindow`.
+    ///
+    /// Graphics options whose records changed are also pushed to the window
+    /// with the `refreshOption` invoke, so an open page shows the new values
+    /// at once (a quality preset changes several). The window echoes each
+    /// changed value back as `cmdOptionPreChangeCallback`; the host's
+    /// handlers ignore values that match what it already has.
     pub fn set_options(&mut self, options: OpenHeroOptions) {
+        let old = options::graphics_records(&self.bridge.borrow().options);
+        let new = options::graphics_records(&options);
         self.bridge.borrow_mut().options = options;
+        let mut changed = Vec::new();
+        for (i, record) in new.into_iter().enumerate() {
+            if old.get(i) != Some(&record) {
+                changed.extend(record);
+            }
+        }
+        // Before the HUD is ready the window has not read its options yet,
+        // and it reads the new ones when it does.
+        if !changed.is_empty() && self.stage == Stage::Ready {
+            self.dispatch("refreshOption", changed);
+        }
     }
 
     /// Read `PreferencesWindow` tab/page and `mc_scrollListMask` bounds.

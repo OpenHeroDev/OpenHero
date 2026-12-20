@@ -72,13 +72,36 @@ struct BloomPassUniform {
     _pad2: u32,
 }
 
+/// The Graphics page's post-processing switches, copied to the render world
+/// every frame.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, bevy::render::extract_resource::ExtractResource)]
+pub struct PostProcessSettings {
+    /// When false, the bloom tiers are skipped on every camera.
+    pub bloom: bool,
+    /// Picture gamma (1.0 leaves the picture unchanged). It is applied only
+    /// on cameras that carry [`SwtorBloomParams`], which is the main camera.
+    pub gamma: f32,
+}
+
+impl Default for PostProcessSettings {
+    fn default() -> Self {
+        Self {
+            bloom: true,
+            gamma: 1.0,
+        }
+    }
+}
+
 /// Registers the merged 3-tier SWTOR bloom + ColorCube post-processing pass.
 pub struct SwtorBloomPlugin;
 
 impl Plugin for SwtorBloomPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "swtor_bloom.wgsl");
-        app.add_plugins(ExtractComponentPlugin::<SwtorBloomParams>::default());
+        app.init_resource::<PostProcessSettings>().add_plugins((
+            ExtractComponentPlugin::<SwtorBloomParams>::default(),
+            bevy::render::extract_resource::ExtractResourcePlugin::<PostProcessSettings>::default(),
+        ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -457,16 +480,24 @@ fn apply_swtor_bloom(
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
+    settings: Option<Res<PostProcessSettings>>,
     mut caches: Local<HashMap<Entity, ViewBloomCache>>,
     mut ctx: RenderContext,
 ) {
+    let settings = settings.map(|s| *s).unwrap_or_default();
     let (entity, target, view_pipelines, bloom_params, cube, cube_params) = view.into_inner();
 
     let bloom_p = bloom_params.copied().unwrap_or(SwtorBloomParams {
         intensity: 0.0,
         ..default()
     });
-    let bloom_active = bloom_params.is_some() && bloom_p.intensity > 0.001;
+    let bloom_active = settings.bloom && bloom_params.is_some() && bloom_p.intensity > 0.001;
+    let gamma = if settings.gamma.is_finite() {
+        settings.gamma.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    let gamma_active = bloom_params.is_some() && (gamma - 1.0).abs() > 0.001;
 
     let raw_grade_strength = cube_params.map_or(0.0, |p| p.strength).clamp(0.0, 1.0);
     let blend = cube_params.map_or(0.0, |p| p.blend).clamp(0.0, 1.0);
@@ -494,7 +525,7 @@ fn apply_swtor_bloom(
     };
 
     let grade_active = luts.is_some();
-    if !bloom_active && !grade_active && !cb_active {
+    if !bloom_active && !grade_active && !cb_active && !gamma_active {
         return;
     }
 
@@ -589,7 +620,12 @@ fn apply_swtor_bloom(
             if bloom_active { bloom_p.intensity } else { 0.0 },
         ),
         layer_weights: Vec4::new(bloom_p.layers[0], bloom_p.layers[1], bloom_p.layers[2], 0.0),
-        grade_params: Vec4::new(blend, effective_grade_strength, cb_strength, 0.0),
+        grade_params: Vec4::new(
+            blend,
+            effective_grade_strength,
+            cb_strength,
+            if gamma_active { gamma } else { 1.0 },
+        ),
         colorblind_mode: cb_mode,
         ..default()
     });

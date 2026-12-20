@@ -64,6 +64,8 @@ pub(super) struct CommandContext<'w> {
     pub quest_index: Option<ResMut<'w, crate::QuestIndex>>,
     pub install: Option<Res<'w, viewer::SharedInstall>>,
     pub catalog: Option<Res<'w, viewer::SharedCatalog>>,
+    /// Window mode, resolution, vertical sync and the frame rate limit.
+    pub display: ResMut<'w, viewer::display::Display>,
 }
 
 fn arg_u32(v: &Value) -> Option<u32> {
@@ -838,33 +840,10 @@ pub(super) fn drain_hud_commands(
                     "openhero_bevy_char_sheet" => {
                         o.bevy_char_sheet_enabled = val == "true" || val == "1";
                     }
-                    // `occlude` reads the level from the menu.
-                    "openhero_prop_detail" => {
-                        if let Some(i) = input::options::PROP_DETAIL
-                            .iter()
-                            .position(|(_, name, _)| *name == val)
-                        {
-                            game.menu.gameplay.prop_detail = i;
-                        }
-                    }
-                    "openhero_shadow_quality" => {
-                        if let Some(i) = input::options::SHADOW_QUALITY.iter().position(|p| {
-                            p.name.eq_ignore_ascii_case(val) || p.key.eq_ignore_ascii_case(val)
-                        }) {
-                            game.menu.gameplay.shadow_quality = i;
-                            crate::config::save_gameplay(game);
-                        }
-                    }
-                    "openhero_shadow_distance" => {
-                        if let Ok(v) = val.parse::<f32>()
-                            && v.is_finite()
-                        {
-                            game.menu.gameplay.shadow_distance = (v.round() as u32).clamp(
-                                input::options::SHADOW_DISTANCE_MIN,
-                                input::options::SHADOW_DISTANCE_MAX,
-                            );
-                            crate::config::save_gameplay(game);
-                        }
+                    id if id.starts_with("openhero_")
+                        && super::graphics_opts::is_graphics_option(id) =>
+                    {
+                        super::graphics_opts::apply(game, &mut ctx.display, id, val);
                     }
                     "openhero_combat_style" => {
                         let action = val == "Action";

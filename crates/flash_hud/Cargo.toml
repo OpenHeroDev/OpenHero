@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 fmt_swtor.workspace = true
 tor_vfs.workspace = true
+input.workspace = true
 miniz_oxide.workspace = true
 futures = "0.3"
 ruffle_core = { path = "../../third_party/ruffle/core", features = ["default_font"] }

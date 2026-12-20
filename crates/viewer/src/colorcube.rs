@@ -145,14 +145,15 @@ fn sync_colorblind_params(
     settings: Res<ColorblindSettings>,
     mut params: Query<&mut ColorCubeParams>,
 ) {
-    if !settings.is_changed() {
-        return;
-    }
+    // Checked every frame: a room change inserts fresh `ColorCubeParams`
+    // (`ColorCubeParams::new`), which would otherwise drop the filter.
     let mode = settings.mode as u32;
     let strength = settings.strength.clamp(0.0, 1.0);
     for mut p in &mut params {
-        p.colorblind_mode = mode;
-        p.colorblind_strength = strength;
+        if p.colorblind_mode != mode || p.colorblind_strength != strength {
+            p.colorblind_mode = mode;
+            p.colorblind_strength = strength;
+        }
     }
 }
 

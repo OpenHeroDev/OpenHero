@@ -172,5 +172,15 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         rgb = srgb_to_linear(final_srgb);
     }
 
+    // The Graphics page's gamma: 1.0 leaves the picture as it is, a higher
+    // value lifts the mid-tones.
+    let gamma = params.grade_params.w;
+    if gamma > 0.0 && abs(gamma - 1.0) > 0.001 {
+        // Light above 1.0 passes through unchanged, so gamma never clips it.
+        let over = max(rgb - vec3<f32>(1.0), vec3<f32>(0.0));
+        let srgb = linear_to_srgb(rgb);
+        rgb = srgb_to_linear(pow(srgb, vec3<f32>(1.0 / gamma))) + over;
+    }
+
     return vec4<f32>(rgb, scene.a);
 }

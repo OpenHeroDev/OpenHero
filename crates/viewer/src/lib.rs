@@ -284,9 +284,39 @@ pub fn draw_distance_from(value: Option<&str>) -> f32 {
     }
 }
 
-/// Draw distance in metres from `OPENHERO_DRAW_DISTANCE`.
+/// The Graphics page's View Distance in metres, stored as `f32` bits.
+static DRAW_DISTANCE_SETTING: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_DRAW_DISTANCE.to_bits());
+
+/// Sets the prop draw distance the Graphics page chose, in metres.
+pub fn set_draw_distance_setting(metres: f32) {
+    if metres.is_finite() && metres > 0.0 {
+        DRAW_DISTANCE_SETTING.store(metres.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Draw distance in metres: `OPENHERO_DRAW_DISTANCE` when it is set,
+/// otherwise the Graphics page's View Distance.
 pub fn draw_distance() -> f32 {
-    draw_distance_from(std::env::var("OPENHERO_DRAW_DISTANCE").ok().as_deref())
+    match std::env::var("OPENHERO_DRAW_DISTANCE").ok() {
+        Some(v) if !v.trim().is_empty() => draw_distance_from(Some(&v)),
+        _ => f32::from_bits(DRAW_DISTANCE_SETTING.load(std::sync::atomic::Ordering::Relaxed)),
+    }
+}
+
+/// The Graphics page's Texture Anisotropy cap (1 to 16).
+static ANISOTROPY_CAP: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
+
+/// Sets the largest anisotropy texture samplers built from now on may use.
+pub fn set_anisotropy_cap(cap: u16) {
+    ANISOTROPY_CAP.store(cap.clamp(1, 16), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `wanted` limited by the Graphics page's Texture Anisotropy setting.
+pub fn capped_anisotropy(wanted: u16) -> u16 {
+    wanted
+        .min(ANISOTROPY_CAP.load(std::sync::atomic::Ordering::Relaxed))
+        .max(1)
 }
 
 fn parse_budget(value: Option<&str>, default: usize) -> usize {

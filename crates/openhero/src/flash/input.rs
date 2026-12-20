@@ -44,10 +44,20 @@ pub(super) fn pointer(
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
 ) {
-    let opts_hash = options_fingerprint(&game, overlay.bevy_char_sheet_enabled);
+    let opts_hash =
+        options_fingerprint(&game, overlay.bevy_char_sheet_enabled, &cmd_ctx.display);
     if overlay.last_options_hash != Some(opts_hash) {
         overlay.last_options_hash = Some(opts_hash);
-        let opts = build_options(&game, overlay.bevy_char_sheet_enabled);
+        let window_size = windows
+            .iter()
+            .next()
+            .map(|(w, _)| UVec2::new(w.physical_width(), w.physical_height()));
+        let opts = build_options(
+            &game,
+            overlay.bevy_char_sheet_enabled,
+            &cmd_ctx.display,
+            window_size,
+        );
         if overlay.last_options.as_ref() != Some(&opts) {
             overlay.thread.set_options(opts.clone());
             overlay.last_options = Some(opts);

@@ -27,6 +27,8 @@ pub struct OpenHeroOptions {
     pub shadow_quality: String,
     /// Directional shadow draw distance in metres (`40.0` to `260.0`).
     pub shadow_distance: f64,
+    /// The Graphics page's other values, by their names on screen.
+    pub graphics: GraphicsOptions,
     pub mouse_speed: f64,
     pub stick_speed: f64,
     pub dead_zone: f64,
@@ -60,6 +62,7 @@ impl Default for OpenHeroOptions {
             prop_detail: "High".to_string(),
             shadow_quality: "Medium".to_string(),
             shadow_distance: 140.0,
+            graphics: GraphicsOptions::default(),
             mouse_speed: 1.0,
             stick_speed: 2.5,
             dead_zone: 0.15,
@@ -73,6 +76,306 @@ impl Default for OpenHeroOptions {
             skin_normal_strength: "Off".to_string(),
         }
     }
+}
+
+/// The Graphics page's values as the Preferences window shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphicsOptions {
+    pub preset: String,
+    pub window_mode: String,
+    /// The resolution choices, such as "1920x1080", and the current one.
+    pub resolutions: Vec<String>,
+    pub resolution: String,
+    pub vsync: bool,
+    /// Frame rate limit; 0 means no limit.
+    pub frame_limit: f64,
+    pub gamma: f64,
+    pub anti_aliasing: String,
+    pub anisotropy: String,
+    /// Directional shadow map size in pixels, as text, such as "2048".
+    pub shadow_map_size: String,
+    pub shadow_cascades: f64,
+    pub bloom: bool,
+    pub view_distance: String,
+    pub ground_clutter: bool,
+    pub grass_quality: String,
+    pub grass_distance: f64,
+    pub colorblind: String,
+}
+
+impl Default for GraphicsOptions {
+    fn default() -> Self {
+        Self {
+            preset: "High".to_string(),
+            window_mode: "Windowed".to_string(),
+            resolutions: Vec::new(),
+            resolution: String::new(),
+            vsync: true,
+            frame_limit: 0.0,
+            gamma: 1.0,
+            anti_aliasing: "High".to_string(),
+            anisotropy: "16x".to_string(),
+            shadow_map_size: "1024".to_string(),
+            shadow_cascades: 4.0,
+            bloom: true,
+            view_distance: "High".to_string(),
+            ground_clutter: true,
+            grass_quality: "High".to_string(),
+            grass_distance: 50.0,
+            colorblind: "Off".to_string(),
+        }
+    }
+}
+
+/// The page every Graphics option sits on.
+const GRAPHICS_PAGE: &str = "Graphics";
+
+fn record_common(kind: f64, page: &str, id: &str, name: &str, tip: &str) -> Vec<Value> {
+    vec![
+        Value::Number(kind),
+        Value::String(id.to_string()),
+        Value::String(name.to_string()),
+        Value::String(page.to_string()),
+        Value::String("OpenHero".to_string()),
+        Value::String(tip.to_string()),
+        Value::String(name.to_string()),
+        Value::Null,
+        Value::Null,
+        Value::Bool(true),
+        Value::Bool(true),
+        Value::Number(0.0),
+    ]
+}
+
+fn record_bool(id: &str, name: &str, tip: &str, default_val: bool, current: bool) -> Vec<Value> {
+    let mut r = record_common(1.0, GRAPHICS_PAGE, id, name, tip);
+    r.extend([
+        Value::Bool(default_val),
+        Value::Bool(current),
+        Value::Bool(current),
+    ]);
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_float(
+    id: &str,
+    name: &str,
+    tip: &str,
+    default_val: f64,
+    current: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> Vec<Value> {
+    let mut r = record_common(2.0, GRAPHICS_PAGE, id, name, tip);
+    let current = current.clamp(min, max);
+    r.extend([
+        Value::Number(default_val),
+        Value::Number(current),
+        Value::Number(current),
+        Value::Number(min),
+        Value::Number(max),
+        Value::Number(step),
+    ]);
+    r
+}
+
+fn record_enum(
+    id: &str,
+    name: &str,
+    tip: &str,
+    default_val: &str,
+    current: &str,
+    items: &[&str],
+) -> Vec<Value> {
+    let mut r = record_common(4.0, GRAPHICS_PAGE, id, name, tip);
+    let current = if items.contains(&current) {
+        current
+    } else {
+        default_val
+    };
+    r.extend([
+        Value::String(default_val.to_string()),
+        Value::String(current.to_string()),
+        Value::String(current.to_string()),
+        Value::Number(items.len() as f64),
+    ]);
+    r.extend(items.iter().map(|i| Value::String((*i).to_string())));
+    r
+}
+
+/// The Graphics page's option records, in the order the page lists them.
+/// The names on screen and the first sentence of most tooltips are the
+/// game's own text from its preferences string table.
+pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
+    let g = &opts.graphics;
+    let mut resolutions: Vec<&str> = g.resolutions.iter().map(String::as_str).collect();
+    if resolutions.is_empty() {
+        resolutions.push("1920x1080");
+    }
+    let default_resolution = resolutions[0];
+    vec![
+        record_enum(
+            "openhero_graphics_preset",
+            "Graphics Quality Preset",
+            "Adjust your graphics settings based on the selected preset quality. The preset sets anti-aliasing, texture anisotropy, the shadow options, bloom, view distance, prop detail and the grass options. Changing one of those by hand turns the preset to Custom.",
+            "High",
+            &g.preset,
+            &input::options::GRAPHICS_PRESETS,
+        ),
+        record_enum(
+            "openhero_window_mode",
+            "Window Mode",
+            "Specify your window mode.",
+            "Windowed",
+            &g.window_mode,
+            &["Windowed", "Fullscreen (Windowed)", "Fullscreen"],
+        ),
+        record_enum(
+            "openhero_resolution",
+            "Resolution",
+            "Specify your graphics resolution. The resolution applies in Windowed mode. The two fullscreen modes use the monitor's own resolution.",
+            default_resolution,
+            &g.resolution,
+            &resolutions,
+        ),
+        record_bool(
+            "openhero_vsync",
+            "Vertical Sync",
+            "Turn on or off vertical sync.",
+            true,
+            g.vsync,
+        ),
+        record_float(
+            "openhero_frame_limit",
+            "Frame Rate",
+            "Adjust this value to change the frame rate. The game will not draw more frames per second than this value. At 0 the frame rate has no limit.",
+            0.0,
+            g.frame_limit,
+            0.0,
+            240.0,
+            5.0,
+        ),
+        record_float(
+            "openhero_gamma",
+            "Full Screen Gamma",
+            "Adjust gamma correction. A value above 1.0 brightens the picture's darker and middle tones, and a value below 1.0 darkens them. OpenHero applies the gamma in every window mode.",
+            1.0,
+            g.gamma,
+            f64::from(input::options::GAMMA_MIN),
+            f64::from(input::options::GAMMA_MAX),
+            0.05,
+        ),
+        record_enum(
+            "openhero_anti_aliasing",
+            "Anti Aliasing",
+            "Reduces aliasing at a cost to performance and memory. Lower AA settings will yield better system performance. OpenHero uses SMAA at the chosen level.",
+            "High",
+            &g.anti_aliasing,
+            &input::options::ANTI_ALIASING,
+        ),
+        record_enum(
+            "openhero_anisotropy",
+            "Texture Anisotropy",
+            "Increases the visual quality of textures with a lot of noise, such as grates and fences. Reducing this will increase your performance. A change applies to textures loaded after it, so it takes full effect at the next area load.",
+            "16x",
+            &g.anisotropy,
+            &input::options::ANISOTROPY.map(|(n, _)| n),
+        ),
+        record_enum(
+            "openhero_shadow_quality",
+            "Shadow Quality",
+            "Specifies the quality of shadows. Off turns off every shadow, from the sun, the moons and lamps. Low uses 1 shadow-casting spot light near the player, Medium uses 2 and High uses 4. Choosing a quality also sets the shadow map resolution and cascades to that quality's own values.",
+            "Medium",
+            &opts.shadow_quality,
+            &["Off", "Low", "Medium", "High"],
+        ),
+        record_enum(
+            "openhero_shadow_map_size",
+            "Shadow Map Resolution",
+            "Increases the effective resolution of the shadows. Increasing this will improve quality but reduce performance.",
+            "1024",
+            &g.shadow_map_size,
+            &["512", "1024", "2048", "4096"],
+        ),
+        record_float(
+            "openhero_shadow_cascades",
+            "Shadow Map Cascades",
+            "Increases the number of shadow maps used by the shadow system, from 1 to 4. Increasing this will improve quality but reduce performance.",
+            4.0,
+            g.shadow_cascades,
+            1.0,
+            input::options::MAX_SHADOW_CASCADES as f64,
+            1.0,
+        ),
+        record_float(
+            "openhero_shadow_distance",
+            "Shadow Distance",
+            "Maximum directional shadow draw distance in metres (40 to 260). Shadows fade out smoothly near the edge.",
+            140.0,
+            opts.shadow_distance,
+            40.0,
+            260.0,
+            10.0,
+        ),
+        record_bool(
+            "openhero_bloom",
+            "Bloom",
+            "Intensity of light glow. Toggle off for a performance gain.",
+            true,
+            g.bloom,
+        ),
+        record_enum(
+            "openhero_view_distance",
+            "View Distance",
+            "Increases the distance you can see. Placed props stop drawing at 100 metres on Low, 150 on Medium, 200 on High and 300 on Ultra. A longer distance than the area loaded with takes full effect at the next area load.",
+            "High",
+            &g.view_distance,
+            &input::options::VIEW_DISTANCE.map(|(n, _)| n),
+        ),
+        record_enum(
+            "openhero_prop_detail",
+            "Prop Detail",
+            "How many placed props an area draws at once: Low 3,000, Medium 6,000, High 10,000, Ultra every prop in draw distance. Lower it if busy areas run slowly.",
+            "High",
+            &opts.prop_detail,
+            &["Low", "Medium", "High", "Ultra"],
+        ),
+        record_bool(
+            "openhero_ground_clutter",
+            "Ground Clutter",
+            "Enable ground clutter rendering. When this is off, no grass is drawn on terrain.",
+            true,
+            g.ground_clutter,
+        ),
+        record_enum(
+            "openhero_grass_quality",
+            "Grass Quality",
+            "Adjust the quality of displaying grass. Low draws 35% of the grass the area paints, Medium 65% and High all of it.",
+            "High",
+            &g.grass_quality,
+            &input::options::GRASS_QUALITY.map(|(n, _)| n),
+        ),
+        record_float(
+            "openhero_grass_distance",
+            "Grass Render Distance",
+            "Adjust the distance of how far grass will render, in metres (10 to 150).",
+            f64::from(input::options::DEFAULT_GRASS_DISTANCE),
+            g.grass_distance,
+            f64::from(input::options::GRASS_DISTANCE_MIN),
+            f64::from(input::options::GRASS_DISTANCE_MAX),
+            5.0,
+        ),
+        record_enum(
+            "openhero_colorblind",
+            "Colorblind",
+            "Protanopia applies a color vision deficiency filter for red light across the 3D game world. Deuteranopia applies one for green light, and Tritanopia one for blue light. OpenHero filters the 3D world only, not the interface.",
+            "Off",
+            &g.colorblind,
+            &input::options::COLORBLIND,
+        ),
+    ]
 }
 
 /// Builds the flat option stream for `PreferencesWindow.parseOptionData`,
@@ -415,41 +718,10 @@ pub(crate) fn option_description_data_with_root(
     );
 
     // Graphics page
-    push_enum(
-        &mut out,
-        &mut count,
-        "Graphics",
-        "openhero_prop_detail",
-        "Prop Detail",
-        "How many placed props an area draws at once: Low 3,000, Medium 6,000, High 10,000, Ultra every prop in draw distance. Lower it if busy areas run slowly.",
-        "High",
-        &opts.prop_detail,
-        &["Low", "Medium", "High", "Ultra"],
-    );
-    push_enum(
-        &mut out,
-        &mut count,
-        "Graphics",
-        "openhero_shadow_quality",
-        "Shadow Quality",
-        "Controls directional shadow map size, cascade count, and nearby shadow-casting spot lights. Low uses 1024-pixel maps, 3 cascades, and 1 spot light. Medium uses 1024-pixel maps, 4 cascades, and 2 spot lights. High uses 2048-pixel maps, 4 cascades, and 4 spot lights.",
-        "Medium",
-        &opts.shadow_quality,
-        &["Low", "Medium", "High"],
-    );
-    push_float(
-        &mut out,
-        &mut count,
-        "Graphics",
-        "openhero_shadow_distance",
-        "Shadow Distance",
-        "Maximum directional shadow draw distance in metres (40 to 260). Shadows fade out smoothly near the edge.",
-        140.0,
-        opts.shadow_distance.clamp(40.0, 260.0),
-        40.0,
-        260.0,
-        10.0,
-    );
+    for record in graphics_records(opts) {
+        count += 1;
+        out.extend(record);
+    }
 
     // Camera & Controls page
     push_float(
@@ -780,6 +1052,6 @@ mod tests {
         assert_eq!(page, "Graphics");
         assert_eq!(default_val, "Medium");
         assert_eq!(current_val, "High");
-        assert_eq!(items, vec!["Low", "Medium", "High"]);
+        assert_eq!(items, vec!["Off", "Low", "Medium", "High"]);
     }
 }

@@ -194,7 +194,11 @@ pub(super) fn build_dialog(g: &crate::Game) -> flash_hud::dialog::DialogState {
     }
 }
 
-pub(super) fn options_fingerprint(g: &crate::Game, bevy_char_sheet: bool) -> u64 {
+pub(super) fn options_fingerprint(
+    g: &crate::Game,
+    bevy_char_sheet: bool,
+    display: &viewer::display::Display,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let kb = &g.mapper.profiles[input::options::KEYBOARD];
@@ -214,6 +218,8 @@ pub(super) fn options_fingerprint(g: &crate::Game, bevy_char_sheet: bool) -> u64
     g.menu.gameplay.prop_detail_name().hash(&mut h);
     g.menu.gameplay.shadow_quality_name().hash(&mut h);
     g.menu.gameplay.shadow_distance.hash(&mut h);
+    format!("{:?}", g.menu.gameplay.graphics).hash(&mut h);
+    format!("{display:?}").hash(&mut h);
     kb.mouse_speed.to_bits().hash(&mut h);
     pad.look_speed.to_bits().hash(&mut h);
     pad.dead_zone.to_bits().hash(&mut h);
@@ -228,7 +234,78 @@ pub(super) fn options_fingerprint(g: &crate::Game, bevy_char_sheet: bool) -> u64
     h.finish()
 }
 
-pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud::OpenHeroOptions {
+/// Resolutions the Graphics page offers, beside the current one.
+const RESOLUTIONS: [&str; 11] = [
+    "1280x720",
+    "1280x800",
+    "1366x768",
+    "1440x900",
+    "1600x900",
+    "1680x1050",
+    "1920x1080",
+    "1920x1200",
+    "2560x1440",
+    "2560x1600",
+    "3840x2160",
+];
+
+/// The window mode's name on the Graphics page.
+pub(super) fn window_mode_name(mode: viewer::display::DisplayMode) -> &'static str {
+    match mode {
+        viewer::display::DisplayMode::Window => "Windowed",
+        viewer::display::DisplayMode::Borderless => "Fullscreen (Windowed)",
+        viewer::display::DisplayMode::Fullscreen => "Fullscreen",
+    }
+}
+
+/// The Graphics page's values from the play settings and the window
+/// settings. `window_size` is the window's size in pixels, shown as the
+/// resolution when `display.txt` names none.
+pub(super) fn build_graphics(
+    g: &crate::Game,
+    display: &viewer::display::Display,
+    window_size: Option<UVec2>,
+) -> flash_hud::GraphicsOptions {
+    let gr = g.menu.gameplay.graphics;
+    let current = display
+        .size
+        .or(window_size)
+        .map(|s| format!("{}x{}", s.x, s.y))
+        .unwrap_or_else(|| "1920x1080".to_string());
+    let mut resolutions: Vec<String> = RESOLUTIONS.iter().map(|r| (*r).to_string()).collect();
+    if !resolutions.contains(&current) {
+        resolutions.push(current.clone());
+        resolutions.sort_by_key(|r| {
+            viewer::display::size_named(r).map_or(0, |s| u64::from(s.x) * 100_000 + u64::from(s.y))
+        });
+    }
+    flash_hud::GraphicsOptions {
+        preset: gr.preset_name().to_string(),
+        window_mode: window_mode_name(display.mode).to_string(),
+        resolutions,
+        resolution: current,
+        vsync: display.vsync,
+        frame_limit: f64::from(display.frame_limit.unwrap_or(0)),
+        gamma: f64::from(gr.gamma()),
+        anti_aliasing: gr.anti_aliasing_name().to_string(),
+        anisotropy: gr.anisotropy_name().to_string(),
+        shadow_map_size: gr.shadow_map_size().to_string(),
+        shadow_cascades: gr.shadow_cascades() as f64,
+        bloom: gr.bloom,
+        view_distance: gr.view_distance_name().to_string(),
+        ground_clutter: gr.ground_clutter,
+        grass_quality: gr.grass_quality_name().to_string(),
+        grass_distance: f64::from(gr.grass_distance()),
+        colorblind: gr.colorblind_name().to_string(),
+    }
+}
+
+pub(super) fn build_options(
+    g: &crate::Game,
+    bevy_char_sheet: bool,
+    display: &viewer::display::Display,
+    window_size: Option<UVec2>,
+) -> flash_hud::OpenHeroOptions {
     let kb = &g.mapper.profiles[input::options::KEYBOARD];
     let pad = &g.mapper.profiles[input::options::PAD];
     flash_hud::OpenHeroOptions {
@@ -259,8 +336,13 @@ pub(super) fn build_options(g: &crate::Game, bevy_char_sheet: bool) -> flash_hud
         sim_pop: g.menu.gameplay.sim_pop > 0,
         bevy_char_sheet,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),
-        shadow_quality: g.menu.gameplay.shadow_quality_name().to_string(),
+        shadow_quality: if g.menu.gameplay.graphics.shadows {
+            g.menu.gameplay.shadow_quality_name().to_string()
+        } else {
+            "Off".to_string()
+        },
         shadow_distance: f64::from(g.menu.gameplay.shadow_distance),
+        graphics: build_graphics(g, display, window_size),
         mouse_speed: f64::from(kb.mouse_speed),
         stick_speed: f64::from(pad.look_speed),
         dead_zone: f64::from(pad.dead_zone),

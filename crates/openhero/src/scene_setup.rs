@@ -149,8 +149,8 @@ pub(crate) fn directional_shadow_cascades(
 
 /// Keeps `DirectionalLightShadowMap`, `PointLightShadowMap`, `LampShadowLimit`,
 /// `ShadowQualityTier`, `DepthPrepass`, and every `DirectionalLight` entity's
-/// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance and
-/// Shadow Quality preferences.
+/// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance,
+/// Shadow Quality, Shadow Map Resolution and Shadow Map Cascades preferences.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_shadow_settings(
     mut commands: Commands,
@@ -171,10 +171,13 @@ pub(crate) fn sync_shadow_settings(
         1 => 1024,
         _ => 2048,
     };
+    let graphics = game.menu.gameplay.graphics;
+    let map_size = graphics.shadow_map_size();
+    let cascade_count = graphics.shadow_cascades();
     if let Some(map) = shadow_map.as_deref_mut()
-        && map.size != spec.shadow_map_size
+        && map.size != map_size
     {
-        map.size = spec.shadow_map_size;
+        map.size = map_size;
     }
     if let Some(map) = point_shadow_map.as_deref_mut()
         && map.size != point_size
@@ -215,11 +218,11 @@ pub(crate) fn sync_shadow_settings(
         *last_cascades = None;
         return;
     }
-    let key = (target_distance, spec.cascades, light_count);
+    let key = (target_distance, cascade_count, light_count);
     if *last_cascades == Some(key) && added_lights.is_empty() {
         return;
     }
-    let config = directional_shadow_cascades_for(target_distance as f32, spec.cascades);
+    let config = directional_shadow_cascades_for(target_distance as f32, cascade_count);
     for mut cascades in &mut lights {
         *cascades = config.clone();
     }
@@ -362,7 +365,7 @@ pub(crate) fn setup(
     let shadow_distance = game.menu.gameplay.shadow_distance as f32;
     let cascade_config = directional_shadow_cascades_for(
         shadow_distance,
-        game.menu.gameplay.shadow_quality_spec().cascades,
+        game.menu.gameplay.graphics.shadow_cascades(),
     );
     match &room {
         Some(room) => {
@@ -1375,7 +1378,7 @@ mod tests {
 
         let mut game = crate::config::new_game(false);
         game.menu.gameplay.shadow_distance = 140;
-        game.menu.gameplay.shadow_quality = 0; // Low
+        game.menu.gameplay.set_shadow_quality(0); // Low
         app.insert_resource(game);
         app.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
         app.insert_resource(viewer_lighting::LampShadowLimit(None));
@@ -1411,7 +1414,7 @@ mod tests {
             3
         );
 
-        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 1; // Medium
+        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(1); // Medium
         app.update();
         assert_eq!(
             app.world()
@@ -1434,7 +1437,7 @@ mod tests {
             4
         );
 
-        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 2; // High
+        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(2); // High
         app.update();
         assert_eq!(
             app.world()
@@ -1458,7 +1461,7 @@ mod tests {
         );
 
         // Switching back to Low and spawning a new DirectionalLight updates the new light too.
-        app.world_mut().resource_mut::<Game>().menu.gameplay.shadow_quality = 0;
+        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(0);
         let second_sun = app
             .world_mut()
             .spawn((

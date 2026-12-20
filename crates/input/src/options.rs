@@ -6,6 +6,8 @@
 
 use crate::{Action, Modifiers, Profile, Source};
 
+pub use crate::graphics::*;
+
 pub const KEYBOARD: usize = 0;
 pub const PAD: usize = 1;
 
@@ -574,7 +576,7 @@ pub const SHADOW_DISTANCE_MIN: u32 = 40;
 pub const SHADOW_DISTANCE_MAX: u32 = 260;
 pub const DEFAULT_SHADOW_DISTANCE: u32 = 140;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
     pub loadout: usize,
@@ -610,6 +612,8 @@ pub struct Gameplay {
     /// When true, a simple AI picks the player's targets, walks the player
     /// into reach and uses the player's rotation.
     pub autoplay: bool,
+    /// The Graphics page's renderer settings.
+    pub graphics: Graphics,
 }
 
 impl Default for Gameplay {
@@ -631,11 +635,51 @@ impl Default for Gameplay {
             auto_target_closest: true,
             god_mode: false,
             autoplay: false,
+            graphics: Graphics::default(),
         }
     }
 }
 
 impl Gameplay {
+    /// Picks a shadow quality preset and sets the shadow map size and
+    /// cascade count to that preset's own.
+    pub fn set_shadow_quality(&mut self, index: usize) {
+        self.shadow_quality = index.min(SHADOW_QUALITY.len() - 1);
+        let spec = self.shadow_quality_spec();
+        self.graphics.shadow_map_size = spec.shadow_map_size;
+        self.graphics.shadow_cascades = spec.cascades;
+    }
+
+    /// Applies one of the graphics quality presets ([`PRESET_VALUES`]).
+    /// "Custom" changes nothing but the preset's name.
+    pub fn apply_graphics_preset(&mut self, index: usize) {
+        let index = index.min(PRESET_CUSTOM);
+        self.graphics.preset = index;
+        let Some(v) = PRESET_VALUES.get(index).copied() else {
+            return;
+        };
+        let g = &mut self.graphics;
+        g.anti_aliasing = v.anti_aliasing;
+        g.anisotropy = v.anisotropy;
+        g.shadows = v.shadows;
+        g.shadow_map_size = v.shadow_map_size;
+        g.shadow_cascades = v.shadow_cascades;
+        g.bloom = v.bloom;
+        g.view_distance = v.view_distance;
+        g.ground_clutter = v.ground_clutter;
+        g.grass_quality = v.grass_quality;
+        g.grass_distance = v.grass_distance;
+        self.shadow_quality = v.shadow_quality.min(SHADOW_QUALITY.len() - 1);
+        self.shadow_distance = v.shadow_distance.clamp(SHADOW_DISTANCE_MIN, SHADOW_DISTANCE_MAX);
+        self.prop_detail = v.prop_detail.min(PROP_DETAIL.len() - 1);
+    }
+
+    /// Marks the graphics preset "Custom" after the player changed one of
+    /// the options a preset sets.
+    pub fn graphics_customised(&mut self) {
+        self.graphics.preset = PRESET_CUSTOM;
+    }
+
     /// The loadout's settings name, such as `jedi_knight`.
     pub fn loadout_key(self) -> &'static str {
         LOADOUTS[self.loadout.min(LOADOUTS.len() - 1)].0
@@ -745,7 +789,7 @@ impl Gameplay {
             u8::from(self.god_mode),
             u8::from(self.autoplay),
             u8::from(self.random_flurry)
-        )
+        ) + &self.graphics.to_text()
     }
 
     /// Reads what [`Gameplay::to_text`] writes. A missing or unknown value
@@ -753,11 +797,18 @@ impl Gameplay {
     pub fn from_text(text: &str) -> Self {
         let mut out = Self::default();
         let mut discipline = None;
+        let mut shadow_maps_saved = false;
+        let mut preset_saved = false;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(key), Some(value)) = (words.next(), words.next()) else {
                 continue;
             };
+            if out.graphics.read_line(key, value) {
+                shadow_maps_saved |= key == "shadow_map_size" || key == "shadow_cascades";
+                preset_saved |= key == "graphics_preset";
+                continue;
+            }
             match key {
                 "loadout" => {
                     if let Some(i) = LOADOUTS.iter().position(|(k, _)| *k == value) {
@@ -817,6 +868,22 @@ impl Gameplay {
                 "autoplay" => out.autoplay = value == "1" || value == "true",
                 "random_flurry" => out.random_flurry = value == "1" || value == "true",
                 _ => {}
+            }
+        }
+        // A file from before the shadow map options keeps the map size and
+        // cascades its shadow quality preset gave.
+        if !shadow_maps_saved {
+            let spec = out.shadow_quality_spec();
+            out.graphics.shadow_map_size = spec.shadow_map_size;
+            out.graphics.shadow_cascades = spec.cascades;
+        }
+        // A file from before the quality preset shows "Custom" unless its
+        // values are exactly the default preset's.
+        if !preset_saved {
+            let mut preset = out;
+            preset.apply_graphics_preset(out.graphics.preset);
+            if preset != out {
+                out.graphics.preset = PRESET_CUSTOM;
             }
         }
         if let Some(key) = discipline {
@@ -1162,17 +1229,20 @@ impl Menu {
                     (cur + n - 1) % n
                 };
                 self.dirty = true;
+                self.gameplay.graphics_customised();
                 self.note = format!("Prop detail: {}.", self.gameplay.prop_detail_name());
                 return Outcome::PropDetailChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::ShadowQuality => {
                 let n = SHADOW_QUALITY.len();
                 let cur = self.gameplay.shadow_quality.min(n - 1);
-                self.gameplay.shadow_quality = if sign > 0.0 {
+                let next = if sign > 0.0 {
                     (cur + 1) % n
                 } else {
                     (cur + n - 1) % n
                 };
+                self.gameplay.set_shadow_quality(next);
+                self.gameplay.graphics_customised();
                 self.dirty = true;
                 self.note = format!("Shadow quality: {}.", self.gameplay.shadow_quality_name());
                 return Outcome::ShadowQualityChanged;
@@ -2068,6 +2138,18 @@ mod tests {
         // Unknown shadow_quality value preserves DEFAULT_SHADOW_QUALITY.
         let unknown = Gameplay::from_text("shadow_quality ultra\n");
         assert_eq!(unknown.shadow_quality, DEFAULT_SHADOW_QUALITY);
+    }
+
+    #[test]
+    fn a_file_without_a_graphics_preset_reads_custom_when_it_differs() {
+        assert_eq!(Gameplay::from_text("loadout trooper\n").graphics.preset_name(), "High");
+        assert_eq!(
+            Gameplay::from_text("shadow_quality high\n").graphics.preset_name(),
+            "Custom"
+        );
+        let mut ultra = Gameplay::default();
+        ultra.apply_graphics_preset(4);
+        assert_eq!(Gameplay::from_text(&ultra.to_text()), ultra);
     }
 
     #[test]

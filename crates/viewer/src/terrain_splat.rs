@@ -123,7 +123,7 @@ pub fn empty_layer_array(layer_count: u32, srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: crate::capped_anisotropy(8),
         ..default()
     });
     image
@@ -189,7 +189,7 @@ pub fn layer_array(side: u32, layers: &[Vec<u8>], srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: crate::capped_anisotropy(8),
         ..default()
     });
     image
