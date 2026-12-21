@@ -10,7 +10,9 @@ struct CreditsFileGuard {
 
 impl CreditsFileGuard {
     fn capture() -> Self {
-        let path = ::input::settings_dir().map(|d| d.join("taxis.credits"));
+        let path = ::input::settings_dir().map(|d| {
+            swtor_world::save::character_path(&d, swtor_world::save::DEFAULT_CHAR_ID)
+        });
         let saved = path.as_ref().and_then(|p| std::fs::read(p).ok());
         Self { path, saved }
     }
@@ -19,8 +21,11 @@ impl CreditsFileGuard {
         self.saved
             .as_deref()
             .and_then(|b| std::str::from_utf8(b).ok())
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .unwrap_or(crate::taxi::START_CREDITS)
+            .and_then(|s| {
+                swtor_world::save::SaveProfile::from_text(swtor_world::save::DEFAULT_CHAR_ID, s)
+                    .ok()
+            })
+            .map_or(crate::taxi::START_CREDITS, |p| p.credits)
     }
 }
 

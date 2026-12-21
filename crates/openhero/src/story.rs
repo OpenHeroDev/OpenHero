@@ -1527,24 +1527,29 @@ pub(crate) fn player_name() -> String {
     }
 }
 
-/// Where the quest log is kept: the character's own `characters/<id>.quests`
-/// when a saved character is played, else `quests.txt` beside the settings.
+/// Where the quest log is kept: `saves/<char_id>/quests.txt` when a saved
+/// character is played, else `saves/default/quests.txt`.
 pub(crate) fn quests_path() -> Option<std::path::PathBuf> {
     let dir = input::settings_dir()?;
-    Some(match current_toon() {
-        Some(id) => dir.join("characters").join(format!("{id}.quests")),
-        None => dir.join("quests.txt"),
-    })
+    let char_id = current_toon()
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string());
+    Some(swtor_world::save::quests_path(&dir, &char_id))
 }
 
-/// Writes the quest log beside the settings, as conversations read it.
+/// Atomically writes the quest log to `saves/<char_id>/quests.txt`.
 pub(crate) fn save_quests(game: &mut Game) {
-    let Some(path) = quests_path() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&path, game.world.quests.to_text()) {
-        game.log.push(format!("{} not saved: {e}", path.display()));
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let char_id = current_toon()
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string());
+    if let Err(e) = swtor_world::save::save_quests_text(&dir, &char_id, &game.world.quests.to_text()) {
+        game.log.push(format!(
+            "{} not saved: {e}",
+            swtor_world::save::quests_path(&dir, &char_id).display()
+        ));
     }
 }
 

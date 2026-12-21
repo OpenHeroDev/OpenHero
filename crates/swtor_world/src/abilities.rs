@@ -1378,4 +1378,180 @@ mod tests {
         let instant = Ability::from_record("abl.test.instant/1/0", &instant_fields);
         assert!(!instant.derived_shape().interruptible);
     }
+
+    #[test]
+    fn ability_unlock_levels_resolve_from_apc_and_fallback_table() {
+        use crate::loadout::ENTRY_LEVEL;
+        use fmt_swtor::gom::fields::{Field, Value};
+        use fmt_swtor::gom::known::ABL_PACKAGE_ABILITIES_LIST;
+        use std::collections::HashMap;
+
+        struct MockSource(HashMap<u64, (String, Fields)>);
+        impl PrototypeSource for MockSource {
+            fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+                self.0
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| format!("missing {id}"))
+            }
+            fn fields_by_name(&self, _name: &str) -> Result<Fields, String> {
+                Err("unused".into())
+            }
+        }
+
+        let empty_fields = || Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![],
+        };
+        let mut source = MockSource(HashMap::new());
+        source.0.insert(101, ("abl.jedi_knight.slash".into(), empty_fields()));
+        source.0.insert(102, ("abl.jedi_knight.blade_storm".into(), empty_fields()));
+        source.0.insert(103, ("abl.jedi_knight.dispatch".into(), empty_fields()));
+        source.0.insert(104, ("abl.legacy.unity".into(), empty_fields()));
+
+        let pkg = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: ABL_PACKAGE_ABILITIES_LIST,
+                kind: 0,
+                value: Value::Map(vec![
+                    // Explicit apc.* level (15) overrides fallback table (10).
+                    (
+                        Value::Ref(102),
+                        Value::Object(vec![Field {
+                            id: ENTRY_LEVEL,
+                            kind: 0,
+                            value: Value::Int(15),
+                        }]),
+                    ),
+                    // Missing ENTRY_LEVEL falls back to data/combat/ability_levels.txt.
+                    (Value::Ref(101), Value::Object(vec![])),
+                    (Value::Ref(103), Value::Object(vec![])),
+                    (Value::Ref(104), Value::Object(vec![])),
+                ]),
+            }],
+        };
+
+        let table = AbilityLevelTable::parse(include_str!("../../../data/combat/ability_levels.txt"));
+        let resolved = resolve_package_unlock_levels(&source, &[pkg], &table);
+        assert_eq!(resolved.len(), 4);
+        assert!(resolved.contains(&(101, "abl.jedi_knight.slash".into(), 1)));
+        assert!(resolved.contains(&(102, "abl.jedi_knight.blade_storm".into(), 15)));
+        assert!(resolved.contains(&(103, "abl.jedi_knight.dispatch".into(), 42)));
+        assert!(resolved.contains(&(104, "abl.legacy.unity".into(), 80)));
+    }
+}
+
+/// Fallback unlock levels (`1..=80`) read from `data/combat/ability_levels.txt`
+/// for abilities whose `apc.*` package entry omits `ablAbilityDataRequiredLevel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbilityLevelTable {
+    pub default_level: u8,
+    pub exact: BTreeMap<String, u8>,
+    pub prefixes: Vec<(String, u8)>,
+}
+
+impl Default for AbilityLevelTable {
+    fn default() -> Self {
+        Self {
+            default_level: 1,
+            exact: BTreeMap::new(),
+            prefixes: Vec::new(),
+        }
+    }
+}
+
+impl AbilityLevelTable {
+    /// Parses `data/combat/ability_levels.txt`.
+    pub fn parse(text: &str) -> Self {
+        let mut table = Self::default();
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(kind) = parts.next() else {
+                continue;
+            };
+            match kind {
+                "default_level" => {
+                    if let Some(lvl) = parts.next().and_then(|s| s.parse::<u8>().ok()) {
+                        table.default_level = lvl.clamp(1, 80);
+                    }
+                }
+                "ability" => {
+                    if let (Some(name), Some(lvl)) = (
+                        parts.next(),
+                        parts.next().and_then(|s| s.parse::<u8>().ok()),
+                    ) {
+                        table.exact.insert(name.to_string(), lvl.clamp(1, 80));
+                    }
+                }
+                "prefix" => {
+                    if let (Some(prefix), Some(lvl)) = (
+                        parts.next(),
+                        parts.next().and_then(|s| s.parse::<u8>().ok()),
+                    ) {
+                        table.prefixes.push((prefix.to_string(), lvl.clamp(1, 80)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        table
+            .prefixes
+            .sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        table
+    }
+
+    /// Loads `data/combat/ability_levels.txt` from disk, falling back to
+    /// [`Self::default`] if the file is absent.
+    pub fn load_default() -> Self {
+        std::fs::read_to_string("data/combat/ability_levels.txt")
+            .map(|s| Self::parse(&s))
+            .unwrap_or_default()
+    }
+
+    /// Resolves an ability's unlock level (`1..=80`), preferring `apc_level`
+    /// from `apc.*` when present and falling back to this table.
+    pub fn unlock_level(&self, ability_name: &str, apc_level: Option<i64>) -> u8 {
+        if let Some(lvl) = apc_level.filter(|&l| (1..=80).contains(&l)) {
+            return lvl as u8;
+        }
+        if let Some(&lvl) = self.exact.get(ability_name) {
+            return lvl;
+        }
+        if let Some((_, lvl)) = self
+            .prefixes
+            .iter()
+            .find(|(prefix, _)| ability_name.starts_with(prefix))
+        {
+            return *lvl;
+        }
+        self.default_level
+    }
+}
+
+/// Resolves `(ability_id, ability_name, unlock_level)` for every entry in
+/// `packages` (`apc.*`), preferring `ablAbilityDataRequiredLevel` and falling
+/// back to `table`.
+pub fn resolve_package_unlock_levels(
+    source: &dyn PrototypeSource,
+    packages: &[Fields],
+    table: &AbilityLevelTable,
+) -> Vec<(u64, String, u8)> {
+    crate::loadout::merged(packages)
+        .into_iter()
+        .filter_map(|entry| {
+            let (name, _) = source.fields_and_name_by_id(entry.id).ok()?;
+            if !name.starts_with("abl.") {
+                return None;
+            }
+            let level = table.unlock_level(&name, entry.level);
+            Some((entry.id, name, level))
+        })
+        .collect()
 }

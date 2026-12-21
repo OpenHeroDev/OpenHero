@@ -109,7 +109,7 @@ impl Tiers {
     /// cannot be read: 300, 2000, 4000, 6750 and 10000 points a side.
     pub fn swtor() -> Tiers {
         let side = |sign: i64, word: &str| {
-            [300, 2000, 4000, 6750, 10000]
+            sim::progression::ALIGNMENT_THRESHOLDS
                 .iter()
                 .zip(["I", "II", "III", "IV", "V"])
                 .map(|(p, rank)| Tier {
@@ -249,5 +249,28 @@ mod tests {
         assert_eq!(v[0], Value::Number(-10000.0));
         assert_eq!(v[1], Value::Number(10000.0));
         assert_eq!(v[3], Value::String("Dark V".into()));
+    }
+
+    #[test]
+    fn alignment_tiers_match_sim_progression_ranks() {
+        let t = Tiers::swtor();
+        for (light, dark) in [
+            (0, 0),
+            (300, 0),
+            (2000, 0),
+            (4000, 0),
+            (6750, 0),
+            (10000, 0),
+            (0, 300),
+            (0, 2000),
+            (0, 4000),
+            (0, 6750),
+            (0, 10000),
+        ] {
+            let s = t.standing(light, dark);
+            let rank = sim::progression::alignment_rank(light, dark);
+            assert_eq!(s.tier_id, rank.tier_id());
+            assert_eq!(s.tier, rank.label());
+        }
     }
 }

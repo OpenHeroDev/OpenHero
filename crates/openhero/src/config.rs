@@ -513,6 +513,49 @@ pub(crate) fn save_gameplay(g: &mut Game) {
     }
 }
 
+/// Returns whether the opt-in Require Class Trainer option is enabled.
+/// Defaults to `false` (auto-grant abilities on level-up).
+pub(crate) fn require_class_trainer() -> bool {
+    if let Ok(v) = std::env::var("OPENHERO_REQUIRE_TRAINER") {
+        return v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    input::settings_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("require_trainer.txt")).ok())
+        .is_some_and(|s| matches!(s.trim(), "1" | "true"))
+}
+
+/// Persists the opt-in Require Class Trainer option toggle.
+pub(crate) fn set_require_class_trainer(enabled: bool) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("require_trainer.txt"),
+        if enabled { "1\n" } else { "0\n" },
+    );
+}
+
+/// Returns the active XP rate multiplier (`1x`, `2x`, or `12x Class Story`).
+pub(crate) fn xp_rate_multiplier() -> sim::progression::XpRateMultiplier {
+    if let Ok(v) = std::env::var("OPENHERO_XP_RATE") {
+        return sim::progression::XpRateMultiplier::parse(&v);
+    }
+    input::settings_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("xp_rate.txt")).ok())
+        .map(|s| sim::progression::XpRateMultiplier::parse(&s))
+        .unwrap_or_default()
+}
+
+/// Persists the active XP rate multiplier option.
+pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("xp_rate.txt"), format!("{}\n", rate.as_str()));
+}
+
 /// Switches between SWTOR's own combat and the opt-in action style: the
 /// sim's rules, the camera and the controls together.
 pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
@@ -537,6 +580,10 @@ pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
             if action { "action\n" } else { "classic\n" },
         );
     }
+}
+
+pub(crate) fn alt_companions_enabled() -> bool {
+    std::env::var("OPENHERO_ALT_COMPANIONS").is_ok_and(|v| v == "1")
 }
 
 pub(crate) fn open_combat_log_if_enabled() -> Option<std::fs::File> {

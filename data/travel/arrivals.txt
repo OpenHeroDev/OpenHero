@@ -1,0 +1,4 @@
+# Fallback arrival points for areas whose area.dat lacks a matching arrival
+# path. Evaluated after arrival_<class>, arrival_<faction>, and arrival.
+#
+# area_id	class_or_faction	path_or_label	x	y	z	yaw_deg

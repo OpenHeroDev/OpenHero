@@ -38,7 +38,9 @@ use play::EntityId;
 use swtor_world::quests::{Drop, Missions};
 use viewer_bodies::{Body, SkinnedBody};
 
-use crate::loot_tables::{Foe, FoeKind, LootTables, PlayerGear, Rarity, Rng};
+use crate::loot_tables::{
+    BossLootTable, Foe, FoeKind, LootConfig, LootTables, PlayerGear, Rarity, Rng,
+};
 use crate::{Game, PLAYER, QuestIndex};
 
 /// The effect on a body holding a mission item (`fxUsedInScriptProto`).
@@ -509,15 +511,29 @@ fn find_drops(
     let tables = loot
         .tables
         .get_or_insert_with(|| {
-            let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
-                .iter()
-                .flat_map(|p| catalog.0.names_starting_with(p))
-                .collect();
-            let t = LootTables::from_names(names.iter().map(String::as_str));
+            let config = LootConfig::load();
+            let boss_loot = BossLootTable::load();
+            let t = match swtor_world::item_catalog::ItemCatalog::load_or_build_default(
+                &install.0,
+                "default",
+            ) {
+                Ok(item_cat) => LootTables::from_item_catalog(&item_cat, config, boss_loot),
+                Err(_) => {
+                    let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
+                        .iter()
+                        .flat_map(|p| catalog.0.names_starting_with(p))
+                        .collect();
+                    let mut t = LootTables::from_names(names.iter().map(String::as_str));
+                    t.config = config;
+                    t.boss_loot = boss_loot;
+                    t
+                }
+            };
             info!(
-                "loot: estimated tables: {} gear, {} junk items",
+                "loot: estimated tables: {} gear, {} junk items, {} zone pools",
                 t.gear.len(),
-                t.junk.len()
+                t.junk.len(),
+                t.zone_pools.len(),
             );
             t
         })
@@ -527,9 +543,10 @@ fn find_drops(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64 | 1);
     }
-    let player = PlayerGear::of_class(
-        &viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".into()),
-    );
+    let class = viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".into());
+    let discipline = viewer::run_env::var("OPENHERO_DISCIPLINE").ok();
+    let smart_loot = viewer::run_env::var("OPENHERO_SMART_LOOT").as_deref() != Ok("0");
+    let player = PlayerGear::of_class_and_discipline(&class, discipline.as_deref(), smart_loot);
     if has_new_chests {
         roll_chest_drops(g, missions, loot, &tables, &player);
     }
@@ -555,7 +572,8 @@ fn find_drops(
             junk,
         };
         let mut rng = Rng::new(loot.seed ^ u64::from(id.0).wrapping_mul(0x9e37_79b9) ^ g.world.now);
-        let rolled = tables.roll(
+        let rolled = tables.roll_for_npc(
+            Some(&own),
             &foe,
             &player,
             missions.rewards.typical_credits(i64::from(foe.level)),

@@ -1,0 +1,31 @@
+# Data-driven loot table weights and drop probabilities for OpenHero.
+# Loaded by crates/openhero/src/loot_tables.rs.
+
+credit_share 0.03
+credits_per_level 1.5
+credit_spread 0.25
+credit_rank 0.5 1.0 2.0 4.0 8.0 16.0
+credit_chance 0.85
+beast_credit_chance 0.1
+beast_credit_factor 0.5
+
+# Junk drop chance by foe kind: humanoid droid beast
+junk_chance 0.3 0.35 0.6
+
+# Gear drop chance and roll count by rank: weak standard strong elite champion boss
+gear_chance 0.02 0.06 0.12 0.35 1.0 1.0
+gear_rolls 1 1 1 1 1 2
+
+# Rarity weights (standard premium prototype) by rank
+rarity_weights_weak 85 15 0
+rarity_weights_standard 75 25 0
+rarity_weights_strong 60 40 0
+rarity_weights_elite 25 55 20
+rarity_weights_champion 0 60 40
+rarity_weights_boss 0 30 70
+
+# Fraction of gear rolls filtered to the player's class/discipline
+class_gear_share 0.5
+# Additional bias when Personal / Discipline Smart-Loot is active
+smart_loot_bias 0.8
+area_loot_radius_m 20.0

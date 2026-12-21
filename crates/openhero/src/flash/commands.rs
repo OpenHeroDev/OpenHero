@@ -558,6 +558,17 @@ pub(super) fn drain_hud_commands(
                     ctx.vendor.sell_junk(inventory, t, Some(&o.thread));
                 }
             }
+            ("cmdRequestVendorRepairAll", _) => {
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor.repair_all(inventory, t, Some(&o.thread));
+                }
+            }
+            ("cmdVendorRepairItem", Some(item_spec)) => {
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor
+                        .repair_item(item_spec as u32, inventory, t, Some(&o.thread));
+                }
+            }
             ("cmdAcceptPendingReward", Some(mission_id)) => {
                 let item_spec = args.get(1).and_then(arg_u32).unwrap_or(0);
                 let missions = ctx
@@ -1473,10 +1484,90 @@ pub(super) fn drain_hud_commands(
             // The taxi window: a terminal clicked, and the window closed.
             ("cmdTakeTaxiRoute", Some(n)) if n >= 1.0 => crate::taxi::pick(n as u32),
             ("hideTaxiMap", _) => crate::taxi::close(),
+            // Quick Travel: bind point selected from QuickTravelWindow / QuickTravelList.
+            ("cmdSelectQuickTravelLocation", _) => {
+                let id = match args.get(2).or_else(|| args.get(1)) {
+                    Some(Value::Number(n)) if *n > 0.0 => Some(*n as u64),
+                    Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+                    _ => None,
+                };
+                if let Some(bind_id) = id {
+                    crate::travel::select(bind_id);
+                }
+            }
             // The elevator window: a floor clicked (its number, from 1),
             // and the window closed.
             ("cmdElevatorGoToFloor", Some(n)) if n >= 1.0 => crate::elevators::pick(n as u32),
             ("cmdElevatorBoardWindowClosed", _) => crate::elevators::close(),
+            // Story mail & mailbox window (`Mail` / `MailViewMessage`).
+            ("cmdCloseMailBox", _) => {
+                o.thread.invoke("setShowMailWindow", vec![Value::Bool(false)]);
+            }
+            ("cmdOpenMailMessage", Some(msg_id)) => {
+                if let Some(dir) = ::input::settings_dir() {
+                    let char_id = crate::story::current_toon().map_or_else(
+                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+                        |id| id.to_string(),
+                    );
+                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
+                        let id = msg_id as u64;
+                        inbox.mark_read(id);
+                        let _ = inbox.save(&dir, &char_id);
+                        if let Some(msg) = inbox.get(id) {
+                            o.thread.invoke(
+                                "setMailMessageDetails",
+                                vec![
+                                    Value::Number(msg.id as f64),
+                                    Value::String(msg.body.clone()),
+                                    Value::Number(msg.unclaimed_credits() as f64),
+                                    Value::Number(0.0),
+                                ],
+                            );
+                        }
+                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
+                    }
+                }
+            }
+            ("cmdDeleteMailMessage", Some(msg_id)) => {
+                if let Some(dir) = ::input::settings_dir() {
+                    let char_id = crate::story::current_toon().map_or_else(
+                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+                        |id| id.to_string(),
+                    );
+                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
+                        inbox.delete_message(msg_id as u64);
+                        let _ = inbox.save(&dir, &char_id);
+                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
+                    }
+                }
+            }
+            ("cmdTakeMailCreditsAndItemsAttachments", Some(msg_id))
+            | ("cmdTakeAllAttachments", Some(msg_id)) => {
+                if let Some(dir) = ::input::settings_dir() {
+                    let char_id = crate::story::current_toon().map_or_else(
+                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+                        |id| id.to_string(),
+                    );
+                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
+                        let (credits, item) = inbox.claim_all(msg_id as u64);
+                        if credits > 0 {
+                            crate::taxi::queue_credits(credits);
+                            o.thread.invoke(
+                                "updateMailCreditsAfterClaiming",
+                                vec![Value::Number(0.0)],
+                            );
+                        }
+                        if let Some(fqn) = item
+                            && let (Some(inst), Some(cat)) =
+                                (ctx.install.as_deref(), ctx.catalog.as_deref())
+                        {
+                            let _ = crate::loot::put_in_bag(inventory, &inst.0, &cat.0, &fqn);
+                        }
+                        let _ = inbox.save(&dir, &char_id);
+                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
+                    }
+                }
+            }
             // A window of the movie's own opened (1) or closed (2): the game
             // options (5) and the preferences (2), so Escape knows them.
             ("cmdWindowStatusCallback", _) => {

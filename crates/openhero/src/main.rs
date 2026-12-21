@@ -145,6 +145,7 @@ mod map_givers;
 mod object_scripts;
 mod perf;
 mod pop;
+mod save_menu;
 mod scene_setup;
 mod sit;
 mod stall_probe;
@@ -152,6 +153,7 @@ mod target_ring;
 mod window_brand;
 #[cfg(feature = "flash_hud")]
 mod taxi;
+mod travel;
 mod ui_sound;
 mod uploads;
 
@@ -189,6 +191,11 @@ fn main() {
     #[cfg(windows)]
     keep_window_during_builds();
     viewer::setup::apply_saved_game_dir();
+    if let Some(dir) = input::settings_dir()
+        && let Err(error) = swtor_world::save::migrate_legacy_saves(&dir)
+    {
+        eprintln!("save migration failed: {error}");
+    }
     // The setup screen asks for the game's folder. It opens when asked for,
     // and on a run that needs the game's files but cannot find them.
     let no_install = tor_vfs::Install::find().is_none();
@@ -763,6 +770,16 @@ fn main() {
         .add_systems(Update, ccs::crawl)
         .add_systems(Update, ccs::scene_tint)
         .init_resource::<taxi::Taxis>()
+        .init_resource::<travel::QuickTravel>()
+        .init_resource::<save_menu::SaveMenuState>()
+        .add_systems(Startup, save_menu::setup_ui)
+        .add_systems(
+            Update,
+            (travel::track, travel::run_channel)
+                .chain()
+                .after(flash::FlashSet),
+        )
+        .add_systems(Update, save_menu::update_ui.after(flash::FlashSet))
         .add_systems(
             Update,
             (taxi::track, taxi::open, taxi::choose)

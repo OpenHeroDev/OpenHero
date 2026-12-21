@@ -537,6 +537,16 @@ pub(crate) fn record_bindpoint(bindpoint: &str) {
     }
 }
 
+#[allow(dead_code)]
+pub(crate) fn has_bindpoint(bindpoint: &str) -> bool {
+    let key = norm(bindpoint);
+    !key.is_empty()
+        && state()
+            .lock()
+            .map(|s| s.bindpoints.contains(&key))
+            .unwrap_or(false)
+}
+
 pub(crate) fn record_unlocked_taxi(terminal: &str) {
     let key = norm(terminal);
     if !key.is_empty()

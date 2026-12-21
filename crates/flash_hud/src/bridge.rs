@@ -112,6 +112,12 @@ pub const FORWARDED: &[&str] = &[
     "cmdEditWindowClosed",
     "cmdWindowStatusCallback",
     "cmdSetCrewSkillsWindowEnabled",
+    "cmdCloseMailBox",
+    "cmdOpenMailMessage",
+    "cmdClosedMailMessage",
+    "cmdDeleteMailMessage",
+    "cmdTakeAllAttachments",
+    "cmdTakeMailCreditsAndItemsAttachments",
     "cmdPlaySound",
     "cmdSetMiniMapZoom",
 ];

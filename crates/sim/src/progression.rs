@@ -1,0 +1,323 @@
+//! Character progression helpers: stat recalculation and full restoration on level-up.
+
+use swtor_prep::stats::{Curves, Ratings, Sheet};
+
+use crate::resolve::stats_from_sheet;
+use crate::{Event, Unit};
+
+/// Restores `unit`'s health to 100% of `max_hp` and its class resource pool to
+/// 100% capacity (`0` for inverted pools such as Heat, `max` for all others).
+pub fn restore_unit_full(unit: &mut Unit) {
+    unit.hp = unit.max_hp;
+    unit.resource.current = if unit.resource.inverted {
+        0
+    } else {
+        unit.resource.max
+    };
+}
+
+/// Applies a recalculated [`Sheet`] for `new_level` onto `unit`, restores HP
+/// and class resource to 100%, and returns the [`Event::LevelUp`] event.
+pub fn apply_level_up_sheet(unit: &mut Unit, new_level: u8, sheet: &Sheet) -> Event {
+    let level = new_level.max(1);
+    unit.level = level;
+    unit.stats = stats_from_sheet(sheet);
+    unit.max_hp = ((sheet.max_health.round() as i64).max(1)) * 100;
+    unit.pace = u32::from(sheet.pace_percent);
+    restore_unit_full(unit);
+    Event::LevelUp {
+        who: unit.id,
+        level,
+    }
+}
+
+/// Recalculates `unit`'s stats from `ratings` and `curves` at `new_level`,
+/// restores HP and class resource to 100%, and returns [`Event::LevelUp`].
+pub fn recalculate_stats_and_restore(
+    unit: &mut Unit,
+    new_level: u8,
+    ratings: &Ratings,
+    curves: &Curves,
+) -> Event {
+    let level = new_level.max(1);
+    let leveled_ratings = Ratings { level, ..*ratings };
+    let sheet = swtor_prep::stats::sheet(&leveled_ratings, curves);
+    apply_level_up_sheet(unit, level, &sheet)
+}
+
+/// Player-selectable XP rate multiplier (`1x`, `2x`, or `12x Class Story`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum XpRateMultiplier {
+    OneX,
+    TwoX,
+    TwelveXClassStory,
+}
+
+impl Default for XpRateMultiplier {
+    fn default() -> Self {
+        Self::OneX
+    }
+}
+
+impl XpRateMultiplier {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "2" | "2x" => Self::TwoX,
+            "12" | "12x" | "12x_class_story" | "12x class story" => Self::TwelveXClassStory,
+            _ => Self::OneX,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OneX => "1x",
+            Self::TwoX => "2x",
+            Self::TwelveXClassStory => "12x_class_story",
+        }
+    }
+
+    pub fn factor(self, is_class_story: bool) -> f32 {
+        match self {
+            Self::OneX => 1.0,
+            Self::TwoX => 2.0,
+            Self::TwelveXClassStory => {
+                if is_class_story {
+                    12.0
+                } else {
+                    1.0
+                }
+            }
+        }
+    }
+
+    pub fn apply(self, base_xp: u32, is_class_story: bool) -> u32 {
+        let scaled = (f64::from(base_xp) * f64::from(self.factor(is_class_story))).round();
+        scaled.clamp(0.0, f64::from(u32::MAX)) as u32
+    }
+}
+
+/// Externalized XP-to-next-level curve (`1..=80`) parsed from
+/// `data/combat/progression.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressionTable {
+    pub default_rate: &'static str,
+    pub xp_to_next: [u32; 80],
+}
+
+impl Default for ProgressionTable {
+    fn default() -> Self {
+        let mut xp_to_next = [0u32; 80];
+        for (i, slot) in xp_to_next.iter_mut().enumerate() {
+            let lvl = (i + 1) as u32;
+            *slot = if lvl >= 80 { 0 } else { lvl * lvl * 100 + 300 };
+        }
+        Self {
+            default_rate: "1x",
+            xp_to_next,
+        }
+    }
+}
+
+impl ProgressionTable {
+    /// Parses `data/combat/progression.txt`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut table = Self::default();
+        let mut seen_levels = 0usize;
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(kind) = parts.next() else {
+                continue;
+            };
+            match kind {
+                "rate_default" => {
+                    if let Some(rate) = parts.next() {
+                        table.default_rate = XpRateMultiplier::parse(rate).as_str();
+                    }
+                }
+                "level" => {
+                    let lvl_str = parts.next().ok_or("missing level number")?;
+                    let xp_str = parts.next().ok_or("missing xp_to_next value")?;
+                    let lvl: usize = lvl_str
+                        .parse()
+                        .map_err(|e| format!("invalid level {lvl_str}: {e}"))?;
+                    if !(1..=80).contains(&lvl) {
+                        return Err(format!("level out of range 1..=80: {lvl}"));
+                    }
+                    let xp: u32 = xp_str
+                        .parse()
+                        .map_err(|e| format!("invalid xp {xp_str}: {e}"))?;
+                    table.xp_to_next[lvl - 1] = xp;
+                    seen_levels += 1;
+                }
+                _ => return Err(format!("unknown progression directive: {kind}")),
+            }
+        }
+        if seen_levels == 0 {
+            return Err("progression table contained no level entries".into());
+        }
+        Ok(table)
+    }
+
+    /// Loads `data/combat/progression.txt` from disk, falling back to
+    /// [`Self::default`] when absent.
+    pub fn load_default() -> Self {
+        std::fs::read_to_string("data/combat/progression.txt")
+            .ok()
+            .and_then(|s| Self::parse(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Experience required to advance from `level` to `level + 1` (`0` at 80).
+    pub fn xp_needed(&self, level: u8) -> u32 {
+        if !(1..=80).contains(&level) {
+            return 0;
+        }
+        self.xp_to_next[usize::from(level - 1)]
+    }
+}
+
+/// SWTOR Light/Dark alignment rank thresholds (I through V).
+pub const ALIGNMENT_THRESHOLDS: [i64; 5] = [300, 2_000, 4_000, 6_750, 10_000];
+
+/// Force alignment rank (`Neutral`, `Light(1..=5)`, or `Dark(1..=5)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignmentRank {
+    Neutral,
+    Light(u8),
+    Dark(u8),
+}
+
+impl AlignmentRank {
+    pub fn tier_id(self) -> i64 {
+        match self {
+            Self::Neutral => 0,
+            Self::Light(n) => i64::from(n),
+            Self::Dark(n) => -i64::from(n),
+        }
+    }
+
+    pub fn label(self) -> String {
+        const ROMAN: [&str; 5] = ["I", "II", "III", "IV", "V"];
+        match self {
+            Self::Neutral => "Neutral".to_string(),
+            Self::Light(n) => format!("Light {}", ROMAN[usize::from(n.clamp(1, 5) - 1)]),
+            Self::Dark(n) => format!("Dark {}", ROMAN[usize::from(n.clamp(1, 5) - 1)]),
+        }
+    }
+}
+
+/// Computes the [`AlignmentRank`] for `light_points` and `dark_points`.
+pub fn alignment_rank(light_points: i64, dark_points: i64) -> AlignmentRank {
+    let net = light_points - dark_points;
+    let reached = ALIGNMENT_THRESHOLDS
+        .iter()
+        .take_while(|&&t| net.abs() >= t)
+        .count() as u8;
+    if reached == 0 {
+        AlignmentRank::Neutral
+    } else if net >= 0 {
+        AlignmentRank::Light(reached)
+    } else {
+        AlignmentRank::Dark(reached)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EntityId, World};
+    use swtor_prep::combat::Pool;
+
+    #[test]
+    fn level_up_recalculates_stats_and_restores_hp_and_standard_resource() {
+        let mut world = World::default();
+        let id = EntityId(1);
+        let mut unit = Unit::new(id, 10_000, [0, 0, 0], false);
+        unit.level = 1;
+        unit.hp = 2_500; // 25% HP
+        unit.resource = Pool::new(2_000, 10_000, 500, 0); // 20% Energy/Force
+        world.units.push(unit);
+
+        let mut curves = Curves::level_50();
+        curves.base_health = 140.0;
+        let ratings = Ratings {
+            level: 2,
+            endurance: 15.0,
+            mastery: 25.0,
+            power: 10.0,
+            ..Ratings::default()
+        };
+
+        assert!(world.level_up_unit(id, 2, &ratings, &curves));
+
+        let updated = world.unit(id).expect("unit exists");
+        assert_eq!(updated.level, 2);
+        // 140 base + 15 * 10 endurance = 290 HP = 29,000 centi.
+        assert_eq!(updated.max_hp, 29_000);
+        assert_eq!(updated.hp, updated.max_hp);
+        assert_eq!(updated.resource.current, updated.resource.max);
+        assert!(updated.stats.bonus_damage > 0);
+        assert!(
+            world
+                .events
+                .contains(&Event::LevelUp { who: id, level: 2 })
+        );
+    }
+
+    #[test]
+    fn level_up_restores_inverted_heat_pool_to_zero_heat() {
+        let mut unit = Unit::new(EntityId(7), 20_000, [0, 0, 0], false);
+        unit.level = 10;
+        unit.hp = 1_000;
+        unit.resource = Pool::new(8_500, 10_000, -500, 0).inverted(); // 85% heat
+
+        let curves = Curves::level_50();
+        let ratings = Ratings {
+            level: 11,
+            endurance: 40.0,
+            ..Ratings::default()
+        };
+        let ev = recalculate_stats_and_restore(&mut unit, 11, &ratings, &curves);
+
+        assert_eq!(ev, Event::LevelUp { who: EntityId(7), level: 11 });
+        assert_eq!(unit.level, 11);
+        assert_eq!(unit.hp, unit.max_hp);
+        assert_eq!(unit.resource.current, 0);
+    }
+
+    #[test]
+    fn progression_table_and_xp_rate_multipliers() {
+        let table = ProgressionTable::parse(include_str!("../../../data/combat/progression.txt"))
+            .expect("valid progression.txt");
+        assert_eq!(table.xp_needed(1), 400);
+        assert_eq!(table.xp_needed(50), 107_600);
+        assert_eq!(table.xp_needed(80), 0);
+
+        assert_eq!(XpRateMultiplier::OneX.apply(100, false), 100);
+        assert_eq!(XpRateMultiplier::TwoX.apply(100, false), 200);
+        assert_eq!(XpRateMultiplier::TwelveXClassStory.apply(100, true), 1_200);
+        assert_eq!(XpRateMultiplier::TwelveXClassStory.apply(100, false), 100);
+    }
+
+    #[test]
+    fn light_and_dark_alignment_rank_transitions() {
+        assert_eq!(alignment_rank(0, 0), AlignmentRank::Neutral);
+        assert_eq!(alignment_rank(299, 0), AlignmentRank::Neutral);
+        assert_eq!(alignment_rank(300, 0), AlignmentRank::Light(1));
+        assert_eq!(alignment_rank(2_000, 0), AlignmentRank::Light(2));
+        assert_eq!(alignment_rank(4_000, 0), AlignmentRank::Light(3));
+        assert_eq!(alignment_rank(6_750, 0), AlignmentRank::Light(4));
+        assert_eq!(alignment_rank(10_000, 0), AlignmentRank::Light(5));
+        assert_eq!(alignment_rank(0, 300), AlignmentRank::Dark(1));
+        assert_eq!(alignment_rank(0, 2_000), AlignmentRank::Dark(2));
+        assert_eq!(alignment_rank(0, 4_000), AlignmentRank::Dark(3));
+        assert_eq!(alignment_rank(0, 6_750), AlignmentRank::Dark(4));
+        assert_eq!(alignment_rank(0, 10_000), AlignmentRank::Dark(5));
+        assert_eq!(AlignmentRank::Dark(4).label(), "Dark IV");
+        assert_eq!(AlignmentRank::Light(5).tier_id(), 5);
+    }
+}

@@ -651,6 +651,43 @@ impl Curves {
     }
 }
 
+/// Base player health for levels 1 through 10 before Endurance.
+pub const STARTER_BASE_HEALTH: [f32; 10] = [
+    130.0, 140.0, 150.0, 165.0, 180.0, 195.0, 215.0, 235.0, 255.0, 280.0,
+];
+
+/// Builds [`Curves`] from `derived` for `class` and `level`, overriding
+/// `base_health` with [`STARTER_BASE_HEALTH`] for levels 1–10 or
+/// `standard_health` for higher levels when available.
+pub fn curves_for_level(
+    derived: &fmt_swtor::gom::known::DerivedStats,
+    class: u64,
+    level: u8,
+    standard_health: Option<f32>,
+) -> Curves {
+    let level = level.max(1);
+    let mut curves = Curves::from_derived(derived, class, level);
+    if let Some(&starter) = STARTER_BASE_HEALTH.get(usize::from(level - 1)) {
+        curves.base_health = starter;
+    } else if let Some(health) = standard_health.filter(|h| *h > 0.0) {
+        curves.base_health = health;
+    }
+    curves
+}
+
+/// Computes a character's [`Sheet`] at `ratings.level` using
+/// [`Curves::from_derived`] and per-level standard health.
+pub fn sheet_for_level(
+    ratings: &Ratings,
+    derived: &fmt_swtor::gom::known::DerivedStats,
+    class: u64,
+    standard_health: Option<f32>,
+) -> Sheet {
+    let level = ratings.level.max(1);
+    let curves = curves_for_level(derived, class, level, standard_health);
+    sheet(&Ratings { level, ..*ratings }, &curves)
+}
+
 /// Damage each point of Mastery, of Power and of Force or tech power adds,
 /// and the same for healing: linear, with no diminishing returns.
 pub const DAMAGE_PER_MASTERY: f32 = 0.2;
@@ -965,5 +1002,34 @@ mod sheet_tests {
         assert!(geared.damage_reduction_percent > 0.0);
         assert!(geared.alacrity_percent > 0.0);
         assert!(geared.pace_percent > 100);
+    }
+
+    #[test]
+    fn sheet_for_level_uses_starter_and_standard_health() {
+        use fmt_swtor::gom::known::DerivedStats;
+        let derived = DerivedStats::default();
+        let lvl2 = sheet_for_level(
+            &Ratings {
+                level: 2,
+                endurance: 10.0,
+                ..Ratings::default()
+            },
+            &derived,
+            0,
+            Some(9_999.0),
+        );
+        assert_eq!(lvl2.max_health, 140.0 + 10.0 * 10.0);
+
+        let lvl20 = sheet_for_level(
+            &Ratings {
+                level: 20,
+                endurance: 50.0,
+                ..Ratings::default()
+            },
+            &derived,
+            0,
+            Some(1_500.0),
+        );
+        assert_eq!(lvl20.max_health, 1_500.0 + 50.0 * 10.0);
     }
 }

@@ -3391,6 +3391,8 @@ pub(crate) fn classify_placeable_kind(
     let lower = record.to_ascii_lowercase();
     if is_door {
         play::interact::InteractableKind::Door
+    } else if swtor_world::placeables::gathering_skill_of(record, None).is_some() {
+        play::interact::InteractableKind::MissionObject
     } else if lower.contains("mail") {
         play::interact::InteractableKind::Mailbox
     } else if lower.contains("bank") || lower.contains("cargo") || lower.contains("vault") {
@@ -3685,7 +3687,7 @@ pub(crate) fn show_area(
                 }
                 destroyable_spots = infos
                     .iter()
-                    .filter(|i| i.destroys && !i.is_door)
+                    .filter(|i| (i.destroys || i.gathering_skill().is_some()) && !i.is_door)
                     .map(|i| Vec3::from(i.position))
                     .collect();
                 let class = viewer::run_env::var("OPENHERO_CLASS").ok();
@@ -3723,6 +3725,7 @@ pub(crate) fn show_area(
                         });
                         let has_loot =
                             swtor_world::placeables::has_loot_data(&source, &info.record);
+                        let is_gathering = info.gathering_skill().is_some();
                         let kind = classify_placeable_kind(
                             &info.record,
                             info.is_door,
@@ -3769,6 +3772,8 @@ pub(crate) fn show_area(
                             channel_ms: info.use_ms.unwrap_or(
                                 if kind == play::interact::InteractableKind::Terminal {
                                     1_500
+                                } else if is_gathering {
+                                    swtor_world::placeables::DEFAULT_GATHER_CHANNEL_MS
                                 } else {
                                     0
                                 },

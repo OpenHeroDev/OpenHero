@@ -6,9 +6,142 @@
 //! the level curve and kill amounts are the server's and are estimated
 //! from that table ([`swtor_world::quest_rewards::RewardTables`]).
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
 use bevy::prelude::*;
 
 use crate::{Game, PLAYER, QuestIndex};
+
+/// Emitted whenever [`grant`] increments `g.player_level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LevelUp {
+    pub level: u8,
+}
+
+static PENDING_LEVEL_UPS: Mutex<Vec<LevelUp>> = Mutex::new(Vec::new());
+
+/// Drains all queued [`LevelUp`] events since the last call.
+pub(crate) fn drain_level_ups() -> Vec<LevelUp> {
+    PENDING_LEVEL_UPS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// Level-up `.fxspec` candidates tried in order on the player entity.
+const LEVEL_UP_FX_CANDIDATES: [&str; 3] = [
+    "player/level_up",
+    "character/level_up",
+    "level_up",
+];
+
+/// Interface sound cue played when the player gains a level.
+const LEVEL_UP_SOUND: &str = "Play_gui_interface_next_level_unlock_shimmer";
+
+#[derive(Default)]
+struct AbilityUnlockState {
+    unlocked: BTreeSet<play::AbilityId>,
+    pending_training: Vec<(play::AbilityId, String, u8)>,
+    ability_book_dirty: bool,
+}
+
+static ABILITY_UNLOCKS: Mutex<AbilityUnlockState> = Mutex::new(AbilityUnlockState {
+    unlocked: BTreeSet::new(),
+    pending_training: Vec::new(),
+    ability_book_dirty: false,
+});
+
+/// Credit fee charged by a class trainer to learn an ability at `level`.
+pub(crate) fn training_fee(level: u8) -> u32 {
+    if level <= 1 {
+        0
+    } else {
+        u32::from(level) * 25
+    }
+}
+
+/// Evaluates `abilities` (`(id, name, unlock_level)`) against `g.player_level`.
+/// When `require_trainer` is false (default), newly unlocked abilities are
+/// auto-granted immediately and marked dirty for Flash HUD sync; when true,
+/// they are held in `pending_training` until trained at a class trainer NPC.
+pub(crate) fn sync_abilities_for_level(
+    g: &mut Game,
+    abilities: &[(play::AbilityId, String, u8)],
+    require_trainer: bool,
+) {
+    let Ok(mut state) = ABILITY_UNLOCKS.lock() else {
+        return;
+    };
+    for (id, name, unlock_level) in abilities {
+        if *unlock_level > g.player_level.max(1) || state.unlocked.contains(id) {
+            continue;
+        }
+        if require_trainer {
+            if !state.pending_training.iter().any(|(pid, _, _)| pid == id) {
+                state
+                    .pending_training
+                    .push((*id, name.clone(), *unlock_level));
+                let fee = training_fee(*unlock_level);
+                g.log.push(format!(
+                    "abilities: {name} ready to train at class trainer (level {unlock_level}, {fee} credits)"
+                ));
+            }
+        } else {
+            state.unlocked.insert(*id);
+            state.pending_training.retain(|(pid, _, _)| pid != id);
+            state.ability_book_dirty = true;
+            g.log
+                .push(format!("abilities: unlocked {name} (level {unlock_level})"));
+        }
+    }
+}
+
+/// Trains pending abilities in unlock-level order while `credits` covers each
+/// ability's [`training_fee`]. Returns `(id, name, fee)` for each trained ability.
+pub(crate) fn train_pending_abilities(
+    g: &mut Game,
+    credits: &mut i64,
+) -> Vec<(play::AbilityId, String, u32)> {
+    let Ok(mut state) = ABILITY_UNLOCKS.lock() else {
+        return Vec::new();
+    };
+    state.pending_training.sort_by_key(|(_, _, lvl)| *lvl);
+    let pending: Vec<_> = state.pending_training.drain(..).collect();
+    let mut trained = Vec::new();
+    let mut remaining = Vec::new();
+    for (id, name, lvl) in pending {
+        let fee = training_fee(lvl);
+        if *credits >= i64::from(fee) {
+            *credits -= i64::from(fee);
+            state.unlocked.insert(id);
+            state.ability_book_dirty = true;
+            g.log.push(format!(
+                "abilities: trained {name} (level {lvl}) for {fee} credits"
+            ));
+            trained.push((id, name, fee));
+        } else {
+            remaining.push((id, name, lvl));
+        }
+    }
+    state.pending_training = remaining;
+    trained
+}
+
+/// Returns and clears whether the Flash HUD Ability Book needs a refresh.
+pub(crate) fn take_ability_book_dirty() -> bool {
+    ABILITY_UNLOCKS
+        .lock()
+        .map(|mut s| std::mem::take(&mut s.ability_book_dirty))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+fn reset_ability_unlocks_for_test() {
+    if let Ok(mut s) = ABILITY_UNLOCKS.lock() {
+        *s = AbilityUnlockState::default();
+    }
+}
 
 /// Maximum distance in metres for group members to share kill XP (estimate).
 pub(crate) const GROUP_XP_RANGE_M: f32 = 50.0;
@@ -54,18 +187,57 @@ pub(crate) fn accumulate_rested_xp(
     *rested_available = (*rested_available).saturating_add(gain).min(xp_needed);
 }
 
-/// Adds `amount` experience, levelling up as often as the bar fills (up to
-/// the cap), with a line in the game log for each.
+/// Adds `amount` experience, scaled by the active XP rate multiplier,
+/// levelling up as often as the bar fills (up to the cap), with a line in the
+/// game log and a [`LevelUp`] event for each.
 pub(crate) fn grant(
     g: &mut Game,
     tables: &swtor_world::quest_rewards::RewardTables,
     amount: u32,
     why: &str,
 ) {
+    let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
+    let is_class_story = why.to_ascii_lowercase().contains("class");
+    let scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
+    let prog = sim::progression::ProgressionTable::load_default();
+    grant_with_needs(g, scaled, why, max, |lvl| {
+        let from_table = tables.level_needs(i64::from(lvl));
+        if from_table > 0 {
+            from_table
+        } else {
+            prog.xp_needed(lvl)
+        }
+    });
+}
+
+/// Persists `light_points` and `dark_points` for `char_id` in `swtor_world::save`.
+pub(crate) fn persist_alignment_points(char_id: &str, light_points: i64, dark_points: i64) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let mut profile =
+        swtor_world::save::SaveProfile::load(&dir, char_id).unwrap_or_else(|| {
+            swtor_world::save::SaveProfile::new(char_id, "jedi_knight", "Hero")
+        });
+    if profile.light_points == light_points && profile.dark_points == dark_points {
+        return;
+    }
+    profile.light_points = light_points;
+    profile.dark_points = dark_points;
+    let _ = profile.save(&dir);
+}
+
+pub(crate) fn grant_with_needs(
+    g: &mut Game,
+    amount: u32,
+    why: &str,
+    max: u8,
+    mut level_needs: impl FnMut(u8) -> u32,
+) {
     if amount == 0 {
         return;
     }
-    let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
+    let max = max.max(1);
     if g.player_level >= max {
         return;
     }
@@ -74,14 +246,26 @@ pub(crate) fn grant(
     info!("{line}");
     g.log.push(line);
     loop {
-        let needed = tables.level_needs(i64::from(g.player_level));
+        let needed = level_needs(g.player_level);
         g.player_xp_needed = needed;
         if needed == 0 || g.player_xp < needed {
             break;
         }
         g.player_xp -= needed;
         g.player_level = g.player_level.saturating_add(1);
-        let line = format!("experience: reached level {}", g.player_level);
+        let new_level = g.player_level;
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.level = new_level;
+            sim::progression::restore_unit_full(me);
+        }
+        g.world.events.push(sim::Event::LevelUp {
+            who: PLAYER,
+            level: new_level,
+        });
+        if let Ok(mut pending) = PENDING_LEVEL_UPS.lock() {
+            pending.push(LevelUp { level: new_level });
+        }
+        let line = format!("experience: reached level {new_level}");
         info!("{line}");
         g.log.push(line);
         if g.player_level >= max {
@@ -135,13 +319,17 @@ pub(crate) fn grant_for_kill(g: &mut Game, index: &mut QuestIndex, who: play::En
 }
 
 /// Reads the played character's level and experience from their file as
-/// they start (and again when another character is picked), and keeps
-/// the bar's size in step with the level.
+/// they start (and again when another character is picked), triggers level-up
+/// visual/audio cues when [`LevelUp`] events arrive, and keeps the bar's size
+/// in step with the level.
 pub(crate) fn load_toon_progress(
+    mut commands: Commands,
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     time: Res<Time>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
     mut level_of: Local<u8>,
+    mut level_up_fx: Local<Option<Option<swtor_world::fx::ResolvedFx>>>,
 ) {
     let toon = crate::story::current_toon();
     if toon.is_some() && game.progress_toon != toon {
@@ -160,6 +348,32 @@ pub(crate) fn load_toon_progress(
         g.progress_toon = toon;
         info!("experience: character {id} is level {level} with {xp} experience");
         *level_of = 0;
+        let _ = drain_level_ups();
+    }
+    let level_ups = drain_level_ups();
+    if !level_ups.is_empty() {
+        crate::ui_sound::request(LEVEL_UP_SOUND);
+        let bar_entries: Vec<(play::AbilityId, String, u8)> = game
+            .bar
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, format!("ability_{}", id.0), (i as u8).saturating_add(1).min(80)))
+            .collect();
+        sync_abilities_for_level(&mut game, &bar_entries, crate::config::require_class_trainer());
+        if let Some(install) = shared_install.as_deref() {
+            let resolved = level_up_fx.get_or_insert_with(|| {
+                LEVEL_UP_FX_CANDIDATES
+                    .iter()
+                    .find_map(|fx| swtor_world::fx::resolve(&install.0, fx, false))
+            });
+            if let Some(fx) = resolved.as_ref() {
+                viewer_bodies::fx::spawn_actor_fx(&mut commands, fx.clone(), PLAYER);
+            }
+        }
+    }
+    if let Some(id) = game.progress_toon {
+        let (light, dark) = game.world.quests.alignment();
+        persist_alignment_points(&id.to_string(), light, dark);
     }
     let is_resting = game.player_is_resting;
     let needed = game.player_xp_needed;
@@ -204,5 +418,85 @@ mod tests {
         assert_eq!(reserve, 500);
         accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, true); // capped at 1000
         assert_eq!(reserve, 1_000);
+    }
+
+    #[test]
+    fn grant_emits_level_up_event_and_restores_hp_and_resource() {
+        let _ = drain_level_ups();
+        let mut g = crate::new_game(false);
+        g.player_level = 1;
+        g.player_xp = 0;
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.max_hp = 10_000;
+            me.hp = 2_000;
+            me.resource = swtor_prep::combat::Pool::new(1_500, 10_000, 500, 0);
+        } else {
+            let mut player = sim::Unit::new(PLAYER, 10_000, [0, 0, 0], false);
+            player.hp = 2_000;
+            player.resource = swtor_prep::combat::Pool::new(1_500, 10_000, 500, 0);
+            g.world.units.push(player);
+        }
+
+        grant_with_needs(&mut g, 250, "quest", 80, |lvl| u32::from(lvl) * 100);
+
+        // 100 needed for level 1->2, leaving 150 XP; 200 needed for 2->3.
+        assert_eq!(g.player_level, 2);
+        assert_eq!(g.player_xp, 150);
+        assert_eq!(g.player_xp_needed, 200);
+        assert!(
+            g.world
+                .events
+                .contains(&sim::Event::LevelUp { who: PLAYER, level: 2 })
+        );
+        assert_eq!(drain_level_ups(), vec![LevelUp { level: 2 }]);
+        let updated = g.world.unit(PLAYER).expect("player unit");
+        assert_eq!(updated.level, 2);
+        assert_eq!(updated.hp, updated.max_hp);
+        assert_eq!(updated.resource.current, updated.resource.max);
+    }
+
+    #[test]
+    fn auto_grant_vs_class_trainer_mode() {
+        reset_ability_unlocks_for_test();
+        let mut g = crate::new_game(false);
+        g.player_level = 4;
+        let abilities = vec![
+            (play::AbilityId(1001), "abl.jedi_knight.slash".into(), 1),
+            (play::AbilityId(1002), "abl.jedi_knight.force_leap".into(), 2),
+            (play::AbilityId(1003), "abl.jedi_knight.blade_storm".into(), 10),
+        ];
+
+        // Auto-grant mode unlocks level 1 and 2 abilities immediately.
+        sync_abilities_for_level(&mut g, &abilities, false);
+        assert!(take_ability_book_dirty());
+        assert!(!take_ability_book_dirty());
+        {
+            let s = ABILITY_UNLOCKS.lock().expect("lock");
+            assert!(s.unlocked.contains(&play::AbilityId(1001)));
+            assert!(s.unlocked.contains(&play::AbilityId(1002)));
+            assert!(!s.unlocked.contains(&play::AbilityId(1003)));
+        }
+
+        // Trainer mode holds level 10 ability until trained at a trainer NPC.
+        reset_ability_unlocks_for_test();
+        g.player_level = 10;
+        sync_abilities_for_level(&mut g, &abilities, true);
+        assert!(!take_ability_book_dirty());
+        {
+            let s = ABILITY_UNLOCKS.lock().expect("lock");
+            assert!(s.unlocked.is_empty());
+            assert_eq!(s.pending_training.len(), 3);
+        }
+
+        let mut credits = 100; // Covers lvl 1 (0) + lvl 2 (50) = 50, not lvl 10 (250).
+        let trained = train_pending_abilities(&mut g, &mut credits);
+        assert_eq!(trained.len(), 2);
+        assert_eq!(credits, 50);
+        assert!(take_ability_book_dirty());
+
+        let mut more_credits = 300;
+        let trained_rest = train_pending_abilities(&mut g, &mut more_credits);
+        assert_eq!(trained_rest.len(), 1);
+        assert_eq!(more_credits, 50);
     }
 }

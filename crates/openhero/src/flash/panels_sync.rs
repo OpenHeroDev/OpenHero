@@ -1496,6 +1496,9 @@ pub(super) fn sync_panels(
             .last_char_sheet_key
             .as_ref()
             .is_none_or(|k| k.0 != level);
+        if level_changed {
+            inventory.dirty = true;
+        }
         // What the player wears sets their combat numbers: every worn
         // item's stats through the game's curves, with the combat tables;
         // the armour alone without them.
@@ -1628,15 +1631,13 @@ pub(super) fn sync_panels(
                 overlay
                     .thread
                     .set_variable(super::char_stats::field_home(&field), &field, value);
-                if field != "maxHealth" {
-                    let mut name = String::from("onChangedPlayer");
-                    let mut chars = field.chars();
-                    if let Some(first) = chars.next() {
-                        name.extend(first.to_uppercase());
-                        name.push_str(chars.as_str());
-                    }
-                    overlay.thread.invoke(&name, Vec::new());
+                let mut name = String::from("onChangedPlayer");
+                let mut chars = field.chars();
+                if let Some(first) = chars.next() {
+                    name.extend(first.to_uppercase());
+                    name.push_str(chars.as_str());
                 }
+                overlay.thread.invoke(&name, Vec::new());
             }
             if overlay.last_char_sheet != char_sheet {
                 overlay.thread.set_char_sheet(char_sheet.clone());
@@ -1759,7 +1760,8 @@ pub(super) fn sync_panels(
 
     marks.0.mark("sheet and replay");
     // 6. Disciplines, Abilities tab data, and Codex data backed by the install's records.
-    if overlay.last_discipline_loadout != Some(game.menu.gameplay.loadout)
+    let ability_book_dirty = crate::experience::take_ability_book_dirty();
+    if (overlay.last_discipline_loadout != Some(game.menu.gameplay.loadout) || ability_book_dirty)
         && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
         && let Some(roster) = super::discipline::roster(&inst.0, &cat.0)
     {
@@ -1776,6 +1778,30 @@ pub(super) fn sync_panels(
                 label: loadout_name,
                 ability_ids,
             }]);
+        if ability_book_dirty {
+            let mut ability_args = Vec::with_capacity(feed.bar.len() * 14);
+            for (idx, slot) in feed.bar.iter().enumerate() {
+                ability_args.push(Value::Number(idx as f64));
+                ability_args.push(Value::Number(SLOT_ABILITY));
+                ability_args.push(Value::Number(f64::from(slot.id)));
+                ability_args.push(Value::Number(if slot.in_range { 0.0 } else { 1.0 }));
+                ability_args.push(Value::Bool(false));
+                ability_args.push(Value::Number(f64::from(slot.id)));
+                ability_args.push(Value::Number(0.0));
+                ability_args.push(Value::Number(0.0));
+                ability_args.push(Value::Number(0.0));
+                ability_args.push(Value::Number(0.0));
+                ability_args.push(Value::Number(1.0));
+                ability_args.push(Value::Bool(false));
+                ability_args.push(Value::Bool(false));
+                ability_args.push(Value::Number(PLAYER_ID));
+            }
+            if !ability_args.is_empty() {
+                overlay
+                    .thread
+                    .invoke_function("onChangedPlayerAbilities", ability_args);
+            }
+        }
     }
     if let Some(cat) = catalog.as_deref()
         && let Some((cats, entries)) = step_codex_task(

@@ -344,23 +344,6 @@ pub(crate) const OPEN_LOADOUT_SLOTS: u8 = 4;
 
 static LOADOUT_STATE: Mutex<Option<LoadoutState>> = Mutex::new(None);
 
-fn parse_utilities(s: &str) -> [u8; 8] {
-    let mut out = [input::options::UTILITY_DEFAULT; 8];
-    for (i, part) in s.split(',').take(8).enumerate() {
-        if let Ok(v) = part.trim().parse::<u8>() {
-            out[i] = v;
-        }
-    }
-    out
-}
-
-fn format_utilities(u: &[u8; 8]) -> String {
-    u.iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 /// Resolves `(loadout_key, discipline_key)` into `(loadout_idx, discipline_idx)`.
 pub(crate) fn indices_for_keys(loadout_key: &str, discipline_key: &str) -> (usize, usize) {
     let li = input::options::LOADOUTS
@@ -659,177 +642,98 @@ impl Toon {
             .map(|p| format!("{}{}", viewer_bodies::LOOK_PREFIX, p.display()))
     }
 
-    fn write(&self) -> String {
-        let mut out = format!(
-            "name {}\nclass {}\nlevel {}\nplanet {}\nplayed {}\n",
-            self.name, self.class, self.level, self.planet, self.played
-        );
-        if self.xp > 0 {
-            out.push_str(&format!("xp {}\n", self.xp));
-        }
-        if let Some(look) = &self.look {
-            out.push_str(&format!("look {}\n", look.display()));
-        }
-        if let (Some(area), Some(at)) = (&self.area, &self.at) {
-            out.push_str(&format!("area {area}\nat {at}\n"));
-        }
-        if let Some((loadout, discipline)) = &self.kit {
-            out.push_str(&format!("kit {loadout} {discipline}\n"));
-        }
-        if self.mode != MODE_CAMPAIGN {
-            out.push_str(&format!("mode {}\n", self.mode));
-        }
-        if let Some(style) = &self.second_style {
-            out.push_str(&format!("second_style {style}\n"));
-        }
-        if self.second_style_unlocked {
-            out.push_str("second_style_unlocked true\n");
-        }
-        if self.active_loadout != 1 || !self.loadouts.is_empty() {
-            out.push_str(&format!("active_loadout {}\n", self.active_loadout));
-        }
-        for slot in &self.loadouts {
-            out.push_str(&format!(
-                "loadout {} {} {} {} {}\n",
-                slot.slot,
-                slot.loadout_key,
-                slot.discipline_key,
-                format_utilities(&slot.utilities),
-                slot.name
+    fn to_profile(
+        &self,
+        existing: Option<&swtor_world::save::SaveProfile>,
+    ) -> swtor_world::save::SaveProfile {
+        let mut profile = existing
+            .cloned()
+            .unwrap_or_else(|| swtor_world::save::SaveProfile::new(
+                self.id.to_string(),
+                self.class.clone(),
+                self.name.clone(),
             ));
-            if !slot.gear.is_empty() {
-                out.push_str(&format!("loadout_gear {} {}\n", slot.slot, slot.gear.join("|")));
-            }
-            if !slot.quickbar.is_empty() {
-                out.push_str(&format!(
-                    "loadout_bar {} {}\n",
-                    slot.slot,
-                    slot.quickbar.join("|")
-                ));
-            }
-            if let Some(outfit) = slot.outfit {
-                out.push_str(&format!("loadout_outfit {} {}\n", slot.slot, outfit));
-            }
-        }
-        out
+        profile.schema_version = swtor_world::save::SCHEMA_VERSION;
+        profile.char_id = self.id.to_string();
+        profile.name = self.name.clone();
+        profile.class = self.class.clone();
+        profile.level = self.level;
+        profile.xp = self.xp;
+        profile.planet = self.planet.clone();
+        profile.look = self.look.clone();
+        profile.played = self.played;
+        profile.area = self.area.clone();
+        profile.at = self.at.clone();
+        profile.kit = self.kit.clone();
+        profile.mode = self.mode;
+        profile.second_style = self.second_style.clone();
+        profile.second_style_unlocked = self.second_style_unlocked;
+        profile.active_loadout = self.active_loadout;
+        profile.loadouts = self
+            .loadouts
+            .iter()
+            .map(|slot| swtor_world::save::SavedLoadoutSlot {
+                slot: slot.slot,
+                name: slot.name.clone(),
+                loadout_key: slot.loadout_key.clone(),
+                discipline_key: slot.discipline_key.clone(),
+                utilities: slot.utilities,
+                quickbar: slot.quickbar.clone(),
+                gear: slot.gear.clone(),
+                outfit: slot.outfit,
+            })
+            .collect();
+        profile
     }
 
-    fn read(id: u32, text: &str) -> Option<Toon> {
-        let mut toon = Toon {
+    fn from_profile(id: u32, p: swtor_world::save::SaveProfile) -> Self {
+        let mut toon = Self {
             id,
-            name: String::new(),
-            class: "jedi_knight".into(),
-            level: 1,
-            xp: 0,
-            planet: String::new(),
-            look: None,
-            played: 0,
-            area: None,
-            at: None,
-            kit: None,
-            mode: MODE_CAMPAIGN,
-            second_style: None,
-            second_style_unlocked: false,
-            active_loadout: 1,
-            loadouts: Vec::new(),
+            name: p.name,
+            class: p.class,
+            level: p.level,
+            xp: p.xp,
+            planet: p.planet,
+            look: p.look,
+            played: p.played,
+            area: p.area,
+            at: p.at,
+            kit: p.kit,
+            mode: p.mode,
+            second_style: p.second_style,
+            second_style_unlocked: p.second_style_unlocked,
+            active_loadout: p.active_loadout,
+            loadouts: p
+                .loadouts
+                .into_iter()
+                .map(|slot| LoadoutSlot {
+                    slot: slot.slot,
+                    name: slot.name,
+                    loadout_key: slot.loadout_key,
+                    discipline_key: slot.discipline_key,
+                    utilities: slot.utilities,
+                    quickbar: slot.quickbar,
+                    gear: slot.gear,
+                    outfit: slot.outfit,
+                })
+                .collect(),
         };
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('#') {
-                continue;
-            }
-            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            let value = value.trim();
-            match key {
-                "name" => toon.name = value.to_string(),
-                "class" => toon.class = value.to_string(),
-                "level" => toon.level = value.parse().unwrap_or(1),
-                "xp" => toon.xp = value.parse().unwrap_or(0),
-                "planet" => toon.planet = value.to_string(),
-                "look" if !value.is_empty() => toon.look = Some(PathBuf::from(value)),
-                "played" => toon.played = value.parse().unwrap_or(0),
-                "area" if !value.is_empty() => toon.area = Some(value.to_string()),
-                "at" if !value.is_empty() => toon.at = Some(value.to_string()),
-                "mode" => toon.mode = value.parse().unwrap_or(MODE_CAMPAIGN),
-                "kit" => {
-                    if let Some((l, d)) = value.split_once(' ') {
-                        toon.kit = Some((l.trim().to_string(), d.trim().to_string()));
-                    }
-                }
-                "second_style" if !value.is_empty() => {
-                    toon.second_style = Some(value.to_string());
-                }
-                "second_style_unlocked" => {
-                    toon.second_style_unlocked = value == "true" || value == "1";
-                }
-                "active_loadout" => {
-                    toon.active_loadout = value.parse::<u8>().unwrap_or(1).clamp(1, MAX_LOADOUT_SLOTS);
-                }
-                "loadout" => {
-                    let mut parts = value.splitn(5, ' ');
-                    if let (Some(slot_s), Some(lk), Some(dk), Some(util_s), Some(name)) = (
-                        parts.next(),
-                        parts.next(),
-                        parts.next(),
-                        parts.next(),
-                        parts.next(),
-                    ) && let Ok(slot) = slot_s.parse::<u8>()
-                    {
-                        toon.loadouts.push(LoadoutSlot {
-                            slot,
-                            name: name.trim().to_string(),
-                            loadout_key: lk.to_string(),
-                            discipline_key: dk.to_string(),
-                            utilities: parse_utilities(util_s),
-                            quickbar: Vec::new(),
-                            gear: Vec::new(),
-                            outfit: None,
-                        });
-                    }
-                }
-                "loadout_gear" => {
-                    if let Some((slot_s, items)) = value.split_once(' ')
-                        && let Ok(slot) = slot_s.parse::<u8>()
-                        && let Some(entry) = toon.loadouts.iter_mut().find(|s| s.slot == slot)
-                    {
-                        entry.gear = items
-                            .split('|')
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .collect();
-                    }
-                }
-                "loadout_bar" => {
-                    if let Some((slot_s, items)) = value.split_once(' ')
-                        && let Ok(slot) = slot_s.parse::<u8>()
-                        && let Some(entry) = toon.loadouts.iter_mut().find(|s| s.slot == slot)
-                    {
-                        entry.quickbar = items
-                            .split('|')
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .collect();
-                    }
-                }
-                "loadout_outfit" => {
-                    if let Some((slot_s, outfit_s)) = value.split_once(' ')
-                        && let Ok(slot) = slot_s.parse::<u8>()
-                        && let Ok(outfit) = outfit_s.parse::<u32>()
-                        && let Some(entry) = toon.loadouts.iter_mut().find(|s| s.slot == slot)
-                    {
-                        entry.outfit = Some(outfit);
-                    }
-                }
-                _ => {}
-            }
-        }
         if toon.name.is_empty() {
             toon.name = toon.info().label.to_string();
         }
         if toon.planet.is_empty() {
             toon.planet = toon.info().planet.to_string();
         }
-        Some(toon)
+        toon
+    }
+
+    fn write(&self) -> String {
+        self.to_profile(None).to_text()
+    }
+
+    fn read(id: u32, text: &str) -> Option<Toon> {
+        let profile = swtor_world::save::SaveProfile::from_text(&id.to_string(), text).ok()?;
+        Some(Self::from_profile(id, profile))
     }
 
     /// The sixteen values the movie's `createCharacterButtons` reads for one
@@ -897,11 +801,6 @@ const CHARACTER_TYPE_VENTURE: f64 = 2.0;
 /// the preferred difficulty such a character is listed with.
 pub(crate) const MODE_CAMPAIGN: u32 = 1;
 
-/// The folder the characters are kept in.
-fn roster_dir() -> Option<PathBuf> {
-    input::settings_dir().map(|d| d.join("characters"))
-}
-
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -911,9 +810,10 @@ fn now() -> u64 {
 /// Every saved character, the last played first. The look the character
 /// creator saved before there was a roster becomes the first character.
 pub(crate) fn roster() -> Vec<Toon> {
-    let Some(dir) = roster_dir() else {
+    let Some(dir) = input::settings_dir() else {
         return vec![];
     };
+    let _ = swtor_world::save::migrate_legacy_saves(&dir);
     let mut toons = listed(&dir);
     if toons.is_empty()
         && let Some(look) = viewer_bodies::character_file().filter(|p| p.is_file())
@@ -943,19 +843,13 @@ pub(crate) fn roster() -> Vec<Toon> {
     toons
 }
 
-/// The characters saved in `dir`, as they are on disk.
-fn listed(dir: &Path) -> Vec<Toon> {
-    std::fs::read_dir(dir)
+/// The characters saved in `settings_dir/saves/`, as they are on disk.
+fn listed(settings_dir: &Path) -> Vec<Toon> {
+    swtor_world::save::load_all_profiles(settings_dir)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("toon") {
-                return None;
-            }
-            let id: u32 = path.file_stem()?.to_str()?.parse().ok()?;
-            Toon::read(id, &std::fs::read_to_string(&path).ok()?)
+        .filter_map(|profile| {
+            let id: u32 = profile.char_id.parse().ok()?;
+            Some(Toon::from_profile(id, profile))
         })
         .collect()
 }
@@ -967,7 +861,9 @@ fn listed(dir: &Path) -> Vec<Toon> {
 pub(crate) fn unpicked_name() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        let toons = roster_dir().map(|d| listed(&d)).unwrap_or_default();
+        let toons = input::settings_dir()
+            .map(|d| listed(&d))
+            .unwrap_or_default();
         let picked = crate::story::current_toon().and_then(|id| toons.iter().find(|t| t.id == id));
         // A settings folder may be a copy: its characters keep the paths
         // they were saved with, so the creator's look is known by its name
@@ -990,72 +886,52 @@ pub(crate) fn unpicked_name() -> String {
     .clone()
 }
 
-fn toon_path(id: u32) -> Option<PathBuf> {
-    roster_dir().map(|d| d.join(format!("{id}.toon")))
+fn save_to(settings_dir: &Path, toon: &Toon) {
+    let char_id = toon.id.to_string();
+    let existing = swtor_world::save::SaveProfile::load(settings_dir, &char_id);
+    let profile = toon.to_profile(existing.as_ref());
+    if let Err(error) = profile.save(settings_dir) {
+        eprintln!(
+            "character select: {}: {error}",
+            swtor_world::save::character_path(settings_dir, &char_id).display()
+        );
+    }
+    let mut roster = swtor_world::save::LegacyRoster::load(settings_dir);
+    roster.upsert(swtor_world::save::RosterEntry::from_profile(&profile));
+    if let Err(error) = roster.save(settings_dir) {
+        eprintln!("character select: roster.txt: {error}");
+    }
 }
 
 fn save(toon: &Toon) {
-    let Some(path) = toon_path(toon.id) else {
+    let Some(dir) = input::settings_dir() else {
         return;
     };
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, toon.write()));
-    if let Err(error) = written {
-        eprintln!("character select: {}: {error}", path.display());
-    }
+    save_to(&dir, toon);
 }
 
-/// Every file a character keeps beside their `.toon` in the roster folder
-/// (`story::quests_path`, `outfitter::gear_path`, `taxi::discovered_path`
-/// and `taxi::credits_path` name them): a deleted character takes all of
-/// them, or the next character to get their id would inherit them.
-const TOON_FILES: [&str; 5] = ["toon", "quests", "gear", "taxis", "credits"];
-
-/// Removes a character's own files from `dir`.
-fn remove_toon_files(dir: &Path, id: u32) {
-    for ext in TOON_FILES {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
-    }
+fn remove_toon_dir(settings_dir: &Path, id: u32) {
+    let char_id = id.to_string();
+    let _ = std::fs::remove_dir_all(swtor_world::save::char_dir(settings_dir, &char_id));
+    let mut roster = swtor_world::save::LegacyRoster::load(settings_dir);
+    roster.remove(&char_id);
+    let _ = roster.save(settings_dir);
 }
 
-/// The file keeping the last id a character was given.
-const LAST_ID: &str = "last_id.txt";
-
-/// The id a new character gets: one past every id given before, whether
-/// its character is kept, was deleted, or left files behind. An id is
-/// never given twice (as SWTOR's character ids are not), so nothing kept
-/// for a deleted character, on disk or in this run, reaches a new one.
-fn next_id(dir: &Path, toons: &[Toon]) -> u32 {
-    let given = std::fs::read_to_string(dir.join(LAST_ID))
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .unwrap_or(0);
-    let files = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u32>().ok());
-    let id = toons.iter().map(|t| t.id).chain(files).fold(given, u32::max) + 1;
-    let kept = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(dir.join(LAST_ID), id.to_string()));
-    if let Err(error) = kept {
-        eprintln!("character select: {LAST_ID}: {error}");
+fn next_id(settings_dir: &Path, toons: &[Toon]) -> u32 {
+    let mut roster = swtor_world::save::LegacyRoster::load(settings_dir);
+    let max_toon = toons.iter().map(|t| t.id).max().unwrap_or(0);
+    roster.last_id = roster.last_id.max(max_toon);
+    let id = roster.next_id();
+    if let Err(error) = roster.save(settings_dir) {
+        eprintln!("character select: roster.txt: {error}");
     }
     id
 }
 
 fn delete(toon: &Toon) {
-    if let Some(dir) = roster_dir() {
-        remove_toon_files(&dir, toon.id);
-    }
-    // A look kept in the roster folder goes with its character; the
-    // creator's own `character.look` stays.
-    if let (Some(look), Some(dir)) = (&toon.look, roster_dir())
-        && look.starts_with(&dir)
-    {
-        let _ = std::fs::remove_file(look);
+    if let Some(dir) = input::settings_dir() {
+        remove_toon_dir(&dir, toon.id);
     }
 }
 
@@ -1063,7 +939,7 @@ fn delete(toon: &Toon) {
 /// character of `class`, with its own copy of the look. Answers its id.
 #[allow(dead_code)]
 pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
-    let dir = roster_dir()?;
+    let dir = input::settings_dir()?;
     let class = if CLASSES.iter().any(|i| i.key == class) {
         class
     } else {
@@ -1071,8 +947,10 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
     };
     let toons = roster();
     let id = next_id(&dir, &toons);
-    let look = dir.join(format!("{id}.look"));
-    if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(saved, &look).is_err() {
+    let look = swtor_world::save::character_look_path(&dir, &id.to_string());
+    if look.parent().is_some_and(|p| std::fs::create_dir_all(p).is_err())
+        || std::fs::copy(saved, &look).is_err()
+    {
         eprintln!("character select: could not keep {}", saved.display());
         return None;
     }
@@ -1745,19 +1623,17 @@ pub(crate) fn create_toon(
     mode: u32,
     look: &str,
 ) -> Result<u32, String> {
-    let dir = roster_dir().ok_or("no settings folder")?;
+    let dir = input::settings_dir().ok_or("no settings folder")?;
     let toons = roster();
     if toons.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
         return Err(format!("{name} is taken"));
     }
     let id = next_id(&dir, &toons);
-    let path = dir.join(format!("{id}.look"));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(
+    let path = swtor_world::save::character_look_path(&dir, &id.to_string());
+    swtor_world::save::atomic_write_str(
         &path,
-        format!(
-            "# {name}, made in the character creator.
-{look}"
+        &format!(
+            "# {name}, made in the character creator.\n{look}"
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -2992,17 +2868,17 @@ mod origin_tests {
     #[test]
     fn deleting_a_character_removes_every_file_of_theirs() {
         let dir = std::env::temp_dir().join(format!("oh-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for id in [3, 4] {
-            for ext in TOON_FILES {
-                std::fs::write(dir.join(format!("{id}.{ext}")), "x").unwrap();
-            }
-        }
-        remove_toon_files(&dir, 4);
-        for ext in TOON_FILES {
-            assert!(!dir.join(format!("4.{ext}")).exists(), "4.{ext} stays");
-            assert!(dir.join(format!("3.{ext}")).exists(), "3.{ext} gone");
-        }
+        save_to(&dir, &toon(3));
+        save_to(&dir, &toon(4));
+        swtor_world::save::save_quests_text(&dir, "4", "1001 1\n").unwrap();
+        remove_toon_dir(&dir, 4);
+        assert!(!swtor_world::save::char_dir(&dir, "4").exists());
+        assert!(swtor_world::save::char_dir(&dir, "3").exists());
+        let roster = swtor_world::save::LegacyRoster::load(&dir);
+        assert!(roster.entries.iter().all(|e| e.id != "4"));
+        assert!(roster.entries.iter().any(|e| e.id == "3"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3012,12 +2888,9 @@ mod origin_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(next_id(&dir, &[]), 1);
-        // Files left by a character deleted before count as theirs.
-        std::fs::write(dir.join("2.toon"), "x").unwrap();
-        std::fs::write(dir.join("5.gear"), "x").unwrap();
+        save_to(&dir, &toon(5));
         assert_eq!(next_id(&dir, &[toon(3)]), 6);
-        // Character 6 deleted with all their files: 7 comes next, not 6.
-        remove_toon_files(&dir, 6);
+        remove_toon_dir(&dir, 6);
         assert_eq!(next_id(&dir, &[toon(3)]), 7);
         let _ = std::fs::remove_dir_all(&dir);
     }

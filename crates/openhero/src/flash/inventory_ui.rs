@@ -169,11 +169,24 @@ pub(crate) struct PlayerInventory {
     /// Cached armor weight label (`"Light Armor"`, `"Medium Armor"`, `"Heavy Armor"`,
     /// `"Adaptive Armor"`, `""`) for each item id (`getsItemArmorType`).
     pub(crate) item_armor_types: std::collections::HashMap<u32, String>,
+    /// Equipment durability `(current, max)` keyed by item id.
+    pub(crate) item_durability: std::collections::HashMap<u32, (u32, u32)>,
+    /// Whether equipment loses durability on player defeat (opt-out via
+    /// `OPENHERO_DISABLE_DURABILITY=1`).
+    pub(crate) durability_enabled: bool,
+    /// Tracks whether the player was alive on the last sync so defeat triggers
+    /// durability loss once per death.
+    pub(crate) last_player_alive: bool,
     /// The next number [`PlayerInventory::put_in_bag`] gives an item.
     next_item_id: u32,
     /// Set whenever any slot or vanity flag changes so the HUD refreshes.
     pub dirty: bool,
 }
+
+/// Default maximum durability for equippable gear.
+pub(crate) const DEFAULT_MAX_DURABILITY: u32 = 100;
+/// Durability lost by each equipped item when the player is defeated.
+pub(crate) const DEFEAT_DURABILITY_LOSS: u32 = 10;
 
 /// First number handed to items added at run time (looted, claimed, read
 /// from records); the made-up test gear uses 9001-9106.
@@ -664,8 +677,99 @@ impl Default for PlayerInventory {
             item_records: Default::default(),
             item_sell_values: Default::default(),
             item_armor_types: Default::default(),
+            item_durability: Default::default(),
+            durability_enabled: viewer::run_env::var("OPENHERO_DISABLE_DURABILITY").as_deref()
+                != Ok("1"),
+            last_player_alive: true,
             next_item_id: FIRST_RUNTIME_ITEM_ID,
             dirty: true,
+        }
+    }
+}
+
+impl PlayerInventory {
+    /// Returns `(current, max)` durability for `item_id`, defaulting to `(100, 100)`.
+    pub(crate) fn durability_of(&self, item_id: u32) -> (u32, u32) {
+        self.item_durability
+            .get(&item_id)
+            .copied()
+            .unwrap_or((DEFAULT_MAX_DURABILITY, DEFAULT_MAX_DURABILITY))
+    }
+
+    /// Deducts `loss` durability from every equipped item when durability is enabled.
+    pub(crate) fn damage_equipped_on_defeat(&mut self, loss: u32) {
+        if !self.durability_enabled || loss == 0 {
+            return;
+        }
+        let ids: Vec<u32> = self
+            .equipped
+            .iter()
+            .flatten()
+            .map(|it| it.id)
+            .filter(|&id| id != 0)
+            .collect();
+        for id in ids {
+            let (curr, max) = self.durability_of(id);
+            self.item_durability
+                .insert(id, (curr.saturating_sub(loss), max));
+        }
+    }
+
+    /// Computes the credit repair cost for `item` (`0` when undamaged or disabled).
+    pub(crate) fn repair_cost_for(&self, item: &ItemEntry) -> u32 {
+        if !self.durability_enabled || item.id == 0 {
+            return 0;
+        }
+        let (curr, max) = self.durability_of(item.id);
+        let missing = max.saturating_sub(curr);
+        if missing == 0 {
+            return 0;
+        }
+        let unit = (item.item_rating.max(1) * item.quality.max(1) / 10).max(1);
+        missing.saturating_mul(unit).max(1)
+    }
+
+    /// Returns all damaged equipped items as `(item, repair_cost, curr, max)`.
+    pub(crate) fn damaged_equipped_items(&self) -> Vec<(ItemEntry, u32, u32, u32)> {
+        if !self.durability_enabled {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for item in self.equipped.iter().flatten() {
+            let (curr, max) = self.durability_of(item.id);
+            if curr < max {
+                let cost = self.repair_cost_for(item);
+                out.push((item.clone(), cost, curr, max));
+            }
+        }
+        out
+    }
+
+    /// Total credit cost to repair all damaged equipped items.
+    pub(crate) fn total_repair_cost(&self) -> u32 {
+        self.damaged_equipped_items()
+            .iter()
+            .map(|(_, cost, _, _)| *cost)
+            .fold(0u32, u32::saturating_add)
+    }
+
+    /// Restores one item's durability to its maximum.
+    pub(crate) fn restore_durability(&mut self, item_id: u32) {
+        let (_, max) = self.durability_of(item_id);
+        self.item_durability.insert(item_id, (max, max));
+    }
+
+    /// Restores durability on all damaged equipped items.
+    pub(crate) fn restore_all_durability(&mut self) {
+        let ids: Vec<u32> = self
+            .equipped
+            .iter()
+            .flatten()
+            .map(|it| it.id)
+            .filter(|&id| id != 0)
+            .collect();
+        for id in ids {
+            self.restore_durability(id);
         }
     }
 }

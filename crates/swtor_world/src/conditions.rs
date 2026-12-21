@@ -4,10 +4,13 @@
 //! companion, equipped/owned items, achievements, abilities, and nested
 //! `cndNestedConditionalId` references against a [`PlayerContext`].
 
+use std::path::Path;
+
 use fmt_swtor::gom::known::{ConditionClause, ConditionRecord};
 use tor_vfs::Install;
 
 use crate::catalog::PrototypeCatalog;
+use crate::save::{GalaxyCanon, SaveProfile, WorldEvent, WorldEventLog};
 
 /// Maximum nesting depth when following `cndNestedConditionalId` references.
 const MAX_NESTING_DEPTH: usize = 16;
@@ -173,6 +176,120 @@ fn compare_level(actual: i64, target: i64, op: Option<i64>) -> bool {
     }
 }
 
+/// Scope of a story or dialogue world-state condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldEventScope {
+    /// Class stories, personal mission completions, titles, and lines asserting
+    /// that the current character personally performed an action.
+    Personal,
+    /// Shared multi-class arcs such as planetary stories and expansions.
+    SharedArc,
+    /// Ambiguous dialogue or condition line whose scope is unknown.
+    Unknown,
+}
+
+/// Query describing a world-state outcome to look up in [`WorldStateView`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldQuery<'a> {
+    pub story_arc: &'a str,
+    pub event_id: Option<&'a str>,
+    pub step: Option<i64>,
+    pub expected_outcome: Option<&'a str>,
+    pub scope: WorldEventScope,
+}
+
+impl<'a> WorldQuery<'a> {
+    /// Creates a query for `story_arc` with the given [`WorldEventScope`].
+    pub fn new(story_arc: &'a str, scope: WorldEventScope) -> Self {
+        Self {
+            story_arc,
+            event_id: None,
+            step: None,
+            expected_outcome: None,
+            scope,
+        }
+    }
+
+    fn matches(&self, ev: &WorldEvent) -> bool {
+        ev.story_arc == self.story_arc
+            && self.event_id.is_none_or(|id| ev.event_id == id)
+            && self.step.is_none_or(|s| ev.step == s)
+            && self.expected_outcome.is_none_or(|o| ev.outcome == o)
+    }
+}
+
+/// Two-view world-state context separating a character's personal records from
+/// the shared legacy event log and canonical arc overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorldStateView {
+    pub host_char_id: String,
+    pub shared_galaxy_opt_in: bool,
+    pub personal_log: WorldEventLog,
+    pub galaxy_events: WorldEventLog,
+    pub galaxy_canon: GalaxyCanon,
+}
+
+impl WorldStateView {
+    /// Loads a [`WorldStateView`] for `profile` from `settings_dir`.
+    pub fn from_settings(settings_dir: &Path, profile: &SaveProfile) -> Self {
+        let galaxy_events = WorldEventLog::load(settings_dir);
+        let personal_events = galaxy_events
+            .events
+            .iter()
+            .filter(|e| e.actor_char_id == profile.char_id)
+            .cloned()
+            .collect();
+        Self {
+            host_char_id: profile.char_id.clone(),
+            shared_galaxy_opt_in: profile.shared_galaxy_opt_in,
+            personal_log: WorldEventLog {
+                schema_version: galaxy_events.schema_version,
+                events: personal_events,
+            },
+            galaxy_events,
+            galaxy_canon: GalaxyCanon::load(settings_dir),
+        }
+    }
+}
+
+/// Queries only events attributed to `view.host_char_id`.
+pub fn query_personal<'a>(
+    view: &'a WorldStateView,
+    query: &WorldQuery<'_>,
+) -> Option<&'a WorldEvent> {
+    view.personal_log
+        .events
+        .iter()
+        .chain(view.galaxy_events.events.iter())
+        .filter(|ev| ev.actor_char_id == view.host_char_id && query.matches(ev))
+        .max_by_key(|ev| ev.timestamp)
+}
+
+/// Queries shared world state when `view.shared_galaxy_opt_in` is true and
+/// `query.scope` is [`WorldEventScope::SharedArc`], falling back to
+/// [`query_personal`] otherwise (including for [`WorldEventScope::Unknown`]).
+pub fn query_galaxy<'a>(
+    view: &'a WorldStateView,
+    query: &WorldQuery<'_>,
+) -> Option<&'a WorldEvent> {
+    if !view.shared_galaxy_opt_in || query.scope != WorldEventScope::SharedArc {
+        return query_personal(view, query);
+    }
+    if let Some(canon_actor) = view.galaxy_canon.canon_for(query.story_arc) {
+        return view
+            .galaxy_events
+            .events
+            .iter()
+            .filter(|ev| ev.actor_char_id == canon_actor && query.matches(ev))
+            .max_by_key(|ev| ev.timestamp);
+    }
+    view.galaxy_events
+        .events
+        .iter()
+        .filter(|ev| query.matches(ev))
+        .max_by_key(|ev| ev.timestamp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +359,71 @@ mod tests {
         };
         let mut resolver = |_id: u64| Some(cyclic.clone());
         assert!(evaluate_record(&cyclic, &ctx, &mut resolver));
+    }
+
+    #[test]
+    fn personal_and_galaxy_queries_respect_isolation_opt_in_and_canon() {
+        let mut galaxy_events = WorldEventLog::default();
+        galaxy_events.record(WorldEvent {
+            event_id: "class_ch1".into(),
+            actor_char_id: "alt_a".into(),
+            story_arc: "class.sith_warrior".into(),
+            step: 4,
+            outcome: "light".into(),
+            timestamp: 100,
+        });
+        galaxy_events.record(WorldEvent {
+            event_id: "planetary_arc".into(),
+            actor_char_id: "alt_a".into(),
+            story_arc: "planet.taris".into(),
+            step: 2,
+            outcome: "saved_colony".into(),
+            timestamp: 150,
+        });
+        galaxy_events.record(WorldEvent {
+            event_id: "planetary_arc".into(),
+            actor_char_id: "alt_b".into(),
+            story_arc: "planet.taris".into(),
+            step: 2,
+            outcome: "razed_colony".into(),
+            timestamp: 200,
+        });
+
+        // Host alt_c has no events of their own and has Shared World State OFF.
+        let mut view = WorldStateView {
+            host_char_id: "alt_c".into(),
+            shared_galaxy_opt_in: false,
+            personal_log: WorldEventLog::default(),
+            galaxy_events,
+            galaxy_canon: GalaxyCanon::default(),
+        };
+
+        let class_q = WorldQuery::new("class.sith_warrior", WorldEventScope::Personal);
+        let taris_q = WorldQuery::new("planet.taris", WorldEventScope::SharedArc);
+        let unknown_q = WorldQuery::new("planet.taris", WorldEventScope::Unknown);
+
+        assert!(query_personal(&view, &class_q).is_none());
+        assert!(query_personal(&view, &taris_q).is_none());
+        assert!(query_galaxy(&view, &taris_q).is_none());
+
+        // Enable Shared World State for alt_c.
+        view.shared_galaxy_opt_in = true;
+        // Personal and Unknown scopes still stay isolated to alt_c.
+        assert!(query_galaxy(&view, &class_q).is_none());
+        assert!(query_galaxy(&view, &unknown_q).is_none());
+        // SharedArc without canon override returns latest matching event (alt_b).
+        assert_eq!(
+            query_galaxy(&view, &taris_q).map(|e| e.outcome.as_str()),
+            Some("razed_colony")
+        );
+
+        // Setting galaxy_canon switches the resolved outcome to alt_a without
+        // modifying personal records.
+        view.galaxy_canon.set_canon("planet.taris", "alt_a");
+        assert_eq!(
+            query_galaxy(&view, &taris_q).map(|e| e.outcome.as_str()),
+            Some("saved_colony")
+        );
+        assert!(query_personal(&view, &taris_q).is_none());
     }
 }

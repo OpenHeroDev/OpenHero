@@ -252,6 +252,75 @@ pub fn remove_enemies(
         .push(format!("spawner: {} enemies removed", gone.len()));
 }
 
+/// Read-only alt character spawned as a level-scaled companion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AltCompanionSpawn {
+    pub unit: sim::Unit,
+    pub alt_char_id: String,
+    pub host_char_id: String,
+    pub scaled_level: u8,
+    pub look_text: Option<String>,
+    pub gear_text: Option<String>,
+    pub outfits_text: Option<String>,
+}
+
+/// Spawns `alt_char_id` read-only as a companion scaled to `host_level` when
+/// `OPENHERO_ALT_COMPANIONS=1` is enabled.
+pub fn spawn_alt_companion(
+    settings_dir: &std::path::Path,
+    host_char_id: &str,
+    alt_char_id: &str,
+    host_level: u8,
+    world: &mut sim::World,
+    at: [i32; 3],
+) -> Option<AltCompanionSpawn> {
+    spawn_alt_companion_if_enabled(
+        crate::config::alt_companions_enabled(),
+        settings_dir,
+        host_char_id,
+        alt_char_id,
+        host_level,
+        world,
+        at,
+    )
+}
+
+fn spawn_alt_companion_if_enabled(
+    enabled: bool,
+    settings_dir: &std::path::Path,
+    host_char_id: &str,
+    alt_char_id: &str,
+    host_level: u8,
+    world: &mut sim::World,
+    at: [i32; 3],
+) -> Option<AltCompanionSpawn> {
+    if !enabled {
+        return None;
+    }
+    let alt = swtor_world::save::SaveProfile::load_alt_companion_readonly(settings_dir, alt_char_id)?;
+    let target_level = host_level.max(1);
+    let ratings = swtor_prep::stats::Ratings {
+        level: target_level,
+        ..Default::default()
+    };
+    let derived = fmt_swtor::gom::known::DerivedStats::default();
+    let curves = swtor_prep::stats::curves_for_level(&derived, 0, target_level, None);
+    let sheet = swtor_prep::stats::sheet(&ratings, &curves);
+    let id = free_id(world);
+    let mut unit = sim::Unit::new(id, (sheet.max_health.round() as i64) * 100, at, false);
+    sim::progression::recalculate_stats_and_restore(&mut unit, target_level, &ratings, &curves);
+    world.units.push(unit.clone());
+    Some(AltCompanionSpawn {
+        unit,
+        alt_char_id: alt_char_id.to_string(),
+        host_char_id: host_char_id.to_string(),
+        scaled_level: target_level,
+        look_text: alt.look_text,
+        gear_text: alt.gear_text,
+        outfits_text: alt.outfits_text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +337,59 @@ mod tests {
         world.units.push(sim::Unit::new(second, 100, [0, 0, 0], true));
         world.units.retain(|u| u.id != second);
         assert!(free_id(&world).0 > second.0);
+    }
+
+    #[test]
+    fn alt_companion_spawns_readonly_and_scales_to_host_level() {
+        let dir = std::env::temp_dir().join(format!("oh-alt-comp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut alt = swtor_world::save::SaveProfile::new("9", "smuggler", "AltSmuggler");
+        alt.level = 1;
+        alt.credits = 250;
+        alt.save(&dir).unwrap();
+        swtor_world::save::atomic_write_str(
+            &swtor_world::save::character_look_path(&dir, "9"),
+            "species mirialan\n",
+        )
+        .unwrap();
+
+        let alt_snapshot =
+            std::fs::read_to_string(swtor_world::save::character_path(&dir, "9")).unwrap();
+
+        let mut world = sim::World::default();
+        // Disabled by default: returns None.
+        assert!(
+            spawn_alt_companion_if_enabled(false, &dir, "1", "9", 30, &mut world, [0, 0, 0])
+                .is_none()
+        );
+        assert!(world.units.is_empty());
+
+        // Enabled: spawns non-hostile unit scaled to host level 30 without mutating alt save.
+        let spawned =
+            spawn_alt_companion_if_enabled(true, &dir, "1", "9", 30, &mut world, [100, 0, 0])
+                .expect("alt companion spawned");
+        let expected_sheet = swtor_prep::stats::sheet_for_level(
+            &swtor_prep::stats::Ratings {
+                level: 30,
+                ..Default::default()
+            },
+            &fmt_swtor::gom::known::DerivedStats::default(),
+            0,
+            None,
+        );
+        let expected_hp = (expected_sheet.max_health.round() as i64) * 100;
+        assert_eq!(spawned.scaled_level, 30);
+        assert!(!spawned.unit.hostile);
+        assert_eq!(spawned.unit.max_hp, expected_hp);
+        assert_eq!(spawned.unit.hp, expected_hp);
+        assert_eq!(spawned.look_text.as_deref(), Some("species mirialan\n"));
+        assert_eq!(
+            std::fs::read_to_string(swtor_world::save::character_path(&dir, "9")).unwrap(),
+            alt_snapshot
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

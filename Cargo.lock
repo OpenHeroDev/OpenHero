@@ -6432,6 +6432,7 @@ dependencies = [
  "physics",
  "play",
  "sim",
+ "store",
  "swtor_prep",
  "tor_vfs",
 ]

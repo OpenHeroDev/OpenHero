@@ -294,6 +294,10 @@ pub fn format_event(
             unit_name(who),
             until.saturating_sub(now) as f64 / 1000.0
         ),
+        Event::LevelUp { who, level } => format!(
+            "[{ts}] [{}] [] [] [Event: LevelUp] (level {level})",
+            unit_name(who)
+        ),
         Event::Whiffed { .. } | Event::Staggered { .. } | Event::Telegraph { .. } => return None,
     };
     Some(line)

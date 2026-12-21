@@ -800,8 +800,8 @@ fn near_taxi_droid(g: &Game) -> Option<&Npc> {
 #[derive(Component)]
 pub(crate) struct DestroyablePart(pub Vec3);
 
-/// Takes the models of the objects the player destroyed out of the scene
-/// (their `dyn.` record's `Destroyed` state shows no base model).
+/// Takes the models of the objects the player destroyed or harvested out of
+/// the scene, and restores them if removed from `destroyed_spots` on respawn.
 pub(crate) fn hide_destroyed(
     game: Res<Game>,
     mut parts: Query<(&DestroyablePart, &mut Visibility)>,
@@ -812,13 +812,232 @@ pub(crate) fn hide_destroyed(
     }
     *seen = game.destroyed_spots.len();
     for (part, mut vis) in &mut parts {
-        if game
+        let hidden = game
             .destroyed_spots
             .iter()
-            .any(|s| Vec3::from(*s).distance(part.0) < 0.5)
-        {
-            *vis = Visibility::Hidden;
+            .any(|s| Vec3::from(*s).distance(part.0) < 0.5);
+        *vis = if hidden {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GatheringRespawn {
+    pub id: u64,
+    pub spot: [f32; 3],
+    pub respawn_at_ms: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct GatheringRuntime {
+    pub area: String,
+    pub rules_loaded: bool,
+    pub rules: swtor_world::crafting::CraftingRules,
+    pub item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
+    pub respawns: Vec<GatheringRespawn>,
+    pub seed: u64,
+}
+
+pub(crate) fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
+    let now = g.world.now;
+    let mut i = 0;
+    while i < gathering.respawns.len() {
+        if gathering.respawns[i].respawn_at_ms <= now {
+            let entry = gathering.respawns.swap_remove(i);
+            g.destroyed_objects.remove(&entry.id);
+            g.destroyed_spots.retain(|s| *s != entry.spot);
+            if let Some(item) = g.interactables.iter_mut().find(|x| x.id == entry.id) {
+                item.restricted = false;
+            }
+        } else {
+            i += 1;
         }
+    }
+}
+
+pub(crate) fn harvest_gathering_node(
+    g: &mut Game,
+    gathering: &mut GatheringRuntime,
+    id: u64,
+    spot: [f32; 3],
+    skill: swtor_world::crafting::CrewSkill,
+    settings_dir: Option<&std::path::Path>,
+    char_id: &str,
+    items: &swtor_world::item_catalog::ItemCatalog,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    #[cfg(feature = "flash_hud")] mut inventory: Option<
+        &mut crate::flash::inventory_ui::PlayerInventory,
+    >,
+) -> Vec<String> {
+    if !gathering.rules_loaded {
+        gathering.rules = swtor_world::crafting::CraftingRules::load(std::path::Path::new(
+            "data/crafting/rules.txt",
+        ));
+        gathering.rules_loaded = true;
+    }
+    let min_y = gathering.rules.gathering_yield_min.max(1);
+    let max_y = gathering.rules.gathering_yield_max.max(min_y);
+    gathering.seed = gathering
+        .seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(g.world.now ^ id ^ 0x9e37_79b9_7f4a_7c15);
+    let span = (max_y - min_y + 1) as u64;
+    let count = min_y + (gathering.seed % span) as u32;
+    let grade = swtor_world::crafting::grade_for_skill_level((g.player_level as u16) * 8);
+    let rolled = swtor_world::placeables::harvest_materials_for_grade(
+        items,
+        skill,
+        grade,
+        count,
+        gathering.seed,
+    );
+    let mut granted_fqns = Vec::with_capacity(rolled.len());
+    for entry in rolled {
+        granted_fqns.push(entry.fqn.clone());
+        #[cfg(feature = "flash_hud")]
+        if let (Some(bag), Some(inst), Some(cat)) =
+            (inventory.as_deref_mut(), install, catalog)
+        {
+            let _ = crate::loot::put_in_bag(bag, inst, cat, &entry.fqn);
+        }
+        #[cfg(not(feature = "flash_hud"))]
+        let _ = (install, catalog);
+    }
+
+    if let Some(dir) = settings_dir {
+        let mut state = swtor_world::crafting::CraftingState::load(dir, char_id).unwrap_or_default();
+        let next_lvl = state.increment_skill(skill);
+        let _ = state.save(dir, char_id);
+        g.log.push(format!(
+            "gathered {} x{} ({} {})",
+            skill.display_name(),
+            granted_fqns.len(),
+            skill.display_name(),
+            next_lvl
+        ));
+    } else {
+        g.log.push(format!(
+            "gathered {} x{}",
+            skill.display_name(),
+            granted_fqns.len()
+        ));
+    }
+
+    if let Some(item) = g.interactables.iter_mut().find(|x| x.id == id) {
+        item.restricted = true;
+    }
+    g.destroyed_objects.insert(id);
+    g.destroyed_spots.push(spot);
+    let respawn_ms = (gathering.rules.gathering_respawn_secs * 1000.0).round() as u64;
+    gathering.respawns.push(GatheringRespawn {
+        id,
+        spot,
+        respawn_at_ms: g.world.now.saturating_add(respawn_ms),
+    });
+    granted_fqns
+}
+
+#[cfg(feature = "flash_hud")]
+pub(crate) fn push_mail_hud_sync(
+    thread: &flash_hud::HudThread,
+    inbox: &swtor_world::mail::MailInbox,
+    open_window: Option<bool>,
+) {
+    use flash_hud::Value;
+
+    let unread = inbox.unread_count() as f64;
+    let has_unread = inbox.has_unread();
+    thread.invoke(
+        "toggleMailIndicator",
+        vec![
+            Value::Bool(has_unread),
+            Value::Number(unread),
+            Value::Bool(open_window.unwrap_or(false)),
+        ],
+    );
+
+    if let Some(open) = open_window {
+        thread.invoke("setShowMailWindow", vec![Value::Bool(open)]);
+        if open {
+            let mut args = Vec::with_capacity(inbox.messages.len() * 9);
+            for msg in &inbox.messages {
+                let flags = if msg.read { 1.0 } else { 0.0 };
+                args.push(Value::Number(msg.id as f64));
+                args.push(Value::Number(flags));
+                args.push(Value::Number(0.0)); // age
+                args.push(Value::Number(30.0)); // expireTime (days)
+                args.push(Value::Number(msg.unclaimed_attachment_count() as f64));
+                args.push(Value::Number(msg.unclaimed_credits() as f64));
+                args.push(Value::String(msg.sender.clone()));
+                args.push(Value::String(msg.subject.clone()));
+                args.push(Value::Bool(false)); // disabledFlag
+            }
+            thread.invoke("setMailHeaders", args);
+        }
+    }
+}
+
+pub(crate) fn interact_mailbox(
+    g: &mut Game,
+    settings_dir: Option<&std::path::Path>,
+    char_id: &str,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    #[cfg(feature = "flash_hud")] overlay: Option<&crate::flash::Overlay>,
+) {
+    let mut inbox = settings_dir
+        .and_then(|dir| swtor_world::mail::MailInbox::load(dir, char_id).ok())
+        .unwrap_or_default();
+
+    let triggers = swtor_world::mail::MailTriggerTable::load(std::path::Path::new(
+        "data/quests/mail_triggers.txt",
+    ));
+    let mut stb_cache = std::collections::HashMap::new();
+    let now_secs = g.world.now / 1000;
+    let mut delivered_any = false;
+    for (quest_id, progress) in g.world.quests.iter() {
+        let (completed, step) = match progress {
+            sim::quests::Progress::Done => (true, 1u32),
+            sim::quests::Progress::At(s) => (false, s.max(1) as u32),
+        };
+        if !completed {
+            continue;
+        }
+        let mission_fqn = install
+            .zip(catalog)
+            .and_then(|(inst, cat)| cat.name_by_id(inst, quest_id))
+            .unwrap_or_else(|| quest_id.to_string());
+        let delivered = if let Some(inst) = install {
+            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |t, id| {
+                let spec = format!("{t}:{id}");
+                let resolved =
+                    swtor_world::mail::resolve_stb_from_install(&spec, inst, &mut stb_cache);
+                (resolved != spec).then_some(resolved)
+            })
+        } else {
+            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |_, _| None)
+        };
+        if !delivered.is_empty() {
+            delivered_any = true;
+        }
+    }
+    if delivered_any && let Some(dir) = settings_dir {
+        let _ = inbox.save(dir, char_id);
+    }
+
+    g.log.push(format!(
+        "mailbox: {} message(s), {} unread",
+        inbox.messages.len(),
+        inbox.unread_count()
+    ));
+
+    #[cfg(feature = "flash_hud")]
+    if let Some(ov) = overlay {
+        push_mail_hud_sync(&ov.thread, &inbox, Some(true));
     }
 }
 
@@ -3324,7 +3543,7 @@ impl sim::Sight for CollisionSight {
 pub(crate) fn step(
     mut game: ResMut<Game>,
     mut walk: ResMut<Walk>,
-    time: Res<Time<Fixed>>,
+    (time, area_play): (Res<Time<Fixed>>, Option<Res<AreaPlay>>),
     keys: Res<ButtonInput<KeyCode>>,
     (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
@@ -3339,14 +3558,16 @@ pub(crate) fn step(
     mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
     mut fx_look_stops: ResMut<viewer_bodies::fx::FxLookStops>,
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
-    locked: Res<driven::PlayerLocked>,
-    mut index: ResMut<QuestIndex>,
+    (locked, mut index): (Res<driven::PlayerLocked>, ResMut<QuestIndex>),
+    #[cfg(feature = "flash_hud")]
+    mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
+    #[cfg(feature = "flash_hud")]
+    overlay: Option<Res<crate::flash::Overlay>>,
     (shared_install, shared_catalog, armory): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
         Option<Res<crate::armory::Armory>>,
     ),
-    area_play: Option<Res<AreaPlay>>,
     (
         mut using,
         mut hydra_state,
@@ -3354,6 +3575,7 @@ pub(crate) fn step(
         mut post_step_events,
         mut placeable_epoch,
         mut guard_looks_seen,
+        mut gathering,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -3364,6 +3586,7 @@ pub(crate) fn step(
             (play::AbilityId, EntityId, EntityId),
             (Vec<play::AbilityId>, play::AbilityId),
         >>,
+        Local<GatheringRuntime>,
     ),
 ) {
     if pending.is_some() {
@@ -3377,7 +3600,12 @@ pub(crate) fn step(
             ..Default::default()
         };
     }
+    if gathering.area != area_id {
+        gathering.area = area_id.to_string();
+        gathering.respawns.clear();
+    }
     let g = &mut *game;
+    tick_gathering_respawns(g, &mut gathering);
     let epoch = crate::hydra_runner::placeable_state_epoch();
     if epoch != *placeable_epoch {
         *placeable_epoch = epoch;
@@ -3632,11 +3860,27 @@ pub(crate) fn step(
         let (record, destroys, at) = (item.record.clone(), item.destroys, item.position);
         let door = item.kind == play::interact::InteractableKind::Door;
         let chest = item.kind == play::interact::InteractableKind::LootChest;
+        let mailbox = item.kind == play::interact::InteractableKind::Mailbox
+            || record.to_ascii_lowercase().contains("mailbox");
         let use_ability = item.use_ability.clone();
         let kolto = is_kolto_interactable(item);
         if !door {
             let line = format!("completed {}", item.name);
             g.log.push(line);
+        }
+        if mailbox {
+            let settings_dir = ::input::settings_dir();
+            let char_id = crate::story::current_toon()
+                .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+            interact_mailbox(
+                g,
+                settings_dir.as_deref(),
+                &char_id,
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
+                #[cfg(feature = "flash_hud")]
+                overlay.as_deref(),
+            );
         }
         if !chest && (use_ability.is_some() || kolto) {
             let before_events = g.world.events.len();
@@ -3646,12 +3890,54 @@ pub(crate) fn step(
                 shared_install.as_deref().map(|s| &*s.0),
                 shared_catalog.as_deref().map(|c| &*c.0),
                 armory.as_deref(),
-                use_ability,
+                use_ability.clone(),
                 kolto,
             );
             *post_step_events += g.world.events.len().saturating_sub(before_events);
         }
-        if chest {
+        if let Some(skill) = swtor_world::placeables::gathering_skill_of(
+            &record,
+            use_ability.as_ref().map(|(_, a)| a.as_str()),
+        ) {
+            if gathering.item_catalog.is_none()
+                && let Some(install) = shared_install.as_deref()
+            {
+                gathering.item_catalog =
+                    swtor_world::item_catalog::ItemCatalog::load_or_build_default(
+                        &install.0,
+                        "default",
+                    )
+                    .ok();
+            }
+            let item_catalog = gathering.item_catalog.take().unwrap_or_default();
+            let settings_dir = ::input::settings_dir();
+            let char_id = crate::story::current_toon()
+                .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+            harvest_gathering_node(
+                g,
+                &mut gathering,
+                id,
+                at,
+                skill,
+                settings_dir.as_deref(),
+                &char_id,
+                &item_catalog,
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
+                #[cfg(feature = "flash_hud")]
+                inventory.as_deref_mut(),
+            );
+            gathering.item_catalog = Some(item_catalog);
+            tick_missions(
+                g,
+                &record,
+                true,
+                &mut index,
+                shared_install.as_deref().map(|s| &s.0),
+                shared_catalog.as_deref().map(|c| &c.0),
+            );
+        } else {
+            if chest {
             if let (Some(install), Some(catalog)) =
                 (shared_install.as_deref(), shared_catalog.as_deref())
                 && let Some(script_fqn) = hydra_script_ref_on(
@@ -3713,6 +3999,7 @@ pub(crate) fn step(
                 shared_install.as_deref().map(|s| &s.0),
                 shared_catalog.as_deref().map(|c| &c.0),
             );
+        }
         }
     }
     // Each placed foe's step goes through its own capsule, so it walks on the
@@ -4151,6 +4438,7 @@ pub(crate) fn step(
             } => format!("#{} gains {} ({stacks})", who.0, name_of(aura)),
             Event::AuraRemoved { who, aura } => format!("#{} loses {}", who.0, name_of(aura)),
             Event::ResolveFull { who, .. } => format!("#{} resolve full: immune", who.0),
+            Event::LevelUp { who, level } => format!("#{} reached level {level}", who.0),
             Event::Telegraph {
                 by,
                 ability,
@@ -6292,5 +6580,131 @@ mod respawn_tests {
         guard_looks(&g, &mut cues, &mut stops, &mut seen);
         assert_eq!(stops.0, vec![(source, ward_1, from_id)]);
         assert!(cues.0.is_empty());
+    }
+
+    #[test]
+    fn gathering_harvest_grants_materials_increments_skill_and_respawns() {
+        use swtor_world::crafting::{CraftingRules, CraftingState, CrewSkill};
+        use swtor_world::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory, level_band};
+
+        let mut g = crate::new_game(false);
+        g.world.now = 10_000;
+        g.player_level = 1;
+        let spot = [5.0, 0.0, 5.0];
+        g.interactables.push(play::interact::Interactable {
+            id: 42_000,
+            name: "Desh Deposit".into(),
+            record: "plc.gathering.scavenging.desh".into(),
+            kind: play::interact::InteractableKind::MissionObject,
+            position: spot,
+            reach_m: 4.0,
+            channel_ms: 2_000,
+            restricted: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+
+        let mut items = ItemCatalog::default();
+        items.insert_entry(ItemCatalogEntry {
+            id: 8001,
+            fqn: "itm.craft.scavenging.desh".into(),
+            level: 4,
+            quality: 2,
+            binding_rule: 0,
+            value: 10,
+            slot_types: Vec::new(),
+            armor_spec: None,
+            weapon_spec: None,
+            appearance_spec: None,
+            icon: String::new(),
+            category: Some(ItemCategory::CraftingMat),
+            level_band: level_band(4),
+            world_drop_eligible: true,
+        });
+
+        let dir = std::env::temp_dir().join(format!("openhero_gather_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut runtime = GatheringRuntime {
+            rules_loaded: true,
+            rules: CraftingRules::default(),
+            ..Default::default()
+        };
+
+        let granted = harvest_gathering_node(
+            &mut g,
+            &mut runtime,
+            42_000,
+            spot,
+            CrewSkill::Scavenging,
+            Some(&dir),
+            "hero_1",
+            &items,
+            None,
+            None,
+            #[cfg(feature = "flash_hud")]
+            None,
+        );
+
+        assert!((2..=6).contains(&granted.len()));
+        assert!(g.interactables[0].restricted);
+        assert!(g.destroyed_objects.contains(&42_000));
+        assert!(g.destroyed_spots.contains(&spot));
+
+        let saved = CraftingState::load(&dir, "hero_1").unwrap();
+        assert_eq!(saved.skill_level(CrewSkill::Scavenging), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Before 180s elapses, node stays hidden.
+        g.world.now = 10_000 + 179_000;
+        tick_gathering_respawns(&mut g, &mut runtime);
+        assert!(g.interactables[0].restricted);
+        assert!(g.destroyed_objects.contains(&42_000));
+
+        // After 180s elapses, node respawns and becomes usable again.
+        g.world.now = 10_000 + 180_000;
+        tick_gathering_respawns(&mut g, &mut runtime);
+        assert!(!g.interactables[0].restricted);
+        assert!(!g.destroyed_objects.contains(&42_000));
+        assert!(!g.destroyed_spots.contains(&spot));
+    }
+
+    #[test]
+    fn mailbox_interaction_delivers_completed_story_mail() {
+        let mut g = crate::new_game(false);
+        g.world.now = 5_000;
+        let quest_id = 0x1234_5678u64;
+        g.world.quests.take(quest_id);
+        g.world.quests.finish(quest_id);
+
+        let dir = std::env::temp_dir().join(format!("openhero_mail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let triggers = swtor_world::mail::MailTriggerTable::from_text(&format!(
+            "{quest_id} | * | Master Orgus Din | Test Subject | Test Body | 250 | none\n"
+        ));
+        let mut inbox = swtor_world::mail::MailInbox::default();
+        inbox.deliver_for_step(&triggers, &quest_id.to_string(), 1, 5, &mut |_, _| None);
+        inbox.save(&dir, "hero_1").unwrap();
+
+        interact_mailbox(
+            &mut g,
+            Some(&dir),
+            "hero_1",
+            None,
+            None,
+            #[cfg(feature = "flash_hud")]
+            None,
+        );
+
+        let loaded = swtor_world::mail::MailInbox::load(&dir, "hero_1").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.messages[0].sender, "Master Orgus Din");
+        assert_eq!(loaded.messages[0].credits, 250);
     }
 }

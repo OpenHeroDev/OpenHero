@@ -1,0 +1,39 @@
+# Crafting, crew-skill mission, reverse-engineering, and gathering node rules.
+#
+# Every line is `<name> <value>`. A line that starts with `#` is a comment.
+# A missing line keeps its built-in default value.
+
+# Base craft duration in seconds by output item quality tier.
+craft_duration_green_secs 60.0
+craft_duration_blue_secs 120.0
+craft_duration_purple_secs 240.0
+craft_duration_gold_secs 360.0
+
+# Additional seconds added per schematic grade above grade 1.
+craft_duration_grade_step_secs 15.0
+
+# Set to 1 to complete all crafting and crew-skill missions instantaneously.
+instant_craft 0
+
+# Companion Influence rank cap and per-rank crafting bonuses.
+# At rank 50, efficiency reaches 75% time reduction and crit reaches 30%.
+influence_max_rank 50
+influence_efficiency_per_rank 0.015
+influence_crit_base 0.05
+influence_crit_per_rank 0.005
+
+# Reverse-engineering schematic unlock probabilities and material refund share.
+re_chance_green_to_blue 0.20
+re_chance_blue_to_purple 0.10
+re_refund_fraction 0.50
+
+# Crew-skill mission base duration (seconds) and credit cost by grade.
+mission_base_duration_secs 120.0
+mission_grade_duration_step_secs 45.0
+mission_base_cost 100
+mission_grade_cost_step 150
+
+# World gathering node respawn timer (seconds) and material yield bounds.
+gathering_respawn_secs 180.0
+gathering_yield_min 2
+gathering_yield_max 6

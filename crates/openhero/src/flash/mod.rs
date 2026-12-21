@@ -51,9 +51,23 @@ use flash_hud::HudThread;
 
 use maps::AreaMapCache;
 pub(crate) use maps::{redraw_maps, show_taxi_map};
-pub(crate) use render::change_root;
+pub(crate) use render::{GameUiFont, change_root};
+
+/// Whether the Escape menu (`GameOptions`) is currently open.
+pub(crate) fn game_options_open(overlay: &Overlay) -> bool {
+    overlay.game_options_open
+}
+
+/// Closes the Escape menu (`GameOptions`) and notifies the Flash HUD.
+pub(crate) fn close_game_options(overlay: &mut Overlay) {
+    if std::mem::take(&mut overlay.game_options_open) {
+        overlay
+            .thread
+            .invoke("onChangedGameOptionsEnabled", vec![flash_hud::Value::Bool(false)]);
+    }
+}
 use render::{
-    FontLibrarySwf, GameUiFont, SharedHudGpuBridge, SharedRenderGpu, apply_game_ui_font,
+    FontLibrarySwf, SharedHudGpuBridge, SharedRenderGpu, apply_game_ui_font,
     force_cpu_readback,
 };
 
