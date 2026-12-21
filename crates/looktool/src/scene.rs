@@ -1392,7 +1392,7 @@ fn resolve_look_dyes(
         let Some(table) = colour_table(install, slot) else {
             continue;
         };
-        if dyes.get(key).and_then(|d| d.2).is_some() {
+        if dyes.get(key).and_then(|d| d.palettes()).is_some() {
             continue;
         }
         let stem = table.art_name(id).map(str::to_string).or_else(|| {
@@ -1413,10 +1413,10 @@ fn resolve_look_dyes(
             if key == "eyes" {
                 dyes.insert(
                     key.to_string(),
-                    Dye(rgb, [235, 232, 228], Some([pal, SurfacePalette::default()])),
+                    Dye::with_palettes(rgb, [235, 232, 228], Some([pal, SurfacePalette::default()])),
                 );
             } else {
-                dyes.insert(key.to_string(), Dye(rgb, rgb, Some([pal, pal])));
+                dyes.insert(key.to_string(), Dye::with_palettes(rgb, rgb, Some([pal, pal])));
             }
         }
     }
@@ -1511,7 +1511,7 @@ fn dye_from_slot_color(
         _ => None,
     };
 
-    Some(Dye(pri_rgb, sec_rgb, palettes))
+    Some(Dye::with_palettes(pri_rgb, sec_rgb, palettes))
 }
 
 fn fill_single_channel_from_mat(
@@ -1520,7 +1520,8 @@ fn fill_single_channel_from_mat(
     color: &ResolvedSlotColor,
     dye: Dye,
 ) -> Dye {
-    let Dye(pri_rgb, sec_rgb, Some([p0, p1])) = dye else {
+    let Dye(pri_rgb, sec_rgb, _) = dye;
+    let Some([p0, p1]) = dye.palettes() else {
         return dye;
     };
     let only_primary = color.primary_palette.is_some()
@@ -1551,7 +1552,7 @@ fn fill_single_channel_from_mat(
     } else {
         [recolour.palettes[0], p1]
     };
-    Dye(pri_rgb, sec_rgb, Some(palettes))
+    Dye::with_palettes(pri_rgb, sec_rgb, Some(palettes))
 }
 
 #[allow(clippy::too_many_arguments)]

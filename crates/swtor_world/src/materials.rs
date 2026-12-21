@@ -81,17 +81,58 @@ pub fn area_environment_blends(
 }
 
 /// A garment's dye: the primary and the secondary colour a record names with
-/// its two hue ids, as the sRGB colours the game shows for them, and the
-/// numbers the game paints them with when the install has the dye's files.
-/// Only the garment dyes have such files. A hair or eye colour has its
-/// colour alone, and its numbers are worked out from that colour.
+/// its two hue ids, as the sRGB colours the game shows for them, and how each
+/// half is painted.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Dye(pub [u8; 3], pub [u8; 3], pub Option<[SurfacePalette; 2]>);
+pub struct Dye(pub [u8; 3], pub [u8; 3], pub [Paint; 2]);
+
+/// Where the numbers that paint one half of a [`Dye`] come from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Paint {
+    /// They are worked out from the half's colour.
+    Colour,
+    /// They are the game's own, read from the dye's file.
+    Authored(SurfacePalette),
+    /// They are the material's own: this half is not dyed.
+    Keep,
+}
+
+impl Paint {
+    /// The game's own numbers when they were read, else the colour's.
+    pub fn of(palette: Option<SurfacePalette>) -> Self {
+        palette.map_or(Paint::Colour, Paint::Authored)
+    }
+
+    pub fn authored(self) -> Option<SurfacePalette> {
+        match self {
+            Paint::Authored(palette) => Some(palette),
+            _ => None,
+        }
+    }
+}
 
 impl Dye {
     /// A dye known only by its two colours.
     pub fn colours(primary: [u8; 3], secondary: [u8; 3]) -> Self {
-        Dye(primary, secondary, None)
+        Dye(primary, secondary, [Paint::Colour; 2])
+    }
+
+    /// A dye with the game's own numbers when it has them for both halves,
+    /// else known by its two colours.
+    pub fn with_palettes(
+        primary: [u8; 3],
+        secondary: [u8; 3],
+        palettes: Option<[SurfacePalette; 2]>,
+    ) -> Self {
+        match palettes {
+            Some(palettes) => Dye(primary, secondary, palettes.map(Paint::Authored)),
+            None => Dye::colours(primary, secondary),
+        }
+    }
+
+    /// The game's own numbers, when both halves have them.
+    pub fn palettes(&self) -> Option<[SurfacePalette; 2]> {
+        Some([self.2[0].authored()?, self.2[1].authored()?])
     }
 }
 
@@ -933,7 +974,14 @@ impl From<SurfacePalette> for PaletteKey {
 struct DyeKey {
     primary: [u8; 3],
     secondary: [u8; 3],
-    palettes: Option<[PaletteKey; 2]>,
+    paints: [PaintKey; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PaintKey {
+    Colour,
+    Authored(PaletteKey),
+    Keep,
 }
 
 impl From<Dye> for DyeKey {
@@ -941,9 +989,11 @@ impl From<Dye> for DyeKey {
         Self {
             primary: dye.0,
             secondary: dye.1,
-            palettes: dye
-                .2
-                .map(|[a, b]| [PaletteKey::from(a), PaletteKey::from(b)]),
+            paints: dye.2.map(|paint| match paint {
+                Paint::Colour => PaintKey::Colour,
+                Paint::Authored(palette) => PaintKey::Authored(palette.into()),
+                Paint::Keep => PaintKey::Keep,
+            }),
         }
     }
 }
@@ -1906,7 +1956,7 @@ impl Library {
     }
 
     /// A material's palettes with a dye's in place of the numbers its art
-    /// holds. A garment dye from the install brings the game's own numbers,
+    /// holds, each half on its own. A garment dye from the install brings the game's own numbers,
     /// which are used as they are. A dye known only by its colours has its
     /// numbers worked out from the palette map: the mean map texel under each
     /// palette is the colour the art was painted in, and the numbers are the
@@ -1917,13 +1967,26 @@ impl Library {
         mask: &Decoded,
         dye: Dye,
     ) -> [SurfacePalette; 2] {
-        if let Some(palettes) = dye.2 {
+        if let Some(palettes) = dye.palettes() {
             return palettes;
         }
         let means = palette::mean_texels(map, mask);
         let fallback = means[0].or(means[1]).unwrap_or([1.0, 0.5, 0.5, 0.7]);
         let mut out = *settings;
-        for ((palette, target), mean) in out.iter_mut().zip([dye.0, dye.1]).zip(means) {
+        for (((palette, target), mean), paint) in out
+            .iter_mut()
+            .zip([dye.0, dye.1])
+            .zip(means)
+            .zip(dye.2)
+        {
+            match paint {
+                Paint::Colour => {}
+                Paint::Authored(authored) => {
+                    *palette = authored;
+                    continue;
+                }
+                Paint::Keep => continue,
+            }
             let (hue, saturation, brightness, contrast) =
                 palette::numbers_for(mean.unwrap_or(fallback), target);
             palette.hue = hue;
@@ -3557,11 +3620,11 @@ mod tests {
         );
         let dyes = crate::appearance::look_dyes_with_catalog(&install, &catalog, &appearance);
         assert!(
-            dyes.get("hair").and_then(|d| d.2).is_some(),
+            dyes.get("hair").and_then(|d| d.palettes()).is_some(),
             "Kira Carsen hair resolves authored GOM haircolor palette"
         );
         assert!(
-            dyes.get("eyes").and_then(|d| d.2).is_some(),
+            dyes.get("eyes").and_then(|d| d.palettes()).is_some(),
             "Kira Carsen eyes resolve authored GOM eyecolor palette"
         );
 

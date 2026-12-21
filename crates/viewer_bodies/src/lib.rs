@@ -891,8 +891,12 @@ fn twilek_lekku_dye(
     if let Some(pal) = skin_palette {
         let primary = skin.unwrap_or([255, 255, 255]);
         let secondary = hair_dye.map_or(primary, |d| d.1);
-        let pal2 = hair_dye.and_then(|d| d.2).map_or(pal, |p| p[1]);
-        return Some(viewer::materials::Dye(primary, secondary, Some([pal, pal2])));
+        let pal2 = hair_dye.and_then(|d| d.palettes()).map_or(pal, |p| p[1]);
+        return Some(viewer::materials::Dye::with_palettes(
+            primary,
+            secondary,
+            Some([pal, pal2]),
+        ));
     }
     skin.map(|rgb| {
         let secondary = hair_dye.map_or(rgb, |d| d.1);
@@ -10958,7 +10962,7 @@ mod m1_tests {
         let mut dyes = std::collections::HashMap::new();
         dyes.insert(
             "hair".to_string(),
-            viewer::materials::Dye([40, 30, 20], [80, 60, 40], None),
+            viewer::materials::Dye::colours([40, 30, 20], [80, 60, 40]),
         );
         let look = AreaLook {
             outfit: Outfit {
@@ -11579,19 +11583,19 @@ mod m1_tests {
         let dyes = std::collections::HashMap::from([
             (
                 "chest".to_string(),
-                viewer::materials::Dye([20, 30, 40], [50, 60, 70], None),
+                viewer::materials::Dye::colours([20, 30, 40], [50, 60, 70]),
             ),
             (
                 "hair".to_string(),
-                viewer::materials::Dye([90, 60, 30], [110, 80, 40], None),
+                viewer::materials::Dye::colours([90, 60, 30], [110, 80, 40]),
             ),
             (
                 "facehair".to_string(),
-                viewer::materials::Dye([15, 25, 35], [45, 55, 65], None),
+                viewer::materials::Dye::colours([15, 25, 35], [45, 55, 65]),
             ),
             (
                 "eyes".to_string(),
-                viewer::materials::Dye([10, 100, 200], [10, 100, 200], None),
+                viewer::materials::Dye::colours([10, 100, 200], [10, 100, 200]),
             ),
         ]);
 

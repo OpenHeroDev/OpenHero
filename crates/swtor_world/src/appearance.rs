@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::catalog::PrototypeCatalog;
-use crate::materials::Dye;
+use crate::materials::{Dye, Paint};
 use crate::spawners::{Spawner, SpawnerKind};
 use fmt_swtor::appearance::{self, Appearance, Index, Names};
 use fmt_swtor::gom::fields::{Field, Fields, Value};
@@ -583,6 +583,66 @@ pub fn item_appearance_for_item(
     ))
 }
 
+/// The install's colour schemes (`colorscheme/index.xml`), read once per
+/// version of the file.
+fn cached_colour_schemes(
+    install: &tor_vfs::Install,
+) -> Option<std::sync::Arc<fmt_swtor::rules::ColorSchemeIndex>> {
+    type Cached = (
+        tor_vfs::ContentKey,
+        Option<std::sync::Arc<fmt_swtor::rules::ColorSchemeIndex>>,
+    );
+    static CACHE: std::sync::Mutex<Option<Cached>> = std::sync::Mutex::new(None);
+    const PATH: &str = "/resources/art/dynamic/colorscheme/index.xml";
+    let key = install.content_key(tor_vfs::hash::game_path_hash(PATH))?;
+    let mut cache = CACHE.lock().ok()?;
+    if let Some((at, index)) = cache.as_ref()
+        && *at == key
+    {
+        return index.clone();
+    }
+    let index = install
+        .read(PATH)
+        .and_then(Result::ok)
+        .map(|bytes| std::sync::Arc::new(fmt_swtor::rules::parse_color_scheme_index(&bytes)));
+    *cache = Some((key, index.clone()));
+    index
+}
+
+/// The gear slot an `ipp.*` item appearance puts on, in the colours the item
+/// is made in: the two hues its colour scheme gives that slot, else the hues
+/// the record names itself.
+pub fn item_appearance_slot(
+    install: &tor_vfs::Install,
+    fields: &fmt_swtor::gom::fields::Fields,
+) -> Option<fmt_swtor::appearance::Slot> {
+    let mut slot = appearance::slot_record(fields)?;
+    let scheme = fmt_swtor::gom::known::ItemAppearanceRecord::from_fields(fields)
+        .color_scheme
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id != 0);
+    if let Some(id) = scheme
+        && let Some(schemes) = cached_colour_schemes(install)
+        && let Some(of_slot) = schemes.get(id).and_then(|s| s.slot(&slot.slot))
+        && (of_slot.primary.is_some() || of_slot.secondary.is_some())
+    {
+        slot.hues = vec![
+            of_slot.primary.unwrap_or(HUE_KEEP),
+            of_slot.secondary.unwrap_or(HUE_KEEP),
+        ];
+    }
+    Some(slot)
+}
+
+/// The mesh path a weapon appearance name (`cbtWeaponAppearanceSpec`) gives,
+/// if the install has it.
+pub fn weapon_mesh_of_spec(install: &tor_vfs::Install, spec: &str) -> Option<String> {
+    mesh_stems(spec)
+        .into_iter()
+        .map(|stem| format!("/resources/art/dynamic/weapon/model/{stem}.gr2"))
+        .find(|path| install.locate(path).is_some())
+}
+
 /// The mesh path an item names, if the install has it. The item's
 /// `cbtWeaponAppearanceSpec` field is tried first; only when that is absent
 /// or missing from the install are the item's remaining string fields tried.
@@ -593,13 +653,11 @@ pub fn weapon_mesh_from_item(
 ) -> Option<String> {
     let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
     let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
-    if let Some(spec) = rec.weapon_appearance_spec {
-        for stem in mesh_stems(&spec) {
-            let path = format!("/resources/art/dynamic/weapon/model/{stem}.gr2");
-            if install.locate(&path).is_some() {
-                return Some(path);
-            }
-        }
+    if let Some(path) = rec
+        .weapon_appearance_spec
+        .and_then(|spec| weapon_mesh_of_spec(install, &spec))
+    {
+        return Some(path);
     }
     let mut strings = Vec::new();
     for field in &fields.fields {
@@ -965,12 +1023,42 @@ pub fn skin_palette_with_catalog(
     dye_palette_with_catalog(install, catalog, &table, "skincolor", id)
 }
 
+/// A hue id that leaves its half of the garment in the material's own
+/// colours. The game has no such id: it is OpenHero's own, for a garment
+/// dyed in one half only.
+pub const HUE_KEEP: u32 = u32::MAX;
+
+/// The top byte that marks a hue id as a colour the player mixed, with the
+/// colour's sRGB bytes below it. The game's hue ids are far smaller.
+const HUE_CUSTOM: u32 = 0x8000_0000;
+
+/// The hue id of a colour the player mixed.
+pub fn custom_hue([r, g, b]: [u8; 3]) -> u32 {
+    HUE_CUSTOM | u32::from_be_bytes([0, r, g, b])
+}
+
+/// The colour a hue id carries itself, when the player mixed it.
+pub fn custom_hue_colour(id: u32) -> Option<[u8; 3]> {
+    let [top, r, g, b] = id.to_be_bytes();
+    (top == 0x80).then_some([r, g, b])
+}
+
 /// The dye a slot's two hue ids name: the primary's colour and then the
-/// secondary's, or the primary again when the slot names only one. `None`
-/// when neither hue is in the table.
+/// secondary's, or the primary again when the slot names only one. A
+/// [`HUE_KEEP`] half stays undyed. `None` when neither hue gives a colour.
 pub fn dye_of(table: &Colours, hues: &[u32]) -> Option<Dye> {
-    let primary = hues.first().and_then(|id| table.get(*id))?;
-    let secondary = hues.get(1).and_then(|id| table.get(*id)).unwrap_or(primary);
+    let colour = |id: u32| custom_hue_colour(id).or_else(|| table.get(id));
+    let first = *hues.first()?;
+    let second = hues.get(1).copied();
+    if first == HUE_KEEP {
+        let secondary = colour(second?)?;
+        return Some(Dye(secondary, secondary, [Paint::Keep, Paint::Colour]));
+    }
+    let primary = colour(first)?;
+    if second == Some(HUE_KEEP) {
+        return Some(Dye(primary, primary, [Paint::Colour, Paint::Keep]));
+    }
+    let secondary = second.and_then(colour).unwrap_or(primary);
     Some(Dye::colours(primary, secondary))
 }
 
@@ -1073,13 +1161,30 @@ fn garment_dyes_inner(
         if let Some(mut dye) = dye_of(&table, &slot.hues) {
             // The game paints a garment with each hue's own numbers. A
             // garment with one hue wears it as both.
-            let primary = slot.hues.first().and_then(|id| read_pal(*id));
+            // A colour the player mixed has none, and is worked out.
+            let own = slot
+                .hues
+                .iter()
+                .any(|id| *id == HUE_KEEP || custom_hue_colour(*id).is_some());
+            let numbers = |id: u32| {
+                custom_hue_colour(id)
+                    .is_none()
+                    .then(|| read_pal(id))
+                    .flatten()
+            };
+            let primary = slot.hues.first().and_then(|id| numbers(*id));
             let secondary = match slot.hues.get(1) {
-                Some(id) => read_pal(*id),
+                Some(id) => numbers(*id),
                 None => primary,
             };
-            if let (Some(primary), Some(secondary)) = (primary, secondary) {
-                dye.2 = Some([primary, secondary]);
+            if own {
+                for (paint, palette) in dye.2.iter_mut().zip([primary, secondary]) {
+                    if *paint != Paint::Keep {
+                        *paint = Paint::of(palette);
+                    }
+                }
+            } else if let (Some(primary), Some(secondary)) = (primary, secondary) {
+                dye.2 = [Paint::Authored(primary), Paint::Authored(secondary)];
             }
             dyes.insert(slot.slot.clone(), dye);
         }
@@ -1121,7 +1226,11 @@ fn colour_dye_inner(
     if table.get(id).is_none() && authored.is_none() {
         return None;
     }
-    Some(Dye(colour, colour, authored.map(|pal| [pal, pal])))
+    Some(Dye::with_palettes(
+        colour,
+        colour,
+        authored.map(|pal| [pal, pal]),
+    ))
 }
 
 /// The dyes a whole look wears: its garments' (see [`garment_dyes`]), the
@@ -1154,9 +1263,9 @@ fn look_dyes_inner(
         // Palette 1 is the iris and palette 2 is the sclera. Passing the iris
         // colour for both painted the whites of the eyes the iris colour.
         let authored = dye
-            .2
+            .palettes()
             .map(|[iris, _]| [iris, fmt_swtor::mat::SurfacePalette::default()]);
-        dyes.insert("eyes".to_string(), Dye(dye.0, [235, 232, 228], authored));
+        dyes.insert("eyes".to_string(), Dye::with_palettes(dye.0, [235, 232, 228], authored));
     }
     dyes
 }
@@ -1510,6 +1619,30 @@ mod tests {
         );
         assert_eq!(dye_of(&table(), &[]), None);
         assert_eq!(dye_of(&table(), &[99]), None);
+    }
+
+    #[test]
+    fn a_mixed_colour_and_an_undyed_half_stand_beside_a_palette_hue() {
+        let table = table();
+        let id = table.by_id[0].0;
+        let rgb = table.get(id).unwrap();
+        let mixed = custom_hue([1, 2, 3]);
+        assert_eq!(custom_hue_colour(mixed), Some([1, 2, 3]));
+        assert_eq!(custom_hue_colour(id), None);
+        assert_eq!(custom_hue_colour(HUE_KEEP), None);
+        assert_eq!(
+            dye_of(&table, &[id, mixed]),
+            Some(Dye::colours(rgb, [1, 2, 3]))
+        );
+        assert_eq!(
+            dye_of(&table, &[HUE_KEEP, mixed]).unwrap().2,
+            [Paint::Keep, Paint::Colour]
+        );
+        assert_eq!(
+            dye_of(&table, &[id, HUE_KEEP]).unwrap().2,
+            [Paint::Colour, Paint::Keep]
+        );
+        assert_eq!(dye_of(&table, &[HUE_KEEP, HUE_KEEP]), None);
     }
 
     #[test]
