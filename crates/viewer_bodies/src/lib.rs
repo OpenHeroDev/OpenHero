@@ -6002,6 +6002,26 @@ fn transform_approx_eq(a: &Transform, b: &Transform) -> bool {
         && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
 }
 
+/// Picks one wanted head look-at angle per frame (explicit/cutscene or
+/// player target first, then combat target, then zero), eases once, and returns
+/// whether a non-zero look-at angle is active.
+fn step_head_look_at(
+    body: &mut SkinnedBody,
+    dt: f32,
+    look_target_angles: Option<(f32, f32)>,
+    combat_ik_angles: Option<(f32, f32)>,
+) -> bool {
+    let (want_yaw, want_pitch, tau) = match (look_target_angles, combat_ik_angles) {
+        (Some((yaw, pitch)), _) => (yaw, pitch, 0.18),
+        (None, Some((yaw, pitch))) => (yaw, pitch, 0.14),
+        (None, None) => (0.0, 0.0, 0.18),
+    };
+    let k = 1.0 - (-dt / tau).exp();
+    body.look_at_yaw += (want_yaw - body.look_at_yaw) * k;
+    body.look_at_pitch += (want_pitch - body.look_at_pitch) * k;
+    body.look_at_yaw.abs() > 1e-4 || body.look_at_pitch.abs() > 1e-4
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
@@ -6313,18 +6333,14 @@ pub fn animate_skinned_bodies(
                 }),
             None => None,
         };
-        let (want_yaw, want_pitch) = look_entity
+        let look_target_angles = look_entity
             .and_then(|e| actor_positions.get(&e).copied())
             .map(|target_pos| {
                 let fwd = transform.rotation * Vec3::Z;
                 let actor_yaw = fwd.x.atan2(fwd.z);
                 head_look_angles(transform.translation, actor_yaw, target_pos)
-            })
-            .unwrap_or((0.0, 0.0));
-        let look_k = 1.0 - (-dt / 0.18).exp();
-        body.look_at_yaw += (want_yaw - body.look_at_yaw) * look_k;
-        body.look_at_pitch += (want_pitch - body.look_at_pitch) * look_k;
-        let has_look_at = body.look_at_yaw.abs() > 1e-4 || body.look_at_pitch.abs() > 1e-4;
+            });
+        let mut combat_ik_angles: Option<(f32, f32)> = None;
         // The driver picks the movement set for its stance, and its layers
         // play over the movement below. Conversations keep the plain set.
         let install = area.as_deref().map(|a| &a.install);
@@ -6560,15 +6576,13 @@ pub fn animate_skinned_bodies(
                 right_foot_offset_y: 0.0,
             });
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
-            // When not in a cutscene and no explicit cutscene look-at is active,
-            // ease head tracking toward the combat target via Driver's CombatIkPose.
+            // When not in a cutscene and no explicit look-at target is active,
+            // fall back to Driver's CombatIkPose for combat head tracking.
             if !in_cutscene
                 && body.look_at_target.is_none()
                 && let Some(ik) = d.pose.as_ref().map(|p| p.ik)
             {
-                let k = 1.0 - (-dt / 0.14).exp();
-                body.look_at_yaw += (ik.head_look_yaw - body.look_at_yaw) * k;
-                body.look_at_pitch += (ik.head_look_pitch - body.look_at_pitch) * k;
+                combat_ik_angles = Some((ik.head_look_yaw, ik.head_look_pitch));
             }
             // Emit clip-event combat and landing sounds from full/upper layers.
             let notes = d.drain_layer_events(&mut bank, install, &body.set);
@@ -6746,6 +6760,7 @@ pub fn animate_skinned_bodies(
             .filter(|_| speaks)
             .map(|(k, w)| (k.as_slice(), *w));
         let body = &mut *body;
+        let has_look_at = step_head_look_at(body, dt, look_target_angles, combat_ik_angles);
         let needs_world = !body.cloth.is_empty();
         let driving_active = driving && driven.as_deref().is_some_and(|d| d.has_active_layers());
         let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving_active;
@@ -12184,5 +12199,102 @@ mod m1_tests {
         schedule.run(&mut world);
         assert!(!world.resource::<driven::DefeatRagdolls>().is_active(who));
         assert_eq!(world.resource::<driven::DefeatRagdolls>().count(), 0);
+    }
+
+    #[test]
+    fn combat_head_turning_converges_in_two_seconds() {
+        use swtor_world::clipset::Weapon;
+        use swtor_world::driver::{CombatParameters, Driver, Motion, Sets};
+
+        let skel = make_test_skeleton();
+        let set = make_test_animation_set(skel);
+        let mut body = SkinnedBody {
+            set: set.clone(),
+            joints: vec![],
+            active_joints: vec![],
+            helper_joint: None,
+            pieces: vec![],
+            speaks: false,
+            body_type: "bmn".into(),
+            spawner: None,
+            weights: idle_weights(),
+            phase: 0.0,
+            aim: 0.0,
+            cutscene_anim: Default::default(),
+            weapon: None,
+            weapon_color: None,
+            muzzle: None,
+            next_offhand_muzzle: false,
+            weapon_attachments: vec![],
+            weapon_homes: vec![],
+            stowed: false,
+            stow_wait: 0.0,
+            melee_pieces: vec![],
+            ranged_pieces: vec![],
+            weapon_drawn: false,
+            placement: Transform::IDENTITY,
+            head_pieces: vec![],
+            helmet_pieces: vec![],
+            helmet_hidden: false,
+            look_at_target: None,
+            look_at_yaw: 0.0,
+            look_at_pitch: 0.0,
+            inverse_bind: set.base_inverse_binds.clone(),
+            cloth: vec![],
+            snap_cloth_only: false,
+            cloth_skipped_secs: 0.0,
+            scratch: Default::default(),
+            posed_once: false,
+            shadow_culled: false,
+            last_reported_weapon: None,
+            last_aabb: None,
+        };
+
+        let sets = Sets::default();
+        let none = |_: &str| None;
+        let mut driver = Driver::new(Weapon::Rifle, 10);
+        driver.set_combat_params(CombatParameters {
+            target_bearing_deg: 60.0,
+            target_pitch_deg: -20.0,
+            has_target: true,
+            in_combat: true,
+            ..Default::default()
+        });
+
+        let dt = 1.0 / 60.0;
+        let mut expected = (0.0_f32, 0.0_f32);
+        let mut has_look_at = false;
+        for _ in 0..120 {
+            let pose = driver.step(dt, Motion::default(), &sets, &none);
+            expected = (pose.ik.head_look_yaw, pose.ik.head_look_pitch);
+            has_look_at = step_head_look_at(&mut body, dt, None, Some(expected));
+        }
+
+        assert!(has_look_at, "combat head look-at must be active");
+        assert!(expected.0 > 0.1 && expected.1 > 0.05);
+        assert!(
+            body.look_at_yaw >= expected.0 * 0.98,
+            "yaw should reach >= 98% of clamped angle (got {}, expected {})",
+            body.look_at_yaw,
+            expected.0
+        );
+        assert!(
+            body.look_at_pitch >= expected.1 * 0.98,
+            "pitch should reach >= 98% of clamped angle (got {}, expected {})",
+            body.look_at_pitch,
+            expected.1
+        );
+
+        // Explicit/cutscene look target takes priority over combat target.
+        body.look_at_yaw = 0.0;
+        body.look_at_pitch = 0.0;
+        for _ in 0..120 {
+            let _ = step_head_look_at(&mut body, dt, Some((-0.4, 0.1)), Some(expected));
+        }
+        assert!(
+            body.look_at_yaw <= -0.4 * 0.98,
+            "cutscene/explicit look target must override combat target (got {})",
+            body.look_at_yaw
+        );
     }
 }
