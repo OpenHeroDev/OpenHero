@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use flash_hud::flytext::{FlytextKind, FlytextQueue};
+use flash_hud::flytext::{FlytextKind, FlytextQueue, FlytextSettings};
 use sim::Event;
 
 use super::{GameUiFont, Overlay};
@@ -31,6 +31,7 @@ pub(crate) struct FlytextState {
     pub queue: FlytextQueue,
     pub enabled: bool,
     pub scale: f32,
+    pub settings: FlytextSettings,
     last_sim_now: Option<u64>,
 }
 
@@ -40,8 +41,20 @@ impl Default for FlytextState {
             queue: FlytextQueue::new(),
             enabled: true,
             scale: 1.0,
+            settings: FlytextSettings::default(),
             last_sim_now: None,
         }
+    }
+}
+
+impl FlytextState {
+    /// Returns the effective settings combining legacy `enabled`/`scale` fields
+    /// with per-category preference toggles.
+    pub(crate) fn effective_settings(&self) -> FlytextSettings {
+        let mut s = self.settings.clone();
+        s.enabled = s.enabled && self.enabled;
+        s.scale = self.scale.clamp(0.5, 2.0);
+        s
     }
 }
 
@@ -137,13 +150,35 @@ fn hit_label(pts: i64, incoming: bool, critical: bool, shielded: bool, absorbed:
     label
 }
 
-/// Convert a batch of `sim::Event` combat outcomes into `FlytextQueue` entries.
+/// Convert a batch of `sim::Event` combat outcomes into `FlytextQueue` entries
+/// using default (all-enabled) category settings.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ingest_combat_events(
     queue: &mut FlytextQueue,
     events: &[Event],
     unit_pos: impl Fn(play::EntityId) -> Option<[f32; 3]>,
     is_hostile: impl Fn(play::EntityId) -> bool,
     player_id: play::EntityId,
+) {
+    ingest_combat_events_with_settings(
+        queue,
+        events,
+        unit_pos,
+        is_hostile,
+        player_id,
+        &FlytextSettings::default(),
+    );
+}
+
+/// Convert a batch of `sim::Event` combat outcomes into `FlytextQueue` entries,
+/// respecting per-category SWTOR `FlyText_*` preference toggles.
+pub(crate) fn ingest_combat_events_with_settings(
+    queue: &mut FlytextQueue,
+    events: &[Event],
+    unit_pos: impl Fn(play::EntityId) -> Option<[f32; 3]>,
+    is_hostile: impl Fn(play::EntityId) -> bool,
+    player_id: play::EntityId,
+    settings: &FlytextSettings,
 ) {
     for event in events {
         match *event {
@@ -171,7 +206,7 @@ pub(crate) fn ingest_combat_events(
                     FlytextKind::Damage
                 };
                 let label = hit_label(pts, is_incoming, critical, shielded, absorbed);
-                queue.spawn(label, kind, pos);
+                queue.spawn_filtered(label, kind, pos, settings);
             }
             Event::Healed {
                 on,
@@ -191,7 +226,7 @@ pub(crate) fn ingest_combat_events(
                 } else {
                     format!("+{pts}")
                 };
-                queue.spawn(label, FlytextKind::Heal, pos);
+                queue.spawn_filtered(label, FlytextKind::Heal, pos, settings);
             }
             Event::Defended { on, how, .. } => {
                 if let Some(pos) = unit_pos(on) {
@@ -201,12 +236,12 @@ pub(crate) fn ingest_combat_events(
                         sim::Avoided::Deflect => "Deflect",
                         sim::Avoided::Dodge => "Dodge",
                     };
-                    queue.spawn(label, FlytextKind::Mitigated, pos);
+                    queue.spawn_filtered(label, FlytextKind::Mitigated, pos, settings);
                 }
             }
             Event::Resisted { on, .. } => {
                 if let Some(pos) = unit_pos(on) {
-                    queue.spawn("Resist", FlytextKind::Mitigated, pos);
+                    queue.spawn_filtered("Resist", FlytextKind::Mitigated, pos, settings);
                 }
             }
             Event::Blocked { on, amount, .. } => {
@@ -217,48 +252,53 @@ pub(crate) fn ingest_combat_events(
                     } else {
                         "Blocked".to_string()
                     };
-                    queue.spawn(label, FlytextKind::Mitigated, pos);
+                    queue.spawn_filtered(label, FlytextKind::Mitigated, pos, settings);
                 }
             }
             Event::Interrupted { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Interrupted!", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Interrupted!", FlytextKind::Status, pos, settings);
                 }
             }
             Event::Stunned { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Stunned", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Stunned", FlytextKind::Status, pos, settings);
                 }
             }
             Event::KnockedDown { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Knocked Down", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Knocked Down", FlytextKind::Status, pos, settings);
                 }
             }
             Event::Silenced { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Silenced", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Silenced", FlytextKind::Status, pos, settings);
                 }
             }
             Event::Slowed { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Slowed", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Slowed", FlytextKind::Status, pos, settings);
                 }
             }
             Event::Taunted { who, .. } => {
                 if let Some(pos) = unit_pos(who) {
-                    queue.spawn("Taunted", FlytextKind::Status, pos);
+                    queue.spawn_filtered("Taunted", FlytextKind::Status, pos, settings);
+                }
+            }
+            Event::ResolveFull { who, .. } => {
+                if let Some(pos) = unit_pos(who) {
+                    queue.spawn_filtered("Resolve Full", FlytextKind::Status, pos, settings);
                 }
             }
             Event::StealthChanged { who, stealthed } => {
                 if let Some(pos) = unit_pos(who) {
                     let label = if stealthed { "Stealth" } else { "Revealed" };
-                    queue.spawn(label, FlytextKind::Status, pos);
+                    queue.spawn_filtered(label, FlytextKind::Status, pos, settings);
                 }
             }
             Event::CoverChanged { who, in_cover } => {
                 if in_cover && let Some(pos) = unit_pos(who) {
-                    queue.spawn("In Cover", FlytextKind::Status, pos);
+                    queue.spawn_filtered("In Cover", FlytextKind::Status, pos, settings);
                 }
             }
             Event::Died { who } => {
@@ -266,10 +306,11 @@ pub(crate) fn ingest_combat_events(
                     && is_hostile(who)
                     && let Some(pos) = unit_pos(player_id)
                 {
-                    queue.spawn(
+                    queue.spawn_filtered(
                         format!("+{KILL_XP_REWARD} XP"),
                         FlytextKind::Experience,
                         pos,
+                        settings,
                     );
                 }
             }
@@ -338,6 +379,7 @@ pub(crate) fn update_flytext(
     // so paused frames never duplicate the previous tick's events. A landing
     // carried by a projectile is held until the projectile lands, and its
     // numbers show when it is released.
+    let settings = state.effective_settings();
     if state.last_sim_now != Some(game.world.now) {
         state.last_sim_now = Some(game.world.now);
         let world = &game.world;
@@ -347,24 +389,26 @@ pub(crate) fn update_flytext(
             .filter(|e| !held.as_ref().is_some_and(|h| h.is_held(world.now, e)))
             .cloned()
             .collect();
-        ingest_combat_events(
+        ingest_combat_events_with_settings(
             &mut state.queue,
             &shown,
             unit_pos,
             |id| world.unit(id).is_some_and(|u| u.hostile),
             crate::PLAYER,
+            &settings,
         );
     }
     if let Some(ref mut h) = held {
         let released = h.drain_released_events();
         if !released.is_empty() {
             let world = &game.world;
-            ingest_combat_events(
+            ingest_combat_events_with_settings(
                 &mut state.queue,
                 &released,
                 unit_pos,
                 |id| world.unit(id).is_some_and(|u| u.hostile),
                 crate::PLAYER,
+                &settings,
             );
         }
     }
@@ -425,7 +469,8 @@ pub(crate) fn update_flytext(
             ui_tf.scale = Vec2::splat(item.pop_scale);
             let [r, g, b, a] = item.color;
             color.0 = Color::srgba(r, g, b, a);
-            shadow.color = Color::srgba(0.0, 0.0, 0.0, a * 0.85);
+            shadow.offset = Vec2::splat((1.5 * scale).clamp(1.0, 3.0));
+            shadow.color = Color::srgba(0.0, 0.0, 0.0, item.outline_alpha);
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -574,5 +619,48 @@ mod tests {
         let mut q = FlytextQueue::new();
         ingest_combat_events(&mut q, &events, fake_pos, |id| id == enemy, player);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn category_toggles_and_resolve_full_status_are_respected() {
+        let player = EntityId(1);
+        let enemy = EntityId(2);
+        let ab = AbilityId(10);
+        let events = vec![
+            Event::Hit {
+                by: player,
+                on: enemy,
+                ability: ab,
+                amount: 10_000,
+                critical: false,
+                shielded: false,
+                absorbed: 0,
+            },
+            Event::Healed {
+                by: player,
+                on: player,
+                ability: ab,
+                amount: 5_000,
+                critical: false,
+            },
+            Event::ResolveFull {
+                who: player,
+                until: 8_000,
+            },
+        ];
+
+        let mut settings = FlytextSettings::default();
+        settings.show_healing = false;
+        let mut q = FlytextQueue::new();
+        ingest_combat_events_with_settings(
+            &mut q,
+            &events,
+            fake_pos,
+            |id| id == enemy,
+            player,
+            &settings,
+        );
+        let texts: Vec<String> = q.evaluate().into_iter().map(|e| e.text).collect();
+        assert_eq!(texts, vec!["100", "Resolve Full"]);
     }
 }

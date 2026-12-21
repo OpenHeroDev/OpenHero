@@ -27,13 +27,34 @@ use crate::combat_input::{Pick, hovered};
 /// The layer only the glow's mask camera draws.
 pub const GLOW_LAYER: usize = 3;
 
-/// The rim's colour: SWTOR's blue-purple.
-const RIM: LinearRgba = LinearRgba::new(0.45, 0.42, 1.0, 0.95);
+/// Visual state category for the hovered actor silhouette rim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoverKind {
+    Hostile,
+    Neutral,
+    Friendly,
+    Focus,
+    LootCorpse,
+    Interactable,
+}
+
+/// Returns the SWTOR silhouette rim colour for `kind`.
+pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
+    match kind {
+        HoverKind::Hostile => LinearRgba::new(1.0, 0.20, 0.16, 0.95),
+        HoverKind::Neutral => LinearRgba::new(1.0, 0.84, 0.18, 0.95),
+        HoverKind::Friendly => LinearRgba::new(0.24, 0.96, 0.36, 0.95),
+        HoverKind::Focus => LinearRgba::new(0.22, 0.80, 1.0, 0.95),
+        HoverKind::LootCorpse => LinearRgba::new(1.0, 0.86, 0.28, 0.95),
+        HoverKind::Interactable => LinearRgba::new(0.45, 0.42, 1.0, 0.95),
+    }
+}
 
 /// What the glow draws into and who it is on.
 #[derive(Resource)]
 struct Glow {
     mask: Handle<Image>,
+    material: Handle<GlowMaterial>,
     size: UVec2,
     node: Entity,
     /// The glowing body's root, and its meshes with the layers they had.
@@ -122,6 +143,11 @@ fn setup(
         Msaa::Off,
         Tonemapping::None,
     ));
+    let material = materials.add(GlowMaterial {
+        mask: mask.clone(),
+        color: rim_color(HoverKind::Interactable),
+        uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
+    });
     let node = commands
         .spawn((
             Node {
@@ -130,11 +156,7 @@ fn setup(
                 height: Val::Percent(100.0),
                 ..default()
             },
-            MaterialNode(materials.add(GlowMaterial {
-                mask: mask.clone(),
-                color: RIM,
-                uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
-            })),
+            MaterialNode(material.clone()),
             // Under the nameplates (-3) and the HUD (-1).
             GlobalZIndex(-4),
             Visibility::Hidden,
@@ -142,6 +164,7 @@ fn setup(
         .id();
     commands.insert_resource(Glow {
         mask,
+        material,
         size,
         node,
         on: None,
@@ -170,7 +193,8 @@ fn fit(
     }
 }
 
-/// Puts the hovered body on the glow's layer, and takes the last one off.
+/// Puts the hovered body on the glow's layer, sets its state rim colour, and
+/// takes the last one off.
 #[allow(clippy::too_many_arguments)]
 fn mark(
     mut commands: Commands,
@@ -181,13 +205,39 @@ fn mark(
     meshes: Query<Option<&RenderLayers>, With<Mesh3d>>,
     mut cameras: Query<&mut Camera, With<GlowCamera>>,
     mut shown: Query<&mut Visibility>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let root = match hovered() {
-        // A corpse answers the pointer only while it holds loot.
-        Some(Pick::Unit(id) | Pick::Corpse(id)) if id != viewer::PLAYER => bodies
+    let picked: Option<(Entity, HoverKind)> = match hovered() {
+        Some(Pick::Corpse(id)) if id != viewer::PLAYER => bodies
             .iter()
             .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
-            .map(|(e, _, _)| e),
+            .map(|(e, _, _)| (e, HoverKind::LootCorpse)),
+        Some(Pick::Unit(id)) if id != viewer::PLAYER => bodies
+            .iter()
+            .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
+            .map(|(e, _, _)| {
+                let kind = if game.focus_target == Some(id) {
+                    HoverKind::Focus
+                } else if let Some(u) = game.world.unit(id) {
+                    if u.hostile {
+                        let passive = game
+                            .foe_spawners
+                            .get(&id)
+                            .and_then(|(spn, _)| game.npc_attitudes.get(spn))
+                            .is_some_and(|&(_, aggressive)| !aggressive);
+                        if passive {
+                            HoverKind::Neutral
+                        } else {
+                            HoverKind::Hostile
+                        }
+                    } else {
+                        HoverKind::Friendly
+                    }
+                } else {
+                    HoverKind::Interactable
+                };
+                (e, kind)
+            }),
         Some(Pick::Npc(i)) => game.npcs.get(i).and_then(|npc| {
             let at = viewer::to_bevy(npc.position);
             bodies
@@ -196,10 +246,19 @@ fn mark(
                 .map(|(e, _, t)| (e, t.translation().distance(at)))
                 .filter(|(_, d)| *d <= 2.0)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(e, _)| e)
+                .map(|(e, _)| (e, HoverKind::Friendly))
         }),
         _ => None,
     };
+    let root = picked.map(|(e, _)| e);
+    if let Some((_, kind)) = picked {
+        let want = rim_color(kind);
+        if materials.get(&glow.material).is_some_and(|m| m.color != want)
+            && let Some(mut mat) = materials.get_mut(&glow.material)
+        {
+            mat.color = want;
+        }
+    }
     if glow.on.as_ref().map(|(e, _)| *e) == root {
         return;
     }
@@ -383,5 +442,27 @@ fn project_glow_rect(
         {
             mat.uv_rect = uv_rect;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_rim_colors_distinguish_all_world_states() {
+        let hostile = rim_color(HoverKind::Hostile);
+        let neutral = rim_color(HoverKind::Neutral);
+        let friendly = rim_color(HoverKind::Friendly);
+        let focus = rim_color(HoverKind::Focus);
+        let loot = rim_color(HoverKind::LootCorpse);
+        let interactable = rim_color(HoverKind::Interactable);
+
+        assert!(hostile.red > hostile.green && hostile.red > hostile.blue);
+        assert!(neutral.red > 0.8 && neutral.green > 0.7 && neutral.blue < 0.3);
+        assert!(friendly.green > friendly.red && friendly.green > friendly.blue);
+        assert!(focus.blue > focus.red && focus.green > 0.5);
+        assert_ne!(loot, interactable);
+        assert_ne!(hostile, friendly);
     }
 }

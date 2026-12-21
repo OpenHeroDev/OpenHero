@@ -17,6 +17,30 @@ use play::interact::{CursorAction, CursorState, HoverResult};
 
 /// Default gold pointer cursor group ID.
 pub(crate) const DEFAULT_CURSOR_ID: u16 = 201;
+/// Ground-targeted AoE placement cursor group ID (valid range).
+pub(crate) const GROUND_AOE_VALID_CURSOR_ID: u16 = 235;
+/// Ground-targeted AoE / attack restricted or out-of-range cursor group ID.
+pub(crate) const RESTRICTED_CURSOR_ID: u16 = 232;
+/// Ability / item drag cursor group ID (valid drop target).
+pub(crate) const DRAG_VALID_CURSOR_ID: u16 = 213;
+/// Disabled / invalid ability-drag cursor group ID.
+pub(crate) const DRAG_INVALID_CURSOR_ID: u16 = 221;
+/// Out-of-range hostile attack cursor group ID.
+pub(crate) const ATTACK_OUT_OF_RANGE_CURSOR_ID: u16 = 203;
+
+/// Extra combat/UI cursor mode that takes precedence over passive world hover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CursorContext {
+    /// Normal world hover resolution.
+    #[default]
+    Normal,
+    /// Player is aiming a ground-targeted AoE reticle.
+    GroundAoE { in_range: bool },
+    /// Player is dragging an ability or inventory icon.
+    AbilityDrag { valid_target: bool },
+    /// Hovered hostile target is outside active attack range.
+    AttackOutOfRange,
+}
 
 /// One decoded cursor bitmap and hotspot from a Windows PE resource table.
 #[derive(Debug, Clone)]
@@ -189,8 +213,37 @@ pub(crate) fn cursor_id_for_hover(hover: Option<&HoverResult>) -> u16 {
     }
 }
 
+/// Resolves the hardware cursor group ID taking UI blocking, ground-AoE
+/// targeting, ability dragging, and hover range state into account.
+pub(crate) fn cursor_id_for_context(
+    ui_blocking: bool,
+    hover: Option<&HoverResult>,
+    context: CursorContext,
+) -> u16 {
+    match context {
+        CursorContext::AbilityDrag { valid_target } => {
+            if valid_target {
+                DRAG_VALID_CURSOR_ID
+            } else {
+                DRAG_INVALID_CURSOR_ID
+            }
+        }
+        CursorContext::GroundAoE { in_range } if !ui_blocking => {
+            if in_range {
+                GROUND_AOE_VALID_CURSOR_ID
+            } else {
+                RESTRICTED_CURSOR_ID
+            }
+        }
+        CursorContext::AttackOutOfRange if !ui_blocking => ATTACK_OUT_OF_RANGE_CURSOR_ID,
+        _ if ui_blocking => DEFAULT_CURSOR_ID,
+        _ => cursor_id_for_hover(hover),
+    }
+}
+
 /// Update the primary window's native OS cursor icon when the contextual
 /// cursor changes.
+#[allow(dead_code)]
 pub(crate) fn sync_native_cursor(
     ui_blocking: bool,
     hover: Option<&HoverResult>,
@@ -198,14 +251,30 @@ pub(crate) fn sync_native_cursor(
     cursors: &mut SwtorCursors,
     commands: &mut Commands,
 ) {
+    sync_native_cursor_with_context(
+        ui_blocking,
+        hover,
+        CursorContext::Normal,
+        window_entity,
+        cursors,
+        commands,
+    );
+}
+
+/// Update the primary window's native OS cursor icon with full combat context
+/// (ground-AoE placement, ability drag, and hover range state).
+pub(crate) fn sync_native_cursor_with_context(
+    ui_blocking: bool,
+    hover: Option<&HoverResult>,
+    context: CursorContext,
+    window_entity: Entity,
+    cursors: &mut SwtorCursors,
+    commands: &mut Commands,
+) {
     if !cursors.is_loaded() {
         return;
     }
-    let wanted_id = if ui_blocking {
-        DEFAULT_CURSOR_ID
-    } else {
-        cursor_id_for_hover(hover)
-    };
+    let wanted_id = cursor_id_for_context(ui_blocking, hover, context);
     if cursors.current_id == Some(wanted_id) {
         return;
     }
@@ -458,6 +527,54 @@ mod tests {
         assert_eq!(
             cursor_id_for_hover(Some(&mk(CursorAction::Interact, CursorState::Restricted))),
             221
+        );
+    }
+
+    #[test]
+    fn context_cursors_cover_ground_aoe_ability_drag_and_out_of_range() {
+        let valid_attack = HoverResult {
+            id: 1,
+            action: CursorAction::Attack,
+            state: CursorState::Valid,
+            distance_m: 3.0,
+        };
+        assert_eq!(
+            cursor_id_for_context(false, None, CursorContext::GroundAoE { in_range: true }),
+            GROUND_AOE_VALID_CURSOR_ID
+        );
+        assert_eq!(
+            cursor_id_for_context(false, None, CursorContext::GroundAoE { in_range: false }),
+            RESTRICTED_CURSOR_ID
+        );
+        assert_eq!(
+            cursor_id_for_context(true, None, CursorContext::GroundAoE { in_range: true }),
+            DEFAULT_CURSOR_ID
+        );
+        assert_eq!(
+            cursor_id_for_context(
+                true,
+                None,
+                CursorContext::AbilityDrag { valid_target: true }
+            ),
+            DRAG_VALID_CURSOR_ID
+        );
+        assert_eq!(
+            cursor_id_for_context(
+                true,
+                None,
+                CursorContext::AbilityDrag {
+                    valid_target: false
+                }
+            ),
+            DRAG_INVALID_CURSOR_ID
+        );
+        assert_eq!(
+            cursor_id_for_context(
+                false,
+                Some(&valid_attack),
+                CursorContext::AttackOutOfRange
+            ),
+            ATTACK_OUT_OF_RANGE_CURSOR_ID
         );
     }
 

@@ -53,7 +53,110 @@ const STAMP_BLEEDTHROUGH: f64 = 3.0;
 const ICON_OUTFIT_STAMP: f64 = 21.0;
 /// `PlayerOutfitterPanel.STAMP_STATE_*`, for the weapon slots.
 const WEAPON_VALID: f64 = 1.0;
+const WEAPON_INVALID_GEAR: f64 = 4.0;
+#[allow(dead_code)]
+const WEAPON_NO_STAMP_AVAILABLE: f64 = 5.0;
 const WEAPON_NOT_EQUIPPED: f64 = 6.0;
+
+/// Weapon compatibility family for Outfitter main-hand and off-hand stamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeaponClass {
+    Lightsaber,
+    Vibrosword,
+    DoubleBladedLightsaber,
+    BlasterPistol,
+    BlasterRifle,
+    SniperRifle,
+    AssaultCannon,
+    OffhandShield,
+    OffhandFocus,
+    OffhandKnife,
+    OffhandScattergun,
+    Unknown,
+}
+
+impl WeaponClass {
+    /// Classifies a weapon or off-hand item from its GOM record FQN and display name.
+    pub(crate) fn classify(record: Option<&str>, name: &str) -> Self {
+        let mut buf = String::with_capacity(
+            record.map_or(0, str::len) + name.len() + 1,
+        );
+        if let Some(rec) = record {
+            buf.push_str(&rec.to_ascii_lowercase());
+            buf.push(' ');
+        }
+        buf.push_str(&name.to_ascii_lowercase());
+
+        if buf.contains("polesaber")
+            || buf.contains("saberstaff")
+            || buf.contains("double_bladed")
+            || buf.contains("double-bladed")
+            || buf.contains("electrostaff")
+            || buf.contains("techstaff")
+        {
+            Self::DoubleBladedLightsaber
+        } else if buf.contains("lightsaber") || buf.contains("saber") {
+            Self::Lightsaber
+        } else if buf.contains("vibrosword")
+            || buf.contains("electroblade")
+            || buf.contains("techblade")
+            || buf.contains("vibroblade")
+        {
+            Self::Vibrosword
+        } else if buf.contains("sniper") {
+            Self::SniperRifle
+        } else if buf.contains("assault_cannon")
+            || buf.contains("assault cannon")
+            || buf.contains("cannon")
+        {
+            Self::AssaultCannon
+        } else if buf.contains("rifle") {
+            Self::BlasterRifle
+        } else if buf.contains("pistol") || buf.contains("blaster") {
+            Self::BlasterPistol
+        } else if buf.contains("shield") {
+            Self::OffhandShield
+        } else if buf.contains("focus") || buf.contains("generator") {
+            Self::OffhandFocus
+        } else if buf.contains("vibroknife") || buf.contains("knife") {
+            Self::OffhandKnife
+        } else if buf.contains("scattergun") || buf.contains("shotgun") {
+            Self::OffhandScattergun
+        } else {
+            Self::Unknown
+        }
+    }
+
+    /// Returns true if a stamped weapon of class `stamped` can legally override
+    /// an equipped item of class `equipped` in SWTOR's Outfitter.
+    pub(crate) fn compatible_for_stamp(equipped: Self, stamped: Self) -> bool {
+        if matches!(
+            equipped,
+            Self::OffhandShield
+                | Self::OffhandFocus
+                | Self::OffhandKnife
+                | Self::OffhandScattergun
+        ) || matches!(
+            stamped,
+            Self::OffhandShield
+                | Self::OffhandFocus
+                | Self::OffhandKnife
+                | Self::OffhandScattergun
+        ) {
+            return false;
+        }
+        if equipped == Self::Unknown || stamped == Self::Unknown {
+            return true;
+        }
+        if equipped == stamped {
+            return true;
+        }
+        matches!(
+            (equipped, stamped),
+            (Self::Lightsaber, Self::Vibrosword) | (Self::Vibrosword, Self::Lightsaber)
+        )
+    }
+}
 /// The GUI option holding the outfit shown (0: the gear).
 const GUI_OUTFIT_SELECTED: &str = "GUI_PlayerOutfitSelected";
 /// `chrOutfitExpansionCostsPrototype`'s list and `chrOutfitCostsPrototype`'s
@@ -374,22 +477,46 @@ impl Outfits {
             .collect()
     }
 
-    /// `setPlayerOutfitWeaponStates(primary, secondary)`: a weapon slot can
-    /// take a stamp while a weapon is equipped in that hand.
-    pub fn weapon_states(inventory: &PlayerInventory) -> (f64, f64) {
-        let state = |gear: u8| {
-            if inventory.equipped[gear as usize - 1].is_some() {
-                WEAPON_VALID
-            } else {
-                WEAPON_NOT_EQUIPPED
+    /// `setPlayerOutfitWeaponStates(primary, secondary)`: evaluates each weapon
+    /// hand against the equipped item and the active outfit's weapon stamp.
+    pub fn weapon_states_for(&self, inventory: &PlayerInventory) -> (f64, f64) {
+        let shown = self.shown_stamps();
+        let state = |at: usize| {
+            let gear = OUTFIT_TO_GEAR[at];
+            let Some(equipped) = inventory.equipped[gear as usize - 1].as_ref() else {
+                return WEAPON_NOT_EQUIPPED;
+            };
+            let equipped_record = inventory.item_records.get(&equipped.id).map(String::as_str);
+            let equipped_class = WeaponClass::classify(equipped_record, &equipped.name);
+            if let Some(stamp) = shown.as_ref().and_then(|s| s[at].as_ref()) {
+                let stamped_class = WeaponClass::classify(Some(&stamp.record), &stamp.name);
+                if !WeaponClass::compatible_for_stamp(equipped_class, stamped_class) {
+                    return WEAPON_INVALID_GEAR;
+                }
+            } else if matches!(
+                equipped_class,
+                WeaponClass::OffhandShield
+                    | WeaponClass::OffhandFocus
+                    | WeaponClass::OffhandKnife
+                    | WeaponClass::OffhandScattergun
+            ) {
+                return WEAPON_INVALID_GEAR;
             }
+            WEAPON_VALID
         };
-        (state(OUTFIT_TO_GEAR[7]), state(OUTFIT_TO_GEAR[8]))
+        (state(7), state(8))
+    }
+
+    /// Legacy occupancy-only signature retained for callers without an `Outfits`
+    /// receiver; delegates using an empty outfit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn weapon_states(inventory: &PlayerInventory) -> (f64, f64) {
+        Outfits::default().weapon_states_for(inventory)
     }
 
     /// What each outfit slot's body part shows: the stamp over the gear when
     /// an outfit is worn, else the equipped item. A stamp on a weapon slot
-    /// shows only while a weapon is equipped there.
+    /// shows only while a compatible weapon is equipped there.
     pub fn worn(&self, inventory: &PlayerInventory) -> [Shown; OUTFIT_SLOTS] {
         let stamps = self.shown_stamps();
         std::array::from_fn(|at| {
@@ -397,6 +524,19 @@ impl Outfits {
             let stamp = stamps.as_ref().and_then(|s| s[at].as_ref());
             match (stamp, equipped) {
                 (Some(_), None) if at >= 7 => Shown::Empty,
+                (Some(stamp), Some(eq)) if at >= 7 => {
+                    let eq_rec = inventory.item_records.get(&eq.id).map(String::as_str);
+                    let eq_class = WeaponClass::classify(eq_rec, &eq.name);
+                    let st_class = WeaponClass::classify(Some(&stamp.record), &stamp.name);
+                    if WeaponClass::compatible_for_stamp(eq_class, st_class) {
+                        Shown::Item(stamp.record.clone())
+                    } else {
+                        match eq_rec {
+                            Some(record) => Shown::Item(record.to_string()),
+                            None => Shown::Keep,
+                        }
+                    }
+                }
                 (Some(stamp), _) => Shown::Item(stamp.record.clone()),
                 (None, Some(item)) => match inventory.item_records.get(&item.id) {
                     Some(record) => Shown::Item(record.clone()),
@@ -953,7 +1093,7 @@ pub(super) fn sync(
     for args in outfits.stamp_infos(&inventory) {
         thread.invoke("setOutfitStampInfo", args);
     }
-    let (primary, secondary) = Outfits::weapon_states(&inventory);
+    let (primary, secondary) = outfits.weapon_states_for(&inventory);
     thread.invoke(
         "setPlayerOutfitWeaponStates",
         vec![Value::Number(primary), Value::Number(secondary)],
@@ -1108,5 +1248,72 @@ mod tests {
             fresh.list[1].stamps[6].as_ref().unwrap().name,
             "Robe of Ages"
         );
+    }
+
+    #[test]
+    fn outfitter_weapon_class_validation() {
+        let mut inv = PlayerInventory::default();
+        // Equip a single-bladed lightsaber in main hand (slot 7) and a shield generator in off hand (slot 8).
+        inv.equipped[6] = Some(item(10, 7, "Jedi Lightsaber"));
+        inv.item_records
+            .insert(10, "itm.gen.weapon.lightsaber.mainhand".into());
+        inv.equipped[7] = Some(item(11, 8, "Vanguard Shield Generator"));
+        inv.item_records
+            .insert(11, "itm.gen.offhand.shield_generator".into());
+
+        let mut o = Outfits::new(vec![0, 100], vec![10]);
+        assert!(o.activate(1));
+
+        // No stamp yet: main hand lightsaber is valid, off-hand shield cannot take a weapon stamp.
+        assert_eq!(
+            o.weapon_states_for(&inv),
+            (WEAPON_VALID, WEAPON_INVALID_GEAR)
+        );
+
+        // Stamping a vibrosword over a lightsaber is valid in SWTOR Outfitter.
+        assert!(o.stamp(
+            8,
+            &item(20, 7, "Cathar Honor Vibrosword"),
+            Some("itm.gen.weapon.vibrosword.mainhand")
+        ));
+        assert_eq!(
+            o.weapon_states_for(&inv),
+            (WEAPON_VALID, WEAPON_INVALID_GEAR)
+        );
+        assert_eq!(
+            o.worn(&inv)[7],
+            Shown::Item("itm.gen.weapon.vibrosword.mainhand".into())
+        );
+
+        // Stamping a blaster pistol over a lightsaber is incompatible -> STAMP_STATE_INVALID_GEAR (4).
+        assert!(o.stamp(
+            8,
+            &item(21, 7, "Smuggler's Blaster Pistol"),
+            Some("itm.gen.weapon.pistol.mainhand")
+        ));
+        assert_eq!(
+            o.weapon_states_for(&inv),
+            (WEAPON_INVALID_GEAR, WEAPON_INVALID_GEAR)
+        );
+        // Incompatible weapon stamp falls back to showing the equipped lightsaber.
+        assert_eq!(
+            o.worn(&inv)[7],
+            Shown::Item("itm.gen.weapon.lightsaber.mainhand".into())
+        );
+
+        // Sniper rifle vs blaster pistol is incompatible.
+        assert!(!WeaponClass::compatible_for_stamp(
+            WeaponClass::BlasterPistol,
+            WeaponClass::SniperRifle
+        ));
+        // Double-bladed lightsaber vs electrostaff is compatible.
+        assert_eq!(
+            WeaponClass::classify(Some("itm.gen.electrostaff"), "Electrostaff"),
+            WeaponClass::DoubleBladedLightsaber
+        );
+        assert!(WeaponClass::compatible_for_stamp(
+            WeaponClass::DoubleBladedLightsaber,
+            WeaponClass::DoubleBladedLightsaber
+        ));
     }
 }
