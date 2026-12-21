@@ -17,6 +17,12 @@ pub const SWTOR_LEASH_CM: i32 = 4_000;
 pub const MELEE_THREAT_RANGE_CM: i32 = 400;
 /// First-response delay on a fresh pull so the NPC turns and draws before casting.
 pub const SWTOR_PULL_DELAY_MS: Ms = 750;
+/// Minimum centre-to-centre spacing between living AI units (1.1 m).
+pub const NPC_SEPARATION_CM: i32 = 110;
+/// Soft lookahead radius for steering around a blocking AI peer (1.6 m).
+const NPC_AVOID_CM: i32 = 160;
+/// Minimum gap between two SWTOR enemies firing on the same target.
+const PEER_ATTACK_SPACING_MS: Ms = 250;
 /// Interval between line-of-sight and flank raycasts per engaged NPC (4 Hz).
 const LOS_CACHE_MS: Ms = 250;
 
@@ -191,6 +197,8 @@ pub struct Brain {
     pub suspect: Option<EntityId>,
     /// Position where this NPC entered combat (used as leash origin for patrols).
     pub pull_anchor: Option<[i32; 3]>,
+    /// Timestamp when this NPC last fired an attack (used to desync group attacks).
+    pub last_attack_at: Ms,
     /// Next timestamp when this NPC refreshes its LoS / flank raycast.
     pub next_los_check: Ms,
     /// Target of the cached LoS / flank check.
@@ -226,6 +234,7 @@ impl Brain {
             next_detect: 0,
             suspect: None,
             pull_anchor: None,
+            last_attack_at: 0,
             next_los_check: 0,
             cached_los_target: None,
             cached_los_blocked: false,
@@ -265,6 +274,7 @@ impl Brain {
             next_detect: 0,
             suspect: None,
             pull_anchor: None,
+            last_attack_at: 0,
             next_los_check: 0,
             cached_los_target: None,
             cached_los_blocked: false,
@@ -661,7 +671,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     .and_then(|b| b.patrol.as_ref())
                     .is_none()
             {
-                step_toward(w, id, position, home, speed);
+                step_toward(w, grid, id, position, home, speed);
                 return;
             }
         } else {
@@ -728,7 +738,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             });
         }
         if let Some((goal, step_speed)) = patrol_step {
-            step_toward(w, id, position, goal, step_speed);
+            step_toward(w, grid, id, position, goal, step_speed);
         }
         return;
     };
@@ -755,6 +765,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
         // Encounter-group and proximity bring-a-friend chain pull.
         let mut queue = vec![(position, aggro_group, friend_aggro)];
+        let mut peer_order: u64 = 0;
         while let Some((origin, group, baf)) = queue.pop() {
             let baf_sq = i64::from(baf.max(0)).pow(2);
             for peer in &mut w.units {
@@ -771,13 +782,25 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     && dist2(peer.position, origin) <= baf_sq;
                 if same_group || in_baf {
                     peer.target = Some(t);
-                    pb.ready_at = now + pb.pull_delay_ms;
+                    if pb.pull_delay_ms > 0 {
+                        peer_order += 1;
+                        pb.ready_at = now
+                            + pb.pull_delay_ms
+                            + (peer_order % 4) * 350
+                            + (u64::from(peer.id.0) % 5) * 50;
+                    } else {
+                        pb.ready_at = now;
+                    }
                     queue.push((peer.position, pb.aggro_group, pb.friend_aggro));
                 }
             }
         }
     }
+    let goal = w.unit(t).map_or(position, |u| u.position);
     if now < ready_at || activating {
+        if !activating && dist2(position, goal) <= (reach as i64).pow(2) {
+            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+        }
         return;
     }
     // Ally-heal scan (`AI-M09`): heal the most wounded same-alignment ally
@@ -834,9 +857,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     }
 
-    let (target_hp, target_max_hp, goal) = w
-        .unit(t)
-        .map_or((0, 0, position), |u| (u.hp, u.max_hp, u.position));
+    let (target_hp, target_max_hp) = w.unit(t).map_or((0, 0), |u| (u.hp, u.max_hp));
     let (los_blocked, flank_deg) = {
         let cached = w.units[idx].brain.as_ref().and_then(|b| {
             (b.cached_los_target == Some(t) && now < b.next_los_check)
@@ -926,12 +947,35 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             }
             chosen
         };
-        let _ = w.use_ability(id, picked, Aim::Target(t));
+        if pull_delay_ms > 0 && peer_attacked_recently(w, grid, id, position, t, now) {
+            if let Some(b) = &mut w.units[idx].brain {
+                b.ready_at = now + PEER_ATTACK_SPACING_MS + (u64::from(id.0) % 5) * 40;
+            }
+            if dist2(position, goal) <= (reach as i64).pow(2) {
+                nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+            }
+            return;
+        }
+        if w.use_ability(id, picked, Aim::Target(t)).is_ok() && pull_delay_ms > 0 {
+            let jitter = w.rng.next_u64() % 400;
+            let gcd_end = w.units[idx].gcd_until.max(now);
+            if let Some(b) = &mut w.units[idx].brain {
+                b.last_attack_at = now;
+                b.ready_at = gcd_end + 50 + jitter;
+            }
+        }
+        if w.unit(id).is_some_and(|u| u.caster.activating.is_none())
+            && dist2(position, goal) <= (reach as i64).pow(2)
+        {
+            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+        }
         return;
     }
     let approach = (reach * 85 / 100).max(50);
     if dist2(position, goal) > (approach as i64).pow(2) {
-        step_toward_or_flank(w, id, position, goal, speed, los_blocked, flank_deg);
+        step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
+    } else {
+        nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
     }
 }
 
@@ -996,6 +1040,7 @@ fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
 
 fn step_toward_or_flank(
     w: &mut World,
+    grid: Option<&AggroGrid>,
     id: EntityId,
     from: [i32; 3],
     to: [i32; 3],
@@ -1004,7 +1049,7 @@ fn step_toward_or_flank(
     flank_deg: Option<i16>,
 ) {
     if !los_blocked {
-        step_toward(w, id, from, to, speed);
+        step_toward(w, grid, id, from, to, speed);
         return;
     }
     if let Some(deg) = flank_deg {
@@ -1018,21 +1063,213 @@ fn step_toward_or_flank(
                 from[1] + (rad.sin() * step).round() as i32,
                 from[2],
             ];
-            step_toward(w, id, from, cand, speed);
+            step_toward(w, grid, id, from, cand, speed);
             return;
         }
     }
-    step_toward(w, id, from, to, speed);
+    step_toward(w, grid, id, from, to, speed);
 }
 
-fn step_toward(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed: i32) {
+fn peer_attacked_recently(
+    w: &World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    target: EntityId,
+    now: Ms,
+) -> bool {
+    let check_unit = |u: &crate::Unit| -> bool {
+        u.id != id
+            && u.alive()
+            && u.target == Some(target)
+            && u.brain.as_ref().is_some_and(|b| {
+                b.last_attack_at > 0 && now.saturating_sub(b.last_attack_at) < PEER_ATTACK_SPACING_MS
+            })
+    };
+    if let Some(grid) = grid
+        && grid.cell_size > 0
+    {
+        let r_cells = ((2_000 + grid.cell_size - 1) / grid.cell_size).max(1);
+        let side = i64::from(r_cells) * 2 + 1;
+        if side * side <= (w.units.len() as i64).max(64) {
+            let cx = pos[0].div_euclid(grid.cell_size);
+            let cy = pos[1].div_euclid(grid.cell_size);
+            for dy in -r_cells..=r_cells {
+                for dx in -r_cells..=r_cells {
+                    let mut cur = grid
+                        .heads
+                        .get(&(cx + dx, cy + dy))
+                        .copied()
+                        .unwrap_or(u32::MAX);
+                    while cur != u32::MAX {
+                        if check_unit(&w.units[cur as usize]) {
+                            return true;
+                        }
+                        cur = grid.next[cur as usize];
+                    }
+                }
+            }
+            return false;
+        }
+    }
+    w.units.iter().any(check_unit)
+}
+
+fn peer_separation(
+    w: &World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    goal: Option<[i32; 3]>,
+) -> (i64, i64) {
+    let sep_sq = i64::from(NPC_SEPARATION_CM).pow(2);
+    let avoid_sq = i64::from(NPC_AVOID_CM).pow(2);
+    let mut sx: i64 = 0;
+    let mut sy: i64 = 0;
+    let (gx, gy) = goal.map_or((0, 0), |g| ((g[0] - pos[0]) as i64, (g[1] - pos[1]) as i64));
+
+    let mut consider = |peer: &crate::Unit| {
+        if peer.id == id || !peer.alive() || peer.brain.is_none() {
+            return;
+        }
+        let dx = (pos[0] - peer.position[0]) as i64;
+        let dy = (pos[1] - peer.position[1]) as i64;
+        let d2 = dx * dx + dy * dy;
+        if d2 > avoid_sq {
+            return;
+        }
+        if d2 == 0 {
+            const DIRS: [(i64, i64); 8] = [
+                (100, 0),
+                (71, 71),
+                (0, 100),
+                (-71, 71),
+                (-100, 0),
+                (-71, -71),
+                (0, -100),
+                (71, -71),
+            ];
+            let slot = ((id.0.wrapping_mul(3) ^ peer.id.0) & 7) as usize;
+            let (vx, vy) = DIRS[slot];
+            let sign = if id.0 < peer.id.0 { -1 } else { 1 };
+            sx += vx * sign * i64::from(NPC_SEPARATION_CM) / 100;
+            sy += vy * sign * i64::from(NPC_SEPARATION_CM) / 100;
+            return;
+        }
+        let d = isqrt(d2).max(1);
+        if d2 < sep_sq {
+            let weight = i64::from(NPC_SEPARATION_CM) - d;
+            sx += dx * weight / d;
+            sy += dy * weight / d;
+        }
+        if goal.is_some() && (gx != 0 || gy != 0) {
+            // Peer relative to `pos` is `(-dx, -dy)`.
+            let dot = (-dx) * gx + (-dy) * gy;
+            if dot > 0 {
+                // Steer tangentially perpendicular to goal vector around the peer.
+                let cross = gx * (-dy) - gy * (-dx);
+                let side = if cross > 0 || (cross == 0 && (id.0 & 1) == 0) {
+                    -1
+                } else {
+                    1
+                };
+                let glen = isqrt(gx * gx + gy * gy).max(1);
+                let steer = i64::from(NPC_AVOID_CM) - d;
+                sx += side * (-gy) * steer / glen;
+                sy += side * gx * steer / glen;
+            }
+        }
+    };
+
+    if let Some(grid) = grid
+        && grid.cell_size > 0
+    {
+        let r_cells = ((NPC_AVOID_CM + grid.cell_size - 1) / grid.cell_size).max(1);
+        let side = i64::from(r_cells) * 2 + 1;
+        if side * side <= (w.units.len() as i64).max(64) {
+            let cx = pos[0].div_euclid(grid.cell_size);
+            let cy = pos[1].div_euclid(grid.cell_size);
+            for dy in -r_cells..=r_cells {
+                for dx in -r_cells..=r_cells {
+                    let mut cur = grid
+                        .heads
+                        .get(&(cx + dx, cy + dy))
+                        .copied()
+                        .unwrap_or(u32::MAX);
+                    while cur != u32::MAX {
+                        consider(&w.units[cur as usize]);
+                        cur = grid.next[cur as usize];
+                    }
+                }
+            }
+            return (sx, sy);
+        }
+    }
+    for peer in &w.units {
+        consider(peer);
+    }
+    (sx, sy)
+}
+
+fn nudge_apart_in_melee(
+    w: &mut World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    goal: [i32; 3],
+    reach: i32,
+    speed: i32,
+) {
+    let (sx, sy) = peer_separation(w, grid, id, pos, None);
+    let slen = isqrt(sx * sx + sy * sy);
+    if slen == 0 {
+        return;
+    }
+    let nudge = i64::from((speed / 2).max(1)).min(slen);
+    let mx = (sx * nudge / slen) as i32;
+    let my = (sy * nudge / slen) as i32;
+    if mx == 0 && my == 0 {
+        return;
+    }
+    let cand = [pos[0] + mx, pos[1] + my, pos[2]];
+    if dist2(cand, goal) <= i64::from(reach).pow(2) {
+        w.move_by(id, mx, my);
+        if let (Some(f), Some(u)) = (facing_toward(cand, goal), w.unit_mut(id)) {
+            u.facing_deg = f;
+        }
+    }
+}
+
+fn step_toward(
+    w: &mut World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    from: [i32; 3],
+    to: [i32; 3],
+    speed: i32,
+) {
     let (dx, dy) = ((to[0] - from[0]) as i64, (to[1] - from[1]) as i64);
     let len = isqrt(dx * dx + dy * dy);
     if len == 0 {
         return;
     }
     let step = (speed as i64).min(len);
-    w.move_by(id, (dx * step / len) as i32, (dy * step / len) as i32);
+    let (sx, sy) = peer_separation(w, grid, id, from, Some(to));
+    let (mx, my) = if sx != 0 || sy != 0 {
+        let dir_x = dx * 100 / len;
+        let dir_y = dy * 100 / len;
+        let cx = dir_x + sx;
+        let cy = dir_y + sy;
+        let clen = isqrt(cx * cx + cy * cy);
+        if clen > 0 {
+            ((cx * step / clen) as i32, (cy * step / clen) as i32)
+        } else {
+            ((dx * step / len) as i32, (dy * step / len) as i32)
+        }
+    } else {
+        ((dx * step / len) as i32, (dy * step / len) as i32)
+    };
+    w.move_by(id, mx, my);
     // A unit faces the way it walks.
     if let (Some(f), Some(u)) = (facing_toward(from, to), w.unit_mut(id)) {
         u.facing_deg = f;
@@ -1500,5 +1737,96 @@ mod tests {
         assert!(u.brain.as_ref().unwrap().threat.is_empty());
         assert_eq!(u.brain.as_ref().unwrap().forced, None);
         assert!(w.auras.is_empty());
+    }
+
+    #[test]
+    fn enemies_separate_and_path_around_each_other() {
+        use super::{Brain, NPC_SEPARATION_CM};
+        use crate::{AbilityDef, Unit, World, dist2, isqrt};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 100, 400));
+
+        let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut f1 = Unit::new(EntityId(2), 10_000, [600, 0, 0], true);
+        let mut f2 = Unit::new(EntityId(3), 10_000, [600, 0, 0], true);
+        f1.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
+        f2.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
+        w.units = vec![player, f1, f2];
+
+        for _ in 0..80 {
+            w.step(&[]);
+        }
+        let p1 = w.unit(EntityId(2)).unwrap().position;
+        let p2 = w.unit(EntityId(3)).unwrap().position;
+        let sep = isqrt(dist2(p1, p2));
+        assert!(
+            sep >= i64::from(NPC_SEPARATION_CM - 20),
+            "overlapping enemies should separate (got {sep} cm)"
+        );
+
+        // Enemy placed directly behind another along the line to the player steers around it.
+        let mut w2 = World::default();
+        w2.abilities.push(AbilityDef::instant(strike, 100, 400));
+        let p = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut front = Unit::new(EntityId(2), 10_000, [350, 0, 0], true);
+        let mut back = Unit::new(EntityId(3), 10_000, [480, 0, 0], true);
+        front.brain = Some(Brain::new([350, 0, 0], vec![strike], 400));
+        back.brain = Some(Brain::new([480, 0, 0], vec![strike], 400));
+        w2.units = vec![p, front, back];
+
+        for _ in 0..40 {
+            w2.step(&[]);
+        }
+        let back_pos = w2.unit(EntityId(3)).unwrap().position;
+        assert!(
+            back_pos[1].abs() > 10,
+            "rear enemy should steer laterally around front peer (pos={back_pos:?})"
+        );
+    }
+
+    #[test]
+    fn enemies_stagger_and_desync_attacks_on_same_target() {
+        use super::{Brain, PEER_ATTACK_SPACING_MS};
+        use crate::{AbilityDef, Event, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 100, 400));
+
+        let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut f1 = Unit::new(EntityId(2), 10_000, [200, 0, 0], true);
+        let mut f2 = Unit::new(EntityId(3), 10_000, [200, 150, 0], true);
+        let mut f3 = Unit::new(EntityId(4), 10_000, [200, -150, 0], true);
+        f1.brain = Some(Brain::swtor([200, 0, 0], vec![strike], 400, 800, Some(9)));
+        f2.brain = Some(Brain::swtor([200, 150, 0], vec![strike], 400, 800, Some(9)));
+        f3.brain = Some(Brain::swtor([200, -150, 0], vec![strike], 400, 800, Some(9)));
+        w.units = vec![player, f1, f2, f3];
+
+        let mut attack_times: Vec<(u64, EntityId)> = Vec::new();
+        for _ in 0..120 {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Used { by, .. } = *e
+                    && by != EntityId(1)
+                {
+                    attack_times.push((w.now, by));
+                }
+            }
+        }
+        assert!(attack_times.len() >= 3, "expected at least 3 enemy attacks");
+        for pair in attack_times.windows(2) {
+            let dt = pair[1].0.saturating_sub(pair[0].0);
+            assert!(
+                dt >= PEER_ATTACK_SPACING_MS,
+                "consecutive enemy attacks too close: {dt} ms ({:?})",
+                pair
+            );
+        }
     }
 }

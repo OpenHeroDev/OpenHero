@@ -2299,6 +2299,7 @@ impl World {
                 b.threat.clear();
                 b.forced = None;
                 b.ready_at = 0;
+                b.last_attack_at = 0;
                 b.next_los_check = 0;
                 b.cached_los_target = None;
                 b.cached_los_blocked = false;
