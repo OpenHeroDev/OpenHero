@@ -18,6 +18,7 @@ pub struct OpenHeroOptions {
     pub player_model: String,
     pub god_mode: bool,
     pub autoplay: bool,
+    pub unlock_all_appearances: bool,
     pub cloth_physics: bool,
     pub sim_pop: bool,
     pub bevy_char_sheet: bool,
@@ -56,6 +57,7 @@ impl Default for OpenHeroOptions {
             player_model: String::new(),
             god_mode: false,
             autoplay: false,
+            unlock_all_appearances: false,
             cloth_physics: true,
             sim_pop: false,
             bevy_char_sheet: false,
@@ -646,6 +648,16 @@ pub(crate) fn option_description_data_with_root(
         "Simple AI fights on the player's behalf.",
         false,
         opts.autoplay,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "openhero_unlock_all_appearances",
+        "Unlock All Appearances",
+        "Every armor and weapon style can be used in the Wardrobe, collected or not.",
+        false,
+        opts.unlock_all_appearances,
     );
     push_bool(
         &mut out,

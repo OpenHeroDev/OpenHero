@@ -619,6 +619,9 @@ pub struct Gameplay {
     /// When true, a simple AI picks the player's targets, walks the player
     /// into reach and uses the player's rotation.
     pub autoplay: bool,
+    /// Every wardrobe appearance can be used, collected or not (a testing
+    /// option).
+    pub unlock_all_appearances: bool,
     /// The Graphics page's renderer settings.
     pub graphics: Graphics,
 }
@@ -643,6 +646,7 @@ impl Default for Gameplay {
             auto_target_closest: true,
             god_mode: false,
             autoplay: false,
+            unlock_all_appearances: false,
             graphics: Graphics::default(),
         }
     }
@@ -817,7 +821,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -835,7 +839,8 @@ impl Gameplay {
             u8::from(self.auto_target_closest),
             u8::from(self.god_mode),
             u8::from(self.autoplay),
-            u8::from(self.random_flurry)
+            u8::from(self.random_flurry),
+            u8::from(self.unlock_all_appearances)
         ) + &self.graphics.to_text()
     }
 
@@ -925,6 +930,9 @@ impl Gameplay {
                 "auto_target_closest" => out.auto_target_closest = value == "1" || value == "true",
                 "god_mode" => out.god_mode = value == "1" || value == "true",
                 "autoplay" => out.autoplay = value == "1" || value == "true",
+                "unlock_all_appearances" => {
+                    out.unlock_all_appearances = value == "1" || value == "true";
+                }
                 "random_flurry" => out.random_flurry = value == "1" || value == "true",
                 _ => {}
             }
@@ -1835,6 +1843,7 @@ mod tests {
             shadow_distance: 180,
             god_mode: true,
             autoplay: true,
+            unlock_all_appearances: true,
             random_flurry: true,
             ..Gameplay::default()
         };

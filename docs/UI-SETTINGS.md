@@ -210,6 +210,12 @@ Saving does not move. `Menu::dirty` on close writes the same five files in
 `input::settings_dir()`, and a click changes a value the same way a key does, so
 a click is saved by the same rule.
 
+The HUD's own options window has a *Testing* page. Its "Unlock All Appearances"
+row makes every armor and weapon style usable in the Wardrobe, collected or
+not. It is off by default and is saved in `gameplay.txt` as
+`unlock_all_appearances`. The menu described above has no row for it. See
+`WARDROBE-TRANSMOG-DESIGN.md`.
+
 Two rules for the debug page:
 
 - **Its switches are session-only** unless a row is explicitly a saved setting.

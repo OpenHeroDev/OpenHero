@@ -1119,6 +1119,10 @@ pub(super) fn drain_hud_commands(
                             game.movement = (0.0, 0.0);
                         }
                     }
+                    "openhero_unlock_all_appearances" => {
+                        game.menu.gameplay.unlock_all_appearances = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
