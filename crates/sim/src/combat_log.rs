@@ -231,6 +231,7 @@ pub fn format_event(
             }
         ),
         Event::Suspicious { who, of } => format!("#{} grew suspicious of #{}", who.0, of.0),
+        Event::Perceived { who, target } => format!("#{} perceived #{}", who.0, target.0),
         Event::LeftCombat { who } => {
             format!("[{ts}] [{}] [] [] [Event: ExitCombat] ()", unit_name(who))
         }

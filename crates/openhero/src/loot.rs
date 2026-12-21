@@ -130,6 +130,78 @@ pub(crate) fn chest_entity_id(interactable_id: u64) -> EntityId {
     EntityId(CHEST_ENTITY_BASE | (interactable_id as u32 & 0x0fff_ffff))
 }
 
+/// Radius in metres for Area Loot aggregation across nearby corpses (estimate).
+pub(crate) const AREA_LOOT_RADIUS_M: f32 = 20.0;
+
+/// Timeout in milliseconds before an active group loot roll auto-passes (estimate).
+pub(crate) const LOOT_ROLL_TIMEOUT_MS: u64 = 60_000;
+
+/// Group loot distribution rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LootMode {
+    #[default]
+    FreeForAll,
+    RoundRobin,
+    MasterLooter,
+}
+
+/// Player/member choice on a group loot roll (`Need` > `Greed` > `Pass`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RollChoice {
+    Pass = 0,
+    Greed = 1,
+    Need = 2,
+}
+
+/// Minimum item quality that triggers Need/Greed/Pass group rolls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub(crate) enum RollThreshold {
+    #[default]
+    Premium,
+    Prototype,
+    Artifact,
+}
+
+impl RollThreshold {
+    pub(crate) fn threshold_met(self, rarity: Rarity) -> bool {
+        match self {
+            Self::Premium => matches!(rarity, Rarity::Premium | Rarity::Prototype),
+            Self::Prototype => matches!(rarity, Rarity::Prototype),
+            Self::Artifact => false,
+        }
+    }
+}
+
+/// One group member's state in an active Need/Greed/Pass roll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RollParticipant {
+    pub(crate) id: EntityId,
+    pub(crate) name: String,
+    pub(crate) choice: Option<RollChoice>,
+    pub(crate) roll: u8,
+}
+
+/// Active group loot roll for an item on a corpse.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ActiveLootRoll {
+    pub(crate) roll_id: u32,
+    pub(crate) corpse: EntityId,
+    pub(crate) held: Held,
+    pub(crate) item_name: String,
+    pub(crate) started_at: u64,
+    pub(crate) expires_at: u64,
+    pub(crate) participants: Vec<RollParticipant>,
+}
+
+/// Completed group loot roll outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LootRollOutcome {
+    pub(crate) roll_id: u32,
+    pub(crate) corpse: EntityId,
+    pub(crate) held: Held,
+    pub(crate) winner: Option<(EntityId, String, RollChoice, u8)>,
+}
+
 /// What a corpse or loot chest holds.
 #[derive(Resource, Default)]
 pub(crate) struct CorpseLoot {
@@ -143,6 +215,20 @@ pub(crate) struct CorpseLoot {
     pub(crate) chest_positions: HashMap<EntityId, Vec3>,
     /// Chest interactable IDs that have already been emptied so they stay consumed.
     pub(crate) consumed_chests: HashSet<u64>,
+    /// Disables multi-corpse Area Loot aggregation when set.
+    pub(crate) area_loot_disabled: bool,
+    /// Active group loot distribution mode (`FreeForAll`, `RoundRobin`, `MasterLooter`).
+    pub(crate) loot_mode: LootMode,
+    /// Minimum item quality for Need/Greed/Pass group rolls.
+    pub(crate) roll_threshold: RollThreshold,
+    /// Designated Master Looter unit when `loot_mode == LootMode::MasterLooter`.
+    pub(crate) master_looter: Option<EntityId>,
+    /// Active Need/Greed/Pass group loot rolls.
+    pub(crate) active_rolls: Vec<ActiveLootRoll>,
+    /// Monotonic ID generator for group loot rolls.
+    pub(crate) next_roll_id: u32,
+    /// Completed roll outcomes ready for delivery/logging.
+    pub(crate) pending_roll_outcomes: Vec<LootRollOutcome>,
     /// Last seen area switch generation so switching areas resets chest loot state.
     area_gen: u32,
     /// The estimated tables, read once.
@@ -368,6 +454,23 @@ fn find_drops(
         loot.consumed_chests.clear();
     }
     let g = &mut *game;
+    expire_abandoned_corpses(g, &mut loot);
+    let _expired_rolls = expire_loot_rolls(&mut loot, g.world.now);
+    let outcomes: Vec<LootRollOutcome> = loot.pending_roll_outcomes.drain(..).collect();
+    if let Some(missions) = index.loaded() {
+        for outcome in outcomes {
+            if let Some((winner_id, winner_name, choice, roll_val)) = outcome.winner {
+                if take(g, missions, &mut loot, outcome.corpse, &outcome.held, &format!("{:?}", outcome.held)) {
+                    let line = format!(
+                        "group loot: {winner_name} (#{}) won {:?} ({choice:?} {roll_val})",
+                        winner_id.0, outcome.held
+                    );
+                    info!("{line}");
+                    g.log.push(line);
+                }
+            }
+        }
+    }
     let revived: Vec<EntityId> = loot
         .seen
         .iter()
@@ -584,8 +687,228 @@ pub(crate) fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId
     credits
 }
 
+/// Expires abandoned unlooted corpses once `corpse_gone` becomes true,
+/// clearing their remaining items, credits, and loot markers.
+pub(crate) fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
+    let expired: Vec<EntityId> = g
+        .corpse_loot
+        .iter()
+        .filter_map(|(&id, &state)| {
+            (state.is_none()
+                && !loot.chests.contains_key(&id)
+                && crate::corpse_gone(g.foe_died_at.get(&id).copied(), Some(state), g.world.now))
+            .then_some(id)
+        })
+        .collect();
+    for id in expired {
+        loot.corpses.remove(&id);
+        loot.credits.remove(&id);
+        g.corpse_loot.remove(&id);
+    }
+}
+
+/// Returns `primary` plus any other unlooted corpses within `radius_m`
+/// (in Bevy metres) when Area Loot is enabled.
+pub(crate) fn area_loot_targets(
+    g: &Game,
+    loot: &CorpseLoot,
+    primary: EntityId,
+    radius_m: f32,
+) -> Vec<EntityId> {
+    let mut targets = Vec::new();
+    if holds_anything(loot, primary) {
+        targets.push(primary);
+    }
+    if loot.area_loot_disabled || loot.chests.contains_key(&primary) {
+        return targets;
+    }
+    let Some(primary_pos) = g.world.unit(primary).map(|u| crate::to_bevy(u.position)) else {
+        return targets;
+    };
+    let radius_sq = radius_m * radius_m;
+    let mut nearby: Vec<EntityId> = loot
+        .corpses
+        .keys()
+        .chain(loot.credits.keys())
+        .copied()
+        .filter(|&id| id != primary && !loot.chests.contains_key(&id) && holds_anything(loot, id))
+        .filter(|&id| {
+            g.world
+                .unit(id)
+                .is_some_and(|u| crate::to_bevy(u.position).distance_squared(primary_pos) <= radius_sq)
+        })
+        .collect();
+    nearby.sort_by_key(|id| id.0);
+    nearby.dedup();
+    targets.extend(nearby);
+    targets
+}
+
+/// Returns `true` when `held` should trigger a Need/Greed/Pass group roll.
+pub(crate) fn requires_group_roll(loot: &CorpseLoot, group_size: usize, held: &Held) -> bool {
+    if group_size <= 1 || loot.loot_mode == LootMode::MasterLooter {
+        return false;
+    }
+    let Held::Item(record) = held else {
+        return false;
+    };
+    loot.tables
+        .as_ref()
+        .and_then(|t| t.rarity_of(record))
+        .is_some_and(|r| loot.roll_threshold.threshold_met(r))
+}
+
+/// Starts a Need/Greed/Pass group roll for `held` on `corpse`, returning its `roll_id`.
+pub(crate) fn start_loot_roll(
+    loot: &mut CorpseLoot,
+    corpse: EntityId,
+    held: Held,
+    item_name: String,
+    participants: Vec<(EntityId, String)>,
+    now: u64,
+) -> u32 {
+    loot.next_roll_id = loot.next_roll_id.saturating_add(1).max(1);
+    let roll_id = loot.next_roll_id;
+    let participants = participants
+        .into_iter()
+        .map(|(id, name)| RollParticipant {
+            id,
+            name,
+            choice: None,
+            roll: 0,
+        })
+        .collect();
+    loot.active_rolls.push(ActiveLootRoll {
+        roll_id,
+        corpse,
+        held,
+        item_name,
+        started_at: now,
+        expires_at: now.saturating_add(LOOT_ROLL_TIMEOUT_MS),
+        participants,
+    });
+    roll_id
+}
+
+/// Resolves a completed or timed-out `ActiveLootRoll`: `Need` beats `Greed`,
+/// `Greed` beats `Pass`, and the highest `1..=100` roll wins within a tier.
+pub(crate) fn resolve_loot_roll(roll: &ActiveLootRoll) -> LootRollOutcome {
+    let best = roll
+        .participants
+        .iter()
+        .filter_map(|p| {
+            let choice = p.choice.unwrap_or(RollChoice::Pass);
+            (choice != RollChoice::Pass).then_some((choice, p.roll, p))
+        })
+        .max_by(|(c1, r1, p1), (c2, r2, p2)| {
+            c1.cmp(c2)
+                .then_with(|| r1.cmp(r2))
+                .then_with(|| p2.id.0.cmp(&p1.id.0))
+        })
+        .map(|(choice, r, p)| (p.id, p.name.clone(), choice, r));
+    LootRollOutcome {
+        roll_id: roll.roll_id,
+        corpse: roll.corpse,
+        held: roll.held.clone(),
+        winner: best,
+    }
+}
+
+/// Records `choice` for `participant` on `roll_id`. When all participants
+/// have responded, resolves the roll and returns `Some(outcome)`.
+pub(crate) fn submit_loot_roll(
+    loot: &mut CorpseLoot,
+    roll_id: u32,
+    participant: EntityId,
+    choice: RollChoice,
+) -> Option<LootRollOutcome> {
+    let idx = loot.active_rolls.iter().position(|r| r.roll_id == roll_id)?;
+    let seed = if loot.seed == 0 { 1 } else { loot.seed };
+    let mut rng = Rng::new(seed ^ u64::from(roll_id).wrapping_mul(0x9e37_79b9) ^ u64::from(participant.0));
+    let rolled = if choice == RollChoice::Pass {
+        0
+    } else {
+        ((rng.unit() * 100.0) as u8).min(99) + 1
+    };
+    loot.seed = seed.wrapping_add(u64::from(roll_id) ^ u64::from(participant.0)) | 1;
+    let roll = &mut loot.active_rolls[idx];
+    if let Some(p) = roll.participants.iter_mut().find(|p| p.id == participant) {
+        p.choice = Some(choice);
+        p.roll = rolled;
+    }
+    if roll.participants.iter().all(|p| p.choice.is_some()) {
+        let finished = loot.active_rolls.remove(idx);
+        let outcome = resolve_loot_roll(&finished);
+        loot.pending_roll_outcomes.push(outcome.clone());
+        return Some(outcome);
+    }
+    None
+}
+
+/// Auto-passes any timed-out group loot rolls and returns their outcomes.
+pub(crate) fn expire_loot_rolls(loot: &mut CorpseLoot, now: u64) -> Vec<LootRollOutcome> {
+    let mut outcomes = Vec::new();
+    let mut i = 0;
+    while i < loot.active_rolls.len() {
+        if now >= loot.active_rolls[i].expires_at {
+            let finished = loot.active_rolls.remove(i);
+            let outcome = resolve_loot_roll(&finished);
+            loot.pending_roll_outcomes.push(outcome.clone());
+            outcomes.push(outcome);
+        } else {
+            i += 1;
+        }
+    }
+    outcomes
+}
+
+/// Assigns an item directly to `recipient` in Master Looter mode, removing it
+/// from `corpse` and settling the corpse when emptied.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn award_master_loot(
+    g: &mut Game,
+    missions: &Missions,
+    loot: &mut CorpseLoot,
+    corpse: EntityId,
+    held: &Held,
+    item_name: &str,
+    recipient: EntityId,
+    recipient_name: &str,
+) -> bool {
+    if loot.loot_mode != LootMode::MasterLooter {
+        return false;
+    }
+    if !take(g, missions, loot, corpse, held, item_name) {
+        return false;
+    }
+    let line = format!("master loot: {recipient_name} (#{}) receives {item_name}", recipient.0);
+    info!("{line}");
+    g.log.push(line);
+    true
+}
+
+/// Aggregates all held items (tagged with their source corpse) and total
+/// credits across `area_loot_targets`.
+pub(crate) fn collect_area_loot(
+    g: &Game,
+    loot: &CorpseLoot,
+    primary: EntityId,
+    radius_m: f32,
+) -> (Vec<EntityId>, Vec<(EntityId, Held)>, u32) {
+    let targets = area_loot_targets(g, loot, primary, radius_m);
+    let mut items = Vec::new();
+    let mut total_credits = 0u32;
+    for &id in &targets {
+        total_credits = total_credits.saturating_add(loot.credits.get(&id).copied().unwrap_or(0));
+        if let Some(held) = loot.corpses.get(&id) {
+            items.extend(held.iter().cloned().map(|h| (id, h)));
+        }
+    }
+    (targets, items, total_credits)
+}
+
 /// Without SWTOR's HUD there is no loot window: a right-click on a corpse
-/// takes everything it holds.
+/// takes everything it holds (including nearby corpses via Area Loot).
 fn take_without_hud(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
@@ -606,34 +929,40 @@ fn take_without_hud(
     let Some(missions) = index.loaded() else {
         return;
     };
-    let credits = take_credits(&mut game, &mut loot, corpse);
+    let targets = area_loot_targets(&game, &loot, corpse, AREA_LOOT_RADIUS_M);
+    let mut credits = 0u32;
+    for &target in &targets {
+        credits = credits.saturating_add(take_credits(&mut game, &mut loot, target));
+    }
     #[cfg(feature = "flash_hud")]
     if let Some(t) = taxis.as_deref_mut() {
         t.set_credits(t.credits() + i64::from(credits));
     }
     #[cfg(not(feature = "flash_hud"))]
     let _ = credits;
-    let held = loot.corpses.get(&corpse).cloned().unwrap_or_default();
-    for h in held {
-        let name = match (&h, install.as_deref(), catalog.as_deref()) {
-            (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
-            #[cfg(feature = "flash_hud")]
-            (Held::Item(r), Some(i), Some(c)) => {
-                let Some(bag) = inventory.as_deref_mut() else {
-                    continue;
-                };
-                if !put_in_bag(bag, &i.0, &c.0, r) {
-                    continue;
+    for target in targets {
+        let held = loot.corpses.get(&target).cloned().unwrap_or_default();
+        for h in held {
+            let name = match (&h, install.as_deref(), catalog.as_deref()) {
+                (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
+                #[cfg(feature = "flash_hud")]
+                (Held::Item(r), Some(i), Some(c)) => {
+                    let Some(bag) = inventory.as_deref_mut() else {
+                        continue;
+                    };
+                    if !put_in_bag(bag, &i.0, &c.0, r) {
+                        continue;
+                    }
+                    r.clone()
                 }
-                r.clone()
-            }
-            #[cfg(not(feature = "flash_hud"))]
-            (Held::Item(r), _, _) => r.clone(),
-            (h, _, _) => format!("{h:?}"),
-        };
-        take(&mut game, missions, &mut loot, corpse, &h, &name);
+                #[cfg(not(feature = "flash_hud"))]
+                (Held::Item(r), _, _) => r.clone(),
+                (h, _, _) => format!("{h:?}"),
+            };
+            take(&mut game, missions, &mut loot, target, &h, &name);
+        }
+        settle(&mut game, &mut loot, target);
     }
-    settle(&mut game, &mut loot, corpse);
 }
 
 /// Puts the loot effect on each body holding loot, and takes it off once
@@ -950,5 +1279,141 @@ mod tests {
         g.interactables[0].restricted = false;
         roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
         assert!(!holds_anything(&loot, cid));
+    }
+
+    #[test]
+    fn abandoned_corpse_despawns_on_timer() {
+        let mut g = crate::new_game(false);
+        let corpse = EntityId(42);
+        g.foe_died_at.insert(corpse, 10_000);
+        g.corpse_loot.insert(corpse, None);
+        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS - 1;
+
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(corpse, 25);
+        loot.corpses.insert(
+            corpse,
+            vec![Held::Item("itm.loot.global.junk.beast.level_002".into())],
+        );
+
+        expire_abandoned_corpses(&mut g, &mut loot);
+        assert!(holds_anything(&loot, corpse));
+        assert_eq!(g.corpse_loot.get(&corpse), Some(&None));
+
+        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS;
+        expire_abandoned_corpses(&mut g, &mut loot);
+        assert!(!holds_anything(&loot, corpse));
+        assert!(!g.corpse_loot.contains_key(&corpse));
+    }
+
+    #[test]
+    fn area_loot_aggregates_nearby_corpses_and_skips_distant_or_chests() {
+        let mut g = crate::new_game(false);
+        let mk_unit = |id: u32, x_cm: i32| {
+            let mut u = sim::Unit::new(EntityId(id), 100, [x_cm, 0, 0], true);
+            u.hp = 0;
+            u
+        };
+        let primary = EntityId(1_010);
+        let near = EntityId(1_011);
+        let far = EntityId(1_012);
+        g.world.units.push(mk_unit(1_010, 0));
+        g.world.units.push(mk_unit(1_011, 1_000)); // 10 m away
+        g.world.units.push(mk_unit(1_012, 3_500)); // 35 m away > 20 m
+
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(primary, 10);
+        loot.credits.insert(near, 15);
+        loot.credits.insert(far, 99);
+        loot.corpses.insert(primary, vec![Held::Item("itm.a".into())]);
+        loot.corpses.insert(near, vec![Held::Item("itm.b".into())]);
+        loot.corpses.insert(far, vec![Held::Item("itm.c".into())]);
+
+        let (targets, items, total_credits) =
+            collect_area_loot(&g, &loot, primary, AREA_LOOT_RADIUS_M);
+        assert_eq!(targets, vec![primary, near]);
+        assert_eq!(total_credits, 25);
+        assert_eq!(
+            items,
+            vec![
+                (primary, Held::Item("itm.a".into())),
+                (near, Held::Item("itm.b".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn group_loot_roll_need_beats_greed_and_pass_and_master_looter_awards() {
+        let tables = LootTables::from_names([
+            "itm.eq.random.chest.light.prototype.level_004",
+            "itm.loot.global.junk.npchumanoid.level_004",
+        ]);
+        let mut loot = CorpseLoot {
+            tables: Some(tables),
+            loot_mode: LootMode::FreeForAll,
+            roll_threshold: RollThreshold::Premium,
+            seed: 42,
+            ..Default::default()
+        };
+        let blue = Held::Item("itm.eq.random.chest.light.prototype.level_004".into());
+        let junk = Held::Item("itm.loot.global.junk.npchumanoid.level_004".into());
+        assert!(requires_group_roll(&loot, 2, &blue));
+        assert!(!requires_group_roll(&loot, 1, &blue));
+        assert!(!requires_group_roll(&loot, 2, &junk));
+
+        let roll_id = start_loot_roll(
+            &mut loot,
+            EntityId(50),
+            blue.clone(),
+            "Prototype Chest".into(),
+            vec![
+                (EntityId(1), "Player".into()),
+                (EntityId(2), "Ally".into()),
+                (EntityId(3), "Companion".into()),
+            ],
+            1_000,
+        );
+        assert!(submit_loot_roll(&mut loot, roll_id, EntityId(1), RollChoice::Greed).is_none());
+        assert!(submit_loot_roll(&mut loot, roll_id, EntityId(2), RollChoice::Pass).is_none());
+        let outcome = submit_loot_roll(&mut loot, roll_id, EntityId(3), RollChoice::Need)
+            .expect("final participant resolves roll");
+        let winner = outcome.winner.expect("Need wins over Greed and Pass");
+        assert_eq!(winner.0, EntityId(3));
+        assert_eq!(winner.2, RollChoice::Need);
+
+        // Timeout auto-passes remaining participants.
+        let timed_id = start_loot_roll(
+            &mut loot,
+            EntityId(51),
+            blue.clone(),
+            "Prototype Chest".into(),
+            vec![(EntityId(1), "Player".into()), (EntityId(2), "Ally".into())],
+            2_000,
+        );
+        assert!(expire_loot_rolls(&mut loot, 2_000 + LOOT_ROLL_TIMEOUT_MS - 1).is_empty());
+        let expired = expire_loot_rolls(&mut loot, 2_000 + LOOT_ROLL_TIMEOUT_MS);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].roll_id, timed_id);
+        assert!(expired[0].winner.is_none());
+
+        // Master Looter mode suppresses group roll and assigns directly.
+        loot.loot_mode = LootMode::MasterLooter;
+        assert!(!requires_group_roll(&loot, 4, &blue));
+        let mut g = crate::new_game(false);
+        let missions = Missions::from_list(vec![]);
+        let corpse = EntityId(60);
+        g.corpse_loot.insert(corpse, None);
+        loot.corpses.insert(corpse, vec![blue.clone()]);
+        assert!(award_master_loot(
+            &mut g,
+            &missions,
+            &mut loot,
+            corpse,
+            &blue,
+            "Prototype Chest",
+            EntityId(2),
+            "Ally"
+        ));
+        assert!(!holds_anything(&loot, corpse));
     }
 }

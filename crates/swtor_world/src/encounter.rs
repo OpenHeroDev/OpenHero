@@ -82,6 +82,57 @@ impl Arena {
     }
 }
 
+/// Runtime wave, max-alive cap, and band state for an encounter instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncounterWaveState {
+    pub encounter_fqn: String,
+    pub max_alive: Option<usize>,
+    pub active_wave: i64,
+    pub band: Option<u32>,
+}
+
+impl EncounterWaveState {
+    pub fn new(encounter_fqn: impl Into<String>, max_alive: Option<usize>, band: Option<u32>) -> Self {
+        Self {
+            encounter_fqn: encounter_fqn.into(),
+            max_alive,
+            active_wave: 0,
+            band,
+        }
+    }
+
+    pub fn can_spawn_more(&self, living_count: usize) -> bool {
+        self.max_alive.is_none_or(|cap| living_count < cap)
+    }
+
+    pub fn advance_wave(&mut self) -> i64 {
+        self.active_wave += 1;
+        self.active_wave
+    }
+
+    pub fn reset(&mut self) {
+        self.active_wave = 0;
+    }
+}
+
+/// Filters encounter `postings` by optional encounter `band` (`0x7f39e1ff`)
+/// and `max_alive` cap.
+pub fn filter_postings_by_cap_and_band(
+    postings: Vec<Posting>,
+    max_alive: Option<usize>,
+    band: Option<u32>,
+    posting_band: impl Fn(&Posting) -> Option<u32>,
+) -> Vec<Posting> {
+    let mut out: Vec<Posting> = postings
+        .into_iter()
+        .filter(|p| band.is_none_or(|b| posting_band(p) == Some(b)))
+        .collect();
+    if let Some(cap) = max_alive {
+        out.truncate(cap);
+    }
+    out
+}
+
 /// The built encounter: the world it runs in, the player and every enemy.
 #[derive(Debug, Clone)]
 pub struct Encounter {
@@ -1058,5 +1109,41 @@ mod tests {
         );
         assert!(tython_friendly > 0);
         assert!(tython_hostile.len() > 20);
+    }
+
+    #[test]
+    fn encounter_max_alive_and_wave_progression() {
+        let mut wave = EncounterWaveState::new("enc.test.waves", Some(2), Some(3));
+        assert!(wave.can_spawn_more(0));
+        assert!(wave.can_spawn_more(1));
+        assert!(!wave.can_spawn_more(2));
+        assert_eq!(wave.active_wave, 0);
+        assert_eq!(wave.advance_wave(), 1);
+        assert_eq!(wave.advance_wave(), 2);
+        wave.reset();
+        assert_eq!(wave.active_wave, 0);
+
+        let postings = vec![
+            Posting {
+                spawner: "spn.a".into(),
+                record: "npc.a".into(),
+                position: [0, 0, 0],
+            },
+            Posting {
+                spawner: "spn.b".into(),
+                record: "npc.b".into(),
+                position: [100, 0, 0],
+            },
+            Posting {
+                spawner: "spn.c".into(),
+                record: "npc.c".into(),
+                position: [200, 0, 0],
+            },
+        ];
+        let filtered = filter_postings_by_cap_and_band(postings, Some(1), Some(3), |p| {
+            if p.record == "npc.a" { Some(1) } else { Some(3) }
+        });
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].record, "npc.b");
     }
 }

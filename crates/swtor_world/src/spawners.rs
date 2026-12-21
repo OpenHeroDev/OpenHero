@@ -83,13 +83,31 @@ pub fn spawners_in_room(
     area: &fmt_swtor::area::Area,
     instances: &[fmt_swtor::area::Instance],
 ) -> Vec<Spawner> {
+    spawners_in_room_with_events(area, instances, &[])
+}
+
+/// As [`spawners_in_room`], including limited-time event spawners whose
+/// tag matches any entry in `active_events` (or `"all"`).
+pub fn spawners_in_room_with_events(
+    area: &fmt_swtor::area::Area,
+    instances: &[fmt_swtor::area::Instance],
+    active_events: &[&str],
+) -> Vec<Spawner> {
     let assets = area.asset_map();
-    spawners_in_room_with_assets(&assets, instances)
+    spawners_in_room_with_assets_and_events(&assets, instances, active_events)
 }
 
 pub(crate) fn spawners_in_room_with_assets(
     assets: &std::collections::HashMap<u64, &str>,
     instances: &[fmt_swtor::area::Instance],
+) -> Vec<Spawner> {
+    spawners_in_room_with_assets_and_events(assets, instances, &[])
+}
+
+pub(crate) fn spawners_in_room_with_assets_and_events(
+    assets: &std::collections::HashMap<u64, &str>,
+    instances: &[fmt_swtor::area::Instance],
+    active_events: &[&str],
 ) -> Vec<Spawner> {
     let objects: std::collections::HashMap<u64, &fmt_swtor::area::Instance> =
         instances.iter().map(|i| (i.id, i)).collect();
@@ -112,7 +130,7 @@ pub(crate) fn spawners_in_room_with_assets(
             .and_then(|id| objects.get(&id))
             .and_then(|parent| assets.get(&parent.asset).copied());
         let (name, fqn, encounter) = spawner_identity(path, parent_path);
-        if is_event_content(&fqn) {
+        if !event_content_active(&fqn, active_events) {
             continue;
         }
         let encounter_instance = encounter.as_ref().and_then(|_| inst.parent());
@@ -141,6 +159,21 @@ pub fn is_event_content(fqn: &str) -> bool {
     fqn.starts_with("enc.event.") || fqn.starts_with("spn.event.")
 }
 
+/// Whether a spawner `fqn` should spawn given the currently `active_events`.
+/// Non-event spawners always return `true`; event spawners return `true` when
+/// `active_events` contains `"all"` or a case-insensitive substring/prefix
+/// matching the event FQN (e.g. `"bounty_hunting"`, `"gree"`, `"rakghoul"`).
+pub fn event_content_active(fqn: &str, active_events: &[&str]) -> bool {
+    if !is_event_content(fqn) {
+        return true;
+    }
+    let lower = fqn.to_ascii_lowercase();
+    active_events.iter().any(|ev| {
+        let e = ev.trim().to_ascii_lowercase();
+        !e.is_empty() && (e == "all" || lower.contains(&e))
+    })
+}
+
 #[cfg(test)]
 mod event_tests {
     #[test]
@@ -158,6 +191,18 @@ mod event_tests {
         assert!(!is_event_content(
             "spn.dynamic_events.hutta.jiguuna_cleanup.droid_console"
         ));
+    }
+
+    #[test]
+    fn event_content_active_gates_by_active_events() {
+        use super::event_content_active;
+        let bounty = "enc.event.bounty_hunting.investigation.hutta.enc_hutta_shady_characters";
+        let normal = "spn.location.hutta.class.bounty_hunter.multi.braden";
+        assert!(event_content_active(normal, &[]));
+        assert!(!event_content_active(bounty, &[]));
+        assert!(event_content_active(bounty, &["bounty_hunting"]));
+        assert!(event_content_active(bounty, &["all"]));
+        assert!(!event_content_active(bounty, &["rakghoul"]));
     }
 }
 

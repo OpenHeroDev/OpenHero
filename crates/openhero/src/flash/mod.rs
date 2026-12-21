@@ -366,6 +366,8 @@ pub(crate) struct Overlay {
     pub(super) player_xp: u32,
     pub(super) player_level: u32,
     pub(super) player_xp_needed: u32,
+    pub(super) player_rested_xp: u32,
+    pub(super) player_is_resting: bool,
     /// Last active missions pushed to `MissionTracker` / `LogWindow`.
     pub(super) last_missions: Vec<flash_hud::panels::MissionEntry>,
     /// What the mission log has shown of each reward item, read once.

@@ -203,7 +203,7 @@ pub(crate) struct Armory {
     /// player only ever has one bar.
     pub(crate) player: std::sync::Mutex<
         std::collections::HashMap<
-            (&'static str, &'static str, String, u8, [u8; 8]),
+            (&'static str, String, u8, [u8; 8]),
             std::sync::Arc<swtor_world::arsenal::Kit>,
         >,
     >,
@@ -225,9 +225,10 @@ pub(crate) struct Armory {
         std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
     /// Cached encounter facts, keyed by `enc.*` FQN: the pull delay in
-    /// milliseconds, and whether its units respawn (a world mob encounter).
+    /// milliseconds, whether its units respawn (a world mob encounter), and
+    /// optional `max_alive` cap.
     pub(crate) encounter_delays:
-        std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool)>>,
+        std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool, Option<i64>)>>,
     /// Cached attitude of an NPC record to the player's side, keyed like
     /// `area_enemies`: (hostile, aggressive).
     pub(crate) attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
@@ -254,6 +255,7 @@ fn empire_player(loadout: &str) -> bool {
 pub(crate) struct AreaEnemySpec {
     pub(crate) fight: swtor_world::arsenal::NpcFight,
     pub(crate) aggro_cm: i32,
+    pub(crate) friend_aggro_cm: i32,
     pub(crate) reach_cm: i32,
     pub(crate) dual_wielding: bool,
     /// The melee weapon the enemy carries, for how it avoids attacks.
@@ -328,7 +330,6 @@ impl Armory {
         // `255` in every tier marks the callers that keep every utility, so
         // they share one cache entry rather than colliding with a picked set.
         let key = (
-            class.class,
             class.advanced,
             discipline.to_string(),
             level,
@@ -3431,7 +3432,10 @@ pub(crate) fn spawn_enemy(
         None,
     );
     brain.chances = kit.chances.clone();
+    brain.priorities = kit.priorities.clone();
     brain.thresholds = kit.thresholds.clone();
+    brain.target_thresholds = kit.target_thresholds.clone();
+    brain.attack_waves = kit.attack_waves.clone();
     unit.brain = Some(brain);
     g.world.units.push(unit);
     walk.foes.insert(
@@ -3495,22 +3499,36 @@ pub(crate) fn spawn_enemy(
     ));
 }
 
+/// Computes an enemy's `(aggro_cm, friend_aggro_cm)` from its GOM
+/// `npcAggressive` and `npcAggroPackage` fields. Returns `(0, 0)` for
+/// non-aggressive or `no_aggro` enemies so they only engage when attacked or
+/// pulled by an encounter group peer.
+pub(crate) fn area_enemy_aggro_and_friend_cm(npc: &fmt_swtor::gom::known::Npc) -> (i32, i32) {
+    if npc.aggressive == Some(false) {
+        return (0, 0);
+    }
+    match npc.aggro_package.as_deref() {
+        Some(pkg) => match fmt_swtor::gom::known::aggro_package_spec(pkg) {
+            Some(spec) => (
+                (spec.radius_metres * 100.0).round() as i32,
+                spec.friend_radius_metres
+                    .map_or(0, |m| (m * 100.0).round() as i32),
+            ),
+            None => (0, 0),
+        },
+        None => (
+            (fmt_swtor::gom::known::STANDARD_AGGRO_RADIUS_METRES * 100.0).round() as i32,
+            0,
+        ),
+    }
+}
+
 /// Computes an enemy's proximity aggro radius in centimetres from its GOM
 /// `npcAggressive` and `npcAggroPackage` fields. Returns `0` for non-aggressive
 /// or `no_aggro` enemies so they only engage when attacked or pulled by an
 /// encounter group peer.
 pub(crate) fn area_enemy_aggro_cm(npc: &fmt_swtor::gom::known::Npc) -> i32 {
-    if npc.aggressive == Some(false) {
-        return 0;
-    }
-    let metres = match npc.aggro_package.as_deref() {
-        Some(pkg) => match fmt_swtor::gom::known::aggro_radius_metres(pkg) {
-            Some(m) => m,
-            None => return 0,
-        },
-        None => fmt_swtor::gom::known::STANDARD_AGGRO_RADIUS_METRES,
-    };
-    (metres * 100.0).round() as i32
+    area_enemy_aggro_and_friend_cm(npc).0
 }
 
 /// Whether `area_id` is The Esseles (`4611686033507370314`) or another Story Mode
@@ -3697,8 +3715,15 @@ pub(crate) fn arm_area_enemies(
                     spec.aggro_cm,
                     aggro_group,
                 );
+                brain.friend_aggro = spec.friend_aggro_cm;
                 brain.chances = spec.fight.kit.chances.clone();
+                brain.priorities = spec.fight.kit.priorities.clone();
                 brain.thresholds = spec.fight.kit.thresholds.clone();
+                brain.target_thresholds = spec.fight.kit.target_thresholds.clone();
+                brain.attack_waves = spec.fight.kit.attack_waves.clone();
+                if spec.fight.toughness >= 4 {
+                    brain.pull_delay_ms = 400;
+                }
                 if let Some(route) = area_patrols
                     .as_deref()
                     .and_then(|ap| swtor_world::patrols::match_spawner_patrol(&ap.0, &spawner))
@@ -3747,17 +3772,36 @@ pub(crate) fn arm_area_enemies(
                 // Turned on the player by its task (the conversation that
                 // came before is over): it fights at once.
                 if forced {
+                    brain.pull_delay_ms = 0;
                     brain.add_threat(crate::PLAYER, 1);
                     info!("foes: {} turns on the player", spawner.fqn);
                 }
                 // Without an encounter there is nothing that says it respawns.
                 let mut respawns = false;
+                let mut max_alive: Option<i64> = None;
                 if let Some(enc) = &spawner.encounter {
-                    let (delay, world_mob) = cached_encounter(&armory, install, &enc.fqn);
+                    let (delay, world_mob, cap) = cached_encounter(&armory, install, &enc.fqn);
                     if let Some(delay_ms) = delay {
                         brain.pull_delay_ms = delay_ms;
                     }
                     respawns = world_mob;
+                    max_alive = cap;
+                }
+                if let (Some(group), Some(cap)) = (aggro_group, max_alive)
+                    && cap > 0
+                {
+                    let living = g
+                        .world
+                        .units
+                        .iter()
+                        .filter(|u| {
+                            u.alive()
+                                && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
+                        })
+                        .count();
+                    if living >= cap as usize {
+                        continue;
+                    }
                 }
                 unit.brain = Some(brain);
                 g.world.units.push(unit);
@@ -3930,11 +3974,12 @@ fn build_area_enemy_spec(
     if let Some(banks) = banks {
         load_kit_sounds(install, source, &banks.0, audio, sounds, &fight.kit);
     }
-    let aggro_cm = area_enemy_aggro_cm(&npc);
+    let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
     let reach_cm = swtor_world::arsenal::reach(&fight.kit);
     Some(std::sync::Arc::new(AreaEnemySpec {
         fight,
         aggro_cm,
+        friend_aggro_cm,
         reach_cm,
         dual_wielding: weapons.dual_wielding(),
         blade: blade_of_meshes(&weapons),
@@ -3973,13 +4018,13 @@ fn record_attitude(
     attitude
 }
 
-/// An encounter's pull delay in milliseconds, and whether it is a world mob
-/// encounter whose units respawn.
+/// An encounter's pull delay in milliseconds, whether it is a world mob
+/// encounter whose units respawn, and its optional `max_alive` cap.
 fn cached_encounter(
     armory: &Armory,
     install: &tor_vfs::Install,
     encounter_fqn: &str,
-) -> (Option<u64>, bool) {
+) -> (Option<u64>, bool, Option<i64>) {
     if let Ok(cache) = armory.encounter_delays.lock()
         && let Some(cached) = cache.get(encounter_fqn)
     {
@@ -3990,7 +4035,7 @@ fn cached_encounter(
         .fields_by_name(install, encounter_fqn)
         .ok()
         .map(|fields| fmt_swtor::gom::known::Encounter::from_fields(&fields))
-        .map_or((None, false), |e| (e.pull_delay_ms(), e.world_mob));
+        .map_or((None, false, None), |e| (e.pull_delay_ms(), e.world_mob, e.max_alive));
     if let Ok(mut cache) = armory.encounter_delays.lock() {
         cache.insert(encounter_fqn.to_string(), facts);
     }
@@ -4280,6 +4325,144 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
     me.pace = u32::from(sheet.pace_percent);
 }
 
+static EQUIPPED_GEAR_AURAS: std::sync::Mutex<Vec<play::AbilityId>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Synchronizes passive gear auras (proc Relics, Tacticals, and Legendary
+/// Implants) and on-use click Relic abilities from the player's equipped
+/// inventory slots onto `PLAYER` in `sim::World`.
+pub(crate) fn sync_equipped_gear_auras(
+    game: &mut Game,
+    inventory: &crate::flash::inventory_ui::PlayerInventory,
+    level: u8,
+) {
+    use flash_hud::hsl_enums as e;
+    use sim::consumables::{
+        ClickRelicKind, LegendaryImplantKind, ProcRelicKind, TacticalKind, click_relic_ability,
+        legendary_implant_aura, proc_relic_aura, tactical_aura,
+    };
+
+    if let Ok(mut prev) = EQUIPPED_GEAR_AURAS.lock() {
+        for id in prev.drain(..) {
+            game.world.remove_aura(PLAYER, id);
+        }
+    }
+
+    let mut applied = Vec::new();
+    let effective_level = level.max(1);
+
+    for slot in [e::EQUIP_SLOT_RELIC_1, e::EQUIP_SLOT_RELIC_2] {
+        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+            continue;
+        };
+        let lower = item.name.to_ascii_lowercase();
+        let rec_lower = inventory
+            .item_records
+            .get(&item.id)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let key = format!("gear.relic.{slot}.{}", item.id);
+
+        if lower.contains("boundless")
+            || lower.contains("fatesealer")
+            || lower.contains("imperiling")
+            || lower.contains("ephemeral")
+            || rec_lower.contains("onuse")
+            || rec_lower.contains("click")
+        {
+            let kind = if lower.contains("fatesealer") || lower.contains("alacrity") {
+                ClickRelicKind::PrimevalFatesealer
+            } else if lower.contains("imperiling") || lower.contains("defense") {
+                ClickRelicKind::ImperilingSerenity
+            } else if lower.contains("ephemeral") || lower.contains("mending") {
+                ClickRelicKind::EphemeralMending
+            } else {
+                ClickRelicKind::BoundlessAges
+            };
+            let ability_id = play::rotation::ability(&key);
+            let buff_id = play::rotation::ability(&format!("{key}.buff"));
+            let def = click_relic_ability(ability_id, buff_id, kind, effective_level);
+            if !game.world.abilities.iter().any(|a| a.id == ability_id) {
+                game.world.abilities.push(def);
+            }
+        } else {
+            let kind = if lower.contains("focused") || lower.contains("retribution") {
+                ProcRelicKind::FocusedRetribution
+            } else if lower.contains("devastating") || lower.contains("vengeance") {
+                ProcRelicKind::DevastatingVengeance
+            } else if lower.contains("shield") || lower.contains("amplification") {
+                ProcRelicKind::ShieldAmplification
+            } else if lower.contains("fortunate") || lower.contains("redoubt") {
+                ProcRelicKind::FortunateRedoubt
+            } else {
+                ProcRelicKind::SerendipitousAssault
+            };
+            let passive_id = play::rotation::ability(&key);
+            let buff_id = play::rotation::ability(&format!("{key}.buff"));
+            let aura = proc_relic_aura(passive_id, buff_id, kind, effective_level);
+            game.world.apply_aura(PLAYER, PLAYER, &aura);
+            applied.push(passive_id);
+        }
+    }
+
+    if let Some(item) = inventory
+        .equipped
+        .get((e::EQUIP_SLOT_TACTICAL - 1) as usize)
+        .and_then(|s| s.as_ref())
+    {
+        let lower = item.name.to_ascii_lowercase();
+        let kind = if lower.contains("grit") {
+            TacticalKind::GritTeeth
+        } else if lower.contains("life") || lower.contains("warden") {
+            TacticalKind::LifeWarden
+        } else if lower.contains("cauterized") || lower.contains("coronary") {
+            TacticalKind::CauterizedCoronary
+        } else if lower.contains("spitfire") {
+            TacticalKind::Spitfire
+        } else {
+            TacticalKind::OverwhelmingOffense
+        };
+        let id = play::rotation::ability(&format!("gear.tactical.{}", item.id));
+        let aura = tactical_aura(id, kind);
+        game.world.apply_aura(PLAYER, PLAYER, &aura);
+        applied.push(id);
+    }
+
+    for slot in [e::EQUIP_SLOT_IMPLANT_1, e::EQUIP_SLOT_IMPLANT_2] {
+        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+            continue;
+        };
+        let lower = item.name.to_ascii_lowercase();
+        let kind = if lower.contains("force training") {
+            Some(LegendaryImplantKind::ForceTraining)
+        } else if lower.contains("ballistic") {
+            Some(LegendaryImplantKind::BallisticConcentrator)
+        } else if lower.contains("retaliator") {
+            Some(LegendaryImplantKind::Retaliators)
+        } else if lower.contains("dynamic force") {
+            Some(LegendaryImplantKind::DynamicForce)
+        } else if lower.contains("locked") {
+            Some(LegendaryImplantKind::LockedAndLoaded)
+        } else if lower.contains("overclocked") {
+            Some(LegendaryImplantKind::Overclocked)
+        } else if lower.contains("legendary") || item.quality >= 4 {
+            Some(LegendaryImplantKind::ForceTraining)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let id = play::rotation::ability(&format!("gear.implant.{slot}.{}", item.id));
+            let aura = legendary_implant_aura(id, kind);
+            game.world.apply_aura(PLAYER, PLAYER, &aura);
+            applied.push(id);
+        }
+    }
+
+    if let Ok(mut prev) = EQUIPPED_GEAR_AURAS.lock() {
+        *prev = applied;
+    }
+}
+
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first.
@@ -4514,7 +4697,10 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install
                 group,
             );
             brain.chances = kit.chances.clone();
+            brain.priorities = kit.priorities.clone();
             brain.thresholds = kit.thresholds.clone();
+            brain.target_thresholds = kit.target_thresholds.clone();
+            brain.attack_waves = kit.attack_waves.clone();
             u.brain = Some(brain);
         }
         g.foe_records.insert(id, record.to_string());
@@ -4664,6 +4850,7 @@ mod event_pair_tests {
                     armour: 0,
                 },
                 aggro_cm: 1200,
+                friend_aggro_cm: 0,
                 reach_cm: 500,
                 dual_wielding: false,
                 blade: sim::Blade::None,
@@ -5225,6 +5412,27 @@ mod script_selection_tests {
         assert_eq!(damage.start, Start::Hit);
         assert!(plays(damage, &State::default(), 1));
         assert!(!plays(damage, &State::default(), 30));
+    }
+
+    #[test]
+    fn armory_caches_by_advanced_class() {
+        let guardian = swtor_world::arsenal::advanced_kit("jedi_knight", "guardian");
+        let sentinel = swtor_world::arsenal::advanced_kit("jedi_knight", "sentinel");
+        let mut cache: std::collections::HashMap<
+            (&'static str, String, u8, [u8; 8]),
+            &'static str,
+        > = std::collections::HashMap::new();
+        cache.insert((guardian.advanced, "defense".into(), 80, [255; 8]), "guardian");
+        cache.insert((sentinel.advanced, "combat".into(), 80, [255; 8]), "sentinel");
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            cache.get(&(guardian.advanced, "defense".into(), 80, [255; 8])),
+            Some(&"guardian")
+        );
+        assert_eq!(
+            cache.get(&(sentinel.advanced, "combat".into(), 80, [255; 8])),
+            Some(&"sentinel")
+        );
     }
 
     #[test]

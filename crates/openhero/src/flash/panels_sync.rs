@@ -1355,18 +1355,37 @@ pub(super) fn sync_panels(
         }
     }
     // The played discipline, for the windows that name it.
+    let lstate = crate::charselect::current_loadout_state(
+        game.menu.gameplay.loadout,
+        game.menu.gameplay.discipline,
+        game.menu.gameplay.utilities,
+    );
     if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
         let chosen = game.menu.gameplay.chosen();
         let pick = (chosen.advanced, chosen.key);
         let origin = crate::charselect::origin_key().unwrap_or(game.menu.gameplay.loadout_key());
         if overlay.last_discipline != Some(pick)
             && let Some(info) = super::discipline::active_info(&inst.0, &cat.0, pick.0, pick.1)
-            && let Some(styles) =
-                super::discipline::combat_styles(&inst.0, &cat.0, origin, chosen).or_else(|| {
-                    // A kit from the other faction or kind: its own class's.
-                    let kit = game.menu.gameplay.loadout_key();
-                    super::discipline::combat_styles(&inst.0, &cat.0, kit, chosen)
-                })
+            && let Some(styles) = super::discipline::combat_styles(
+                &inst.0,
+                &cat.0,
+                origin,
+                chosen,
+                lstate.second_style.as_deref(),
+                lstate.second_style_unlocked,
+            )
+            .or_else(|| {
+                // A kit from the other faction or kind: its own class's.
+                let kit = game.menu.gameplay.loadout_key();
+                super::discipline::combat_styles(
+                    &inst.0,
+                    &cat.0,
+                    kit,
+                    chosen,
+                    lstate.second_style.as_deref(),
+                    lstate.second_style_unlocked,
+                )
+            })
         {
             flash_hud::set_answer("getsActiveDisciplineInfo", info);
             // The COMBAT STYLE tab: the styles the origin can take, the
@@ -1502,6 +1521,7 @@ pub(super) fn sync_panels(
                 }
                 _ => crate::armory::sync_player_armor(&mut game, total_armor, combat_level),
             }
+            crate::armory::sync_equipped_gear_auras(&mut game, &inventory, combat_level);
         }
         let me = game.world.unit(viewer::PLAYER).unwrap();
         let cs_changed = inventory.dirty
@@ -1520,10 +1540,18 @@ pub(super) fn sync_panels(
                 None => true,
             };
         if cs_changed {
-            // The Loadouts tab: the kit is the one loadout.
+            // The Loadouts tab: multi-slot loadouts and active loadout info.
             flash_hud::set_answer(
                 "getsPlayerLoadouts",
-                super::discipline::loadouts_answer(game.menu.gameplay.chosen(), avg_rating),
+                super::discipline::loadouts_answer_from_state(&lstate, avg_rating),
+            );
+            flash_hud::set_answer(
+                "getsPlayerActiveLoadout",
+                super::discipline::active_loadout_answer(&lstate, avg_rating),
+            );
+            flash_hud::set_answer(
+                "getsPlayerActiveLoadoutName",
+                Value::String(super::discipline::active_loadout_name(&lstate)),
             );
             overlay.thread.invoke("updatePlayersLoadouts", Vec::new());
             overlay.last_char_sheet_key = Some((
@@ -1557,6 +1585,26 @@ pub(super) fn sync_panels(
             let rated = super::char_stats::numbers(&inputs);
             let [damage_tooltip, survivability_tooltip, support_tooltip, item_rating_tooltip] =
                 super::char_stats::tooltips(&inputs, avg_rating);
+            let player_weight = crate::armory::player_armor_weight(
+                game.menu.gameplay.loadout,
+                &game.menu.gameplay.discipline_label(),
+            );
+            let max_tier = if player_weight == fmt_swtor::gom::known::ARMOR_HEAVY_STANDARD
+                || player_weight == fmt_swtor::gom::known::ARMOR_HEAVY
+            {
+                3u8
+            } else if player_weight == fmt_swtor::gom::known::ARMOR_MEDIUM {
+                2u8
+            } else {
+                1u8
+            };
+            let has_armor_proficiency = inventory.equipped.iter().flatten().all(|entry| {
+                match inventory.item_armor_types.get(&entry.id).map(String::as_str) {
+                    Some("Heavy Armor") => max_tier >= 3,
+                    Some("Medium Armor") => max_tier >= 2,
+                    _ => true,
+                }
+            });
             let char_sheet = flash_hud::panels::CharacterSheetInfo {
                 level_tooltip: format!("Level {level} {class} ({discipline})"),
                 damage_tooltip,
@@ -1570,6 +1618,7 @@ pub(super) fn sync_panels(
                 hide_helmet: inventory.hide_helmet,
                 unify_colors: inventory.unify_colors,
                 dark_side_corruption: inventory.dark_side_corruption,
+                has_armor_proficiency,
             };
             // The Details popup's rows: `as.VariablesPlayer`'s fields, then
             // the invokes that mark its lists stale.

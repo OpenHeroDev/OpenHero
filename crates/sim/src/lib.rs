@@ -26,6 +26,7 @@ pub mod ai;
 pub mod aura;
 pub mod autopilot;
 pub mod combat_log;
+pub mod consumables;
 pub mod defeat;
 pub mod demo;
 pub mod pop;
@@ -240,6 +241,8 @@ pub struct PeriodicInstance {
     /// The share of the damage a tick deals that the caster heals for, per
     /// mille, with its lifesteal bonuses worked out when it was set.
     pub lifesteal: i32,
+    /// Threat multiplier in percent (`100` = 1.0x) from the source ability.
+    pub threat_multiplier: i32,
 }
 
 /// Persistent ground hazard or healing area spawned by `TargetRule::PersistentGround`.
@@ -904,6 +907,22 @@ pub struct Unit {
     /// (`AbilityDef::charges`): the ability's index, the charges, and when
     /// the next comes back (0: not recharging).
     pub charges: Vec<(u32, u32, Ms)>,
+    /// Active taunt on this unit (applies to both AI and PvP players):
+    /// `(taunter, until)`.
+    pub taunted_by: Option<(EntityId, Ms)>,
+    /// True while an AI unit is evading back to its anchor after leashing:
+    /// immune to damage, debuffs, and threat.
+    pub evading: bool,
+    /// When the shared 90-second Medpac cooldown expires.
+    pub medpac_cooldown_until: Ms,
+    /// Whether a Medpac has been used during the current combat encounter
+    /// (once-per-fight lockout).
+    pub medpac_used_in_combat: bool,
+    /// When the shared 180-second Adrenal cooldown expires.
+    pub adrenal_cooldown_until: Ms,
+    /// Whether an Adrenal has been used during the current combat encounter
+    /// (once-per-fight lockout).
+    pub adrenal_used_in_combat: bool,
 }
 
 impl Unit {
@@ -971,6 +990,12 @@ impl Unit {
             companion: None,
             master: None,
             charges: vec![],
+            taunted_by: None,
+            evading: false,
+            medpac_cooldown_until: 0,
+            medpac_used_in_combat: false,
+            adrenal_cooldown_until: 0,
+            adrenal_used_in_combat: false,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -1034,6 +1059,9 @@ pub enum Refusal {
     Silenced,
     /// Its user is in the air, and the ability needs them on the ground.
     NotGrounded,
+    /// A once-per-fight consumable (Medpac or Adrenal) has already been
+    /// used in this combat encounter.
+    CombatLockout,
 }
 
 /// The melee weapon a unit holds, for how it avoids an attack.
@@ -1235,6 +1263,11 @@ pub enum Event {
     Suspicious {
         who: EntityId,
         of: EntityId,
+    },
+    /// An enemy perceived a foe via proximity aggro.
+    Perceived {
+        who: EntityId,
+        target: EntityId,
     },
     /// No enemy is fighting the unit any more.
     LeftCombat {
@@ -1534,7 +1567,11 @@ impl World {
         let u = self.unit(unit)?;
         let def = self.ability(ability)?;
         let idx = slot(self, ability)?;
-        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
+        let pace = if def.flags.ignore_alacrity {
+            100
+        } else {
+            self.effective_pace(unit)
+        };
         // An ability with charges shows its recharge once none are left.
         if let Some((_, max, recharge)) = def.charges.filter(|c| c.1 > 1) {
             let (n, next) = self.charges_held(unit, idx);
@@ -1556,7 +1593,8 @@ impl World {
     /// length at the unit's alacrity, both in ms. `None` once it is over.
     pub fn gcd_of(&self, unit: EntityId) -> Option<(Ms, Ms)> {
         let u = self.unit(unit)?;
-        (u.gcd_until > self.now).then(|| (u.gcd_until, combat::gcd_at_pace(u.pace)))
+        let pace = self.effective_pace(unit);
+        (u.gcd_until > self.now).then(|| (u.gcd_until, combat::gcd_at_pace(pace)))
     }
 
     /// One tick: intents in the order given (the host's order in co-op),
@@ -1586,8 +1624,11 @@ impl World {
         let now = self.now;
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
-        for u in &mut self.units {
-            u.resource.advance_paced(now, u.pace);
+        for i in 0..self.units.len() {
+            let id = self.units[i].id;
+            let pace = self.effective_pace(id);
+            let u = &mut self.units[i];
+            u.resource.advance_paced(now, pace);
             if u.caster.activating.is_some() {
                 fired.extend(u.caster.advance(now));
             }
@@ -1732,6 +1773,8 @@ impl World {
         for (u, &eng) in self.units.iter_mut().zip(engaged.iter()) {
             if u.in_combat && !eng {
                 u.left_combat_at = now;
+                u.medpac_used_in_combat = false;
+                u.adrenal_used_in_combat = false;
                 left.push(u.id);
             }
             if !u.in_combat && eng {
@@ -2003,6 +2046,7 @@ impl World {
                     damage_type: zone.damage_type,
                     can_crit: zone.can_crit,
                     lifesteal: 0,
+                    threat_multiplier: 100,
                 });
             }
         }
@@ -2073,6 +2117,13 @@ impl World {
             shielded,
         } = resolve::resolve(strike, &attacker, &target, &mut self.rng)
         {
+            let taunted = self.unit(inst.source).and_then(|u| u.taunted_by);
+            let amount = match taunted {
+                Some((on, until)) if self.now < until && on != inst.target => {
+                    amount * (100 - TAUNT_DAMAGE_CUT) / 100
+                }
+                _ => amount,
+            };
             let amount =
                 self.aura_scaled_damage(inst.source, inst.target, amount, inst.attack, inst.damage_type);
             let amount = self.deflect(
@@ -2118,7 +2169,12 @@ impl World {
                 shielded,
                 absorbed,
             });
-            self.record_damage_threat(inst.source, inst.target, amount, 100);
+            self.record_damage_threat(
+                inst.source,
+                inst.target,
+                amount,
+                inst.threat_multiplier,
+            );
             self.leech(inst.source, inst.ability, amount, inst.lifesteal);
             if died {
                 self.falls(inst.target, inst.source);
@@ -2205,6 +2261,98 @@ impl World {
         i64::from(1_000 + self.aura_stat(by, aura::Stat::Threat)).max(0)
     }
 
+    /// Scrubs active combat state on `who` (threat, forced/taunt, active casts,
+    /// periodics, and temporary or all auras).
+    pub fn scrub_unit_combat_state(&mut self, who: EntityId, temporary_only: bool) {
+        self.periodics.retain(|p| p.target != who);
+        let mut removed = Vec::new();
+        self.auras.retain(|a| {
+            let drop = a.target == who
+                && (!temporary_only || a.def.duration < aura::PERMANENT);
+            if drop {
+                removed.push(a.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for a in removed {
+            if a.health_added != 0
+                && let Some(u) = self.unit_mut(who)
+            {
+                u.max_hp = (u.max_hp - a.health_added).max(1);
+                u.hp = u.hp.min(u.max_hp);
+            }
+            self.events.push(Event::AuraRemoved {
+                who,
+                aura: a.def.id,
+            });
+        }
+        if let Some(u) = self.unit_mut(who) {
+            u.target = None;
+            u.taunted_by = None;
+            u.caster.activating = None;
+            u.cast_origin = None;
+            u.cast_ground = None;
+            u.cast_pushed_ms = 0;
+            if let Some(b) = &mut u.brain {
+                b.threat.clear();
+                b.forced = None;
+                b.ready_at = 0;
+                b.last_attack_at = 0;
+                b.next_los_check = 0;
+                b.cached_los_target = None;
+                b.cached_los_blocked = false;
+                b.cached_flank_deg = None;
+            }
+        }
+    }
+
+    /// Resets a defeated unit back to its post for respawn.
+    pub fn reset_unit_for_respawn(&mut self, who: EntityId) {
+        self.scrub_unit_combat_state(who, false);
+        if let Some(u) = self.unit_mut(who) {
+            u.hp = u.max_hp;
+            u.blocking = false;
+            u.engaged_by_player = false;
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+                u.position = b.home;
+            } else {
+                u.position = [0, 0, 0];
+            }
+        }
+    }
+
+    fn apply_threat_change(&mut self, by: EntityId, target: Option<EntityId>, tc: ThreatChange) {
+        let apply_to = |brain: &mut ai::Brain| {
+            if let Some(entry) = brain.threat.iter_mut().find(|(id, _)| *id == by) {
+                entry.1 = (entry.1 * i64::from(1_000 + tc.share) / 1_000 + tc.flat).max(0);
+            } else if tc.flat > 0 {
+                brain.threat.push((by, tc.flat));
+            }
+        };
+        if let Some(t) = target
+            && t != by
+            && self.unit(t).is_some_and(|u| u.brain.is_some())
+        {
+            if let Some(u) = self.unit_mut(t)
+                && let Some(brain) = &mut u.brain
+            {
+                apply_to(brain);
+            }
+        } else {
+            for u in &mut self.units {
+                if u.alive()
+                    && let Some(brain) = &mut u.brain
+                {
+                    apply_to(brain);
+                }
+            }
+        }
+    }
+
     fn record_damage_threat(&mut self, by: EntityId, on: EntityId, amount: Centi, mult_pct: i32) {
         let aura = self.threat_per_mille(by);
         let threat = amount.max(0) * i64::from(mult_pct.max(0)) / 100 * aura / 1_000;
@@ -2223,8 +2371,8 @@ impl World {
         {
             brain.add_threat(by, threat);
         }
-        // Past the current target's threat but short of 110%: the enemy
-        // stays on its target, and the log says so.
+        // Past the current target's threat but short of 110% (melee) or 130% (ranged):
+        // the enemy stays on its target, and the log says so.
         let held = self.unit(on).and_then(|u| {
             let (b, current) = (u.brain.as_ref()?, u.target?);
             let of = |who: EntityId| {
@@ -2234,7 +2382,10 @@ impl World {
                     .map_or(0, |(_, t)| *t)
             };
             let (mine, theirs) = (of(by), of(current));
-            (current != by && mine > theirs && mine * 100 < theirs * 110)
+            let pct = self
+                .unit(by)
+                .map_or(110, |a| ai::threat_switch_pct(dist2(u.position, a.position)));
+            (current != by && mine > theirs && mine * 100 < theirs * pct)
                 .then_some((current, theirs, mine))
         });
         if let Some((current, held_threat, by_threat)) = held {
@@ -2565,6 +2716,18 @@ impl World {
         ability: AbilityId,
         target: Option<EntityId>,
     ) -> Result<(), Refusal> {
+        self.check_with_los(who, ability, target, None)
+    }
+
+    /// Same as [`World::check`], optionally reusing a precomputed line-of-sight
+    /// result for `(who, target)` to avoid repeated BVH raycasts per ability.
+    pub(crate) fn check_with_los(
+        &self,
+        who: EntityId,
+        ability: AbilityId,
+        target: Option<EntityId>,
+        los_blocked: Option<bool>,
+    ) -> Result<(), Refusal> {
         self.check_ready(who, ability)?;
         let u = self.unit(who).unwrap();
         let def = self.ability(ability).unwrap();
@@ -2583,7 +2746,9 @@ impl World {
             if !self.target_in_arc(u, t, def) {
                 return Err(Refusal::OutOfArc);
             }
-            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+            if def.flags.requires_line_of_sight
+                && los_blocked.unwrap_or_else(|| self.sight_blocked(who, t.id))
+            {
                 return Err(Refusal::NoLineOfSight);
             }
             return Ok(());
@@ -2624,7 +2789,9 @@ impl World {
             if t.id != who && !self.target_in_arc(u, t, def) {
                 return Err(Refusal::OutOfArc);
             }
-            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+            if def.flags.requires_line_of_sight
+                && los_blocked.unwrap_or_else(|| self.sight_blocked(who, t.id))
+            {
                 return Err(Refusal::NoLineOfSight);
             }
         }
@@ -2898,10 +3065,15 @@ impl World {
         if toggled_off {
             def.activation = None;
         }
+        let eff_pace = self.effective_pace(who);
         let u = self.unit_mut(who).unwrap();
         // Alacrity does not shorten an ability that ignores it
         // (`ablIgnoreAlacrity`: the 15 second rests, Force Barrier).
-        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
+        let pace = if def.flags.ignore_alacrity {
+            100
+        } else {
+            eff_pace
+        };
         // The cast first: its own check would see the cooldown as running.
         cast_until = None;
         if let Some(act) = def.activation {
@@ -3573,6 +3745,12 @@ impl World {
                     return;
                 }
             };
+        let now = self.now;
+        let taunted = self.unit(by).and_then(|u| u.taunted_by);
+        let amount = match taunted {
+            Some((on, until)) if now < until && on != t => amount * (100 - TAUNT_DAMAGE_CUT) / 100,
+            _ => amount,
+        };
         let scaled = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
         let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
         let (amount, absorbed) = self.soak(t, scaled, def.attack);
@@ -3621,7 +3799,9 @@ impl World {
             }
             _ => self.units[idx].damage_of(def),
         };
-        let forced = self.units[idx].brain.as_ref().and_then(|b| b.forced);
+        let forced = self.units[idx]
+            .taunted_by
+            .or_else(|| self.units[idx].brain.as_ref().and_then(|b| b.forced));
         Some((forced, amount))
     }
 
@@ -3830,10 +4010,14 @@ impl World {
                     damage_type: def.damage_type,
                     can_crit: def.can_crit,
                     lifesteal: 0,
+                    threat_multiplier: self.threat_multiplier_of(by, def),
                 });
             }
             self.apply_target_auras(by, t, def);
             return;
+        }
+        if let Some(tc) = def.threat_change {
+            self.apply_threat_change(by, (t != by).then_some(t), tc);
         }
         // A self-only ability that strikes nothing (a guard, a buff) leaves
         // its target alone.
@@ -3852,18 +4036,31 @@ impl World {
             self.apply_target_auras(by, t, def);
             return;
         }
+        if self.unit(t).is_some_and(|u| u.evading) {
+            self.events.push(Event::Resisted {
+                by,
+                on: t,
+                ability: def.id,
+            });
+            return;
+        }
         // Taunt forces the target onto the caster and raises threat to top.
         if def.taunt {
             let now = self.now;
+            let hold = if def.taunt_ms > 0 {
+                def.taunt_ms
+            } else {
+                TAUNT_MS
+            };
+            let d2 = match (self.unit(by), self.unit(t)) {
+                (Some(a), Some(b)) => dist2(a.position, b.position),
+                _ => 0,
+            };
             if let Some(tu) = self.unit_mut(t) {
-                tu.target = Some(by);
+                tu.taunted_by = Some((by, now + hold));
                 if let Some(brain) = &mut tu.brain {
-                    let hold = if def.taunt_ms > 0 {
-                        def.taunt_ms
-                    } else {
-                        TAUNT_MS
-                    };
-                    brain.taunt(by, now + hold);
+                    tu.target = Some(by);
+                    brain.taunt_at(by, now + hold, d2);
                 }
             }
             self.events.push(Event::Taunted {
@@ -4072,6 +4269,7 @@ impl World {
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
                 lifesteal,
+                threat_multiplier: self.threat_multiplier_of(by, def),
             });
         }
         if !died {
@@ -4093,6 +4291,13 @@ impl World {
                 ..Default::default()
             },
         );
+        self.scrub_unit_combat_state(who, true);
+        if let Some(u) = self.unit_mut(who) {
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+            }
+        }
         self.events.push(Event::Died { who });
     }
 
@@ -4994,6 +5199,7 @@ mod m1_tests {
                 damage_type: DamageType::Internal,
                 can_crit: true,
                 lifesteal: 0,
+                threat_multiplier: 100,
             });
             w.periodics.push(PeriodicInstance {
                 ability: instant_hit,
@@ -5008,6 +5214,7 @@ mod m1_tests {
                 damage_type: DamageType::Internal,
                 can_crit: false,
                 lifesteal: 0,
+                threat_multiplier: 100,
             });
             // Pre-populate unit hp slightly below max so HoTs actually heal and trigger `record_heal_threat`.
             w.units[(i * 2) as usize].hp = 9_000_000;

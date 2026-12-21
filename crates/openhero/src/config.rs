@@ -642,6 +642,8 @@ pub(crate) fn new_game(scripted: bool) -> Game {
         player_level: 1,
         player_xp: 0,
         player_xp_needed: 0,
+        player_rested_xp: 0,
+        player_is_resting: false,
         progress_toon: None,
         used_object: None,
         destroyed_objects: Default::default(),

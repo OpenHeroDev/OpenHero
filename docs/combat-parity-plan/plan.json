@@ -1228,7 +1228,7 @@
       "subsystem": "classes_and_resources",
       "title": "Implement Combat Style Switching, Second Style Unlock, and Loadout Persistence",
       "description": "Key Armory::player by advanced class ID, allow cross-faction combat styles in HUD Combat Styles tab, fix cmdCommitDiscipline indexing, and implement Second Combat Style unlocking and multi-slot Loadout commands/persistence.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1281,7 +1281,7 @@
       "subsystem": "stats_and_math",
       "title": "Implement Stims, Adrenals, Relics, Tacticals, and Medpac Lockouts",
       "description": "Add 8-hour persistent Stims, 15s burst Adrenals, once-per-fight 90s Medpac lockouts with level scaling, proc/click Relics with internal cooldowns, and Tactical/Legendary Implant effects.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1332,7 +1332,7 @@
       "subsystem": "ai_and_threat",
       "title": "Implement pkg.aggro Radii, Chain Pulls, Stealth Scaling, and Level Aggro",
       "description": "Decode true pkg.aggro.npc.* radii and bring-a-friend bounds, implement proximity chain pulls across independent spawners, add level-difference aggro scaling, facing/On Perceive checks, and stealth-level vs detection scaling.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1385,7 +1385,7 @@
       "subsystem": "ai_and_threat",
       "title": "Fix 110%/130% Threat Thresholds, Taunts, Heal Threat, and Threat Drops",
       "description": "Enforce 110% melee (<=4.0m) and 130% ranged (>4.0m) threat switch and taunt formulas, apply ACTION_THREAT and Stat::Threat/tank_stance to damage/heal/periodic/deflect threat, apply TAUNT_DAMAGE_CUT to PvP players and ticks, and add threat-drop deeds.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -1447,7 +1447,7 @@
       "subsystem": "ai_and_threat",
       "title": "Fix NPC Ability Weighting, Target HP Thresholds, and Pathing/Healing",
       "description": "Restore Entry::chance_weight (1..=250) weighted selection, check AIHealthThreshold against target HP for executes, filter by active_during_attack_waves and required_toughness, add friendly ally-heal AI scans, and wire LoS/nav checks in AI pursuit.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1499,7 +1499,7 @@
       "subsystem": "ai_and_threat",
       "title": "Implement Evade Immunity, Anchor Preservation, and Combat Reset Scrubbing",
       "description": "Grant Evade damage immunity during leashed return walks, preserve patrol anchor/pull origin instead of overwriting brain.home per waypoint, and scrub brain.threat, brain.forced, ready_at, active casts, auras, and periodic effects on leash and respawn.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -1549,7 +1549,7 @@
       "subsystem": "ai_and_threat",
       "title": "Implement Encounter Waves, Dynamic Event Spawners, and Hydra Combat Triggers",
       "description": "Wire encounter max_alive caps, encounter band filtering, attack wave orchestration, Reset Encounter, is_event_content scheduler gating, and On Survive Combat / On Damaged / On Encounter Reset / On Arrive / On Depart Hydra triggers.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -1596,7 +1596,7 @@
       "subsystem": "ai_and_threat",
       "title": "Implement Area Loot, Group Loot/XP, Corpse Despawn, and Pop Combat Squads",
       "description": "Add area loot aggregation, timed despawn for abandoned corpses, Need/Greed/Pass/Master Looter rolls, group XP and rested XP modifiers, and wire PopBehavior::CombatSquad/Quester/PvpStandin outside fleet crowd chatter.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -3270,7 +3270,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-D12",
@@ -3329,7 +3329,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 274,
       "swtor_rule": "NPC defense, resist, armor, and crit scale with NPC type and level while `cbtShieldPerLevel` holds shield tiers",
-      "openhero_behavior": "`armory.rs` copies `tables.shield.first()` `melee_chance` and `force_chance` (`5%`) into `unit.stats.defence` and `unit.stats.resist`, leaving `crit: 50`, `surge: 500`, `accuracy: 1000`, and `shield: 0` static. `arm_area_enemies` (`3135`) and `arm_foes` (`3810`) assign `unit.stats.armour = spec.fight.armour` (or `fight.armour`) from `NPC_ARMOUR_WEIGHT` (`Medium`, quality `3`), whereas `spawn_enemy` (`2867–2886`) never assigns armor and leaves `unit.stats.armour` at `0` from `Unit::new`.",
+      "openhero_behavior": "`armory.rs` copies `tables.shield.first()` `melee_chance` and `force_chance` (`5%`) into `unit.stats.defence` and `unit.stats.resist`, leaving `crit: 50`, `surge: 500`, `accuracy: 1000`, and `shield: 0` static. `arm_area_enemies` (`3135`) and `arm_foes` (`3810`) assign `unit.stats.armour = spec.fight.armour` (or `fight.armour`) from `NPC_ARMOUR_WEIGHT` (`Medium`, quality `3`), whereas `spawn_enemy` (`2867\u20132886`) never assigns armor and leaves `unit.stats.armour` at `0` from `Unit::new`.",
       "impact": "Bosses lack `10%` PvE defense, shielded NPCs never shield, area/armory enemies share medium armor, and dynamically spawned enemies have `0` armor",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -3521,7 +3521,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M06",
@@ -3543,7 +3543,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M07",
@@ -3552,7 +3552,7 @@
       "title": "Tactical Items and Legendary Implants",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 287,
-      "swtor_rule": "Level 75–80 tactical slot (`EQUIP_SLOT_TACTICAL`, slot `15` in `getsPlayerEquipmentSlotInfo`) and Legendary Implant set-bonus passive effects are not read or evaluated in combat.",
+      "swtor_rule": "Level 75\u201380 tactical slot (`EQUIP_SLOT_TACTICAL`, slot `15` in `getsPlayerEquipmentSlotInfo`) and Legendary Implant set-bonus passive effects are not read or evaluated in combat.",
       "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-STATS-AND-MATH.md line 287).",
       "impact": "Missing feature in stats and math.",
       "verified_swtor_rule": true,
@@ -3562,7 +3562,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "SM-M08",
@@ -3857,7 +3857,7 @@
       "title": "Exact Player Base Health Curve and Class/Discipline Endurance Multipliers `[UNVERIFIED]`",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-STATS-AND-MATH.md",
       "source_line": 305,
-      "swtor_rule": "Exact server base health values at levels `1..80` (excluding `39,695` measured at level 75) and per-discipline tank Endurance bonuses (`+3%`–`+5%`) are unverified.",
+      "swtor_rule": "Exact server base health values at levels `1..80` (excluding `39,695` measured at level 75) and per-discipline tank Endurance bonuses (`+3%`\u2013`+5%`) are unverified.",
       "openhero_behavior": "Open uncertainty requiring retail/archive verification (COMBAT-AUDIT-STATS-AND-MATH.md line 305).",
       "impact": "Requires SSD2 archive or retail capture verification.",
       "verified_swtor_rule": false,
@@ -4150,7 +4150,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 130,
       "swtor_rule": "Knockbacks use impulse physics, grant `200` to `400` Resolve, and respect white-bar Resolve immunity (`M1`).",
-      "openhero_behavior": "Resolved in WP-2.8. A knockback is a ballistic throw: the record's momentum gives a launch speed and its pitch an angle, under the client's free-fall gravity of 25 m/s². The flight time follows from the same arc. The launch speed for each point of momentum is an estimate, set so Force Push throws 12 m, because the server computes the path. Knockbacks in records that act at once (Force Wave, Overload, Cover Pulse, Quick Shot) now happen, as hidden auras so rank, Resolve, cover and immunity rules apply, and a rank check on the way to a record stays with it.",
+      "openhero_behavior": "Resolved in WP-2.8. A knockback is a ballistic throw: the record's momentum gives a launch speed and its pitch an angle, under the client's free-fall gravity of 25 m/s\u00b2. The flight time follows from the same arc. The launch speed for each point of momentum is an estimate, set so Force Push throws 12 m, because the server computes the path. Knockbacks in records that act at once (Force Wave, Overload, Cover Pulse, Quick Shot) now happen, as hidden auras so rank, Resolve, cover and immunity rules apply, and a rank check on the way to a record stays with it.",
       "impact": "See audit row.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4264,7 +4264,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D13",
@@ -4478,7 +4478,7 @@
       "work_package_ids": [
         "WP-3.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-M06",
@@ -5065,7 +5065,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D14",
@@ -5089,7 +5089,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D15",
@@ -5114,7 +5114,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D16",
@@ -5137,7 +5137,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D17",
@@ -5160,7 +5160,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D18",
@@ -5383,7 +5383,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M08",
@@ -5402,7 +5402,7 @@
       "work_package_ids": [
         "WP-3.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-U01",
@@ -5501,7 +5501,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D02",
@@ -5524,7 +5524,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D03",
@@ -5545,7 +5545,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D04",
@@ -5568,7 +5568,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D05",
@@ -5591,7 +5591,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D06",
@@ -5614,7 +5614,7 @@
       "work_package_ids": [
         "WP-4.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D07",
@@ -5640,7 +5640,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D08",
@@ -5687,7 +5687,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D10",
@@ -5710,7 +5710,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D11",
@@ -5736,7 +5736,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D12",
@@ -5759,7 +5759,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D13",
@@ -5783,7 +5783,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D14",
@@ -5806,7 +5806,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D15",
@@ -5829,7 +5829,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D16",
@@ -5876,7 +5876,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D18",
@@ -5899,7 +5899,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D19",
@@ -5921,7 +5921,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D20",
@@ -5943,7 +5943,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D21",
@@ -5967,7 +5967,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D22",
@@ -5990,7 +5990,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D23",
@@ -6013,7 +6013,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D24",
@@ -6036,7 +6036,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D25",
@@ -6059,7 +6059,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D26",
@@ -6082,7 +6082,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D27",
@@ -6106,7 +6106,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D28",
@@ -6131,7 +6131,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-D29",
@@ -6155,7 +6155,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M01",
@@ -6180,7 +6180,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M02",
@@ -6203,7 +6203,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M03",
@@ -6222,7 +6222,7 @@
       "work_package_ids": [
         "WP-4.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M04",
@@ -6244,7 +6244,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M05",
@@ -6265,7 +6265,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M06",
@@ -6287,7 +6287,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M07",
@@ -6309,7 +6309,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M08",
@@ -6330,7 +6330,7 @@
       "work_package_ids": [
         "WP-4.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M09",
@@ -6351,7 +6351,7 @@
       "work_package_ids": [
         "WP-4.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M10",
@@ -6372,7 +6372,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M11",
@@ -6391,7 +6391,7 @@
       "work_package_ids": [
         "WP-4.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M12",
@@ -6413,7 +6413,7 @@
       "work_package_ids": [
         "WP-4.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M13",
@@ -6434,7 +6434,7 @@
       "work_package_ids": [
         "WP-4.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M14",
@@ -6455,7 +6455,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M15",
@@ -6476,7 +6476,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-M16",
@@ -6497,7 +6497,7 @@
       "work_package_ids": [
         "WP-4.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AI-U01",
@@ -6701,7 +6701,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 199,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 199.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (`flash_feed`, lines 116–120 and 237–241). `player_resource_style` maps `Resource::Energy => 2.0` and `Resource::Focus => 3.0`, whereas `crates/flash_hud/src/hsl_enums.rs` and `ui-hud-as2-spec.json` define `2` as `ENERGY_STYLE_FOCUS`, `3` as `ENERGY_STYLE_RAGE`, and `4` as `ENERGY_STYLE_ENERGY`. In addition, the target unit frame in `flash_feed` hardcodes `resource_style` to `2.0` regardless of target archetype, whereas SWTOR matches each unit's resource type (and `5..9` for Heat and Trooper Ammo variants).",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (`flash_feed`, lines 116\u2013120 and 237\u2013241). `player_resource_style` maps `Resource::Energy => 2.0` and `Resource::Focus => 3.0`, whereas `crates/flash_hud/src/hsl_enums.rs` and `ui-hud-as2-spec.json` define `2` as `ENERGY_STYLE_FOCUS`, `3` as `ENERGY_STYLE_RAGE`, and `4` as `ENERGY_STYLE_ENERGY`. In addition, the target unit frame in `flash_feed` hardcodes `resource_style` to `2.0` regardless of target archetype, whereas SWTOR matches each unit's resource type (and `5..9` for Heat and Trooper Ammo variants).",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6726,7 +6726,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 200,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 200.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` and `crates/openhero/src/flash/sync.rs` (lines 341–349). Quickslot construction sets `cooldown_charge = 0.0`, `range_min = 0.0`, `is_passive = false`, `is_modal = false`, `is_auto_cast = false`, `isInUse = false`, `timerChargeID = 0.0`, `quantity = 0.0`, `maxQuantity = 0.0`, `rank = 1.0`, and `isAutoCastOn = false`. In addition, `BarCache` passes fixed `sim::GCD` rather than alacrity-scaled global cooldown duration, and `getsAbilityGlobalCooldownDuration` and `getsAbilityCooldownChargeDuration` return static or zeroed charge values. Minimum ability ranges, including the `10 m` minimum distance on Sniper Ambush and Force Leap abilities, cannot trigger minimum-range quickslot tinting while `range_min` is forced to `0.0`.",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` and `crates/openhero/src/flash/sync.rs` (lines 341\u2013349). Quickslot construction sets `cooldown_charge = 0.0`, `range_min = 0.0`, `is_passive = false`, `is_modal = false`, `is_auto_cast = false`, `isInUse = false`, `timerChargeID = 0.0`, `quantity = 0.0`, `maxQuantity = 0.0`, `rank = 1.0`, and `isAutoCastOn = false`. In addition, `BarCache` passes fixed `sim::GCD` rather than alacrity-scaled global cooldown duration, and `getsAbilityGlobalCooldownDuration` and `getsAbilityCooldownChargeDuration` return static or zeroed charge values. Minimum ability ranges, including the `10 m` minimum distance on Sniper Ambush and Force Leap abilities, cannot trigger minimum-range quickslot tinting while `range_min` is forced to `0.0`.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6774,7 +6774,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 202,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 202.",
-      "openhero_behavior": "in `crates/openhero/src/flash/death_window.rs` and `crates/openhero/src/hud_bridge.rs` (`build_hud`, lines 763–767). Both `show_death_window` (`MEDCENTER` and `HERE` flags) and Bevy fallback `hud::Defeat` advertise both revive choices unconditionally as `enabled = true`, ignoring `sim::defeat::Defeat::wait` (`RETURN_MS = 5000`), field-revive cooldowns, Medical Probe charges, and escalation lockouts present in `bwaui_deathwindow.gfx`.",
+      "openhero_behavior": "in `crates/openhero/src/flash/death_window.rs` and `crates/openhero/src/hud_bridge.rs` (`build_hud`, lines 763\u2013767). Both `show_death_window` (`MEDCENTER` and `HERE` flags) and Bevy fallback `hud::Defeat` advertise both revive choices unconditionally as `enabled = true`, ignoring `sim::defeat::Defeat::wait` (`RETURN_MS = 5000`), field-revive cooldowns, Medical Probe charges, and escalation lockouts present in `bwaui_deathwindow.gfx`.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6799,7 +6799,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 203,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 203.",
-      "openhero_behavior": "in `crates/openhero/src/combat_input.rs` (lines 1322, 1351, 3478) and `crates/openhero/src/hud_bridge.rs` (lines 695–701). `Event::Refused` maps into quickslot coloring (`hud::SlotState::Cooling`, `Unaffordable`, `OutOfRange`, `Gcd`) on the Bevy HUD and appends the formatted refusal reason to `g.log` (`hud::Model::log`). Because `g.log` belongs to `Kind::Combat` and is hidden when `g.flash_hud` is active, Flash HUD users receive neither SWTOR's red center-screen refusal banner nor a refusal audio cue.",
+      "openhero_behavior": "in `crates/openhero/src/combat_input.rs` (lines 1322, 1351, 3478) and `crates/openhero/src/hud_bridge.rs` (lines 695\u2013701). `Event::Refused` maps into quickslot coloring (`hud::SlotState::Cooling`, `Unaffordable`, `OutOfRange`, `Gcd`) on the Bevy HUD and appends the formatted refusal reason to `g.log` (`hud::Model::log`). Because `g.log` belongs to `Kind::Combat` and is hidden when `g.flash_hud` is active, Flash HUD users receive neither SWTOR's red center-screen refusal banner nor a refusal audio cue.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6871,7 +6871,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 206,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 206.",
-      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (lines 253–259) and `crates/openhero/src/flash/sync.rs`. Hostile NPCs populate the subtitle string `\"Enemy\"` while friendly NPCs leave the class string empty rather than displaying species, archetype, or vendor/trainer titles.",
+      "openhero_behavior": "in `crates/openhero/src/hud_bridge.rs` (lines 253\u2013259) and `crates/openhero/src/flash/sync.rs`. Hostile NPCs populate the subtitle string `\"Enemy\"` while friendly NPCs leave the class string empty rather than displaying species, archetype, or vendor/trainer titles.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -6946,7 +6946,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-UI-ANIMATION-AUDIO.md",
       "source_line": 209,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-UI-ANIMATION-AUDIO.md line 209.",
-      "openhero_behavior": "in `crates/openhero/src/armory.rs` (`play_fx_sounds` and `play_combat_sounds`) and `crates/viewer_bodies/src/fx/graph.rs` (lines 2517–2520). `FxSoundQueue` truncates queued events above `64` in FIFO order, and Bevy sound spawning caps total concurrent playback at `MOST_SOUNDS = 24` without priority classes (player weapon vs distant NPC foley) or dynamic Wwise voice-stealing priorities.",
+      "openhero_behavior": "in `crates/openhero/src/armory.rs` (`play_fx_sounds` and `play_combat_sounds`) and `crates/viewer_bodies/src/fx/graph.rs` (lines 2517\u20132520). `FxSoundQueue` truncates queued events above `64` in FIFO order, and Bevy sound spawning caps total concurrent playback at `MOST_SOUNDS = 24` without priority classes (player weapon vs distant NPC foley) or dynamic Wwise voice-stealing priorities.",
       "impact": "Divergence in ui animation audio.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,

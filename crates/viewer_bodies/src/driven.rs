@@ -581,6 +581,15 @@ pub fn target_action(
     })
 }
 
+/// Whether a target reaction name is a defensive block, parry, deflect, or dodge.
+fn is_defensive_reaction(action: &str) -> bool {
+    let lower = action.to_ascii_lowercase();
+    lower.contains("block")
+        || lower.contains("deflect")
+        || lower.contains("parry")
+        || lower.contains("dodge")
+}
+
 /// Asks a target's body to play a script's target action.
 pub fn push_target_action(action: TargetAction) {
     TARGET_ACTIONS.lock().unwrap().push(action);
@@ -1279,6 +1288,17 @@ mod tests {
     }
 
     #[test]
+    fn defensive_reaction_matches_block_deflect_parry_and_dodge() {
+        assert!(is_defensive_reaction("Block"));
+        assert!(is_defensive_reaction("Deflect"));
+        assert!(is_defensive_reaction("Parry"));
+        assert!(is_defensive_reaction("Dodge"));
+        assert!(is_defensive_reaction("OverlayBlock"));
+        assert!(!is_defensive_reaction("OverlayDamage"));
+        assert!(!is_defensive_reaction("KillBlow"));
+    }
+
+    #[test]
     fn a_weapons_kind_comes_from_its_model_name() {
         let kind = |p: &str, slot: &str| weapon_from_model(p, slot);
         assert_eq!(
@@ -1724,6 +1744,9 @@ impl Driven {
             cache.borrow_mut().insert(name, length);
         }
         let known = |name: &str| cache.borrow().get(name).copied().flatten();
+        if self.id == viewer::PLAYER.0 && matches!(ask, Ask::Ability(_) | Ask::Use(_)) {
+            self.overlay = None;
+        }
         self.driver.request(request, &self.sets, &known);
         // The effects of an ability's appearance wait for its animation.
         match ask {
@@ -1820,6 +1843,9 @@ impl Driven {
         // The draw clip's length, for a body that is not yet in combat.
         let bank = std::cell::RefCell::new(bank);
         let known = |n: &str| bank.borrow_mut().length(install, &folder, &skeleton, n);
+        if self.id == viewer::PLAYER.0 {
+            self.overlay = None;
+        }
         self.driver
             .request(Request::Action(clip), &self.sets, &known);
         crate::fx::caster_action_started(play::EntityId(self.id), ability);
@@ -1938,6 +1964,9 @@ impl Driven {
         let clip = script_clip(&choice, name.clone(), length, self.sets.creature, self.activating);
         let bank = std::cell::RefCell::new(bank);
         let known = |n: &str| bank.borrow_mut().length(install, &folder, &skeleton, n);
+        if self.id == viewer::PLAYER.0 {
+            self.overlay = None;
+        }
         self.driver.request(Request::Action(clip), &self.sets, &known);
         if driver_log_enabled() {
             eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
@@ -2029,6 +2058,14 @@ impl Driven {
         set: &AnimationSet,
     ) -> Option<String> {
         if self.driver.dead() {
+            return None;
+        }
+        if self.id == viewer::PLAYER.0
+            && is_defensive_reaction(&action.action)
+            && (self.driver.swinging()
+                || self.activating
+                || crate::fx::caster_action_playing(play::EntityId(self.id)))
+        {
             return None;
         }
         let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
@@ -2323,6 +2360,9 @@ impl Driven {
         // An overlay lays its turns over the pose; a whole-pose overlay clip
         // blends over the upper body. It fades in and out over 0.1 s
         // (OpenHero's own blend, inferred).
+        if self.id == viewer::PLAYER.0 && (self.driver.swinging() || self.activating) {
+            self.overlay = None;
+        }
         if let Some((clip, time, length)) = &self.overlay
             && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, clip)
         {

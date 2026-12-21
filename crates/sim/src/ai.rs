@@ -7,14 +7,33 @@
 //! to striking distance, use the first ability in its list that is ready.
 //! Wander too far from home and it gives up, walks back and heals.
 
-use crate::{World, dist2, isqrt};
+use crate::{Sight, World, dist2, isqrt};
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::Ms;
 
 /// SWTOR leash distance from spawn in centimetres (4.0 world units = 40 m).
 pub const SWTOR_LEASH_CM: i32 = 4_000;
+/// Melee threat threshold boundary in centimetres (4.0 m: 110% inside, 130% beyond).
+pub const MELEE_THREAT_RANGE_CM: i32 = 400;
 /// First-response delay on a fresh pull so the NPC turns and draws before casting.
 pub const SWTOR_PULL_DELAY_MS: Ms = 750;
+/// Minimum centre-to-centre spacing between living AI units (1.1 m).
+pub const NPC_SEPARATION_CM: i32 = 110;
+/// Soft lookahead radius for steering around a blocking AI peer (1.6 m).
+const NPC_AVOID_CM: i32 = 160;
+/// Minimum gap between two SWTOR enemies firing on the same target.
+const PEER_ATTACK_SPACING_MS: Ms = 250;
+/// Interval between line-of-sight and flank raycasts per engaged NPC (4 Hz).
+const LOS_CACHE_MS: Ms = 250;
+
+/// Returns SWTOR's threat switch / taunt percentage (`110` within 4.0 m, `130` beyond).
+pub fn threat_switch_pct(dist2_cm: i64) -> i64 {
+    if dist2_cm <= i64::from(MELEE_THREAT_RANGE_CM).pow(2) {
+        110
+    } else {
+        130
+    }
+}
 
 /// Traversal style for an NPC patrol route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,19 +146,29 @@ pub struct Brain {
     pub home: [i32; 3],
     /// Notices foes within this many centimetres.
     pub aggro: i32,
+    /// Proximity bring-a-friend radius in centimetres (`0` disables BAF).
+    pub friend_aggro: i32,
     /// Gives up beyond this many centimetres from home.
     pub leash: i32,
     /// In priority order: the first that can be used, is.
     pub abilities: Vec<AbilityId>,
-    /// Each ability's chance to be used when it is ready, in percent, in the
-    /// same order (the package's `ablAbilityDataAIChanceToUse`). An ability
-    /// past the end of this list, or at 100 or more, is always used.
+    /// Each ability's selection weight (`1..=250`), in the same order
+    /// (the package's `ablAbilityDataAIChanceToUse`). An ability with `0`
+    /// is never used; missing entries default to `100`.
     pub chances: Vec<u32>,
+    /// Each ability's priority tier (`ablAbilityDataPriority`), in the same order.
+    pub priorities: Vec<i64>,
     /// Each ability's health threshold, in the same order (the package's
     /// `ablAbilityDataAIHealthThreshold`). 0, or past the end of this list,
-    /// means the ability has none. Otherwise the ability waits until the
-    /// unit's health is at or below this percentage.
+    /// means the ability has none.
     pub thresholds: Vec<u32>,
+    /// Whether `thresholds[i]` is evaluated against the target's HP
+    /// (`true` for execute strikes) rather than the caster's HP.
+    pub target_thresholds: Vec<bool>,
+    /// Attack waves during which each ability is active (`ablAbilityDataActiveDuringAttackWaves`).
+    pub attack_waves: Vec<Vec<i64>>,
+    /// Current encounter attack wave (`None` when not in a wave).
+    pub active_wave: Option<i64>,
     /// Closes to within this many centimetres before attacking.
     pub reach: i32,
     /// Delay in milliseconds after acquiring a fresh target before casting.
@@ -166,6 +195,18 @@ pub struct Brain {
     /// that foe reached the suspicion threshold but not the threshold that
     /// gives the foe away. It stops and watches that foe.
     pub suspect: Option<EntityId>,
+    /// Position where this NPC entered combat (used as leash origin for patrols).
+    pub pull_anchor: Option<[i32; 3]>,
+    /// Timestamp when this NPC last fired an attack (used to desync group attacks).
+    pub last_attack_at: Ms,
+    /// Next timestamp when this NPC refreshes its LoS / flank raycast.
+    pub next_los_check: Ms,
+    /// Target of the cached LoS / flank check.
+    pub cached_los_target: Option<EntityId>,
+    /// Cached `sight_blocked(self, target)` result.
+    pub cached_los_blocked: bool,
+    /// Cached lateral flank angle (degrees) when direct LoS is blocked.
+    pub cached_flank_deg: Option<i16>,
 }
 
 impl Brain {
@@ -173,10 +214,15 @@ impl Brain {
         Brain {
             home,
             aggro: 1_200,
+            friend_aggro: 0,
             leash: 3_000,
             abilities,
             chances: vec![],
+            priorities: vec![],
             thresholds: vec![],
+            target_thresholds: vec![],
+            attack_waves: vec![],
+            active_wave: None,
             reach,
             pull_delay_ms: 0,
             aggro_group: None,
@@ -187,6 +233,12 @@ impl Brain {
             non_lethal_floor_pct: None,
             next_detect: 0,
             suspect: None,
+            pull_anchor: None,
+            last_attack_at: 0,
+            next_los_check: 0,
+            cached_los_target: None,
+            cached_los_blocked: false,
+            cached_flank_deg: None,
         }
     }
 
@@ -202,10 +254,15 @@ impl Brain {
         Brain {
             home,
             aggro,
+            friend_aggro: 0,
             leash: SWTOR_LEASH_CM,
             abilities,
             chances: vec![],
+            priorities: vec![],
             thresholds: vec![],
+            target_thresholds: vec![],
+            attack_waves: vec![],
+            active_wave: None,
             reach,
             pull_delay_ms: SWTOR_PULL_DELAY_MS,
             aggro_group,
@@ -216,6 +273,12 @@ impl Brain {
             non_lethal_floor_pct: None,
             next_detect: 0,
             suspect: None,
+            pull_anchor: None,
+            last_attack_at: 0,
+            next_los_check: 0,
+            cached_los_target: None,
+            cached_los_blocked: false,
+            cached_flank_deg: None,
         }
     }
 
@@ -231,12 +294,14 @@ impl Brain {
         }
     }
 
-    /// Raises `source` to 110% of the highest threat on the table (minimum
-    /// 100) and makes this unit attack it until `until`.
-    pub fn taunt(&mut self, source: EntityId, until: Ms) {
+    /// Raises `source` to 110% (melee <= 4.0 m) or 130% (ranged > 4.0 m) of
+    /// the highest threat on the table (minimum 100) and forces this unit
+    /// to attack it until `until`.
+    pub fn taunt_at(&mut self, source: EntityId, until: Ms, dist2_cm: i64) {
         self.forced = Some((source, until));
         let top = self.threat.iter().map(|(_, t)| *t).max().unwrap_or(0);
-        let target_threat = (top * 110 / 100).max(100);
+        let pct = threat_switch_pct(dist2_cm);
+        let target_threat = (top * pct / 100).max(100);
         if let Some(entry) = self.threat.iter_mut().find(|(id, _)| *id == source) {
             entry.1 = entry.1.max(target_threat);
         } else {
@@ -244,12 +309,19 @@ impl Brain {
         }
     }
 
+    /// Raises `source` to 110% of the highest threat on the table (minimum
+    /// 100) and makes this unit attack it until `until`.
+    pub fn taunt(&mut self, source: EntityId, until: Ms) {
+        self.taunt_at(source, until, 0);
+    }
+
     /// Returns the highest-threat living, leashed target if it beats `current`
-    /// by SWTOR's `110%` aggro switch threshold.
-    pub fn highest_threat_target(
+    /// by the caller-supplied distance-aware switch percentage (`110` or `130`).
+    pub fn highest_threat_target_at(
         &self,
         current: Option<EntityId>,
         valid: impl Fn(EntityId) -> bool,
+        switch_pct: impl Fn(EntityId) -> i64,
     ) -> Option<EntityId> {
         let cur_threat = current
             .and_then(|c| self.threat.iter().find(|(id, _)| *id == c).map(|(_, t)| *t))
@@ -267,11 +339,21 @@ impl Brain {
         if let Some(cur) = current
             && valid(cur)
             && top_id != cur
-            && top_t * 100 < cur_threat * 110
+            && top_t * 100 < cur_threat * switch_pct(top_id)
         {
             return Some(cur);
         }
         Some(top_id)
+    }
+
+    /// Returns the highest-threat living, leashed target if it beats `current`
+    /// by SWTOR's `110%` aggro switch threshold.
+    pub fn highest_threat_target(
+        &self,
+        current: Option<EntityId>,
+        valid: impl Fn(EntityId) -> bool,
+    ) -> Option<EntityId> {
+        self.highest_threat_target_at(current, valid, |_| 110)
     }
 }
 
@@ -312,7 +394,7 @@ impl AggroGrid {
             self.next.clear();
             return false;
         }
-        let cell_size = max_aggro.clamp(1_000, 10_000);
+        let cell_size = (max_aggro * 3 / 2).clamp(1_000, 10_000);
         self.cell_size = cell_size;
         // Pad search radius only when opposing AI units can move earlier in the same `ai::act` pass.
         self.max_ai_step = if has_friendly_brain && has_hostile_brain {
@@ -359,6 +441,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let (
         id,
         position,
+        my_level,
+        my_facing,
+        evading,
         hp,
         max_hp,
         current_target,
@@ -368,6 +453,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         home,
         leash,
         aggro,
+        friend_aggro,
         pull_delay_ms,
         aggro_group,
         mut ready_at,
@@ -384,15 +470,19 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         (
             me.id,
             me.position,
+            me.level,
+            me.facing_deg,
+            me.evading,
             me.hp,
             me.max_hp,
             me.target,
             me.alignment,
             w.speed_of(me.id),
             me.caster.activating.is_some(),
-            b.home,
+            b.pull_anchor.unwrap_or(b.home),
             b.leash,
             b.aggro,
+            b.friend_aggro,
             b.pull_delay_ms,
             b.aggro_group,
             b.ready_at,
@@ -416,20 +506,33 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         w.unit(tid)
             .is_some_and(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
     };
-    // A taunt holds the unit on its taunter while it lasts.
-    let forced = w.units[idx]
-        .brain
-        .as_ref()
-        .and_then(|b| b.forced)
-        .filter(|&(by, until)| now < until && is_valid_foe(by))
-        .map(|(by, _)| by);
-    let keep = forced.or_else(|| {
+    // A taunt holds the unit on its taunter while it lasts (unless evading).
+    let forced = if evading {
+        None
+    } else {
         w.units[idx]
             .brain
             .as_ref()
-            .and_then(|b| b.highest_threat_target(current_target, is_valid_foe))
-            .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
-    });
+            .and_then(|b| b.forced)
+            .filter(|&(by, until)| now < until && is_valid_foe(by))
+            .map(|(by, _)| by)
+    };
+    let keep = if evading {
+        None
+    } else {
+        forced.or_else(|| {
+            w.units[idx]
+                .brain
+                .as_ref()
+                .and_then(|b| {
+                    b.highest_threat_target_at(current_target, is_valid_foe, |tid| {
+                        w.unit(tid)
+                            .map_or(110, |u| threat_switch_pct(dist2(position, u.position)))
+                    })
+                })
+                .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
+        })
+    };
     // A switch from one living foe to another is the threat table's (or a
     // taunt's) doing: it is reported with both foes' threat.
     if let (Some(from), Some(to)) = (current_target, keep)
@@ -454,14 +557,14 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         w.events.push(event);
     }
     let target = keep.or_else(|| {
-        if aggro <= 0 {
+        if evading || aggro <= 0 {
             return None;
         }
         if let Some(grid) = grid
             && grid.cell_size > 0
         {
             let cell_size = grid.cell_size;
-            let search_dist = i64::from(aggro) + i64::from(grid.max_ai_step);
+            let search_dist = i64::from(aggro) * 3 / 2 + i64::from(grid.max_ai_step);
             let r_cells = ((search_dist + i64::from(cell_size) - 1) / i64::from(cell_size)) as i32;
             let side = i64::from(r_cells) * 2 + 1;
             if side * side <= (w.units.len() as i64).max(64) {
@@ -479,10 +582,22 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             let u = &w.units[cur as usize];
                             if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
                                 let d = dist2(u.position, position);
-                                if d <= aggro_sq
-                                    && (!u.stealthed
-                                        || detect_due && w.detects(&w.units[idx], u, d))
-                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
+                                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                                let in_range = if !u.stealthed {
+                                    let r = i64::from(perception_aggro_cm(
+                                        scaled,
+                                        my_facing,
+                                        position,
+                                        u.position,
+                                    ));
+                                    d <= r * r
+                                } else {
+                                    let r = i64::from(scaled);
+                                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
+                                };
+                                if in_range
+                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid))
+                                {
                                     best = Some((d, u.id));
                                 }
                             }
@@ -498,8 +613,19 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
             .map(|u| (dist2(u.position, position), u))
             .filter(|&(d, u)| {
-                d <= aggro_sq
-                    && (!u.stealthed || detect_due && w.detects(&w.units[idx], u, d))
+                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                if !u.stealthed {
+                    let r = i64::from(perception_aggro_cm(
+                        scaled,
+                        my_facing,
+                        position,
+                        u.position,
+                    ));
+                    d <= r * r
+                } else {
+                    let r = i64::from(scaled);
+                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
+                }
             })
             .min_by_key(|&(d, u)| (d, u.id))
             .map(|(_, u)| u.id)
@@ -508,50 +634,60 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         // Nothing to fight: clear threat, go home, and heal on disengage/arrival.
         // A target still alive that it lets go of is past its leash.
         let gave_up = current_target.is_some_and(|t| w.unit(t).is_some_and(|u| u.alive()));
-        let u = &mut w.units[idx];
-        u.target = None;
-        u.engaged_by_player = false;
-        let hp = u.hp;
-        if let Some(b) = &mut u.brain {
-            b.ready_at = 0;
-            b.threat.clear();
-        }
+        let was_engaged = gave_up || evading;
         if gave_up {
+            w.scrub_unit_combat_state(id, true);
+            w.units[idx].engaged_by_player = false;
+            w.units[idx].evading = true;
             w.events.push(crate::Event::Leashed {
                 who: id,
                 hp,
                 max_hp,
             });
+        } else {
+            let u = &mut w.units[idx];
+            u.target = None;
+            u.engaged_by_player = false;
+            if let Some(b) = &mut u.brain {
+                b.ready_at = 0;
+                b.threat.clear();
+            }
         }
         // A suspicious unit stops where it is and turns to watch the
         // stealthed foe it half noticed ([inferred]: the game's suspicion
         // threshold is in its data, but what a suspicious enemy does is
         // decided on its server).
-        if !gave_up && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
+        if !was_engaged && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
             if let Some(f) = facing_toward(position, at) {
                 w.units[idx].facing_deg = f;
             }
             return;
         }
         if dist2(position, home) > 100 * 100 {
-            if w.units[idx]
-                .brain
-                .as_ref()
-                .and_then(|b| b.patrol.as_ref())
-                .is_none()
+            if was_engaged
+                || w.units[idx]
+                    .brain
+                    .as_ref()
+                    .and_then(|b| b.patrol.as_ref())
+                    .is_none()
             {
-                step_toward(w, id, position, home, speed);
+                step_toward(w, grid, id, position, home, speed);
                 return;
             }
         } else {
-            if hp < max_hp {
+            if hp < max_hp || evading {
                 w.events.push(crate::Event::ReturnedHome {
                     who: id,
                     hp,
                     max_hp,
                 });
             }
-            w.units[idx].hp = max_hp;
+            let u = &mut w.units[idx];
+            u.hp = max_hp;
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+            }
         }
         let (patrol_step, returned_home) = {
             let mut rng = std::mem::replace(&mut w.rng, crate::Rng(0));
@@ -562,7 +698,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 && !p.waypoints.is_empty()
             {
                 let wp = p.waypoints[p.index];
-                b.home = wp.position;
+                if b.pull_anchor.is_none() {
+                    b.home = wp.position;
+                }
                 let dx = (wp.position[0] - position[0]) as i64;
                 let dy = (wp.position[1] - position[1]) as i64;
                 let horiz2 = dx * dx + dy * dy;
@@ -600,7 +738,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             });
         }
         if let Some((goal, step_speed)) = patrol_step {
-            step_toward(w, id, position, goal, step_speed);
+            step_toward(w, grid, id, position, goal, step_speed);
         }
         return;
     };
@@ -610,58 +748,264 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     }
     let fresh_pull = current_target != Some(t);
     if fresh_pull {
-        ready_at = now + pull_delay_ms;
+        let perceived = keep.is_none();
+        ready_at = if perceived { now + pull_delay_ms } else { now };
         {
             let u = &mut w.units[idx];
             u.target = Some(t);
             if let Some(b) = &mut u.brain {
                 b.ready_at = ready_at;
+                if b.pull_anchor.is_none() {
+                    b.pull_anchor = Some(position);
+                }
             }
         }
-        if let Some(group) = aggro_group {
+        if perceived {
+            w.events.push(crate::Event::Perceived { who: id, target: t });
+        }
+        // Encounter-group and proximity bring-a-friend chain pull.
+        let mut queue = vec![(position, aggro_group, friend_aggro)];
+        let mut peer_order: u64 = 0;
+        while let Some((origin, group, baf)) = queue.pop() {
+            let baf_sq = i64::from(baf.max(0)).pow(2);
             for peer in &mut w.units {
                 if peer.id == id || !peer.alive() || peer.target.is_some() {
                     continue;
                 }
-                if let Some(pb) = &mut peer.brain
-                    && pb.aggro_group == Some(group)
-                {
+                let Some(pb) = &mut peer.brain else {
+                    continue;
+                };
+                let same_group = group.is_some() && pb.aggro_group == group;
+                let in_baf = baf > 0
+                    && pb.aggro > 0
+                    && peer.alignment == alignment
+                    && dist2(peer.position, origin) <= baf_sq;
+                if same_group || in_baf {
                     peer.target = Some(t);
-                    pb.ready_at = now + pb.pull_delay_ms;
+                    if pb.pull_delay_ms > 0 {
+                        peer_order += 1;
+                        pb.ready_at = now
+                            + pb.pull_delay_ms
+                            + (peer_order % 4) * 350
+                            + (u64::from(peer.id.0) % 5) * 50;
+                    } else {
+                        pb.ready_at = now;
+                    }
+                    queue.push((peer.position, pb.aggro_group, pb.friend_aggro));
                 }
             }
         }
     }
+    let goal = w.unit(t).map_or(position, |u| u.position);
     if now < ready_at || activating {
+        if !activating && dist2(position, goal) <= (reach as i64).pow(2) {
+            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+        }
         return;
     }
+    // Ally-heal scan (`AI-M09`): heal the most wounded same-alignment ally
+    // when a friendly heal ability is ready.
     for i in 0..ability_count {
-        let (a, threshold, chance) = {
+        let (a, threshold, chance, wave_ok) = {
             let b = w.units[idx].brain.as_ref().unwrap();
+            let wave_ok = match b.attack_waves.get(i) {
+                Some(waves) if !waves.is_empty() => {
+                    b.active_wave.is_some_and(|aw| waves.contains(&aw))
+                }
+                _ => true,
+            };
             (
                 b.abilities[i],
                 b.thresholds.get(i).copied().unwrap_or(0),
                 b.chances.get(i).copied().unwrap_or(100),
+                wave_ok,
             )
         };
-        if !threshold_allows(threshold, hp, max_hp) {
+        if !wave_ok || chance == 0 {
             continue;
         }
-        if w.check(id, a, Some(t)).is_ok() {
-            // A chance-gated special is rolled each time it could be used;
-            // when the roll fails, the next ability in line gets its turn.
-            if chance < 100 && !w.rng.chance(chance as i32 * 10) {
-                continue;
-            }
-            let _ = w.use_ability(id, a, Aim::Target(t));
+        let Some((heal_range, is_friendly_heal)) = w.ability(a).map(|def| {
+            (
+                if def.range > 0 { def.range } else { reach },
+                def.target_rule == crate::TargetRule::Friendly && def.heal.is_some(),
+            )
+        }) else {
+            continue;
+        };
+        if !is_friendly_heal {
+            continue;
+        }
+        let heal_range_sq = i64::from(heal_range).pow(2);
+        let eff_thresh = if threshold == 0 { 80 } else { threshold };
+        let ally = w
+            .units
+            .iter()
+            .filter(|u| {
+                u.alive()
+                    && u.alignment == alignment
+                    && u.hp < u.max_hp
+                    && dist2(position, u.position) <= heal_range_sq
+                    && threshold_allows(eff_thresh, u.hp, u.max_hp)
+            })
+            .min_by_key(|u| (u.hp * 1_000 / u.max_hp.max(1), u.id))
+            .map(|u| u.id);
+        if let Some(ally_id) = ally
+            && w.check(id, a, Some(ally_id)).is_ok()
+        {
+            let _ = w.use_ability(id, a, Aim::Target(ally_id));
             return;
         }
     }
-    let goal = w.unit(t).unwrap().position;
+
+    let (target_hp, target_max_hp) = w.unit(t).map_or((0, 0), |u| (u.hp, u.max_hp));
+    let (los_blocked, flank_deg) = {
+        let cached = w.units[idx].brain.as_ref().and_then(|b| {
+            (b.cached_los_target == Some(t) && now < b.next_los_check)
+                .then_some((b.cached_los_blocked, b.cached_flank_deg))
+        });
+        if let Some(hit) = cached {
+            hit
+        } else {
+            let blocked = w.sight_blocked(id, t);
+            let flank = if blocked {
+                pick_flank_deg(w, position, goal)
+            } else {
+                None
+            };
+            if let Some(b) = &mut w.units[idx].brain {
+                b.next_los_check = now + LOS_CACHE_MS;
+                b.cached_los_target = Some(t);
+                b.cached_los_blocked = blocked;
+                b.cached_flank_deg = flank;
+            }
+            (blocked, flank)
+        }
+    };
+    let mut best_tier: Option<i64> = None;
+    let mut tier_candidates: Vec<(AbilityId, u32)> = Vec::new();
+    for i in 0..ability_count {
+        let (a, priority, threshold, target_thresh, chance, wave_ok) = {
+            let b = w.units[idx].brain.as_ref().unwrap();
+            let wave_ok = match b.attack_waves.get(i) {
+                Some(waves) if !waves.is_empty() => {
+                    b.active_wave.is_some_and(|aw| waves.contains(&aw))
+                }
+                _ => true,
+            };
+            (
+                b.abilities[i],
+                b.priorities.get(i).copied().unwrap_or(0),
+                b.thresholds.get(i).copied().unwrap_or(0),
+                b.target_thresholds.get(i).copied().unwrap_or(false),
+                b.chances.get(i).copied().unwrap_or(100),
+                wave_ok,
+            )
+        };
+        if !wave_ok || chance == 0 || best_tier.is_some_and(|bp| priority < bp) {
+            continue;
+        }
+        let (chk_hp, chk_max) = if target_thresh {
+            (target_hp, target_max_hp)
+        } else {
+            (hp, max_hp)
+        };
+        if !threshold_allows(threshold, chk_hp, chk_max) {
+            continue;
+        }
+        if w.check_with_los(id, a, Some(t), Some(los_blocked)).is_ok() {
+            match best_tier {
+                None => {
+                    best_tier = Some(priority);
+                    tier_candidates.push((a, chance));
+                }
+                Some(bp) if priority > bp => {
+                    best_tier = Some(priority);
+                    tier_candidates.clear();
+                    tier_candidates.push((a, chance));
+                }
+                Some(bp) if priority == bp => {
+                    tier_candidates.push((a, chance));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !tier_candidates.is_empty() {
+        let picked = if tier_candidates.len() == 1 {
+            tier_candidates[0].0
+        } else {
+            let total: u64 = tier_candidates.iter().map(|&(_, w)| u64::from(w)).sum();
+            let mut roll = w.rng.next_u64() % total.max(1);
+            let mut chosen = tier_candidates[0].0;
+            for &(a, weight) in &tier_candidates {
+                let w64 = u64::from(weight);
+                if roll < w64 {
+                    chosen = a;
+                    break;
+                }
+                roll -= w64;
+            }
+            chosen
+        };
+        if pull_delay_ms > 0 && peer_attacked_recently(w, grid, id, position, t, now) {
+            if let Some(b) = &mut w.units[idx].brain {
+                b.ready_at = now + PEER_ATTACK_SPACING_MS + (u64::from(id.0) % 5) * 40;
+            }
+            if dist2(position, goal) <= (reach as i64).pow(2) {
+                nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+            }
+            return;
+        }
+        if w.use_ability(id, picked, Aim::Target(t)).is_ok() && pull_delay_ms > 0 {
+            let jitter = w.rng.next_u64() % 400;
+            let gcd_end = w.units[idx].gcd_until.max(now);
+            if let Some(b) = &mut w.units[idx].brain {
+                b.last_attack_at = now;
+                b.ready_at = gcd_end + 50 + jitter;
+            }
+        }
+        if w.unit(id).is_some_and(|u| u.caster.activating.is_none())
+            && dist2(position, goal) <= (reach as i64).pow(2)
+        {
+            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+        }
+        return;
+    }
     let approach = (reach * 85 / 100).max(50);
     if dist2(position, goal) > (approach as i64).pow(2) {
-        step_toward(w, id, position, goal, speed);
+        step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
+    } else {
+        nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
     }
+}
+
+/// Scales an NPC's base aggro radius (in cm) by level disparity (`[inferred]`:
+/// +/-5% per level difference, clamped to 25%..=150%, minimum 1 m when positive).
+pub fn effective_aggro_cm(base_aggro: i32, npc_level: u8, target_level: u8) -> i32 {
+    if base_aggro <= 0 || npc_level == 0 || target_level == 0 {
+        return base_aggro;
+    }
+    let diff = i32::from(npc_level) - i32::from(target_level);
+    let pct = (100 + diff * 5).clamp(25, 150);
+    ((i64::from(base_aggro) * i64::from(pct)) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM))
+        as i32
+}
+
+/// Scales an NPC's aggro radius by its visual perception cone (`[inferred]`:
+/// 100% in front, 75% on flanks, 50% behind, minimum 1 m when positive).
+pub fn perception_aggro_cm(base_aggro: i32, facing_deg: i32, from: [i32; 3], to: [i32; 3]) -> i32 {
+    if base_aggro <= 0 {
+        return base_aggro;
+    }
+    let Some(angle) = facing_toward(from, to) else {
+        return base_aggro;
+    };
+    let pct = match crate::impact_quadrant(facing_deg, angle) {
+        crate::ImpactQuadrant::Front => 100,
+        crate::ImpactQuadrant::LeftFlank | crate::ImpactQuadrant::RightFlank => 75,
+        crate::ImpactQuadrant::Rear => 50,
+    };
+    ((i64::from(base_aggro) * pct) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM)) as i32
 }
 
 /// Whether an ability's health threshold lets an enemy use it now: a
@@ -672,14 +1016,260 @@ pub fn threshold_allows(threshold: u32, hp: i64, max_hp: i64) -> bool {
     threshold == 0 || max_hp <= 0 || hp * 100 <= max_hp * i64::from(threshold)
 }
 
-fn step_toward(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed: i32) {
+fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
+    let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1.0 {
+        return None;
+    }
+    let probe = 200.0f32.min(len);
+    let base_angle = dy.atan2(dx);
+    for deg in [45i16, -45, 90, -90] {
+        let rad = base_angle + (deg as f32).to_radians();
+        let cand = [
+            from[0] + (rad.cos() * probe).round() as i32,
+            from[1] + (rad.sin() * probe).round() as i32,
+            from[2],
+        ];
+        if !w.sight.as_ref().is_some_and(|s| s.blocked(from, cand)) {
+            return Some(deg);
+        }
+    }
+    None
+}
+
+fn step_toward_or_flank(
+    w: &mut World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    from: [i32; 3],
+    to: [i32; 3],
+    speed: i32,
+    los_blocked: bool,
+    flank_deg: Option<i16>,
+) {
+    if !los_blocked {
+        step_toward(w, grid, id, from, to, speed);
+        return;
+    }
+    if let Some(deg) = flank_deg {
+        let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len > 1.0 {
+            let step = (speed as f32).min(len);
+            let rad = dy.atan2(dx) + (deg as f32).to_radians();
+            let cand = [
+                from[0] + (rad.cos() * step).round() as i32,
+                from[1] + (rad.sin() * step).round() as i32,
+                from[2],
+            ];
+            step_toward(w, grid, id, from, cand, speed);
+            return;
+        }
+    }
+    step_toward(w, grid, id, from, to, speed);
+}
+
+fn peer_attacked_recently(
+    w: &World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    target: EntityId,
+    now: Ms,
+) -> bool {
+    let check_unit = |u: &crate::Unit| -> bool {
+        u.id != id
+            && u.alive()
+            && u.target == Some(target)
+            && u.brain.as_ref().is_some_and(|b| {
+                b.last_attack_at > 0 && now.saturating_sub(b.last_attack_at) < PEER_ATTACK_SPACING_MS
+            })
+    };
+    if let Some(grid) = grid
+        && grid.cell_size > 0
+    {
+        let r_cells = ((2_000 + grid.cell_size - 1) / grid.cell_size).max(1);
+        let side = i64::from(r_cells) * 2 + 1;
+        if side * side <= (w.units.len() as i64).max(64) {
+            let cx = pos[0].div_euclid(grid.cell_size);
+            let cy = pos[1].div_euclid(grid.cell_size);
+            for dy in -r_cells..=r_cells {
+                for dx in -r_cells..=r_cells {
+                    let mut cur = grid
+                        .heads
+                        .get(&(cx + dx, cy + dy))
+                        .copied()
+                        .unwrap_or(u32::MAX);
+                    while cur != u32::MAX {
+                        if check_unit(&w.units[cur as usize]) {
+                            return true;
+                        }
+                        cur = grid.next[cur as usize];
+                    }
+                }
+            }
+            return false;
+        }
+    }
+    w.units.iter().any(check_unit)
+}
+
+fn peer_separation(
+    w: &World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    goal: Option<[i32; 3]>,
+) -> (i64, i64) {
+    let sep_sq = i64::from(NPC_SEPARATION_CM).pow(2);
+    let avoid_sq = i64::from(NPC_AVOID_CM).pow(2);
+    let mut sx: i64 = 0;
+    let mut sy: i64 = 0;
+    let (gx, gy) = goal.map_or((0, 0), |g| ((g[0] - pos[0]) as i64, (g[1] - pos[1]) as i64));
+
+    let mut consider = |peer: &crate::Unit| {
+        if peer.id == id || !peer.alive() || peer.brain.is_none() {
+            return;
+        }
+        let dx = (pos[0] - peer.position[0]) as i64;
+        let dy = (pos[1] - peer.position[1]) as i64;
+        let d2 = dx * dx + dy * dy;
+        if d2 > avoid_sq {
+            return;
+        }
+        if d2 == 0 {
+            const DIRS: [(i64, i64); 8] = [
+                (100, 0),
+                (71, 71),
+                (0, 100),
+                (-71, 71),
+                (-100, 0),
+                (-71, -71),
+                (0, -100),
+                (71, -71),
+            ];
+            let slot = ((id.0.wrapping_mul(3) ^ peer.id.0) & 7) as usize;
+            let (vx, vy) = DIRS[slot];
+            let sign = if id.0 < peer.id.0 { -1 } else { 1 };
+            sx += vx * sign * i64::from(NPC_SEPARATION_CM) / 100;
+            sy += vy * sign * i64::from(NPC_SEPARATION_CM) / 100;
+            return;
+        }
+        let d = isqrt(d2).max(1);
+        if d2 < sep_sq {
+            let weight = i64::from(NPC_SEPARATION_CM) - d;
+            sx += dx * weight / d;
+            sy += dy * weight / d;
+        }
+        if goal.is_some() && (gx != 0 || gy != 0) {
+            // Peer relative to `pos` is `(-dx, -dy)`.
+            let dot = (-dx) * gx + (-dy) * gy;
+            if dot > 0 {
+                // Steer tangentially perpendicular to goal vector around the peer.
+                let cross = gx * (-dy) - gy * (-dx);
+                let side = if cross > 0 || (cross == 0 && (id.0 & 1) == 0) {
+                    -1
+                } else {
+                    1
+                };
+                let glen = isqrt(gx * gx + gy * gy).max(1);
+                let steer = i64::from(NPC_AVOID_CM) - d;
+                sx += side * (-gy) * steer / glen;
+                sy += side * gx * steer / glen;
+            }
+        }
+    };
+
+    if let Some(grid) = grid
+        && grid.cell_size > 0
+    {
+        let r_cells = ((NPC_AVOID_CM + grid.cell_size - 1) / grid.cell_size).max(1);
+        let side = i64::from(r_cells) * 2 + 1;
+        if side * side <= (w.units.len() as i64).max(64) {
+            let cx = pos[0].div_euclid(grid.cell_size);
+            let cy = pos[1].div_euclid(grid.cell_size);
+            for dy in -r_cells..=r_cells {
+                for dx in -r_cells..=r_cells {
+                    let mut cur = grid
+                        .heads
+                        .get(&(cx + dx, cy + dy))
+                        .copied()
+                        .unwrap_or(u32::MAX);
+                    while cur != u32::MAX {
+                        consider(&w.units[cur as usize]);
+                        cur = grid.next[cur as usize];
+                    }
+                }
+            }
+            return (sx, sy);
+        }
+    }
+    for peer in &w.units {
+        consider(peer);
+    }
+    (sx, sy)
+}
+
+fn nudge_apart_in_melee(
+    w: &mut World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    pos: [i32; 3],
+    goal: [i32; 3],
+    reach: i32,
+    speed: i32,
+) {
+    let (sx, sy) = peer_separation(w, grid, id, pos, None);
+    let slen = isqrt(sx * sx + sy * sy);
+    if slen == 0 {
+        return;
+    }
+    let nudge = i64::from((speed / 2).max(1)).min(slen);
+    let mx = (sx * nudge / slen) as i32;
+    let my = (sy * nudge / slen) as i32;
+    if mx == 0 && my == 0 {
+        return;
+    }
+    let cand = [pos[0] + mx, pos[1] + my, pos[2]];
+    if dist2(cand, goal) <= i64::from(reach).pow(2) {
+        w.move_by(id, mx, my);
+        if let (Some(f), Some(u)) = (facing_toward(cand, goal), w.unit_mut(id)) {
+            u.facing_deg = f;
+        }
+    }
+}
+
+fn step_toward(
+    w: &mut World,
+    grid: Option<&AggroGrid>,
+    id: EntityId,
+    from: [i32; 3],
+    to: [i32; 3],
+    speed: i32,
+) {
     let (dx, dy) = ((to[0] - from[0]) as i64, (to[1] - from[1]) as i64);
     let len = isqrt(dx * dx + dy * dy);
     if len == 0 {
         return;
     }
     let step = (speed as i64).min(len);
-    w.move_by(id, (dx * step / len) as i32, (dy * step / len) as i32);
+    let (sx, sy) = peer_separation(w, grid, id, from, Some(to));
+    let (mx, my) = if sx != 0 || sy != 0 {
+        let dir_x = dx * 100 / len;
+        let dir_y = dy * 100 / len;
+        let cx = dir_x + sx;
+        let cy = dir_y + sy;
+        let clen = isqrt(cx * cx + cy * cy);
+        if clen > 0 {
+            ((cx * step / clen) as i32, (cy * step / clen) as i32)
+        } else {
+            ((dx * step / len) as i32, (dy * step / len) as i32)
+        }
+    } else {
+        ((dx * step / len) as i32, (dy * step / len) as i32)
+    };
+    w.move_by(id, mx, my);
     // A unit faces the way it walks.
     if let (Some(f), Some(u)) = (facing_toward(from, to), w.unit_mut(id)) {
         u.facing_deg = f;
@@ -874,5 +1464,369 @@ mod tests {
         circ.advance(&mut rng);
         assert_eq!(circ.index, 0);
         assert!(!circ.finished);
+    }
+
+    #[test]
+    fn baf_chain_pull_alerts_nearby_hostile_peers() {
+        use super::Brain;
+        use crate::{Unit, World};
+        use play::EntityId;
+
+        let mut w = World::default();
+        let player = Unit::new(EntityId(1), 1_000, [0, 800, 0], false);
+        let mut a = Unit::new(EntityId(2), 1_000, [0, 0, 0], true);
+        let mut b_a = Brain::swtor([0, 0, 0], vec![], 200, 1_000, None);
+        b_a.friend_aggro = 1_500;
+        a.brain = Some(b_a);
+
+        let mut b = Unit::new(EntityId(3), 1_000, [0, -1_200, 0], true);
+        let mut b_b = Brain::swtor([0, -1_200, 0], vec![], 200, 1_000, None);
+        b_b.friend_aggro = 1_500;
+        b.brain = Some(b_b);
+
+        let mut c = Unit::new(EntityId(4), 1_000, [0, -2_500, 0], true);
+        c.brain = Some(Brain::swtor([0, -2_500, 0], vec![], 200, 1_000, None));
+
+        // Passive (aggro = 0) peer within BAF radius must NOT be pulled.
+        let mut passive = Unit::new(EntityId(5), 1_000, [200, 0, 0], true);
+        passive.brain = Some(Brain::swtor([200, 0, 0], vec![], 200, 0, None));
+
+        w.units = vec![player, a, b, c, passive];
+        w.step(&[]);
+
+        assert_eq!(w.unit(EntityId(2)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(3)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(4)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(5)).unwrap().target, None);
+        assert!(w.events.iter().any(|e| matches!(
+            e,
+            crate::Event::Perceived {
+                who: EntityId(2),
+                target: EntityId(1)
+            }
+        )));
+    }
+
+    #[test]
+    fn level_diff_and_facing_cone_aggro_scaling() {
+        use super::{Brain, effective_aggro_cm, perception_aggro_cm};
+        use crate::{Unit, World};
+        use play::EntityId;
+
+        assert_eq!(effective_aggro_cm(1_000, 10, 10), 1_000);
+        assert_eq!(effective_aggro_cm(1_000, 10, 20), 500);
+        assert_eq!(effective_aggro_cm(1_000, 20, 10), 1_500);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [0, 500, 0]), 1_000);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [500, 0, 0]), 750);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [0, -500, 0]), 500);
+
+        // NPC facing +y (0 deg) with 1000cm aggro does not see player 700cm behind (-y).
+        let mut w = World::default();
+        let mut player = Unit::new(EntityId(1), 1_000, [0, -700, 0], false);
+        player.level = 10;
+        let mut foe = Unit::new(EntityId(2), 1_000, [0, 0, 0], true);
+        foe.level = 10;
+        foe.facing_deg = 0;
+        foe.brain = Some(Brain::swtor([0, 0, 0], vec![], 200, 1_000, None));
+        w.units = vec![player, foe];
+        w.step(&[]);
+        assert_eq!(w.unit(EntityId(2)).unwrap().target, None);
+    }
+
+    #[test]
+    fn npc_weighted_ability_selection_and_attack_waves() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let a1 = ability("t.heavy");
+        let a2 = ability("t.light");
+        let a3 = ability("t.wave");
+        w.abilities.push(AbilityDef::instant(a1, 100, 1_000));
+        w.abilities.push(AbilityDef::instant(a2, 100, 1_000));
+        w.abilities.push(AbilityDef::instant(a3, 100, 1_000));
+
+        let player = Unit::new(EntityId(1), 100_000, [0, 300, 0], false);
+        let mut foe = Unit::new(EntityId(2), 100_000, [0, 0, 0], true);
+        let mut b = Brain::swtor([0, 0, 0], vec![a1, a2, a3], 1_000, 1_000, None);
+        b.chances = vec![200, 50, 250];
+        b.priorities = vec![0, 0, 1];
+        b.attack_waves = vec![vec![], vec![], vec![2]];
+        b.pull_delay_ms = 0;
+        foe.brain = Some(b);
+        w.units = vec![player, foe];
+
+        let mut c1 = 0;
+        let mut c2 = 0;
+        let mut c3 = 0;
+        for _ in 0..6_000 {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Used { by, ability, .. } = *e
+                    && by == EntityId(2)
+                {
+                    if ability == a1 {
+                        c1 += 1;
+                    } else if ability == a2 {
+                        c2 += 1;
+                    } else if ability == a3 {
+                        c3 += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(c3, 0, "wave-2 ability stays locked when active_wave is None");
+        assert!(c1 > c2 && c2 > 0, "weighted selection favors 200 over 50 (c1={c1}, c2={c2})");
+
+        // Enable wave 2: higher-priority a3 now fires exclusively.
+        w.units[1].brain.as_mut().unwrap().active_wave = Some(2);
+        let mut wave_hits = 0;
+        for _ in 0..65 {
+            w.step(&[]);
+            if w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == a3)) {
+                wave_hits += 1;
+            }
+        }
+        assert!(wave_hits > 0);
+    }
+
+    #[test]
+    fn npc_execute_checks_target_hp_and_healer_heals_ally() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Heal, TargetRule, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let exec = ability("t.exec");
+        let basic = ability("t.basic");
+        let heal = ability("t.ally_heal");
+        w.abilities.push(AbilityDef::instant(exec, 500, 1_000));
+        w.abilities.push(AbilityDef::instant(basic, 100, 1_000));
+        let mut hdef = AbilityDef::instant(heal, 0, 2_000);
+        hdef.target_rule = TargetRule::Friendly;
+        hdef.heal = Some(Heal {
+            coefficient: 0.0,
+            standard_health: 20_000.0,
+            share: (0.1, 0.1),
+        });
+        w.abilities.push(hdef);
+
+        let mut player = Unit::new(EntityId(1), 100_000, [0, 300, 0], false);
+        player.hp = 100_000;
+        let mut dps_foe = Unit::new(EntityId(2), 100_000, [0, 0, 0], true);
+        let mut b = Brain::swtor([0, 0, 0], vec![exec, basic], 1_000, 1_000, None);
+        b.thresholds = vec![30, 0];
+        b.target_thresholds = vec![true, false];
+        b.priorities = vec![1, 0];
+        b.pull_delay_ms = 0;
+        dps_foe.brain = Some(b);
+
+        let mut wounded_ally = Unit::new(EntityId(3), 10_000, [100, 0, 0], true);
+        wounded_ally.hp = 3_000;
+        let mut healer_foe = Unit::new(EntityId(4), 10_000, [200, 0, 0], true);
+        let mut hb = Brain::swtor([200, 0, 0], vec![heal, basic], 1_000, 1_000, None);
+        hb.pull_delay_ms = 0;
+        healer_foe.brain = Some(hb);
+
+        w.units = vec![player, dps_foe, wounded_ally, healer_foe];
+        w.step(&[]);
+        assert!(
+            w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == basic)),
+            "execute waits while target is at 100% HP"
+        );
+        assert!(
+            w.events.iter().any(|e| matches!(e, Event::Healed { by, on, .. } if *by == EntityId(4) && *on == EntityId(3))),
+            "healer NPC heals wounded allied NPC"
+        );
+
+        // Drop player to 20% HP and advance past GCD: execute now fires.
+        w.units[0].hp = 20_000;
+        for _ in 0..65 {
+            w.step(&[]);
+            if w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == exec)) {
+                return;
+            }
+        }
+        panic!("expected execute ability to fire once target dropped to 20% HP");
+    }
+
+    #[test]
+    fn evade_grants_immunity_and_scrubs_state() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Unit, World, aura};
+        use play::rotation::ability;
+        use play::{Aim, EntityId};
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 500, 10_000));
+        let player = Unit::new(EntityId(1), 100_000, [0, 0, 0], false);
+        let mut foe = Unit::new(EntityId(2), 10_000, [0, 1_500, 0], true);
+        foe.speed = 12;
+        let mut b = Brain::swtor([0, 0, 0], vec![], 200, 0, None);
+        b.leash = 1_000;
+        b.add_threat(EntityId(1), 500);
+        b.forced = Some((EntityId(1), 10_000));
+        foe.target = Some(EntityId(1));
+        foe.brain = Some(b);
+        w.units = vec![player, foe];
+
+        // Attach temporary debuff and DoT before leashing.
+        let debuff = aura::AuraDef::new(ability("t.debuff"), 5_000);
+        w.apply_aura(EntityId(1), EntityId(2), &debuff);
+        w.periodics.push(crate::PeriodicInstance {
+            ability: strike,
+            source: EntityId(1),
+            target: EntityId(2),
+            tick_amount: 100,
+            interval_ms: 500,
+            next_tick: 500,
+            ends: 5_000,
+            is_heal: false,
+            attack: crate::Attack::Force,
+            damage_type: crate::DamageType::Internal,
+            can_crit: false,
+            lifesteal: 0,
+            threat_multiplier: 100,
+        });
+
+        // Player is at [0,0,0], foe is at [0, 1500, 0] (> leash 1000 from [0,0,0]? Wait: player is at [0,0,0] which is within 1000 of home [0,0,0]!).
+        // Move player outside leash [0, -2000, 0].
+        w.units[0].position = [0, -2_000, 0];
+        w.step(&[]);
+        assert!(w.unit(EntityId(2)).unwrap().evading, "leashing sets evading");
+        assert!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().threat.is_empty());
+        assert_eq!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().forced, None);
+        assert!(w.periodics.is_empty(), "periodics scrubbed on evade");
+        assert!(w.auras.is_empty(), "temporary debuffs scrubbed on evade");
+
+        // Attacking an evading NPC is resisted and deals 0 damage.
+        let hp_before = w.unit(EntityId(2)).unwrap().hp;
+        let _ = w.use_ability(EntityId(1), strike, Aim::Target(EntityId(2)));
+        assert_eq!(w.unit(EntityId(2)).unwrap().hp, hp_before);
+        assert!(w.events.iter().any(|e| matches!(e, Event::Resisted { on, .. } if *on == EntityId(2))));
+    }
+
+    #[test]
+    fn respawn_clears_threat_and_auras() {
+        use super::Brain;
+        use crate::{AbilityDef, Unit, World, aura};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let mut foe = Unit::new(EntityId(2), 10_000, [300, 0, 0], true);
+        let mut b = Brain::swtor([100, 0, 0], vec![], 200, 0, None);
+        b.add_threat(EntityId(1), 500);
+        b.forced = Some((EntityId(1), 10_000));
+        foe.hp = 0;
+        foe.taunted_by = Some((EntityId(1), 10_000));
+        foe.brain = Some(b);
+        w.units = vec![Unit::new(EntityId(1), 10_000, [0, 0, 0], false), foe];
+        w.abilities.push(AbilityDef::instant(ability("t.dot"), 100, 1_000));
+        w.apply_aura(EntityId(1), EntityId(2), &aura::AuraDef::new(ability("t.debuff"), 5_000));
+
+        w.reset_unit_for_respawn(EntityId(2));
+        let u = w.unit(EntityId(2)).unwrap();
+        assert_eq!(u.hp, 10_000);
+        assert_eq!(u.position, [100, 0, 0]);
+        assert_eq!(u.taunted_by, None);
+        assert!(u.brain.as_ref().unwrap().threat.is_empty());
+        assert_eq!(u.brain.as_ref().unwrap().forced, None);
+        assert!(w.auras.is_empty());
+    }
+
+    #[test]
+    fn enemies_separate_and_path_around_each_other() {
+        use super::{Brain, NPC_SEPARATION_CM};
+        use crate::{AbilityDef, Unit, World, dist2, isqrt};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 100, 400));
+
+        let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut f1 = Unit::new(EntityId(2), 10_000, [600, 0, 0], true);
+        let mut f2 = Unit::new(EntityId(3), 10_000, [600, 0, 0], true);
+        f1.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
+        f2.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
+        w.units = vec![player, f1, f2];
+
+        for _ in 0..80 {
+            w.step(&[]);
+        }
+        let p1 = w.unit(EntityId(2)).unwrap().position;
+        let p2 = w.unit(EntityId(3)).unwrap().position;
+        let sep = isqrt(dist2(p1, p2));
+        assert!(
+            sep >= i64::from(NPC_SEPARATION_CM - 20),
+            "overlapping enemies should separate (got {sep} cm)"
+        );
+
+        // Enemy placed directly behind another along the line to the player steers around it.
+        let mut w2 = World::default();
+        w2.abilities.push(AbilityDef::instant(strike, 100, 400));
+        let p = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut front = Unit::new(EntityId(2), 10_000, [350, 0, 0], true);
+        let mut back = Unit::new(EntityId(3), 10_000, [480, 0, 0], true);
+        front.brain = Some(Brain::new([350, 0, 0], vec![strike], 400));
+        back.brain = Some(Brain::new([480, 0, 0], vec![strike], 400));
+        w2.units = vec![p, front, back];
+
+        for _ in 0..40 {
+            w2.step(&[]);
+        }
+        let back_pos = w2.unit(EntityId(3)).unwrap().position;
+        assert!(
+            back_pos[1].abs() > 10,
+            "rear enemy should steer laterally around front peer (pos={back_pos:?})"
+        );
+    }
+
+    #[test]
+    fn enemies_stagger_and_desync_attacks_on_same_target() {
+        use super::{Brain, PEER_ATTACK_SPACING_MS};
+        use crate::{AbilityDef, Event, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 100, 400));
+
+        let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+        let mut f1 = Unit::new(EntityId(2), 10_000, [200, 0, 0], true);
+        let mut f2 = Unit::new(EntityId(3), 10_000, [200, 150, 0], true);
+        let mut f3 = Unit::new(EntityId(4), 10_000, [200, -150, 0], true);
+        f1.brain = Some(Brain::swtor([200, 0, 0], vec![strike], 400, 800, Some(9)));
+        f2.brain = Some(Brain::swtor([200, 150, 0], vec![strike], 400, 800, Some(9)));
+        f3.brain = Some(Brain::swtor([200, -150, 0], vec![strike], 400, 800, Some(9)));
+        w.units = vec![player, f1, f2, f3];
+
+        let mut attack_times: Vec<(u64, EntityId)> = Vec::new();
+        for _ in 0..120 {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Used { by, .. } = *e
+                    && by != EntityId(1)
+                {
+                    attack_times.push((w.now, by));
+                }
+            }
+        }
+        assert!(attack_times.len() >= 3, "expected at least 3 enemy attacks");
+        for pair in attack_times.windows(2) {
+            let dt = pair[1].0.saturating_sub(pair[0].0);
+            assert!(
+                dt >= PEER_ATTACK_SPACING_MS,
+                "consecutive enemy attacks too close: {dt} ms ({:?})",
+                pair
+            );
+        }
     }
 }

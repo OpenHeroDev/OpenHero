@@ -122,10 +122,10 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         .units
         .iter()
         .any(|u| !u.hostile && u.id != who && u.alive());
-    // Scrub every active aura on the revived unit and its Resolve state.
+    // Scrub active auras on the revived unit except persistent ones (e.g. Stims).
     let mut removed = Vec::new();
     world.auras.retain(|a| {
-        if a.target == who {
+        if a.target == who && !a.def.persists_through_defeat {
             removed.push(a.clone());
             false
         } else {
@@ -163,6 +163,8 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.resolve_immune_until = 0;
         me.resolve_grace_until = 0;
         me.resolve_carry = 0;
+        me.medpac_used_in_combat = false;
+        me.adrenal_used_in_combat = false;
     }
     let mut reset_enemies: Vec<EntityId> = Vec::new();
     for enemy in world.units.iter_mut().filter(|u| u.hostile) {
@@ -468,6 +470,7 @@ mod tests {
             damage_type: DamageType::Elemental,
             can_crit: true,
             lifesteal: 0,
+            threat_multiplier: 100,
         });
         w.flights.push(Flight {
             at: 500,

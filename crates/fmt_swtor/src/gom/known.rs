@@ -2819,6 +2819,10 @@ pub const ITM_APPEARANCE_SPEC: u64 = 0x4000_0010_36f1_a232;
 pub const CBT_WEAPON_SPEC: u64 = 0x4000_0027_8630_6130;
 pub const ITM_MAINHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d27;
 pub const ITM_OFFHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d28;
+pub const ITM_USAGE_ABILITY: u64 = 0x4000_000a_2d7b_8779;
+pub const ITM_EQUIP_ABILITY: u64 = 0x4000_000a_2d7b_8786;
+pub const ITM_CONSUMABLE_TYPE: u64 = 0x4000_0043_f24f_aa81;
+pub const ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP: u64 = 0x4000_0044_5dc5_9599;
 
 /// Equipment appearance, gear metadata, and weapon fields decoded from an `itm.*` record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2847,6 +2851,14 @@ pub struct ItemRecord {
     pub sound_type: Option<String>,
     /// How many make a full stack; none for an item that does not stack.
     pub stack_size: Option<i64>,
+    /// On-use ability reference (`itmUsageAbility`), e.g. consumables and click relics.
+    pub usage_ability: Option<u64>,
+    /// Passive equip ability reference (`itmEquipAbility`), e.g. proc relics, tacticals, and legendary implants.
+    pub equip_ability: Option<u64>,
+    /// Consumable category enum (`itmConsumableType`).
+    pub consumable_type: Option<i64>,
+    /// Whether usage effects are removed on unequip (`itmRemoveUsageEffectsOnUnequip`).
+    pub remove_usage_effects_on_unequip: bool,
 }
 
 impl ItemRecord {
@@ -2889,6 +2901,12 @@ impl ItemRecord {
                 }
                 (ITM_SOUND_TYPE, Value::Str(s)) => out.sound_type = Some(s.clone()),
                 (ITM_STACK_SIZE, v) => out.stack_size = int_value(v),
+                (ITM_USAGE_ABILITY, v) => out.usage_ability = ref_id(v),
+                (ITM_EQUIP_ABILITY, v) => out.equip_ability = ref_id(v),
+                (ITM_CONSUMABLE_TYPE, v) => out.consumable_type = int_value(v),
+                (ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP, Value::Bool(b)) => {
+                    out.remove_usage_effects_on_unequip = *b;
+                }
                 _ => {}
             }
         }
@@ -4294,18 +4312,58 @@ impl Encounter {
     }
 }
 
-/// Proximity pull radius in metres from an NPC's `pkg.aggro.*` package name,
-/// or `None` when the package never pulls (`no_aggro`, `player`, `companion`).
-///
-/// Verified against the client GOM buckets: `pkg.aggro.*` prototypes do not
-/// ship in the client install (server-side only), so the package name string
-/// on `npc.*` records is the only aggro-radius data available to the client.
-/// Explicit metre suffixes such as `_35_meter` or `_70m` are read directly;
-/// other named packages fall back to [`STANDARD_AGGRO_RADIUS_METRES`].
-pub fn aggro_radius_metres(aggro_package: &str) -> Option<f32> {
+/// Proximity pull radius and bring-a-friend distance in metres for a
+/// `pkg.aggro.*` package.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AggroPackageSpec {
+    pub radius_metres: f32,
+    pub friend_radius_metres: Option<f32>,
+}
+
+/// Measured `pkg.aggro.npc.*` packages (`1` world unit = `10.0 m`).
+pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
     let suffix = aggro_package.strip_prefix("pkg.aggro.")?;
     if suffix.contains("no_aggro") || suffix == "player" || suffix == "companion" {
         return None;
+    }
+    match suffix {
+        "npc.exterior" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 13.04,
+                friend_radius_metres: Some(94.22),
+            });
+        }
+        "npc.exterior_high_baf" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 13.55,
+                friend_radius_metres: Some(81.57),
+            });
+        }
+        "npc.exterior_no_baf" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 51.19,
+                friend_radius_metres: None,
+            });
+        }
+        "npc.interior" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 4.97,
+                friend_radius_metres: Some(22.49),
+            });
+        }
+        "npc.interior_no_baf" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 8.88,
+                friend_radius_metres: None,
+            });
+        }
+        "npc.standard" => {
+            return Some(AggroPackageSpec {
+                radius_metres: 15.71,
+                friend_radius_metres: Some(29.44),
+            });
+        }
+        _ => {}
     }
     let parts: Vec<&str> = suffix.split('_').collect();
     for i in 0..parts.len() {
@@ -4317,17 +4375,39 @@ pub fn aggro_radius_metres(aggro_package: &str) -> Option<f32> {
             && num.chars().all(|c| c.is_ascii_digit())
             && let Ok(metres) = num.parse::<f32>()
         {
-            return Some(metres);
+            return Some(AggroPackageSpec {
+                radius_metres: metres,
+                friend_radius_metres: None,
+            });
         }
         if !token.is_empty()
             && token.chars().all(|c| c.is_ascii_digit())
             && matches!(parts.get(i + 1).copied(), Some("m" | "meter"))
             && let Ok(metres) = token.parse::<f32>()
         {
-            return Some(metres);
+            return Some(AggroPackageSpec {
+                radius_metres: metres,
+                friend_radius_metres: None,
+            });
         }
     }
-    Some(STANDARD_AGGRO_RADIUS_METRES)
+    Some(AggroPackageSpec {
+        radius_metres: STANDARD_AGGRO_RADIUS_METRES,
+        friend_radius_metres: None,
+    })
+}
+
+/// Proximity pull radius in metres from an NPC's `pkg.aggro.*` package name,
+/// or `None` when the package never pulls (`no_aggro`, `player`, `companion`).
+///
+/// Verified against the client GOM buckets: `pkg.aggro.*` prototypes do not
+/// ship in the client install (server-side only), so the package name string
+/// on `npc.*` records is the only aggro-radius data available to the client.
+/// Explicit metre suffixes such as `_35_meter` or `_70m` are read directly;
+/// measured `pkg.aggro.npc.*` packages use captured retail radii, and other
+/// named packages fall back to [`STANDARD_AGGRO_RADIUS_METRES`].
+pub fn aggro_radius_metres(aggro_package: &str) -> Option<f32> {
+    aggro_package_spec(aggro_package).map(|s| s.radius_metres)
 }
 
 #[cfg(test)]
@@ -4455,6 +4535,48 @@ mod combat_movement_tests {
         assert_eq!(
             aggro_radius_metres("pkg.aggro.standard"),
             Some(STANDARD_AGGRO_RADIUS_METRES)
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.exterior"),
+            Some(AggroPackageSpec {
+                radius_metres: 13.04,
+                friend_radius_metres: Some(94.22),
+            })
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.exterior_high_baf"),
+            Some(AggroPackageSpec {
+                radius_metres: 13.55,
+                friend_radius_metres: Some(81.57),
+            })
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.exterior_no_baf"),
+            Some(AggroPackageSpec {
+                radius_metres: 51.19,
+                friend_radius_metres: None,
+            })
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.interior"),
+            Some(AggroPackageSpec {
+                radius_metres: 4.97,
+                friend_radius_metres: Some(22.49),
+            })
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.interior_no_baf"),
+            Some(AggroPackageSpec {
+                radius_metres: 8.88,
+                friend_radius_metres: None,
+            })
+        );
+        assert_eq!(
+            aggro_package_spec("pkg.aggro.npc.standard"),
+            Some(AggroPackageSpec {
+                radius_metres: 15.71,
+                friend_radius_metres: Some(29.44),
+            })
         );
     }
 

@@ -598,69 +598,180 @@ pub(super) fn drain_hud_commands(
             ("cmdLootTakeAll", _) | ("cmdCloseLootWindow", _) => {
                 o.loot_commands.push((name.clone(), None));
             }
-            ("cmdUseItem", Some(id)) => match inventory.use_item_by_id(id as u32) {
-                inventory_ui::UseItemOutcome::ConsumedHeal {
-                    item_name,
-                    heal_percent,
-                } => {
-                    if let Some(me) = game.world.units.iter_mut().find(|u| u.id == viewer::PLAYER) {
-                        let gain = (me.max_hp * i64::from(heal_percent)) / 100;
-                        let healed = gain.min((me.max_hp - me.hp).max(0));
-                        me.hp = (me.hp + gain).min(me.max_hp);
-                        if healed > 0 {
-                            let pos = crate::to_bevy(me.position) + Vec3::Y * 1.9;
-                            flytext.queue.spawn(
-                                format!("+{}", (healed / 100).max(1)),
-                                flash_hud::flytext::FlytextKind::Heal,
-                                [pos.x, pos.y, pos.z],
+            ("cmdGroupLootSelection", Some(item_id)) => {
+                let choice = args.get(1).and_then(|v| match v {
+                    Value::Number(n) => Some(*n as u32),
+                    _ => None,
+                });
+                o.loot_commands.push((
+                    format!("cmdGroupLootSelection:{}", choice.unwrap_or(0)),
+                    Some(item_id as u32),
+                ));
+            }
+            ("cmdUseItem", Some(id)) => {
+                let item_id = id as u32;
+                let player_level = game
+                    .world
+                    .unit(viewer::PLAYER)
+                    .map_or(1, |u| u.level.max(1));
+                if let Some(consumable) = inventory.peek_consumable(item_id, player_level) {
+                    match consumable {
+                        inventory_ui::UseItemOutcome::ConsumedMedpac {
+                            item_name,
+                            ability_id,
+                            spec,
+                        } => match game.world.use_medpac(viewer::PLAYER, ability_id, spec) {
+                            Ok(healed) => {
+                                if !spec.reusable {
+                                    inventory.consume_bag_item(item_id);
+                                }
+                                if healed > 0
+                                    && let Some(me) = game.world.unit(viewer::PLAYER)
+                                {
+                                    let pos = crate::to_bevy(me.position) + Vec3::Y * 1.9;
+                                    flytext.queue.spawn(
+                                        format!("+{}", (healed / 100).max(1)),
+                                        flash_hud::flytext::FlytextKind::Heal,
+                                        [pos.x, pos.y, pos.z],
+                                    );
+                                }
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0x66FF88u32)),
+                                        Value::String(format!("Used {item_name}.")),
+                                    ],
+                                );
+                            }
+                            Err(sim::Refusal::CombatLockout) => {
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0xFF4444u32)),
+                                        Value::String("You can only use one Medpac per fight.".into()),
+                                    ],
+                                );
+                            }
+                            Err(sim::Refusal::Cooling) => {
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0xFF4444u32)),
+                                        Value::String("That Medpac is not ready yet.".into()),
+                                    ],
+                                );
+                            }
+                            Err(_) => {}
+                        },
+                        inventory_ui::UseItemOutcome::ConsumedStim {
+                            item_name,
+                            ability_id,
+                            kind,
+                            level,
+                        } => {
+                            let aura = sim::consumables::stim_aura(ability_id, kind, level);
+                            if game.world.use_stim(viewer::PLAYER, aura).is_ok() {
+                                inventory.consume_bag_item(item_id);
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0x66FF88u32)),
+                                        Value::String(format!("Used {item_name}.")),
+                                    ],
+                                );
+                            }
+                        }
+                        inventory_ui::UseItemOutcome::ConsumedAdrenal {
+                            item_name,
+                            ability_id,
+                            kind,
+                            level,
+                        } => {
+                            let aura = sim::consumables::adrenal_aura(ability_id, kind, level);
+                            match game.world.use_adrenal(viewer::PLAYER, aura) {
+                                Ok(()) => {
+                                    inventory.consume_bag_item(item_id);
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0x66FF88u32)),
+                                            Value::String(format!("Used {item_name}.")),
+                                        ],
+                                    );
+                                }
+                                Err(sim::Refusal::CombatLockout) => {
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0xFF4444u32)),
+                                            Value::String("You can only use one Adrenal per fight.".into()),
+                                        ],
+                                    );
+                                }
+                                Err(sim::Refusal::Cooling) => {
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0xFF4444u32)),
+                                            Value::String("That Adrenal is not ready yet.".into()),
+                                        ],
+                                    );
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match inventory.use_item_by_id(item_id) {
+                        inventory_ui::UseItemOutcome::Equipped { item_name, .. } => {
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0x66CCFFu32)),
+                                    Value::String(format!("Equipped {item_name}.")),
+                                ],
                             );
                         }
-                        o.thread.invoke(
-                            "addChatMessage",
-                            vec![
-                                Value::Number(0.0),
-                                Value::Number(f64::from(0x66FF88u32)),
-                                Value::String(format!("Used {item_name}.")),
-                            ],
-                        );
+                        inventory_ui::UseItemOutcome::Unequipped { item_name, .. } => {
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0x66CCFFu32)),
+                                    Value::String(format!("Unequipped {item_name}.")),
+                                ],
+                            );
+                        }
+                        inventory_ui::UseItemOutcome::BagFull => {
+                            // SWTOR's line; the gear stays on.
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0xFF6666u32)),
+                                    Value::String(inventory_ui::inventory_full_text(None)),
+                                ],
+                            );
+                        }
+                        inventory_ui::UseItemOutcome::NoUse { item_name } => {
+                            info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
+                        }
+                        inventory_ui::UseItemOutcome::None
+                        | inventory_ui::UseItemOutcome::ConsumedMedpac { .. }
+                        | inventory_ui::UseItemOutcome::ConsumedStim { .. }
+                        | inventory_ui::UseItemOutcome::ConsumedAdrenal { .. } => {}
                     }
                 }
-                inventory_ui::UseItemOutcome::Equipped { item_name, .. } => {
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0x66CCFFu32)),
-                            Value::String(format!("Equipped {item_name}.")),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::Unequipped { item_name, .. } => {
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0x66CCFFu32)),
-                            Value::String(format!("Unequipped {item_name}.")),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::BagFull => {
-                    // SWTOR's line; the gear stays on.
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0xFF6666u32)),
-                            Value::String(inventory_ui::inventory_full_text(None)),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::NoUse { item_name } => {
-                    info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
-                }
-                inventory_ui::UseItemOutcome::None => {}
-            },
+            }
             ("cmdSocialHideHelmet", _) => {
                 let is_player = match args.first() {
                     Some(Value::Bool(b)) => *b,
@@ -700,29 +811,150 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdSelectDiscipline" | "cmdCommitDiscipline", Some(n)) => {
                 // The Combat Styles tab passes the discipline's record id;
-                // an older caller passes its place in the list from 1.
-                let by_id = (n.is_finite() && n >= 1.0)
+                // an older caller passes its 1-based place within the
+                // active combat style's three disciplines.
+                let origin = crate::charselect::origin_key();
+                let resolved = (n.is_finite() && n >= 1.0)
                     .then(|| {
                         let (inst, cat) = (ctx.install.as_deref()?, ctx.catalog.as_deref()?);
-                        super::discipline::discipline_index_by_id(
-                            &inst.0,
-                            &cat.0,
-                            game.menu.gameplay.loadout,
-                            n as u64,
-                        )
+                        super::discipline::resolve_discipline_id(&inst.0, &cat.0, n as u64)
                     })
                     .flatten();
-                if let Some(idx) = select_discipline_index(
-                    by_id,
-                    n,
-                    input::options::DISCIPLINES[game.menu.gameplay.loadout].len(),
+                if let Some((li, di, adv)) = resolved {
+                    if origin.is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
+                        && (game.menu.gameplay.loadout != li || game.menu.gameplay.discipline != di)
+                    {
+                        game.menu.gameplay.loadout = li;
+                        game.menu.gameplay.discipline = di;
+                        game.menu.gameplay.reset_utilities();
+                        crate::charselect::sync_active_loadout_kit(
+                            li,
+                            di,
+                            game.menu.gameplay.utilities,
+                        );
+                        o.last_discipline = None;
+                        o.last_ability_tree = None;
+                        inventory.dirty = true;
+                        commands.insert_resource(crate::LoadoutRequest);
+                    }
+                } else if let Some(idx) = super::discipline::discipline_index_in_style(
+                    game.menu.gameplay.loadout,
+                    game.menu.gameplay.chosen().advanced,
+                    n as usize,
                 ) && game.menu.gameplay.discipline != idx
                 {
                     game.menu.gameplay.discipline = idx;
                     game.menu.gameplay.reset_utilities();
+                    crate::charselect::sync_active_loadout_kit(
+                        game.menu.gameplay.loadout,
+                        idx,
+                        game.menu.gameplay.utilities,
+                    );
+                    o.last_discipline = None;
+                    o.last_ability_tree = None;
+                    inventory.dirty = true;
                     commands.insert_resource(crate::LoadoutRequest);
                 }
             }
+            ("cmdCommitAdvancedClass", Some(n)) => {
+                if n >= 1.0
+                    && let (Some(inst), Some(cat)) =
+                        (ctx.install.as_deref(), ctx.catalog.as_deref())
+                    && let Some((li, di, style_key)) =
+                        super::discipline::resolve_advanced_class_id(&inst.0, &cat.0, n as u64)
+                    && crate::charselect::origin_key()
+                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, style_key))
+                {
+                    if game.menu.gameplay.chosen().advanced != style_key {
+                        let lstate = crate::charselect::current_loadout_state(
+                            game.menu.gameplay.loadout,
+                            game.menu.gameplay.discipline,
+                            game.menu.gameplay.utilities,
+                        );
+                        if lstate.second_style.is_none() && lstate.second_style_unlocked {
+                            crate::charselect::set_second_style(style_key);
+                        }
+                        game.menu.gameplay.loadout = li;
+                        game.menu.gameplay.discipline = di;
+                        game.menu.gameplay.reset_utilities();
+                        crate::charselect::sync_active_loadout_kit(
+                            li,
+                            di,
+                            game.menu.gameplay.utilities,
+                        );
+                        o.last_discipline = None;
+                        o.last_ability_tree = None;
+                        inventory.dirty = true;
+                        commands.insert_resource(crate::LoadoutRequest);
+                    }
+                }
+            }
+            ("cmdToggleCombatStylesIconsWindow", _) => {}
+            ("cmdRequestUpdateCombatStylesIcons", _) => {
+                o.last_discipline = None;
+            }
+            ("cmdCreatePlayerLoadout", _) => {
+                let name = match args.first() {
+                    Some(Value::String(s)) => Some(s.as_str()),
+                    _ => None,
+                };
+                if crate::charselect::create_player_loadout(
+                    name,
+                    game.menu.gameplay.loadout,
+                    game.menu.gameplay.discipline,
+                    game.menu.gameplay.utilities,
+                    inventory.equipped_records(),
+                )
+                .is_some()
+                {
+                    inventory.dirty = true;
+                }
+            }
+            ("cmdCopyActivePlayerLoadout", Some(slot)) => {
+                if crate::charselect::copy_active_to_loadout(
+                    slot.max(0.0) as u8,
+                    game.menu.gameplay.loadout,
+                    game.menu.gameplay.discipline,
+                    game.menu.gameplay.utilities,
+                    inventory.equipped_records(),
+                ) {
+                    inventory.dirty = true;
+                }
+            }
+            ("cmdLoadPlayerLoadout", Some(slot)) => {
+                if let Some((li, di, utilities, _gear)) =
+                    crate::charselect::switch_to_loadout(slot.max(0.0) as u8)
+                {
+                    let adv = input::options::DISCIPLINES[li][di].advanced;
+                    if crate::charselect::origin_key()
+                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
+                    {
+                        game.menu.gameplay.loadout = li;
+                        game.menu.gameplay.discipline = di;
+                        game.menu.gameplay.utilities = utilities;
+                        o.last_discipline = None;
+                        o.last_ability_tree = None;
+                        inventory.dirty = true;
+                        commands.insert_resource(crate::LoadoutRequest);
+                    }
+                }
+            }
+            ("cmdSetPlayerLoadoutName", Some(slot)) => {
+                if let Some(Value::String(name)) = args.get(1)
+                    && crate::charselect::rename_loadout(slot.max(0.0) as u8, name)
+                {
+                    inventory.dirty = true;
+                }
+            }
+            // Galactic Starfighter hangar loadout commands in `ui_hud.dis` (`m_shipDragger`).
+            (
+                "cmdCreateNewLoadout"
+                | "cmdLoadLoadout"
+                | "cmdSetReadyLoadout"
+                | "cmdRequestRemoveReadyLoadout"
+                | "cmdRequestSwapReadyLoadout",
+                _,
+            ) => {}
             // The Ability Tree: one utility choice picked at an unlock tier.
             // The movie passes the chosen ability's id and its level.
             ("cmdsSetDisciplineChoice", Some(asset)) => {
@@ -913,10 +1145,23 @@ pub(super) fn drain_hud_commands(
                             .iter()
                             .position(|(_, name)| *name == val)
                         {
-                            game.menu.gameplay.loadout = idx;
-                            game.menu.gameplay.discipline = 0;
-                            game.menu.gameplay.reset_utilities();
-                            commands.insert_resource(crate::LoadoutRequest);
+                            let adv = input::options::DISCIPLINES[idx][0].advanced;
+                            if crate::charselect::origin_key()
+                                .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
+                            {
+                                game.menu.gameplay.loadout = idx;
+                                game.menu.gameplay.discipline = 0;
+                                game.menu.gameplay.reset_utilities();
+                                crate::charselect::sync_active_loadout_kit(
+                                    idx,
+                                    0,
+                                    game.menu.gameplay.utilities,
+                                );
+                                o.last_discipline = None;
+                                o.last_ability_tree = None;
+                                inventory.dirty = true;
+                                commands.insert_resource(crate::LoadoutRequest);
+                            }
                         }
                     }
                     "openhero_discipline" => {
@@ -926,10 +1171,22 @@ pub(super) fn drain_hud_commands(
                             for (di, d) in input::options::DISCIPLINES[li].iter().enumerate() {
                                 if format!("{class_name}: {} ({})", d.name, d.advanced_name) == val
                                 {
-                                    game.menu.gameplay.loadout = li;
-                                    game.menu.gameplay.discipline = di;
-                                    game.menu.gameplay.reset_utilities();
-                                    commands.insert_resource(crate::LoadoutRequest);
+                                    if crate::charselect::origin_key().is_none_or(|o_key| {
+                                        super::discipline::style_matches_origin(o_key, d.advanced)
+                                    }) {
+                                        game.menu.gameplay.loadout = li;
+                                        game.menu.gameplay.discipline = di;
+                                        game.menu.gameplay.reset_utilities();
+                                        crate::charselect::sync_active_loadout_kit(
+                                            li,
+                                            di,
+                                            game.menu.gameplay.utilities,
+                                        );
+                                        o.last_discipline = None;
+                                        o.last_ability_tree = None;
+                                        inventory.dirty = true;
+                                        commands.insert_resource(crate::LoadoutRequest);
+                                    }
                                     break 'found;
                                 }
                             }
@@ -1380,6 +1637,7 @@ pub(super) fn drain_hud_commands(
 
 /// Resolves a discipline selection index from either a GOM record lookup
 /// (`by_id`) or a 1-based list position (`n`) within `loadout_len`.
+#[cfg(test)]
 fn select_discipline_index(by_id: Option<usize>, n: f64, loadout_len: usize) -> Option<usize> {
     let idx = if let Some(idx) = by_id {
         idx

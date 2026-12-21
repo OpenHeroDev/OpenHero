@@ -938,3 +938,85 @@ here was viewed in the movie, the viewer or the game.
 - The compiler crashed with segmentation faults several times on this
   machine during this work. Build with 4 jobs and a larger stack
   (`RUST_MIN_STACK=33554432`), and retry a crashed build.
+
+## WP-3.5, WP-3.6, and Phase 4 (WP-4.1 through WP-4.6)
+
+The combined branch `combat-p4/combined` merges four verified branches covering
+Combat Styles and Loadouts (`WP-3.5`), Consumables and Tacticals (`WP-3.6`),
+Enemy AI and Threat (`WP-4.1` through `WP-4.5`), and Loot, XP, and Simulated
+Populations (`WP-4.6`).
+
+### Inferences recorded across WP-3.5, WP-3.6, and WP-4.1 through WP-4.6
+
+- **WP-3.5 (Combat Styles and Loadouts)**: Hangar loadout commands
+  (`cmdCreateNewLoadout`, `cmdLoadLoadout`, `cmdSetReadyLoadout`,
+  `cmdRequestRemoveReadyLoadout`, `cmdRequestSwapReadyLoadout`) belong to
+  Galactic Starfighter and are handled as no-ops, while character combat
+  loadouts use `cmdCreatePlayerLoadout`, `cmdCopyActivePlayerLoadout`,
+  `cmdLoadPlayerLoadout`, and `cmdSetPlayerLoadoutName`.
+  `LoadoutState::default().second_style_unlocked` defaults to `true` so players
+  can select a second Combat Style within their origin Force or Tech kind.
+  `cmdToggleCombatStylesIconsWindow` and single-argument
+  `cmdSetPlayerLoadoutName` are no-ops.
+- **WP-3.6 (Consumables, Relics, Tacticals, and Implants)**: `MedpacSpec::for_level`
+  uses a quadratic level curve (`400 + 40 * level + 7 * level^2`) scaled by
+  quality, adding a 15-second heal-over-time on quality 3 or higher or reusable
+  medpacs. Representative Stim, Adrenal, Proc Relic (30% chance, 20-second
+  internal cooldown, 6-second buff), Click Relic (20-second buff, 120-second
+  shared cooldown), Tactical, and Legendary Implant packages are classified by
+  item name, record, and quality when GOM effect records are absent. Tacticals
+  use `EQUIP_SLOT_TACTICAL` (slot 15) in `inventory_ui`, `gets_item`, and
+  `armory::sync_equipped_gear_auras`.
+- **WP-4.1 (Aggro Radii, BAF, and Perception)**: `pkg.aggro.npc.exterior_no_baf`
+  and `pkg.aggro.npc.interior_no_baf` set `friend_radius_metres` to `None`
+  because the `_no_baf` suffix disables proximity bring-a-friend across
+  independent spawners. Level-difference aggro scaling (`effective_aggro_cm`)
+  uses plus or minus 5% per level difference clamped to `[25%, 150%]` with a
+  100 cm minimum when positive, and facing-cone perception (`perception_aggro_cm`)
+  uses 100% front, 75% flanks, and 50% rear with a 100 cm minimum. Direct
+  threat or taunt pulls set `ready_at` to `now` without a proximity pull delay,
+  and Strong or higher NPCs (`toughness >= 4`) default to a 400 ms proximity
+  pull delay when no encounter override is present.
+- **WP-4.2 (Threat Thresholds, Taunts, and Threat Drops)**:
+  `apply_threat_change` applies self-targeted threat drops and wipes to all
+  living AI enemies' threat tables, and targeted threat changes to the
+  specific enemy's threat table. `PeriodicInstance::threat_multiplier` is
+  captured from `threat_multiplier_of(by, def)` at application time (`100` for
+  ground-zone or aura-spawned periodics).
+- **WP-4.3 (NPC Ability Selection and Healing)**: `AIHealthThreshold` on
+  offensive strike abilities (`!self_help`) evaluates against the target's
+  health, while `self_help` abilities evaluate against the caster's health.
+  Enemy healers scan living same-alignment allies within ability range
+  (falling back to `reach`) below the ability threshold (or below 80% health
+  when the threshold is 0). `step_toward_or_flank` tries plus or minus 45
+  degree and 90 degree lateral steps when `World::sight` blocks a direct line.
+  `DifficultyMode` adds `Story` (25% for Champion and Boss), `Veteran` (100%),
+  and `Master` (150% Champion and Boss, 125% others).
+- **WP-4.4 (Evade, Anchors, and Reset Scrubbing)**: On Evade,
+  `scrub_unit_combat_state` removes temporary auras (`duration < PERMANENT`) and
+  all periodic instances targeting the unit while keeping permanent passives.
+  Evading units resist incoming abilities (`Event::Resisted`) and skip target
+  acquisition until within 100 cm of `pull_anchor.unwrap_or(home)`. Patrolling
+  NPCs record `pull_anchor` on combat entry and preserve `home` until returning
+  from Evade.
+- **WP-4.5 (Encounter Waves, Event Spawners, and Hydra Triggers)**:
+  `event_content_active` gates `is_event_content` spawners by case-insensitive
+  substring match against `active_events` (or `"all"`), defaulting to empty in
+  `spawners_in_room`. `hydra_runner` `"set attack wave"` updates
+  `Brain::active_wave`, and `"reset encounter"` calls `reset_unit_for_respawn`
+  and enqueues `"On Encounter Reset"`. `On Survive Combat` fires alongside
+  `On Exit Combat` when a living enemy disengages, `On Damaged` fires on
+  positive `Event::Hit` or `Event::Blocked`, and `On Arrive` and `On Depart`
+  fire in `step_npc_patrols` when a Hydra script is attached.
+- **WP-4.6 (Area Loot, Group Loot/XP, Corpse Despawn, and Pop Squads)**:
+  `CORPSE_ABANDONED_MS` is `180_000` ms (3 minutes) and `AREA_LOOT_RADIUS_M` is
+  `20.0` m. `LOOT_ROLL_TIMEOUT_MS` is `60_000` ms (auto-pass on expiry), and
+  `RollChoice` resolves `Need > Greed > Pass` with deterministic `1..=100`
+  rolls. `GROUP_XP_RANGE_M` is `50.0` m, `group_xp_share` applies `+10%` per
+  additional member (capped at `+30%`) split by level weight,
+  `accumulate_rested_xp` accrues at 8 hours per full level (`level_needs`)
+  capped at `1.0 * level_needs`, and `apply_rested_xp` doubles kill XP up to
+  the reserve. `CombatSquad` and `Quester` set `non_lethal_floor_pct = Some(50)`
+  when `!sim::pop::can_kill(...)`, lifting when `engaged_by_player` is true or
+  when `Quester` targets a non-quest-protected mob; `Quester` assists the
+  player within 25 m.

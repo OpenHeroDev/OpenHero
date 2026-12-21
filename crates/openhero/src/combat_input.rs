@@ -2797,6 +2797,9 @@ pub(crate) const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
 /// How long a corpse with nothing to loot stays before it goes (estimate).
 pub(crate) const CORPSE_UNLOOTED_MS: u64 = 30_000;
 
+/// How long an abandoned corpse still holding loot stays before it despawns (estimate).
+pub(crate) const CORPSE_ABANDONED_MS: u64 = 180_000;
+
 /// How long a looted corpse takes to fade away (estimate).
 pub(crate) const CORPSE_LOOTED_FADE_MS: u64 = 2_000;
 
@@ -2812,11 +2815,12 @@ pub(crate) fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
 }
 
 /// Whether a dead foe's body has gone: its corpse lingers a while first.
-/// `loot` is its entry in `Game::corpse_loot`: a corpse holding loot stays,
-/// one emptied goes once it has faded.
+/// `loot` is its entry in `Game::corpse_loot`: an unlooted corpse holding
+/// loot stays until `CORPSE_ABANDONED_MS` elapses, and one emptied goes
+/// once it has faded.
 pub(crate) fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: u64) -> bool {
     match loot {
-        Some(None) => false,
+        Some(None) => died_at.is_some_and(|at| now >= at + CORPSE_ABANDONED_MS),
         Some(Some(emptied)) => now >= emptied + CORPSE_LOOTED_FADE_MS,
         None => died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS),
     }
@@ -3139,6 +3143,7 @@ pub(crate) fn apply_ability_on_world(
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
                 lifesteal: 0,
+                threat_multiplier: def.threat_multiplier,
             });
             applied = true;
         }
@@ -4119,6 +4124,7 @@ pub(crate) fn step(
                 if in_cover { "took cover" } else { "left cover" }
             ),
             Event::Suspicious { who, of } => format!("#{} grew suspicious of #{}", who.0, of.0),
+            Event::Perceived { who, target } => format!("#{} perceived #{}", who.0, target.0),
             Event::LeftCombat { who } => format!("#{} left combat", who.0),
             Event::Leashed { who, hp, max_hp } => {
                 format!(
@@ -4393,6 +4399,26 @@ pub(crate) fn step(
         };
         for e in &g.world.events {
             match *e {
+                Event::Perceived { who, target } if who != PLAYER => {
+                    let instigator = if target == PLAYER {
+                        Some("player")
+                    } else {
+                        g.foe_spawners
+                            .get(&target)
+                            .map(|(s, _)| s.as_str())
+                            .or_else(|| g.foe_records.get(&target).map(String::as_str))
+                    };
+                    let ctx = actor_context_for_unit(g, who, instigator);
+                    for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                        crate::hydra_runner::enqueue_event(
+                            &script,
+                            "On Perceive",
+                            area_id,
+                            false,
+                            ctx.clone(),
+                        );
+                    }
+                }
                 Event::Hit {
                     by,
                     on,
@@ -4548,6 +4574,12 @@ pub(crate) fn step(
                                 false,
                                 ctx.clone(),
                             );
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Survive Combat",
+                                area_id,
+                                false,
+                            );
                         }
                     }
                 }
@@ -4576,6 +4608,12 @@ pub(crate) fn step(
                                 area_id,
                                 false,
                                 ctx.clone(),
+                            );
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Survive Combat",
+                                area_id,
+                                false,
                             );
                         }
                     }
@@ -4983,24 +5021,24 @@ pub(crate) fn consume_hydra_commands(
                     restored += 1;
                 }
                 {
-                    let Game {
-                        world,
-                        foe_spawners,
-                        ..
-                    } = &mut *game;
-                    for u in &mut world.units {
-                        if foe_spawners
+                    let mut reset_ids = Vec::new();
+                    for u in &game.world.units {
+                        if game
+                            .foe_spawners
                             .get(&u.id)
                             .and_then(|(_, e)| e.as_deref())
                             .is_some_and(|e| {
                                 crate::hydra_runner::actors::target_matches(e, &encounter)
                             })
                         {
-                            u.hp = u.max_hp;
-                            u.in_combat = false;
-                            u.target = None;
-                            restored += 1;
+                            reset_ids.push(u.id);
                         }
+                    }
+                    for id in reset_ids {
+                        game.world.reset_unit_for_respawn(id);
+                        game.respawn.retain(|(w, _)| *w != id);
+                        game.foe_died_at.remove(&id);
+                        restored += 1;
                     }
                 }
                 crate::hydra_runner::set_encounter_cleared(&encounter, false);
@@ -5060,7 +5098,30 @@ pub(crate) fn consume_hydra_commands(
                 info!("hydra_world: Deactivate Dispensed Encounter '{encounter}'");
             }
             WorldCommand::SetAttackWave { encounter, wave } => {
-                info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}'");
+                if let Ok(wave_num) = wave.trim().parse::<i64>() {
+                    let mut updated = 0usize;
+                    let Game {
+                        world,
+                        foe_spawners,
+                        ..
+                    } = &mut *game;
+                    for u in &mut world.units {
+                        let matches = encounter.is_empty()
+                            || foe_spawners
+                                .get(&u.id)
+                                .and_then(|(_, e)| e.as_deref())
+                                .is_some_and(|e| {
+                                    crate::hydra_runner::actors::target_matches(e, &encounter)
+                                });
+                        if matches && let Some(b) = &mut u.brain {
+                            b.active_wave = Some(wave_num);
+                            updated += 1;
+                        }
+                    }
+                    info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}' ({updated} unit(s))");
+                } else {
+                    info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}'");
+                }
             }
             WorldCommand::SetFaction { target, faction } => {
                 let lower = faction.trim().to_ascii_lowercase();
@@ -5146,12 +5207,8 @@ pub(crate) fn revive_due(
     let mut revived = Vec::new();
     for who in due {
         died_at.remove(&who);
-        if let Some(u) = world.units.iter_mut().find(|u| u.id == who) {
-            u.hp = u.max_hp;
-            u.target = None;
-            u.blocking = false;
-            // Back where it started: its post, or the arena's centre.
-            u.position = u.brain.as_ref().map_or([0, 0, 0], |b| b.home);
+        if world.unit(who).is_some() {
+            world.reset_unit_for_respawn(who);
             revived.push(who);
         }
     }
@@ -5488,8 +5545,18 @@ mod respawn_tests {
         assert!(!corpse_gone(Some(1_000), None, 1_000 + 10_000));
         assert!(corpse_gone(Some(1_000), None, 1_000 + CORPSE_UNLOOTED_MS));
         assert!(!corpse_gone(None, None, u64::MAX));
-        // One holding loot stays; one emptied goes once it has faded.
-        assert!(!corpse_gone(Some(1_000), Some(None), u64::MAX));
+        // One holding loot stays until CORPSE_ABANDONED_MS; one emptied goes once it has faded.
+        assert!(!corpse_gone(
+            Some(1_000),
+            Some(None),
+            1_000 + CORPSE_ABANDONED_MS - 1
+        ));
+        assert!(corpse_gone(
+            Some(1_000),
+            Some(None),
+            1_000 + CORPSE_ABANDONED_MS
+        ));
+        assert!(!corpse_gone(None, Some(None), u64::MAX));
         assert!(!corpse_gone(Some(1_000), Some(Some(90_000)), 90_000 + 1_000));
         assert!(corpse_gone(
             Some(1_000),
