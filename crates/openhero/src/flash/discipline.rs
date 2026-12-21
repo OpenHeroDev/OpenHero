@@ -82,9 +82,52 @@ pub(super) fn active_info(
     ]))
 }
 
+/// The class roster once its background read has finished.
+pub(super) fn roster(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+) -> Option<&'static swtor_world::classes::ClassRoster> {
+    data(install, catalog).map(|d| &d.roster)
+}
+
+/// The story class key a loadout key names (`jedi_wizard` for
+/// `jedi_consular`), as `ClassRoster` keeps it.
+fn story_class_key(class: &str) -> &str {
+    match class {
+        "jedi_consular" => "jedi_wizard",
+        "sith_inquisitor" => "sith_sorcerer",
+        "agent" => "spy",
+        other => other,
+    }
+}
+
+/// An advanced class's install name as the options use it: the Sage's
+/// record is `force_wizard`.
+fn style_key(roster_key: &str) -> &str {
+    match roster_key {
+        "force_wizard" => "sage",
+        other => other,
+    }
+}
+
+/// The advanced class record the options call `style`.
+pub(super) fn advanced_for_style<'a>(
+    roster: &'a swtor_world::classes::ClassRoster,
+    style: &str,
+) -> Option<&'a swtor_world::classes::AdvancedClass> {
+    roster
+        .advanced_classes
+        .iter()
+        .find(|a| style_key(a.key.as_str()) == style)
+}
+
 /// The combat styles a class's origin can fight as: its faction's four
-/// Force or four tech styles (`input::options` keys), its own two first.
-fn styles_of(class: &str) -> Vec<&'static str> {
+/// Force or four tech styles (`input::options` keys), its own two first,
+/// read from the install's class roster.
+pub(super) fn styles_of<'a>(
+    roster: &'a swtor_world::classes::ClassRoster,
+    class: &str,
+) -> Vec<&'a str> {
     const GROUPS: [[&str; 2]; 4] = [
         ["jedi_knight", "jedi_consular"],
         ["trooper", "smuggler"],
@@ -96,11 +139,19 @@ fn styles_of(class: &str) -> Vec<&'static str> {
     };
     let mut classes = vec![class];
     classes.extend(group.iter().copied().filter(|c| *c != class));
-    let mut out = Vec::new();
+    let mut out: Vec<&str> = Vec::new();
     for c in classes {
-        for d in input::options::disciplines_of(c) {
-            if !out.contains(&d.advanced) {
-                out.push(d.advanced);
+        let story = story_class_key(c);
+        let mut keys: Vec<&str> = roster
+            .advanced_classes
+            .iter()
+            .filter(|a| a.story_class_key == story)
+            .map(|a| style_key(a.key.as_str()))
+            .collect();
+        keys.sort_unstable();
+        for key in keys {
+            if !out.contains(&key) {
+                out.push(key);
             }
         }
     }
@@ -170,16 +221,13 @@ pub(super) fn combat_styles(
     let mut active = 0.0;
     // The character fights as one style: the tab lists it, and its second
     // slot shows locked until a second style is earned.
-    for key in styles_of(class)
+    for key in styles_of(&data.roster, class)
         .into_iter()
         .filter(|key| *key == chosen.advanced)
     {
-        let Some(style) = data
-            .roster
-            .advanced_classes
-            .iter()
-            .find(|a| a.fqn == format!("class.pc.advanced.{}", record_key(key)))
-        else {
+        let Some(style) = advanced_for_style(&data.roster, key).filter(|a| {
+            a.fqn == format!("class.pc.advanced.{}", record_key(key))
+        }) else {
             continue;
         };
         let Some(number) = style_number(key) else {
@@ -310,6 +358,72 @@ pub(super) fn ability_tree_answers(
     Some(out)
 }
 
+/// `getsDisciplineModifyStatus`' answer: the status of each change (the
+/// discipline, its utilities, its combat style) and the error text for one
+/// that cannot be made. Every entry is `DISMODIFYSTATUS_OK` (2) with an
+/// empty message, because OpenHero allows each change at once. The movie
+/// reads it into `VariablesPlayer.parseDisciplineModifyStatus`, six values
+/// in this order.
+pub(super) fn modify_status_answer() -> Value {
+    const DISMODIFYSTATUS_OK: f64 = 2.0;
+    Value::List(vec![
+        Value::Number(DISMODIFYSTATUS_OK),
+        Value::String(String::new()),
+        Value::Number(DISMODIFYSTATUS_OK),
+        Value::String(String::new()),
+        Value::Number(DISMODIFYSTATUS_OK),
+        Value::String(String::new()),
+    ])
+}
+
+/// `getsDisciplineAbandonCost`' answer: 0 credits. Changing the discipline
+/// and the combat style costs nothing in OpenHero. The movie compares the
+/// number with the player's money (`VariablesPlayer.canAfford`).
+pub(super) fn abandon_cost_answer() -> Value {
+    Value::Number(0.0)
+}
+
+/// `getsPlayerLoadoutDisciplineUtilities`' answer for the discipline the
+/// character plays as: each picked utility's asset id and its unlock level,
+/// as flat pairs. The Loadouts tab reads the same pair shape as
+/// `getsDisciplineUtilityInfo`, one entry per unlock tier in the game's
+/// default choice when the player has not picked one.
+pub(super) fn loadout_utilities_answer(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    advanced: &str,
+    key: &str,
+    slots: &[u8; 8],
+) -> Option<Value> {
+    let data = data(install, catalog)?;
+    let fqn = swtor_world::conditions::discipline_record(advanced, key);
+    let d = data.roster.disciplines.iter().find(|d| d.fqn == fqn)?;
+    let mut out = Vec::new();
+    for (tier, (level, bits)) in d.unlock_level_to_utility_choices.iter().enumerate() {
+        let slot = usize::from(slots.get(tier).copied().unwrap_or(u8::MAX));
+        let bit = if slot < bits.len() {
+            bits[slot]
+        } else {
+            d.unlock_level_to_default_utility_bit
+                .get(level)
+                .copied()
+                .unwrap_or_else(|| bits.first().copied().unwrap_or(0))
+        };
+        if let Some(asset) = d.utility_bit_to_unlocked_asset.get(&bit) {
+            out.push(Value::Number(*asset as f64));
+            out.push(Value::Number(*level as f64));
+        }
+    }
+    Some(Value::List(out))
+}
+
+/// `getsDisciplineWindowInfo`' answer. The wrapper exists in the shared
+/// movie classes, but no dumped movie calls it, so its shape is unverified;
+/// an empty list is a safe array.
+pub(super) fn window_info_answer() -> Value {
+    Value::List(Vec::new())
+}
+
 /// The Ability Tree's unlock tier and choice slot that grant `asset` at
 /// `level`, for the discipline `advanced`/`key`. `None` when the install is
 /// not read yet, the discipline has no such choice, or the asset is not one
@@ -410,18 +524,72 @@ pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u
 mod tests {
     use super::*;
 
+    fn advanced_class(key: &str, story: &str) -> swtor_world::classes::AdvancedClass {
+        swtor_world::classes::AdvancedClass {
+            id: 0,
+            fqn: format!("class.pc.advanced.{key}"),
+            key: key.to_string(),
+            display_name: key.to_string(),
+            story_class_id: 0,
+            story_class_key: story.to_string(),
+            pool_package_id: None,
+            weapon_lockbox: None,
+            is_tank: false,
+            is_healer: false,
+            is_dps: true,
+            mirror_advanced_class_id: None,
+            mirror_advanced_class_key: String::new(),
+            class_image: None,
+            requirements: vec![],
+        }
+    }
+
     #[test]
     fn an_origin_offers_its_factions_four_styles_its_own_first() {
+        let roster = swtor_world::classes::ClassRoster {
+            base_classes: vec![],
+            disciplines: vec![],
+            advanced_classes: vec![
+                advanced_class("guardian", "jedi_knight"),
+                advanced_class("sentinel", "jedi_knight"),
+                advanced_class("force_wizard", "jedi_wizard"),
+                advanced_class("shadow", "jedi_wizard"),
+                advanced_class("commando", "trooper"),
+                advanced_class("specialist", "trooper"),
+                advanced_class("gunslinger", "smuggler"),
+                advanced_class("scoundrel", "smuggler"),
+                advanced_class("juggernaut", "sith_warrior"),
+                advanced_class("marauder", "sith_warrior"),
+                advanced_class("sorcerer", "sith_sorcerer"),
+                advanced_class("assassin", "sith_sorcerer"),
+                advanced_class("powertech", "bounty_hunter"),
+                advanced_class("mercenary", "bounty_hunter"),
+                advanced_class("operative", "spy"),
+                advanced_class("sniper", "spy"),
+            ],
+        };
         assert_eq!(
-            styles_of("jedi_knight"),
+            styles_of(&roster, "jedi_knight"),
             ["guardian", "sentinel", "sage", "shadow"]
         );
-        assert_eq!(styles_of("agent").len(), 4);
+        assert_eq!(styles_of(&roster, "agent").len(), 4);
         for class in ["trooper", "sith_inquisitor", "bounty_hunter", "smuggler"] {
-            for key in styles_of(class) {
+            for key in styles_of(&roster, class) {
                 assert!(style_number(key).is_some(), "{key}");
             }
         }
+    }
+
+    #[test]
+    fn modify_status_allows_each_change_and_abandon_is_free() {
+        let Value::List(v) = modify_status_answer() else {
+            panic!("not a list");
+        };
+        assert_eq!(v.len(), 6);
+        assert_eq!(v[0], Value::Number(2.0));
+        assert_eq!(v[1], Value::String(String::new()));
+        assert_eq!(abandon_cost_answer(), Value::Number(0.0));
+        assert_eq!(window_info_answer(), Value::List(Vec::new()));
     }
 
     #[test]

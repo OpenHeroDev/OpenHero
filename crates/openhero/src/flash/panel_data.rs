@@ -12,21 +12,35 @@ const MAX_MAP_MARKERS: usize = 160;
 /// Maximum number of Codex entries per category surfaced to the HUD.
 const MAX_CODEX_PER_CATEGORY: usize = 48;
 
-/// Build the Discipline choices list for a base class loadout index (`0..8`).
-pub(crate) fn build_discipline_entries(loadout_idx: usize) -> Vec<DisciplineEntry> {
-    let Some(list) = input::options::DISCIPLINES.get(loadout_idx) else {
-        return Vec::new();
-    };
-    list.iter()
-        .enumerate()
-        .map(|(idx, d)| DisciplineEntry {
-            id: (idx + 1) as u32,
-            name: format!("{} ({})", d.name, d.advanced_name),
-            description: format!("{} discipline for {}.", d.name, d.advanced_name),
-            icon: format!("dis_{}", d.key),
-            role: d.advanced_name.to_string(),
-        })
-        .collect()
+/// Build the Discipline choices list for a base class loadout, from the
+/// install's class roster: its two advanced classes' three disciplines each.
+pub(crate) fn build_discipline_entries(
+    roster: &swtor_world::classes::ClassRoster,
+    loadout_key: &str,
+) -> Vec<DisciplineEntry> {
+    let styles = super::discipline::styles_of(roster, loadout_key);
+    let mut out = Vec::new();
+    for style in styles {
+        let Some(advanced) = super::discipline::advanced_for_style(roster, style) else {
+            continue;
+        };
+        let prefix = format!("dis.{style}.");
+        for d in roster
+            .disciplines
+            .iter()
+            .filter(|d| d.fqn.starts_with(&prefix))
+        {
+            let advanced_name = advanced.display_name.clone();
+            out.push(DisciplineEntry {
+                id: out.len() as u32 + 1,
+                name: format!("{} ({advanced_name})", d.display_name),
+                description: format!("{} discipline for {advanced_name}.", d.display_name),
+                icon: format!("dis_{}", d.key),
+                role: advanced_name,
+            });
+        }
+    }
+    out
 }
 
 /// Format an FQN snake_case segment into a readable title (e.g. `persons_of_note` -> `Persons Of Note`).
@@ -186,10 +200,59 @@ mod tests {
 
     #[test]
     fn builds_disciplines_for_jedi_knight() {
-        let list = build_discipline_entries(0);
-        assert_eq!(list.len(), 6);
+        use swtor_world::classes::{AdvancedClass, ClassRoster, Discipline};
+        let adv = |id: u64, key: &str, story: &str| AdvancedClass {
+            id,
+            fqn: format!("class.pc.advanced.{key}"),
+            key: key.to_string(),
+            display_name: key.to_string(),
+            story_class_id: 0,
+            story_class_key: story.to_string(),
+            pool_package_id: None,
+            weapon_lockbox: None,
+            is_tank: false,
+            is_healer: false,
+            is_dps: true,
+            mirror_advanced_class_id: None,
+            mirror_advanced_class_key: String::new(),
+            class_image: None,
+            requirements: vec![],
+        };
+        let dis = |id: u64, key: &str, name: &str| Discipline {
+            id,
+            fqn: format!("dis.guardian.{key}"),
+            key: key.to_string(),
+            display_name: name.to_string(),
+            tab_name: String::new(),
+            ui_icon: None,
+            role: None,
+            ability_package_ids: vec![],
+            is_ranged: false,
+            uses_tech: false,
+            utility_package_id: None,
+            unlock_level_to_utility_choices: Default::default(),
+            utility_bit_to_unlocked_asset: Default::default(),
+            unlocked_asset_to_utility_bit: Default::default(),
+            utility_bit_to_unlock_level: Default::default(),
+            unlock_level_to_default_utility_bit: Default::default(),
+            upgraded_ability_ids: vec![],
+            off_role: None,
+            role_details_id: None,
+        };
+        let roster = ClassRoster {
+            base_classes: vec![],
+            advanced_classes: vec![adv(1, "guardian", "jedi_knight")],
+            disciplines: vec![
+                dis(10, "defense", "Defense"),
+                dis(11, "focus", "Focus"),
+                dis(12, "vigilance", "Vigilance"),
+            ],
+        };
+        let list = build_discipline_entries(&roster, "jedi_knight");
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].id, 1);
         assert!(list[0].name.contains("Defense"));
+        assert_eq!(list[0].icon, "dis_defense");
     }
 
     #[test]

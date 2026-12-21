@@ -1,9 +1,9 @@
 # Handoff: combat parity, Phase 2
 
 This note records where the combat parity work stood on 18 December 2026,
-with a later section for the work done on 20 December 2026.
-WP-2.8 was finished on `main` that day, and more of WP-2.7 and WP-2.9 was
-done there.
+with later sections for the work done on 20 and 21 December 2026.
+WP-2.8 was finished on `main` on 18 December, more of WP-2.7 and WP-2.9 was
+done on 20 December, and WP-2.9 was closed out on 21 December.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
 section is `docs/combat-parity-plan/README.md`. This note says what the
 last session did, what it inferred, and what the next session should pick
@@ -13,12 +13,12 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1 through WP-2.6 and WP-2.8 are implemented. WP-2.7
-  and WP-2.9 are in progress. WP-3.1 is in progress, and WP-3.2 and
-  WP-3.3 are implemented on branch `combat-p3/resources`.
+- In Phase 2, WP-2.1 through WP-2.6, WP-2.8 and WP-2.9 are implemented.
+  WP-2.7 is in progress. WP-3.1 and WP-3.4 are in progress, and WP-3.2 and
+  WP-3.3 are implemented.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 80 are resolved, 13 are in progress, 99
+- Of the 229 in-scope findings, 85 are resolved, 10 are in progress, 97
   are open and 37 are blocked on the retail install.
 
 The retail install is now mounted on SSD2. Findings marked
@@ -599,14 +599,13 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
 ### Known gaps left by WP-2.9
 
 - Guard's two hidden look records (`/24/4` `guard_aura` and `/24/6`
-  `guard_caster_aura`) are not played by range. The texture, effect and
-  sound of each is not cued from an aura going on or coming off, so the
-  range switch shows only in the buff icon and description.
+  `guard_caster_aura`) are now cued by range. The new viewer code for
+  that was not viewed, so the visuals are unverified.
 - Force Barrier's per-tick 1% maximum-health heal and its Enduring
-  Bastion charges (+1 every second and at 2, 4 and 6 seconds) are not
-  built into the aura. The heal's amount is a share of maximum health,
-  which the aura tick model does not carry yet, and tick reactions are
-  not run.
+  Bastion charges on ticks 2, 4 and 6 are built. The live `--def` probe
+  has no known abilities, so its sub-effect 4 (gated on `HasAbility`) is
+  not built there; the sim test and the synthetic `swtor_world` test
+  cover the tick path.
 - OpenHero has no PvP flag, so a hostile unit without an AI stands in
   for an enemy player.
 
@@ -862,6 +861,70 @@ the movie or tried in game.
   schedule (+1 charge on OnTick TickNumber 2, 4 and 6, and the charge
   transfer on removal). Those need per-aura tick counters and a
   `TickNumber` reaction condition.
+
+## 21 December 2026: WP-3.4 and WP-2.9 close-out on main
+
+All of this is committed on `main`. `cargo test --release -p sim --lib`
+(186 tests), `cargo test --release -p swtor_world --lib` (all tests
+pass, 11 ignored), and the `openhero` flash tests for discipline and
+panel data pass. `scripts/viewer-quick.sh` builds `openhero`. Nothing
+here was viewed in the movie, the viewer or the game.
+
+### WP-3.4: Ability Tree getters and part of CR-D11
+
+- `CR-M05` is resolved. `getsDisciplineModifyStatus` answers
+  `[2, "", 2, "", 2, ""]`, so all three changes are allowed and have no
+  error text. `getsDisciplineAbandonCost` answers 0 credits, so the
+  movie's `canAfford` check passes. `getsPlayerLoadoutDisciplineUtilities`
+  answers the chosen utility's asset id and unlock level as flat pairs
+  for the character's current discipline. `getsDisciplineWindowInfo`
+  answers an empty list. The fallback entries for all eight discipline
+  getters were removed from `crates/flash_hud/src/ext/gets_general.rs`.
+- The zero-argument `cmdRequestAbandonDiscipline` and
+  `cmdRequestAbandonDisciplineInTheField` commands are handled as
+  no-ops. OpenHero has no second combat style to abandon. The argument
+  shapes were traced in `ui_hud.dis`.
+- `CR-D11` stays open. The Discipline panel entries
+  (`panel_data::build_discipline_entries`) and `discipline::styles_of`
+  now read the install's `ClassRoster`, including the story class key
+  mapping (`jedi_consular` to `jedi_wizard`, `sith_inquisitor` to
+  `sith_sorcerer`, `agent` to `spy`) and the advanced class mapping
+  (`force_wizard` to `sage`). The panel waits until the roster has
+  loaded. `input::options::LOADOUTS`, `input::options::DISCIPLINES` and
+  `swtor_world::arsenal::CLASS_KITS` remain static, so WP-3.4 stays
+  `in_progress`.
+
+### WP-2.9: Guard look records and Enduring Bastion
+
+- `AC-M09` is resolved in code, not viewed in the viewer. The aura
+  builder records the hidden look records an aura calls when their gate
+  has an in-range check: Guard's `/24/4` `guard_aura` for 0 to 16 m and
+  `/24/6` `guard_caster_aura` for 16 to 75 m. The damage arc `/24/3`
+  is excluded because its record is not hidden. A new `guard_looks`
+  system watches auras with looks, compares the source-to-target distance
+  with each look's range, and on a range change stops the previous look
+  and cues the new one. `FxLookStops` and `FxAppearances::end_look_hold`
+  stop the held look when it leaves range.
+- Enduring Bastion is built. `EffectRecord` triggers now carry
+  `TickNumber`, parsed from `P_TICK_NUMBER` (25). `Aura` counts its own
+  ticks. An `On::Tick` reaction with `Check::TickNumber(n)` fires only on
+  tick `n`; a tick number of 0 or none fires on every tick. `Check::Charges`
+  now requires an exact charge count, because Force Barrier's `/48/1`
+  sub-effects 8 to 11 gate Bastion levels 1 to 4 on charges 1 to 4.
+  On-tick reactions that heal or deal damage are skipped in the reaction
+  builder so the aura's built-in tick does not run twice.
+- Real-data probe results: `--def abl.jedi_consular.force_barrier` shows
+  seven reactions (three OnTick charge reactions on ticks 2, 4 and 6,
+  and four OnRemoved charge transfers to Bastion level auras with
+  absorbs of 1%, 2%, 3% and 4% of the barrier amount). The `tick` field
+  is None in that probe because the probe has no known abilities and
+  sub-effect 4 is gated on `HasAbility`. `--def abl.jedi_knight.guard`
+  shows the two look records with ranges 0 to 1600 cm and 1600 to
+  75000 cm, after the damage arc was filtered out by the hidden flag.
+- New tests: `a_tick_reaction_builds_charges_on_named_ticks`,
+  `if_charges_matches_its_exact_count`,
+  `enduring_bastion_ticks_build_charges_and_grant_a_level_aura`, and
+  the extended `guard_names_its_out_of_range_record`.
 
 ## Building from a worktree
 

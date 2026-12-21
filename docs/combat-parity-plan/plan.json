@@ -970,7 +970,7 @@
       "subsystem": "auras_and_cc",
       "title": "Fix Aura Stacking, Guard Transfer, Absorbs, Cleanses, CC-Breakers, and player_kit",
       "description": "Implement IsByCaster/IsByTag/IsMultiTarget stacking, 4-category cleanses, ablUseableWhileStunned CC-breakers, Guard 15m range and PvP/PvE split, DoT/HoT damage types and stat snapshotting, absorb scaling, and stop player_kit from stripping Guard, cleanses, CC-breakers, mezzes, threat drops, and buffs.",
-      "status": "in_progress",
+      "status": "implemented",
       "priority": "P0_critical",
       "requires_ssd2": false,
       "depends_on": [
@@ -4549,7 +4549,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 152,
       "swtor_rule": "Although `sim::aura::Redirect` and `World::deflect` implement damage transfer, `swtor_world::arsenal::player_kit` filters out `Guard` because it has `max_range_metres > 0` and deals no damage or healing, and `sim` has no PvP flag (`setTargetPvpFlagged`) distinguishing PvP players from PvE friendly NPCs.",
-      "openhero_behavior": "In progress in WP-2.9. Guard's looping looks on the ward and on the guardian hold while the guard lasts. The ward's buff slot switches to the game's out-of-range record (`abl.jedi_knight.guard/24/5`, icon `guard_desat`, description \"Out of range.\") when the guardian is beyond the 15 m redirect range. The hidden look records the tick calls (`/24/4` `guard_aura` and `/24/6` `guard_caster_aura`) are not yet played by the range. The damage arc between the two plays only on a hit from an enemy player, which OpenHero has only as hostile units without AI.",
+      "openhero_behavior": "Resolved 2026-12-21, not yet viewed in the viewer. Guard's looping looks on the ward and on the guardian hold while the guard lasts. The ward's buff slot switches to the game's out-of-range record (`abl.jedi_knight.guard/24/5`, icon `guard_desat`, description \"Out of range.\") when the guardian is beyond the 15 m redirect range. The range-gated hidden look records (`/24/4` `guard_aura` within 16 m and `/24/6` `guard_caster_aura` from 16 m out) are found from the ward aura's calls and played or stopped when the range state changes. The damage arc between the two plays only on a hit from an enemy player, which OpenHero has only as hostile units without AI.",
       "impact": "Missing feature in auras and cc.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -4561,7 +4561,7 @@
       "work_package_ids": [
         "WP-2.9"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AC-M10",
@@ -5002,7 +5002,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 225,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 225.",
-      "openhero_behavior": "`swtor_world::arsenal::CLASS_KITS`, `input::options::LOADOUTS`, `input::options::DISCIPLINES`, and `openhero::flash::panel_data::build_discipline_entries` (`crates/openhero/src/flash/panel_data.rs:16-30`) duplicate the roster statically instead of consuming `ClassRoster::load` (`crates/swtor_world/src/classes.rs`).",
+      "openhero_behavior": "`swtor_world::arsenal::CLASS_KITS`, `input::options::LOADOUTS`, `input::options::DISCIPLINES`, and `openhero::flash::panel_data::build_discipline_entries` (`crates/openhero/src/flash/panel_data.rs:16-30`) duplicate the roster statically instead of consuming `ClassRoster::load` (`crates/swtor_world/src/classes.rs`). On 2026-12-21 the Discipline panel choices and `discipline::styles_of` became roster-backed, but `input::options::LOADOUTS`, `input::options::DISCIPLINES` and `swtor_world::arsenal::CLASS_KITS` remain static, so this finding stays open.",
       "impact": "Divergence in classes and resources.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -5326,7 +5326,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 255,
       "swtor_rule": "`crates/flash_hud/src/ext/gets_general.rs:78-82` falls back to default stubs for `getsDisciplineAbandonCost`, `getsDisciplineModifyStatus`, and `getsDisciplineWindowInfo`, and `crates/flash_hud/src/ext/gets_general.rs:403-457` falls back to default stubs for `getsDisciplineChoices`, `getsDisciplineProgressionTreeInfo`, `getsDisciplineTreeLevels`, `getsDisciplineUtilityInfo`, and `getsPlayerLoadoutDisciplineUtilities`. `crates/openhero/src/flash/commands.rs` does not handle `cmdsSetDisciplineChoice`, `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities`, `cmdSendDisciplineUtilityInfo`, `cmdRequestAbandonDiscipline`, or `cmdRequestAbandonDisciplineInTheField`.",
-      "openhero_behavior": "Implemented 2026-12-20, not yet viewed in the movie. Each utility pick at an unlock tier is stored in the play settings (`Gameplay.utilities`, saved as the `utilities` line of `gameplay.txt`) and sent to `player_kit_with_utilities`, which keeps only the chosen utility per tier once the tier's level is reached (the game's default choice when none is picked). The host handles `cmdsSetDisciplineChoice`, `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities` and `cmdSendDisciplineUtilityInfo`, resolves `cmdSelectDiscipline`/`cmdCommitDiscipline` by discipline record id, and answers `getsDisciplineChoices`, `getsDisciplineUtilityInfo`, `getsDisciplineProgressionTreeInfo` and `getsDisciplineTreeLevels` from the install's `dis.*` records. Still missing: `getsDisciplineAbandonCost`, `getsDisciplineModifyStatus`, `getsDisciplineWindowInfo`, `getsPlayerLoadoutDisciplineUtilities`, and the abandon commands, which need the window's argument shapes traced.",
+      "openhero_behavior": "Implemented 2026-12-20, not yet viewed in the movie. Each utility pick at an unlock tier is stored in the play settings (`Gameplay.utilities`, saved as the `utilities` line of `gameplay.txt`) and sent to `player_kit_with_utilities`, which keeps only the chosen utility per tier once the tier's level is reached (the game's default choice when none is picked). The host handles `cmdsSetDisciplineChoice`, `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities` and `cmdSendDisciplineUtilityInfo`, resolves `cmdSelectDiscipline`/`cmdCommitDiscipline` by discipline record id, and answers `getsDisciplineChoices`, `getsDisciplineUtilityInfo`, `getsDisciplineProgressionTreeInfo` and `getsDisciplineTreeLevels` from the install's `dis.*` records. Completed 2026-12-21: `getsDisciplineModifyStatus` answers `[2, \"\", 2, \"\", 2, \"\"]`, `getsDisciplineAbandonCost` answers 0 credits, `getsPlayerLoadoutDisciplineUtilities` answers the chosen utility asset id and unlock level pairs for each tier, and `getsDisciplineWindowInfo` answers an empty list. The zero-argument abandon commands are no-ops because OpenHero has no second combat style to abandon. The fallback entries in `flash_hud` were removed. The answers were traced in `ui_hud.dis`; the movie was not viewed.",
       "impact": "Missing feature in classes and resources.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -5341,7 +5341,7 @@
       "work_package_ids": [
         "WP-3.4"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "CR-M06",

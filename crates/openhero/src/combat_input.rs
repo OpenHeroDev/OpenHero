@@ -2662,6 +2662,78 @@ pub(crate) fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: 
     }
 }
 
+/// Guard's hidden look records play by range: `/24/4` on the ward while its
+/// guardian is within the record's 16 m, and `/24/6` on the guardian beyond
+/// it. The ward aura's tick calls those records; here a change of range
+/// ends the old look and cues the guardian's look scripts again at the new
+/// distance, and the look ends when the ward aura comes off.
+fn guard_looks(
+    g: &Game,
+    fx_cues: &mut viewer_bodies::fx::FxCues,
+    look_stops: &mut viewer_bodies::fx::FxLookStops,
+    seen: &mut std::collections::HashMap<
+        (play::AbilityId, EntityId, EntityId),
+        (Vec<play::AbilityId>, play::AbilityId),
+    >,
+) {
+    type Key = (play::AbilityId, EntityId, EntityId);
+    let mut current: std::collections::HashMap<Key, (Vec<play::AbilityId>, play::AbilityId)> =
+        std::collections::HashMap::new();
+    for a in g.world.auras.iter() {
+        if a.def.looks.is_empty() || a.ends <= g.world.now {
+            continue;
+        }
+        let (Some(s), Some(t)) = (g.world.unit(a.source), g.world.unit(a.target)) else {
+            continue;
+        };
+        if !s.alive() || !t.alive() {
+            continue;
+        }
+        let dist2: i64 = (0..3)
+            .map(|i| {
+                let d = i64::from(s.position[i]) - i64::from(t.position[i]);
+                d * d
+            })
+            .sum();
+        let active: Vec<play::AbilityId> = a
+            .def
+            .looks
+            .iter()
+            .filter(|l| l.holds_at(dist2))
+            .map(|l| l.id)
+            .collect();
+        current.insert((a.def.id, a.source, a.target), (active, a.def.from));
+    }
+    for (key, (looks, _)) in &current {
+        let changed = seen.get(key).is_none_or(|(old, _)| old != looks);
+        if !changed {
+            continue;
+        }
+        let (_, source, target) = *key;
+        let from = current.get(key).map_or(key.0, |(_, f)| *f);
+        if seen.contains_key(key) {
+            look_stops.0.push((source, from));
+        }
+        if !looks.is_empty() {
+            fx_cues.0.push(viewer_bodies::fx::FxCue {
+                caster: source,
+                target: Some(target),
+                ability: from,
+                on_hit: true,
+                ground_pos: None,
+                result: None,
+                part: viewer_bodies::fx::HitPart::Whole,
+            });
+        }
+    }
+    for (key, (_, from)) in &*seen {
+        if !current.contains_key(key) {
+            look_stops.0.push((key.1, *from));
+        }
+    }
+    *seen = current;
+}
+
 /// The player's body while using an object: its interact ability's effect
 /// scripts play as an ability's do (the jammer's `rewire_disable_low` loops
 /// the tool clip `mas_fix_low` with its sound; a statue's
@@ -3100,6 +3172,7 @@ pub(crate) fn step(
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
     mut fx_cues: ResMut<viewer_bodies::fx::FxCues>,
     mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
+    mut fx_look_stops: ResMut<viewer_bodies::fx::FxLookStops>,
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     locked: Res<driven::PlayerLocked>,
     mut index: ResMut<QuestIndex>,
@@ -3115,12 +3188,17 @@ pub(crate) fn step(
         mut ability_cache,
         mut post_step_events,
         mut placeable_epoch,
+        mut guard_looks_seen,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
         Local<ResolvedAbilityCache>,
         Local<usize>,
         Local<u64>,
+        Local<std::collections::HashMap<
+            (play::AbilityId, EntityId, EntityId),
+            (Vec<play::AbilityId>, play::AbilityId),
+        >>,
     ),
 ) {
     if pending.is_some() {
@@ -3354,6 +3432,7 @@ pub(crate) fn step(
         shared_install.as_deref(),
         shared_catalog.as_deref(),
     );
+    guard_looks(g, &mut fx_cues, &mut fx_look_stops, &mut guard_looks_seen);
     // An object used to the end: its use counts for the missions naming
     // it, and one that is destroyed by it is a kill for "Destroy the …"
     // tasks and leaves the scene.

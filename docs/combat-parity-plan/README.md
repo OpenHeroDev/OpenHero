@@ -26,23 +26,23 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
-A session on 2026-12-20 worked on three packages without marking any of them `implemented`, because each still has an open part:
+A session on 2026-12-21 closed WP-2.9 and finished the remaining parts of WP-3.4 that were not CR-D11:
 
-- WP-3.4: the Shadow tank discipline is now named Kinetic Combat (`CR-D12` resolved). `CR-D20` was checked against the mounted install and resolved with no code change: the discipline records are `dis.sage.*`, `dis.sorcerer.*` and so on. The Ability Tree utility choices are now stored in the play settings and filter the player kit, and four host commands and four getters are wired (`CR-M05` `in_progress`). The static class and discipline lists in `input::options` and `panel_data` remain (`CR-D11` open), so the package stays `in_progress`.
-- WP-2.7: the cover aura now carries the full pushback resistance and Unshakable (`AE-D11` resolved by inference from the data). Natural environment cover points remain open (`AE-M06`).
-- WP-2.9: Force Barrier's tick heal now heals a share of maximum health from the action's `AmountPercent`. The Guard look records, tether visuals (`AC-M09`) and the Enduring Bastion charge schedule remain open.
+- WP-3.4: `CR-M05` is resolved. The remaining discipline getters (`getsDisciplineModifyStatus`, `getsDisciplineAbandonCost`, `getsDisciplineWindowInfo`, `getsPlayerLoadoutDisciplineUtilities`) are wired, the abandon commands are handled as no-ops, and the fallback stubs were removed. `CR-D11` stays open: the Discipline panel entries and `discipline::styles_of` now read `ClassRoster`, but `input::options::LOADOUTS`, `input::options::DISCIPLINES` and `swtor_world::arsenal::CLASS_KITS` remain static. The package stays `in_progress`.
+- WP-2.9: `AC-M09` is resolved in code and the package is `implemented`. Guard's gated look records `/24/4` and `/24/6` are played and stopped by range, and Force Barrier's Enduring Bastion charges build on ticks 2, 4 and 6 from per-aura tick counters and a `TickNumber` condition. The viewer visuals were not viewed.
+- The 2026-12-20 session also changed WP-3.4 (`CR-D12` and `CR-D20` resolved, Ability Tree utility choices), WP-2.7 (`AE-D11` resolved) and WP-2.9 (Force Barrier tick heal).
 
-This section was last updated on 2026-12-18. At that point, 19 of the 40 work packages had been started:
+This section was last updated on 2026-12-21. At that point, 20 of the 40 work packages had been started:
 
-- 16 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6, WP-2.8, WP-3.2 and WP-3.3).
-- 3 are `in_progress` (WP-2.7, WP-2.9 and WP-3.1, the last two on branch `combat-p3/resources`).
+- 17 work packages are `implemented` (all of phase 1, WP-2.1 through WP-2.6, WP-2.8, WP-2.9, WP-3.2 and WP-3.3).
+- 3 are `in_progress` (WP-2.7, WP-3.1 and WP-3.4).
 - None is `verified`, because none has been compared with combat in the live game yet.
 
 Of the 229 in-scope findings:
 
-- 80 are `resolved` (59 from Phase 1 and Phase 2 implementation, 8 uncertainty findings resolved from the game data: `SM-U01`, `SM-U02`, `SM-U03`, `SM-U05`, `SM-U06`, `SM-U10`, `AI-U01` and `AE-U05`, and 13 class resource findings on branch `combat-p3/resources`: `CR-D01`, `CR-D03`, `CR-D04`, `CR-D05`, `CR-D06`, `CR-D07`, `CR-D08`, `CR-D09`, `CR-D10`, `CR-D19`, `CR-M01`, `CR-M02` and `CR-M06`).
-- 13 are `in_progress`.
-- 99 are `open`.
+- 85 are `resolved`.
+- 10 are `in_progress`.
+- 97 are `open`.
 - 37 are `blocked_ssd2` (`57` total findings have `requires_ssd2` set to true).
 
 ### Phase 1

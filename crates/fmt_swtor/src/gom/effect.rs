@@ -138,6 +138,9 @@ pub const P_CONDITIONAL_OWN: i64 = 641;
 /// `InRange`'s maximum and minimum distance, in tens of metres.
 pub const P_MAX: i64 = 66;
 pub const P_MIN: i64 = 67;
+/// `effParam_TickNumber`: which of an aura's periodic ticks a trigger fires
+/// on (`0`: every tick): `OnTick` with 2, 4 and 6 fires on those three.
+pub const P_TICK_NUMBER: i64 = 25;
 /// `InRange`'s `cbtRangeCheckType`: 1 center, 2 melee distance, 3 ground
 /// target center.
 pub const P_RANGE_TYPE: i64 = 187;
@@ -307,6 +310,9 @@ pub struct Trigger {
     pub rate_limit_ms: Option<i64>,
     pub ability: Option<u64>,
     pub count: Option<i64>,
+    /// `effParam_TickNumber` (`OnTick`): the tick number it fires on, 1 for
+    /// the first tick; 0 or absent for every tick.
+    pub tick_number: Option<i64>,
     pub spell_type: Option<i64>,
     /// The first tag of its tag set: the ability tag it waits for.
     pub tag: Option<i64>,
@@ -548,6 +554,7 @@ fn triggers_in(v: &Value, out: &mut Vec<Trigger>) {
                         .filter(|ms| *ms > 0),
                     ability: int(P_ABILITY_SPEC).map(|x| x as u64),
                     count: int(P_COUNT),
+                    tick_number: int(P_TICK_NUMBER),
                     spell_type: int(known::PARAM_SPELL_TYPE),
                     tag: known::tag_set(f).first().copied(),
                     tags: known::tag_set(f),

@@ -753,6 +753,11 @@ pub(super) fn drain_hud_commands(
                 game.menu.gameplay.reset_utilities();
                 commands.insert_resource(crate::LoadoutRequest);
             }
+            // Both abandon commands take no arguments in the movie's shared
+            // wrapper. No dumped movie calls them. OpenHero keeps one combat
+            // style whose discipline is always chosen, so there is nothing
+            // to abandon and the choice stays as it is.
+            ("cmdRequestAbandonDiscipline" | "cmdRequestAbandonDisciplineInTheField", _) => {}
             // The window's answer for a combat style is read with its own
             // getter, which the host sets from the play settings.
             ("cmdSendDisciplineUtilityInfo", _) => {}

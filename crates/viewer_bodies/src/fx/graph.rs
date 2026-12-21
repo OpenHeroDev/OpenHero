@@ -734,6 +734,7 @@ pub fn spawn_fx(
     mut commands: Commands,
     mut cues: ResMut<FxCues>,
     mut stops: ResMut<FxStops>,
+    mut look_stops: ResMut<FxLookStops>,
     (time, mut appearances, mut scripts): (
         Res<Time>,
         ResMut<super::FxAppearances>,
@@ -750,6 +751,9 @@ pub fn spawn_fx(
             // holds at once, and the effects of those appearances with them.
             appearances.cut(caster, ability);
         }
+    }
+    for (caster, ability) in look_stops.0.drain(..) {
+        appearances.end_look_hold(caster, ability);
     }
     if cues.0.is_empty() {
         return;

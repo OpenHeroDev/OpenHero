@@ -205,7 +205,8 @@ impl World {
                 });
                 has != *negated
             }
-            Check::Charges(n) => aura.is_some_and(|a| self.charges_of(a) >= *n),
+            Check::Charges(n) => aura.is_some_and(|a| self.charges_of(a) == *n),
+            Check::TickNumber(n) => aura.is_some_and(|a| self.ticks_of(a) == *n),
             Check::HealthUnder { who, per_mille } => whom(self, *who)
                 .and_then(|w| self.unit(w))
                 .is_some_and(|u| u.hp * 1_000 < u.max_hp * i64::from(*per_mille)),
@@ -339,6 +340,13 @@ impl World {
             .iter()
             .find(|x| x.def.id == a.def.id && x.target == a.target && x.source == a.source)
             .map_or(a.charges, |x| x.charges)
+    }
+
+    fn ticks_of(&self, a: &Aura) -> u32 {
+        self.auras
+            .iter()
+            .find(|x| x.def.id == a.def.id && x.target == a.target && x.source == a.source)
+            .map_or(a.ticks, |x| x.ticks)
     }
 
     fn perform(&mut self, a: &Aura, r: &Reaction, ctx: Ctx) {
@@ -817,6 +825,7 @@ impl World {
             absorb_left: 0,
             health_added: 0,
             charges: 0,
+            ticks: 0,
             cut: true,
         };
         let ctx = Ctx {

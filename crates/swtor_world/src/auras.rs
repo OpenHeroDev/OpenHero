@@ -913,6 +913,7 @@ const MAX_CALL_DEPTH: u32 = 4;
 /// The sim's moment for a trigger (`effTrigger_*`) that is a reaction.
 fn on_of(trigger: i64) -> Option<On> {
     Some(match trigger {
+        2 => On::Tick,
         8 => On::EffectReceived,
         31 => On::PreDeath,
         23 => On::Moved,
@@ -1353,9 +1354,18 @@ impl Build<'_> {
             let ons: Vec<(On, Option<&effect::Trigger>)> = s
                 .triggers
                 .iter()
-                .filter_map(|t| {
+                .enumerate()
+                .filter_map(|(i, t)| {
                     let on = on_of(*t)?;
-                    Some((on, s.trigger_info.iter().find(|i| i.kind == *t)))
+                    // The two lists walk the same trigger list in order, so
+                    // each trigger reads its own parameters (Force Barrier
+                    // has three OnTick triggers with different TickNumbers).
+                    let info = s
+                        .trigger_info
+                        .get(i)
+                        .filter(|x| x.kind == *t)
+                        .or_else(|| s.trigger_info.iter().find(|x| x.kind == *t));
+                    Some((on, info))
                 })
                 .collect();
             let gate = self.gate_expr(s, &previous);
@@ -1366,6 +1376,18 @@ impl Build<'_> {
                 Gate::When(check) => Some(vec![check]),
             };
             if ons.is_empty() || s.actions.is_empty() {
+                continue;
+            }
+            // The aura's own over-time tick (its damage or heal) is built
+            // into its tick, so it is not a reaction as well.
+            if ons.iter().all(|(on, _)| *on == On::Tick)
+                && s.actions.iter().any(|x| {
+                    matches!(
+                        x.kind,
+                        known::ACTION_DAMAGE | known::ACTION_WEAPON_DAMAGE | known::ACTION_HEAL
+                    )
+                })
+            {
                 continue;
             }
             // Damage taken breaking a crowd control is the aura's own flag.
@@ -1405,6 +1427,11 @@ impl Build<'_> {
                     }
                     if t.on_critical {
                         checks.push(Check::Critical);
+                    }
+                    if on == On::Tick
+                        && let Some(n) = t.tick_number.filter(|n| *n > 0)
+                    {
+                        checks.push(Check::TickNumber(n as u32));
                     }
                     if let Some(p) = t.chance.filter(|p| *p < 1_000) {
                         checks.push(Check::Chance(p.max(0) as u32));
@@ -1733,6 +1760,7 @@ impl Build<'_> {
                                 range: GUARD_RANGE_CM,
                             });
                             def.out_of_range = out_of_range_record(a, r, GUARD_RANGE_CM);
+                            def.looks = look_records(a, r);
                         }
                     }
                     // Saber Reflect: attacks of the kinds it lists come back.
@@ -1814,6 +1842,50 @@ fn out_of_range_record(a: &Ability, r: &EffectRecord, range_cm: i32) -> Option<p
         }
     }
     None
+}
+
+/// The hidden look records an ability's aura calls, each with the range
+/// its gate checks (cm): Guard's tether on the ward (`guard_aura`) while
+/// its guardian is within 16 m, and its mark on the guardian
+/// (`guard_caster_aura`) from 16 m out.
+fn look_records(a: &Ability, r: &EffectRecord) -> Vec<sim::aura::AuraLook> {
+    let mut out = Vec::new();
+    for (s, action) in r.actions() {
+        if action.kind != known::ACTION_CALL_EFFECT {
+            continue;
+        }
+        let Some(c) = Call::of(s, action) else { continue };
+        let Some((_, name, cr)) = a.effect_records.iter().find(|(n, _, _)| *n == c.effect) else {
+            continue;
+        };
+        if !cr.hidden
+            || !cr
+                .actions()
+                .any(|(_, x)| x.kind == known::ACTION_PLAY_APPEARANCE)
+        {
+            continue;
+        }
+        let Some(checks) = record_gate_checks(cr, &a.known_abilities, Some(a)) else {
+            continue;
+        };
+        let range = checks.iter().find_map(|c| match c {
+            Check::InRange {
+                negated: false,
+                min_cm,
+                max_cm,
+                ..
+            } => Some((*min_cm, *max_cm)),
+            _ => None,
+        });
+        if let Some((min_cm, max_cm)) = range {
+            out.push(sim::aura::AuraLook {
+                id: play::rotation::ability(name),
+                min_cm,
+                max_cm,
+            });
+        }
+    }
+    out
 }
 
 /// Every aura an ability leaves, ready for `sim::AbilityDef::auras`.
@@ -3419,7 +3491,13 @@ mod tests {
             duration_ms: Some(3_000),
             hidden: true,
             icon: Some("guard".into()),
-            subs: vec![sub(vec![away(0.0)], vec![])],
+            subs: vec![
+                sub(vec![away(0.0)], vec![]),
+                sub(
+                    vec![],
+                    vec![action(known::ACTION_PLAY_APPEARANCE, vec![], vec![])],
+                ),
+            ],
             ..EffectRecord::default()
         };
         let mut call_tick = sub(vec![], vec![call(5, effect::ACTOR_TARGET), call(6, effect::ACTOR_TARGET)]);
@@ -3453,6 +3531,128 @@ mod tests {
         assert_eq!(
             u[0].aura.out_of_range,
             Some(play::rotation::ability("abl.test.guard/1/5"))
+        );
+        assert_eq!(
+            u[0].aura.looks,
+            vec![sim::aura::AuraLook {
+                id: play::rotation::ability("abl.test.guard/1/6"),
+                min_cm: Some(0),
+                max_cm: Some(75_000),
+            }]
+        );
+    }
+
+    /// Force Barrier: Enduring Bastion charges build on ticks 2, 4 and 6, and
+    /// the charge count when the barrier comes off picks one level aura.
+    #[test]
+    fn enduring_bastion_ticks_build_charges_and_grant_a_level_aura() {
+        let mut a = bare("abl.test.barrier");
+        a.numbers.target_rule = Some(0);
+        a.numbers.max_range_metres = Some(0.0);
+        a.numbers.channeling_seconds = Some(8.0);
+        let tag = 42i64;
+        let mut bonus = action(
+            effect::ACTION_MODIFY_CHARGES,
+            vec![],
+            vec![(effect::P_AMOUNT_MAX, 1.0)],
+        );
+        bonus.tags = vec![tag];
+        let mut charge_sub = sub(vec![], vec![bonus]);
+        charge_sub.triggers = vec![effect::TRIGGER_ON_TICK; 3];
+        charge_sub.trigger_info = [2i64, 4, 6]
+            .into_iter()
+            .map(|n| effect::Trigger {
+                kind: effect::TRIGGER_ON_TICK,
+                tick_number: Some(n),
+                ..effect::Trigger::default()
+            })
+            .collect();
+        let charges = |n: i64| Condition {
+            kind: effect::COND_IF_CHARGES,
+            count: Some(n),
+            ..Condition::default()
+        };
+        let on_remove = |n: i64, calls: Vec<Action>| {
+            let mut s = sub(vec![charges(n)], calls);
+            s.triggers = vec![effect::TRIGGER_ON_PRE_REMOVE];
+            s
+        };
+        let mut state = EffectRecord {
+            passive: true,
+            buff_type: Some(effect::BUFF_POSITIVE),
+            tick_ms: Some(1_000),
+            tags: vec![tag],
+            charges: Some((1, 4)),
+            subs: vec![
+                sub(vec![], vec![]),
+                sub(
+                    vec![],
+                    vec![action(
+                        known::ACTION_STAT_MODIFIER,
+                        vec![(known::PARAM_STAT_ID, 234)],
+                        vec![(known::PARAM_AMOUNT, 2.0)],
+                    )],
+                ),
+                charge_sub,
+                on_remove(1, vec![call(2, effect::ACTOR_TARGET)]),
+                on_remove(2, vec![call(3, effect::ACTOR_TARGET)]),
+            ],
+            ..EffectRecord::default()
+        };
+        state.duration_ms = None;
+        let level = || EffectRecord {
+            duration_ms: Some(5_000),
+            buff_type: Some(effect::BUFF_POSITIVE),
+            ..EffectRecord::default()
+        };
+        a.effect_records = vec![
+            (1, "abl.test.barrier/1/1".into(), state),
+            (2, "abl.test.barrier/1/2".into(), level()),
+            (3, "abl.test.barrier/1/3".into(), level()),
+        ];
+        let u = uses(&a, &Tables::default(), &Keys::default(), caster());
+        let aura = &u[0].aura;
+        assert_eq!(aura.charges, Some((1, 4)));
+        let tick_checks: Vec<Vec<Check>> = aura
+            .reactions
+            .iter()
+            .filter(|r| r.on == On::Tick)
+            .map(|r| r.checks.clone())
+            .collect();
+        assert_eq!(
+            tick_checks,
+            vec![
+                vec![Check::TickNumber(2)],
+                vec![Check::TickNumber(4)],
+                vec![Check::TickNumber(6)],
+            ]
+        );
+        let removed: Vec<Vec<Check>> = aura
+            .reactions
+            .iter()
+            .filter(|r| r.on == On::Removed)
+            .map(|r| r.checks.clone())
+            .collect();
+        assert_eq!(
+            removed,
+            vec![vec![Check::Charges(1)], vec![Check::Charges(2)]]
+        );
+        let applied: Vec<play::AbilityId> = aura
+            .reactions
+            .iter()
+            .filter(|r| r.on == On::Removed)
+            .flat_map(|r| r.deeds.iter())
+            .filter_map(|d| match d {
+                Deed::Apply(b) => Some(b.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            applied,
+            vec![
+                play::rotation::ability("abl.test.barrier/1/2"),
+                play::rotation::ability("abl.test.barrier/1/3"),
+            ]
         );
     }
 

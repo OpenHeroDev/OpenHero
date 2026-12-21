@@ -194,6 +194,10 @@ pub struct AuraDef {
     /// while the wearer is out of the redirect's range (`Guard`'s
     /// "Out of range." record, `guard_desat`).
     pub out_of_range: Option<AbilityId>,
+    /// Hidden look records that play while the wearer is at the range each
+    /// one's gate checks (`Guard`'s `/24/4` `guard_aura` and `/24/6`
+    /// `guard_caster_aura`).
+    pub looks: Vec<AuraLook>,
     /// This aura is a channel's own state: it lasts while its wearer is
     /// activating the ability it came from (`from`), and comes off when
     /// the channel ends.
@@ -266,6 +270,27 @@ pub struct Redirect {
     pub share: i32,
     pub players: bool,
     pub range: i32,
+}
+
+/// A hidden look record an aura plays by range: Guard's tether on the ward
+/// (`guard_aura`) while its guardian is near, and its mark on the guardian
+/// (`guard_caster_aura`) while it is far. The range is the record's own
+/// `InRange` gate on the distance from the aura's source to its wearer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuraLook {
+    pub id: AbilityId,
+    pub min_cm: Option<i32>,
+    pub max_cm: Option<i32>,
+}
+
+impl AuraLook {
+    /// Whether the look plays at this squared distance in cm.
+    pub fn holds_at(&self, dist2: i64) -> bool {
+        self.min_cm
+            .is_none_or(|m| dist2 >= i64::from(m).pow(2))
+            && self.max_cm
+                .is_none_or(|m| dist2 <= i64::from(m).pow(2))
+    }
 }
 
 /// `effAction_ReflectDamage`: `share` per mille of each attack of a kind it
@@ -375,6 +400,8 @@ pub enum On {
     PreDeath,
     /// The wearer moved (`OnMove`): what breaks when it moves.
     Moved,
+    /// The aura made one of its periodic ticks (`OnTick`).
+    Tick,
 }
 
 /// Whom a reaction's check or deed is about.
@@ -421,8 +448,11 @@ pub enum Check {
         tags: Vec<i64>,
         negated: bool,
     },
-    /// The aura holds at least this many charges (`IfCharges`).
+    /// The aura holds exactly this many charges (`IfCharges`).
     Charges(u32),
+    /// The aura is on this periodic tick (`OnTick` with `TickNumber`, 1 for
+    /// the first tick).
+    TickNumber(u32),
     /// `who`'s health is under this many per mille of its maximum
     /// (`IfHealth`).
     HealthUnder { who: Whom, per_mille: i32 },
@@ -708,6 +738,7 @@ impl AuraDef {
             runtime: vec![],
             redirect: None,
             out_of_range: None,
+            looks: vec![],
             channel_bound: false,
             reflect: None,
             conditional: vec![],
@@ -751,6 +782,9 @@ pub struct Aura {
     pub health_added: Centi,
     /// Charges it holds now (`AuraDef::charges`).
     pub charges: u32,
+    /// Periodic ticks it has made since it went on (`OnTick`'s
+    /// `TickNumber`, 1 for the first).
+    pub ticks: u32,
     /// Taken off before its time (removed, broken, used up, cancelled),
     /// rather than run out.
     pub cut: bool,
@@ -1030,6 +1064,7 @@ impl World {
                     absorb_left: def.absorb.map_or(0, |a| a.amount),
                     health_added,
                     charges: initial_charges,
+                    ticks: 0,
                     cut: false,
                 });
                 1
@@ -1389,6 +1424,7 @@ impl World {
                 && now <= a.ends
             {
                 due.push(i);
+                a.ticks += 1;
                 a.next_tick += t.every.max(crate::TICK);
             }
         }
@@ -1415,6 +1451,9 @@ impl World {
                 }
             }
             self.over_time(a.source, a.target, a.def.id, a.def.from, t, a.stacks);
+            if a.def.reactions.iter().any(|r| r.on == On::Tick) {
+                self.react_aura(&a, On::Tick, crate::reaction::Ctx::default());
+            }
         }
         self.expire_auras(now);
     }

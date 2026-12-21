@@ -265,8 +265,8 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                         u.on_self, u.whom, u.aura.hidden, u.aura.tick, u.aura.absorb, u.aura.redirect, u.aura.knockback_ms, u.aura.reactions.len()
                     );
                     println!(
-                        "        root {} immune {:?} tags {:?} immune_tags {:?} out_of_range {:?} channel_bound {} duration {}",
-                        u.aura.root, u.aura.immune, u.aura.tags, u.aura.immune_tags, u.aura.out_of_range, u.aura.channel_bound, u.aura.duration
+                        "        root {} immune {:?} tags {:?} immune_tags {:?} out_of_range {:?} looks {:?} channel_bound {} duration {}",
+                        u.aura.root, u.aura.immune, u.aura.tags, u.aura.immune_tags, u.aura.out_of_range, u.aura.looks, u.aura.channel_bound, u.aura.duration
                     );
                     for r in &u.aura.reactions {
                         println!("            on {:?} every {} to {:?} checks {:?} deeds {:?}", r.on, r.every, r.to, r.checks, r.deeds);

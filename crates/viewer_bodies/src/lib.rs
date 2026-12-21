@@ -69,6 +69,7 @@ impl Plugin for BodiesPlugin {
             .init_resource::<held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
+            .init_resource::<fx::FxLookStops>()
             .init_resource::<fx::FxAppearances>()
             .init_resource::<fx::FxScripts>()
             .init_resource::<fx::FxCameraShake>()

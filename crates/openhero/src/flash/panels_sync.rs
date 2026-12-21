@@ -1404,8 +1404,29 @@ pub(super) fn sync_panels(
             for (key, value) in answers {
                 flash_hud::set_answer(&key, value);
             }
+            if let Some(utilities) = super::discipline::loadout_utilities_answer(
+                &inst.0,
+                &cat.0,
+                pick.0,
+                pick.1,
+                &game.menu.gameplay.utilities,
+            ) {
+                flash_hud::set_answer("getsPlayerLoadoutDisciplineUtilities", utilities);
+            }
             overlay.last_ability_tree = Some(tree_key);
         }
+        flash_hud::set_answer(
+            "getsDisciplineModifyStatus",
+            super::discipline::modify_status_answer(),
+        );
+        flash_hud::set_answer(
+            "getsDisciplineAbandonCost",
+            super::discipline::abandon_cost_answer(),
+        );
+        flash_hud::set_answer(
+            "getsDisciplineWindowInfo",
+            super::discipline::window_info_answer(),
+        );
     }
 
     if game.world.unit(viewer::PLAYER).is_some() {
@@ -1687,9 +1708,13 @@ pub(super) fn sync_panels(
 
     marks.0.mark("sheet and replay");
     // 6. Disciplines, Abilities tab data, and Codex data backed by the install's records.
-    if overlay.last_discipline_loadout != Some(game.menu.gameplay.loadout) {
+    if overlay.last_discipline_loadout != Some(game.menu.gameplay.loadout)
+        && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
+        && let Some(roster) = super::discipline::roster(&inst.0, &cat.0)
+    {
         overlay.last_discipline_loadout = Some(game.menu.gameplay.loadout);
-        let list = panel_data::build_discipline_entries(game.menu.gameplay.loadout);
+        let list =
+            panel_data::build_discipline_entries(roster, game.menu.gameplay.loadout_key());
         overlay.thread.set_disciplines(list);
         let loadout_name = game.menu.gameplay.loadout_name().to_string();
         let ability_ids: Vec<u32> = feed.bar.iter().map(|s| s.id).collect();

@@ -1902,3 +1902,77 @@ fn aoe_radius_talent_widens_the_abilitys_sphere() {
     use_(&mut w, ME, "t.aoe");
     assert_eq!(hp(&w, far), 99_000);
 }
+
+#[test]
+fn a_tick_reaction_builds_charges_on_named_ticks() {
+    use crate::aura::{Deed, On, Reaction, Whom};
+    let mut barrier = AuraDef::new(ability("t.barrier"), 10_000);
+    barrier.charges = Some((1, 4));
+    barrier.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 0,
+        heal: true,
+        attack: Attack::Force,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+        lifesteal: 0,
+        max_health_share: 0,
+    });
+    for n in [2, 4, 6] {
+        barrier.reactions.push(Reaction {
+            on: On::Tick,
+            every: 0,
+            checks: vec![Check::TickNumber(n)],
+            to: Whom::Wearer,
+            deeds: vec![Deed::Charges {
+                tags: vec![],
+                n: 1,
+            }],
+        });
+    }
+    let mut w = world(vec![]);
+    w.apply_aura(ME, ME, &barrier);
+    let charges = |w: &World| {
+        w.auras_on(ME)
+            .find(|a| a.def.id == ability("t.barrier"))
+            .unwrap()
+            .charges
+    };
+    run(&mut w, 1_100);
+    assert_eq!(charges(&w), 1);
+    run(&mut w, 1_000);
+    assert_eq!(charges(&w), 2);
+    run(&mut w, 1_000);
+    assert_eq!(charges(&w), 2);
+    run(&mut w, 1_000);
+    assert_eq!(charges(&w), 3);
+    run(&mut w, 2_000);
+    assert_eq!(charges(&w), 4);
+}
+
+#[test]
+fn if_charges_matches_its_exact_count() {
+    use crate::aura::{Deed, On, Reaction, Whom};
+    let mut base = AuraDef::new(ability("t.base"), 5_000);
+    base.charges = Some((2, 4));
+    base.reactions.push(Reaction {
+        on: On::Removed,
+        every: 0,
+        checks: vec![Check::Charges(1)],
+        to: Whom::Wearer,
+        deeds: vec![Deed::Apply(Box::new(AuraDef::new(ability("t.low"), 5_000)))],
+    });
+    base.reactions.push(Reaction {
+        on: On::Removed,
+        every: 0,
+        checks: vec![Check::Charges(2)],
+        to: Whom::Wearer,
+        deeds: vec![Deed::Apply(Box::new(AuraDef::new(ability("t.high"), 5_000)))],
+    });
+    let mut w = world(vec![]);
+    w.apply_aura(ME, ME, &base);
+    w.remove_aura(ME, ability("t.base"));
+    let has = |w: &World, n: &str| w.auras_on(ME).any(|a| a.def.id == ability(n));
+    assert!(!has(&w, "t.low"));
+    assert!(has(&w, "t.high"));
+}

@@ -15,6 +15,11 @@ pub(super) static CAST_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic
 #[derive(Resource, Default)]
 pub struct FxStops(pub Vec<(EntityId, Option<AbilityId>)>);
 
+/// Pending releases of an ability's lasting looks (Guard's tether and
+/// out-of-range mark), when range changes or the ward aura comes off.
+#[derive(Resource, Default)]
+pub struct FxLookStops(pub Vec<(EntityId, AbilityId)>);
+
 /// Active camera shake instances driven by the `0xd000f534bd0c832d` algorithm
 /// (continuous 3D random-jitter decay and frequency-stepped 2D target lerp).
 #[derive(Resource, Default)]

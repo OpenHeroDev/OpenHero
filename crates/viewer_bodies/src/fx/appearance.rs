@@ -256,6 +256,17 @@ impl FxAppearances {
         }
     }
 
+    /// The lasting look appearances of `caster`'s `ability` let go: Guard's
+    /// tether or out-of-range mark, when range changes or the ward aura
+    /// comes off.
+    pub(super) fn end_look_hold(&mut self, caster: EntityId, ability: AbilityId) {
+        for a in self.map.values_mut() {
+            if a.caster == caster && a.ability == ability && !a.ended {
+                a.buff = Hold::Done;
+            }
+        }
+    }
+
     /// The cast or channel of `caster`'s `ability` ended. Every appearance
     /// of that use begun before this frame that waits on the caster's
     /// animation lets go, and its effects end in the usual way. An

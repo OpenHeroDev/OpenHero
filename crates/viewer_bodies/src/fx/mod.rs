@@ -39,7 +39,7 @@ pub use materials::{
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
 pub use registry::{
     AbilityProjectileMeta, ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue,
-    FxCues, FxSoundQueue, FxStops, HitPart, ability_launches_projectile, ability_projectile_meta, apply_camera_shake, push_body_notes,
+    FxCues, FxLookStops, FxSoundQueue, FxStops, HitPart, ability_launches_projectile, ability_projectile_meta, apply_camera_shake, push_body_notes,
     set_ability_scripts,
 };
 pub use script::{FxScripts, step_scripts};
