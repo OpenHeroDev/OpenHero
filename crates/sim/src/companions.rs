@@ -1,0 +1,343 @@
+//! Saved per-character companion roster state: unlocked companions, influence,
+//! chosen combat role, active summoned companion, and worn gear references.
+
+use std::collections::BTreeMap;
+
+/// Combat role a companion can adopt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum CompanionRole {
+    Tank = 0,
+    #[default]
+    Damage = 1,
+    Heal = 2,
+}
+
+impl CompanionRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tank => "tank",
+            Self::Damage => "damage",
+            Self::Heal => "heal",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tank" => Some(Self::Tank),
+            "damage" | "dps" => Some(Self::Damage),
+            "heal" | "healer" => Some(Self::Heal),
+            _ => None,
+        }
+    }
+}
+
+/// Saved state for a single companion in a character's roster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionState {
+    /// `chrCompanionInfo_Prototype` key (the companion's spec id).
+    pub spec_id: u64,
+    pub unlocked: bool,
+    pub influence: i64,
+    pub role: CompanionRole,
+    pub summoned: bool,
+    /// Equipped item GOM ids.
+    pub gear: Vec<u64>,
+}
+
+impl CompanionState {
+    pub fn new(spec_id: u64) -> Self {
+        Self {
+            spec_id,
+            unlocked: true,
+            influence: 0,
+            role: CompanionRole::Damage,
+            summoned: false,
+            gear: Vec::new(),
+        }
+    }
+}
+
+/// Deterministic per-character companion roster.
+///
+/// Stored in `BTreeMap` order by `spec_id` so serialization and `World::hash`
+/// are deterministic across peers. At most one companion is `summoned` at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompanionRoster {
+    entries: BTreeMap<u64, CompanionState>,
+}
+
+impl CompanionRoster {
+    /// Grants `spec_id` to the roster (marking it unlocked) and returns its
+    /// state. Existing influence, role, summoned flag, and gear are preserved.
+    pub fn grant(&mut self, spec_id: u64) -> &mut CompanionState {
+        let entry = self
+            .entries
+            .entry(spec_id)
+            .or_insert_with(|| CompanionState::new(spec_id));
+        entry.unlocked = true;
+        entry
+    }
+
+    /// Summons `spec_id` if it is in the roster and unlocked, dismissing any
+    /// currently active companion. Returns `false` if `spec_id` is absent or
+    /// locked.
+    pub fn summon(&mut self, spec_id: u64) -> bool {
+        let can_summon = self
+            .entries
+            .get(&spec_id)
+            .is_some_and(|c| c.unlocked);
+        if !can_summon {
+            return false;
+        }
+        for c in self.entries.values_mut() {
+            c.summoned = c.spec_id == spec_id;
+        }
+        true
+    }
+
+    /// Dismisses whichever companion is currently summoned, returning its spec id.
+    pub fn dismiss(&mut self) -> Option<u64> {
+        let mut dismissed = None;
+        for c in self.entries.values_mut() {
+            if c.summoned {
+                c.summoned = false;
+                dismissed = Some(c.spec_id);
+            }
+        }
+        dismissed
+    }
+
+    /// Dismisses `spec_id` if it is currently summoned.
+    pub fn dismiss_id(&mut self, spec_id: u64) -> bool {
+        if let Some(c) = self.entries.get_mut(&spec_id)
+            && c.summoned
+        {
+            c.summoned = false;
+            return true;
+        }
+        false
+    }
+
+    /// The currently summoned companion, if any.
+    pub fn summoned(&self) -> Option<&CompanionState> {
+        self.entries.values().find(|c| c.summoned && c.unlocked)
+    }
+
+    /// The spec id of the currently summoned companion, if any.
+    pub fn summoned_id(&self) -> Option<u64> {
+        self.summoned().map(|c| c.spec_id)
+    }
+
+    pub fn is_unlocked(&self, spec_id: u64) -> bool {
+        self.entries.get(&spec_id).is_some_and(|c| c.unlocked)
+    }
+
+    pub fn get(&self, spec_id: u64) -> Option<&CompanionState> {
+        self.entries.get(&spec_id)
+    }
+
+    pub fn get_mut(&mut self, spec_id: u64) -> Option<&mut CompanionState> {
+        self.entries.get_mut(&spec_id)
+    }
+
+    pub fn set_role(&mut self, spec_id: u64, role: CompanionRole) -> bool {
+        let Some(c) = self.entries.get_mut(&spec_id) else {
+            return false;
+        };
+        c.role = role;
+        true
+    }
+
+    pub fn set_influence(&mut self, spec_id: u64, influence: i64) -> bool {
+        let Some(c) = self.entries.get_mut(&spec_id) else {
+            return false;
+        };
+        c.influence = influence;
+        true
+    }
+
+    pub fn add_influence(&mut self, spec_id: u64, delta: i64) -> i64 {
+        let entry = self
+            .entries
+            .entry(spec_id)
+            .or_insert_with(|| CompanionState::new(spec_id));
+        entry.influence += delta;
+        entry.influence
+    }
+
+    pub fn set_unlocked(&mut self, spec_id: u64, unlocked: bool) {
+        let entry = self
+            .entries
+            .entry(spec_id)
+            .or_insert_with(|| CompanionState::new(spec_id));
+        entry.unlocked = unlocked;
+        if !unlocked {
+            entry.summoned = false;
+        }
+    }
+
+    pub fn remove(&mut self, spec_id: u64) -> Option<CompanionState> {
+        self.entries.remove(&spec_id)
+    }
+
+    pub fn set_gear(&mut self, spec_id: u64, gear: Vec<u64>) -> bool {
+        let Some(c) = self.entries.get_mut(&spec_id) else {
+            return false;
+        };
+        c.gear = gear;
+        true
+    }
+
+    /// Inserts a parsed companion state, preserving the invariant that at most
+    /// one companion is summoned.
+    pub fn insert(&mut self, mut state: CompanionState) {
+        if !state.unlocked {
+            state.summoned = false;
+        }
+        if state.summoned {
+            self.dismiss();
+        }
+        self.entries.insert(state.spec_id, state);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &CompanionState> {
+        self.entries.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Formats a single `companion` save line.
+    pub fn format_line(c: &CompanionState) -> String {
+        let mut line = format!(
+            "companion {:016x} {} {} {} {}",
+            c.spec_id,
+            u8::from(c.unlocked),
+            c.influence,
+            c.role.as_str(),
+            u8::from(c.summoned),
+        );
+        for item in &c.gear {
+            line.push_str(&format!(" {item:016x}"));
+        }
+        line
+    }
+
+    /// Parses a single `companion` save line.
+    pub fn parse_line(line: &str) -> Option<CompanionState> {
+        let mut parts = line.split_whitespace();
+        if parts.next()? != "companion" {
+            return None;
+        }
+        let spec_id = u64::from_str_radix(parts.next()?, 16).ok()?;
+        let unlocked = match parts.next()? {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        };
+        let influence = parts.next()?.parse::<i64>().ok()?;
+        let role = CompanionRole::parse(parts.next()?)?;
+        let summoned = match parts.next()? {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        };
+        let mut gear = Vec::new();
+        for tok in parts {
+            gear.push(u64::from_str_radix(tok, 16).ok()?);
+        }
+        Some(CompanionState {
+            spec_id,
+            unlocked,
+            influence,
+            role,
+            summoned: unlocked && summoned,
+            gear,
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for c in self.entries.values() {
+            out.push_str(&Self::format_line(c));
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn from_text(text: &str) -> (Self, Vec<String>) {
+        let mut roster = Self::default();
+        let mut bad = Vec::new();
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            match Self::parse_line(line) {
+                Some(c) => roster.insert(c),
+                None => bad.push(line.to_string()),
+            }
+        }
+        (roster, bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KIRA: u64 = 0xe000_1111_2222_3333;
+    const T7: u64 = 0xe000_4444_5555_6666;
+
+    #[test]
+    fn grant_summon_and_dismiss() {
+        let mut roster = CompanionRoster::default();
+        assert!(!roster.summon(KIRA), "cannot summon ungranted companion");
+
+        roster.grant(KIRA);
+        assert!(roster.is_unlocked(KIRA));
+        assert_eq!(roster.summoned_id(), None);
+
+        assert!(roster.summon(KIRA));
+        assert_eq!(roster.summoned_id(), Some(KIRA));
+
+        roster.grant(T7);
+        assert!(roster.summon(T7));
+        assert_eq!(roster.summoned_id(), Some(T7));
+        assert!(
+            !roster.get(KIRA).unwrap().summoned,
+            "summoning T7 dismisses Kira"
+        );
+
+        assert_eq!(roster.dismiss(), Some(T7));
+        assert_eq!(roster.summoned_id(), None);
+        assert_eq!(roster.dismiss(), None);
+    }
+
+    #[test]
+    fn save_and_reload_round_trip() {
+        let mut roster = CompanionRoster::default();
+        roster.grant(KIRA);
+        roster.set_influence(KIRA, 4250);
+        roster.set_role(KIRA, CompanionRole::Heal);
+        roster.set_gear(KIRA, vec![0x1001, 0x1002]);
+        roster.summon(KIRA);
+
+        roster.grant(T7);
+        roster.set_role(T7, CompanionRole::Tank);
+        roster.set_influence(T7, 1200);
+
+        let text = roster.to_text();
+        let (reloaded, bad) = CompanionRoster::from_text(&text);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(reloaded, roster);
+        assert_eq!(reloaded.summoned_id(), Some(KIRA));
+        assert_eq!(reloaded.get(KIRA).unwrap().gear, vec![0x1001, 0x1002]);
+        assert_eq!(reloaded.get(T7).unwrap().role, CompanionRole::Tank);
+    }
+}

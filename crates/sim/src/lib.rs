@@ -26,6 +26,7 @@ pub mod ai;
 pub mod aura;
 pub mod autopilot;
 pub mod combat_log;
+pub mod companions;
 pub mod consumables;
 pub mod defeat;
 pub mod demo;
@@ -4624,7 +4625,26 @@ impl World {
                 quests::Progress::Done => i64::MIN,
             });
         }
+        for c in self.quests.companions().iter() {
+            eat(c.spec_id as i64);
+            eat(i64::from(c.unlocked));
+            eat(c.influence);
+            eat(c.role as i64);
+            eat(i64::from(c.summoned));
+            eat(c.gear.len() as i64);
+            for &g in &c.gear {
+                eat(g as i64);
+            }
+        }
         h
+    }
+
+    pub fn companions(&self) -> &companions::CompanionRoster {
+        self.quests.companions()
+    }
+
+    pub fn companions_mut(&mut self) -> &mut companions::CompanionRoster {
+        self.quests.companions_mut()
     }
 
     /// What `who` can see, for the one-button rotation.

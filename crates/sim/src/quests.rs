@@ -36,6 +36,8 @@ pub struct Log {
     alignment: (i64, i64),
     /// Companion record id -> influence.
     influence: BTreeMap<u64, i64>,
+    /// Unlocked companions, their influence, role, active state, and gear.
+    companions: crate::companions::CompanionRoster,
 }
 
 /// The points each light or dark side tier starts at, tiers I to V
@@ -125,7 +127,15 @@ impl Log {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.quests.is_empty()
+        self.quests.is_empty() && self.companions.is_empty()
+    }
+
+    pub fn companions(&self) -> &crate::companions::CompanionRoster {
+        &self.companions
+    }
+
+    pub fn companions_mut(&mut self) -> &mut crate::companions::CompanionRoster {
+        &mut self.companions
     }
 
     /// Keep a quest variable a choice set. A finished quest keeps its
@@ -159,11 +169,18 @@ impl Log {
 
     /// Add (or with a negative amount take away) a companion's influence.
     pub fn add_influence(&mut self, companion: u64, points: i64) {
-        *self.influence.entry(companion).or_insert(0) += points;
+        if self.companions.get(companion).is_some() {
+            self.companions.add_influence(companion, points);
+        } else {
+            *self.influence.entry(companion).or_insert(0) += points;
+        }
     }
 
     pub fn influence(&self, companion: u64) -> i64 {
-        self.influence.get(&companion).copied().unwrap_or(0)
+        self.companions
+            .get(companion)
+            .map(|c| c.influence)
+            .unwrap_or_else(|| self.influence.get(&companion).copied().unwrap_or(0))
     }
 
     pub fn to_text(&self) -> String {
@@ -192,6 +209,7 @@ impl Log {
         for (companion, points) in &self.influence {
             out += &format!("influence {companion:016x} {points}\n");
         }
+        out += &self.companions.to_text();
         out
     }
 
@@ -232,6 +250,13 @@ impl Log {
                             log.influence.insert(c, n);
                         }
                         _ => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
+                Some("companion") => {
+                    match crate::companions::CompanionRoster::parse_line(line) {
+                        Some(c) => log.companions.insert(c),
+                        None => bad.push(line.to_string()),
                     }
                     continue;
                 }
@@ -383,5 +408,25 @@ mod tests {
         assert_eq!(log.step(Q), Some(3));
         assert_eq!(log.task_count(Q, 1050625), 2);
         assert_eq!(bad, ["0000000000000007 1 nope"]);
+    }
+
+    #[test]
+    fn companions_survive_quest_log_save_and_load() {
+        let mut log = Log::default();
+        assert!(log.is_empty());
+        let kira = 0xe000_1111_2222_3333;
+        log.companions_mut().grant(kira);
+        log.companions_mut().summon(kira);
+        log.add_influence(kira, 350);
+        log.companions_mut()
+            .set_role(kira, crate::companions::CompanionRole::Tank);
+        log.companions_mut().set_gear(kira, vec![0xabcd]);
+        assert!(!log.is_empty());
+
+        let (back, bad) = Log::from_text(&log.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, log);
+        assert_eq!(back.influence(kira), 350);
+        assert_eq!(back.companions().summoned_id(), Some(kira));
     }
 }
