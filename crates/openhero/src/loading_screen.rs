@@ -167,13 +167,40 @@ fn picture(
     Some(images.add(image))
 }
 
+/// The dressed loading screen's 4:3 stage, sized to the window.
+#[derive(Component)]
+pub struct LoadingStage;
+
+/// The largest 4:3 (`STAGE`) box the window holds, in logical pixels.
+fn stage_size(w: f32, h: f32) -> (f32, f32) {
+    let h = h.min(w * STAGE.1 / STAGE.0);
+    (h * STAGE.0 / STAGE.1, h)
+}
+
+/// The stage node, in the interface's units (`UiScale`).
+fn stage_node(windows: &Query<&Window>, ui_scale: &UiScale) -> Node {
+    let (w, h) = windows
+        .iter()
+        .next()
+        .map_or(STAGE, |w| (w.width(), w.height()));
+    let (w, h) = stage_size(w, h);
+    let scale = ui_scale.0.max(0.1);
+    Node {
+        width: Val::Px(w / scale),
+        height: Val::Px(h / scale),
+        flex_shrink: 0.0,
+        position_type: PositionType::Relative,
+        ..default()
+    }
+}
+
 /// Puts the game's pictures into a loading screen the frame after it goes
 /// up: the area's own picture and nameplate when the game has them, and
 /// the movie's frame around them.
 pub fn dress(
     mut commands: Commands,
-    screens: Query<
-        (Entity, &Children),
+    mut screens: Query<
+        (Entity, &Children, &mut Node),
         (With<crate::LoadingScreen>, Without<Dressed>, Without<Boot>),
     >,
     titles: Query<&Text, With<crate::LoadingTitle>>,
@@ -183,7 +210,7 @@ pub fn dress(
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
 ) {
-    let Some((screen, children)) = screens.iter().next() else {
+    let Some((screen, children, mut screen_node)) = screens.iter_mut().next() else {
         return;
     };
     commands.entity(screen).insert(Dressed);
@@ -252,20 +279,13 @@ pub fn dress(
             .clone()?;
         Some((atlas, rect))
     };
-    // The old text moves onto the stage, under the picture.
+    // Remove the fallback text children from layout so they do not push the stage down.
     for child in children.iter() {
-        commands.entity(child).insert(Visibility::Hidden);
+        commands.entity(child).despawn();
     }
+    screen_node.row_gap = Val::Px(0.0);
     let stage = commands
-        .spawn(Node {
-            // A 4:3 stage as large as the window allows, centred by the
-            // screen's own layout.
-            width: Val::Vw(100.0),
-            max_width: Val::Vh(100.0 * STAGE.0 / STAGE.1),
-            aspect_ratio: Some(STAGE.0 / STAGE.1),
-            position_type: PositionType::Relative,
-            ..default()
-        })
+        .spawn((stage_node(&windows, &ui_scale), LoadingStage))
         .id();
     commands
         .entity(screen)
@@ -423,12 +443,19 @@ fn tip_size(w: &Window, ui_scale: f32) -> f32 {
 /// as they are now, so a resize while loading keeps it right.
 pub fn animate(
     time: Res<Time>,
-    mut bars: Query<(&mut Node, &Progress)>,
+    mut bars: Query<(&mut Node, &Progress), Without<LoadingStage>>,
+    mut stages: Query<&mut Node, (With<LoadingStage>, Without<Progress>)>,
     mut spinners: Query<&mut UiTransform, With<Spin>>,
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
     mut tips: Query<&mut TextFont, With<LoadingTip>>,
 ) {
+    let want_stage = stage_node(&windows, &ui_scale);
+    for mut node in &mut stages {
+        if node.width != want_stage.width || node.height != want_stage.height {
+            *node = want_stage.clone();
+        }
+    }
     if let Some(w) = windows.iter().next() {
         let px = tip_size(w, ui_scale.0);
         for mut font in &mut tips {
@@ -792,5 +819,15 @@ mod tests {
         assert_eq!(art_size(1920.0, 1080.0), (1920.0, 1080.0));
         assert_eq!(art_size(2560.0, 1080.0), (1920.0, 1080.0));
         assert_eq!(art_size(1600.0, 1200.0), (1600.0, 900.0));
+    }
+
+    #[test]
+    fn the_stage_keeps_its_four_by_three_shape() {
+        assert_eq!(stage_size(1920.0, 1080.0), (1440.0, 1080.0));
+        let (w, h) = stage_size(2000.0, 1045.0);
+        assert!((w - 1045.0 * 4.0 / 3.0).abs() < 0.01);
+        assert_eq!(h, 1045.0);
+        assert_eq!(stage_size(1600.0, 1200.0), (1600.0, 1200.0));
+        assert_eq!(stage_size(800.0, 1000.0), (800.0, 600.0));
     }
 }
