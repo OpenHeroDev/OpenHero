@@ -2819,6 +2819,10 @@ pub const ITM_APPEARANCE_SPEC: u64 = 0x4000_0010_36f1_a232;
 pub const CBT_WEAPON_SPEC: u64 = 0x4000_0027_8630_6130;
 pub const ITM_MAINHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d27;
 pub const ITM_OFFHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d28;
+pub const ITM_USAGE_ABILITY: u64 = 0x4000_000a_2d7b_8779;
+pub const ITM_EQUIP_ABILITY: u64 = 0x4000_000a_2d7b_8786;
+pub const ITM_CONSUMABLE_TYPE: u64 = 0x4000_0043_f24f_aa81;
+pub const ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP: u64 = 0x4000_0044_5dc5_9599;
 
 /// Equipment appearance, gear metadata, and weapon fields decoded from an `itm.*` record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2847,6 +2851,14 @@ pub struct ItemRecord {
     pub sound_type: Option<String>,
     /// How many make a full stack; none for an item that does not stack.
     pub stack_size: Option<i64>,
+    /// On-use ability reference (`itmUsageAbility`), e.g. consumables and click relics.
+    pub usage_ability: Option<u64>,
+    /// Passive equip ability reference (`itmEquipAbility`), e.g. proc relics, tacticals, and legendary implants.
+    pub equip_ability: Option<u64>,
+    /// Consumable category enum (`itmConsumableType`).
+    pub consumable_type: Option<i64>,
+    /// Whether usage effects are removed on unequip (`itmRemoveUsageEffectsOnUnequip`).
+    pub remove_usage_effects_on_unequip: bool,
 }
 
 impl ItemRecord {
@@ -2889,6 +2901,12 @@ impl ItemRecord {
                 }
                 (ITM_SOUND_TYPE, Value::Str(s)) => out.sound_type = Some(s.clone()),
                 (ITM_STACK_SIZE, v) => out.stack_size = int_value(v),
+                (ITM_USAGE_ABILITY, v) => out.usage_ability = ref_id(v),
+                (ITM_EQUIP_ABILITY, v) => out.equip_ability = ref_id(v),
+                (ITM_CONSUMABLE_TYPE, v) => out.consumable_type = int_value(v),
+                (ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP, Value::Bool(b)) => {
+                    out.remove_usage_effects_on_unequip = *b;
+                }
                 _ => {}
             }
         }

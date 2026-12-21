@@ -49,9 +49,22 @@ pub(crate) enum UseItemOutcome {
         item_name: String,
         bag_slot: u8,
     },
-    ConsumedHeal {
+    ConsumedMedpac {
         item_name: String,
-        heal_percent: u32,
+        ability_id: play::AbilityId,
+        spec: sim::consumables::MedpacSpec,
+    },
+    ConsumedStim {
+        item_name: String,
+        ability_id: play::AbilityId,
+        kind: sim::consumables::StimKind,
+        level: u8,
+    },
+    ConsumedAdrenal {
+        item_name: String,
+        ability_id: play::AbilityId,
+        kind: sim::consumables::AdrenalKind,
+        level: u8,
     },
     /// Worn gear right-clicked with no free bag slot: it stays on.
     BagFull,
@@ -60,6 +73,73 @@ pub(crate) enum UseItemOutcome {
     NoUse {
         item_name: String,
     },
+}
+
+fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
+    use flash_hud::hsl_enums as e;
+    if item_slot == target_slot {
+        return true;
+    }
+    matches!(
+        (item_slot, target_slot),
+        (
+            e::EQUIP_SLOT_IMPLANT_1 | e::EQUIP_SLOT_IMPLANT_2,
+            e::EQUIP_SLOT_IMPLANT_1 | e::EQUIP_SLOT_IMPLANT_2
+        ) | (
+            e::EQUIP_SLOT_RELIC_1 | e::EQUIP_SLOT_RELIC_2,
+            e::EQUIP_SLOT_RELIC_1 | e::EQUIP_SLOT_RELIC_2
+        )
+    )
+}
+
+fn classify_consumable(item: &ItemEntry, record: Option<&str>, player_level: u8) -> UseItemOutcome {
+    let lower = item.name.to_ascii_lowercase();
+    let rec_lower = record.map(str::to_ascii_lowercase).unwrap_or_default();
+    let ability_key = record.unwrap_or(item.name.as_str());
+    let ability_id = play::rotation::ability(ability_key);
+    let level = ((item.item_rating / 4).clamp(1, 80) as u8).max(player_level.max(1));
+
+    if lower.contains("stim") || rec_lower.contains(".stim.") || rec_lower.contains("_stim") {
+        let kind = if lower.contains("proficient") || lower.contains("accuracy") {
+            sim::consumables::StimKind::Proficient
+        } else if lower.contains("fortitude") || lower.contains("endurance") {
+            sim::consumables::StimKind::Fortitude
+        } else {
+            sim::consumables::StimKind::Versatile
+        };
+        return UseItemOutcome::ConsumedStim {
+            item_name: item.name.clone(),
+            ability_id,
+            kind,
+            level,
+        };
+    }
+
+    if lower.contains("adrenal") || rec_lower.contains("adrenal") {
+        let kind = if lower.contains("critical") || lower.contains("crit") {
+            sim::consumables::AdrenalKind::Critical
+        } else if lower.contains("triage") || lower.contains("healing") {
+            sim::consumables::AdrenalKind::Triage
+        } else if lower.contains("absorb") || lower.contains("shield") {
+            sim::consumables::AdrenalKind::Absorb
+        } else {
+            sim::consumables::AdrenalKind::Attack
+        };
+        return UseItemOutcome::ConsumedAdrenal {
+            item_name: item.name.clone(),
+            ability_id,
+            kind,
+            level,
+        };
+    }
+
+    let reusable = lower.contains("reusable") || rec_lower.contains("reusable");
+    let spec = sim::consumables::MedpacSpec::for_level(level, item.quality, reusable);
+    UseItemOutcome::ConsumedMedpac {
+        item_name: item.name.clone(),
+        ability_id,
+        spec,
+    }
 }
 
 /// Live player inventory, equipped gear, and Character Sheet vanity state.
@@ -1094,7 +1174,7 @@ impl PlayerInventory {
         let Some(item) = &self.bag[bag_idx] else {
             return false;
         };
-        if item.equip_slot != Some(equip_slot as u8) {
+        if item.equip_slot.is_none_or(|s| !slot_matches(s, equip_slot as u8)) {
             return false;
         }
         std::mem::swap(&mut self.bag[bag_idx], &mut self.equipped[eq_idx]);
@@ -1153,6 +1233,37 @@ impl PlayerInventory {
         true
     }
 
+    /// Classifies a bag consumable without removing it from the bag yet, so
+    /// combat lockouts and cooldowns can be checked before spending a charge.
+    pub fn peek_consumable(&self, item_id: u32, player_level: u8) -> Option<UseItemOutcome> {
+        let item = self
+            .bag
+            .iter()
+            .flatten()
+            .find(|it| it.id == item_id && it.is_consumable)?;
+        let record = self.item_records.get(&item_id).map(String::as_str);
+        Some(classify_consumable(item, record, player_level))
+    }
+
+    /// Consumes one unit of a stackable bag item after its effect succeeds.
+    pub fn consume_bag_item(&mut self, item_id: u32) -> bool {
+        let Some(bag_idx) = self
+            .bag
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|it| it.id == item_id))
+        else {
+            return false;
+        };
+        let slot_mut = self.bag[bag_idx].as_mut().unwrap();
+        if slot_mut.stack_count > 1 {
+            slot_mut.stack_count -= 1;
+        } else {
+            self.bag[bag_idx] = None;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Right-click / use an item by its `ItemEntry::id`.
     pub fn use_item_by_id(&mut self, item_id: u32) -> UseItemOutcome {
         if let Some(bag_idx) = self
@@ -1162,28 +1273,42 @@ impl PlayerInventory {
         {
             let item = self.bag[bag_idx].as_ref().unwrap();
             if item.is_consumable {
-                let name = item.name.clone();
-                let slot_mut = self.bag[bag_idx].as_mut().unwrap();
-                if slot_mut.stack_count > 1 {
-                    slot_mut.stack_count -= 1;
-                } else {
-                    self.bag[bag_idx] = None;
+                let record = self.item_records.get(&item_id).map(String::as_str);
+                let outcome = classify_consumable(item, record, 1);
+                let reusable = matches!(
+                    &outcome,
+                    UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
+                );
+                if !reusable {
+                    self.consume_bag_item(item_id);
                 }
-                self.dirty = true;
-                return UseItemOutcome::ConsumedHeal {
-                    item_name: name,
-                    heal_percent: 35,
-                };
+                return outcome;
             }
             if let Some(eq_slot) = item.equip_slot {
-                let eq_idx = (eq_slot as usize).saturating_sub(1);
+                use flash_hud::hsl_enums as e;
+                let target_slot = match eq_slot {
+                    e::EQUIP_SLOT_IMPLANT_1
+                        if self.equipped[(e::EQUIP_SLOT_IMPLANT_1 - 1) as usize].is_some()
+                            && self.equipped[(e::EQUIP_SLOT_IMPLANT_2 - 1) as usize].is_none() =>
+                    {
+                        e::EQUIP_SLOT_IMPLANT_2
+                    }
+                    e::EQUIP_SLOT_RELIC_1
+                        if self.equipped[(e::EQUIP_SLOT_RELIC_1 - 1) as usize].is_some()
+                            && self.equipped[(e::EQUIP_SLOT_RELIC_2 - 1) as usize].is_none() =>
+                    {
+                        e::EQUIP_SLOT_RELIC_2
+                    }
+                    other => other,
+                };
+                let eq_idx = (target_slot as usize).saturating_sub(1);
                 if eq_idx < EQUIP_SLOT_COUNT {
                     let name = item.name.clone();
                     std::mem::swap(&mut self.bag[bag_idx], &mut self.equipped[eq_idx]);
                     self.dirty = true;
                     return UseItemOutcome::Equipped {
                         item_name: name,
-                        slot: eq_slot,
+                        slot: target_slot,
                     };
                 }
             }
@@ -1706,5 +1831,102 @@ mod tests {
         let snap = inv.equipped_snapshot();
         assert_eq!(snap.len(), 7);
         assert!(snap.iter().any(|(s, it)| *s == 7 && it.id == 9101));
+    }
+
+    #[test]
+    fn consumable_classification_and_paired_slot_equip() {
+        use flash_hud::hsl_enums as e;
+        let mut inv = PlayerInventory::default();
+        inv.bag[0] = Some(ItemEntry {
+            id: 5001,
+            name: "Advanced Versatile Stim".into(),
+            item_rating: 300,
+            stack_count: 2,
+            is_consumable: true,
+            ..Default::default()
+        });
+        inv.bag[1] = Some(ItemEntry {
+            id: 5002,
+            name: "Advanced Attack Adrenal".into(),
+            item_rating: 300,
+            stack_count: 1,
+            is_consumable: true,
+            ..Default::default()
+        });
+        inv.bag[2] = Some(ItemEntry {
+            id: 5003,
+            name: "Reusable Advanced Medpac".into(),
+            quality: 4,
+            item_rating: 300,
+            stack_count: 1,
+            is_consumable: true,
+            ..Default::default()
+        });
+
+        assert!(matches!(
+            inv.use_item_by_id(5001),
+            UseItemOutcome::ConsumedStim {
+                kind: sim::consumables::StimKind::Versatile,
+                ..
+            }
+        ));
+        assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 1);
+
+        assert!(matches!(
+            inv.use_item_by_id(5002),
+            UseItemOutcome::ConsumedAdrenal {
+                kind: sim::consumables::AdrenalKind::Attack,
+                ..
+            }
+        ));
+        assert!(inv.bag[1].is_none());
+
+        // Reusable medpac is NOT removed from the bag on use.
+        assert!(matches!(
+            inv.use_item_by_id(5003),
+            UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
+        ));
+        assert!(inv.bag[2].is_some());
+
+        // Paired Relic slots (5 & 6) and Tactical slot (15) equip cleanly.
+        inv.bag[3] = Some(ItemEntry {
+            id: 5004,
+            name: "Relic of Serendipitous Assault".into(),
+            equip_slot: Some(e::EQUIP_SLOT_RELIC_1),
+            ..Default::default()
+        });
+        inv.bag[4] = Some(ItemEntry {
+            id: 5005,
+            name: "Relic of Focused Retribution".into(),
+            equip_slot: Some(e::EQUIP_SLOT_RELIC_1),
+            ..Default::default()
+        });
+        inv.bag[5] = Some(ItemEntry {
+            id: 5006,
+            name: "Spitfire".into(),
+            equip_slot: Some(e::EQUIP_SLOT_TACTICAL),
+            ..Default::default()
+        });
+        assert_eq!(
+            inv.use_item_by_id(5004),
+            UseItemOutcome::Equipped {
+                item_name: "Relic of Serendipitous Assault".into(),
+                slot: e::EQUIP_SLOT_RELIC_1,
+            }
+        );
+        assert_eq!(
+            inv.use_item_by_id(5005),
+            UseItemOutcome::Equipped {
+                item_name: "Relic of Focused Retribution".into(),
+                slot: e::EQUIP_SLOT_RELIC_2,
+            }
+        );
+        assert_eq!(
+            inv.use_item_by_id(5006),
+            UseItemOutcome::Equipped {
+                item_name: "Spitfire".into(),
+                slot: e::EQUIP_SLOT_TACTICAL,
+            }
+        );
     }
 }

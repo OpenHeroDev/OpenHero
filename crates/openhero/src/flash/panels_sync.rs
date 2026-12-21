@@ -1521,6 +1521,7 @@ pub(super) fn sync_panels(
                 }
                 _ => crate::armory::sync_player_armor(&mut game, total_armor, combat_level),
             }
+            crate::armory::sync_equipped_gear_auras(&mut game, &inventory, combat_level);
         }
         let me = game.world.unit(viewer::PLAYER).unwrap();
         let cs_changed = inventory.dirty

@@ -608,69 +608,170 @@ pub(super) fn drain_hud_commands(
                     Some(item_id as u32),
                 ));
             }
-            ("cmdUseItem", Some(id)) => match inventory.use_item_by_id(id as u32) {
-                inventory_ui::UseItemOutcome::ConsumedHeal {
-                    item_name,
-                    heal_percent,
-                } => {
-                    if let Some(me) = game.world.units.iter_mut().find(|u| u.id == viewer::PLAYER) {
-                        let gain = (me.max_hp * i64::from(heal_percent)) / 100;
-                        let healed = gain.min((me.max_hp - me.hp).max(0));
-                        me.hp = (me.hp + gain).min(me.max_hp);
-                        if healed > 0 {
-                            let pos = crate::to_bevy(me.position) + Vec3::Y * 1.9;
-                            flytext.queue.spawn(
-                                format!("+{}", (healed / 100).max(1)),
-                                flash_hud::flytext::FlytextKind::Heal,
-                                [pos.x, pos.y, pos.z],
+            ("cmdUseItem", Some(id)) => {
+                let item_id = id as u32;
+                let player_level = game
+                    .world
+                    .unit(viewer::PLAYER)
+                    .map_or(1, |u| u.level.max(1));
+                if let Some(consumable) = inventory.peek_consumable(item_id, player_level) {
+                    match consumable {
+                        inventory_ui::UseItemOutcome::ConsumedMedpac {
+                            item_name,
+                            ability_id,
+                            spec,
+                        } => match game.world.use_medpac(viewer::PLAYER, ability_id, spec) {
+                            Ok(healed) => {
+                                if !spec.reusable {
+                                    inventory.consume_bag_item(item_id);
+                                }
+                                if healed > 0
+                                    && let Some(me) = game.world.unit(viewer::PLAYER)
+                                {
+                                    let pos = crate::to_bevy(me.position) + Vec3::Y * 1.9;
+                                    flytext.queue.spawn(
+                                        format!("+{}", (healed / 100).max(1)),
+                                        flash_hud::flytext::FlytextKind::Heal,
+                                        [pos.x, pos.y, pos.z],
+                                    );
+                                }
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0x66FF88u32)),
+                                        Value::String(format!("Used {item_name}.")),
+                                    ],
+                                );
+                            }
+                            Err(sim::Refusal::CombatLockout) => {
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0xFF4444u32)),
+                                        Value::String("You can only use one Medpac per fight.".into()),
+                                    ],
+                                );
+                            }
+                            Err(sim::Refusal::Cooling) => {
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0xFF4444u32)),
+                                        Value::String("That Medpac is not ready yet.".into()),
+                                    ],
+                                );
+                            }
+                            Err(_) => {}
+                        },
+                        inventory_ui::UseItemOutcome::ConsumedStim {
+                            item_name,
+                            ability_id,
+                            kind,
+                            level,
+                        } => {
+                            let aura = sim::consumables::stim_aura(ability_id, kind, level);
+                            if game.world.use_stim(viewer::PLAYER, aura).is_ok() {
+                                inventory.consume_bag_item(item_id);
+                                o.thread.invoke(
+                                    "addChatMessage",
+                                    vec![
+                                        Value::Number(0.0),
+                                        Value::Number(f64::from(0x66FF88u32)),
+                                        Value::String(format!("Used {item_name}.")),
+                                    ],
+                                );
+                            }
+                        }
+                        inventory_ui::UseItemOutcome::ConsumedAdrenal {
+                            item_name,
+                            ability_id,
+                            kind,
+                            level,
+                        } => {
+                            let aura = sim::consumables::adrenal_aura(ability_id, kind, level);
+                            match game.world.use_adrenal(viewer::PLAYER, aura) {
+                                Ok(()) => {
+                                    inventory.consume_bag_item(item_id);
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0x66FF88u32)),
+                                            Value::String(format!("Used {item_name}.")),
+                                        ],
+                                    );
+                                }
+                                Err(sim::Refusal::CombatLockout) => {
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0xFF4444u32)),
+                                            Value::String("You can only use one Adrenal per fight.".into()),
+                                        ],
+                                    );
+                                }
+                                Err(sim::Refusal::Cooling) => {
+                                    o.thread.invoke(
+                                        "addChatMessage",
+                                        vec![
+                                            Value::Number(0.0),
+                                            Value::Number(f64::from(0xFF4444u32)),
+                                            Value::String("That Adrenal is not ready yet.".into()),
+                                        ],
+                                    );
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match inventory.use_item_by_id(item_id) {
+                        inventory_ui::UseItemOutcome::Equipped { item_name, .. } => {
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0x66CCFFu32)),
+                                    Value::String(format!("Equipped {item_name}.")),
+                                ],
                             );
                         }
-                        o.thread.invoke(
-                            "addChatMessage",
-                            vec![
-                                Value::Number(0.0),
-                                Value::Number(f64::from(0x66FF88u32)),
-                                Value::String(format!("Used {item_name}.")),
-                            ],
-                        );
+                        inventory_ui::UseItemOutcome::Unequipped { item_name, .. } => {
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0x66CCFFu32)),
+                                    Value::String(format!("Unequipped {item_name}.")),
+                                ],
+                            );
+                        }
+                        inventory_ui::UseItemOutcome::BagFull => {
+                            // SWTOR's line; the gear stays on.
+                            o.thread.invoke(
+                                "addChatMessage",
+                                vec![
+                                    Value::Number(0.0),
+                                    Value::Number(f64::from(0xFF6666u32)),
+                                    Value::String(inventory_ui::inventory_full_text(None)),
+                                ],
+                            );
+                        }
+                        inventory_ui::UseItemOutcome::NoUse { item_name } => {
+                            info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
+                        }
+                        inventory_ui::UseItemOutcome::None
+                        | inventory_ui::UseItemOutcome::ConsumedMedpac { .. }
+                        | inventory_ui::UseItemOutcome::ConsumedStim { .. }
+                        | inventory_ui::UseItemOutcome::ConsumedAdrenal { .. } => {}
                     }
                 }
-                inventory_ui::UseItemOutcome::Equipped { item_name, .. } => {
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0x66CCFFu32)),
-                            Value::String(format!("Equipped {item_name}.")),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::Unequipped { item_name, .. } => {
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0x66CCFFu32)),
-                            Value::String(format!("Unequipped {item_name}.")),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::BagFull => {
-                    // SWTOR's line; the gear stays on.
-                    o.thread.invoke(
-                        "addChatMessage",
-                        vec![
-                            Value::Number(0.0),
-                            Value::Number(f64::from(0xFF6666u32)),
-                            Value::String(inventory_ui::inventory_full_text(None)),
-                        ],
-                    );
-                }
-                inventory_ui::UseItemOutcome::NoUse { item_name } => {
-                    info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
-                }
-                inventory_ui::UseItemOutcome::None => {}
-            },
+            }
             ("cmdSocialHideHelmet", _) => {
                 let is_player = match args.first() {
                     Some(Value::Bool(b)) => *b,

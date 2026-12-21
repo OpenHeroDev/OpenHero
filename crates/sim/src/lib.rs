@@ -26,6 +26,7 @@ pub mod ai;
 pub mod aura;
 pub mod autopilot;
 pub mod combat_log;
+pub mod consumables;
 pub mod defeat;
 pub mod demo;
 pub mod pop;
@@ -912,6 +913,16 @@ pub struct Unit {
     /// True while an AI unit is evading back to its anchor after leashing:
     /// immune to damage, debuffs, and threat.
     pub evading: bool,
+    /// When the shared 90-second Medpac cooldown expires.
+    pub medpac_cooldown_until: Ms,
+    /// Whether a Medpac has been used during the current combat encounter
+    /// (once-per-fight lockout).
+    pub medpac_used_in_combat: bool,
+    /// When the shared 180-second Adrenal cooldown expires.
+    pub adrenal_cooldown_until: Ms,
+    /// Whether an Adrenal has been used during the current combat encounter
+    /// (once-per-fight lockout).
+    pub adrenal_used_in_combat: bool,
 }
 
 impl Unit {
@@ -981,6 +992,10 @@ impl Unit {
             charges: vec![],
             taunted_by: None,
             evading: false,
+            medpac_cooldown_until: 0,
+            medpac_used_in_combat: false,
+            adrenal_cooldown_until: 0,
+            adrenal_used_in_combat: false,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -1044,6 +1059,9 @@ pub enum Refusal {
     Silenced,
     /// Its user is in the air, and the ability needs them on the ground.
     NotGrounded,
+    /// A once-per-fight consumable (Medpac or Adrenal) has already been
+    /// used in this combat encounter.
+    CombatLockout,
 }
 
 /// The melee weapon a unit holds, for how it avoids an attack.
@@ -1549,7 +1567,11 @@ impl World {
         let u = self.unit(unit)?;
         let def = self.ability(ability)?;
         let idx = slot(self, ability)?;
-        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
+        let pace = if def.flags.ignore_alacrity {
+            100
+        } else {
+            self.effective_pace(unit)
+        };
         // An ability with charges shows its recharge once none are left.
         if let Some((_, max, recharge)) = def.charges.filter(|c| c.1 > 1) {
             let (n, next) = self.charges_held(unit, idx);
@@ -1571,7 +1593,8 @@ impl World {
     /// length at the unit's alacrity, both in ms. `None` once it is over.
     pub fn gcd_of(&self, unit: EntityId) -> Option<(Ms, Ms)> {
         let u = self.unit(unit)?;
-        (u.gcd_until > self.now).then(|| (u.gcd_until, combat::gcd_at_pace(u.pace)))
+        let pace = self.effective_pace(unit);
+        (u.gcd_until > self.now).then(|| (u.gcd_until, combat::gcd_at_pace(pace)))
     }
 
     /// One tick: intents in the order given (the host's order in co-op),
@@ -1601,8 +1624,11 @@ impl World {
         let now = self.now;
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
-        for u in &mut self.units {
-            u.resource.advance_paced(now, u.pace);
+        for i in 0..self.units.len() {
+            let id = self.units[i].id;
+            let pace = self.effective_pace(id);
+            let u = &mut self.units[i];
+            u.resource.advance_paced(now, pace);
             if u.caster.activating.is_some() {
                 fired.extend(u.caster.advance(now));
             }
@@ -1747,6 +1773,8 @@ impl World {
         for (u, &eng) in self.units.iter_mut().zip(engaged.iter()) {
             if u.in_combat && !eng {
                 u.left_combat_at = now;
+                u.medpac_used_in_combat = false;
+                u.adrenal_used_in_combat = false;
                 left.push(u.id);
             }
             if !u.in_combat && eng {
@@ -3016,10 +3044,15 @@ impl World {
         if toggled_off {
             def.activation = None;
         }
+        let eff_pace = self.effective_pace(who);
         let u = self.unit_mut(who).unwrap();
         // Alacrity does not shorten an ability that ignores it
         // (`ablIgnoreAlacrity`: the 15 second rests, Force Barrier).
-        let pace = if def.flags.ignore_alacrity { 100 } else { u.pace };
+        let pace = if def.flags.ignore_alacrity {
+            100
+        } else {
+            eff_pace
+        };
         // The cast first: its own check would see the cooldown as running.
         cast_until = None;
         if let Some(act) = def.activation {

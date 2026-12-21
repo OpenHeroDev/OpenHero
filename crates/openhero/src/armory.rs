@@ -4274,6 +4274,144 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
     me.pace = u32::from(sheet.pace_percent);
 }
 
+static EQUIPPED_GEAR_AURAS: std::sync::Mutex<Vec<play::AbilityId>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Synchronizes passive gear auras (proc Relics, Tacticals, and Legendary
+/// Implants) and on-use click Relic abilities from the player's equipped
+/// inventory slots onto `PLAYER` in `sim::World`.
+pub(crate) fn sync_equipped_gear_auras(
+    game: &mut Game,
+    inventory: &crate::flash::inventory_ui::PlayerInventory,
+    level: u8,
+) {
+    use flash_hud::hsl_enums as e;
+    use sim::consumables::{
+        ClickRelicKind, LegendaryImplantKind, ProcRelicKind, TacticalKind, click_relic_ability,
+        legendary_implant_aura, proc_relic_aura, tactical_aura,
+    };
+
+    if let Ok(mut prev) = EQUIPPED_GEAR_AURAS.lock() {
+        for id in prev.drain(..) {
+            game.world.remove_aura(PLAYER, id);
+        }
+    }
+
+    let mut applied = Vec::new();
+    let effective_level = level.max(1);
+
+    for slot in [e::EQUIP_SLOT_RELIC_1, e::EQUIP_SLOT_RELIC_2] {
+        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+            continue;
+        };
+        let lower = item.name.to_ascii_lowercase();
+        let rec_lower = inventory
+            .item_records
+            .get(&item.id)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let key = format!("gear.relic.{slot}.{}", item.id);
+
+        if lower.contains("boundless")
+            || lower.contains("fatesealer")
+            || lower.contains("imperiling")
+            || lower.contains("ephemeral")
+            || rec_lower.contains("onuse")
+            || rec_lower.contains("click")
+        {
+            let kind = if lower.contains("fatesealer") || lower.contains("alacrity") {
+                ClickRelicKind::PrimevalFatesealer
+            } else if lower.contains("imperiling") || lower.contains("defense") {
+                ClickRelicKind::ImperilingSerenity
+            } else if lower.contains("ephemeral") || lower.contains("mending") {
+                ClickRelicKind::EphemeralMending
+            } else {
+                ClickRelicKind::BoundlessAges
+            };
+            let ability_id = play::rotation::ability(&key);
+            let buff_id = play::rotation::ability(&format!("{key}.buff"));
+            let def = click_relic_ability(ability_id, buff_id, kind, effective_level);
+            if !game.world.abilities.iter().any(|a| a.id == ability_id) {
+                game.world.abilities.push(def);
+            }
+        } else {
+            let kind = if lower.contains("focused") || lower.contains("retribution") {
+                ProcRelicKind::FocusedRetribution
+            } else if lower.contains("devastating") || lower.contains("vengeance") {
+                ProcRelicKind::DevastatingVengeance
+            } else if lower.contains("shield") || lower.contains("amplification") {
+                ProcRelicKind::ShieldAmplification
+            } else if lower.contains("fortunate") || lower.contains("redoubt") {
+                ProcRelicKind::FortunateRedoubt
+            } else {
+                ProcRelicKind::SerendipitousAssault
+            };
+            let passive_id = play::rotation::ability(&key);
+            let buff_id = play::rotation::ability(&format!("{key}.buff"));
+            let aura = proc_relic_aura(passive_id, buff_id, kind, effective_level);
+            game.world.apply_aura(PLAYER, PLAYER, &aura);
+            applied.push(passive_id);
+        }
+    }
+
+    if let Some(item) = inventory
+        .equipped
+        .get((e::EQUIP_SLOT_TACTICAL - 1) as usize)
+        .and_then(|s| s.as_ref())
+    {
+        let lower = item.name.to_ascii_lowercase();
+        let kind = if lower.contains("grit") {
+            TacticalKind::GritTeeth
+        } else if lower.contains("life") || lower.contains("warden") {
+            TacticalKind::LifeWarden
+        } else if lower.contains("cauterized") || lower.contains("coronary") {
+            TacticalKind::CauterizedCoronary
+        } else if lower.contains("spitfire") {
+            TacticalKind::Spitfire
+        } else {
+            TacticalKind::OverwhelmingOffense
+        };
+        let id = play::rotation::ability(&format!("gear.tactical.{}", item.id));
+        let aura = tactical_aura(id, kind);
+        game.world.apply_aura(PLAYER, PLAYER, &aura);
+        applied.push(id);
+    }
+
+    for slot in [e::EQUIP_SLOT_IMPLANT_1, e::EQUIP_SLOT_IMPLANT_2] {
+        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+            continue;
+        };
+        let lower = item.name.to_ascii_lowercase();
+        let kind = if lower.contains("force training") {
+            Some(LegendaryImplantKind::ForceTraining)
+        } else if lower.contains("ballistic") {
+            Some(LegendaryImplantKind::BallisticConcentrator)
+        } else if lower.contains("retaliator") {
+            Some(LegendaryImplantKind::Retaliators)
+        } else if lower.contains("dynamic force") {
+            Some(LegendaryImplantKind::DynamicForce)
+        } else if lower.contains("locked") {
+            Some(LegendaryImplantKind::LockedAndLoaded)
+        } else if lower.contains("overclocked") {
+            Some(LegendaryImplantKind::Overclocked)
+        } else if lower.contains("legendary") || item.quality >= 4 {
+            Some(LegendaryImplantKind::ForceTraining)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let id = play::rotation::ability(&format!("gear.implant.{slot}.{}", item.id));
+            let aura = legendary_implant_aura(id, kind);
+            game.world.apply_aura(PLAYER, PLAYER, &aura);
+            applied.push(id);
+        }
+    }
+
+    if let Ok(mut prev) = EQUIPPED_GEAR_AURAS.lock() {
+        *prev = applied;
+    }
+}
+
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first.
