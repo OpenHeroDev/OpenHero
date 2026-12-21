@@ -2838,7 +2838,7 @@ fn stop_fx_sound_entity(
             commands.entity(ent).try_despawn();
         }
     } else if fade_out > 0.02 {
-        commands.entity(ent).insert(FxSoundFade {
+        commands.entity(ent).try_insert(FxSoundFade {
             age: 0.0,
             target_vol: scale_opt.map_or_else(|| effects_volume.clamp(0.05, 2.0), |s| s.base_vol),
             scaled_initial_vol: scale_opt.map_or(1.0, |s| s.scaled_initial_vol),
@@ -3412,7 +3412,7 @@ pub(crate) fn step_fx_sound_fades(
             continue;
         }
         if remove_fade {
-            commands.entity(entity).remove::<FxSoundFade>();
+            commands.entity(entity).try_remove::<FxSoundFade>();
         }
         sink.set_volume(bevy::audio::Volume::Linear(sink_vol));
     }
