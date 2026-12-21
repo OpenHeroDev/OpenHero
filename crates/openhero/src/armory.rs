@@ -2272,14 +2272,23 @@ pub(crate) fn fx_3d_attenuation_at(
 }
 
 /// Smoothly ramps volume for FX sound cues with `fade_in` and stop-event-driven `fade_out`.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct FxSoundFade {
     pub(crate) age: f32,
     pub(crate) target_vol: f32,
+    pub(crate) scaled_initial_vol: f32,
     pub(crate) fade_in: f32,
     pub(crate) fade_out: f32,
     pub(crate) stopping: bool,
     pub(crate) stop_age: f32,
+}
+
+/// Pre-applied `ScaledAudio` gain and base volume for an FX sound entity so
+/// both 2D and 3D sounds divide out their initial `ScaledAudio` scale on fades.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct FxSoundScale {
+    pub(crate) base_vol: f32,
+    pub(crate) scaled_initial_vol: f32,
 }
 
 /// Live per-frame 3D attenuation state for a playing FX sound.
@@ -2403,15 +2412,22 @@ pub(crate) fn spawn_fx_sound_entity(
             1.0,
         )
     };
-    ec.insert(FxVoice {
-        path: path.to_vec(),
-        stop_event: ev.stop_event.clone(),
-        source_entity: ev.source_entity,
-    });
+    ec.insert((
+        FxVoice {
+            path: path.to_vec(),
+            stop_event: ev.stop_event.clone(),
+            source_entity: ev.source_entity,
+        },
+        FxSoundScale {
+            base_vol,
+            scaled_initial_vol,
+        },
+    ));
     if fade_in > 0.02 || ev.fade_out > 0.02 {
         ec.insert(FxSoundFade {
             age: 0.0,
             target_vol: base_vol,
+            scaled_initial_vol,
             fade_in,
             fade_out: ev.fade_out,
             stopping: false,
@@ -2529,6 +2545,7 @@ fn stop_fx_sound_entity(
     commands: &mut Commands,
     ent: Entity,
     fade_opt: Option<Mut<'_, FxSoundFade>>,
+    scale_opt: Option<&FxSoundScale>,
     fade_out: f32,
     effects_volume: f32,
 ) {
@@ -2543,7 +2560,8 @@ fn stop_fx_sound_entity(
     } else if fade_out > 0.02 {
         commands.entity(ent).insert(FxSoundFade {
             age: 0.0,
-            target_vol: effects_volume.clamp(0.05, 2.0),
+            target_vol: scale_opt.map_or_else(|| effects_volume.clamp(0.05, 2.0), |s| s.base_vol),
+            scaled_initial_vol: scale_opt.map_or(1.0, |s| s.scaled_initial_vol),
             fade_in: 0.0,
             fade_out,
             stopping: true,
@@ -2567,13 +2585,14 @@ fn apply_fx_stops(
         &FxVoice,
         Option<&FxLayerDriver>,
         Option<&mut FxSoundFade>,
+        Option<&FxSoundScale>,
     )>,
 ) {
     if stop_name.is_empty() && stops.is_empty() {
         return;
     }
     let mut stop_children: Vec<(Entity, f32)> = Vec::new();
-    for (ent, voice, driver_opt, fade_opt) in voices.iter_mut() {
+    for (ent, voice, driver_opt, fade_opt, scale_opt) in voices.iter_mut() {
         let Some(bank_fade) = fx_voice_matches_stop(voice, stop_name, stops, source_entity) else {
             continue;
         };
@@ -2584,12 +2603,12 @@ fn apply_fx_stops(
             }
             commands.entity(ent).try_despawn();
         } else {
-            stop_fx_sound_entity(commands, ent, fade_opt, fo, effects_volume);
+            stop_fx_sound_entity(commands, ent, fade_opt, scale_opt, fo, effects_volume);
         }
     }
     for (child_ent, fo) in stop_children {
-        if let Ok((_, _, _, fade_opt)) = voices.get_mut(child_ent) {
-            stop_fx_sound_entity(commands, child_ent, fade_opt, fo, effects_volume);
+        if let Ok((_, _, _, fade_opt, scale_opt)) = voices.get_mut(child_ent) {
+            stop_fx_sound_entity(commands, child_ent, fade_opt, scale_opt, fo, effects_volume);
         } else if fo <= 0.02 {
             commands.entity(child_ent).try_despawn();
         }
@@ -2624,6 +2643,7 @@ pub(crate) fn play_fx_sounds(
         &FxVoice,
         Option<&FxLayerDriver>,
         Option<&mut FxSoundFade>,
+        Option<&FxSoundScale>,
     )>,
     mut delayed: Query<(Entity, &mut DelayedFxSound)>,
     mut pending: Query<(Entity, &mut PendingFxSound)>,
@@ -2944,6 +2964,43 @@ pub(crate) fn drive_fx_layers(
     }
 }
 
+/// Computes the Bevy `AudioSink` linear multiplier for one FX sound entity step.
+/// Returns `(sink_volume, despawn, remove_fade)`.
+fn eval_fx_sound_fade_step(
+    fade_opt: Option<&mut FxSoundFade>,
+    sound3d_opt: Option<&FxSound3d>,
+    scale_opt: Option<&FxSoundScale>,
+    atten: f32,
+    dt: f32,
+) -> (f32, bool, bool) {
+    let mut vol = sound3d_opt.map_or(1.0, |s| s.base_vol);
+    let mut fade_scale = None;
+    let mut remove_fade = false;
+    if let Some(fade) = fade_opt {
+        fade.age += dt;
+        vol = fade.target_vol;
+        fade_scale = Some(fade.scaled_initial_vol);
+        if fade.stopping && fade.fade_out > 0.02 {
+            fade.stop_age += dt;
+            let fo_t = (fade.stop_age / fade.fade_out).clamp(0.0, 1.0);
+            vol *= 1.0 - fo_t;
+            if fo_t >= 1.0 {
+                return (0.0, true, false);
+            }
+        } else if fade.fade_in > 0.02 && fade.age < fade.fade_in {
+            vol *= (fade.age / fade.fade_in).clamp(0.0, 1.0);
+        } else if fade.fade_out <= 0.02 {
+            remove_fade = true;
+        }
+    }
+    let sink_scale = fade_scale
+        .or_else(|| scale_opt.map(|s| s.scaled_initial_vol))
+        .or_else(|| sound3d_opt.map(|s| s.scaled_initial_vol))
+        .unwrap_or(1.0)
+        .max(0.001);
+    ((vol * atten / sink_scale).clamp(0.0, 4.0), false, remove_fade)
+}
+
 pub(crate) fn step_fx_sound_fades(
     mut commands: Commands,
     time: Res<Time>,
@@ -2953,12 +3010,13 @@ pub(crate) fn step_fx_sound_fades(
         Entity,
         Option<&mut FxSoundFade>,
         Option<&FxSound3d>,
+        Option<&FxSoundScale>,
         &mut AudioSink,
     )>,
 ) {
     let dt = time.delta_secs();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
-    for (entity, fade_opt, sound3d_opt, mut sink) in &mut sinks {
+    for (entity, fade_opt, sound3d_opt, scale_opt, mut sink) in &mut sinks {
         if fade_opt.is_none() && sound3d_opt.is_none() {
             continue;
         }
@@ -2976,28 +3034,21 @@ pub(crate) fn step_fx_sound_fades(
         } else {
             1.0
         };
-        let mut vol = sound3d_opt.map_or(1.0, |s| s.base_vol);
-        if let Some(mut fade) = fade_opt {
-            fade.age += dt;
-            vol = fade.target_vol;
-            if fade.stopping && fade.fade_out > 0.02 {
-                fade.stop_age += dt;
-                let fo_t = (fade.stop_age / fade.fade_out).clamp(0.0, 1.0);
-                vol *= 1.0 - fo_t;
-                if fo_t >= 1.0 {
-                    commands.entity(entity).try_despawn();
-                    continue;
-                }
-            } else if fade.fade_in > 0.02 && fade.age < fade.fade_in {
-                vol *= (fade.age / fade.fade_in).clamp(0.0, 1.0);
-            } else if fade.fade_out <= 0.02 {
-                commands.entity(entity).remove::<FxSoundFade>();
-            }
+        let (sink_vol, despawn, remove_fade) = eval_fx_sound_fade_step(
+            fade_opt.map(|f| f.into_inner()),
+            sound3d_opt,
+            scale_opt,
+            atten,
+            dt,
+        );
+        if despawn {
+            commands.entity(entity).try_despawn();
+            continue;
         }
-        let sink_scale = sound3d_opt.map_or(1.0, |s| s.scaled_initial_vol.max(0.001));
-        sink.set_volume(bevy::audio::Volume::Linear(
-            (vol * atten / sink_scale).clamp(0.0, 4.0),
-        ));
+        if remove_fade {
+            commands.entity(entity).remove::<FxSoundFade>();
+        }
+        sink.set_volume(bevy::audio::Volume::Linear(sink_vol));
     }
 }
 
@@ -5557,5 +5608,185 @@ mod script_selection_tests {
             .iter(app.world())
             .count();
         assert_eq!(drivers, 2);
+    }
+
+    #[test]
+    fn fx_2d_scaled_audio_with_fade_does_not_double_scale_volume() {
+        use bevy::audio::AudioSource;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<AudioSource>>();
+        app.init_resource::<Assets<viewer_music::sfx::ScaledAudio>>();
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: Vec::new().into(),
+            });
+
+        let ev = viewer_bodies::fx::AttenuatedSoundEvent {
+            start_event: "Play_2d".to_string(),
+            stop_event: "Stop_2d".to_string(),
+            gain: 0.5,
+            fade_in: 0.0,
+            fade_out: 0.5,
+            is_3d: false,
+            world_pos: None,
+            source_entity: Some(EntityId(7)),
+            min_distance: 1.0,
+            max_distance: 10.0,
+            cutoff_distance: 10.0,
+            volume_outside_cones: 1.0,
+            delay: 0.0,
+            always_play: true,
+        };
+
+        app.add_systems(
+            Startup,
+            move |mut commands: Commands,
+                  bodies: Query<(&Body, &GlobalTransform)>,
+                  audio: Res<Assets<AudioSource>>,
+                  mut scaled: ResMut<Assets<viewer_music::sfx::ScaledAudio>>| {
+                spawn_fx_sound_entity(
+                    &mut commands,
+                    handle.clone(),
+                    &[10],
+                    &ev,
+                    0.4,
+                    0.0,
+                    false,
+                    None,
+                    &bodies,
+                    &audio,
+                    &mut scaled,
+                );
+            },
+        );
+        app.update();
+
+        let mut q = app.world_mut().query::<(Entity, &FxSoundScale)>();
+        let (ent, scale_ref) = q.single(app.world()).expect("2D sound entity spawned");
+        let scale = *scale_ref;
+        assert!(app.world().entity(ent).get::<FxSound3d>().is_none());
+        assert!((scale.base_vol - 0.2).abs() < 1e-5);
+        assert!((scale.scaled_initial_vol - 0.2).abs() < 1e-5);
+
+        let mut fade = app
+            .world()
+            .entity(ent)
+            .get::<FxSoundFade>()
+            .expect("FxSoundFade inserted for fade_out")
+            .clone();
+        let (sink_vol, despawn, remove_fade) =
+            eval_fx_sound_fade_step(Some(&mut fade), None, Some(&scale), 1.0, 0.016);
+        assert!(!despawn);
+        assert!(!remove_fade);
+        // ScaledAudio already carries 0.2 gain, so sink volume must stay 1.0 (not 0.2).
+        assert!((sink_vol - 1.0).abs() < 1e-5, "sink_vol={sink_vol}");
+
+        // Stopping mid-fade ramps down smoothly from 1.0 to 0.0 without jumping.
+        fade.stopping = true;
+        let (half_vol, despawn_mid, _) =
+            eval_fx_sound_fade_step(Some(&mut fade), None, Some(&scale), 1.0, 0.25);
+        assert!(!despawn_mid);
+        assert!((half_vol - 0.5).abs() < 1e-5, "half_vol={half_vol}");
+        let (_, despawn_end, _) =
+            eval_fx_sound_fade_step(Some(&mut fade), None, Some(&scale), 1.0, 0.25);
+        assert!(despawn_end);
+    }
+
+    #[test]
+    fn fx_2d_scaled_audio_stopped_later_preserves_base_vol_and_scale() {
+        use bevy::audio::AudioSource;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<AudioSource>>();
+        app.init_resource::<Assets<viewer_music::sfx::ScaledAudio>>();
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: Vec::new().into(),
+            });
+
+        // Spawned with no fade_in and no fade_out, then stopped with a 0.4s bank fade.
+        let ev = viewer_bodies::fx::AttenuatedSoundEvent {
+            start_event: "Play_loop".to_string(),
+            stop_event: "Stop_loop".to_string(),
+            gain: 0.5,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            is_3d: false,
+            world_pos: None,
+            source_entity: Some(EntityId(9)),
+            min_distance: 1.0,
+            max_distance: 10.0,
+            cutoff_distance: 10.0,
+            volume_outside_cones: 1.0,
+            delay: 0.0,
+            always_play: true,
+        };
+
+        app.add_systems(
+            Startup,
+            move |mut commands: Commands,
+                  bodies: Query<(&Body, &GlobalTransform)>,
+                  audio: Res<Assets<AudioSource>>,
+                  mut scaled: ResMut<Assets<viewer_music::sfx::ScaledAudio>>| {
+                spawn_fx_sound_entity(
+                    &mut commands,
+                    handle.clone(),
+                    &[42],
+                    &ev,
+                    0.4,
+                    0.0,
+                    true,
+                    None,
+                    &bodies,
+                    &audio,
+                    &mut scaled,
+                );
+            },
+        );
+        app.update();
+
+        app.add_systems(
+            Update,
+            |mut commands: Commands,
+             mut voices: Query<(
+                Entity,
+                &FxVoice,
+                Option<&FxLayerDriver>,
+                Option<&mut FxSoundFade>,
+                Option<&FxSoundScale>,
+            )>| {
+                apply_fx_stops(
+                    &mut commands,
+                    "Stop_loop",
+                    &[],
+                    Some(EntityId(9)),
+                    0.4,
+                    0.4,
+                    &mut voices,
+                );
+            },
+        );
+        app.update();
+
+        let mut q = app.world_mut().query::<(&FxSoundFade, &FxSoundScale)>();
+        let (fade, scale) = q.single(app.world()).expect("FxSoundFade added on stop");
+        let mut fade_copy = FxSoundFade {
+            age: fade.age,
+            target_vol: fade.target_vol,
+            scaled_initial_vol: fade.scaled_initial_vol,
+            fade_in: fade.fade_in,
+            fade_out: fade.fade_out,
+            stopping: fade.stopping,
+            stop_age: fade.stop_age,
+        };
+        let (vol_at_start, despawn, _) =
+            eval_fx_sound_fade_step(Some(&mut fade_copy), None, Some(scale), 1.0, 0.0);
+        assert!(!despawn);
+        assert!((vol_at_start - 1.0).abs() < 1e-5, "vol_at_start={vol_at_start}");
     }
 }

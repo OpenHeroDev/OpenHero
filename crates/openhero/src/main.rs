@@ -444,7 +444,11 @@ fn main() {
         ),
     )
     // After every lighting system has chosen its shadow casters.
-    .add_systems(PostUpdate, graphics::force_shadows_off)
+    .add_systems(
+        PostUpdate,
+        graphics::force_shadows_off
+            .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
+    )
     .add_systems(Update, area_switch::cycle_for_testing)
     .add_systems(Update, area_exits::travel_when_asked)
     .add_systems(

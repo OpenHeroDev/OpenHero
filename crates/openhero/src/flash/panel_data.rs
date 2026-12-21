@@ -13,32 +13,33 @@ const MAX_MAP_MARKERS: usize = 160;
 const MAX_CODEX_PER_CATEGORY: usize = 48;
 
 /// Build the Discipline choices list for a base class loadout, from the
-/// install's class roster: its two advanced classes' three disciplines each.
+/// install's class roster: its two advanced classes' three disciplines each,
+/// filtered to the loadout's own story class and ordered to match
+/// `input::options::DISCIPLINES`.
 pub(crate) fn build_discipline_entries(
     roster: &swtor_world::classes::ClassRoster,
     loadout_key: &str,
 ) -> Vec<DisciplineEntry> {
-    let styles = super::discipline::styles_of(roster, loadout_key);
+    let story = super::discipline::story_class_key(loadout_key);
     let mut out = Vec::new();
-    for style in styles {
-        let Some(advanced) = super::discipline::advanced_for_style(roster, style) else {
+    for (idx, opt) in input::options::disciplines_of(loadout_key).iter().enumerate() {
+        let Some(advanced) = roster.advanced_classes.iter().find(|a| {
+            a.story_class_key == story && super::discipline::style_key(a.key.as_str()) == opt.advanced
+        }) else {
             continue;
         };
-        let prefix = format!("dis.{style}.");
-        for d in roster
-            .disciplines
-            .iter()
-            .filter(|d| d.fqn.starts_with(&prefix))
-        {
-            let advanced_name = advanced.display_name.clone();
-            out.push(DisciplineEntry {
-                id: out.len() as u32 + 1,
-                name: format!("{} ({advanced_name})", d.display_name),
-                description: format!("{} discipline for {advanced_name}.", d.display_name),
-                icon: format!("dis_{}", d.key),
-                role: advanced_name,
-            });
-        }
+        let fqn = swtor_world::conditions::discipline_record(opt.advanced, opt.key);
+        let Some(d) = roster.disciplines.iter().find(|d| d.fqn == fqn) else {
+            continue;
+        };
+        let advanced_name = advanced.display_name.clone();
+        out.push(DisciplineEntry {
+            id: idx as u32 + 1,
+            name: format!("{} ({advanced_name})", d.display_name),
+            description: format!("{} discipline for {advanced_name}.", d.display_name),
+            icon: format!("dis_{}", d.key),
+            role: advanced_name,
+        });
     }
     out
 }
@@ -253,6 +254,88 @@ mod tests {
         assert_eq!(list[0].id, 1);
         assert!(list[0].name.contains("Defense"));
         assert_eq!(list[0].icon, "dis_defense");
+    }
+
+    #[test]
+    fn builds_disciplines_for_bounty_hunter_own_classes_in_options_order() {
+        use swtor_world::classes::{AdvancedClass, ClassRoster, Discipline};
+        let adv = |id: u64, key: &str, display: &str, story: &str| AdvancedClass {
+            id,
+            fqn: format!("class.pc.advanced.{key}"),
+            key: key.to_string(),
+            display_name: display.to_string(),
+            story_class_id: 0,
+            story_class_key: story.to_string(),
+            pool_package_id: None,
+            weapon_lockbox: None,
+            is_tank: false,
+            is_healer: false,
+            is_dps: true,
+            mirror_advanced_class_id: None,
+            mirror_advanced_class_key: String::new(),
+            class_image: None,
+            requirements: vec![],
+        };
+        let dis = |id: u64, adv_key: &str, key: &str, name: &str| Discipline {
+            id,
+            fqn: format!("dis.{adv_key}.{key}"),
+            key: key.to_string(),
+            display_name: name.to_string(),
+            tab_name: String::new(),
+            ui_icon: None,
+            role: None,
+            ability_package_ids: vec![],
+            is_ranged: false,
+            uses_tech: false,
+            utility_package_id: None,
+            unlock_level_to_utility_choices: Default::default(),
+            utility_bit_to_unlocked_asset: Default::default(),
+            unlocked_asset_to_utility_bit: Default::default(),
+            utility_bit_to_unlock_level: Default::default(),
+            unlock_level_to_default_utility_bit: Default::default(),
+            upgraded_ability_ids: vec![],
+            off_role: None,
+            role_details_id: None,
+        };
+        // Put Mercenary before Powertech (alphabetical), plus tech/Force sibling classes
+        // that must be filtered out for the bounty_hunter loadout.
+        let roster = ClassRoster {
+            base_classes: vec![],
+            advanced_classes: vec![
+                adv(1, "mercenary", "Mercenary", "bounty_hunter"),
+                adv(2, "powertech", "Powertech", "bounty_hunter"),
+                adv(3, "operative", "Operative", "spy"),
+                adv(4, "sniper", "Sniper", "spy"),
+                adv(5, "guardian", "Guardian", "jedi_knight"),
+            ],
+            disciplines: vec![
+                dis(10, "mercenary", "arsenal", "Arsenal"),
+                dis(11, "mercenary", "bodyguard", "Bodyguard"),
+                dis(12, "mercenary", "innovative_ordnance", "Innovative Ordnance"),
+                dis(20, "powertech", "advanced_prototype", "Advanced Prototype"),
+                dis(21, "powertech", "firebug", "Pyrotech"),
+                dis(22, "powertech", "shield_tech", "Shield Tech"),
+                dis(30, "operative", "concealment", "Concealment"),
+                dis(40, "sniper", "marksmanship", "Marksmanship"),
+                dis(50, "guardian", "defense", "Defense"),
+            ],
+        };
+        let list = build_discipline_entries(&roster, "bounty_hunter");
+        let expected = input::options::disciplines_of("bounty_hunter");
+        assert_eq!(list.len(), 6);
+        assert_eq!(list.len(), expected.len());
+        for (entry, opt) in list.iter().zip(expected.iter()) {
+            assert_eq!(entry.role, opt.advanced_name);
+            assert!(
+                entry.name.starts_with(opt.name),
+                "expected {} to start with {}",
+                entry.name,
+                opt.name
+            );
+            let idx = (entry.id as usize).saturating_sub(1);
+            assert_eq!(expected[idx].key, opt.key);
+            assert_eq!(expected[idx].advanced, opt.advanced);
+        }
     }
 
     #[test]

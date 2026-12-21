@@ -92,7 +92,7 @@ pub(super) fn roster(
 
 /// The story class key a loadout key names (`jedi_wizard` for
 /// `jedi_consular`), as `ClassRoster` keeps it.
-fn story_class_key(class: &str) -> &str {
+pub(super) fn story_class_key(class: &str) -> &str {
     match class {
         "jedi_consular" => "jedi_wizard",
         "sith_inquisitor" => "sith_sorcerer",
@@ -103,7 +103,7 @@ fn story_class_key(class: &str) -> &str {
 
 /// An advanced class's install name as the options use it: the Sage's
 /// record is `force_wizard`.
-fn style_key(roster_key: &str) -> &str {
+pub(super) fn style_key(roster_key: &str) -> &str {
     match roster_key {
         "force_wizard" => "sage",
         other => other,
@@ -439,14 +439,32 @@ pub(super) fn choice_slot(
     let data = data(install, catalog)?;
     let fqn = swtor_world::conditions::discipline_record(advanced, key);
     let d = data.roster.disciplines.iter().find(|d| d.fqn == fqn)?;
+    choice_slot_in_discipline(d, asset, level)
+}
+
+pub(super) fn choice_slot_in_discipline(
+    d: &swtor_world::classes::Discipline,
+    asset: u64,
+    level: i64,
+) -> Option<(usize, u8)> {
     let (tier, (_, bits)) = d
         .unlock_level_to_utility_choices
         .iter()
         .enumerate()
         .find(|(_, (l, _))| **l == level)?;
-    let slot = bits.iter().position(|bit| {
-        d.utility_bit_to_unlocked_asset.get(bit).copied() == Some(asset)
-    })?;
+    // Utility asset ids are 64-bit GOM ids sent through ActionScript Number
+    // (`f64`), which rounds bits below 2^53. Prefer an exact `u64` match and
+    // fall back to matching the rounded `f64` value cast back to `u64`.
+    let slot = bits
+        .iter()
+        .position(|bit| d.utility_bit_to_unlocked_asset.get(bit).copied() == Some(asset))
+        .or_else(|| {
+            bits.iter().position(|bit| {
+                d.utility_bit_to_unlocked_asset
+                    .get(bit)
+                    .is_some_and(|&a| (a as f64) as u64 == asset)
+            })
+        })?;
     (slot < 3).then_some((tier, slot as u8))
 }
 
@@ -460,7 +478,27 @@ pub(super) fn discipline_index_by_id(
     id: u64,
 ) -> Option<usize> {
     let data = data(install, catalog)?;
-    let d = data.roster.disciplines.iter().find(|d| d.id == id)?;
+    discipline_index_in_roster(&data.roster, loadout, id)
+}
+
+pub(super) fn discipline_index_in_roster(
+    roster: &swtor_world::classes::ClassRoster,
+    loadout: usize,
+    id: u64,
+) -> Option<usize> {
+    // Live `dis.*` GOM record ids are 64-bit (`0xe000_xxxx_xxxx_xxxx`) and lose
+    // their bottom 11 bits when sent to Flash as `Value::Number(d.id as f64)`.
+    // Match exact `u64` ids first, then fall back to the `f64`-rounded id.
+    let d = roster
+        .disciplines
+        .iter()
+        .find(|d| d.id == id)
+        .or_else(|| {
+            roster
+                .disciplines
+                .iter()
+                .find(|d| (d.id as f64) as u64 == id)
+        })?;
     let class = input::options::LOADOUTS.get(loadout)?.0;
     input::options::disciplines_of(class)
         .iter()
@@ -590,6 +628,79 @@ mod tests {
         assert_eq!(v[1], Value::String(String::new()));
         assert_eq!(abandon_cost_answer(), Value::Number(0.0));
         assert_eq!(window_info_answer(), Value::List(Vec::new()));
+    }
+
+    fn discipline_stub(id: u64, fqn: &str) -> swtor_world::classes::Discipline {
+        let key = fqn.rsplit('.').next().unwrap_or(fqn).to_string();
+        swtor_world::classes::Discipline {
+            id,
+            fqn: fqn.to_string(),
+            key: key.clone(),
+            display_name: key,
+            tab_name: String::new(),
+            ui_icon: None,
+            role: Some(4),
+            ability_package_ids: Vec::new(),
+            is_ranged: false,
+            uses_tech: false,
+            utility_package_id: None,
+            unlock_level_to_utility_choices: std::collections::BTreeMap::new(),
+            utility_bit_to_unlocked_asset: std::collections::BTreeMap::new(),
+            unlocked_asset_to_utility_bit: std::collections::BTreeMap::new(),
+            utility_bit_to_unlock_level: std::collections::BTreeMap::new(),
+            unlock_level_to_default_utility_bit: std::collections::BTreeMap::new(),
+            upgraded_ability_ids: Vec::new(),
+            off_role: None,
+            role_details_id: None,
+        }
+    }
+
+    #[test]
+    fn discipline_index_round_trips_64bit_gom_ids_through_flash_f64() {
+        let cases = [
+            (0xe000_1269_e21e_3999_u64, "dis.guardian.defense", 0_usize),
+            (0xe000_8006_1598_aefb_u64, "dis.guardian.focus", 1_usize),
+            (0xe000_e356_f0de_87e4_u64, "dis.guardian.vigilance", 2_usize),
+            (0xe000_bcce_d729_186c_u64, "dis.sentinel.combat", 3_usize),
+            (0xe000_d017_df5c_81fb_u64, "dis.sentinel.concentration", 4_usize),
+            (0xe000_bc90_d858_98fa_u64, "dis.sentinel.watchman", 5_usize),
+        ];
+        let roster = swtor_world::classes::ClassRoster {
+            base_classes: Vec::new(),
+            advanced_classes: Vec::new(),
+            disciplines: cases
+                .iter()
+                .map(|(id, fqn, _)| discipline_stub(*id, fqn))
+                .collect(),
+        };
+        for (id, _, expected_idx) in cases {
+            assert_ne!(id & 0x7ff, 0, "test id must have non-zero bottom 11 bits");
+            assert_ne!((id as f64) as u64, id, "test id must lose precision in f64");
+            let Value::Number(n) = Value::Number(id as f64) else {
+                panic!("expected number");
+            };
+            assert!(n.is_finite() && n >= 1.0);
+            assert_eq!(discipline_index_in_roster(&roster, 0, id), Some(expected_idx));
+            assert_eq!(
+                discipline_index_in_roster(&roster, 0, n as u64),
+                Some(expected_idx)
+            );
+        }
+
+        let mut util_disc = discipline_stub(0xe000_1269_e21e_3999, "dis.guardian.defense");
+        let asset_id = 0xe000_009b_ed15_bfe7_u64;
+        assert_ne!((asset_id as f64) as u64, asset_id);
+        util_disc.unlock_level_to_utility_choices.insert(23, vec![10, 11, 12]);
+        util_disc.utility_bit_to_unlocked_asset.insert(10, 0xe000_0137_17e9_08e8);
+        util_disc.utility_bit_to_unlocked_asset.insert(11, asset_id);
+        util_disc.utility_bit_to_unlocked_asset.insert(12, 0xe000_0a57_ffb3_7de2);
+        let Value::Number(asset_n) = Value::Number(asset_id as f64) else {
+            panic!("expected number");
+        };
+        assert_eq!(
+            choice_slot_in_discipline(&util_disc, asset_n.max(0.0) as u64, 23),
+            Some((0, 1))
+        );
     }
 
     #[test]

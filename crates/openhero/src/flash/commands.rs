@@ -701,7 +701,7 @@ pub(super) fn drain_hud_commands(
             ("cmdSelectDiscipline" | "cmdCommitDiscipline", Some(n)) => {
                 // The Combat Styles tab passes the discipline's record id;
                 // an older caller passes its place in the list from 1.
-                let by_id = (n >= 1.0)
+                let by_id = (n.is_finite() && n >= 1.0)
                     .then(|| {
                         let (inst, cat) = (ctx.install.as_deref()?, ctx.catalog.as_deref()?);
                         super::discipline::discipline_index_by_id(
@@ -712,9 +712,11 @@ pub(super) fn drain_hud_commands(
                         )
                     })
                     .flatten();
-                let idx = by_id.unwrap_or_else(|| (n as usize).saturating_sub(1));
-                if idx < input::options::DISCIPLINES[game.menu.gameplay.loadout].len()
-                    && game.menu.gameplay.discipline != idx
+                if let Some(idx) = select_discipline_index(
+                    by_id,
+                    n,
+                    input::options::DISCIPLINES[game.menu.gameplay.loadout].len(),
+                ) && game.menu.gameplay.discipline != idx
                 {
                     game.menu.gameplay.discipline = idx;
                     game.menu.gameplay.reset_utilities();
@@ -1376,11 +1378,85 @@ pub(super) fn drain_hud_commands(
     }
 }
 
+/// Resolves a discipline selection index from either a GOM record lookup
+/// (`by_id`) or a 1-based list position (`n`) within `loadout_len`.
+fn select_discipline_index(by_id: Option<usize>, n: f64, loadout_len: usize) -> Option<usize> {
+    let idx = if let Some(idx) = by_id {
+        idx
+    } else if n.is_finite() && n >= 1.0 {
+        (n as usize).saturating_sub(1)
+    } else {
+        return None;
+    };
+    (idx < loadout_len).then_some(idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::flash::vendor::{BuybackEntry, VENDOR_BUYBACK_ID_BASE, VendorSession};
     use flash_hud::panels::ItemEntry;
+
+    #[test]
+    fn select_discipline_index_maps_record_and_positional_ids() {
+        assert_eq!(select_discipline_index(Some(4), 1614091234.0, 6), Some(4));
+        assert_eq!(select_discipline_index(None, 1.0, 6), Some(0));
+        assert_eq!(select_discipline_index(None, 6.0, 6), Some(5));
+        assert_eq!(select_discipline_index(None, 0.0, 6), None);
+        assert_eq!(select_discipline_index(None, -1.0, 6), None);
+        assert_eq!(select_discipline_index(None, 7.0, 6), None);
+        assert_eq!(select_discipline_index(None, f64::NAN, 6), None);
+    }
+
+    #[test]
+    fn select_discipline_index_round_trips_64bit_gom_ids_via_f64() {
+        let cases = [
+            (0xe000_1269_e21e_3999_u64, "dis.guardian.defense", 0_usize),
+            (0xe000_d017_df5c_81fb_u64, "dis.sentinel.concentration", 4_usize),
+        ];
+        let roster = swtor_world::classes::ClassRoster {
+            base_classes: Vec::new(),
+            advanced_classes: Vec::new(),
+            disciplines: cases
+                .iter()
+                .map(|(id, fqn, _)| swtor_world::classes::Discipline {
+                    id: *id,
+                    fqn: (*fqn).to_string(),
+                    key: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+                    display_name: (*fqn).to_string(),
+                    tab_name: String::new(),
+                    ui_icon: None,
+                    role: Some(4),
+                    ability_package_ids: Vec::new(),
+                    is_ranged: false,
+                    uses_tech: false,
+                    utility_package_id: None,
+                    unlock_level_to_utility_choices: std::collections::BTreeMap::new(),
+                    utility_bit_to_unlocked_asset: std::collections::BTreeMap::new(),
+                    unlocked_asset_to_utility_bit: std::collections::BTreeMap::new(),
+                    utility_bit_to_unlock_level: std::collections::BTreeMap::new(),
+                    unlock_level_to_default_utility_bit: std::collections::BTreeMap::new(),
+                    upgraded_ability_ids: Vec::new(),
+                    off_role: None,
+                    role_details_id: None,
+                })
+                .collect(),
+        };
+        let loadout_len = input::options::DISCIPLINES[0].len();
+        for (id, _, expected) in cases {
+            assert_ne!(id & 0x7ff, 0);
+            let Value::Number(n) = Value::Number(id as f64) else {
+                panic!("expected number");
+            };
+            let by_id = (n.is_finite() && n >= 1.0)
+                .then(|| super::super::discipline::discipline_index_in_roster(&roster, 0, n as u64))
+                .flatten();
+            assert_eq!(
+                select_discipline_index(by_id, n, loadout_len),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn vendor_use_route_intercepts_buyback_and_bag_ids_but_lets_equipped_fall_through() {
