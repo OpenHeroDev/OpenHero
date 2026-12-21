@@ -87,7 +87,8 @@ pub(crate) struct StreamScratch {
     last_reach: f32,
     done: Vec<(ChunkKey, ChunkMeshes)>,
     gone: Vec<ChunkKey>,
-    wanted: Vec<(f32, ChunkKey)>,
+    wanted: Vec<(f32, ChunkKey, u8)>,
+    replacements: Vec<(f32, ChunkKey, u8)>,
 }
 
 /// The area's grass, and which chunks are drawn.
@@ -266,6 +267,8 @@ pub fn stream(
     // A chunk is 32 m across: count its half-diagonal into the reach.
     let near = reach + 23.0;
     let far = near + 30.0;
+    let near_sq = near * near;
+    let far_sq = far * far;
 
     // Finished builds.
     scratch.done.clear();
@@ -284,6 +287,13 @@ pub fn stream(
     for (key, built) in scratch.done.drain(..) {
         finished_any = true;
         field.pending.remove(&key);
+        let dist_sq = field
+            .centres_map
+            .get(&key)
+            .map_or(f32::INFINITY, |c| c.distance_squared(eye));
+        if dist_sq > far_sq {
+            continue;
+        }
         let mut entities = Vec::new();
         for (kind, mesh, aabb) in built.meshes {
             let material = field.kinds[kind].material.clone();
@@ -303,8 +313,15 @@ pub fn stream(
         }
         if entities.is_empty() {
             field.empty.insert(key);
-        } else {
-            field.loaded.insert(key, (built.cards, entities));
+            if let Some((_, old_entities)) = field.loaded.remove(&key) {
+                for e in old_entities {
+                    commands.entity(e).despawn();
+                }
+            }
+        } else if let Some((_, old_entities)) = field.loaded.insert(key, (built.cards, entities)) {
+            for e in old_entities {
+                commands.entity(e).despawn();
+            }
         }
     }
 
@@ -314,17 +331,14 @@ pub fn stream(
     scratch.last_eye = Some(eye);
     scratch.last_reach = reach;
 
-    // Chunks left behind, plus distant 2-card LOD chunks that are now close
-    // enough (within 45% of reach) to upgrade back to 3 crossed cards.
-    let far_sq = far * far;
-    let upgrade_sq = (reach * 0.45) * (reach * 0.45);
+    // Chunks that have left the grass distance.
     scratch.gone.clear();
-    for (k, (cards, _)) in &field.loaded {
+    for k in field.loaded.keys() {
         let dist_sq = field
             .centres_map
             .get(k)
             .map_or(f32::INFINITY, |c| c.distance_squared(eye));
-        if dist_sq > far_sq || (*cards < 3 && dist_sq < upgrade_sq) {
+        if dist_sq > far_sq {
             scratch.gone.push(*k);
         }
     }
@@ -336,33 +350,45 @@ pub fn stream(
         }
     }
 
-    // Chunks to start, nearest first.
+    // Chunks to start, nearest missing chunks first, then LOD replacements.
     if field.pending.len() >= IN_FLIGHT {
         return;
     }
-    let near_sq = near * near;
     let lod_sq = (reach * 0.5) * (reach * 0.5);
+    let upgrade_sq = (reach * 0.45) * (reach * 0.45);
+    let downgrade_sq = (reach * 0.55) * (reach * 0.55);
     scratch.wanted.clear();
+    scratch.replacements.clear();
     for (k, c) in &field.centres {
-        if !field.loaded.contains_key(k)
-            && !field.pending.contains_key(k)
-            && !field.empty.contains(k)
-        {
-            let d = c.distance_squared(eye);
-            if d <= near_sq {
-                scratch.wanted.push((d, *k));
+        if field.pending.contains_key(k) || field.empty.contains(k) {
+            continue;
+        }
+        let d = c.distance_squared(eye);
+        if let Some((cards, _)) = field.loaded.get(k) {
+            if *cards < 3 && d < upgrade_sq {
+                scratch.replacements.push((d, *k, 3));
+            } else if *cards == 3 && d > downgrade_sq && d <= far_sq {
+                scratch.replacements.push((d, *k, 2));
             }
+        } else if d <= near_sq {
+            // Distant grass card LOD: past 50% of reach, use 2 crossed cards
+            // instead of 3 to reduce alpha-test overdraw.
+            let cards: u8 = if d > lod_sq { 2 } else { 3 };
+            scratch.wanted.push((d, *k, cards));
         }
     }
     scratch.wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    scratch.replacements.sort_by(|a, b| a.0.total_cmp(&b.0));
     let room = (IN_FLIGHT - field.pending.len()).min(STARTS_PER_FRAME);
     let pool = AsyncComputeTaskPool::get();
-    for (dist_sq, key) in scratch.wanted.drain(..).take(room) {
+    let StreamScratch {
+        wanted,
+        replacements,
+        ..
+    } = &mut *scratch;
+    for (_, key, cards) in wanted.drain(..).chain(replacements.drain(..)).take(room) {
         let tiles = field.tiles.clone();
         let kinds = field.kinds.clone();
-        // Distant grass card LOD: past 50% of reach, use 2 crossed cards
-        // instead of 3 to reduce alpha-test overdraw.
-        let cards: u8 = if dist_sq > lod_sq { 2 } else { 3 };
         let task = pool.spawn(async move {
             build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density, cards)
         });
@@ -485,4 +511,190 @@ fn blade_mesh(
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
     }
     (mesh, aabb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fmt_swtor::hms::{Field, Tile};
+
+    fn test_field() -> (GrassField, ChunkKey) {
+        let width = 17;
+        let depth = 17;
+        let tile = Tile {
+            samples: Vec::new(),
+            triangles: Vec::new(),
+            lod_triangles: Vec::new(),
+            layers: 0,
+            lowest: 0.0,
+            unknown: 0,
+            field: Some(Field {
+                flags: 0,
+                width,
+                depth,
+                holes: None,
+                heights: vec![0.0; width * depth],
+                layers: Vec::new(),
+                weights: Vec::new(),
+                colours: None,
+                detail: vec![(1, vec![255; width * depth])],
+            }),
+        };
+        let placed = PlacedTile {
+            room: String::new(),
+            instance: 0,
+            asset: String::new(),
+            position: [0.0, 0.0, 0.0],
+            turn: swtor_world::spawners::placement_turn([0.0, 0.0, 0.0]),
+            scale: [1.0, 1.0, 1.0],
+            tile,
+        };
+        let kind = Kind {
+            detail: BillboardKind {
+                id: 1,
+                name: "test".to_string(),
+                diffuse: None,
+                cells: (1, 1),
+                candidates: 4,
+                base_scale: 1.0,
+                scale_variation: 0.0,
+                scale_strength: 0.0,
+                noise_frequency: 0.1,
+                brightness: 1.0,
+                brightness_variation: 0.0,
+            },
+            material: Handle::default(),
+            aspect: 1.0,
+        };
+        let key: ChunkKey = (0, 0, 0);
+        let centre = Vec2::new(8.0, 8.0);
+        let mut centres_map = HashMap::new();
+        centres_map.insert(key, centre);
+        let mut game_g = input::options::Graphics::default();
+        let _ = &mut game_g;
+        let field = GrassField {
+            tiles: Arc::new(vec![placed]),
+            kinds: Arc::new(vec![kind]),
+            centres: vec![(key, centre)],
+            centres_map,
+            loaded: HashMap::new(),
+            pending: HashMap::new(),
+            ramp: viewer::uber::SwtorRoomHandle::default(),
+            empty: HashSet::new(),
+            built_density: 1.0,
+        };
+        (field, key)
+    }
+
+    fn test_app(field: GrassField, cam_x: f32) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>();
+        let mut game = crate::config::new_game(true);
+        game.menu.gameplay.graphics.grass_quality = input::options::GRASS_QUALITY.len() - 1;
+        game.menu.gameplay.graphics.grass_distance = 100;
+        let built_density = density(&game.menu.gameplay.graphics);
+        let mut field = field;
+        field.built_density = built_density;
+        app.insert_resource(game);
+        app.insert_resource(field);
+        app.world_mut()
+            .spawn((viewer::MainCamera, Transform::from_xyz(cam_x, 0.0, 8.0)));
+        app.add_systems(Update, stream);
+        app
+    }
+
+    fn step_until_idle(app: &mut App) {
+        for _ in 0..200 {
+            app.update();
+            if app.world().resource::<GrassField>().pending.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("grass build task did not finish in time");
+    }
+
+    #[test]
+    fn crossing_upgrade_distance_keeps_entities_loaded() {
+        let (field, key) = test_field();
+        // Start at 60 m from chunk centre (past 50% of 100 m reach -> 2 cards).
+        let mut app = test_app(field, 68.0);
+        step_until_idle(&mut app);
+
+        let (cards, ents) = app
+            .world()
+            .resource::<GrassField>()
+            .loaded
+            .get(&key)
+            .expect("chunk loaded at 60 m");
+        assert_eq!(*cards, 2);
+        let old_ents = ents.clone();
+        assert!(!old_ents.is_empty());
+
+        // Move inside the 45% upgrade threshold (30 m from chunk centre).
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+            let mut t = q.single_mut(app.world_mut()).unwrap();
+            t.translation.x = 38.0;
+        }
+        // Check every frame while the replacement builds: entities must never vanish.
+        for _ in 0..200 {
+            app.update();
+            let field = app.world().resource::<GrassField>();
+            let (cur_cards, cur_ents) = field
+                .loaded
+                .get(&key)
+                .expect("chunk must stay loaded while upgrading");
+            assert!(!cur_ents.is_empty());
+            for &e in cur_ents {
+                assert!(app.world().get_entity(e).is_ok());
+            }
+            if *cur_cards == 3 && field.pending.is_empty() {
+                for &old_e in &old_ents {
+                    assert!(app.world().get_entity(old_e).is_err());
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("chunk did not upgrade to 3 cards");
+    }
+
+    #[test]
+    fn moving_away_returns_chunk_to_two_cards() {
+        let (field, key) = test_field();
+        // Start close (10 m from chunk centre -> 3 cards).
+        let mut app = test_app(field, 18.0);
+        step_until_idle(&mut app);
+
+        let (cards, _) = app
+            .world()
+            .resource::<GrassField>()
+            .loaded
+            .get(&key)
+            .expect("chunk loaded at 10 m");
+        assert_eq!(*cards, 3);
+
+        // Move past 55% of 100 m reach (70 m from chunk centre).
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+            let mut t = q.single_mut(app.world_mut()).unwrap();
+            t.translation.x = 78.0;
+        }
+        step_until_idle(&mut app);
+
+        let (cards, ents) = app
+            .world()
+            .resource::<GrassField>()
+            .loaded
+            .get(&key)
+            .expect("chunk still loaded at 70 m");
+        assert_eq!(*cards, 2);
+        assert!(!ents.is_empty());
+    }
 }
