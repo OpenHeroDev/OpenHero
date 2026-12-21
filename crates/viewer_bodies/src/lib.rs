@@ -3718,6 +3718,34 @@ pub fn player_appearance(
     Ok(appearance)
 }
 
+/// A companion's appearance with equipped gear layered over its dressed base
+/// look (`npp.*` / `ipp.companion.*`).
+pub fn companion_appearance(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    name: &str,
+    container: Option<&swtor_world::companion_gear::EquipmentContainer>,
+    equipped: &[(usize, u64)],
+    class_id: Option<u64>,
+    hide_helmet: bool,
+) -> Result<fmt_swtor::appearance::Appearance, String> {
+    let mut appearance = viewer::appearance::appearance_for_record(install, catalog, name)?;
+    if let Some(container) = container
+        && (!equipped.is_empty() || hide_helmet)
+    {
+        swtor_world::companion_gear::apply_companion_gear(
+            install,
+            catalog,
+            &mut appearance,
+            container,
+            equipped,
+            class_id,
+            hide_helmet,
+        );
+    }
+    Ok(appearance)
+}
+
 /// As [`dress_player`], from an appearance already read: the creator's
 /// draft, or a record or saved look. `name` is only for the log, and names
 /// the record whose weapons the body carries when it is one.
