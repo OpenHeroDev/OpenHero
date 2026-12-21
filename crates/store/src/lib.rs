@@ -43,6 +43,22 @@ impl Key {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A key derived from a format tag, an install fingerprint, and a profile
+    /// fingerprint (such as active mods or rule profiles).
+    pub fn for_profile(
+        format: &str,
+        install_fingerprint: &str,
+        profile_fingerprint: &str,
+    ) -> Key {
+        Key::of(
+            format,
+            &[
+                install_fingerprint.as_bytes(),
+                profile_fingerprint.as_bytes(),
+            ],
+        )
+    }
 }
 
 /// The store at a root folder.
@@ -446,6 +462,25 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.as_str().len(), 64);
+    }
+
+    #[test]
+    fn profile_key_round_trip_in_store() {
+        let root = temp_dir("profile_key");
+        let store = Store::at(&root);
+        let k1 = Key::for_profile("item_catalog-v1", "install-abc", "profile-1");
+        let k2 = Key::for_profile("item_catalog-v1", "install-abc", "profile-2");
+        let k3 = Key::for_profile("item_catalog-v1", "install-xyz", "profile-1");
+        assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
+
+        store.put("item_catalog-v1", &k1, b"catalog-bytes").unwrap();
+        assert_eq!(
+            store.get("item_catalog-v1", &k1).as_deref(),
+            Some(&b"catalog-bytes"[..])
+        );
+        assert_eq!(store.get("item_catalog-v1", &k2), None);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
