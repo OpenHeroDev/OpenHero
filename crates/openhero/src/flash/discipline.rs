@@ -121,24 +121,68 @@ pub(super) fn advanced_for_style<'a>(
         .find(|a| style_key(a.key.as_str()) == style)
 }
 
-/// The combat styles a class's origin can fight as: its faction's four
-/// Force or four tech styles (`input::options` keys), its own two first,
-/// read from the install's class roster.
+/// Whether `class` (origin or loadout key) is a Force-using origin.
+pub(crate) fn is_force_origin(class: &str) -> bool {
+    matches!(
+        class,
+        "jedi_knight" | "jedi_consular" | "jedi_wizard" | "sith_warrior" | "sith_inquisitor" | "sith_sorcerer"
+    )
+}
+
+/// Whether `advanced` (combat style key) is a Force combat style.
+pub(crate) fn is_force_style(advanced: &str) -> bool {
+    matches!(
+        advanced,
+        "guardian"
+            | "sentinel"
+            | "sage"
+            | "force_wizard"
+            | "shadow"
+            | "juggernaut"
+            | "marauder"
+            | "sorcerer"
+            | "assassin"
+    )
+}
+
+/// Whether `origin` is allowed to use `advanced` under SWTOR 7.x Force vs Tech rules.
+pub(crate) fn style_matches_origin(origin: &str, advanced: &str) -> bool {
+    if is_force_origin(origin) {
+        is_force_style(advanced)
+    } else {
+        !is_force_style(advanced)
+    }
+}
+
+/// The combat styles a class's origin can fight as: all 8 Force styles for a
+/// Force origin or all 8 Tech styles for a Tech origin (`input::options` keys),
+/// with its own origin's two first, read from the install's class roster.
 pub(super) fn styles_of<'a>(
     roster: &'a swtor_world::classes::ClassRoster,
     class: &str,
 ) -> Vec<&'a str> {
-    const GROUPS: [[&str; 2]; 4] = [
-        ["jedi_knight", "jedi_consular"],
-        ["trooper", "smuggler"],
-        ["sith_warrior", "sith_inquisitor"],
-        ["bounty_hunter", "agent"],
+    const FORCE_ORIGINS: [&str; 4] = [
+        "jedi_knight",
+        "jedi_consular",
+        "sith_warrior",
+        "sith_inquisitor",
     ];
-    let Some(group) = GROUPS.iter().find(|g| g.contains(&class)) else {
+    const TECH_ORIGINS: [&str; 4] = ["trooper", "smuggler", "bounty_hunter", "agent"];
+    let canonical = match class {
+        "jedi_wizard" => "jedi_consular",
+        "sith_sorcerer" => "sith_inquisitor",
+        "spy" => "agent",
+        other => other,
+    };
+    let group: &[&str] = if FORCE_ORIGINS.contains(&canonical) {
+        &FORCE_ORIGINS
+    } else if TECH_ORIGINS.contains(&canonical) {
+        &TECH_ORIGINS
+    } else {
         return Vec::new();
     };
-    let mut classes = vec![class];
-    classes.extend(group.iter().copied().filter(|c| *c != class));
+    let mut classes = vec![canonical];
+    classes.extend(group.iter().copied().filter(|c| *c != canonical));
     let mut out: Vec<&str> = Vec::new();
     for c in classes {
         let story = story_class_key(c);
@@ -209,22 +253,34 @@ pub(super) fn combat_styles(
     catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
     class: &str,
     chosen: input::options::Discipline,
+    second_style: Option<&str>,
+    second_style_unlocked: bool,
 ) -> Option<CombatStyles> {
     /// `ADVCLASS_UNLOCKSTATE_UNMET`: a second style is not open yet.
     const SECOND_STYLE_UNMET: f64 = 2.0;
+    /// `ADVCLASS_UNLOCKSTATE_UNLOCKQUEST`: second style slot is available to select.
+    const SECOND_STYLE_UNLOCKQUEST: f64 = 3.0;
+    /// `ADVCLASS_UNLOCKSTATE_SELECTED`: both combat styles are unlocked and selected.
+    const SECOND_STYLE_SELECTED: f64 = 4.0;
     let data = data(install, catalog)?;
+    let unlock_state = if second_style.is_some() {
+        SECOND_STYLE_SELECTED
+    } else if second_style_unlocked {
+        SECOND_STYLE_UNLOCKQUEST
+    } else {
+        SECOND_STYLE_UNMET
+    };
     let mut styles = vec![
-        Value::Number(SECOND_STYLE_UNMET),
+        Value::Number(unlock_state),
         Value::String(String::new()),
     ];
     let mut disciplines = Vec::new();
     let mut active = 0.0;
-    // The character fights as one style: the tab lists it, and its second
-    // slot shows locked until a second style is earned.
-    for key in styles_of(&data.roster, class)
-        .into_iter()
-        .filter(|key| *key == chosen.advanced)
-    {
+    let mut all_keys: Vec<&str> = styles_of(&data.roster, class);
+    if !all_keys.contains(&chosen.advanced) {
+        all_keys.push(chosen.advanced);
+    }
+    for key in all_keys {
         let Some(style) = advanced_for_style(&data.roster, key).filter(|a| {
             a.fqn == format!("class.pc.advanced.{}", record_key(key))
         }) else {
@@ -237,13 +293,16 @@ pub(super) fn combat_styles(
         if key == chosen.advanced {
             active = id;
         }
-        styles.extend([
-            Value::Number(id),
-            Value::String(style.display_name.clone()),
-            Value::String(style.display_name.to_ascii_lowercase()),
-            Value::String(String::new()),
-            Value::Number(number),
-        ]);
+        let show_in_tab = key == chosen.advanced || second_style == Some(key);
+        if show_in_tab {
+            styles.extend([
+                Value::Number(id),
+                Value::String(style.display_name.clone()),
+                Value::String(style.display_name.to_ascii_lowercase()),
+                Value::String(String::new()),
+                Value::Number(number),
+            ]);
+        }
         let prefix = format!("dis.{key}.");
         let mut list: Vec<_> = data
             .roster
@@ -450,21 +509,59 @@ pub(super) fn choice_slot(
     (slot < 3).then_some((tier, slot as u8))
 }
 
-/// The options list's place of the discipline with record id `id`, among
-/// `loadout`'s six choices. `None` while the install is still being read or
-/// when no choice matches.
-pub(super) fn discipline_index_by_id(
+/// Resolves a discipline record id `id` across all playable loadouts,
+/// returning `(loadout_idx, discipline_idx, advanced_key)`.
+pub(super) fn resolve_discipline_id(
     install: &Arc<tor_vfs::Install>,
     catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
-    loadout: usize,
     id: u64,
-) -> Option<usize> {
+) -> Option<(usize, usize, &'static str)> {
     let data = data(install, catalog)?;
     let d = data.roster.disciplines.iter().find(|d| d.id == id)?;
-    let class = input::options::LOADOUTS.get(loadout)?.0;
-    input::options::disciplines_of(class)
-        .iter()
-        .position(|o| swtor_world::conditions::discipline_record(o.advanced, o.key) == d.fqn)
+    for (li, &(class, _)) in input::options::LOADOUTS.iter().enumerate() {
+        if let Some(di) = input::options::disciplines_of(class)
+            .iter()
+            .position(|o| swtor_world::conditions::discipline_record(o.advanced, o.key) == d.fqn)
+        {
+            let adv = input::options::DISCIPLINES[li][di].advanced;
+            return Some((li, di, adv));
+        }
+    }
+    None
+}
+
+/// Resolves an advanced class (Combat Style) record id `id` to
+/// `(loadout_idx, first_discipline_idx, style_key)`.
+pub(super) fn resolve_advanced_class_id(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    id: u64,
+) -> Option<(usize, usize, &'static str)> {
+    let data = data(install, catalog)?;
+    let adv = data.roster.advanced_classes.iter().find(|a| a.id == id)?;
+    let key = style_key(adv.key.as_str());
+    for (li, list) in input::options::DISCIPLINES.iter().enumerate() {
+        if let Some(di) = list.iter().position(|d| d.advanced == key) {
+            return Some((li, di, list[di].advanced));
+        }
+    }
+    None
+}
+
+/// Maps a 1-based index within the active combat style's 3 disciplines to
+/// its index in `input::options::DISCIPLINES[loadout]`.
+pub(super) fn discipline_index_in_style(
+    loadout: usize,
+    active_advanced: &str,
+    one_based: usize,
+) -> Option<usize> {
+    let list = input::options::DISCIPLINES.get(loadout)?;
+    let pos = one_based.checked_sub(1)?;
+    list.iter()
+        .enumerate()
+        .filter(|(_, d)| d.advanced == active_advanced)
+        .nth(pos)
+        .map(|(idx, _)| idx)
 }
 
 /// The Loadouts tab's slots (its list shows ten), and how many of them a
@@ -472,17 +569,8 @@ pub(super) fn discipline_index_by_id(
 const LOADOUT_SLOTS: usize = 10;
 const OPEN_SLOTS: usize = 4;
 
-/// `getsPlayerLoadouts`' answer: the active loadout's number, then each
-/// slot's twelve fields as the Loadouts tab's list reads them (number,
-/// state, name, -, combat style, its icon, -, discipline, its place among
-/// the style's disciplines from 1, stat, item rating, missing gear). The
-/// game keeps one loadout, the play settings' kit; the other open slots
-/// are free to create, the rest locked.
-pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u32) -> Value {
-    const VALID: f64 = 1.0;
-    const LOCKED: f64 = 3.0;
-    const EMPTY_CREATE: f64 = 4.0;
-    let place = input::options::DISCIPLINES
+fn discipline_place_in_style(chosen: input::options::Discipline) -> usize {
+    input::options::DISCIPLINES
         .iter()
         .find_map(|list| {
             let style: Vec<_> = list
@@ -491,33 +579,120 @@ pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u
                 .collect();
             style.iter().position(|d| d.key == chosen.key)
         })
-        .unwrap_or(0);
-    let mut out = vec![Value::Number(1.0)];
-    for slot in 1..=LOADOUT_SLOTS {
-        let used = slot == 1;
-        let text = |s: &str| Value::String(if used { s.to_string() } else { String::new() });
-        out.extend([
+        .unwrap_or(0)
+}
+
+fn slot_tuple(
+    slot: usize,
+    entry: Option<&crate::charselect::LoadoutSlot>,
+    item_rating: u32,
+) -> [Value; 12] {
+    const VALID: f64 = 1.0;
+    const LOCKED: f64 = 3.0;
+    const EMPTY_CREATE: f64 = 4.0;
+    if let Some(s) = entry {
+        let (li, di) = crate::charselect::indices_for_keys(&s.loadout_key, &s.discipline_key);
+        let chosen = input::options::DISCIPLINES[li][di];
+        let place = discipline_place_in_style(chosen);
+        [
             Value::Number(slot as f64),
-            Value::Number(if used {
-                VALID
-            } else if slot <= OPEN_SLOTS {
+            Value::Number(VALID),
+            Value::String(s.name.clone()),
+            Value::String(String::new()),
+            Value::String(chosen.advanced_name.to_string()),
+            Value::String(chosen.advanced_name.to_ascii_lowercase()),
+            Value::String(String::new()),
+            Value::String(chosen.name.to_string()),
+            Value::Number(place as f64 + 1.0),
+            Value::String(String::new()),
+            Value::String(item_rating.to_string()),
+            Value::Bool(false),
+        ]
+    } else {
+        [
+            Value::Number(slot as f64),
+            Value::Number(if slot <= OPEN_SLOTS {
                 EMPTY_CREATE
             } else {
                 LOCKED
             }),
-            text(&format!("Loadout {slot}")),
             Value::String(String::new()),
-            text(chosen.advanced_name),
-            text(&chosen.advanced_name.to_ascii_lowercase()),
             Value::String(String::new()),
-            text(chosen.name),
-            Value::Number(if used { place as f64 + 1.0 } else { 0.0 }),
             Value::String(String::new()),
-            text(&item_rating.to_string()),
+            Value::String(String::new()),
+            Value::String(String::new()),
+            Value::String(String::new()),
+            Value::Number(0.0),
+            Value::String(String::new()),
+            Value::String(String::new()),
             Value::Bool(false),
-        ]);
+        ]
+    }
+}
+
+/// `getsPlayerLoadouts`' answer from the multi-slot `LoadoutState`.
+pub(super) fn loadouts_answer_from_state(
+    state: &crate::charselect::LoadoutState,
+    item_rating: u32,
+) -> Value {
+    let active = state.active_loadout.clamp(1, LOADOUT_SLOTS as u8);
+    let mut out = vec![Value::Number(f64::from(active))];
+    for slot in 1..=LOADOUT_SLOTS {
+        let entry = state.slots.iter().find(|s| usize::from(s.slot) == slot);
+        out.extend(slot_tuple(slot, entry, item_rating));
     }
     Value::List(out)
+}
+
+/// `getsPlayerActiveLoadout`'s 12-field answer for `LoadoutItemRenderer.parseLoadout`.
+pub(super) fn active_loadout_answer(
+    state: &crate::charselect::LoadoutState,
+    item_rating: u32,
+) -> Value {
+    let active = usize::from(state.active_loadout.clamp(1, LOADOUT_SLOTS as u8));
+    let entry = state.slots.iter().find(|s| usize::from(s.slot) == active);
+    Value::List(slot_tuple(active, entry, item_rating).to_vec())
+}
+
+/// Active loadout's display name for `getsPlayerActiveLoadoutName`.
+pub(super) fn active_loadout_name(state: &crate::charselect::LoadoutState) -> String {
+    let active = state.active_loadout;
+    state
+        .slots
+        .iter()
+        .find(|s| s.slot == active)
+        .map_or_else(|| format!("Loadout {active}"), |s| s.name.clone())
+}
+
+/// Single-slot `getsPlayerLoadouts` helper kept for unit tests.
+#[cfg(test)]
+pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u32) -> Value {
+    let (lk, _) = input::options::LOADOUTS
+        .iter()
+        .enumerate()
+        .find(|(li, _)| {
+            input::options::DISCIPLINES[*li]
+                .iter()
+                .any(|d| d.key == chosen.key && d.advanced == chosen.advanced)
+        })
+        .map(|(_, (k, _))| (*k, ()))
+        .unwrap_or(("jedi_knight", ()));
+    let state = crate::charselect::LoadoutState {
+        second_style: None,
+        second_style_unlocked: false,
+        active_loadout: 1,
+        slots: vec![crate::charselect::LoadoutSlot {
+            slot: 1,
+            name: "Loadout 1".to_string(),
+            loadout_key: lk.to_string(),
+            discipline_key: chosen.key.to_string(),
+            utilities: [input::options::UTILITY_DEFAULT; 8],
+            quickbar: Vec::new(),
+            gear: Vec::new(),
+            outfit: None,
+        }],
+    };
+    loadouts_answer_from_state(&state, item_rating)
 }
 
 #[cfg(test)]
@@ -570,14 +745,35 @@ mod tests {
         };
         assert_eq!(
             styles_of(&roster, "jedi_knight"),
-            ["guardian", "sentinel", "sage", "shadow"]
+            [
+                "guardian",
+                "sentinel",
+                "sage",
+                "shadow",
+                "juggernaut",
+                "marauder",
+                "assassin",
+                "sorcerer",
+            ]
         );
-        assert_eq!(styles_of(&roster, "agent").len(), 4);
+        assert_eq!(styles_of(&roster, "agent").len(), 8);
         for class in ["trooper", "sith_inquisitor", "bounty_hunter", "smuggler"] {
-            for key in styles_of(&roster, class) {
+            let list = styles_of(&roster, class);
+            assert_eq!(list.len(), 8, "{class}");
+            for key in list {
                 assert!(style_number(key).is_some(), "{key}");
             }
         }
+    }
+
+    #[test]
+    fn discipline_index_in_style_respects_second_style_offset() {
+        // Under jedi_knight (loadout 0), Guardian is indices 0..3 and Sentinel is 3..6.
+        assert_eq!(discipline_index_in_style(0, "guardian", 2), Some(1));
+        assert_eq!(discipline_index_in_style(0, "sentinel", 1), Some(3));
+        assert_eq!(discipline_index_in_style(0, "sentinel", 2), Some(4));
+        assert_eq!(discipline_index_in_style(0, "sentinel", 3), Some(5));
+        assert_eq!(discipline_index_in_style(0, "sentinel", 4), None);
     }
 
     #[test]
@@ -606,5 +802,64 @@ mod tests {
         assert_eq!(v[9], Value::Number(2.0));
         assert_eq!(v[13 + 1], Value::Number(4.0));
         assert_eq!(v[1 + 12 * OPEN_SLOTS + 1], Value::Number(3.0));
+    }
+
+    #[test]
+    fn force_and_tech_restrictions_enforce_origin_kind() {
+        assert!(style_matches_origin("jedi_knight", "sorcerer"));
+        assert!(style_matches_origin("sith_inquisitor", "guardian"));
+        assert!(!style_matches_origin("jedi_knight", "commando"));
+        assert!(style_matches_origin("trooper", "operative"));
+        assert!(!style_matches_origin("bounty_hunter", "sage"));
+    }
+
+    #[test]
+    fn multi_slot_loadouts_and_active_loadout_answer_reflect_active_slot() {
+        let state = crate::charselect::LoadoutState {
+            second_style: Some("sorcerer".into()),
+            second_style_unlocked: true,
+            active_loadout: 2,
+            slots: vec![
+                crate::charselect::LoadoutSlot {
+                    slot: 1,
+                    name: "Guardian Tank".into(),
+                    loadout_key: "jedi_knight".into(),
+                    discipline_key: "defense".into(),
+                    utilities: [input::options::UTILITY_DEFAULT; 8],
+                    quickbar: Vec::new(),
+                    gear: Vec::new(),
+                    outfit: None,
+                },
+                crate::charselect::LoadoutSlot {
+                    slot: 2,
+                    name: "Sorc Heals".into(),
+                    loadout_key: "sith_inquisitor".into(),
+                    discipline_key: "corruption".into(),
+                    utilities: [input::options::UTILITY_DEFAULT; 8],
+                    quickbar: Vec::new(),
+                    gear: Vec::new(),
+                    outfit: None,
+                },
+            ],
+        };
+        assert_eq!(active_loadout_name(&state), "Sorc Heals");
+        let Value::List(active) = active_loadout_answer(&state, 336) else {
+            panic!("not a list");
+        };
+        assert_eq!(active.len(), 12);
+        assert_eq!(active[0], Value::Number(2.0));
+        assert_eq!(active[1], Value::Number(1.0));
+        assert_eq!(active[2], Value::String("Sorc Heals".into()));
+        assert_eq!(active[4], Value::String("Sorcerer".into()));
+        assert_eq!(active[7], Value::String("Corruption".into()));
+        assert_eq!(active[10], Value::String("336".into()));
+
+        let Value::List(all) = loadouts_answer_from_state(&state, 336) else {
+            panic!("not a list");
+        };
+        assert_eq!(all[0], Value::Number(2.0));
+        assert_eq!(all[1 + 12 + 1], Value::Number(1.0));
+        assert_eq!(all[1 + 12 + 2], Value::String("Sorc Heals".into()));
+        assert_eq!(all[1 + 24 + 1], Value::Number(4.0));
     }
 }
