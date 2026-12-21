@@ -187,8 +187,9 @@ pub(crate) fn accumulate_rested_xp(
     *rested_available = (*rested_available).saturating_add(gain).min(xp_needed);
 }
 
-/// Adds `amount` experience, levelling up as often as the bar fills (up to
-/// the cap), with a line in the game log and a [`LevelUp`] event for each.
+/// Adds `amount` experience, scaled by the active XP rate multiplier,
+/// levelling up as often as the bar fills (up to the cap), with a line in the
+/// game log and a [`LevelUp`] event for each.
 pub(crate) fn grant(
     g: &mut Game,
     tables: &swtor_world::quest_rewards::RewardTables,
@@ -196,9 +197,34 @@ pub(crate) fn grant(
     why: &str,
 ) {
     let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
-    grant_with_needs(g, amount, why, max, |lvl| {
-        tables.level_needs(i64::from(lvl))
+    let is_class_story = why.to_ascii_lowercase().contains("class");
+    let scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
+    let prog = sim::progression::ProgressionTable::load_default();
+    grant_with_needs(g, scaled, why, max, |lvl| {
+        let from_table = tables.level_needs(i64::from(lvl));
+        if from_table > 0 {
+            from_table
+        } else {
+            prog.xp_needed(lvl)
+        }
     });
+}
+
+/// Persists `light_points` and `dark_points` for `char_id` in `swtor_world::save`.
+pub(crate) fn persist_alignment_points(char_id: &str, light_points: i64, dark_points: i64) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let mut profile =
+        swtor_world::save::SaveProfile::load(&dir, char_id).unwrap_or_else(|| {
+            swtor_world::save::SaveProfile::new(char_id, "jedi_knight", "Hero")
+        });
+    if profile.light_points == light_points && profile.dark_points == dark_points {
+        return;
+    }
+    profile.light_points = light_points;
+    profile.dark_points = dark_points;
+    let _ = profile.save(&dir);
 }
 
 pub(crate) fn grant_with_needs(
@@ -344,6 +370,10 @@ pub(crate) fn load_toon_progress(
                 viewer_bodies::fx::spawn_actor_fx(&mut commands, fx.clone(), PLAYER);
             }
         }
+    }
+    if let Some(id) = game.progress_toon {
+        let (light, dark) = game.world.quests.alignment();
+        persist_alignment_points(&id.to_string(), light, dark);
     }
     let is_resting = game.player_is_resting;
     let needed = game.player_xp_needed;

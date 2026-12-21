@@ -536,6 +536,26 @@ pub(crate) fn set_require_class_trainer(enabled: bool) {
     );
 }
 
+/// Returns the active XP rate multiplier (`1x`, `2x`, or `12x Class Story`).
+pub(crate) fn xp_rate_multiplier() -> sim::progression::XpRateMultiplier {
+    if let Ok(v) = std::env::var("OPENHERO_XP_RATE") {
+        return sim::progression::XpRateMultiplier::parse(&v);
+    }
+    input::settings_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("xp_rate.txt")).ok())
+        .map(|s| sim::progression::XpRateMultiplier::parse(&s))
+        .unwrap_or_default()
+}
+
+/// Persists the active XP rate multiplier option.
+pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("xp_rate.txt"), format!("{}\n", rate.as_str()));
+}
+
 /// Switches between SWTOR's own combat and the opt-in action style: the
 /// sim's rules, the camera and the controls together.
 pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
