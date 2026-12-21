@@ -254,7 +254,7 @@ fn item_look(
         let item = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
         let ipp = item.appearance_for_class(class)?;
         let (_, ipp) = catalog.fields_and_name_by_id(install, ipp).ok()?;
-        Some(fmt_swtor::appearance::slot_record(&ipp))
+        Some(swtor_world::appearance::item_appearance_slot(install, &ipp))
     })();
     if let Ok(mut c) = LOOKS.lock() {
         c.get_or_insert_with(HashMap::new).insert(key, read.clone());
