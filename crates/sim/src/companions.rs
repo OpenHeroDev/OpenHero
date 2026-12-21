@@ -176,6 +176,24 @@ impl CompanionRoster {
         }
     }
 
+    /// Returns `true` when `spec_id` is in the roster but currently lost/locked.
+    pub fn can_reactivate(&self, spec_id: u64) -> bool {
+        self.entries.get(&spec_id).is_some_and(|c| !c.unlocked)
+    }
+
+    /// Regains a previously lost companion (`unlocked == false` -> `true`),
+    /// preserving saved influence, role, and gear.
+    pub fn reactivate(&mut self, spec_id: u64) -> bool {
+        let Some(c) = self.entries.get_mut(&spec_id) else {
+            return false;
+        };
+        if c.unlocked {
+            return false;
+        }
+        c.unlocked = true;
+        true
+    }
+
     pub fn remove(&mut self, spec_id: u64) -> Option<CompanionState> {
         self.entries.remove(&spec_id)
     }

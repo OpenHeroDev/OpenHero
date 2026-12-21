@@ -47,6 +47,18 @@ const INFO_TANK_STAT_PKG: u64 = 0x4000_0042_7333_5770;
 const INFO_DPS_STAT_PKG: u64 = 0x4000_0042_7333_5771;
 /// Companion row heal stat package reference (`HealStatPkg`).
 const INFO_HEAL_STAT_PKG: u64 = 0x4000_0042_7333_5772;
+/// Companion row portrait (`_Portrait`).
+const INFO_PORTRAIT: u64 = 0x4000_000c_5b20_6ddf;
+/// Companion row male gender flag (`_Gender_Male`).
+const INFO_GENDER_MALE: u64 = 0x4000_0010_dae9_0947;
+/// Companion row can sell junk flag (`CanSellJunk`).
+const INFO_CAN_SELL_JUNK: u64 = 0x4000_0042_a56b_f082;
+/// Companion row affection multiplier (`_AffectionMultiplier`).
+const INFO_AFFECTION_MULTIPLIER: u64 = 0x4000_000d_dd1e_5927;
+/// Companion row unromanced gift interest map (`_Gift_Interest_Unromanced_Map`).
+const INFO_GIFT_UNROMANCED: u64 = 0x4000_0008_4901_0a7f;
+/// Companion row romanced gift interest map (`_Gift_Interest_Romanced_Map`).
+const INFO_GIFT_ROMANCED: u64 = 0x4000_0008_4901_0a80;
 /// Spec id to a short name id.
 const SPEC_SHORT_NAME: u64 = 0x4000_000b_6e5b_b1b8;
 /// Short name id to its text.
@@ -57,6 +69,34 @@ const CLASS_ROWS: u64 = 0x4000_0010_520a_476a;
 const CLASS_SPECS: u64 = 0x4000_0007_8f6e_ef53;
 /// The contact list's map of NPC record id to contact record id.
 const NPCS_TO_CONTACTS: u64 = 0x4000_004e_0309_bd99;
+/// The contact list's map of contact id to contact record.
+const CONTACTS_BY_ID: u64 = 0x4000_004e_18da_26f8;
+/// Contact field: `cntNpcSpec`.
+const CNT_NPC_SPEC: u64 = 0x4000_004e_0305_9eef;
+/// Contact field: `cntImage`.
+const CNT_IMAGE: u64 = 0x4000_004e_0305_9ee9;
+/// Contact field: `cntContactCategory`.
+const CNT_CONTACT_CATEGORY: u64 = 0x4000_004e_1a61_6338;
+/// Contact field: `cntFollowerCategory`.
+const CNT_FOLLOWER_CATEGORY: u64 = 0x4000_004e_1a61_6339;
+/// Contact field: `cntMaximumInfluence`.
+const CNT_MAX_INFLUENCE: u64 = 0x4000_004e_0306_fe78;
+/// Contact field: `cntMaximumInfluenceLevel`.
+const CNT_MAX_INFLUENCE_LEVEL: u64 = 0x4000_004e_287b_01b8;
+/// Contact field: `cntReactivationConditionalId`.
+const CNT_REACTIVATION_COND_ID: u64 = 0x4000_03d3_c0c1_6330;
+/// Contact field: `cntConditionId`.
+const CNT_CONDITION_ID: u64 = 0x4000_0042_94dc_e533;
+/// Contact field: `cntAreaId`.
+const CNT_AREA_ID: u64 = 0x4000_0042_94dc_e532;
+/// Contact field: `cntMapNoteId`.
+const CNT_MAP_NOTE_ID: u64 = 0x4000_0042_94dc_e531;
+/// Contact field: `cntAlerts`.
+const CNT_ALERTS: u64 = 0x4000_0042_a063_cae3;
+/// Alert field: `cntAlertOwnerId`.
+const CNT_ALERT_OWNER_ID: u64 = 0x4000_0042_a8f0_aa70;
+/// Alert field: `cntQuestId`.
+const CNT_QUEST_ID: u64 = 0x4000_0042_a063_cae4;
 /// `chrCompanionAffectionValueToRankMap` (`map of 9`: rank -> min affection).
 const AFFECTION_VALUE_TO_RANK_MAP: u64 = 0x4000_0008_623c_15ef;
 
@@ -107,6 +147,18 @@ pub struct Companion {
     pub dps_stat_pkg: Option<u64>,
     /// Heal stat package ref (`HealStatPkg`).
     pub heal_stat_pkg: Option<u64>,
+    /// Interface portrait path (`_Portrait`, e.g. `img://gfx/portraits/...`).
+    pub portrait: Option<String>,
+    /// True when `_Gender_Male` is set.
+    pub gender_male: bool,
+    /// True when `CanSellJunk` is set.
+    pub can_sell_junk: bool,
+    /// Affection multiplier in per-mille (`1000` = 1.0x).
+    pub affection_multiplier_per_mille: i64,
+    /// Unromanced gift interest map (`gift_type -> interest`).
+    pub gift_interest_unromanced: Vec<(u64, i64)>,
+    /// Romanced gift interest map (`gift_type -> interest`).
+    pub gift_interest_romanced: Vec<(u64, i64)>,
 }
 
 impl Companion {
@@ -132,6 +184,266 @@ impl Companion {
             KitRole::Heal => self.heal_stat_pkg,
         }
     }
+
+    /// Gift interest level for `gift_type` from the romanced or unromanced map.
+    pub fn gift_interest(&self, gift_type: u64, romanced: bool) -> i64 {
+        if romanced
+            && let Some((_, v)) = self
+                .gift_interest_romanced
+                .iter()
+                .find(|(k, _)| *k == gift_type)
+        {
+            return *v;
+        }
+        self.gift_interest_unromanced
+            .iter()
+            .find(|(k, _)| *k == gift_type)
+            .map_or(0, |(_, v)| *v)
+    }
+
+    /// Influence gain from giving a gift of `gift_type` with `base_gain`.
+    pub fn gift_influence_gain(&self, gift_type: u64, romanced: bool, base_gain: i64) -> i64 {
+        let interest = self.gift_interest(gift_type, romanced);
+        if interest <= 0 || base_gain <= 0 {
+            return 0;
+        }
+        let mult = if self.affection_multiplier_per_mille > 0 {
+            self.affection_multiplier_per_mille
+        } else {
+            1_000
+        };
+        (base_gain * interest * mult + 500) / 1_000
+    }
+}
+
+/// Applies a companion gift using the row's gift interest maps and affection
+/// multiplier, clamping to `max_influence`, and returns `(delta, new_influence, new_rank)`.
+pub fn apply_gift(
+    companion: &Companion,
+    roster: &mut sim::companions::CompanionRoster,
+    gift_type: u64,
+    romanced: bool,
+    base_gain: i64,
+    max_influence: i64,
+    rank_map: &[AffectionRankThreshold],
+) -> (i64, i64, u32) {
+    let raw_delta = companion.gift_influence_gain(gift_type, romanced, base_gain);
+    let current = roster.get(companion.spec).map_or(0, |c| c.influence);
+    let clamped = (current + raw_delta).min(max_influence);
+    let actual_delta = clamped - current;
+    if actual_delta != 0 {
+        roster.add_influence(companion.spec, actual_delta);
+    }
+    let final_influence = roster.get(companion.spec).map_or(clamped, |c| c.influence);
+    let rank = rank_for_affection(rank_map, final_influence);
+    (actual_delta, final_influence, rank)
+}
+
+/// One alert entry on a contact (`cntAlerts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactAlertEntry {
+    pub id: u64,
+    pub owner_id: Option<u64>,
+    pub quest_id: Option<u64>,
+    pub name: String,
+    pub description: String,
+}
+
+/// One contact record (`nco.*`) read from `contactsPrototype`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactEntry {
+    pub id: u64,
+    pub record: String,
+    pub npc_spec: Option<u64>,
+    pub name: String,
+    pub image: String,
+    pub contact_category: i64,
+    pub follower_category: i64,
+    pub max_influence: i64,
+    pub max_influence_level: u32,
+    pub reactivation_conditional_id: Option<u64>,
+    pub map_note_condition_id: Option<u64>,
+    pub area_id: Option<u64>,
+    pub map_note_id: Option<u64>,
+    pub alerts: Vec<ContactAlertEntry>,
+}
+
+/// Clean fallback label for `cntContactCategory` (the 16 numeric category IDs
+/// are not yet named in retail string tables).
+pub fn contact_category_label(category_id: i64) -> String {
+    if category_id == 0 {
+        "Companions".to_string()
+    } else {
+        format!("Category {category_id}")
+    }
+}
+
+/// Clean fallback label for `cntFollowerCategory` (the 18 numeric category IDs
+/// are not yet named in retail string tables).
+pub fn follower_category_label(category_id: i64) -> String {
+    if category_id == 0 {
+        "Followers".to_string()
+    } else {
+        format!("Follower Group {category_id}")
+    }
+}
+
+/// Regains a lost companion in `roster` when `cntReactivationConditionalId` is
+/// present and `eval_condition` returns `true`.
+pub fn check_reactivation(
+    contact: &ContactEntry,
+    roster: &mut sim::companions::CompanionRoster,
+    eval_condition: impl FnOnce(u64) -> bool,
+) -> bool {
+    let Some(spec) = contact.npc_spec else {
+        return false;
+    };
+    let Some(cond_id) = contact.reactivation_conditional_id else {
+        return false;
+    };
+    if !roster.can_reactivate(spec) {
+        return false;
+    }
+    if eval_condition(cond_id) {
+        roster.reactivate(spec)
+    } else {
+        false
+    }
+}
+
+/// Reads all contact entries from `contactsPrototype` (`cntContactsById`).
+pub fn read_contacts(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    companions: &[Companion],
+) -> Vec<ContactEntry> {
+    let Ok(proto) = catalog.fields_by_name(install, CONTACTS_TABLE) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, value) in entries(&proto, CONTACTS_BY_ID) {
+        let (Value::Ref(id) | Value::Ref2(id), Value::Ref(nco_id) | Value::Ref2(nco_id)) =
+            (key, value)
+        else {
+            continue;
+        };
+        let record = catalog
+            .name_by_id(install, *nco_id)
+            .unwrap_or_else(|| format!("{nco_id:#018x}"));
+        let Ok(fields) = catalog.fields_by_name(install, &record) else {
+            continue;
+        };
+        let ref_of = |wanted: u64| {
+            fields
+                .fields
+                .iter()
+                .find(|f| f.id == wanted)
+                .and_then(|f| match f.value {
+                    Value::Ref(r) | Value::Ref2(r) => Some(r),
+                    _ => None,
+                })
+        };
+        let int_of = |wanted: u64| {
+            fields
+                .fields
+                .iter()
+                .find(|f| f.id == wanted)
+                .and_then(|f| match f.value {
+                    Value::Int(i) => Some(i),
+                    Value::Enum(e) => Some(e),
+                    _ => None,
+                })
+        };
+        let str_of = |wanted: u64| {
+            fields
+                .fields
+                .iter()
+                .find(|f| f.id == wanted)
+                .and_then(|f| match &f.value {
+                    Value::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+        };
+
+        let npc_spec = ref_of(CNT_NPC_SPEC);
+        let name = npc_spec
+            .and_then(|s| companions.iter().find(|c| c.spec == s))
+            .and_then(|c| c.display.clone())
+            .unwrap_or_else(|| {
+                record
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&record)
+                    .replace('_', " ")
+            });
+        let image = str_of(CNT_IMAGE).unwrap_or_default();
+        let contact_category = int_of(CNT_CONTACT_CATEGORY).unwrap_or(0);
+        let follower_category = int_of(CNT_FOLLOWER_CATEGORY).unwrap_or(0);
+        let max_influence = int_of(CNT_MAX_INFLUENCE).unwrap_or(250_000);
+        let max_influence_level = int_of(CNT_MAX_INFLUENCE_LEVEL).unwrap_or(50) as u32;
+        let reactivation_conditional_id = ref_of(CNT_REACTIVATION_COND_ID);
+        let map_note_condition_id = ref_of(CNT_CONDITION_ID);
+        let area_id = ref_of(CNT_AREA_ID);
+        let map_note_id = ref_of(CNT_MAP_NOTE_ID);
+
+        let mut alerts = Vec::new();
+        if let Some(alert_list) = fields
+            .fields
+            .iter()
+            .find(|f| f.id == CNT_ALERTS)
+            .and_then(|f| match &f.value {
+                Value::List(l) => Some(l),
+                _ => None,
+            })
+        {
+            for (idx, item) in alert_list.iter().enumerate() {
+                let Value::Object(obj) = item else { continue };
+                let owner_id = obj
+                    .iter()
+                    .find(|f| f.id == CNT_ALERT_OWNER_ID)
+                    .and_then(|f| match f.value {
+                        Value::Ref(r) | Value::Ref2(r) => Some(r),
+                        _ => None,
+                    });
+                let quest_id = obj
+                    .iter()
+                    .find(|f| f.id == CNT_QUEST_ID)
+                    .and_then(|f| match f.value {
+                        Value::Ref(r) | Value::Ref2(r) => Some(r),
+                        _ => None,
+                    });
+                let alert_name = quest_id
+                    .and_then(|q| catalog.name_by_id(install, q))
+                    .unwrap_or_else(|| format!("Alert: {name}"));
+                alerts.push(ContactAlertEntry {
+                    id: (*id).wrapping_mul(100).wrapping_add(idx as u64 + 1),
+                    owner_id,
+                    quest_id,
+                    name: alert_name,
+                    description: format!("Alliance alert for {name}."),
+                });
+            }
+        }
+
+        out.push(ContactEntry {
+            id: *id,
+            record,
+            npc_spec,
+            name,
+            image,
+            contact_category,
+            follower_category,
+            max_influence,
+            max_influence_level,
+            reactivation_conditional_id,
+            map_note_condition_id,
+            area_id,
+            map_note_id,
+            alerts,
+        });
+    }
+    out.sort_by_key(|c| (c.contact_category, c.name.clone(), c.id));
+    out
 }
 
 /// Combat role used to select a companion's kit and stat scaling.
@@ -459,7 +771,7 @@ pub fn read(install: &Install, catalog: &PrototypeCatalog, language: &str) -> Ro
                 .fields_by_name(install, &record)
                 .ok()
                 .and_then(|fields| display_name(install, language, &fields, &mut name_cache));
-            let refs = row_refs.get(&spec).copied().unwrap_or_default();
+            let refs = row_refs.get(&spec);
             Companion {
                 spec,
                 display,
@@ -468,12 +780,21 @@ pub fn read(install: &Install, catalog: &PrototypeCatalog, language: &str) -> Ro
                 record,
                 classes,
                 class_source,
-                tank_spec: refs.tank_spec,
-                dps_spec: refs.dps_spec,
-                heal_spec: refs.heal_spec,
-                tank_stat_pkg: refs.tank_stat_pkg,
-                dps_stat_pkg: refs.dps_stat_pkg,
-                heal_stat_pkg: refs.heal_stat_pkg,
+                tank_spec: refs.and_then(|r| r.tank_spec),
+                dps_spec: refs.and_then(|r| r.dps_spec),
+                heal_spec: refs.and_then(|r| r.heal_spec),
+                tank_stat_pkg: refs.and_then(|r| r.tank_stat_pkg),
+                dps_stat_pkg: refs.and_then(|r| r.dps_stat_pkg),
+                heal_stat_pkg: refs.and_then(|r| r.heal_stat_pkg),
+                portrait: refs.and_then(|r| r.portrait.clone()),
+                gender_male: refs.is_some_and(|r| r.gender_male),
+                can_sell_junk: refs.is_some_and(|r| r.can_sell_junk),
+                affection_multiplier_per_mille: refs
+                    .map_or(1_000, |r| r.affection_multiplier_per_mille),
+                gift_interest_unromanced: refs
+                    .map_or_else(Vec::new, |r| r.gift_interest_unromanced.clone()),
+                gift_interest_romanced: refs
+                    .map_or_else(Vec::new, |r| r.gift_interest_romanced.clone()),
             }
         })
         .collect();
@@ -521,7 +842,7 @@ fn entries<'a>(fields: &'a Fields, id: u64) -> &'a [(Value, Value)] {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone)]
 struct InfoRowRefs {
     tank_spec: Option<u64>,
     dps_spec: Option<u64>,
@@ -529,6 +850,12 @@ struct InfoRowRefs {
     tank_stat_pkg: Option<u64>,
     dps_stat_pkg: Option<u64>,
     heal_stat_pkg: Option<u64>,
+    portrait: Option<String>,
+    gender_male: bool,
+    can_sell_junk: bool,
+    affection_multiplier_per_mille: i64,
+    gift_interest_unromanced: Vec<(u64, i64)>,
+    gift_interest_romanced: Vec<(u64, i64)>,
 }
 
 fn info_row_refs(fields: &Fields) -> HashMap<u64, InfoRowRefs> {
@@ -545,6 +872,54 @@ fn info_row_refs(fields: &Fields) -> HashMap<u64, InfoRowRefs> {
                     _ => None,
                 })
         };
+        let str_of = |wanted: u64| {
+            row.iter()
+                .find(|f| f.id == wanted)
+                .and_then(|f| match &f.value {
+                    Value::Str(s) if !s.is_empty() => Some(s.clone()),
+                    _ => None,
+                })
+        };
+        let bool_of = |wanted: u64| {
+            row.iter()
+                .find(|f| f.id == wanted)
+                .is_some_and(|f| matches!(f.value, Value::Bool(true)))
+        };
+        let mult = row
+            .iter()
+            .find(|f| f.id == INFO_AFFECTION_MULTIPLIER)
+            .and_then(|f| match f.value {
+                Value::Float(v) if v.is_finite() => Some((v * 1_000.0).round() as i64),
+                Value::Int(v) => Some(v * 1_000),
+                _ => None,
+            })
+            .unwrap_or(1_000);
+        let map_of = |wanted: u64| -> Vec<(u64, i64)> {
+            let Some(f) = row.iter().find(|f| f.id == wanted) else {
+                return Vec::new();
+            };
+            let Value::Map(entries) = &f.value else {
+                return Vec::new();
+            };
+            entries
+                .iter()
+                .filter_map(|(k, v)| {
+                    let key_id = match k {
+                        Value::Enum(e) => *e as u64,
+                        Value::Int(i) => *i as u64,
+                        Value::Ref(r) | Value::Ref2(r) => *r,
+                        _ => return None,
+                    };
+                    let val = match v {
+                        Value::Int(i) => *i,
+                        Value::Enum(e) => *e,
+                        Value::Float(x) => x.round() as i64,
+                        _ => return None,
+                    };
+                    Some((key_id, val))
+                })
+                .collect()
+        };
         out.insert(
             *spec,
             InfoRowRefs {
@@ -554,6 +929,12 @@ fn info_row_refs(fields: &Fields) -> HashMap<u64, InfoRowRefs> {
                 tank_stat_pkg: ref_of(INFO_TANK_STAT_PKG),
                 dps_stat_pkg: ref_of(INFO_DPS_STAT_PKG),
                 heal_stat_pkg: ref_of(INFO_HEAL_STAT_PKG),
+                portrait: str_of(INFO_PORTRAIT),
+                gender_male: bool_of(INFO_GENDER_MALE),
+                can_sell_junk: bool_of(INFO_CAN_SELL_JUNK),
+                affection_multiplier_per_mille: mult,
+                gift_interest_unromanced: map_of(INFO_GIFT_UNROMANCED),
+                gift_interest_romanced: map_of(INFO_GIFT_ROMANCED),
             },
         );
     }
@@ -896,6 +1277,12 @@ mod tests {
                     tank_stat_pkg: None,
                     dps_stat_pkg: None,
                     heal_stat_pkg: None,
+                    portrait: None,
+                    gender_male: true,
+                    can_sell_junk: true,
+                    affection_multiplier_per_mille: 1_000,
+                    gift_interest_unromanced: Vec::new(),
+                    gift_interest_romanced: Vec::new(),
                 },
                 Companion {
                     spec: 2,
@@ -911,6 +1298,12 @@ mod tests {
                     tank_stat_pkg: None,
                     dps_stat_pkg: None,
                     heal_stat_pkg: None,
+                    portrait: None,
+                    gender_male: true,
+                    can_sell_junk: true,
+                    affection_multiplier_per_mille: 1_000,
+                    gift_interest_unromanced: Vec::new(),
+                    gift_interest_romanced: Vec::new(),
                 },
                 Companion {
                     spec: 3,
@@ -926,6 +1319,12 @@ mod tests {
                     tank_stat_pkg: None,
                     dps_stat_pkg: None,
                     heal_stat_pkg: None,
+                    portrait: None,
+                    gender_male: true,
+                    can_sell_junk: true,
+                    affection_multiplier_per_mille: 1_000,
+                    gift_interest_unromanced: Vec::new(),
+                    gift_interest_romanced: Vec::new(),
                 },
             ],
             class_rows: 1,
@@ -1043,6 +1442,12 @@ mod tests {
             tank_stat_pkg: r.tank_stat_pkg,
             dps_stat_pkg: r.dps_stat_pkg,
             heal_stat_pkg: r.heal_stat_pkg,
+            portrait: None,
+            gender_male: false,
+            can_sell_junk: true,
+            affection_multiplier_per_mille: 1_000,
+            gift_interest_unromanced: Vec::new(),
+            gift_interest_romanced: Vec::new(),
         };
 
         // Direct resolution from _DpsSpec.
@@ -1103,5 +1508,89 @@ mod tests {
         assert!(r10.max_hp > r1.max_hp, "higher influence rank increases HP");
         assert!(r10.damage_pct > r1.damage_pct, "higher influence rank increases damage");
         assert!(tank.max_hp > r1.max_hp, "tank stat package yields higher HP");
+    }
+
+    #[test]
+    fn gift_interest_maps_and_apply_gift_with_rank_thresholds() {
+        let comp = Companion {
+            spec: 0xe000_1111_2222_3333,
+            record: "npc.companion.jedi_knight.kira_carsen".into(),
+            classes: vec!["jedi_knight".into()],
+            class_source: ClassSource::Table,
+            display: Some("Kira Carsen".into()),
+            short: Some("kira".into()),
+            contact: None,
+            tank_spec: None,
+            dps_spec: None,
+            heal_spec: None,
+            tank_stat_pkg: None,
+            dps_stat_pkg: None,
+            heal_stat_pkg: None,
+            portrait: Some("img://gfx/portraits/companions/kira_carsen.dds".into()),
+            gender_male: false,
+            can_sell_junk: true,
+            affection_multiplier_per_mille: 1_000,
+            gift_interest_unromanced: vec![(1, 3), (2, 1), (3, 0)],
+            gift_interest_romanced: vec![(2, 4)],
+        };
+        let rank_map = vec![
+            AffectionRankThreshold { rank: 1, min_affection: -1000.0 },
+            AffectionRankThreshold { rank: 2, min_affection: 3600.0 },
+            AffectionRankThreshold { rank: 3, min_affection: 10000.0 },
+        ];
+        let mut roster = sim::companions::CompanionRoster::default();
+        roster.grant(comp.spec);
+
+        // Disliked/zero-interest gift gives 0.
+        let (d0, inf0, r0) = apply_gift(&comp, &mut roster, 3, false, 1500, 250_000, &rank_map);
+        assert_eq!((d0, inf0, r0), (0, 0, 1));
+
+        // Liked unromanced gift (interest=3 * 1500 = 4500 -> rank 2).
+        let (d1, inf1, r1) = apply_gift(&comp, &mut roster, 1, false, 1500, 250_000, &rank_map);
+        assert_eq!((d1, inf1, r1), (4500, 4500, 2));
+
+        // Romanced override (interest=4 * 1500 = 6000 -> total 10500 -> rank 3).
+        let (d2, inf2, r2) = apply_gift(&comp, &mut roster, 2, true, 1500, 250_000, &rank_map);
+        assert_eq!((d2, inf2, r2), (6000, 10500, 3));
+    }
+
+    #[test]
+    fn contact_reactivation_restores_lost_companion_when_condition_holds() {
+        let contact = ContactEntry {
+            id: 4001,
+            record: "nco.companions_kotfe.jedi_knight.kira_carsen".into(),
+            npc_spec: Some(0xe000_1111_2222_3333),
+            name: "Kira Carsen".into(),
+            image: "companions/kira_carsen".into(),
+            contact_category: 3599878378750234,
+            follower_category: 3599878378750249,
+            max_influence: 250_000,
+            max_influence_level: 50,
+            reactivation_conditional_id: Some(0xe000_9999),
+            map_note_condition_id: None,
+            area_id: Some(0x1111),
+            map_note_id: Some(0x2222),
+            alerts: Vec::new(),
+        };
+        let mut roster = sim::companions::CompanionRoster::default();
+        roster.grant(0xe000_1111_2222_3333);
+        roster.set_influence(0xe000_1111_2222_3333, 55_000);
+        roster.set_unlocked(0xe000_1111_2222_3333, false);
+
+        assert!(!check_reactivation(&contact, &mut roster, |_| false));
+        assert!(!roster.is_unlocked(0xe000_1111_2222_3333));
+
+        assert!(check_reactivation(&contact, &mut roster, |id| id == 0xe000_9999));
+        assert!(roster.is_unlocked(0xe000_1111_2222_3333));
+        assert_eq!(roster.get(0xe000_1111_2222_3333).unwrap().influence, 55_000);
+        assert_eq!(contact_category_label(0), "Companions");
+        assert_eq!(
+            contact_category_label(3599878378750234),
+            "Category 3599878378750234"
+        );
+        assert_eq!(
+            follower_category_label(3599878378750249),
+            "Follower Group 3599878378750249"
+        );
     }
 }

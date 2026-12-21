@@ -919,6 +919,7 @@ pub(crate) fn follow_conversations(
                 hooked.push(q);
             }
         }
+        apply_node_influence_changes(&mut game.world, &tail);
         let nodes: Vec<fmt_swtor::cnv::Node> =
             tail.into_iter().filter(story::node_matters).collect();
         apply_nodes(
@@ -1118,6 +1119,7 @@ pub(crate) fn follow_conversations(
         catalog.as_ref(),
         &mut pending_end,
     );
+    apply_node_influence_changes(&mut game.world, &all_entered);
     let nodes: Vec<fmt_swtor::cnv::Node> = all_entered
         .into_iter()
         .filter(story::node_matters)
@@ -1239,6 +1241,34 @@ fn route_quest_lifecycle_hooks(
             enqueue_now(script, hook);
         }
     }
+}
+
+/// Applies `cnvTransactionInfluenceChanges` from conversation nodes to the
+/// world's companion roster. Returns `(companion_id, delta, new_influence)`.
+pub(crate) fn apply_node_influence_changes(
+    world: &mut sim::World,
+    nodes: &[fmt_swtor::cnv::Node],
+) -> Vec<(u64, i64, i64)> {
+    let mut changes = Vec::new();
+    for node in nodes {
+        if let Some(tx) = &node.transaction_reward {
+            for &(companion_id, delta) in &tx.influence {
+                if delta != 0 {
+                    let new_val = world.companions_mut().add_influence(companion_id, delta);
+                    changes.push((companion_id, delta, new_val));
+                }
+            }
+        }
+        if let Some(tx) = &node.transaction_cost {
+            for &(companion_id, cost) in &tx.influence {
+                if cost != 0 {
+                    let new_val = world.companions_mut().add_influence(companion_id, -cost);
+                    changes.push((companion_id, -cost, new_val));
+                }
+            }
+        }
+    }
+    changes
 }
 
 /// Applies what conversation nodes do to the quest log, and says so in
@@ -1974,5 +2004,28 @@ mod tests {
         assert!(take_queued_mission_rewards().is_empty());
 
         set_flash_hud_active(false);
+    }
+
+    #[test]
+    fn cnv_transaction_influence_changes_updates_companion_influence() {
+        let mut world = sim::World::default();
+        let kira = 0xe000_0000_0000_0020u64;
+        world.companions_mut().grant(kira);
+
+        let mut node = fmt_swtor::cnv::Node::default();
+        node.transaction_reward = Some(fmt_swtor::cnv::Transaction {
+            credits: 0,
+            items: Vec::new(),
+            influence: vec![(kira, 3500)],
+        });
+        node.transaction_cost = Some(fmt_swtor::cnv::Transaction {
+            credits: 0,
+            items: Vec::new(),
+            influence: vec![(kira, 500)],
+        });
+
+        let changes = apply_node_influence_changes(&mut world, &[node]);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(world.companions().get(kira).unwrap().influence, 3000);
     }
 }
