@@ -203,7 +203,7 @@ pub(crate) struct Armory {
     /// player only ever has one bar.
     pub(crate) player: std::sync::Mutex<
         std::collections::HashMap<
-            (&'static str, &'static str, String, u8, [u8; 8]),
+            (&'static str, String, u8, [u8; 8]),
             std::sync::Arc<swtor_world::arsenal::Kit>,
         >,
     >,
@@ -330,7 +330,6 @@ impl Armory {
         // `255` in every tier marks the callers that keep every utility, so
         // they share one cache entry rather than colliding with a picked set.
         let key = (
-            class.class,
             class.advanced,
             discipline.to_string(),
             level,
@@ -5224,6 +5223,27 @@ mod script_selection_tests {
         assert_eq!(damage.start, Start::Hit);
         assert!(plays(damage, &State::default(), 1));
         assert!(!plays(damage, &State::default(), 30));
+    }
+
+    #[test]
+    fn armory_caches_by_advanced_class() {
+        let guardian = swtor_world::arsenal::advanced_kit("jedi_knight", "guardian");
+        let sentinel = swtor_world::arsenal::advanced_kit("jedi_knight", "sentinel");
+        let mut cache: std::collections::HashMap<
+            (&'static str, String, u8, [u8; 8]),
+            &'static str,
+        > = std::collections::HashMap::new();
+        cache.insert((guardian.advanced, "defense".into(), 80, [255; 8]), "guardian");
+        cache.insert((sentinel.advanced, "combat".into(), 80, [255; 8]), "sentinel");
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            cache.get(&(guardian.advanced, "defense".into(), 80, [255; 8])),
+            Some(&"guardian")
+        );
+        assert_eq!(
+            cache.get(&(sentinel.advanced, "combat".into(), 80, [255; 8])),
+            Some(&"sentinel")
+        );
     }
 
     #[test]

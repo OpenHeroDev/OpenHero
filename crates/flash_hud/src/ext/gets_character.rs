@@ -95,9 +95,9 @@ pub fn handle(game: &GameData, name: &str) -> Option<Value> {
         | "getsVanityHideHelmetPaidPermission"
         | "getsColorMatchPaidPermission"
         | "getsCanMakeOutfitModifications"
-        | "getsHasArmorProficiency"
         | "getsVanityLegacyNamePaidPermission"
         | "getsVanitySelectTitlePaidPermission" => Value::Bool(true),
+        "getsHasArmorProficiency" => Value::Bool(game.char_sheet().has_armor_proficiency),
         "getsPlayerIsDarksideCorruptionShown" => {
             Value::Bool(game.char_sheet().dark_side_corruption)
         }
