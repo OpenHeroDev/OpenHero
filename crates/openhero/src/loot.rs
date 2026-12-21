@@ -130,6 +130,9 @@ pub(crate) fn chest_entity_id(interactable_id: u64) -> EntityId {
     EntityId(CHEST_ENTITY_BASE | (interactable_id as u32 & 0x0fff_ffff))
 }
 
+/// Radius in metres for Area Loot aggregation across nearby corpses (estimate).
+pub(crate) const AREA_LOOT_RADIUS_M: f32 = 20.0;
+
 /// What a corpse or loot chest holds.
 #[derive(Resource, Default)]
 pub(crate) struct CorpseLoot {
@@ -143,6 +146,8 @@ pub(crate) struct CorpseLoot {
     pub(crate) chest_positions: HashMap<EntityId, Vec3>,
     /// Chest interactable IDs that have already been emptied so they stay consumed.
     pub(crate) consumed_chests: HashSet<u64>,
+    /// Disables multi-corpse Area Loot aggregation when set.
+    pub(crate) area_loot_disabled: bool,
     /// Last seen area switch generation so switching areas resets chest loot state.
     area_gen: u32,
     /// The estimated tables, read once.
@@ -368,6 +373,7 @@ fn find_drops(
         loot.consumed_chests.clear();
     }
     let g = &mut *game;
+    expire_abandoned_corpses(g, &mut loot);
     let revived: Vec<EntityId> = loot
         .seen
         .iter()
@@ -584,8 +590,85 @@ pub(crate) fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId
     credits
 }
 
+/// Expires abandoned unlooted corpses once `corpse_gone` becomes true,
+/// clearing their remaining items, credits, and loot markers.
+pub(crate) fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
+    let expired: Vec<EntityId> = g
+        .corpse_loot
+        .iter()
+        .filter_map(|(&id, &state)| {
+            (state.is_none()
+                && !loot.chests.contains_key(&id)
+                && crate::corpse_gone(g.foe_died_at.get(&id).copied(), Some(state), g.world.now))
+            .then_some(id)
+        })
+        .collect();
+    for id in expired {
+        loot.corpses.remove(&id);
+        loot.credits.remove(&id);
+        g.corpse_loot.remove(&id);
+    }
+}
+
+/// Returns `primary` plus any other unlooted corpses within `radius_m`
+/// (in Bevy metres) when Area Loot is enabled.
+pub(crate) fn area_loot_targets(
+    g: &Game,
+    loot: &CorpseLoot,
+    primary: EntityId,
+    radius_m: f32,
+) -> Vec<EntityId> {
+    let mut targets = Vec::new();
+    if holds_anything(loot, primary) {
+        targets.push(primary);
+    }
+    if loot.area_loot_disabled || loot.chests.contains_key(&primary) {
+        return targets;
+    }
+    let Some(primary_pos) = g.world.unit(primary).map(|u| crate::to_bevy(u.position)) else {
+        return targets;
+    };
+    let radius_sq = radius_m * radius_m;
+    let mut nearby: Vec<EntityId> = loot
+        .corpses
+        .keys()
+        .chain(loot.credits.keys())
+        .copied()
+        .filter(|&id| id != primary && !loot.chests.contains_key(&id) && holds_anything(loot, id))
+        .filter(|&id| {
+            g.world
+                .unit(id)
+                .is_some_and(|u| crate::to_bevy(u.position).distance_squared(primary_pos) <= radius_sq)
+        })
+        .collect();
+    nearby.sort_by_key(|id| id.0);
+    nearby.dedup();
+    targets.extend(nearby);
+    targets
+}
+
+/// Aggregates all held items (tagged with their source corpse) and total
+/// credits across `area_loot_targets`.
+pub(crate) fn collect_area_loot(
+    g: &Game,
+    loot: &CorpseLoot,
+    primary: EntityId,
+    radius_m: f32,
+) -> (Vec<EntityId>, Vec<(EntityId, Held)>, u32) {
+    let targets = area_loot_targets(g, loot, primary, radius_m);
+    let mut items = Vec::new();
+    let mut total_credits = 0u32;
+    for &id in &targets {
+        total_credits = total_credits.saturating_add(loot.credits.get(&id).copied().unwrap_or(0));
+        if let Some(held) = loot.corpses.get(&id) {
+            items.extend(held.iter().cloned().map(|h| (id, h)));
+        }
+    }
+    (targets, items, total_credits)
+}
+
 /// Without SWTOR's HUD there is no loot window: a right-click on a corpse
-/// takes everything it holds.
+/// takes everything it holds (including nearby corpses via Area Loot).
 fn take_without_hud(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
@@ -606,34 +689,40 @@ fn take_without_hud(
     let Some(missions) = index.loaded() else {
         return;
     };
-    let credits = take_credits(&mut game, &mut loot, corpse);
+    let targets = area_loot_targets(&game, &loot, corpse, AREA_LOOT_RADIUS_M);
+    let mut credits = 0u32;
+    for &target in &targets {
+        credits = credits.saturating_add(take_credits(&mut game, &mut loot, target));
+    }
     #[cfg(feature = "flash_hud")]
     if let Some(t) = taxis.as_deref_mut() {
         t.set_credits(t.credits() + i64::from(credits));
     }
     #[cfg(not(feature = "flash_hud"))]
     let _ = credits;
-    let held = loot.corpses.get(&corpse).cloned().unwrap_or_default();
-    for h in held {
-        let name = match (&h, install.as_deref(), catalog.as_deref()) {
-            (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
-            #[cfg(feature = "flash_hud")]
-            (Held::Item(r), Some(i), Some(c)) => {
-                let Some(bag) = inventory.as_deref_mut() else {
-                    continue;
-                };
-                if !put_in_bag(bag, &i.0, &c.0, r) {
-                    continue;
+    for target in targets {
+        let held = loot.corpses.get(&target).cloned().unwrap_or_default();
+        for h in held {
+            let name = match (&h, install.as_deref(), catalog.as_deref()) {
+                (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
+                #[cfg(feature = "flash_hud")]
+                (Held::Item(r), Some(i), Some(c)) => {
+                    let Some(bag) = inventory.as_deref_mut() else {
+                        continue;
+                    };
+                    if !put_in_bag(bag, &i.0, &c.0, r) {
+                        continue;
+                    }
+                    r.clone()
                 }
-                r.clone()
-            }
-            #[cfg(not(feature = "flash_hud"))]
-            (Held::Item(r), _, _) => r.clone(),
-            (h, _, _) => format!("{h:?}"),
-        };
-        take(&mut game, missions, &mut loot, corpse, &h, &name);
+                #[cfg(not(feature = "flash_hud"))]
+                (Held::Item(r), _, _) => r.clone(),
+                (h, _, _) => format!("{h:?}"),
+            };
+            take(&mut game, missions, &mut loot, target, &h, &name);
+        }
+        settle(&mut game, &mut loot, target);
     }
-    settle(&mut game, &mut loot, corpse);
 }
 
 /// Puts the loot effect on each body holding loot, and takes it off once
@@ -950,5 +1039,66 @@ mod tests {
         g.interactables[0].restricted = false;
         roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
         assert!(!holds_anything(&loot, cid));
+    }
+
+    #[test]
+    fn abandoned_corpse_despawns_on_timer() {
+        let mut g = crate::new_game(false);
+        let corpse = EntityId(42);
+        g.foe_died_at.insert(corpse, 10_000);
+        g.corpse_loot.insert(corpse, None);
+        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS - 1;
+
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(corpse, 25);
+        loot.corpses.insert(
+            corpse,
+            vec![Held::Item("itm.loot.global.junk.beast.level_002".into())],
+        );
+
+        expire_abandoned_corpses(&mut g, &mut loot);
+        assert!(holds_anything(&loot, corpse));
+        assert_eq!(g.corpse_loot.get(&corpse), Some(&None));
+
+        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS;
+        expire_abandoned_corpses(&mut g, &mut loot);
+        assert!(!holds_anything(&loot, corpse));
+        assert!(!g.corpse_loot.contains_key(&corpse));
+    }
+
+    #[test]
+    fn area_loot_aggregates_nearby_corpses_and_skips_distant_or_chests() {
+        let mut g = crate::new_game(false);
+        let mk_unit = |id: u32, x_cm: i32| {
+            let mut u = sim::Unit::new(EntityId(id), 100, [x_cm, 0, 0], true);
+            u.hp = 0;
+            u
+        };
+        let primary = EntityId(1_010);
+        let near = EntityId(1_011);
+        let far = EntityId(1_012);
+        g.world.units.push(mk_unit(1_010, 0));
+        g.world.units.push(mk_unit(1_011, 1_000)); // 10 m away
+        g.world.units.push(mk_unit(1_012, 3_500)); // 35 m away > 20 m
+
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(primary, 10);
+        loot.credits.insert(near, 15);
+        loot.credits.insert(far, 99);
+        loot.corpses.insert(primary, vec![Held::Item("itm.a".into())]);
+        loot.corpses.insert(near, vec![Held::Item("itm.b".into())]);
+        loot.corpses.insert(far, vec![Held::Item("itm.c".into())]);
+
+        let (targets, items, total_credits) =
+            collect_area_loot(&g, &loot, primary, AREA_LOOT_RADIUS_M);
+        assert_eq!(targets, vec![primary, near]);
+        assert_eq!(total_credits, 25);
+        assert_eq!(
+            items,
+            vec![
+                (primary, Held::Item("itm.a".into())),
+                (near, Held::Item("itm.b".into())),
+            ]
+        );
     }
 }

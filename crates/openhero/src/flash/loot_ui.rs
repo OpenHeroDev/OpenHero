@@ -74,8 +74,8 @@ fn slot_args(slot: u8, id: u32, info: &ItemInfo, count: u32) -> Vec<Value> {
 #[derive(Default)]
 pub(super) struct Window {
     corpse: Option<EntityId>,
-    /// Each slot's item (by slot), emptied as it is taken.
-    slots: Vec<Option<Held>>,
+    /// Each slot's source corpse and item (by slot), emptied as it is taken.
+    slots: Vec<Option<(EntityId, Held)>>,
 }
 
 /// The loot window's and the MISSION ITEMS tab's state between frames.
@@ -217,7 +217,7 @@ pub(super) fn sync(
             _ => continue,
         };
         for slot in wanted {
-            let Some(held) = window.slots[slot].clone() else {
+            let Some((source_corpse, held)) = window.slots[slot].clone() else {
                 continue;
             };
             let item = entry(&held, loot_item_id(corpse, slot), &mut info);
@@ -240,7 +240,7 @@ pub(super) fn sync(
                     chat(&o, crate::loot::fill_tokens(&line, &item.name));
                 }
             }
-            if crate::loot::take(g, missions, &mut loot, corpse, &held, &item.name) {
+            if crate::loot::take(g, missions, &mut loot, source_corpse, &held, &item.name) {
                 window.slots[slot] = None;
                 o.thread.invoke(
                     "onChangedLootSlot",
@@ -260,11 +260,15 @@ pub(super) fn sync(
         }
     }
 
-    // A right-click on a corpse in reach opens it; its credits are
-    // received as it opens ("Received:" and the amount in the window).
+    // A right-click on a corpse in reach opens it (aggregating nearby
+    // corpses via Area Loot); its credits are received as it opens.
     if let Some(corpse) = request {
-        let held = loot.corpses.get(&corpse).cloned().unwrap_or_default();
-        let credits = crate::loot::take_credits(g, &mut loot, corpse);
+        let (targets, held, _) =
+            crate::loot::collect_area_loot(g, &loot, corpse, crate::loot::AREA_LOOT_RADIUS_M);
+        let mut credits = 0u32;
+        for &target in &targets {
+            credits = credits.saturating_add(crate::loot::take_credits(g, &mut loot, target));
+        }
         if credits > 0
             && let Some(t) = taxis.as_deref_mut()
         {
@@ -276,7 +280,7 @@ pub(super) fn sync(
             o.thread
                 .invoke("setLootName", vec![Value::String(name.clone())]);
             o.loot_window_items.clear();
-            for (slot, h) in held.iter().enumerate() {
+            for (slot, (_, h)) in held.iter().enumerate() {
                 let id = loot_item_id(corpse, slot);
                 let item = entry(h, id, &mut info);
                 o.thread.set_item(item.clone());
@@ -307,7 +311,9 @@ pub(super) fn sync(
                 corpse: Some(corpse),
                 slots: held.into_iter().map(Some).collect(),
             };
-            crate::loot::settle(g, &mut loot, corpse);
+            for target in targets {
+                crate::loot::settle(g, &mut loot, target);
+            }
         }
     }
 
