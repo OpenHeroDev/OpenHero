@@ -17,6 +17,8 @@ pub const SWTOR_LEASH_CM: i32 = 4_000;
 pub const MELEE_THREAT_RANGE_CM: i32 = 400;
 /// First-response delay on a fresh pull so the NPC turns and draws before casting.
 pub const SWTOR_PULL_DELAY_MS: Ms = 750;
+/// Interval between line-of-sight and flank raycasts per engaged NPC (4 Hz).
+const LOS_CACHE_MS: Ms = 250;
 
 /// Returns SWTOR's threat switch / taunt percentage (`110` within 4.0 m, `130` beyond).
 pub fn threat_switch_pct(dist2_cm: i64) -> i64 {
@@ -189,6 +191,14 @@ pub struct Brain {
     pub suspect: Option<EntityId>,
     /// Position where this NPC entered combat (used as leash origin for patrols).
     pub pull_anchor: Option<[i32; 3]>,
+    /// Next timestamp when this NPC refreshes its LoS / flank raycast.
+    pub next_los_check: Ms,
+    /// Target of the cached LoS / flank check.
+    pub cached_los_target: Option<EntityId>,
+    /// Cached `sight_blocked(self, target)` result.
+    pub cached_los_blocked: bool,
+    /// Cached lateral flank angle (degrees) when direct LoS is blocked.
+    pub cached_flank_deg: Option<i16>,
 }
 
 impl Brain {
@@ -216,6 +226,10 @@ impl Brain {
             next_detect: 0,
             suspect: None,
             pull_anchor: None,
+            next_los_check: 0,
+            cached_los_target: None,
+            cached_los_blocked: false,
+            cached_flank_deg: None,
         }
     }
 
@@ -251,6 +265,10 @@ impl Brain {
             next_detect: 0,
             suspect: None,
             pull_anchor: None,
+            next_los_check: 0,
+            cached_los_target: None,
+            cached_los_blocked: false,
+            cached_flank_deg: None,
         }
     }
 
@@ -816,7 +834,32 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     }
 
-    let (target_hp, target_max_hp) = w.unit(t).map_or((0, 0), |u| (u.hp, u.max_hp));
+    let (target_hp, target_max_hp, goal) = w
+        .unit(t)
+        .map_or((0, 0, position), |u| (u.hp, u.max_hp, u.position));
+    let (los_blocked, flank_deg) = {
+        let cached = w.units[idx].brain.as_ref().and_then(|b| {
+            (b.cached_los_target == Some(t) && now < b.next_los_check)
+                .then_some((b.cached_los_blocked, b.cached_flank_deg))
+        });
+        if let Some(hit) = cached {
+            hit
+        } else {
+            let blocked = w.sight_blocked(id, t);
+            let flank = if blocked {
+                pick_flank_deg(w, position, goal)
+            } else {
+                None
+            };
+            if let Some(b) = &mut w.units[idx].brain {
+                b.next_los_check = now + LOS_CACHE_MS;
+                b.cached_los_target = Some(t);
+                b.cached_los_blocked = blocked;
+                b.cached_flank_deg = flank;
+            }
+            (blocked, flank)
+        }
+    };
     let mut best_tier: Option<i64> = None;
     let mut tier_candidates: Vec<(AbilityId, u32)> = Vec::new();
     for i in 0..ability_count {
@@ -837,7 +880,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 wave_ok,
             )
         };
-        if !wave_ok || chance == 0 {
+        if !wave_ok || chance == 0 || best_tier.is_some_and(|bp| priority < bp) {
             continue;
         }
         let (chk_hp, chk_max) = if target_thresh {
@@ -848,7 +891,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if !threshold_allows(threshold, chk_hp, chk_max) {
             continue;
         }
-        if w.check(id, a, Some(t)).is_ok() {
+        if w.check_with_los(id, a, Some(t), Some(los_blocked)).is_ok() {
             match best_tier {
                 None => {
                     best_tier = Some(priority);
@@ -886,10 +929,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         let _ = w.use_ability(id, picked, Aim::Target(t));
         return;
     }
-    let goal = w.unit(t).unwrap().position;
     let approach = (reach * 85 / 100).max(50);
     if dist2(position, goal) > (approach as i64).pow(2) {
-        step_toward_or_flank(w, id, position, goal, speed);
+        step_toward_or_flank(w, id, position, goal, speed, los_blocked, flank_deg);
     }
 }
 
@@ -930,27 +972,52 @@ pub fn threshold_allows(threshold: u32, hp: i64, max_hp: i64) -> bool {
     threshold == 0 || max_hp <= 0 || hp * 100 <= max_hp * i64::from(threshold)
 }
 
-fn step_toward_or_flank(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed: i32) {
-    let blocked = w.sight.as_ref().is_some_and(|s| s.blocked(from, to));
-    if !blocked {
-        step_toward(w, id, from, to, speed);
-        return;
-    }
+fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
     let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
     let len = (dx * dx + dy * dy).sqrt();
     if len <= 1.0 {
-        return;
+        return None;
     }
-    let step = (speed as f32).min(len);
+    let probe = 200.0f32.min(len);
     let base_angle = dy.atan2(dx);
-    for deg in [45.0f32, -45.0, 90.0, -90.0] {
-        let rad = base_angle + deg.to_radians();
+    for deg in [45i16, -45, 90, -90] {
+        let rad = base_angle + (deg as f32).to_radians();
         let cand = [
-            from[0] + (rad.cos() * step).round() as i32,
-            from[1] + (rad.sin() * step).round() as i32,
+            from[0] + (rad.cos() * probe).round() as i32,
+            from[1] + (rad.sin() * probe).round() as i32,
             from[2],
         ];
         if !w.sight.as_ref().is_some_and(|s| s.blocked(from, cand)) {
+            return Some(deg);
+        }
+    }
+    None
+}
+
+fn step_toward_or_flank(
+    w: &mut World,
+    id: EntityId,
+    from: [i32; 3],
+    to: [i32; 3],
+    speed: i32,
+    los_blocked: bool,
+    flank_deg: Option<i16>,
+) {
+    if !los_blocked {
+        step_toward(w, id, from, to, speed);
+        return;
+    }
+    if let Some(deg) = flank_deg {
+        let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len > 1.0 {
+            let step = (speed as f32).min(len);
+            let rad = dy.atan2(dx) + (deg as f32).to_radians();
+            let cand = [
+                from[0] + (rad.cos() * step).round() as i32,
+                from[1] + (rad.sin() * step).round() as i32,
+                from[2],
+            ];
             step_toward(w, id, from, cand, speed);
             return;
         }

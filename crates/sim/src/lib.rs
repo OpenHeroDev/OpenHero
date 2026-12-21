@@ -2299,6 +2299,10 @@ impl World {
                 b.threat.clear();
                 b.forced = None;
                 b.ready_at = 0;
+                b.next_los_check = 0;
+                b.cached_los_target = None;
+                b.cached_los_blocked = false;
+                b.cached_flank_deg = None;
             }
         }
     }
@@ -2711,6 +2715,18 @@ impl World {
         ability: AbilityId,
         target: Option<EntityId>,
     ) -> Result<(), Refusal> {
+        self.check_with_los(who, ability, target, None)
+    }
+
+    /// Same as [`World::check`], optionally reusing a precomputed line-of-sight
+    /// result for `(who, target)` to avoid repeated BVH raycasts per ability.
+    pub(crate) fn check_with_los(
+        &self,
+        who: EntityId,
+        ability: AbilityId,
+        target: Option<EntityId>,
+        los_blocked: Option<bool>,
+    ) -> Result<(), Refusal> {
         self.check_ready(who, ability)?;
         let u = self.unit(who).unwrap();
         let def = self.ability(ability).unwrap();
@@ -2729,7 +2745,9 @@ impl World {
             if !self.target_in_arc(u, t, def) {
                 return Err(Refusal::OutOfArc);
             }
-            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+            if def.flags.requires_line_of_sight
+                && los_blocked.unwrap_or_else(|| self.sight_blocked(who, t.id))
+            {
                 return Err(Refusal::NoLineOfSight);
             }
             return Ok(());
@@ -2770,7 +2788,9 @@ impl World {
             if t.id != who && !self.target_in_arc(u, t, def) {
                 return Err(Refusal::OutOfArc);
             }
-            if def.flags.requires_line_of_sight && self.sight_blocked(who, t.id) {
+            if def.flags.requires_line_of_sight
+                && los_blocked.unwrap_or_else(|| self.sight_blocked(who, t.id))
+            {
                 return Err(Refusal::NoLineOfSight);
             }
         }
