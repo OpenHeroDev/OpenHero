@@ -582,6 +582,10 @@ pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
     }
 }
 
+pub(crate) fn alt_companions_enabled() -> bool {
+    std::env::var("OPENHERO_ALT_COMPANIONS").is_ok_and(|v| v == "1")
+}
+
 pub(crate) fn open_combat_log_if_enabled() -> Option<std::fs::File> {
     if !std::env::var("OPENHERO_COMBAT_LOG").is_ok_and(|v| v == "1") {
         return None;

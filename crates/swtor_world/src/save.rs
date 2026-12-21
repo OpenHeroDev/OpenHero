@@ -109,6 +109,11 @@ pub fn gear_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("gear.txt")
 }
 
+/// Returns `saves/<char_id>/outfits.txt` under `settings_dir`.
+pub fn outfits_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("outfits.txt")
+}
+
 /// Returns `saves/<char_id>/travel.txt` under `settings_dir`.
 pub fn travel_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("travel.txt")
@@ -283,6 +288,24 @@ impl SaveProfile {
             .unwrap_or_else(|| Self::new(char_id, "jedi_knight", "Hero"));
         profile.credits = credits;
         profile.save(settings_dir)
+    }
+
+    /// Loads an alt character's save files read-only for summoning as a
+    /// companion (`character.txt`, `character.look`, `gear.txt`, `outfits.txt`).
+    pub fn load_alt_companion_readonly(
+        settings_dir: &Path,
+        alt_char_id: &str,
+    ) -> Option<ReadOnlyAltCompanion> {
+        let profile = Self::load(settings_dir, alt_char_id)?;
+        let look_text = std::fs::read_to_string(character_look_path(settings_dir, alt_char_id)).ok();
+        let gear_text = std::fs::read_to_string(gear_path(settings_dir, alt_char_id)).ok();
+        let outfits_text = std::fs::read_to_string(outfits_path(settings_dir, alt_char_id)).ok();
+        Some(ReadOnlyAltCompanion {
+            profile,
+            look_text,
+            gear_text,
+            outfits_text,
+        })
     }
 
     /// Parses a `character.txt` or legacy `.toon` document.
@@ -849,6 +872,50 @@ pub fn migrate_legacy_saves(settings_dir: &Path) -> std::io::Result<MigrationRep
     Ok(report)
 }
 
+/// Read-only snapshot of a summoned alt character's save files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadOnlyAltCompanion {
+    pub profile: SaveProfile,
+    pub look_text: Option<String>,
+    pub gear_text: Option<String>,
+    pub outfits_text: Option<String>,
+}
+
+/// Ownership boundary ensuring all XP, credits, loot, and quest updates write
+/// strictly to `saves/<host_char_id>/` even when controlling a summoned alt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSaveTarget {
+    pub host_char_id: String,
+}
+
+impl HostSaveTarget {
+    /// Creates a save router bound to `host_char_id`.
+    pub fn new(host_char_id: impl Into<String>) -> Self {
+        Self {
+            host_char_id: host_char_id.into(),
+        }
+    }
+
+    /// Writes `credits` strictly to `saves/<host_char_id>/character.txt`.
+    pub fn save_credits(&self, settings_dir: &Path, credits: i64) -> std::io::Result<()> {
+        SaveProfile::save_credits(settings_dir, &self.host_char_id, credits)
+    }
+
+    /// Writes `level` and `xp` strictly to `saves/<host_char_id>/character.txt`.
+    pub fn save_progress(&self, settings_dir: &Path, level: u32, xp: u32) -> std::io::Result<()> {
+        let mut profile = SaveProfile::load(settings_dir, &self.host_char_id)
+            .unwrap_or_else(|| SaveProfile::new(&self.host_char_id, "jedi_knight", "Hero"));
+        profile.level = level;
+        profile.xp = xp;
+        profile.save(settings_dir)
+    }
+
+    /// Writes `quests_text` strictly to `saves/<host_char_id>/quests.txt`.
+    pub fn save_quests(&self, settings_dir: &Path, quests_text: &str) -> std::io::Result<()> {
+        save_quests_text(settings_dir, &self.host_char_id, quests_text)
+    }
+}
+
 /// Ensures the account-wide legacy stub files exist with `schema_version = 1`.
 fn ensure_legacy_stubs(settings_dir: &Path) -> std::io::Result<()> {
     for name in ["wardrobe.txt", "world_events.txt", "galaxy_canon.txt"] {
@@ -1247,6 +1314,51 @@ mod tests {
             GalaxyCanon::from_text("schema_version = 99\n"),
             Err(SaveError::UnsupportedSchemaVersion(99))
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readonly_alt_companion_and_host_save_routing() {
+        let dir = temp_dir("alt_companion");
+        let mut host = SaveProfile::new("1", "jedi_knight", "Host");
+        host.level = 20;
+        host.credits = 5_000;
+        host.save(&dir).expect("save host");
+
+        let mut alt = SaveProfile::new("2", "sith_warrior", "AltVekra");
+        alt.level = 5;
+        alt.credits = 999;
+        alt.save(&dir).expect("save alt");
+        atomic_write_str(&character_look_path(&dir, "2"), "species sith\n").unwrap();
+        atomic_write_str(&gear_path(&dir, "2"), "equip 1 itm.saber\n").unwrap();
+        atomic_write_str(&outfits_path(&dir, "2"), "outfit 1 Dark\n").unwrap();
+
+        let alt_before = std::fs::read_to_string(character_path(&dir, "2")).unwrap();
+
+        let loaded = SaveProfile::load_alt_companion_readonly(&dir, "2").expect("load alt");
+        assert_eq!(loaded.profile.name, "AltVekra");
+        assert_eq!(loaded.look_text.as_deref(), Some("species sith\n"));
+        assert_eq!(loaded.gear_text.as_deref(), Some("equip 1 itm.saber\n"));
+        assert_eq!(loaded.outfits_text.as_deref(), Some("outfit 1 Dark\n"));
+
+        let router = HostSaveTarget::new("1");
+        router.save_credits(&dir, 7_500).expect("host credits");
+        router.save_progress(&dir, 21, 450).expect("host progress");
+        router.save_quests(&dir, "3001 4\n").expect("host quests");
+
+        let host_after = SaveProfile::load(&dir, "1").expect("host after");
+        assert_eq!(host_after.credits, 7_500);
+        assert_eq!(host_after.level, 21);
+        assert_eq!(host_after.xp, 450);
+        assert_eq!(load_quests_text(&dir, "1").as_deref(), Some("3001 4\n"));
+
+        // Alt character files must remain completely unmodified.
+        assert_eq!(
+            std::fs::read_to_string(character_path(&dir, "2")).unwrap(),
+            alt_before
+        );
+        assert!(load_quests_text(&dir, "2").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
