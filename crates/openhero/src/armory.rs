@@ -3381,7 +3381,10 @@ pub(crate) fn spawn_enemy(
         None,
     );
     brain.chances = kit.chances.clone();
+    brain.priorities = kit.priorities.clone();
     brain.thresholds = kit.thresholds.clone();
+    brain.target_thresholds = kit.target_thresholds.clone();
+    brain.attack_waves = kit.attack_waves.clone();
     unit.brain = Some(brain);
     g.world.units.push(unit);
     walk.foes.insert(
@@ -3663,7 +3666,10 @@ pub(crate) fn arm_area_enemies(
                 );
                 brain.friend_aggro = spec.friend_aggro_cm;
                 brain.chances = spec.fight.kit.chances.clone();
+                brain.priorities = spec.fight.kit.priorities.clone();
                 brain.thresholds = spec.fight.kit.thresholds.clone();
+                brain.target_thresholds = spec.fight.kit.target_thresholds.clone();
+                brain.attack_waves = spec.fight.kit.attack_waves.clone();
                 if spec.fight.toughness >= 4 {
                     brain.pull_delay_ms = 400;
                 }
@@ -4484,7 +4490,10 @@ pub(crate) fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install
                 group,
             );
             brain.chances = kit.chances.clone();
+            brain.priorities = kit.priorities.clone();
             brain.thresholds = kit.thresholds.clone();
+            brain.target_thresholds = kit.target_thresholds.clone();
+            brain.attack_waves = kit.attack_waves.clone();
             u.brain = Some(brain);
         }
         g.foe_records.insert(id, record.to_string());

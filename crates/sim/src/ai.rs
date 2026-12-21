@@ -7,7 +7,7 @@
 //! to striking distance, use the first ability in its list that is ready.
 //! Wander too far from home and it gives up, walks back and heals.
 
-use crate::{World, dist2, isqrt};
+use crate::{Sight, World, dist2, isqrt};
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::Ms;
 
@@ -144,15 +144,23 @@ pub struct Brain {
     pub leash: i32,
     /// In priority order: the first that can be used, is.
     pub abilities: Vec<AbilityId>,
-    /// Each ability's chance to be used when it is ready, in percent, in the
-    /// same order (the package's `ablAbilityDataAIChanceToUse`). An ability
-    /// past the end of this list, or at 100 or more, is always used.
+    /// Each ability's selection weight (`1..=250`), in the same order
+    /// (the package's `ablAbilityDataAIChanceToUse`). An ability with `0`
+    /// is never used; missing entries default to `100`.
     pub chances: Vec<u32>,
+    /// Each ability's priority tier (`ablAbilityDataPriority`), in the same order.
+    pub priorities: Vec<i64>,
     /// Each ability's health threshold, in the same order (the package's
     /// `ablAbilityDataAIHealthThreshold`). 0, or past the end of this list,
-    /// means the ability has none. Otherwise the ability waits until the
-    /// unit's health is at or below this percentage.
+    /// means the ability has none.
     pub thresholds: Vec<u32>,
+    /// Whether `thresholds[i]` is evaluated against the target's HP
+    /// (`true` for execute strikes) rather than the caster's HP.
+    pub target_thresholds: Vec<bool>,
+    /// Attack waves during which each ability is active (`ablAbilityDataActiveDuringAttackWaves`).
+    pub attack_waves: Vec<Vec<i64>>,
+    /// Current encounter attack wave (`None` when not in a wave).
+    pub active_wave: Option<i64>,
     /// Closes to within this many centimetres before attacking.
     pub reach: i32,
     /// Delay in milliseconds after acquiring a fresh target before casting.
@@ -190,7 +198,11 @@ impl Brain {
             leash: 3_000,
             abilities,
             chances: vec![],
+            priorities: vec![],
             thresholds: vec![],
+            target_thresholds: vec![],
+            attack_waves: vec![],
+            active_wave: None,
             reach,
             pull_delay_ms: 0,
             aggro_group: None,
@@ -220,7 +232,11 @@ impl Brain {
             leash: SWTOR_LEASH_CM,
             abilities,
             chances: vec![],
+            priorities: vec![],
             thresholds: vec![],
+            target_thresholds: vec![],
+            attack_waves: vec![],
+            active_wave: None,
             reach,
             pull_delay_ms: SWTOR_PULL_DELAY_MS,
             aggro_group,
@@ -714,32 +730,134 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     if now < ready_at || activating {
         return;
     }
+    // Ally-heal scan (`AI-M09`): heal the most wounded same-alignment ally
+    // when a friendly heal ability is ready.
     for i in 0..ability_count {
-        let (a, threshold, chance) = {
+        let (a, threshold, chance, wave_ok) = {
             let b = w.units[idx].brain.as_ref().unwrap();
+            let wave_ok = match b.attack_waves.get(i) {
+                Some(waves) if !waves.is_empty() => {
+                    b.active_wave.is_some_and(|aw| waves.contains(&aw))
+                }
+                _ => true,
+            };
             (
                 b.abilities[i],
                 b.thresholds.get(i).copied().unwrap_or(0),
                 b.chances.get(i).copied().unwrap_or(100),
+                wave_ok,
             )
         };
-        if !threshold_allows(threshold, hp, max_hp) {
+        if !wave_ok || chance == 0 {
+            continue;
+        }
+        let Some((heal_range, is_friendly_heal)) = w.ability(a).map(|def| {
+            (
+                if def.range > 0 { def.range } else { reach },
+                def.target_rule == crate::TargetRule::Friendly && def.heal.is_some(),
+            )
+        }) else {
+            continue;
+        };
+        if !is_friendly_heal {
+            continue;
+        }
+        let heal_range_sq = i64::from(heal_range).pow(2);
+        let eff_thresh = if threshold == 0 { 80 } else { threshold };
+        let ally = w
+            .units
+            .iter()
+            .filter(|u| {
+                u.alive()
+                    && u.alignment == alignment
+                    && u.hp < u.max_hp
+                    && dist2(position, u.position) <= heal_range_sq
+                    && threshold_allows(eff_thresh, u.hp, u.max_hp)
+            })
+            .min_by_key(|u| (u.hp * 1_000 / u.max_hp.max(1), u.id))
+            .map(|u| u.id);
+        if let Some(ally_id) = ally
+            && w.check(id, a, Some(ally_id)).is_ok()
+        {
+            let _ = w.use_ability(id, a, Aim::Target(ally_id));
+            return;
+        }
+    }
+
+    let (target_hp, target_max_hp) = w.unit(t).map_or((0, 0), |u| (u.hp, u.max_hp));
+    let mut best_tier: Option<i64> = None;
+    let mut tier_candidates: Vec<(AbilityId, u32)> = Vec::new();
+    for i in 0..ability_count {
+        let (a, priority, threshold, target_thresh, chance, wave_ok) = {
+            let b = w.units[idx].brain.as_ref().unwrap();
+            let wave_ok = match b.attack_waves.get(i) {
+                Some(waves) if !waves.is_empty() => {
+                    b.active_wave.is_some_and(|aw| waves.contains(&aw))
+                }
+                _ => true,
+            };
+            (
+                b.abilities[i],
+                b.priorities.get(i).copied().unwrap_or(0),
+                b.thresholds.get(i).copied().unwrap_or(0),
+                b.target_thresholds.get(i).copied().unwrap_or(false),
+                b.chances.get(i).copied().unwrap_or(100),
+                wave_ok,
+            )
+        };
+        if !wave_ok || chance == 0 {
+            continue;
+        }
+        let (chk_hp, chk_max) = if target_thresh {
+            (target_hp, target_max_hp)
+        } else {
+            (hp, max_hp)
+        };
+        if !threshold_allows(threshold, chk_hp, chk_max) {
             continue;
         }
         if w.check(id, a, Some(t)).is_ok() {
-            // A chance-gated special is rolled each time it could be used;
-            // when the roll fails, the next ability in line gets its turn.
-            if chance < 100 && !w.rng.chance(chance as i32 * 10) {
-                continue;
+            match best_tier {
+                None => {
+                    best_tier = Some(priority);
+                    tier_candidates.push((a, chance));
+                }
+                Some(bp) if priority > bp => {
+                    best_tier = Some(priority);
+                    tier_candidates.clear();
+                    tier_candidates.push((a, chance));
+                }
+                Some(bp) if priority == bp => {
+                    tier_candidates.push((a, chance));
+                }
+                _ => {}
             }
-            let _ = w.use_ability(id, a, Aim::Target(t));
-            return;
         }
+    }
+    if !tier_candidates.is_empty() {
+        let picked = if tier_candidates.len() == 1 {
+            tier_candidates[0].0
+        } else {
+            let total: u64 = tier_candidates.iter().map(|&(_, w)| u64::from(w)).sum();
+            let mut roll = w.rng.next_u64() % total.max(1);
+            let mut chosen = tier_candidates[0].0;
+            for &(a, weight) in &tier_candidates {
+                let w64 = u64::from(weight);
+                if roll < w64 {
+                    chosen = a;
+                    break;
+                }
+                roll -= w64;
+            }
+            chosen
+        };
+        let _ = w.use_ability(id, picked, Aim::Target(t));
+        return;
     }
     let goal = w.unit(t).unwrap().position;
     let approach = (reach * 85 / 100).max(50);
     if dist2(position, goal) > (approach as i64).pow(2) {
-        step_toward(w, id, position, goal, speed);
+        step_toward_or_flank(w, id, position, goal, speed);
     }
 }
 
@@ -778,6 +896,34 @@ pub fn perception_aggro_cm(base_aggro: i32, facing_deg: i32, from: [i32; 3], to:
 /// that carry a threshold, not an observed rule.
 pub fn threshold_allows(threshold: u32, hp: i64, max_hp: i64) -> bool {
     threshold == 0 || max_hp <= 0 || hp * 100 <= max_hp * i64::from(threshold)
+}
+
+fn step_toward_or_flank(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed: i32) {
+    let blocked = w.sight.as_ref().is_some_and(|s| s.blocked(from, to));
+    if !blocked {
+        step_toward(w, id, from, to, speed);
+        return;
+    }
+    let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1.0 {
+        return;
+    }
+    let step = (speed as f32).min(len);
+    let base_angle = dy.atan2(dx);
+    for deg in [45.0f32, -45.0, 90.0, -90.0] {
+        let rad = base_angle + deg.to_radians();
+        let cand = [
+            from[0] + (rad.cos() * step).round() as i32,
+            from[1] + (rad.sin() * step).round() as i32,
+            from[2],
+        ];
+        if !w.sight.as_ref().is_some_and(|s| s.blocked(from, cand)) {
+            step_toward(w, id, from, cand, speed);
+            return;
+        }
+    }
+    step_toward(w, id, from, to, speed);
 }
 
 fn step_toward(w: &mut World, id: EntityId, from: [i32; 3], to: [i32; 3], speed: i32) {
@@ -1049,5 +1195,125 @@ mod tests {
         w.units = vec![player, foe];
         w.step(&[]);
         assert_eq!(w.unit(EntityId(2)).unwrap().target, None);
+    }
+
+    #[test]
+    fn npc_weighted_ability_selection_and_attack_waves() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let a1 = ability("t.heavy");
+        let a2 = ability("t.light");
+        let a3 = ability("t.wave");
+        w.abilities.push(AbilityDef::instant(a1, 100, 1_000));
+        w.abilities.push(AbilityDef::instant(a2, 100, 1_000));
+        w.abilities.push(AbilityDef::instant(a3, 100, 1_000));
+
+        let player = Unit::new(EntityId(1), 100_000, [0, 300, 0], false);
+        let mut foe = Unit::new(EntityId(2), 100_000, [0, 0, 0], true);
+        let mut b = Brain::swtor([0, 0, 0], vec![a1, a2, a3], 1_000, 1_000, None);
+        b.chances = vec![200, 50, 250];
+        b.priorities = vec![0, 0, 1];
+        b.attack_waves = vec![vec![], vec![], vec![2]];
+        b.pull_delay_ms = 0;
+        foe.brain = Some(b);
+        w.units = vec![player, foe];
+
+        let mut c1 = 0;
+        let mut c2 = 0;
+        let mut c3 = 0;
+        for _ in 0..6_000 {
+            w.step(&[]);
+            for e in &w.events {
+                if let Event::Used { by, ability, .. } = *e
+                    && by == EntityId(2)
+                {
+                    if ability == a1 {
+                        c1 += 1;
+                    } else if ability == a2 {
+                        c2 += 1;
+                    } else if ability == a3 {
+                        c3 += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(c3, 0, "wave-2 ability stays locked when active_wave is None");
+        assert!(c1 > c2 && c2 > 0, "weighted selection favors 200 over 50 (c1={c1}, c2={c2})");
+
+        // Enable wave 2: higher-priority a3 now fires exclusively.
+        w.units[1].brain.as_mut().unwrap().active_wave = Some(2);
+        let mut wave_hits = 0;
+        for _ in 0..65 {
+            w.step(&[]);
+            if w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == a3)) {
+                wave_hits += 1;
+            }
+        }
+        assert!(wave_hits > 0);
+    }
+
+    #[test]
+    fn npc_execute_checks_target_hp_and_healer_heals_ally() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Heal, TargetRule, Unit, World};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let exec = ability("t.exec");
+        let basic = ability("t.basic");
+        let heal = ability("t.ally_heal");
+        w.abilities.push(AbilityDef::instant(exec, 500, 1_000));
+        w.abilities.push(AbilityDef::instant(basic, 100, 1_000));
+        let mut hdef = AbilityDef::instant(heal, 0, 2_000);
+        hdef.target_rule = TargetRule::Friendly;
+        hdef.heal = Some(Heal {
+            coefficient: 0.0,
+            standard_health: 20_000.0,
+            share: (0.1, 0.1),
+        });
+        w.abilities.push(hdef);
+
+        let mut player = Unit::new(EntityId(1), 100_000, [0, 300, 0], false);
+        player.hp = 100_000;
+        let mut dps_foe = Unit::new(EntityId(2), 100_000, [0, 0, 0], true);
+        let mut b = Brain::swtor([0, 0, 0], vec![exec, basic], 1_000, 1_000, None);
+        b.thresholds = vec![30, 0];
+        b.target_thresholds = vec![true, false];
+        b.priorities = vec![1, 0];
+        b.pull_delay_ms = 0;
+        dps_foe.brain = Some(b);
+
+        let mut wounded_ally = Unit::new(EntityId(3), 10_000, [100, 0, 0], true);
+        wounded_ally.hp = 3_000;
+        let mut healer_foe = Unit::new(EntityId(4), 10_000, [200, 0, 0], true);
+        let mut hb = Brain::swtor([200, 0, 0], vec![heal, basic], 1_000, 1_000, None);
+        hb.pull_delay_ms = 0;
+        healer_foe.brain = Some(hb);
+
+        w.units = vec![player, dps_foe, wounded_ally, healer_foe];
+        w.step(&[]);
+        assert!(
+            w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == basic)),
+            "execute waits while target is at 100% HP"
+        );
+        assert!(
+            w.events.iter().any(|e| matches!(e, Event::Healed { by, on, .. } if *by == EntityId(4) && *on == EntityId(3))),
+            "healer NPC heals wounded allied NPC"
+        );
+
+        // Drop player to 20% HP and advance past GCD: execute now fires.
+        w.units[0].hp = 20_000;
+        for _ in 0..65 {
+            w.step(&[]);
+            if w.events.iter().any(|e| matches!(e, Event::Used { by, ability, .. } if *by == EntityId(2) && *ability == exec)) {
+                return;
+            }
+        }
+        panic!("expected execute ability to fire once target dropped to 20% HP");
     }
 }

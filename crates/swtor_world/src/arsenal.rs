@@ -560,12 +560,19 @@ pub struct Kit {
     /// The talents it has at its level (`tal.…`), with the level each
     /// comes at.
     pub talents: Vec<(String, i64)>,
-    /// For an enemy: each bar ability's chance to be used, in percent, in
+    /// For an enemy: each bar ability's selection weight (`1..=250`), in
     /// bar order.
     pub chances: Vec<u32>,
+    /// For an enemy: each bar ability's priority tier, in bar order.
+    pub priorities: Vec<i64>,
     /// For an enemy: the health percentage each bar ability waits for, in
     /// bar order. 0 means the ability has no threshold.
     pub thresholds: Vec<u32>,
+    /// For an enemy: whether `thresholds[i]` applies to the target's HP
+    /// (`true` for execute strikes) rather than the caster's HP.
+    pub target_thresholds: Vec<bool>,
+    /// For an enemy: attack waves during which each ability is active.
+    pub attack_waves: Vec<Vec<i64>>,
     /// What could not be built, with the reason.
     pub problems: Vec<String>,
     /// For a player: the weapon they strike with ([`player_weapon`]), whose
@@ -1294,6 +1301,27 @@ pub fn npc_health(
     practice.health_at(npc_base_health(tables, keys, practice, level), rank)
 }
 
+/// Flashpoint / encounter difficulty mode for dynamic NPC HP scaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DifficultyMode {
+    #[default]
+    OpenWorld,
+    Story,
+    Veteran,
+    Master,
+}
+
+/// Percentage HP multiplier applied for `toughness` under `mode`.
+pub fn difficulty_hp_scale(toughness: i64, mode: DifficultyMode) -> i64 {
+    match mode {
+        DifficultyMode::OpenWorld | DifficultyMode::Veteran => 100,
+        DifficultyMode::Story if toughness >= 6 => 25,
+        DifficultyMode::Story => 100,
+        DifficultyMode::Master if toughness >= 6 => 150,
+        DifficultyMode::Master => 125,
+    }
+}
+
 /// Percentage HP multiplier applied in solo Story Mode flashpoints (`100`
 /// means unscaled open-world or group HP).
 ///
@@ -1303,10 +1331,12 @@ pub fn npc_health(
 /// flashpoints scale down from raw 4-player group toughness (`40x` standard
 /// HP) to `25%` (`10x` standard HP) so a solo character can clear them.
 pub fn story_mode_hp_scale(toughness: i64, solo_flashpoint: bool) -> i64 {
-    if !solo_flashpoint || toughness < 6 {
-        return 100;
-    }
-    25
+    let mode = if solo_flashpoint {
+        DifficultyMode::Story
+    } else {
+        DifficultyMode::OpenWorld
+    };
+    difficulty_hp_scale(toughness, mode)
 }
 
 /// Applies [`story_mode_hp_scale`] to `max_hp` (in centi-points), keeping
@@ -1374,19 +1404,22 @@ pub fn npc_fight(
             .into_iter()
             .map(|(id, why)| format!("{name}: {id:016x}: {why}")),
     );
-    // Highest priority first. Within one priority the chance-gated
-    // specials come before the sure ones, so the basic attack (100%) never
-    // starves them (swtor-dx12-emu's `CachedPopulation.rotation`).
-    read.sort_by_key(|(a, e)| (-e.priority.unwrap_or(0), e.chance_percent(), a.name.clone()));
-    for (a, entry) in read
-        .iter()
-        .filter(|(a, _)| loadout::strikes(a) || (self_help(a) && !a.numbers.passive))
-    {
+    // Highest priority first. Within one priority the lower-weight specials
+    // come before the 100+ weight ones, so the basic attack never starves them.
+    read.sort_by_key(|(a, e)| (-e.priority.unwrap_or(0), e.chance_weight(), a.name.clone()));
+    let npc_toughness = record.toughness.unwrap_or(3);
+    for (a, entry) in read.iter().filter(|(a, entry)| {
+        (loadout::strikes(a) || (self_help(a) && !a.numbers.passive))
+            && entry
+                .required_toughness
+                .is_none_or(|req| npc_toughness >= req)
+    }) {
         match build(a, tables, keys, caster, a.meta.interrupts) {
             Ok(mut def) => {
                 scale_damage(&mut def, practice.npc_damage_percent);
                 out.bar.push(def.id);
-                out.chances.push(entry.chance_percent());
+                out.chances.push(entry.chance_weight());
+                out.priorities.push(entry.priority.unwrap_or(0));
                 // A guard or a heal with no threshold of its own waits until
                 // the enemy is hurt, so it is not spent at the pull.
                 let threshold = match threshold_of(entry) {
@@ -1394,6 +1427,10 @@ pub fn npc_fight(
                     t => t,
                 };
                 out.thresholds.push(threshold);
+                out.target_thresholds
+                    .push(loadout::strikes(a) && !self_help(a) && threshold > 0);
+                out.attack_waves
+                    .push(entry.active_during_attack_waves.clone());
                 if let Some(r) = &a.name_ref {
                     out.name_refs.push((def.id, r.clone()));
                 }
@@ -1414,7 +1451,10 @@ pub fn npc_fight(
     // its chance-gated specials. The Foundry trooper's only attack, Rifle
     // Shot, has a 10% chance.
     let sure = read.iter().any(|(a, e)| {
-        loadout::strikes(a) && e.priority.unwrap_or(0) == 0 && e.chance_percent() == 100
+        loadout::strikes(a)
+            && e.priority.unwrap_or(0) == 0
+            && e.chance_weight() >= 100
+            && e.required_toughness.is_none_or(|req| npc_toughness >= req)
     });
     if !sure {
         let basic = if name.contains("ranged") {
@@ -1431,7 +1471,10 @@ pub fn npc_fight(
                 scale_damage(&mut def, practice.npc_damage_percent);
                 out.bar.push(def.id);
                 out.chances.push(100);
+                out.priorities.push(0);
                 out.thresholds.push(0);
+                out.target_thresholds.push(false);
+                out.attack_waves.push(vec![]);
                 out.abilities.push((def, basic.to_string()));
             }
             Err(error) => out.problems.push(format!("{basic}: {error}")),
