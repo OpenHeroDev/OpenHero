@@ -1660,9 +1660,10 @@ impl Driven {
         self.prev_phase = phase;
     }
 
-    /// Whether any driver layer (stance fade, overlay, turn, full-body, or
-    /// upper-body) is currently active on this body. When false, idle bodies
-    /// can share the global posed cache instead of posing into per-body scratch.
+    /// Whether any driver layer (stance fade, overlay, turn, full-body,
+    /// upper-body, ragdoll, aim pitch, or combat facial expression) is
+    /// currently active on this body. When false, idle bodies can share the
+    /// global posed cache instead of posing into per-body scratch.
     pub fn has_active_layers(&self) -> bool {
         self.fade.is_some()
             || self.overlay.is_some()
@@ -1671,6 +1672,9 @@ impl Driven {
                     || p.full_prev.is_some()
                     || p.full.is_some()
                     || p.upper.is_some()
+                    || p.ragdoll.is_some()
+                    || p.ik.aim_pitch.abs() > 1e-4
+                    || p.facial.intensity > 1e-3
             })
     }
 

@@ -12374,4 +12374,67 @@ mod m1_tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn death_without_clip_activates_driven_layers() {
+        use swtor_world::clipset::Weapon;
+        use swtor_world::driver::{Motion, Request, Sets};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openhero_oh12_death_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
+
+        let skel = make_test_skeleton();
+        let set = make_test_animation_set(skel);
+        let mut bank = driven::ClipBank::default();
+        let mut drv = driven::Driven::new_for_test(&set, Weapon::Saber, 1);
+
+        let empty_sets = Sets::default();
+        let none = |_: &str| None;
+        drv.driver.request(
+            Request::Die {
+                on_back: true,
+                clip: None,
+            },
+            &empty_sets,
+            &none,
+        );
+        let _ = drv.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set);
+        assert!(
+            drv.has_active_layers(),
+            "body with no death clip must still activate driven pose path for ragdoll"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn idle_fighter_with_facial_expression_activates_driven_layers() {
+        use swtor_world::clipset::Weapon;
+        use swtor_world::driver::Motion;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openhero_oh12_facial_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
+
+        let skel = make_test_skeleton();
+        let set = make_test_animation_set(skel);
+        let mut bank = driven::ClipBank::default();
+        let mut drv = driven::Driven::new_for_test(&set, Weapon::Rifle, 2);
+
+        drv.driver.trigger_hit_flinch(0.5);
+        let _ = drv.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set);
+        assert!(
+            drv.has_active_layers(),
+            "idle fighter with facial expression must activate driven pose path"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
