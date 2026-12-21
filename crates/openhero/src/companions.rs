@@ -1,0 +1,213 @@
+//! Companion entity spawn, kit/stat wiring, and `sim::Unit` sync for the viewer.
+
+use crate::armory::Armory;
+use crate::{Game, PLAYER, SharedCatalog, SharedInstall, TestBodyBuilder, Walk, bevy_to_area, spawner, to_bevy};
+use bevy::prelude::*;
+use play::EntityId;
+use sim::Alignment;
+use sim::ai::{CompanionBrain, CompanionStance};
+use sim::companion_ai::trailing_spot;
+use sim::companions::CompanionRole;
+use std::path::Path;
+use swtor_world::companions::{
+    AffectionRankThreshold, CompanionScaling, KitRole, build_kit_abilities, rank_for_affection,
+    read_affection_rank_map, resolve_kit_for_install,
+};
+
+/// Tracks the currently spawned companion unit and Bevy entity in the viewer.
+#[derive(Resource, Default)]
+pub(crate) struct ActiveCompanion {
+    pub spec_id: Option<u64>,
+    pub unit_id: Option<EntityId>,
+    pub entity: Option<Entity>,
+    pub role: CompanionRole,
+    pub stance: CompanionStance,
+    pub roster: Option<swtor_world::companions::Roster>,
+    pub rank_map: Vec<AffectionRankThreshold>,
+    pub scaling: Option<CompanionScaling>,
+}
+
+/// Synchronizes `game.world.companions().summoned()` with a live `sim::Unit`,
+/// `FoeWalk` capsule, and dressed Bevy entity.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_summoned_companion(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    mut walk: ResMut<Walk>,
+    mut active: ResMut<ActiveCompanion>,
+    shared_install: Option<Res<SharedInstall>>,
+    shared_catalog: Option<Res<SharedCatalog>>,
+    armory: Option<Res<Armory>>,
+    mut builder: Option<ResMut<TestBodyBuilder>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let summoned = game.world.companions().summoned().cloned();
+    let Some(state) = summoned else {
+        despawn_active(&mut commands, &mut game, &mut walk, &mut active);
+        return;
+    };
+
+    // If already spawned for this spec and role, just keep stance synced.
+    if active.spec_id == Some(state.spec_id) && active.role == state.role {
+        if let Some(uid) = active.unit_id
+            && let Some(u) = game.world.units.iter_mut().find(|u| u.id == uid)
+            && let Some(cb) = &mut u.companion_brain
+        {
+            cb.stance = active.stance;
+        }
+        return;
+    }
+
+    despawn_active(&mut commands, &mut game, &mut walk, &mut active);
+
+    let (Some(install_res), Some(catalog_res)) = (shared_install.as_deref(), shared_catalog.as_deref()) else {
+        return;
+    };
+    let install = &install_res.0;
+    let catalog = &catalog_res.0;
+
+    if active.roster.is_none() {
+        active.roster = Some(swtor_world::companions::read(install, catalog, "en-us"));
+        let source = swtor_world::catalog::InstallSource { catalog, install };
+        if let Ok(map) = read_affection_rank_map(&source) {
+            active.rank_map = map;
+        }
+        active.scaling = Some(CompanionScaling::load(Path::new("data/combat/companions.txt")));
+    }
+
+    let Some(comp) = active
+        .roster
+        .as_ref()
+        .and_then(|r| r.companions.iter().find(|c| c.spec == state.spec_id))
+        .cloned()
+    else {
+        return;
+    };
+
+    let rank = rank_for_affection(&active.rank_map, state.influence);
+    let scaling = active.scaling.as_ref().cloned().unwrap_or_default();
+    let kit_role = KitRole::from(state.role);
+    let level = game.player_level.max(1);
+    let stats = scaling.stats_for(kit_role, comp.stat_pkg_for(kit_role), level, rank);
+
+    let mut ability_ids = Vec::new();
+    let mut chances = Vec::new();
+    let mut priorities = Vec::new();
+    let mut thresholds = Vec::new();
+    let mut target_thresholds = Vec::new();
+    let mut reach = 400;
+
+    if let (Some(arm), Some(kit)) = (
+        armory.as_deref(),
+        resolve_kit_for_install(install, catalog, &comp, kit_role, None),
+    ) {
+        let built = build_kit_abilities(&kit, &arm.tables, &arm.keys, level, &stats);
+        for (def, entry) in built {
+            if def.range > reach {
+                reach = def.range;
+            }
+            let id = def.id;
+            if game.world.ability(id).is_none() {
+                game.world.abilities.push(def);
+            }
+            ability_ids.push(id);
+            chances.push(entry.chance_weight());
+            priorities.push(entry.priority.unwrap_or(0));
+            let thresh = match entry.health_threshold {
+                Some(t) if (1..=100).contains(&t) => t as u32,
+                _ => 0,
+            };
+            thresholds.push(thresh);
+            target_thresholds.push(thresh > 0 && state.role != CompanionRole::Heal);
+        }
+    }
+
+    let (player_pos, player_facing) = game
+        .world
+        .unit(PLAYER)
+        .map_or(([0, 0, 0], 0), |p| (p.position, p.facing_deg));
+    let spawn_pos = trailing_spot(player_pos, player_facing, 250);
+
+    let id = spawner::free_id(&game.world);
+    let mut unit = sim::Unit::new(id, stats.max_hp, spawn_pos, false);
+    unit.alignment = Alignment::Player;
+    unit.level = level;
+    unit.toughness = 8;
+    unit.master = Some(PLAYER);
+    unit.speed = 18;
+    unit.stats.defence = stats.defense_per_mille;
+    unit.stats.armour = stats.armor_per_mille;
+    let mut cb = CompanionBrain::new(PLAYER, state.role, ability_ids, reach);
+    cb.stance = active.stance;
+    cb.chances = chances;
+    cb.priorities = priorities;
+    cb.thresholds = thresholds;
+    cb.target_thresholds = target_thresholds;
+    unit.companion_brain = Some(cb);
+
+    game.world.units.push(unit);
+    if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        p.companion = Some(id);
+    }
+
+    walk.foes.insert(
+        id,
+        viewer::FoeWalk {
+            motion: viewer::collision::Motion {
+                feet: bevy_to_area(to_bevy(spawn_pos)),
+                ..Default::default()
+            },
+            moving: false,
+            ..Default::default()
+        },
+    );
+
+    let entity = builder.as_deref_mut().and_then(|b| {
+        viewer::appearance::appearance_for_record(install, &b.catalog, &comp.record)
+            .ok()
+            .and_then(|appearance| {
+                viewer_bodies::dress_unit(
+                    &mut commands,
+                    &mut game,
+                    install,
+                    &b.catalog,
+                    &mut b.sets,
+                    &mut b.clip_names,
+                    &mut b.library,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &comp.record,
+                    &appearance,
+                    id,
+                )
+            })
+    });
+
+    active.spec_id = Some(state.spec_id);
+    active.unit_id = Some(id);
+    active.entity = entity;
+    active.role = state.role;
+}
+
+fn despawn_active(
+    commands: &mut Commands,
+    game: &mut Game,
+    walk: &mut Walk,
+    active: &mut ActiveCompanion,
+) {
+    if let Some(uid) = active.unit_id.take() {
+        game.world.units.retain(|u| u.id != uid);
+        game.world.auras.retain(|a| a.target != uid && a.source != uid);
+        walk.foes.remove(&uid);
+    }
+    if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        p.companion = None;
+    }
+    if let Some(ent) = active.entity.take() {
+        commands.entity(ent).despawn();
+    }
+    active.spec_id = None;
+}

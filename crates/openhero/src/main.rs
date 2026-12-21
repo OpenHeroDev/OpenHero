@@ -126,6 +126,7 @@ mod hydra_runner;
 mod armory;
 #[cfg(feature = "flash_hud")]
 mod ccs;
+mod companions;
 #[cfg(feature = "flash_hud")]
 mod charselect;
 mod combat_input;
@@ -424,6 +425,7 @@ fn main() {
     .add_systems(Startup, creator::ask_at_start)
     .init_resource::<Walk>()
     .init_resource::<area_switch::AreaGeneration>()
+    .init_resource::<companions::ActiveCompanion>()
     .init_resource::<QuestIndex>()
     .init_resource::<story::StoryIndex>()
     .init_resource::<mission_markers::MissionMarkers>()
@@ -596,6 +598,7 @@ fn main() {
             track_npc_rooms.after(assign_npc_room_lighting),
             armory::wake_mission_targets,
             armory::arm_area_enemies,
+            companions::sync_summoned_companion,
             combat_input::mission_objects_usable,
             combat_input::hide_destroyed,
         )

@@ -1,0 +1,33 @@
+# Companion base stats, level scaling, and influence rank scaling.
+#
+# Each line is `<name> <value>`. A line that starts with `#` is a comment.
+# The two shared stat package ids in `chrCompanionInfo_Prototype` are
+# `7574066a18e88a66` (tank) and `0c110bf7d7500853` (damage and heal).
+
+# Role base health at level 1 and per-level health gain (in whole HP).
+tank_base_health 300
+tank_health_per_level 650
+tank_damage_pct 85
+tank_healing_pct 50
+tank_defense_per_mille 150
+tank_armor_per_mille 300
+
+dps_base_health 220
+dps_health_per_level 480
+dps_damage_pct 115
+dps_healing_pct 50
+dps_defense_per_mille 50
+dps_armor_per_mille 150
+
+heal_base_health 220
+heal_health_per_level 480
+heal_damage_pct 75
+heal_healing_pct 120
+heal_defense_per_mille 50
+heal_armor_per_mille 150
+
+# Influence rank scaling (rank 1 is the baseline; each rank above 1 adds these).
+influence_health_per_rank_per_mille 15
+influence_damage_per_rank_per_mille 15
+influence_healing_per_rank_per_mille 15
+influence_presence_per_rank 10
