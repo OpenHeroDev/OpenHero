@@ -123,12 +123,18 @@ pub(crate) fn sync_upscaler(
         ),
         With<MainCamera>,
     >,
+    mut last: Local<Option<(Graphics, bool)>>,
 ) {
     if !game.is_changed() && added_cameras.is_empty() {
         return;
     }
     let g = game.menu.gameplay.graphics;
-    let upscaler = effective_upscaler(g, viewer::fsr::dlss_available());
+    let dlss_ok = viewer::fsr::dlss_available();
+    if added_cameras.is_empty() && *last == Some((g, dlss_ok)) {
+        return;
+    }
+    *last = Some((g, dlss_ok));
+    let upscaler = effective_upscaler(g, dlss_ok);
     let sharpness = g.upscale_sharpness();
     for (camera, fsr, cas, bias, dlss) in &cameras {
         let mut entity = commands.entity(camera);
@@ -240,11 +246,17 @@ pub(crate) fn sync_graphics(
     mut colorblind: ResMut<ColorblindSettings>,
     added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<(Entity, Option<&Smaa>), With<MainCamera>>,
+    mut last: Local<Option<(Graphics, bool)>>,
 ) {
     if !game.is_changed() && added_cameras.is_empty() {
         return;
     }
     let g = game.menu.gameplay.graphics;
+    let dlss_ok = viewer::fsr::dlss_available();
+    if added_cameras.is_empty() && *last == Some((g, dlss_ok)) {
+        return;
+    }
+    *last = Some((g, dlss_ok));
 
     viewer::set_draw_distance_setting(g.view_distance_metres());
     viewer::set_anisotropy_cap(g.max_anisotropy());
