@@ -26,6 +26,7 @@ pub mod ai;
 pub mod aura;
 pub mod autopilot;
 pub mod combat_log;
+pub mod companion_ai;
 pub mod companions;
 pub mod consumables;
 pub mod defeat;
@@ -849,6 +850,8 @@ pub struct Unit {
     pub leaping: Option<Leap>,
     /// How an enemy decides what to do (`ai`); `None` for players.
     pub brain: Option<ai::Brain>,
+    /// How a summoned companion decides what to do (`companion_ai`).
+    pub companion_brain: Option<ai::CompanionBrain>,
     /// Accuracy, defence, criticals, shields, armour (`resolve`).
     pub stats: Stats,
     /// When true, the unit cannot lose health or die from incoming hits.
@@ -958,6 +961,7 @@ impl Unit {
             knocked_down_until: 0,
             leaping: None,
             brain: None,
+            companion_brain: None,
             stats: if hostile {
                 Stats::STANDARD_ENEMY
             } else {

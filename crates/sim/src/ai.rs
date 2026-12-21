@@ -24,7 +24,9 @@ const NPC_AVOID_CM: i32 = 160;
 /// Minimum gap between two SWTOR enemies firing on the same target.
 const PEER_ATTACK_SPACING_MS: Ms = 250;
 /// Interval between line-of-sight and flank raycasts per engaged NPC (4 Hz).
-const LOS_CACHE_MS: Ms = 250;
+pub(crate) const LOS_CACHE_MS: Ms = 250;
+
+pub use crate::companion_ai::{CompanionBrain, CompanionStance};
 
 /// Returns SWTOR's threat switch / taunt percentage (`110` within 4.0 m, `130` beyond).
 pub fn threat_switch_pct(dist2_cm: i64) -> i64 {
@@ -438,6 +440,8 @@ pub fn act(w: &mut World) {
     for idx in 0..count {
         if w.units[idx].brain.is_some() {
             turn(w, idx, has_grid.then_some(&grid));
+        } else if w.units[idx].companion_brain.is_some() {
+            crate::companion_ai::turn(w, idx, has_grid.then_some(&grid));
         }
     }
     w.scratch.aggro_grid = grid;
@@ -1023,7 +1027,7 @@ pub fn threshold_allows(threshold: u32, hp: i64, max_hp: i64) -> bool {
     threshold == 0 || max_hp <= 0 || hp * 100 <= max_hp * i64::from(threshold)
 }
 
-fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
+pub(crate) fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
     let (dx, dy) = ((to[0] - from[0]) as f32, (to[1] - from[1]) as f32);
     let len = (dx * dx + dy * dy).sqrt();
     if len <= 1.0 {
@@ -1045,7 +1049,7 @@ fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<i16> {
     None
 }
 
-fn step_toward_or_flank(
+pub(crate) fn step_toward_or_flank(
     w: &mut World,
     grid: Option<&AggroGrid>,
     id: EntityId,
