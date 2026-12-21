@@ -53,6 +53,9 @@ pub(super) fn send(
             overlay.thread.invoke(method, args);
         }
     }
+    for cmd in crate::hydra_runner::take_gui_commands() {
+        apply_hydra_gui_command(&mut overlay, game.as_deref_mut(), cmd);
+    }
     // A key press is an event, not a state: the same press on two frames
     // in a row is two presses, so keys skip the comparison below.
     if feed.is_changed() {
@@ -813,6 +816,170 @@ fn character_cast_args(id: f64, c: &super::Cast, shown_ms: u64) -> Vec<Value> {
         Value::Number(shown_ms as f64 / 1000.0),
         Value::Bool(c.channel),
     ]
+}
+
+/// Applies a single Hydra [`crate::hydra_runner::GuiCommand`] to the Flash HUD
+/// and game log/state so every presentation command has a real runtime path.
+fn apply_hydra_gui_command(
+    overlay: &mut Overlay,
+    mut game: Option<&mut viewer::Game>,
+    cmd: crate::hydra_runner::GuiCommand,
+) {
+    use crate::hydra_runner::GuiCommand;
+    let push_banner = |overlay: &Overlay, game: &mut Option<&mut viewer::Game>, text: &str| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(g) = game.as_deref_mut() {
+            g.log.push(text.to_string());
+        }
+        for (method, args) in system_message_invokes(text) {
+            overlay.thread.invoke(method, args);
+        }
+    };
+    match cmd {
+        GuiCommand::ShowTaxiUi { target: _, arg } => {
+            let pos = game
+                .as_deref()
+                .and_then(|g| g.world.unit(viewer::PLAYER))
+                .map(|u| crate::to_bevy(u.position).to_array())
+                .unwrap_or([0.0, 0.0, 0.0]);
+            crate::taxi::use_pad(pos);
+            if let Some(g) = game.as_deref_mut() {
+                g.log.push(if arg.is_empty() {
+                    "Opened taxi map".to_string()
+                } else {
+                    format!("Opened taxi map ({arg})")
+                });
+            }
+        }
+        GuiCommand::ShowGuiDialog { dialog, .. } => {
+            overlay.thread.invoke(
+                "displayDialog",
+                vec![
+                    Value::String(dialog.clone()),
+                    Value::String("OK".to_string()),
+                ],
+            );
+            push_banner(overlay, &mut game, &dialog);
+        }
+        GuiCommand::OpenGui { gui } => {
+            let lower = gui.trim().to_ascii_lowercase();
+            let panel = match lower.as_str() {
+                s if s.contains("inventory") => Some("onChangedGuiInventoryEnabled"),
+                s if s.contains("character") => Some("onChangedCharacterSheetEnabled"),
+                s if s.contains("mission") || s.contains("quest") => {
+                    Some("onChangedMissionLogEnabled")
+                }
+                s if s.contains("codex") => Some("onChangedCodexEnabled"),
+                s if s.contains("ability") || s.contains("abilities") => {
+                    Some("onChangedAbilitiesWindowEnabled")
+                }
+                s if s.contains("map") => Some("onChangedWorldMapEnabled"),
+                s if s.contains("guild") => Some("onChangedGuildWindowEnabled"),
+                s if s.contains("legacy") => Some("onChangedLegacyWindowEnabled"),
+                s if s.contains("preferences") || s.contains("options") => {
+                    Some("onChangedPreferencesEnabled")
+                }
+                _ => None,
+            };
+            if let Some(method) = panel {
+                overlay.open_panel(method, vec![Value::Bool(true)]);
+            } else {
+                overlay
+                    .thread
+                    .invoke("openWindow", vec![Value::String(gui.clone())]);
+            }
+            if let Some(g) = game.as_deref_mut() {
+                g.log.push(format!("Opened UI window: {gui}"));
+            }
+        }
+        GuiCommand::ShowTutorial { tutorial } => {
+            overlay
+                .thread
+                .invoke("onShowTutorial", vec![Value::String(tutorial.clone())]);
+            push_banner(overlay, &mut game, &format!("Tutorial: {tutorial}"));
+        }
+        GuiCommand::ShowAbilityTutorialNotification { ability } => {
+            overlay.thread.invoke(
+                "onShowAbilityTutorialNotification",
+                vec![Value::String(ability.clone())],
+            );
+            push_banner(overlay, &mut game, &format!("New Ability: {ability}"));
+        }
+        GuiCommand::ShowCredits => {
+            overlay.thread.invoke("onShowCredits", vec![]);
+            push_banner(overlay, &mut game, "Rolling Credits");
+        }
+        GuiCommand::ShowGuiInfoPopup { popup } => {
+            overlay
+                .thread
+                .invoke("displayInfoPopup", vec![Value::String(popup.clone())]);
+            push_banner(overlay, &mut game, &popup);
+        }
+        GuiCommand::SetGameOption { option } => {
+            info!("hydra_gui: Set Game Option: {option}");
+            if let Some(g) = game.as_deref_mut() {
+                g.log.push(format!("Game option updated: {option}"));
+            }
+        }
+        GuiCommand::DebugBroadcastString { message } => {
+            let line = format!("[Hydra Debug]: {message}");
+            overlay.thread.invoke(
+                "addChatMessage",
+                vec![
+                    Value::Number(0.0),
+                    Value::Number(f64::from(SYSTEM_MESSAGE_COLOR)),
+                    Value::String(line.clone()),
+                ],
+            );
+            if let Some(g) = game.as_deref_mut() {
+                g.log.push(line);
+            }
+        }
+        GuiCommand::BroadcastStringFromPlayer { message } => {
+            push_banner(overlay, &mut game, &message);
+        }
+        GuiCommand::DiscoverBindpoint { bindpoint } => {
+            push_banner(
+                overlay,
+                &mut game,
+                &format!("Quick Travel Bindpoint Discovered: {bindpoint}"),
+            );
+        }
+        GuiCommand::UnlockTaxiDestination { terminal } => {
+            push_banner(
+                overlay,
+                &mut game,
+                &format!("Taxi Destination Unlocked: {terminal}"),
+            );
+        }
+        GuiCommand::SetAreaExplored { area, explored } => {
+            let verb = if explored { "Explored" } else { "Unexplored" };
+            push_banner(overlay, &mut game, &format!("Map Area {verb}: {area}"));
+        }
+        GuiCommand::ForbidQuickTravel { forbid } => {
+            if let Some(g) = game.as_deref_mut() {
+                g.log.push(if forbid {
+                    "Quick Travel is now restricted in this area.".to_string()
+                } else {
+                    "Quick Travel is now available.".to_string()
+                });
+            }
+        }
+        GuiCommand::GrantCodex { codex } => {
+            overlay
+                .thread
+                .invoke("onCodexEntryUnlocked", vec![Value::String(codex.clone())]);
+            push_banner(overlay, &mut game, &format!("Codex Entry Unlocked: {codex}"));
+        }
+        GuiCommand::GrantTitle { title } => {
+            overlay
+                .thread
+                .invoke("onTitleGranted", vec![Value::String(title.clone())]);
+            push_banner(overlay, &mut game, &format!("Title Granted: {title}"));
+        }
+    }
 }
 
 /// Builds the Flash HUD invokes for a Hydra `Broadcast String` alert:

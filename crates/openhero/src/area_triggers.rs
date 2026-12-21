@@ -50,6 +50,20 @@ pub(crate) struct Triggers {
     volumes: Vec<(Trigger, Script)>,
     /// The volumes the player stands in.
     inside: HashSet<usize>,
+    /// Previous player position (metres, Bevy space) for segment-sweep tests.
+    prev_player_pos: Option<[f32; 3]>,
+    /// Volumes each NPC currently stands in (keyed by NPC record/name).
+    npc_inside: HashMap<String, HashSet<usize>>,
+    /// Previous NPC positions for segment-sweep tests.
+    prev_npc_pos: HashMap<String, [f32; 3]>,
+    /// Cooldown deadlines (elapsed area seconds) keyed by `(volume_idx, event_name, scope_key)`.
+    cooldowns: HashMap<(usize, String, String), f32>,
+    /// Elapsed seconds in the current area for trigger cooldowns and heartbeats.
+    area_clock: f32,
+    /// Accumulated seconds toward the next 1.0 s heartbeat tick (cadence explicitly inferred per HYDRA-PARITY-SPEC §8).
+    heartbeat_accum: f32,
+    /// Whether `On Phase Needs Continue` has fired for the current area.
+    phase_continue_fired: bool,
     /// Cross-area phase gateway volumes and their destinations.
     gateways: Vec<PhaseGateway>,
     /// The gateway volumes the player stands in.
@@ -73,10 +87,55 @@ pub(crate) struct Triggers {
     spun: HashSet<String>,
 }
 
+/// Bounded heartbeat cadence in seconds for `On Heartbeat` and
+/// `On GlobalHeartbeat` (explicitly inferred per `docs/HYDRA-PARITY-SPEC.md` §8).
+const HEARTBEAT_INTERVAL_S: f32 = 1.0;
+
 fn script_has_trigger_actions(script: &Script) -> bool {
-    ["On Enter", "On Exit", "On Spinup"]
-        .iter()
-        .any(|ev| script.event_named(ev).is_some_and(|e| !e.actions.is_empty()))
+    [
+        "On Enter",
+        "On Exit",
+        "On Spinup",
+        "On Heartbeat",
+        "On GlobalHeartbeat",
+        "On Phase Needs Continue",
+    ]
+    .iter()
+    .any(|ev| script.event_named(ev).is_some_and(|e| !e.actions.is_empty()))
+}
+
+/// Checks and records `hydTriggerBlock` cooldown for `(volume_idx, event_name, actor)`.
+/// Returns `true` when the trigger is ready to fire.
+fn trigger_ready_and_arm(
+    cooldowns: &mut HashMap<(usize, String, String), f32>,
+    volume_idx: usize,
+    event: &hydra::Event,
+    actor: &str,
+    now: f32,
+) -> bool {
+    let Some(tb) = event.trigger.as_ref() else {
+        return true;
+    };
+    if !tb.reactivate_after_timer || tb.reactivate_time <= 0.0 {
+        return true;
+    }
+    let scope_key = match tb.deactivate_for {
+        hydra::DeactivateFor::Instigator => actor.to_ascii_lowercase(),
+        hydra::DeactivateFor::Group => "group".to_string(),
+        hydra::DeactivateFor::Everyone | hydra::DeactivateFor::Uninitialized | hydra::DeactivateFor::Other(_) => {
+            if tb.deactivate_for_instigator_only {
+                actor.to_ascii_lowercase()
+            } else {
+                "everyone".to_string()
+            }
+        }
+    };
+    let key = (volume_idx, event.name.to_ascii_lowercase(), scope_key);
+    if cooldowns.get(&key).is_some_and(|&deadline| now < deadline) {
+        return false;
+    }
+    cooldowns.insert(key, now + tb.reactivate_time);
+    true
 }
 
 fn is_conversation_action(a: &hydra::Action) -> bool {
@@ -221,6 +280,7 @@ fn step_phase_gateways(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk_into_triggers(
     mut commands: Commands,
+    time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut game: ResMut<Game>,
@@ -231,6 +291,7 @@ pub(crate) fn walk_into_triggers(
     mut state: Local<Triggers>,
     mut frame: Local<u32>,
 ) {
+    state.area_clock += time.delta_secs().clamp(0.0, 0.25);
     *frame = frame.wrapping_add(1);
     if *frame % 6 != 0 || game.talk.is_some() || game.menu.open {
         return;
@@ -333,73 +394,328 @@ pub(crate) fn walk_into_triggers(
         }
     }
     // What a volume or a stand-in place did: the variable it set and the
-    // conversations it plays.
+    // conversations it plays. Uses oriented-box `contains` plus segment-sweep
+    // `intersects_segment` so fast movement cannot skip thin volumes.
     let republic = crate::elevators::player_is_republic();
+    let prev_me = state.prev_player_pos.unwrap_or(me);
+    state.prev_player_pos = Some(me);
+    let now = state.area_clock;
     let mut fire: Vec<(String, String, Vec<String>)> = vec![];
     let mut scenes: Vec<String> = vec![];
     let mut now_inside = HashSet::new();
-    for (i, (volume, script)) in state.volumes.iter().enumerate() {
-        if !volume.contains(me) {
-            continue;
-        }
-        now_inside.insert(i);
-        if state.inside.contains(&i) {
-            continue;
-        }
-        let outcome = evaluate_volume_event(
-            script,
-            "On Enter",
-            &game.world.quests,
-            missions,
-            republic,
-            game.talk.is_some() || !scenes.is_empty(),
-        );
-        if !outcome.enqueue_actions.is_empty() {
-            crate::hydra_runner::enqueue(
-                &script.name,
-                outcome.enqueue_actions,
-                &state.area,
-                false,
-            );
-        }
-        if !outcome.waited_hooks.is_empty() {
-            for (quest, variable) in outcome.waited_hooks {
-                info!(
-                    "area triggers: entered {} ({quest} {variable})",
-                    script.name
-                );
-                fire.push((quest, variable, outcome.conversations.clone()));
+    let mut pass_through: Vec<usize> = Vec::new();
+    {
+        let Triggers {
+            area,
+            volumes,
+            inside,
+            npc_inside,
+            prev_npc_pos,
+            cooldowns,
+            heartbeat_accum,
+            phase_continue_fired,
+            area_spinups,
+            ..
+        } = &mut *state;
+
+        for (i, (volume, script)) in volumes.iter().enumerate() {
+            let is_in = volume.contains(me);
+            let swept = !is_in && !inside.contains(&i) && volume.intersects_segment(prev_me, me);
+            if is_in {
+                now_inside.insert(i);
             }
-        } else if let Some(c) = outcome.conversations.into_iter().next() {
-            info!("area triggers: entered {}: its scene {c}", script.name);
-            scenes.push(c);
-        }
-    }
-    // Leaving a volume runs its "On Exit".
-    for &i in state.inside.difference(&now_inside) {
-        let script = &state.volumes[i].1;
-        let outcome = evaluate_volume_event(
-            script,
-            "On Exit",
-            &game.world.quests,
-            missions,
-            republic,
-            game.talk.is_some() || !scenes.is_empty(),
-        );
-        if !outcome.enqueue_actions.is_empty() {
-            crate::hydra_runner::enqueue(
-                &script.name,
-                outcome.enqueue_actions,
-                &state.area,
-                false,
+            crate::hydra_runner::register_trigger_membership(&script.name, "player", is_in);
+            if (!is_in && !swept) || inside.contains(&i) {
+                continue;
+            }
+            let allows_player = script
+                .event_named("On Enter")
+                .and_then(|e| e.trigger.as_ref())
+                .is_none_or(hydra::TriggerBlock::allows_player);
+            if !allows_player {
+                continue;
+            }
+            if let Some(ev) = script.event_named("On Enter")
+                && !trigger_ready_and_arm(cooldowns, i, ev, "player", now)
+            {
+                continue;
+            }
+            let outcome = evaluate_volume_event(
+                script,
+                "On Enter",
+                &game.world.quests,
+                missions,
+                republic,
+                game.talk.is_some() || !scenes.is_empty(),
             );
+            if !outcome.enqueue_actions.is_empty() {
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(script.name.clone()),
+                    object_self: Some(script.name.clone()),
+                    instigator: Some("player".to_string()),
+                    phase_owner: Some("player".to_string()),
+                    self_pos: Some(volume.centre),
+                    ..Default::default()
+                };
+                crate::hydra_runner::enqueue_actions_with_ctx(
+                    &script.name,
+                    outcome.enqueue_actions,
+                    area,
+                    false,
+                    None,
+                    ctx,
+                );
+            }
+            if !outcome.waited_hooks.is_empty() {
+                for (quest, variable) in outcome.waited_hooks {
+                    info!(
+                        "area triggers: entered {} ({quest} {variable})",
+                        script.name
+                    );
+                    fire.push((quest, variable, outcome.conversations.clone()));
+                }
+            } else if let Some(c) = outcome.conversations.into_iter().next() {
+                info!("area triggers: entered {}: its scene {c}", script.name);
+                scenes.push(c);
+            }
+            if swept {
+                pass_through.push(i);
+            }
         }
-        if let Some(c) = outcome.conversations.into_iter().next() {
-            info!("area triggers: left {}: its scene {c}", script.name);
-            scenes.push(c);
+        // Leaving a volume (or passing straight through in a single step) runs its "On Exit".
+        let exited: Vec<usize> = inside
+            .difference(&now_inside)
+            .copied()
+            .chain(pass_through)
+            .collect();
+        for i in exited {
+            let (volume, script) = &volumes[i];
+            let allows_player = script
+                .event_named("On Exit")
+                .and_then(|e| e.trigger.as_ref())
+                .is_none_or(hydra::TriggerBlock::allows_player);
+            if !allows_player {
+                continue;
+            }
+            if let Some(ev) = script.event_named("On Exit")
+                && !trigger_ready_and_arm(cooldowns, i, ev, "player", now)
+            {
+                continue;
+            }
+            let outcome = evaluate_volume_event(
+                script,
+                "On Exit",
+                &game.world.quests,
+                missions,
+                republic,
+                game.talk.is_some() || !scenes.is_empty(),
+            );
+            if !outcome.enqueue_actions.is_empty() {
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(script.name.clone()),
+                    object_self: Some(script.name.clone()),
+                    instigator: Some("player".to_string()),
+                    phase_owner: Some("player".to_string()),
+                    self_pos: Some(volume.centre),
+                    ..Default::default()
+                };
+                crate::hydra_runner::enqueue_actions_with_ctx(
+                    &script.name,
+                    outcome.enqueue_actions,
+                    area,
+                    false,
+                    None,
+                    ctx,
+                );
+            }
+            if let Some(c) = outcome.conversations.into_iter().next() {
+                info!("area triggers: left {}: its scene {c}", script.name);
+                scenes.push(c);
+            }
+        }
+        *inside = now_inside;
+
+        // Companion / NPC volume crossings for volumes with `hydTriggerInstigatedByNpc`
+        // or `hydTriggerInstigatedByCompanion` enabled.
+        let npc_volumes: Vec<usize> = volumes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, s))| {
+                let wants_npc = ["On Enter", "On Exit"].iter().any(|ev| {
+                    s.event_named(ev)
+                        .and_then(|e| e.trigger.as_ref())
+                        .is_some_and(|tb| tb.instigated_by_npc || tb.instigated_by_companion)
+                });
+                wants_npc.then_some(i)
+            })
+            .collect();
+        if !npc_volumes.is_empty() {
+            let mut active_npcs: Vec<(String, [f32; 3], bool)> = Vec::new();
+            for u in &game.world.units {
+                if u.id == viewer::PLAYER || !u.alive() {
+                    continue;
+                }
+                if let Some((spn, _)) = game.foe_spawners.get(&u.id) {
+                    active_npcs.push((spn.clone(), crate::to_bevy(u.position).to_array(), false));
+                }
+            }
+            for n in &game.npcs {
+                if !n.phased_out {
+                    let is_comp = n.record.to_ascii_lowercase().contains(".companion.");
+                    active_npcs.push((
+                        n.record.clone(),
+                        crate::to_bevy(n.position).to_array(),
+                        is_comp,
+                    ));
+                }
+            }
+            for (actor, pos, is_companion) in active_npcs {
+                let prev = prev_npc_pos.insert(actor.clone(), pos).unwrap_or(pos);
+                let prev_in = npc_inside.entry(actor.clone()).or_default();
+                let mut cur_in = HashSet::new();
+                for &i in &npc_volumes {
+                    let (volume, script) = &volumes[i];
+                    let is_in = volume.contains(pos);
+                    let swept =
+                        !is_in && !prev_in.contains(&i) && volume.intersects_segment(prev, pos);
+                    if is_in {
+                        cur_in.insert(i);
+                    }
+                    crate::hydra_runner::register_trigger_membership(&script.name, &actor, is_in);
+                    if (is_in || swept)
+                        && !prev_in.contains(&i)
+                        && let Some(ev) = script.event_named("On Enter")
+                        && ev.trigger.as_ref().is_some_and(|tb| {
+                            if is_companion {
+                                tb.allows_companion(Some(&actor))
+                            } else {
+                                tb.allows_npc(Some(&actor))
+                            }
+                        })
+                        && trigger_ready_and_arm(cooldowns, i, ev, &actor, now)
+                    {
+                        let ctx = crate::hydra_runner::ActorContext {
+                            self_actor: Some(script.name.clone()),
+                            object_self: Some(script.name.clone()),
+                            instigator: Some(actor.clone()),
+                            phase_owner: Some("player".to_string()),
+                            self_pos: Some(volume.centre),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(
+                            &script.name,
+                            "On Enter",
+                            area,
+                            false,
+                            ctx,
+                        );
+                    }
+                    if ((prev_in.contains(&i) && !is_in) || swept)
+                        && let Some(ev) = script.event_named("On Exit")
+                        && ev.trigger.as_ref().is_some_and(|tb| {
+                            if is_companion {
+                                tb.allows_companion(Some(&actor))
+                            } else {
+                                tb.allows_npc(Some(&actor))
+                            }
+                        })
+                        && trigger_ready_and_arm(cooldowns, i, ev, &actor, now)
+                    {
+                        let ctx = crate::hydra_runner::ActorContext {
+                            self_actor: Some(script.name.clone()),
+                            object_self: Some(script.name.clone()),
+                            instigator: Some(actor.clone()),
+                            phase_owner: Some("player".to_string()),
+                            self_pos: Some(volume.centre),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(
+                            &script.name,
+                            "On Exit",
+                            area,
+                            false,
+                            ctx,
+                        );
+                    }
+                }
+                *prev_in = cur_in;
+            }
+        }
+
+        // Fire `On Phase Needs Continue` once after area load/fade-in completes.
+        if !*phase_continue_fired {
+            *phase_continue_fired = true;
+            for (volume, script) in volumes.iter() {
+                if script.event_named("On Phase Needs Continue").is_some() {
+                    let ctx = crate::hydra_runner::ActorContext {
+                        self_actor: Some(script.name.clone()),
+                        object_self: Some(script.name.clone()),
+                        instigator: Some("player".to_string()),
+                        phase_owner: Some("player".to_string()),
+                        self_pos: Some(volume.centre),
+                        ..Default::default()
+                    };
+                    crate::hydra_runner::enqueue_event(
+                        &script.name,
+                        "On Phase Needs Continue",
+                        area,
+                        false,
+                        ctx,
+                    );
+                }
+            }
+            if let Some(area_scripts) = area_spinups.as_ref() {
+                for script in area_scripts {
+                    if script.event_named("On Phase Needs Continue").is_some() {
+                        let ctx = crate::hydra_runner::ActorContext {
+                            self_actor: Some(script.name.clone()),
+                            object_self: Some(script.name.clone()),
+                            instigator: Some("player".to_string()),
+                            phase_owner: Some("player".to_string()),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(
+                            &script.name,
+                            "On Phase Needs Continue",
+                            area,
+                            false,
+                            ctx,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Periodic `On Heartbeat` and `On GlobalHeartbeat` ticks at bounded 1.0 s cadence
+        // (explicitly inferred per `docs/HYDRA-PARITY-SPEC.md` §8), gated by `hydTriggerBlock`.
+        *heartbeat_accum += time.delta_secs().clamp(0.0, 0.25) * 6.0;
+        if *heartbeat_accum >= HEARTBEAT_INTERVAL_S {
+            *heartbeat_accum = 0.0;
+            for (i, (volume, script)) in volumes.iter().enumerate() {
+                for ev_name in ["On Heartbeat", "On GlobalHeartbeat"] {
+                    if let Some(ev) = script.event_named(ev_name)
+                        && trigger_ready_and_arm(cooldowns, i, ev, "player", now)
+                    {
+                        let ctx = crate::hydra_runner::ActorContext {
+                            self_actor: Some(script.name.clone()),
+                            object_self: Some(script.name.clone()),
+                            instigator: Some("player".to_string()),
+                            phase_owner: Some("player".to_string()),
+                            self_pos: Some(volume.centre),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(
+                            &script.name,
+                            ev_name,
+                            area,
+                            false,
+                            ctx,
+                        );
+                    }
+                }
+            }
         }
     }
-    state.inside = now_inside;
     // A volume whose own conditions call for its conversation, with no
     // task waiting on it.
     if let Some(c) = scenes.into_iter().next()
@@ -895,6 +1211,7 @@ mod tests {
             name: name.into(),
             arg: arg.into(),
             subject: None,
+            ..Default::default()
         }
     }
 
@@ -909,8 +1226,10 @@ mod tests {
                     actions: vec![act("Broadcast String", "Airlock compromised")],
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             toolbox: vec![],
+            ..Default::default()
         };
         let spinup_only = Script {
             name: "hyd.esseles.phase_spinup".into(),
@@ -921,13 +1240,16 @@ mod tests {
                     actions: vec![act("Set Active", "true")],
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             toolbox: vec![],
+            ..Default::default()
         };
         let empty = Script {
             name: "hyd.esseles.empty".into(),
             events: vec![],
             toolbox: vec![],
+            ..Default::default()
         };
         assert!(script_has_trigger_actions(&broadcast_only));
         assert!(script_has_trigger_actions(&spinup_only));
@@ -950,8 +1272,10 @@ mod tests {
                     ],
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             toolbox: vec![],
+            ..Default::default()
         };
         let log = sim::quests::Log::default();
         let missions = swtor_world::quests::Missions::default();
@@ -978,6 +1302,7 @@ mod tests {
             op: "==".into(),
             value: val.into(),
             negated: false,
+            ..Default::default()
         };
         let script = Script {
             name: "hyd.location.flashpoint.republic.act_one.capital.phase.phase_controller".into(),
@@ -989,6 +1314,7 @@ mod tests {
                         conditions: vec![cond_eq("3")],
                         actions: vec![act("Area Cast", "abl.flashpoint.bolster.buff_for_support_droid")],
                         any: false,
+                        ..Default::default()
                     },
                     Group {
                         conditions: vec![cond_eq("2"), cond_eq("1")],
@@ -997,10 +1323,13 @@ mod tests {
                             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles",
                         )],
                         any: true,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
             toolbox: vec![],
+            ..Default::default()
         };
         let log = sim::quests::Log::default();
         let (sets, actions) =
@@ -1072,5 +1401,40 @@ mod tests {
             step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
             None
         );
+    }
+
+    #[test]
+    fn trigger_cooldown_respects_instigator_and_everyone_scopes() {
+        let mut cooldowns = HashMap::new();
+        let ev_inst = Event {
+            name: "On Enter".into(),
+            trigger: Some(hydra::TriggerBlock {
+                reactivate_after_timer: true,
+                reactivate_time: 10.0,
+                deactivate_for: hydra::DeactivateFor::Instigator,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 1.0));
+        assert!(!trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 5.0));
+        // A different instigator is not blocked under Instigator scope.
+        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "spn.npc_a", 5.0));
+        // After cooldown expires, player can trigger again.
+        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 11.5));
+
+        let ev_all = Event {
+            name: "On Enter".into(),
+            trigger: Some(hydra::TriggerBlock {
+                reactivate_after_timer: true,
+                reactivate_time: 5.0,
+                deactivate_for: hydra::DeactivateFor::Everyone,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "player", 1.0));
+        assert!(!trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "spn.npc_a", 3.0));
+        assert!(trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "spn.npc_a", 6.5));
     }
 }

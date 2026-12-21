@@ -449,7 +449,14 @@ fn main() {
     .add_systems(Update, area_exits::travel_when_asked)
     .add_systems(
         Update,
-        (elevators::open, elevators::choose, elevators::run).chain(),
+        (
+            elevators::open,
+            elevators::choose,
+            elevators::run,
+            combat_input::consume_hydra_commands,
+            area_stream::consume_hydra_movement_and_visibility,
+        )
+            .chain(),
     )
     .add_systems(
         AreaStartup,
