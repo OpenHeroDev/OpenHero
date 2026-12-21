@@ -1404,6 +1404,13 @@ pub struct Driven {
     fade: Option<(Vec<viewer::model::LocalBone>, f32)>,
     /// The last frame's pose, kept for a stance change's fade.
     last: Option<Vec<viewer::model::LocalBone>>,
+    /// Whether `Driven::apply` ran on the previous frame.
+    applied_last_frame: bool,
+    /// Previous frame's movement blend weights, used to sample the old stance's
+    /// pose when a stance change happens after `apply` was skipped.
+    prev_weights: [f32; 5],
+    /// Previous frame's movement phase.
+    prev_phase: f32,
     last_facing: Option<f32>,
     /// The upper-body mask for this body's skeleton.
     upper_mask: Option<Vec<bool>>,
@@ -1546,6 +1553,9 @@ impl Driven {
             stance: Stance::Normal,
             fade: None,
             last: None,
+            applied_last_frame: false,
+            prev_weights: [1.0, 0.0, 0.0, 0.0, 0.0],
+            prev_phase: 0.0,
             last_facing: None,
             upper_mask,
             pose: None,
@@ -1584,6 +1594,9 @@ impl Driven {
             stance: Stance::Normal,
             fade: None,
             last: None,
+            applied_last_frame: false,
+            prev_weights: [1.0, 0.0, 0.0, 0.0, 0.0],
+            prev_phase: 0.0,
             last_facing: None,
             upper_mask,
             pose: None,
@@ -1637,6 +1650,14 @@ impl Driven {
             }
             None => self.prev_loco_time = Some((clip_name.to_string(), cur_t)),
         }
+    }
+
+    /// Records the movement blend weights and phase used on this frame so a
+    /// future stance change can reconstruct the pre-transition pose even when
+    /// `Driven::apply` was skipped while idling.
+    pub fn record_movement(&mut self, weights: [f32; 5], phase: f32) {
+        self.prev_weights = weights;
+        self.prev_phase = phase;
     }
 
     /// Whether any driver layer (stance fade, overlay, turn, full-body, or
@@ -2341,10 +2362,21 @@ impl Driven {
             map
         });
         let lengths = |name: &str| known.get(name).copied().flatten();
+        let applied_prev = std::mem::take(&mut self.applied_last_frame);
         let pose = self.driver.step(dt, motion, &self.sets, &lengths);
         if pose.stance != self.stance {
-            if let Some(last) = self.last.take() {
+            if applied_prev && let Some(last) = self.last.take() {
                 self.fade = Some((last, 0.0));
+            } else {
+                let old_set = self.movement_set(bank, install, base);
+                let mut scratch = viewer::model::PoseScratch::default();
+                crate::pose_blended_local_into(
+                    &old_set,
+                    &self.prev_weights,
+                    self.prev_phase,
+                    &mut scratch,
+                );
+                self.fade = Some((scratch.local, 0.0));
             }
             self.stance = pose.stance;
         }
@@ -2414,6 +2446,7 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) {
+        self.applied_last_frame = true;
         if let Some((before, t)) = &self.fade {
             let w = 1.0 - viewer::blend::smoothstep(t / STANCE_FADE);
             viewer::blend::blend_local_masked(local, before, w, None);

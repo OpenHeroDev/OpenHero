@@ -6736,6 +6736,9 @@ pub fn animate_skinned_bodies(
             let bucket_offset = (entity.index_u32() % 8) as f32 * 0.125;
             body.phase = ((clock.phase / length) + bucket_offset) % 1.0;
         }
+        if let Some(d) = driven.as_deref_mut() {
+            d.record_movement(body.weights, body.phase);
+        }
         // Step any active cutscene posture, outgoing crossfade, and gesture,
         // on the cutscene timeline's own clock.
         body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
@@ -12296,5 +12299,78 @@ mod m1_tests {
             "cutscene/explicit look target must override combat target (got {})",
             body.look_at_yaw
         );
+    }
+
+    #[test]
+    fn stance_change_after_idle_blends_from_last_idle_pose() {
+        use swtor_world::clipset::Weapon;
+        use swtor_world::driver::Motion;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openhero_oh05_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
+
+        let skel = make_test_skeleton();
+        let set = make_test_animation_set(skel);
+        let mut bank = driven::ClipBank::default();
+        let mut drv = driven::Driven::new_for_test(&set, Weapon::Saber, 1);
+
+        let dt = 1.0 / 60.0;
+        let weights = idle_weights();
+        let mut phase = 0.0_f32;
+        let len = set.idle.length.max(0.001);
+
+        // Idle for 2 seconds; Driven::apply is skipped because no layers are active.
+        for _ in 0..120 {
+            let _ = drv.step(dt, Motion::default(), None, &mut bank, &install, &set);
+            assert!(
+                !drv.has_active_layers(),
+                "idle body with no active layers must remain eligible for shared pose cache"
+            );
+            phase = (phase + dt / len) % 1.0;
+            drv.record_movement(weights, phase);
+        }
+
+        let mut last_idle_scratch = viewer::model::PoseScratch::default();
+        pose_blended_local_into(&set, &weights, phase, &mut last_idle_scratch);
+
+        // Transition to combat stance; first blended pose must match the last idle pose.
+        drv.ask(driven::Ask::Fight, &mut bank, &install, &set);
+        let next_set = drv.step(dt, Motion::default(), None, &mut bank, &install, &set);
+        assert!(
+            drv.has_active_layers(),
+            "stance change must activate fade layer"
+        );
+
+        let mut blended_scratch = viewer::model::PoseScratch::default();
+        let next_phase = (phase + dt / next_set.idle.length.max(0.001)) % 1.0;
+        pose_blended_local_into(&next_set, &weights, next_phase, &mut blended_scratch);
+        drv.apply(&mut blended_scratch.local, &mut bank, &install, &next_set);
+
+        assert_eq!(blended_scratch.local.len(), last_idle_scratch.local.len());
+        for (i, (got, want)) in blended_scratch
+            .local
+            .iter()
+            .zip(last_idle_scratch.local.iter())
+            .enumerate()
+        {
+            assert!(
+                got.translation.abs_diff_eq(want.translation, 1e-4),
+                "bone {i} translation mismatch: got {:?}, want {:?}",
+                got.translation,
+                want.translation
+            );
+            assert!(
+                got.rotation.dot(want.rotation).abs() > 1.0 - 1e-5,
+                "bone {i} rotation mismatch: got {:?}, want {:?}",
+                got.rotation,
+                want.rotation
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
