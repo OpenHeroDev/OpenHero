@@ -1,0 +1,18 @@
+# Curated Champion and Boss loot overrides and zone/flashpoint boss pools.
+#
+# zone_pool <npc_fqn_prefix> <item_fqn_prefix>
+# boss <npc_fqn_or_prefix> <drop_chance_0_to_1> <item_fqn>
+
+zone_pool npc.fp.esseles. itm.fp.esseles.
+zone_pool npc.fp.black_talon. itm.fp.black_talon.
+zone_pool npc.fp.hammer_station. itm.fp.hammer_station.
+zone_pool npc.fp.athiss. itm.fp.athiss.
+zone_pool npc.fp.mandalorian_raiders. itm.fp.mandalorian_raiders.
+zone_pool npc.fp.cademimu. itm.fp.cademimu.
+zone_pool npc.location.tython. itm.location.tython.
+zone_pool npc.location.korriban. itm.location.korriban.
+zone_pool npc.location.ord_mantell. itm.location.ord_mantell.
+zone_pool npc.location.hutta. itm.location.hutta.
+
+boss npc.fp.esseles.ironfist 1.0 itm.fp.esseles.chest.prototype
+boss npc.fp.black_talon.yadira_ban 1.0 itm.fp.black_talon.lightsaber.prototype
