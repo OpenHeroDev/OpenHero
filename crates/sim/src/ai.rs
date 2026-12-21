@@ -127,6 +127,8 @@ pub struct Brain {
     pub home: [i32; 3],
     /// Notices foes within this many centimetres.
     pub aggro: i32,
+    /// Proximity bring-a-friend radius in centimetres (`0` disables BAF).
+    pub friend_aggro: i32,
     /// Gives up beyond this many centimetres from home.
     pub leash: i32,
     /// In priority order: the first that can be used, is.
@@ -173,6 +175,7 @@ impl Brain {
         Brain {
             home,
             aggro: 1_200,
+            friend_aggro: 0,
             leash: 3_000,
             abilities,
             chances: vec![],
@@ -202,6 +205,7 @@ impl Brain {
         Brain {
             home,
             aggro,
+            friend_aggro: 0,
             leash: SWTOR_LEASH_CM,
             abilities,
             chances: vec![],
@@ -312,7 +316,7 @@ impl AggroGrid {
             self.next.clear();
             return false;
         }
-        let cell_size = max_aggro.clamp(1_000, 10_000);
+        let cell_size = (max_aggro * 3 / 2).clamp(1_000, 10_000);
         self.cell_size = cell_size;
         // Pad search radius only when opposing AI units can move earlier in the same `ai::act` pass.
         self.max_ai_step = if has_friendly_brain && has_hostile_brain {
@@ -359,6 +363,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let (
         id,
         position,
+        my_level,
+        my_facing,
         hp,
         max_hp,
         current_target,
@@ -368,6 +374,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         home,
         leash,
         aggro,
+        friend_aggro,
         pull_delay_ms,
         aggro_group,
         mut ready_at,
@@ -384,6 +391,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         (
             me.id,
             me.position,
+            me.level,
+            me.facing_deg,
             me.hp,
             me.max_hp,
             me.target,
@@ -393,6 +402,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             b.home,
             b.leash,
             b.aggro,
+            b.friend_aggro,
             b.pull_delay_ms,
             b.aggro_group,
             b.ready_at,
@@ -461,7 +471,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             && grid.cell_size > 0
         {
             let cell_size = grid.cell_size;
-            let search_dist = i64::from(aggro) + i64::from(grid.max_ai_step);
+            let search_dist = i64::from(aggro) * 3 / 2 + i64::from(grid.max_ai_step);
             let r_cells = ((search_dist + i64::from(cell_size) - 1) / i64::from(cell_size)) as i32;
             let side = i64::from(r_cells) * 2 + 1;
             if side * side <= (w.units.len() as i64).max(64) {
@@ -479,10 +489,22 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             let u = &w.units[cur as usize];
                             if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
                                 let d = dist2(u.position, position);
-                                if d <= aggro_sq
-                                    && (!u.stealthed
-                                        || detect_due && w.detects(&w.units[idx], u, d))
-                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
+                                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                                let in_range = if !u.stealthed {
+                                    let r = i64::from(perception_aggro_cm(
+                                        scaled,
+                                        my_facing,
+                                        position,
+                                        u.position,
+                                    ));
+                                    d <= r * r
+                                } else {
+                                    let r = i64::from(scaled);
+                                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
+                                };
+                                if in_range
+                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid))
+                                {
                                     best = Some((d, u.id));
                                 }
                             }
@@ -498,8 +520,19 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
             .map(|u| (dist2(u.position, position), u))
             .filter(|&(d, u)| {
-                d <= aggro_sq
-                    && (!u.stealthed || detect_due && w.detects(&w.units[idx], u, d))
+                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                if !u.stealthed {
+                    let r = i64::from(perception_aggro_cm(
+                        scaled,
+                        my_facing,
+                        position,
+                        u.position,
+                    ));
+                    d <= r * r
+                } else {
+                    let r = i64::from(scaled);
+                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
+                }
             })
             .min_by_key(|&(d, u)| (d, u.id))
             .map(|(_, u)| u.id)
@@ -610,7 +643,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     }
     let fresh_pull = current_target != Some(t);
     if fresh_pull {
-        ready_at = now + pull_delay_ms;
+        let perceived = keep.is_none();
+        ready_at = if perceived { now + pull_delay_ms } else { now };
         {
             let u = &mut w.units[idx];
             u.target = Some(t);
@@ -618,16 +652,29 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 b.ready_at = ready_at;
             }
         }
-        if let Some(group) = aggro_group {
+        if perceived {
+            w.events.push(crate::Event::Perceived { who: id, target: t });
+        }
+        // Encounter-group and proximity bring-a-friend chain pull.
+        let mut queue = vec![(position, aggro_group, friend_aggro)];
+        while let Some((origin, group, baf)) = queue.pop() {
+            let baf_sq = i64::from(baf.max(0)).pow(2);
             for peer in &mut w.units {
                 if peer.id == id || !peer.alive() || peer.target.is_some() {
                     continue;
                 }
-                if let Some(pb) = &mut peer.brain
-                    && pb.aggro_group == Some(group)
-                {
+                let Some(pb) = &mut peer.brain else {
+                    continue;
+                };
+                let same_group = group.is_some() && pb.aggro_group == group;
+                let in_baf = baf > 0
+                    && pb.aggro > 0
+                    && peer.alignment == alignment
+                    && dist2(peer.position, origin) <= baf_sq;
+                if same_group || in_baf {
                     peer.target = Some(t);
                     pb.ready_at = now + pb.pull_delay_ms;
+                    queue.push((peer.position, pb.aggro_group, pb.friend_aggro));
                 }
             }
         }
@@ -662,6 +709,35 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     if dist2(position, goal) > (approach as i64).pow(2) {
         step_toward(w, id, position, goal, speed);
     }
+}
+
+/// Scales an NPC's base aggro radius (in cm) by level disparity (`[inferred]`:
+/// +/-5% per level difference, clamped to 25%..=150%, minimum 1 m when positive).
+pub fn effective_aggro_cm(base_aggro: i32, npc_level: u8, target_level: u8) -> i32 {
+    if base_aggro <= 0 || npc_level == 0 || target_level == 0 {
+        return base_aggro;
+    }
+    let diff = i32::from(npc_level) - i32::from(target_level);
+    let pct = (100 + diff * 5).clamp(25, 150);
+    ((i64::from(base_aggro) * i64::from(pct)) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM))
+        as i32
+}
+
+/// Scales an NPC's aggro radius by its visual perception cone (`[inferred]`:
+/// 100% in front, 75% on flanks, 50% behind, minimum 1 m when positive).
+pub fn perception_aggro_cm(base_aggro: i32, facing_deg: i32, from: [i32; 3], to: [i32; 3]) -> i32 {
+    if base_aggro <= 0 {
+        return base_aggro;
+    }
+    let Some(angle) = facing_toward(from, to) else {
+        return base_aggro;
+    };
+    let pct = match crate::impact_quadrant(facing_deg, angle) {
+        crate::ImpactQuadrant::Front => 100,
+        crate::ImpactQuadrant::LeftFlank | crate::ImpactQuadrant::RightFlank => 75,
+        crate::ImpactQuadrant::Rear => 50,
+    };
+    ((i64::from(base_aggro) * pct) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM)) as i32
 }
 
 /// Whether an ability's health threshold lets an enemy use it now: a
@@ -874,5 +950,72 @@ mod tests {
         circ.advance(&mut rng);
         assert_eq!(circ.index, 0);
         assert!(!circ.finished);
+    }
+
+    #[test]
+    fn baf_chain_pull_alerts_nearby_hostile_peers() {
+        use super::Brain;
+        use crate::{Unit, World};
+        use play::EntityId;
+
+        let mut w = World::default();
+        let player = Unit::new(EntityId(1), 1_000, [0, 800, 0], false);
+        let mut a = Unit::new(EntityId(2), 1_000, [0, 0, 0], true);
+        let mut b_a = Brain::swtor([0, 0, 0], vec![], 200, 1_000, None);
+        b_a.friend_aggro = 1_500;
+        a.brain = Some(b_a);
+
+        let mut b = Unit::new(EntityId(3), 1_000, [0, -1_200, 0], true);
+        let mut b_b = Brain::swtor([0, -1_200, 0], vec![], 200, 1_000, None);
+        b_b.friend_aggro = 1_500;
+        b.brain = Some(b_b);
+
+        let mut c = Unit::new(EntityId(4), 1_000, [0, -2_500, 0], true);
+        c.brain = Some(Brain::swtor([0, -2_500, 0], vec![], 200, 1_000, None));
+
+        // Passive (aggro = 0) peer within BAF radius must NOT be pulled.
+        let mut passive = Unit::new(EntityId(5), 1_000, [200, 0, 0], true);
+        passive.brain = Some(Brain::swtor([200, 0, 0], vec![], 200, 0, None));
+
+        w.units = vec![player, a, b, c, passive];
+        w.step(&[]);
+
+        assert_eq!(w.unit(EntityId(2)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(3)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(4)).unwrap().target, Some(EntityId(1)));
+        assert_eq!(w.unit(EntityId(5)).unwrap().target, None);
+        assert!(w.events.iter().any(|e| matches!(
+            e,
+            crate::Event::Perceived {
+                who: EntityId(2),
+                target: EntityId(1)
+            }
+        )));
+    }
+
+    #[test]
+    fn level_diff_and_facing_cone_aggro_scaling() {
+        use super::{Brain, effective_aggro_cm, perception_aggro_cm};
+        use crate::{Unit, World};
+        use play::EntityId;
+
+        assert_eq!(effective_aggro_cm(1_000, 10, 10), 1_000);
+        assert_eq!(effective_aggro_cm(1_000, 10, 20), 500);
+        assert_eq!(effective_aggro_cm(1_000, 20, 10), 1_500);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [0, 500, 0]), 1_000);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [500, 0, 0]), 750);
+        assert_eq!(perception_aggro_cm(1_000, 0, [0, 0, 0], [0, -500, 0]), 500);
+
+        // NPC facing +y (0 deg) with 1000cm aggro does not see player 700cm behind (-y).
+        let mut w = World::default();
+        let mut player = Unit::new(EntityId(1), 1_000, [0, -700, 0], false);
+        player.level = 10;
+        let mut foe = Unit::new(EntityId(2), 1_000, [0, 0, 0], true);
+        foe.level = 10;
+        foe.facing_deg = 0;
+        foe.brain = Some(Brain::swtor([0, 0, 0], vec![], 200, 1_000, None));
+        w.units = vec![player, foe];
+        w.step(&[]);
+        assert_eq!(w.unit(EntityId(2)).unwrap().target, None);
     }
 }

@@ -3959,6 +3959,7 @@ pub(crate) fn step(
                 if in_cover { "took cover" } else { "left cover" }
             ),
             Event::Suspicious { who, of } => format!("#{} grew suspicious of #{}", who.0, of.0),
+            Event::Perceived { who, target } => format!("#{} perceived #{}", who.0, target.0),
             Event::LeftCombat { who } => format!("#{} left combat", who.0),
             Event::Leashed { who, hp, max_hp } => {
                 format!(
@@ -4168,6 +4169,16 @@ pub(crate) fn step(
         };
         for e in &g.world.events {
             match *e {
+                Event::Perceived { who, .. } if who != PLAYER => {
+                    for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                        crate::hydra_runner::enqueue_custom(
+                            &script,
+                            "On Perceive",
+                            area_id,
+                            false,
+                        );
+                    }
+                }
                 Event::Died { who } if who != PLAYER => {
                     hydra_state.engaged_units.remove(&who);
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {

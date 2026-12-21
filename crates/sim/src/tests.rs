@@ -412,6 +412,7 @@ fn an_interrupt_stops_a_force_cast_and_locks_it() {
 fn enemies_close_in_and_fight_through_the_same_rules() {
     let mut w = arena();
     w.units[1].position = [0, 1_000, 0];
+    w.units[1].facing_deg = 180;
     w.units[1].speed = 12;
     w.units[1].brain = Some(ai::Brain::new(
         [0, 1_000, 0],

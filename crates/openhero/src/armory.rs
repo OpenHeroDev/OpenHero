@@ -254,6 +254,7 @@ fn empire_player(loadout: &str) -> bool {
 pub(crate) struct AreaEnemySpec {
     pub(crate) fight: swtor_world::arsenal::NpcFight,
     pub(crate) aggro_cm: i32,
+    pub(crate) friend_aggro_cm: i32,
     pub(crate) reach_cm: i32,
     pub(crate) dual_wielding: bool,
     /// The melee weapon the enemy carries, for how it avoids attacks.
@@ -3444,22 +3445,36 @@ pub(crate) fn spawn_enemy(
     ));
 }
 
+/// Computes an enemy's `(aggro_cm, friend_aggro_cm)` from its GOM
+/// `npcAggressive` and `npcAggroPackage` fields. Returns `(0, 0)` for
+/// non-aggressive or `no_aggro` enemies so they only engage when attacked or
+/// pulled by an encounter group peer.
+pub(crate) fn area_enemy_aggro_and_friend_cm(npc: &fmt_swtor::gom::known::Npc) -> (i32, i32) {
+    if npc.aggressive == Some(false) {
+        return (0, 0);
+    }
+    match npc.aggro_package.as_deref() {
+        Some(pkg) => match fmt_swtor::gom::known::aggro_package_spec(pkg) {
+            Some(spec) => (
+                (spec.radius_metres * 100.0).round() as i32,
+                spec.friend_radius_metres
+                    .map_or(0, |m| (m * 100.0).round() as i32),
+            ),
+            None => (0, 0),
+        },
+        None => (
+            (fmt_swtor::gom::known::STANDARD_AGGRO_RADIUS_METRES * 100.0).round() as i32,
+            0,
+        ),
+    }
+}
+
 /// Computes an enemy's proximity aggro radius in centimetres from its GOM
 /// `npcAggressive` and `npcAggroPackage` fields. Returns `0` for non-aggressive
 /// or `no_aggro` enemies so they only engage when attacked or pulled by an
 /// encounter group peer.
 pub(crate) fn area_enemy_aggro_cm(npc: &fmt_swtor::gom::known::Npc) -> i32 {
-    if npc.aggressive == Some(false) {
-        return 0;
-    }
-    let metres = match npc.aggro_package.as_deref() {
-        Some(pkg) => match fmt_swtor::gom::known::aggro_radius_metres(pkg) {
-            Some(m) => m,
-            None => return 0,
-        },
-        None => fmt_swtor::gom::known::STANDARD_AGGRO_RADIUS_METRES,
-    };
-    (metres * 100.0).round() as i32
+    area_enemy_aggro_and_friend_cm(npc).0
 }
 
 /// Whether `area_id` is The Esseles (`4611686033507370314`) or another Story Mode
@@ -3646,8 +3661,12 @@ pub(crate) fn arm_area_enemies(
                     spec.aggro_cm,
                     aggro_group,
                 );
+                brain.friend_aggro = spec.friend_aggro_cm;
                 brain.chances = spec.fight.kit.chances.clone();
                 brain.thresholds = spec.fight.kit.thresholds.clone();
+                if spec.fight.toughness >= 4 {
+                    brain.pull_delay_ms = 400;
+                }
                 if let Some(route) = area_patrols
                     .as_deref()
                     .and_then(|ap| swtor_world::patrols::match_spawner_patrol(&ap.0, &spawner))
@@ -3696,6 +3715,7 @@ pub(crate) fn arm_area_enemies(
                 // Turned on the player by its task (the conversation that
                 // came before is over): it fights at once.
                 if forced {
+                    brain.pull_delay_ms = 0;
                     brain.add_threat(crate::PLAYER, 1);
                     info!("foes: {} turns on the player", spawner.fqn);
                 }
@@ -3879,11 +3899,12 @@ fn build_area_enemy_spec(
     if let Some(banks) = banks {
         load_kit_sounds(install, source, &banks.0, audio, sounds, &fight.kit);
     }
-    let aggro_cm = area_enemy_aggro_cm(&npc);
+    let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
     let reach_cm = swtor_world::arsenal::reach(&fight.kit);
     Some(std::sync::Arc::new(AreaEnemySpec {
         fight,
         aggro_cm,
+        friend_aggro_cm,
         reach_cm,
         dual_wielding: weapons.dual_wielding(),
         blade: blade_of_meshes(&weapons),
@@ -4613,6 +4634,7 @@ mod event_pair_tests {
                     armour: 0,
                 },
                 aggro_cm: 1200,
+                friend_aggro_cm: 0,
                 reach_cm: 500,
                 dual_wielding: false,
                 blade: sim::Blade::None,

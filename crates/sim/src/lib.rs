@@ -1236,6 +1236,11 @@ pub enum Event {
         who: EntityId,
         of: EntityId,
     },
+    /// An enemy perceived a foe via proximity aggro.
+    Perceived {
+        who: EntityId,
+        target: EntityId,
+    },
     /// No enemy is fighting the unit any more.
     LeftCombat {
         who: EntityId,
