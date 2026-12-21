@@ -411,7 +411,94 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Picks authentic zone music for `area_name` by matching against the install's
+/// GOM encounter music cue bundle (`spnEncounterMusicCombatIntro`,
+/// `spnEncounterMusicCombatMain`, `spnEncounterMusicCombatSuccess`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EncounterMusicSpec {
+    pub intro: Option<String>,
+    pub main: Option<String>,
+    pub success: Option<String>,
+}
+
+impl EncounterMusicSpec {
+    pub fn is_empty(&self) -> bool {
+        self.intro.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.main.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.success.as_deref().is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+/// Resolved playable tracks for each phase of a combat encounter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedEncounterMusic {
+    pub intro: Option<ZoneMusic>,
+    pub main: Option<ZoneMusic>,
+    pub success: Option<ZoneMusic>,
+}
+
+impl ResolvedEncounterMusic {
+    pub fn has_combat_music(&self) -> bool {
+        self.intro.is_some() || self.main.is_some()
+    }
+}
+
+/// Fallback combat music cues tried in order when an encounter omits explicit
+/// `spnEncounterMusicCombatMain` metadata.
+pub const DEFAULT_COMBAT_CUES: &[&str] = &[
+    "action.mediumintensity.general_01",
+    "action.highintensity.imperial_07",
+    "action.highintensity.republic_01",
+    "playmusic_action_combat_default",
+];
+
+/// Fallback boss/champion combat music cues tried before generic combat cues.
+pub const DEFAULT_BOSS_COMBAT_CUES: &[&str] = &[
+    "action.highintensity.boss_01",
+    "action.highintensity.imperial_07",
+    "action.highintensity.republic_01",
+    "action.mediumintensity.general_01",
+];
+
+/// Resolves a default combat or boss music cue against `bank`.
+pub fn default_combat_music(bank: &MusicBank, is_boss: bool) -> Option<ZoneMusic> {
+    let list = if is_boss {
+        DEFAULT_BOSS_COMBAT_CUES
+    } else {
+        DEFAULT_COMBAT_CUES
+    };
+    for &cue in list {
+        if let Some(z) = encounter_music_for_cue(bank, cue) {
+            return Some(z);
+        }
+    }
+    None
+}
+
+/// Resolves all three encounter combat music phases (`intro`, `main`,
+/// `success`) via [`encounter_music_for_cue`], falling back to
+/// [`default_combat_music`] when no authored main combat cue resolves.
+pub fn resolve_encounter_music(
+    bank: &MusicBank,
+    spec: Option<&EncounterMusicSpec>,
+    is_boss: bool,
+) -> ResolvedEncounterMusic {
+    let intro = spec
+        .and_then(|s| s.intro.as_deref())
+        .and_then(|c| encounter_music_for_cue(bank, c));
+    let main = spec
+        .and_then(|s| s.main.as_deref())
+        .and_then(|c| encounter_music_for_cue(bank, c))
+        .or_else(|| default_combat_music(bank, is_boss));
+    let success = spec
+        .and_then(|s| s.success.as_deref())
+        .and_then(|c| encounter_music_for_cue(bank, c));
+    ResolvedEncounterMusic {
+        intro,
+        main,
+        success,
+    }
+}
+
 /// Resolves a GOM encounter music cue string (such as
 /// `spnEncounterMusicCombatMain` = `"action.highintensity.imperial_07"` or
 /// `"playmusic.eventtheme.planet_fp_manaan_01"`) against `bank`.
@@ -748,6 +835,58 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].source_id, 80_809_533);
         assert_eq!(sources[1].source_id, 91_179_527);
+    }
+
+    #[test]
+    fn encounter_music_resolves_intro_main_and_success_cues() {
+        let mut bank = MusicBank::default();
+        for (idx, (ev, st, src)) in [
+            ("playmusic_action_intro_01", "action_intro_01", 10_001u32),
+            (
+                "playmusic_action_highintensity_imperial_07",
+                "action_highintensity_imperial_07",
+                10_002,
+            ),
+            ("playmusic_action_victory_01", "action_victory_01", 10_003),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = (idx as u32 + 1) * 1000;
+            bank.events.insert(fnv1_32(ev), vec![base + 1]);
+            bank.actions.insert(
+                base + 1,
+                ActionTarget::SetState {
+                    state: fnv1_32(st),
+                },
+            );
+            bank.state_nodes.insert(fnv1_32(st), vec![base + 2]);
+            bank.playlist_segments.insert(base + 2, vec![base + 3]);
+            bank.segment_tracks.insert(base + 3, vec![base + 4]);
+            bank.track_sources.insert(
+                base + 4,
+                TrackSource {
+                    stream_type: 1,
+                    source_id: src,
+                },
+            );
+        }
+
+        let spec = EncounterMusicSpec {
+            intro: Some("action.intro.01".into()),
+            main: Some("action.highintensity.imperial_07".into()),
+            success: Some("action.victory.01".into()),
+        };
+        let resolved = resolve_encounter_music(&bank, Some(&spec), false);
+        assert!(resolved.has_combat_music());
+        assert_eq!(resolved.intro.unwrap().tracks[0].source_id, 10_001);
+        assert_eq!(resolved.main.unwrap().tracks[0].source_id, 10_002);
+        assert_eq!(resolved.success.unwrap().tracks[0].source_id, 10_003);
+
+        // Fallback resolves default combat music when spec is None.
+        let fallback = resolve_encounter_music(&bank, None, true);
+        assert!(fallback.has_combat_music());
+        assert_eq!(fallback.main.unwrap().tracks[0].source_id, 10_002);
     }
 
     #[test]

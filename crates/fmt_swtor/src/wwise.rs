@@ -513,6 +513,247 @@ pub fn read_wem(file: &[u8]) -> Result<Wem, ReadError> {
     })
 }
 
+/// Interpolation segment shape on a Wwise Real-Time Parameter Control (RTPC) curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveShape {
+    Log3,
+    Sine,
+    Log1,
+    InvSCurve,
+    Linear,
+    SCurve,
+    Exp1,
+    SineRecip,
+    Exp3,
+    Constant,
+    Unknown(u32),
+}
+
+impl CurveShape {
+    pub fn from_raw(raw: u32) -> Self {
+        match raw {
+            0 => Self::Log3,
+            1 => Self::Sine,
+            2 => Self::Log1,
+            3 => Self::InvSCurve,
+            4 => Self::Linear,
+            5 => Self::SCurve,
+            6 => Self::Exp1,
+            7 => Self::SineRecip,
+            8 => Self::Exp3,
+            9 => Self::Constant,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// One control point `(x, y)` on a Wwise RTPC curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RtpcCurvePoint {
+    pub x: f32,
+    pub y: f32,
+    pub shape: CurveShape,
+}
+
+/// A Wwise RTPC modulation curve mapping a game parameter (`rtpc_id`) onto an
+/// audio property (`param_id`, e.g. volume, pitch, or low-pass filter).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RtpcCurve {
+    pub rtpc_id: u32,
+    pub param_id: u32,
+    pub points: Vec<RtpcCurvePoint>,
+}
+
+impl RtpcCurve {
+    /// Evaluates the curve at `x`, clamping outside the first/last control point.
+    pub fn evaluate(&self, x: f32) -> f32 {
+        let Some(first) = self.points.first() else {
+            return 0.0;
+        };
+        if self.points.len() == 1 || x <= first.x {
+            return first.y;
+        }
+        let last = self.points.last().unwrap();
+        if x >= last.x {
+            return last.y;
+        }
+        for pair in self.points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if x >= a.x && x <= b.x {
+                let span = b.x - a.x;
+                if span.abs() < 1e-6 {
+                    return b.y;
+                }
+                let t = ((x - a.x) / span).clamp(0.0, 1.0);
+                let shaped = match a.shape {
+                    CurveShape::Constant => 0.0,
+                    CurveShape::Linear | CurveShape::Unknown(_) => t,
+                    CurveShape::Log1 => (1.0 + 9.0 * t).log10(),
+                    CurveShape::Log3 => (1.0 + 99.0 * t).log10() / 2.0,
+                    CurveShape::Exp1 => t * t,
+                    CurveShape::Exp3 => t * t * t,
+                    CurveShape::Sine => (t * std::f32::consts::FRAC_PI_2).sin(),
+                    CurveShape::SineRecip => 1.0 - ((1.0 - t) * std::f32::consts::FRAC_PI_2).sin(),
+                    CurveShape::SCurve => t * t * (3.0 - 2.0 * t),
+                    CurveShape::InvSCurve => {
+                        let s = 1.0 - t;
+                        1.0 - s * s * (3.0 - 2.0 * s)
+                    }
+                };
+                return a.y + (b.y - a.y) * shaped;
+            }
+        }
+        last.y
+    }
+}
+
+/// Parses a serialized Wwise RTPC block (`u16 count`, followed per curve by
+/// `u32 rtpc_id`, `u32 param_id`, `u16 point_count`, and `point_count` records
+/// of `f32 x`, `f32 y`, `u32 shape`).
+pub fn parse_rtpc_curves(payload: &[u8]) -> Vec<RtpcCurve> {
+    let mut b = Bytes::new(payload, Endian::Little);
+    let Ok(count) = b.u16() else {
+        return Vec::new();
+    };
+    let mut curves = Vec::with_capacity(usize::from(count).min(64));
+    for _ in 0..count {
+        let (Ok(rtpc_id), Ok(param_id), Ok(n_points)) = (b.u32(), b.u32(), b.u16()) else {
+            break;
+        };
+        let mut points = Vec::with_capacity(usize::from(n_points).min(128));
+        let mut ok = true;
+        for _ in 0..n_points {
+            let (Ok(x_bits), Ok(y_bits), Ok(shape_raw)) = (b.u32(), b.u32(), b.u32()) else {
+                ok = false;
+                break;
+            };
+            let x = f32::from_bits(x_bits);
+            let y = f32::from_bits(y_bits);
+            if !x.is_finite() || !y.is_finite() {
+                ok = false;
+                break;
+            }
+            points.push(RtpcCurvePoint {
+                x,
+                y,
+                shape: CurveShape::from_raw(shape_raw),
+            });
+        }
+        if !ok {
+            break;
+        }
+        curves.push(RtpcCurve {
+            rtpc_id,
+            param_id,
+            points,
+        });
+    }
+    curves
+}
+
+/// One switch-to-children entry inside a Wwise `SwitchContainer` (HIRC kind 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchMapping {
+    pub switch_id: u32,
+    pub child_ids: Vec<u32>,
+}
+
+/// Decoded Wwise `SwitchContainer` mapping a switch/state group (`group_id`)
+/// and active switch value onto child audio object IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchContainer {
+    pub group_id: u32,
+    pub default_switch: u32,
+    pub mappings: Vec<SwitchMapping>,
+}
+
+impl SwitchContainer {
+    /// Resolves the child object IDs for `active_switch`, falling back to
+    /// `default_switch` and then the first mapping if no exact match exists.
+    pub fn resolve_children(&self, active_switch: Option<u32>) -> &[u32] {
+        if let Some(sw) = active_switch
+            && let Some(m) = self.mappings.iter().find(|m| m.switch_id == sw)
+        {
+            return &m.child_ids;
+        }
+        if let Some(m) = self
+            .mappings
+            .iter()
+            .find(|m| m.switch_id == self.default_switch)
+        {
+            return &m.child_ids;
+        }
+        self.mappings
+            .first()
+            .map_or(&[], |m| m.child_ids.as_slice())
+    }
+}
+
+/// Parses a compact Wwise switch-container table (`u32 group_id`,
+/// `u32 default_switch`, `u32 group_count`, and per group: `u32 switch_id`,
+/// `u32 child_count`, `child_count * u32 child_id`).
+pub fn parse_switch_container(payload: &[u8]) -> Option<SwitchContainer> {
+    let mut b = Bytes::new(payload, Endian::Little);
+    let group_id = b.u32().ok()?;
+    let default_switch = b.u32().ok()?;
+    let group_count = b.u32().ok()? as usize;
+    if group_count > 1024 {
+        return None;
+    }
+    let mut mappings = Vec::with_capacity(group_count);
+    for _ in 0..group_count {
+        let switch_id = b.u32().ok()?;
+        let child_count = b.u32().ok()? as usize;
+        if child_count > 1024 {
+            return None;
+        }
+        let mut child_ids = Vec::with_capacity(child_count);
+        for _ in 0..child_count {
+            child_ids.push(b.u32().ok()?);
+        }
+        mappings.push(SwitchMapping {
+            switch_id,
+            child_ids,
+        });
+    }
+    Some(SwitchContainer {
+        group_id,
+        default_switch,
+        mappings,
+    })
+}
+
+/// Wwise-style voice priority classes (0 = lowest, 100 = highest) used for
+/// queue trimming and dynamic voice-stealing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AudioPriorityClass {
+    Ambient = 20,
+    NpcFoley = 35,
+    AbilityFx = 65,
+    CombatImpact = 80,
+    VocalBark = 90,
+    PlayerAbility = 100,
+}
+
+impl AudioPriorityClass {
+    pub const fn base_priority(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Computes Wwise distance-adjusted voice priority in `0..=100`.
+///
+/// Mirrors Wwise's "Offset priority by X at max distance" behavior so distant
+/// foley voices yield cleanly to nearby impacts and player abilities.
+pub fn effective_priority(base: u8, distance: f32, max_distance: f32, offset_at_max: i16) -> u8 {
+    if max_distance <= 1e-4 {
+        return base.min(100);
+    }
+    let t = (distance / max_distance).clamp(0.0, 1.0);
+    let delta = (f32::from(offset_at_max) * t).round() as i16;
+    (i16::from(base) + delta).clamp(0, 100) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,5 +956,57 @@ mod tests {
         let wem = read_wem(&chunk(b"RIFF", &body)).unwrap();
         assert_eq!(wem.chunks.len(), 3);
         assert_eq!(wem.samples, Some(8));
+    }
+
+    #[test]
+    fn wwise_rtpc_curve_and_switch_container_evaluate() {
+        // Build a 1-curve RTPC payload mapping health [0.0..1.0] to gain [-12.0..0.0] dB.
+        let mut rtpc_bytes = Vec::new();
+        rtpc_bytes.extend(1u16.to_le_bytes());
+        rtpc_bytes.extend(101u32.to_le_bytes()); // rtpc_id
+        rtpc_bytes.extend(0u32.to_le_bytes()); // param_id (Volume)
+        rtpc_bytes.extend(3u16.to_le_bytes()); // 3 points
+        for (x, y, shape) in [
+            (0.0f32, -12.0f32, 4u32), // Linear
+            (0.5f32, -6.0f32, 9u32),  // Constant step
+            (1.0f32, 0.0f32, 4u32),
+        ] {
+            rtpc_bytes.extend(x.to_bits().to_le_bytes());
+            rtpc_bytes.extend(y.to_bits().to_le_bytes());
+            rtpc_bytes.extend(shape.to_le_bytes());
+        }
+        let curves = parse_rtpc_curves(&rtpc_bytes);
+        assert_eq!(curves.len(), 1);
+        let c = &curves[0];
+        assert!((c.evaluate(-0.5) - (-12.0)).abs() < 1e-4);
+        assert!((c.evaluate(0.25) - (-9.0)).abs() < 1e-4);
+        assert!((c.evaluate(0.75) - (-6.0)).abs() < 1e-4); // constant segment
+        assert!((c.evaluate(1.5) - 0.0).abs() < 1e-4);
+
+        // Build a SwitchContainer mapping surface IDs (10 = stone, 20 = metal, 30 = water).
+        let mut sw_bytes = Vec::new();
+        sw_bytes.extend(777u32.to_le_bytes()); // group_id
+        sw_bytes.extend(10u32.to_le_bytes()); // default_switch (stone)
+        sw_bytes.extend(3u32.to_le_bytes()); // 3 mappings
+        for (sw, children) in [(10u32, &[1001u32, 1002][..]), (20, &[2001]), (30, &[3001])] {
+            sw_bytes.extend(sw.to_le_bytes());
+            sw_bytes.extend((children.len() as u32).to_le_bytes());
+            for &ch in children {
+                sw_bytes.extend(ch.to_le_bytes());
+            }
+        }
+        let container = parse_switch_container(&sw_bytes).unwrap();
+        assert_eq!(container.resolve_children(Some(20)), &[2001]);
+        assert_eq!(container.resolve_children(Some(30)), &[3001]);
+        // Unknown switch falls back to default_switch (stone = 10).
+        assert_eq!(container.resolve_children(Some(999)), &[1001, 1002]);
+        assert_eq!(container.resolve_children(None), &[1001, 1002]);
+
+        // Distance-adjusted voice priority.
+        let near = effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 0.0, 40.0, -25);
+        let far = effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 40.0, 40.0, -25);
+        assert_eq!(near, 35);
+        assert_eq!(far, 10);
+        assert!(AudioPriorityClass::PlayerAbility.base_priority() > near);
     }
 }

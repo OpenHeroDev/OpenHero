@@ -229,6 +229,10 @@ pub(crate) struct Armory {
     /// optional `max_alive` cap.
     pub(crate) encounter_delays:
         std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool, Option<i64>)>>,
+    /// Cached encounter music cues (`spnEncounterMusicCombat*`), keyed by `enc.*` FQN.
+    pub(crate) encounter_music: std::sync::Mutex<
+        std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>,
+    >,
     /// Cached attitude of an NPC record to the player's side, keyed like
     /// `area_enemies`: (hostile, aggressive).
     pub(crate) attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
@@ -1628,6 +1632,7 @@ pub(crate) fn prepare_arm(
         factions,
         area_enemies: std::sync::Mutex::new(std::collections::HashMap::new()),
         encounter_delays: std::sync::Mutex::new(std::collections::HashMap::new()),
+        encounter_music: std::sync::Mutex::new(std::collections::HashMap::new()),
         attitudes: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
     // The player's own kit, read now: the fight it is armed for starts before
@@ -2272,6 +2277,216 @@ pub(crate) fn fx_3d_attenuation_at(
     atten
 }
 
+/// Evaluates 3D attenuation plus line-of-sight wall/terrain audio occlusion.
+#[allow(clippy::too_many_arguments)]
+fn fx_3d_attenuation_with_occlusion(
+    world_pos: Vec3,
+    source_entity: Option<EntityId>,
+    min_distance: f32,
+    max_distance: f32,
+    cutoff_distance: f32,
+    volume_outside_cones: f32,
+    cam_pos: Option<Vec3>,
+    bodies: &Query<(&Body, &GlobalTransform)>,
+    collision: Option<&swtor_world::collision::Collision>,
+) -> f32 {
+    let base = fx_3d_attenuation_at(
+        world_pos,
+        source_entity,
+        min_distance,
+        max_distance,
+        cutoff_distance,
+        volume_outside_cones,
+        cam_pos,
+        bodies,
+    );
+    if base <= 0.001 {
+        return base;
+    }
+    let (Some(cp), Some(coll)) = (cam_pos, collision) else {
+        return base;
+    };
+    if coll.is_empty() {
+        return base;
+    }
+    let sp = source_entity
+        .and_then(|id| {
+            bodies
+                .iter()
+                .find(|(b, _)| b.0 == id)
+                .map(|(_, xf)| xf.translation())
+        })
+        .unwrap_or(world_pos);
+    let dist = cp.distance(sp);
+    let cut = if cutoff_distance > 0.1 {
+        cutoff_distance
+    } else if max_distance > 0.1 {
+        max_distance
+    } else {
+        60.0
+    };
+    let blocked = coll.segment_blocked(
+        fmt_swtor::math::V3::new(cp.x, cp.y, cp.z),
+        fmt_swtor::math::V3::new(sp.x, sp.y + 1.1, sp.z),
+    );
+    let occ = swtor_world::combat_audio::compute_audio_occlusion(blocked, dist, cut);
+    base * occ.gain_scale
+}
+
+/// Computes Wwise-style voice priority for an incoming FX sound event.
+fn classify_fx_voice_priority(
+    ev: &viewer_bodies::fx::AttenuatedSoundEvent,
+    player_id: Option<EntityId>,
+    cam_pos: Option<Vec3>,
+) -> u8 {
+    use fmt_swtor::wwise::{AudioPriorityClass, effective_priority};
+    let is_player = player_id.is_some() && ev.source_entity == player_id;
+    let base = if is_player {
+        AudioPriorityClass::PlayerAbility.base_priority()
+    } else if fmt_swtor::acb::classify_bark_name(&ev.start_event).is_some() {
+        AudioPriorityClass::VocalBark.base_priority()
+    } else if ev.always_play || !ev.is_3d {
+        AudioPriorityClass::CombatImpact.base_priority()
+    } else {
+        AudioPriorityClass::AbilityFx.base_priority()
+    };
+    let dist = match (cam_pos, ev.world_pos) {
+        (Some(cp), Some(wp)) => cp.distance(wp),
+        _ => 0.0,
+    };
+    let max_d = if ev.cutoff_distance > 0.1 {
+        ev.cutoff_distance
+    } else if ev.max_distance > 0.1 {
+        ev.max_distance
+    } else {
+        50.0
+    };
+    effective_priority(base, dist, max_d, if is_player { -10 } else { -25 })
+}
+
+/// Computes Wwise-style voice priority for a combat or locomotion cue.
+fn classify_combat_voice_priority(is_loco: bool, is_loop: bool, dist: f32, reach: f32) -> u8 {
+    use fmt_swtor::wwise::{AudioPriorityClass, effective_priority};
+    let base = if is_loco {
+        AudioPriorityClass::NpcFoley.base_priority()
+    } else if is_loop {
+        AudioPriorityClass::AbilityFx.base_priority()
+    } else {
+        AudioPriorityClass::CombatImpact.base_priority()
+    };
+    effective_priority(base, dist, reach, if is_loco { -20 } else { -15 })
+}
+
+/// Lazily decoded live `.acb` combat bark handles cached per voice-set key.
+#[derive(Default)]
+pub(crate) struct AcbBarkCache {
+    /// `voice_set -> Some(kind -> Vec<Handle<AudioSource>>)` or `None` if no
+    /// `.acb` exists for that voice set in the install.
+    #[allow(clippy::type_complexity)]
+    sets: std::collections::HashMap<
+        String,
+        Option<std::collections::HashMap<fmt_swtor::acb::CombatBarkKind, Vec<Handle<AudioSource>>>>,
+    >,
+    /// Last bark timestamp per actor to avoid spamming overlapping barks.
+    last_bark_at: std::collections::HashMap<EntityId, f64>,
+}
+
+impl AcbBarkCache {
+    /// Resolves a live `.acb` combat bark `Handle<AudioSource>` for `voice_set`
+    /// and `kind`, lazily loading and decoding the `.acb` from `install` on
+    /// first use.
+    fn resolve(
+        &mut self,
+        install: &tor_vfs::Install,
+        audio: &mut Assets<AudioSource>,
+        voice_set: &str,
+        kind: fmt_swtor::acb::CombatBarkKind,
+        actor: Option<EntityId>,
+        now: f64,
+    ) -> Option<Handle<AudioSource>> {
+        if let Some(id) = actor
+            && kind != fmt_swtor::acb::CombatBarkKind::Defeat
+            && let Some(&prev) = self.last_bark_at.get(&id)
+            && now - prev < 2.2
+        {
+            return None;
+        }
+        let key = voice_set.to_ascii_lowercase();
+        let entry = self.sets.entry(key.clone()).or_insert_with(|| {
+            let lang = active_lang();
+            for path in swtor_world::combat_audio::acb_paths_for_voice_set(&lang, &key) {
+                if let Some(Ok(bytes)) = install.read(&path)
+                    && let Ok(table) = fmt_swtor::acb::OwnedAcbBarkTable::from_bytes(&bytes)
+                    && !table.is_empty()
+                {
+                    let mut decoded: std::collections::HashMap<
+                        fmt_swtor::acb::CombatBarkKind,
+                        Vec<Handle<AudioSource>>,
+                    > = std::collections::HashMap::new();
+                    for k in [
+                        fmt_swtor::acb::CombatBarkKind::Aggro,
+                        fmt_swtor::acb::CombatBarkKind::LowHealth,
+                        fmt_swtor::acb::CombatBarkKind::CriticalHit,
+                        fmt_swtor::acb::CombatBarkKind::Defeat,
+                        fmt_swtor::acb::CombatBarkKind::Taunt,
+                        fmt_swtor::acb::CombatBarkKind::Attack,
+                        fmt_swtor::acb::CombatBarkKind::Pain,
+                        fmt_swtor::acb::CombatBarkKind::Victory,
+                    ] {
+                        let handles: Vec<Handle<AudioSource>> = table
+                            .entries_for(k)
+                            .iter()
+                            .filter_map(|(_, wem)| fmt_swtor::wwise::to_ogg(wem).ok())
+                            .map(|ogg| audio.add(AudioSource { bytes: ogg.into() }))
+                            .collect();
+                        if !handles.is_empty() {
+                            decoded.insert(k, handles);
+                        }
+                    }
+                    if !decoded.is_empty() {
+                        return Some(decoded);
+                    }
+                }
+            }
+            None
+        });
+        let map = entry.as_ref()?;
+        let list = map.get(&kind)?;
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(id) = actor {
+            self.last_bark_at.insert(id, now);
+        }
+        let pick = viewer_music::sfx::fastrand_index(list.len());
+        Some(list[pick].clone())
+    }
+}
+
+/// Attempts to make room for an incoming voice when at `MOST_SOUNDS` by
+/// stealing the lowest-priority active voice. Returns `true` if a slot is
+/// available (either already below cap or after stealing).
+fn ensure_voice_slot(
+    commands: &mut Commands,
+    active_voices: &mut Vec<(Entity, u8, f32, f64, bool)>,
+    count: &mut usize,
+    incoming_priority: u8,
+    incoming_gain: f32,
+) -> bool {
+    if *count < viewer_music::sfx::MOST_SOUNDS {
+        return true;
+    }
+    let Some(victim) =
+        viewer_music::sfx::pick_victim_for_steal(active_voices, incoming_priority, incoming_gain)
+    else {
+        return false;
+    };
+    commands.entity(victim).try_despawn();
+    active_voices.retain(|(e, ..)| *e != victim);
+    *count = count.saturating_sub(1);
+    true
+}
+
 /// Smoothly ramps volume for FX sound cues with `fade_in` and stop-event-driven `fade_out`.
 #[derive(Component, Clone)]
 pub(crate) struct FxSoundFade {
@@ -2360,13 +2575,50 @@ pub(crate) fn spawn_fx_sound_entity(
     audio_sources: &Assets<AudioSource>,
     scaled_audio: &mut Assets<viewer_music::sfx::ScaledAudio>,
 ) -> Option<Entity> {
+    spawn_fx_sound_entity_with_meta(
+        commands,
+        handle,
+        path,
+        ev,
+        effects_volume,
+        fade_in_override,
+        looping,
+        cam_pos,
+        bodies,
+        audio_sources,
+        scaled_audio,
+        None,
+        fmt_swtor::wwise::AudioPriorityClass::AbilityFx.base_priority(),
+        0.0,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_fx_sound_entity_with_meta(
+    commands: &mut Commands,
+    handle: Handle<AudioSource>,
+    path: &[u32],
+    ev: &viewer_bodies::fx::AttenuatedSoundEvent,
+    effects_volume: f32,
+    fade_in_override: f32,
+    looping: bool,
+    cam_pos: Option<Vec3>,
+    bodies: &Query<(&Body, &GlobalTransform)>,
+    audio_sources: &Assets<AudioSource>,
+    scaled_audio: &mut Assets<viewer_music::sfx::ScaledAudio>,
+    collision: Option<&swtor_world::collision::Collision>,
+    priority: u8,
+    started_at: f64,
+    is_player: bool,
+) -> Option<Entity> {
     let base_vol = (effects_volume * ev.gain).clamp(0.0, 2.0);
     if base_vol <= 0.01 {
         return None;
     }
     let is_3d = ev.is_3d && !ev.always_play && ev.world_pos.is_some();
     let initial_atten = if is_3d {
-        fx_3d_attenuation_at(
+        fx_3d_attenuation_with_occlusion(
             ev.world_pos.unwrap_or(Vec3::ZERO),
             ev.source_entity,
             ev.min_distance,
@@ -2375,6 +2627,7 @@ pub(crate) fn spawn_fx_sound_entity(
             ev.volume_outside_cones,
             cam_pos,
             bodies,
+            collision,
         )
     } else {
         1.0
@@ -2397,6 +2650,13 @@ pub(crate) fn spawn_fx_sound_entity(
         (
             commands.spawn((
                 viewer_music::sfx::AbilitySound,
+                viewer_music::sfx::ActiveVoiceMeta {
+                    priority,
+                    effective_gain: initial_vol,
+                    started_at,
+                    is_loop: looping,
+                    is_player,
+                },
                 AudioPlayer(scaled),
                 settings,
             )),
@@ -2407,6 +2667,13 @@ pub(crate) fn spawn_fx_sound_entity(
         (
             commands.spawn((
                 viewer_music::sfx::AbilitySound,
+                viewer_music::sfx::ActiveVoiceMeta {
+                    priority,
+                    effective_gain: initial_vol,
+                    started_at,
+                    is_loop: looping,
+                    is_player,
+                },
                 AudioPlayer(handle),
                 settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
             )),
@@ -2458,14 +2725,23 @@ fn spawn_fx_layers(
     effects_volume: f32,
     app_now: f64,
     count: &mut usize,
+    active_voices: &mut Vec<(Entity, u8, f32, f64, bool)>,
     cam_pos: Option<Vec3>,
     bodies: &Query<(&Body, &GlobalTransform)>,
     audio_sources: &Assets<AudioSource>,
     scaled_audio: &mut Assets<viewer_music::sfx::ScaledAudio>,
+    collision: Option<&swtor_world::collision::Collision>,
+    player_id: Option<EntityId>,
 ) {
     use swtor_world::sfx::{Gap, Repeat};
+    let priority = classify_fx_voice_priority(ev, player_id, cam_pos);
+    let is_player = player_id.is_some() && ev.source_entity == player_id;
+    let incoming_gain = (effects_volume * ev.gain).clamp(0.0, 2.0);
     for layer in layers {
-        if layer.choices.is_empty() || *count >= viewer_music::sfx::MOST_SOUNDS {
+        if layer.choices.is_empty() {
+            continue;
+        }
+        if !ensure_voice_slot(commands, active_voices, count, priority, incoming_gain) {
             continue;
         }
         let (remaining, gap) = match layer.repeat {
@@ -2475,7 +2751,7 @@ fn spawn_fx_layers(
         };
         if remaining == Some(1) && layer.delay <= 0.01 {
             let pick = viewer_music::sfx::fastrand_index(layer.choices.len());
-            if spawn_fx_sound_entity(
+            if let Some(ent) = spawn_fx_sound_entity_with_meta(
                 commands,
                 layer.choices[pick].clone(),
                 &layer.path,
@@ -2487,9 +2763,12 @@ fn spawn_fx_layers(
                 bodies,
                 audio_sources,
                 scaled_audio,
-            )
-            .is_some()
-            {
+                collision,
+                priority,
+                app_now,
+                is_player,
+            ) {
+                active_voices.push((ent, priority, incoming_gain, app_now, false));
                 *count += 1;
             }
             continue;
@@ -2634,11 +2913,12 @@ pub(crate) fn play_fx_sounds(
     install: Option<Res<viewer::SharedInstall>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     sounds: Option<ResMut<viewer_music::sfx::AbilitySounds>>,
+    world_ctx: (Option<Res<Game>>, Option<Res<viewer::Walk>>),
     mut audio: ResMut<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     cameras: Query<&GlobalTransform, With<MainCamera>>,
     bodies: Query<(&Body, &GlobalTransform)>,
-    playing: Query<(), With<viewer_music::sfx::AbilitySound>>,
+    playing: Query<(Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>), With<viewer_music::sfx::AbilitySound>>,
     mut voices: Query<(
         Entity,
         &FxVoice,
@@ -2648,11 +2928,15 @@ pub(crate) fn play_fx_sounds(
     )>,
     mut delayed: Query<(Entity, &mut DelayedFxSound)>,
     mut pending: Query<(Entity, &mut PendingFxSound)>,
+    mut acb_barks: Local<AcbBarkCache>,
 ) {
     let _slow = SlowSystem::new("play_fx_sounds");
+    let (game, walk) = world_ctx;
     let dt = time.delta_secs();
     let app_now = time.elapsed_secs_f64();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
+    let collision = walk.as_deref().map(|w| w.collision.as_ref());
+    let player_id = game.as_deref().map(|_| PLAYER);
     for (ent, mut d) in &mut delayed {
         d.remaining -= dt;
         if d.remaining <= 0.0 {
@@ -2663,7 +2947,20 @@ pub(crate) fn play_fx_sounds(
         }
     }
     let tune = viewer::tune::Music::current();
-    let mut count = playing.iter().count();
+    let mut active_voices: Vec<(Entity, u8, f32, f64, bool)> = playing
+        .iter()
+        .map(|(e, meta)| {
+            let m = meta.copied().unwrap_or(viewer_music::sfx::ActiveVoiceMeta {
+                priority: fmt_swtor::wwise::AudioPriorityClass::AbilityFx.base_priority(),
+                effective_gain: 0.5,
+                started_at: 0.0,
+                is_loop: false,
+                is_player: false,
+            });
+            (e, m.priority, m.effective_gain, m.started_at, m.is_loop)
+        })
+        .collect();
+    let mut count = active_voices.len();
 
     // Poll any in-flight async FX sound decode tasks first.
     if let Some(mut sounds) = sounds {
@@ -2711,10 +3008,13 @@ pub(crate) fn play_fx_sounds(
                         tune.effects_volume,
                         app_now,
                         &mut count,
+                        &mut active_voices,
                         cam_pos,
                         &bodies,
                         &audio,
                         &mut scaled_audio,
+                        collision,
+                        player_id,
                     );
                 }
                 sounds.fx_layers.insert(p.event_key.clone(), cached_layers);
@@ -2774,8 +3074,61 @@ pub(crate) fn play_fx_sounds(
                     &mut voices,
                 );
             }
-            if count >= viewer_music::sfx::MOST_SOUNDS {
+            let priority = classify_fx_voice_priority(&ev, player_id, cam_pos);
+            let is_player = player_id.is_some() && ev.source_entity == player_id;
+            let incoming_gain = (tune.effects_volume * ev.gain).clamp(0.0, 2.0);
+            if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
                 continue;
+            }
+            // Live `.acb` combat bark resolution: when a vocal cue maps to a
+            // CombatBarkKind and the speaker has a matching `.acb` voice bundle,
+            // play the resolved `.acb` bark directly before falling back to `.epp` Wwise banks.
+            if let Some(bark_kind) = fmt_swtor::acb::classify_bark_name(&ev.start_event) {
+                let voice_set = ev.source_entity.and_then(|id| {
+                    game.as_deref().and_then(|g| {
+                        g.foe_records.get(&id).cloned().or_else(|| {
+                            (id == PLAYER)
+                                .then(|| g.menu.gameplay.discipline_key().to_ascii_lowercase())
+                        })
+                    })
+                });
+                if let Some(vs) = voice_set.as_deref()
+                    && let Some(bark_handle) = acb_barks.resolve(
+                        &install.0,
+                        &mut audio,
+                        vs,
+                        bark_kind,
+                        ev.source_entity,
+                        app_now,
+                    )
+                    && let Some(ent) = spawn_fx_sound_entity_with_meta(
+                        &mut commands,
+                        bark_handle,
+                        &[],
+                        &ev,
+                        tune.effects_volume,
+                        0.0,
+                        false,
+                        cam_pos,
+                        &bodies,
+                        &audio,
+                        &mut scaled_audio,
+                        collision,
+                        fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
+                        app_now,
+                        is_player,
+                    )
+                {
+                    active_voices.push((
+                        ent,
+                        fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
+                        incoming_gain,
+                        app_now,
+                        false,
+                    ));
+                    count += 1;
+                    continue;
+                }
             }
             if let Some(layers) = sounds.fx_layers.get(&key).cloned() {
                 if !layers.is_empty() {
@@ -2786,10 +3139,13 @@ pub(crate) fn play_fx_sounds(
                         tune.effects_volume,
                         app_now,
                         &mut count,
+                        &mut active_voices,
                         cam_pos,
                         &bodies,
                         &audio,
                         &mut scaled_audio,
+                        collision,
+                        player_id,
                     );
                 }
                 continue;
@@ -2797,11 +3153,11 @@ pub(crate) fn play_fx_sounds(
             // Legacy/preloaded fallback for events stored only in `sounds.layers` or `sounds.by_event`.
             if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
                 for choices in layers {
-                    if count >= viewer_music::sfx::MOST_SOUNDS {
+                    if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
                         break;
                     }
                     let pick = viewer_music::sfx::fastrand_index(choices.len());
-                    if spawn_fx_sound_entity(
+                    if let Some(ent) = spawn_fx_sound_entity_with_meta(
                         &mut commands,
                         choices[pick].clone(),
                         &[],
@@ -2813,9 +3169,12 @@ pub(crate) fn play_fx_sounds(
                         &bodies,
                         &audio,
                         &mut scaled_audio,
-                    )
-                    .is_some()
-                    {
+                        collision,
+                        priority,
+                        app_now,
+                        is_player,
+                    ) {
+                        active_voices.push((ent, priority, incoming_gain, app_now, false));
                         count += 1;
                     }
                 }
@@ -2824,7 +3183,7 @@ pub(crate) fn play_fx_sounds(
             if let Some(choices) = sounds.by_event.get(&key) {
                 if !choices.is_empty() {
                     let pick = viewer_music::sfx::fastrand_index(choices.len());
-                    if spawn_fx_sound_entity(
+                    if let Some(ent) = spawn_fx_sound_entity_with_meta(
                         &mut commands,
                         choices[pick].clone(),
                         &[],
@@ -2836,9 +3195,12 @@ pub(crate) fn play_fx_sounds(
                         &bodies,
                         &audio,
                         &mut scaled_audio,
-                    )
-                    .is_some()
-                    {
+                        collision,
+                        priority,
+                        app_now,
+                        is_player,
+                    ) {
+                        active_voices.push((ent, priority, incoming_gain, app_now, false));
                         count += 1;
                     }
                 }
@@ -3005,6 +3367,7 @@ fn eval_fx_sound_fade_step(
 pub(crate) fn step_fx_sound_fades(
     mut commands: Commands,
     time: Res<Time>,
+    walk: Option<Res<viewer::Walk>>,
     cameras: Query<&GlobalTransform, With<MainCamera>>,
     bodies: Query<(&Body, &GlobalTransform)>,
     mut sinks: Query<(
@@ -3017,12 +3380,13 @@ pub(crate) fn step_fx_sound_fades(
 ) {
     let dt = time.delta_secs();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
+    let collision = walk.as_deref().map(|w| w.collision.as_ref());
     for (entity, fade_opt, sound3d_opt, scale_opt, mut sink) in &mut sinks {
         if fade_opt.is_none() && sound3d_opt.is_none() {
             continue;
         }
         let atten = if let Some(s3d) = sound3d_opt {
-            fx_3d_attenuation_at(
+            fx_3d_attenuation_with_occlusion(
                 s3d.world_pos,
                 s3d.source_entity,
                 s3d.min_distance,
@@ -3031,6 +3395,7 @@ pub(crate) fn step_fx_sound_fades(
                 s3d.volume_outside_cones,
                 cam_pos,
                 &bodies,
+                collision,
             )
         } else {
             1.0
@@ -3064,20 +3429,64 @@ pub(crate) struct CombatLoopSound {
 /// Drains `viewer_bodies::driven::CombatSoundQueue` and plays 3D-attenuated
 /// combat and footstep Wwise events (including looping saber hum and saberlock
 /// clash loops).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn play_combat_sounds(
     mut commands: Commands,
+    time: Res<Time>,
     mut queue: ResMut<viewer_bodies::driven::CombatSoundQueue>,
     sounds: Option<Res<viewer_music::sfx::AbilitySounds>>,
+    world_ctx: (Option<Res<Game>>, Option<Res<viewer::Walk>>, Option<Res<Armory>>),
+    mut music: Option<ResMut<viewer_music::MusicPlayer>>,
+    mut audio_rtpc: Option<ResMut<viewer_music::sfx::CombatAudioRuntime>>,
     audio_sources: Res<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
-    playing: Query<(), With<viewer_music::sfx::AbilitySound>>,
+    playing: Query<(Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>), With<viewer_music::sfx::AbilitySound>>,
     loops: Query<(Entity, &CombatLoopSound)>,
     mut rng: Local<u64>,
     mut bags: Local<std::collections::HashMap<String, Vec<usize>>>,
     mut last_pick: Local<std::collections::HashMap<String, usize>>,
 ) {
+    let (game, walk, armory) = world_ctx;
+    // Keep MusicPlayer's encounter music catalog in sync with newly armed encounters.
+    if let (Some(armory), Some(music)) = (armory.as_deref(), music.as_deref_mut())
+        && let Ok(enc_map) = armory.encounter_music.lock()
+        && enc_map.len() > music.encounter_catalog.len()
+    {
+        for (k, v) in enc_map.iter() {
+            music
+                .encounter_catalog
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+    }
+
+    // Update live Wwise RTPC, State, and Switch telemetry from combat state.
+    if let (Some(game), Some(rtpc)) = (game.as_deref(), audio_rtpc.as_deref_mut()) {
+        let hp_ratio = game
+            .world
+            .unit(PLAYER)
+            .map(|u| {
+                let max_hp = u.max_hp.max(1) as f32;
+                (u.hp.max(0) as f32) / max_hp
+            })
+            .unwrap_or(1.0);
+        let in_combat = game.world.in_combat(PLAYER);
+        let engaged = game
+            .world
+            .units
+            .iter()
+            .filter(|u| u.id != PLAYER && u.alive() && u.in_combat)
+            .count();
+        let surface_tag = music
+            .as_deref()
+            .and_then(|m| m.zone_label.as_deref())
+            .unwrap_or("");
+        let surface = swtor_world::combat_audio::SurfaceMaterial::from_tag(surface_tag);
+        rtpc.0
+            .update_combat_telemetry(hp_ratio, in_combat, engaged, surface);
+    }
+
     if queue.0.is_empty() {
         return;
     }
@@ -3086,11 +3495,26 @@ pub(crate) fn play_combat_sounds(
         return;
     };
     let tune = viewer::tune::Music::current();
+    let app_now = time.elapsed_secs_f64();
     let ear = camera
         .single()
         .map(|t| t.translation())
         .unwrap_or(Vec3::ZERO);
-    let mut count = playing.iter().count();
+    let collision = walk.as_deref().map(|w| w.collision.as_ref());
+    let mut active_voices: Vec<(Entity, u8, f32, f64, bool)> = playing
+        .iter()
+        .map(|(e, meta)| {
+            let m = meta.copied().unwrap_or(viewer_music::sfx::ActiveVoiceMeta {
+                priority: fmt_swtor::wwise::AudioPriorityClass::AbilityFx.base_priority(),
+                effective_gain: 0.5,
+                started_at: 0.0,
+                is_loop: false,
+                is_player: false,
+            });
+            (e, m.priority, m.effective_gain, m.started_at, m.is_loop)
+        })
+        .collect();
+    let mut count = active_voices.len();
     if *rng == 0 {
         *rng = 0x9e37_79b9_7f4a_7c15;
     }
@@ -3099,13 +3523,15 @@ pub(crate) fn play_combat_sounds(
             for (ent, tag) in &loops {
                 if tag.owner == owner && tag.kind == kind {
                     commands.entity(ent).try_despawn();
+                    active_voices.retain(|(e, ..)| *e != ent);
+                    count = count.saturating_sub(1);
                 }
             }
             if ev.event.is_empty() {
                 continue;
             }
         }
-        if ev.event.is_empty() || count >= viewer_music::sfx::MOST_SOUNDS {
+        if ev.event.is_empty() {
             continue;
         }
         let key = ev.event.to_ascii_lowercase();
@@ -3122,9 +3548,6 @@ pub(crate) fn play_combat_sounds(
                 | swtor_world::combat_audio::ARMOR_FOLEY
                 | swtor_world::combat_audio::BODY_LAND
         );
-        if is_loco && count >= viewer_music::sfx::MOST_SOUNDS.saturating_sub(8) {
-            continue;
-        }
         let reach = if is_loco {
             tune.footstep_reach.max(1.0)
         } else {
@@ -3137,8 +3560,25 @@ pub(crate) fn play_combat_sounds(
         };
         let dist = ev.at.distance(ear);
         let fade = (1.0 - dist / reach).clamp(0.0, 1.0);
-        let vol = (tune.effects_volume * ev.gain * loco_scale * fade * fade).clamp(0.0, 1.5);
+        let occ_scale = if let Some(coll) = collision
+            && !coll.is_empty()
+            && dist > 1.5
+        {
+            let blocked = coll.segment_blocked(
+                fmt_swtor::math::V3::new(ear.x, ear.y, ear.z),
+                fmt_swtor::math::V3::new(ev.at.x, ev.at.y + 1.0, ev.at.z),
+            );
+            swtor_world::combat_audio::compute_audio_occlusion(blocked, dist, reach).gain_scale
+        } else {
+            1.0
+        };
+        let vol =
+            (tune.effects_volume * ev.gain * loco_scale * fade * fade * occ_scale).clamp(0.0, 1.5);
         if vol <= 0.0002 {
+            continue;
+        }
+        let priority = classify_combat_voice_priority(is_loco, ev.start_loop.is_some(), dist, reach);
+        if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, vol) {
             continue;
         }
         // Per-event shuffle bag so every unique variant plays before any
@@ -3173,37 +3613,71 @@ pub(crate) fn play_combat_sounds(
         } else {
             (1.0, vol)
         };
-        if let Some((owner, kind)) = ev.start_loop {
+        let spawned = if let Some((owner, kind)) = ev.start_loop {
             for (ent, tag) in &loops {
                 if tag.owner == owner && tag.kind == kind {
                     commands.entity(ent).try_despawn();
                 }
             }
-            commands.spawn((
-                viewer_music::sfx::AbilitySound,
-                CombatLoopSound { owner, kind },
-                AudioPlayer(handle),
-                PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
-            ));
+            commands
+                .spawn((
+                    viewer_music::sfx::AbilitySound,
+                    viewer_music::sfx::ActiveVoiceMeta {
+                        priority,
+                        effective_gain: jitter_vol,
+                        started_at: app_now,
+                        is_loop: true,
+                        is_player: false,
+                    },
+                    CombatLoopSound { owner, kind },
+                    AudioPlayer(handle),
+                    PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
+                ))
+                .id()
         } else if let Some(src) = audio_sources.get(&handle) {
             let scaled = scaled_audio.add(viewer_music::sfx::ScaledAudio {
                 source: src.clone(),
                 gain: jitter_vol,
             });
-            commands.spawn((
-                viewer_music::sfx::AbilitySound,
-                AudioPlayer(scaled),
-                PlaybackSettings::DESPAWN.with_speed(speed),
-            ));
+            commands
+                .spawn((
+                    viewer_music::sfx::AbilitySound,
+                    viewer_music::sfx::ActiveVoiceMeta {
+                        priority,
+                        effective_gain: jitter_vol,
+                        started_at: app_now,
+                        is_loop: false,
+                        is_player: false,
+                    },
+                    AudioPlayer(scaled),
+                    PlaybackSettings::DESPAWN.with_speed(speed),
+                ))
+                .id()
         } else {
-            commands.spawn((
-                viewer_music::sfx::AbilitySound,
-                AudioPlayer(handle),
-                PlaybackSettings::DESPAWN
-                    .with_volume(bevy::audio::Volume::Linear(jitter_vol))
-                    .with_speed(speed),
-            ));
-        }
+            commands
+                .spawn((
+                    viewer_music::sfx::AbilitySound,
+                    viewer_music::sfx::ActiveVoiceMeta {
+                        priority,
+                        effective_gain: jitter_vol,
+                        started_at: app_now,
+                        is_loop: false,
+                        is_player: false,
+                    },
+                    AudioPlayer(handle),
+                    PlaybackSettings::DESPAWN
+                        .with_volume(bevy::audio::Volume::Linear(jitter_vol))
+                        .with_speed(speed),
+                ))
+                .id()
+        };
+        active_voices.push((
+            spawned,
+            priority,
+            jitter_vol,
+            app_now,
+            ev.start_loop.is_some(),
+        ));
         count += 1;
     }
 }
@@ -4030,12 +4504,26 @@ fn cached_encounter(
     {
         return *cached;
     }
-    let facts = armory
+    let enc_opt = armory
         .catalog
         .fields_by_name(install, encounter_fqn)
         .ok()
-        .map(|fields| fmt_swtor::gom::known::Encounter::from_fields(&fields))
-        .map_or((None, false, None), |e| (e.pull_delay_ms(), e.world_mob, e.max_alive));
+        .map(|fields| fmt_swtor::gom::known::Encounter::from_fields(&fields));
+    if let Some(ref e) = enc_opt {
+        let music_spec = swtor_world::music::EncounterMusicSpec {
+            intro: e.music_combat_intro.clone(),
+            main: e.music_combat_main.clone(),
+            success: e.music_combat_success.clone(),
+        };
+        if !music_spec.is_empty()
+            && let Ok(mut mcache) = armory.encounter_music.lock()
+        {
+            mcache.insert(encounter_fqn.to_string(), music_spec);
+        }
+    }
+    let facts = enc_opt.map_or((None, false, None), |e| {
+        (e.pull_delay_ms(), e.world_mob, e.max_alive)
+    });
     if let Ok(mut cache) = armory.encounter_delays.lock() {
         cache.insert(encounter_fqn.to_string(), facts);
     }
@@ -5785,6 +6273,7 @@ mod script_selection_tests {
                   audio: Res<Assets<AudioSource>>,
                   mut scaled: ResMut<Assets<viewer_music::sfx::ScaledAudio>>| {
                 let mut count = 0;
+                let mut active_voices = Vec::new();
                 spawn_fx_layers(
                     &mut commands,
                     &setup_layers,
@@ -5792,10 +6281,13 @@ mod script_selection_tests {
                     1.0,
                     0.0,
                     &mut count,
+                    &mut active_voices,
                     None,
                     &bodies,
                     &audio,
                     &mut scaled,
+                    None,
+                    None,
                 );
             },
         );
@@ -5996,5 +6488,109 @@ mod script_selection_tests {
             eval_fx_sound_fade_step(Some(&mut fade_copy), None, Some(scale), 1.0, 0.0);
         assert!(!despawn);
         assert!((vol_at_start - 1.0).abs() < 1e-5, "vol_at_start={vol_at_start}");
+    }
+
+    #[test]
+    fn armory_voice_stealing_replaces_low_priority_foley_at_cap() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+
+        // Fill active voices to MOST_SOUNDS with low-priority distant NPC foley.
+        let mut low_entities = Vec::new();
+        for i in 0..viewer_music::sfx::MOST_SOUNDS {
+            let e = app
+                .world_mut()
+                .spawn((
+                    viewer_music::sfx::AbilitySound,
+                    viewer_music::sfx::ActiveVoiceMeta {
+                        priority: 25,
+                        effective_gain: 0.2,
+                        started_at: i as f64,
+                        is_loop: false,
+                        is_player: false,
+                    },
+                ))
+                .id();
+            low_entities.push((e, 25u8, 0.2f32, i as f64, false));
+        }
+
+        let stolen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stolen_c = stolen.clone();
+        let active_init = low_entities.clone();
+        app.add_systems(Startup, move |mut commands: Commands| {
+            let mut active = active_init.clone();
+            let mut count = active.len();
+            // High-priority player ability must steal a slot.
+            let ok = ensure_voice_slot(
+                &mut commands,
+                &mut active,
+                &mut count,
+                fmt_swtor::wwise::AudioPriorityClass::PlayerAbility.base_priority(),
+                1.0,
+            );
+            assert!(ok);
+            assert_eq!(count, viewer_music::sfx::MOST_SOUNDS - 1);
+            stolen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        app.update();
+        assert!(stolen.load(std::sync::atomic::Ordering::SeqCst));
+        // The oldest lowest-priority voice (entity 0) was despawned.
+        assert!(app.world().get_entity(low_entities[0].0).is_err());
+    }
+
+    #[test]
+    fn armory_3d_sound_occlusion_attenuates_behind_collision_wall() {
+        use fmt_swtor::math::V3;
+        use swtor_world::collision::{Collision, Triangle};
+
+        // Place a solid wall at z = 5.0 blocking line of sight between camera (0, 1.5, 0) and sound (0, 0.5, 10).
+        let wall = vec![
+            Triangle::new(
+                V3::new(-10.0, -2.0, 5.0),
+                V3::new(10.0, -2.0, 5.0),
+                V3::new(10.0, 10.0, 5.0),
+            ),
+            Triangle::new(
+                V3::new(-10.0, -2.0, 5.0),
+                V3::new(10.0, 10.0, 5.0),
+                V3::new(-10.0, 10.0, 5.0),
+            ),
+        ];
+        let blocked_coll = Collision::from_triangles(wall);
+        let clear_coll = Collision::default();
+
+        let mut world = bevy::ecs::world::World::new();
+        let mut q = world.query::<(&Body, &GlobalTransform)>();
+        let bodies = q.query(&world);
+        let cam = Some(Vec3::new(0.0, 1.5, 0.0));
+        let src = Vec3::new(0.0, 0.5, 10.0);
+
+        let clear_atten = fx_3d_attenuation_with_occlusion(
+            src,
+            None,
+            2.0,
+            40.0,
+            50.0,
+            1.0,
+            cam,
+            &bodies,
+            Some(&clear_coll),
+        );
+        let occluded_atten = fx_3d_attenuation_with_occlusion(
+            src,
+            None,
+            2.0,
+            40.0,
+            50.0,
+            1.0,
+            cam,
+            &bodies,
+            Some(&blocked_coll),
+        );
+        assert!(
+            occluded_atten < clear_atten * 0.7,
+            "expected wall occlusion to reduce attenuation: clear={clear_atten}, occluded={occluded_atten}"
+        );
+        assert!(occluded_atten > 0.1, "occluded sound should remain audible");
     }
 }

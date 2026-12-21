@@ -3,9 +3,16 @@
 //! Every Wwise event name listed here has been verified directly against
 //! `swtor_main_bnk_audiodata_1.tor` in the live SWTOR install.
 
+use std::collections::HashMap;
+
 use fmt_swtor::aam;
+use fmt_swtor::acb::CombatBarkKind;
+pub use fmt_swtor::wwise::{
+    AudioPriorityClass, CurveShape, RtpcCurve, RtpcCurvePoint, effective_priority,
+};
 
 use crate::clipset::Weapon;
+use crate::music::fnv1_32;
 
 /// Verified Wwise event names from SWTOR's logic sound banks.
 pub const SABER_CLASH: &str = "Play_damage_lightsaber_clash";
@@ -85,10 +92,272 @@ pub fn clip_event_sound(event_id: u32, weapon: Weapon) -> Option<(&'static str, 
     }
 }
 
+/// Surface material category used by Wwise footstep and bodyfall switch lookups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SurfaceMaterial {
+    #[default]
+    Stone,
+    Dirt,
+    Metal,
+    Water,
+    Wood,
+    Snow,
+    Sand,
+    Grass,
+}
+
+impl SurfaceMaterial {
+    /// Parses a material or terrain surface name into a [`SurfaceMaterial`].
+    pub fn from_tag(tag: &str) -> Self {
+        let low = tag.to_ascii_lowercase();
+        if low.contains("metal") || low.contains("steel") || low.contains("grate") || low.contains("ship") {
+            Self::Metal
+        } else if low.contains("water") || low.contains("puddle") || low.contains("river") || low.contains("swamp") {
+            Self::Water
+        } else if low.contains("dirt") || low.contains("mud") || low.contains("soil") || low.contains("earth") {
+            Self::Dirt
+        } else if low.contains("snow") || low.contains("ice") {
+            Self::Snow
+        } else if low.contains("sand") || low.contains("dune") {
+            Self::Sand
+        } else if low.contains("grass") || low.contains("foliage") || low.contains("moss") {
+            Self::Grass
+        } else if low.contains("wood") || low.contains("plank") {
+            Self::Wood
+        } else {
+            Self::Stone
+        }
+    }
+
+    /// Lowercase Wwise switch name for this surface material.
+    pub const fn switch_name(self) -> &'static str {
+        match self {
+            Self::Stone => "stone",
+            Self::Dirt => "dirt",
+            Self::Metal => "metal",
+            Self::Water => "water",
+            Self::Wood => "wood",
+            Self::Snow => "snow",
+            Self::Sand => "sand",
+            Self::Grass => "grass",
+        }
+    }
+
+    /// Wwise 32-bit FNV-1 switch ID for this surface material.
+    pub fn wwise_switch_id(self) -> u32 {
+        fnv1_32(self.switch_name())
+    }
+}
+
+/// Resolves the Wwise footstep event, gain scale, and pitch scale for a surface
+/// material switch. Uses verified stone footstep banks with material-tailored
+/// gain and pitch offsets until per-material banks are present.
+pub fn footstep_event_for_surface(running: bool, surface: SurfaceMaterial) -> (&'static str, f32, f32) {
+    let base_event = if running { FOOTSTEP_RUN } else { FOOTSTEP_WALK };
+    let base_gain = if running { 0.25 } else { 0.16 };
+    match surface {
+        SurfaceMaterial::Stone => (base_event, base_gain, 1.0),
+        SurfaceMaterial::Metal => (base_event, base_gain * 1.15, 1.12),
+        SurfaceMaterial::Dirt => (base_event, base_gain * 0.85, 0.90),
+        SurfaceMaterial::Water => (base_event, base_gain * 1.10, 0.82),
+        SurfaceMaterial::Wood => (base_event, base_gain * 0.95, 0.96),
+        SurfaceMaterial::Snow => (base_event, base_gain * 0.72, 0.86),
+        SurfaceMaterial::Sand => (base_event, base_gain * 0.78, 0.88),
+        SurfaceMaterial::Grass => (base_event, base_gain * 0.75, 0.92),
+    }
+}
+
+/// Resolves the Wwise bodyfall event for a surface material switch.
+pub fn bodyfall_event_for_surface(surface: SurfaceMaterial) -> &'static str {
+    match surface {
+        SurfaceMaterial::Metal => BODYFALL_METAL,
+        _ => BODYFALL_STONE,
+    }
+}
+
+/// Standard Wwise RTPC, State, and Switch group identifiers for combat audio.
+pub const RTPC_PLAYER_HEALTH: &str = "rtpc_player_health";
+pub const RTPC_COMBAT_INTENSITY: &str = "rtpc_combat_intensity";
+pub const STATE_GROUP_COMBAT: &str = "state_combat";
+pub const STATE_COMBAT_IN: &str = "in_combat";
+pub const STATE_COMBAT_OUT: &str = "out_of_combat";
+pub const SWITCH_GROUP_SURFACE: &str = "switch_surface_material";
+
+/// Runtime Wwise RTPC, State, and Switch parameter table driven by combat
+/// simulation state (health ratio, combat engagement, and terrain surface).
+#[derive(Debug, Clone, Default)]
+pub struct CombatAudioState {
+    pub rtpc_values: HashMap<u32, f32>,
+    pub active_states: HashMap<u32, u32>,
+    pub active_switches: HashMap<u32, u32>,
+    pub surface: SurfaceMaterial,
+    pub in_combat: bool,
+    pub player_health_ratio: f32,
+}
+
+impl CombatAudioState {
+    pub fn new() -> Self {
+        let mut s = Self {
+            rtpc_values: HashMap::new(),
+            active_states: HashMap::new(),
+            active_switches: HashMap::new(),
+            surface: SurfaceMaterial::Stone,
+            in_combat: false,
+            player_health_ratio: 1.0,
+        };
+        s.update_combat_telemetry(1.0, false, 0, SurfaceMaterial::Stone);
+        s
+    }
+
+    pub fn set_rtpc(&mut self, name: &str, value: f32) {
+        self.rtpc_values.insert(fnv1_32(name), value);
+    }
+
+    pub fn get_rtpc(&self, name: &str) -> Option<f32> {
+        self.rtpc_values.get(&fnv1_32(name)).copied()
+    }
+
+    pub fn set_state(&mut self, group: &str, state: &str) {
+        self.active_states.insert(fnv1_32(group), fnv1_32(state));
+    }
+
+    pub fn get_state(&self, group: &str) -> Option<u32> {
+        self.active_states.get(&fnv1_32(group)).copied()
+    }
+
+    pub fn set_switch(&mut self, group: &str, switch_val: &str) {
+        self.active_switches
+            .insert(fnv1_32(group), fnv1_32(switch_val));
+    }
+
+    pub fn get_switch(&self, group: &str) -> Option<u32> {
+        self.active_switches.get(&fnv1_32(group)).copied()
+    }
+
+    /// Synchronizes standard Wwise RTPCs and State/Switch groups from live
+    /// combat state.
+    pub fn update_combat_telemetry(
+        &mut self,
+        health_ratio: f32,
+        in_combat: bool,
+        engaged_enemies: usize,
+        surface: SurfaceMaterial,
+    ) {
+        let clamped_hp = health_ratio.clamp(0.0, 1.0);
+        self.player_health_ratio = clamped_hp;
+        self.in_combat = in_combat;
+        self.surface = surface;
+        self.set_rtpc(RTPC_PLAYER_HEALTH, clamped_hp * 100.0);
+        let intensity = if !in_combat {
+            0.0
+        } else {
+            ((engaged_enemies.max(1) as f32) * 25.0).min(100.0)
+        };
+        self.set_rtpc(RTPC_COMBAT_INTENSITY, intensity);
+        self.set_state(
+            STATE_GROUP_COMBAT,
+            if in_combat {
+                STATE_COMBAT_IN
+            } else {
+                STATE_COMBAT_OUT
+            },
+        );
+        self.set_switch(SWITCH_GROUP_SURFACE, surface.switch_name());
+    }
+
+    /// Evaluates a Wwise volume RTPC curve (output in dB) into a linear gain
+    /// multiplier using the active value of `curve.rtpc_id`.
+    pub fn evaluate_rtpc_gain(&self, curve: &RtpcCurve) -> f32 {
+        let Some(&x) = self.rtpc_values.get(&curve.rtpc_id) else {
+            return 1.0;
+        };
+        let db = curve.evaluate(x).clamp(-48.0, 12.0);
+        10.0f32.powf(db / 20.0)
+    }
+}
+
+/// Result of an audio line-of-sight occlusion check between listener and source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioOcclusion {
+    pub occluded: bool,
+    /// Normalized obstruction in `[0.0, 1.0]`.
+    pub obstruction_factor: f32,
+    /// Linear gain multiplier applied to the sound (`1.0` when clear).
+    pub gain_scale: f32,
+    /// Effective low-pass cutoff frequency in Hz (`20_000.0` when clear).
+    pub lowpass_cutoff_hz: f32,
+}
+
+/// Computes audio occlusion attenuation when terrain or wall geometry blocks
+/// the line of sight between the listener and an emitter.
+pub fn compute_audio_occlusion(blocked: bool, distance: f32, max_distance: f32) -> AudioOcclusion {
+    if !blocked {
+        return AudioOcclusion {
+            occluded: false,
+            obstruction_factor: 0.0,
+            gain_scale: 1.0,
+            lowpass_cutoff_hz: 20_000.0,
+        };
+    }
+    let dist_t = if max_distance > 1e-4 {
+        (distance / max_distance).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let obstruction_factor = (0.55 + 0.30 * dist_t).clamp(0.0, 0.90);
+    let gain_scale = (1.0 - obstruction_factor * 0.72).clamp(0.22, 1.0);
+    let lowpass_cutoff_hz = 20_000.0 * (1.0 - obstruction_factor) + 850.0 * obstruction_factor;
+    AudioOcclusion {
+        occluded: true,
+        obstruction_factor,
+        gain_scale,
+        lowpass_cutoff_hz,
+    }
+}
+
+/// Candidate `.acb` archive paths for a character combat voice set.
+pub fn acb_paths_for_voice_set(lang: &str, voice_set: &str) -> Vec<String> {
+    let trimmed = voice_set.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let clean = trimmed
+        .trim_start_matches('/')
+        .trim_end_matches(".acb")
+        .to_ascii_lowercase();
+    let lang_low = if lang.trim().is_empty() {
+        "en-us".to_string()
+    } else {
+        lang.trim().to_ascii_lowercase()
+    };
+    let mut paths = vec![
+        format!("/resources/{lang_low}/bnk2/{clean}.acb"),
+        format!("/resources/en-us/bnk2/{clean}.acb"),
+    ];
+    if !clean.starts_with("voc_") {
+        paths.push(format!("/resources/{lang_low}/bnk2/voc_{clean}.acb"));
+    }
+    paths.dedup();
+    paths
+}
+
+/// Verified Wwise fallback event name when an actor's `.acb` voice bundle is
+/// unavailable for a combat bark category.
+pub fn fallback_combat_bark_event(kind: CombatBarkKind) -> &'static str {
+    match kind {
+        CombatBarkKind::Aggro | CombatBarkKind::Taunt => "Play_voc_grunt_attack_aggro",
+        CombatBarkKind::CriticalHit | CombatBarkKind::Victory => "Play_voc_grunt_attack_success",
+        CombatBarkKind::LowHealth => "Play_voc_grunt_pain_normal",
+        CombatBarkKind::Defeat => "Play_voc_grunt_pain_critical",
+        CombatBarkKind::Pain => "Play_voc_grunt_pain_light",
+        CombatBarkKind::Attack => "Play_voc_grunt_attack_normal",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use fmt_swtor::wwise::{CurveShape, RtpcCurvePoint};
 
     #[test]
     fn maps_clip_events() {
@@ -104,6 +373,82 @@ mod tests {
         assert_eq!(
             clip_event_sound(aam::SOUND_BODYFALL_TORSO, Weapon::Rifle),
             Some((BODYFALL_STONE, 0.65))
+        );
+    }
+
+    #[test]
+    fn wwise_rtpc_state_switches_and_occlusion_work() {
+        let mut state = CombatAudioState::new();
+        assert_eq!(
+            state.get_state(STATE_GROUP_COMBAT),
+            Some(fnv1_32(STATE_COMBAT_OUT))
+        );
+
+        state.update_combat_telemetry(0.25, true, 3, SurfaceMaterial::Metal);
+        assert_eq!(
+            state.get_state(STATE_GROUP_COMBAT),
+            Some(fnv1_32(STATE_COMBAT_IN))
+        );
+        assert_eq!(
+            state.get_switch(SWITCH_GROUP_SURFACE),
+            Some(SurfaceMaterial::Metal.wwise_switch_id())
+        );
+        assert_eq!(state.get_rtpc(RTPC_PLAYER_HEALTH), Some(25.0));
+        assert_eq!(state.get_rtpc(RTPC_COMBAT_INTENSITY), Some(75.0));
+
+        // RTPC volume curve boosts low-health heartbeat/urgency or ducks audio.
+        let curve = RtpcCurve {
+            rtpc_id: fnv1_32(RTPC_PLAYER_HEALTH),
+            param_id: 0,
+            points: vec![
+                RtpcCurvePoint {
+                    x: 0.0,
+                    y: -6.0,
+                    shape: CurveShape::Linear,
+                },
+                RtpcCurvePoint {
+                    x: 100.0,
+                    y: 0.0,
+                    shape: CurveShape::Linear,
+                },
+            ],
+        };
+        let gain = state.evaluate_rtpc_gain(&curve);
+        // At 25% health -> -4.5 dB -> ~0.595 linear gain.
+        assert!((gain - 10.0f32.powf(-4.5 / 20.0)).abs() < 1e-3);
+
+        // Surface switch lookup.
+        assert_eq!(SurfaceMaterial::from_tag("ship_metal_grate"), SurfaceMaterial::Metal);
+        assert_eq!(SurfaceMaterial::from_tag("korriban_dirt_road"), SurfaceMaterial::Dirt);
+        assert_eq!(SurfaceMaterial::from_tag("swamp_water"), SurfaceMaterial::Water);
+        assert_eq!(bodyfall_event_for_surface(SurfaceMaterial::Metal), BODYFALL_METAL);
+        let (_, metal_gain, metal_pitch) = footstep_event_for_surface(true, SurfaceMaterial::Metal);
+        let (_, dirt_gain, dirt_pitch) = footstep_event_for_surface(true, SurfaceMaterial::Dirt);
+        assert!(metal_gain > dirt_gain);
+        assert!(metal_pitch > dirt_pitch);
+
+        // Audio occlusion.
+        let clear = compute_audio_occlusion(false, 10.0, 40.0);
+        assert!(!clear.occluded);
+        assert_eq!(clear.gain_scale, 1.0);
+        let blocked = compute_audio_occlusion(true, 20.0, 40.0);
+        assert!(blocked.occluded);
+        assert!(blocked.gain_scale < 0.65 && blocked.gain_scale > 0.2);
+        assert!(blocked.lowpass_cutoff_hz < 10_000.0);
+    }
+
+    #[test]
+    fn combat_bark_paths_and_fallbacks_resolve() {
+        let paths = acb_paths_for_voice_set("en-us", "sith_warrior_m");
+        assert!(paths.iter().any(|p| p == "/resources/en-us/bnk2/sith_warrior_m.acb"));
+        assert!(paths.iter().any(|p| p == "/resources/en-us/bnk2/voc_sith_warrior_m.acb"));
+        assert_eq!(
+            fallback_combat_bark_event(CombatBarkKind::Aggro),
+            "Play_voc_grunt_attack_aggro"
+        );
+        assert_eq!(
+            fallback_combat_bark_event(CombatBarkKind::Defeat),
+            "Play_voc_grunt_pain_critical"
         );
     }
 }

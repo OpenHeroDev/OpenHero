@@ -24,11 +24,22 @@ pub struct MusicPlugin;
 impl Plugin for MusicPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MusicPlayer>()
+            .init_resource::<sfx::CombatAudioRuntime>()
             .add_audio_source::<sfx::ScaledAudio>()
             .configure_sets(Update, MusicSet.in_set(viewer::Stage::Audio))
             .init_resource::<sfx::AbilitySounds>()
             .add_systems(Update, step_music.in_set(MusicSet));
     }
+}
+
+/// Active phase of the encounter combat music layer state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncounterMusicPhase {
+    #[default]
+    Ambient,
+    CombatIntro,
+    CombatMain,
+    CombatSuccess,
 }
 
 /// Component on an active or fading-out music track entity.
@@ -47,10 +58,17 @@ enum PendingMusicResult {
     Zone {
         result: Option<(usize, u32, Vec<u8>)>,
     },
+    Encounter {
+        phase: EncounterMusicPhase,
+        label: String,
+        idx: usize,
+        source_id: u32,
+        ogg: Result<Vec<u8>, String>,
+    },
 }
 
-/// Manages zone background music playlists and cutscene `Play Music` cues,
-/// with smooth crossfades and dialogue ducking.
+/// Manages zone background music playlists, encounter combat music layers,
+/// and cutscene `Play Music` cues, with smooth crossfades and dialogue ducking.
 #[derive(Resource, Default)]
 pub struct MusicPlayer {
     pub bank: Option<swtor_world::music::MusicBank>,
@@ -68,6 +86,24 @@ pub struct MusicPlayer {
     /// The pending cue is the same one starting its next track, not a new cue.
     pub cue_restart: bool,
     pub resume_zone: bool,
+    /// Current encounter combat music phase (`Ambient` -> `CombatIntro` ->
+    /// `CombatMain` -> `CombatSuccess` -> `Ambient`).
+    pub encounter_phase: EncounterMusicPhase,
+    /// Encounter GOM music cue specs keyed by `enc.*` FQN, populated as area
+    /// encounters arm.
+    pub encounter_catalog:
+        std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>,
+    /// Resolved encounter music tracks for the active combat engagement.
+    pub active_encounter: Option<swtor_world::music::ResolvedEncounterMusic>,
+    /// Next track index inside the active encounter phase's track list.
+    pub encounter_track_index: usize,
+    /// Request to start/crossfade into the current `encounter_phase` track.
+    pub start_encounter_track: bool,
+    /// Hysteresis timer (seconds) after leaving combat before fading back to
+    /// zone music so brief target switches do not restart combat stems.
+    pub combat_exit_timer: f32,
+    /// Last observed player combat state for edge detection.
+    pub prev_in_combat: bool,
     pub cache: std::collections::HashMap<u32, Handle<AudioSource>>,
     cache_order: std::collections::VecDeque<u32>,
     pending_decode: Option<bevy::tasks::Task<PendingMusicResult>>,
@@ -87,6 +123,116 @@ impl MusicPlayer {
         }
         self.cache.insert(source_id, handle);
         self.cache_order.push_back(source_id);
+    }
+
+    /// Resolves and starts encounter combat music (crossfading from ambient
+    /// zone music into `CombatIntro` or `CombatMain`). Returns `true` if a
+    /// playable combat cue was resolved from `self.bank`.
+    pub fn trigger_encounter_combat(
+        &mut self,
+        spec: Option<&swtor_world::music::EncounterMusicSpec>,
+        is_boss: bool,
+    ) -> bool {
+        let Some(bank) = self.bank.as_ref() else {
+            return false;
+        };
+        let resolved = swtor_world::music::resolve_encounter_music(bank, spec, is_boss);
+        if !resolved.has_combat_music() {
+            return false;
+        }
+        let next_phase = if resolved.intro.is_some() {
+            EncounterMusicPhase::CombatIntro
+        } else {
+            EncounterMusicPhase::CombatMain
+        };
+        self.active_encounter = Some(resolved);
+        self.encounter_phase = next_phase;
+        self.encounter_track_index = 0;
+        self.start_encounter_track = true;
+        self.combat_exit_timer = 0.0;
+        self.resume_zone = false;
+        true
+    }
+
+    /// Transitions active combat music to the encounter's victory stinger
+    /// (`CombatSuccess`) if authored, or crossfades directly back to ambient
+    /// zone music.
+    pub fn trigger_encounter_victory(&mut self) -> bool {
+        if self.encounter_phase == EncounterMusicPhase::Ambient {
+            return false;
+        }
+        let has_success = self
+            .active_encounter
+            .as_ref()
+            .is_some_and(|e| e.success.is_some());
+        if has_success {
+            self.encounter_phase = EncounterMusicPhase::CombatSuccess;
+            self.encounter_track_index = 0;
+            self.start_encounter_track = true;
+            true
+        } else {
+            self.exit_encounter_combat();
+            false
+        }
+    }
+
+    /// Leaves encounter combat music immediately and resumes the ambient zone
+    /// playlist via crossfade.
+    pub fn exit_encounter_combat(&mut self) {
+        if self.encounter_phase == EncounterMusicPhase::Ambient && self.active_encounter.is_none() {
+            return;
+        }
+        self.encounter_phase = EncounterMusicPhase::Ambient;
+        self.active_encounter = None;
+        self.encounter_track_index = 0;
+        self.start_encounter_track = false;
+        self.combat_exit_timer = 0.0;
+        if !self.zone_tracks.is_empty() && !self.in_cutscene_cue {
+            self.resume_zone = true;
+        }
+    }
+
+    /// Returns the track list and label for the active encounter phase, if any.
+    pub fn current_encounter_tracks(&self) -> Option<(&str, &[swtor_world::music::TrackSource])> {
+        let enc = self.active_encounter.as_ref()?;
+        let zm = match self.encounter_phase {
+            EncounterMusicPhase::CombatIntro => enc.intro.as_ref()?,
+            EncounterMusicPhase::CombatMain => enc.main.as_ref()?,
+            EncounterMusicPhase::CombatSuccess => enc.success.as_ref()?,
+            EncounterMusicPhase::Ambient => return None,
+        };
+        (!zm.tracks.is_empty()).then_some((zm.label.as_str(), zm.tracks.as_slice()))
+    }
+
+    /// Advances the encounter music state machine when the current track ends.
+    pub fn advance_encounter_track_on_finish(&mut self) {
+        match self.encounter_phase {
+            EncounterMusicPhase::CombatIntro => {
+                if self
+                    .active_encounter
+                    .as_ref()
+                    .is_some_and(|e| e.main.is_some())
+                {
+                    self.encounter_phase = EncounterMusicPhase::CombatMain;
+                    self.encounter_track_index = 0;
+                    self.start_encounter_track = true;
+                } else {
+                    self.exit_encounter_combat();
+                }
+            }
+            EncounterMusicPhase::CombatMain => {
+                if let Some((_, tracks)) = self.current_encounter_tracks() {
+                    self.encounter_track_index = (self.encounter_track_index + 1) % tracks.len();
+                    self.start_encounter_track = true;
+                } else {
+                    self.exit_encounter_combat();
+                }
+            }
+            EncounterMusicPhase::CombatSuccess => {
+                self.exit_encounter_combat();
+            }
+            EncounterMusicPhase::Ambient => {}
+        }
     }
 }
 
@@ -214,10 +360,98 @@ pub fn step_music(
                         music.active = Some(entity);
                     }
                 }
+                PendingMusicResult::Encounter {
+                    phase,
+                    label,
+                    idx,
+                    source_id,
+                    ogg,
+                } => match ogg {
+                    Ok(bytes) => {
+                        let handle = sources.add(AudioSource {
+                            bytes: bytes.into(),
+                        });
+                        music.insert_cache(source_id, handle.clone());
+                        // Only apply if we are still in the same encounter phase.
+                        if music.encounter_phase == phase && !music.in_cutscene_cue {
+                            music.encounter_track_index = idx;
+                            if let Some(prev) = music.active.take()
+                                && let Ok((_, mut tp, _)) = tracks.get_mut(prev)
+                            {
+                                tp.fading_out = true;
+                            }
+                            let entity = commands
+                                .spawn((
+                                    AudioPlayer(handle),
+                                    PlaybackSettings::ONCE
+                                        .with_volume(bevy::audio::Volume::Linear(0.0)),
+                                    MusicTrackPlayer {
+                                        volume: 0.0,
+                                        fading_out: false,
+                                    },
+                                ))
+                                .id();
+                            music.active = Some(entity);
+                            game.log.push(format!(
+                                "encounter music ({phase:?}): {label} (wem {source_id})"
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        game.log.push(format!("encounter music {label}: {e}"));
+                    }
+                },
             }
         } else {
             music.pending_decode = Some(task);
         }
+    }
+
+    // 0b. Detect player combat entry/exit to trigger or clear encounter music.
+    if !music.in_cutscene_cue && game.talk.is_none() {
+        let player_in_combat = game.world.in_combat(viewer::PLAYER);
+        let player_alive = game
+            .world
+            .unit(viewer::PLAYER)
+            .is_some_and(|u| u.alive());
+        if player_in_combat {
+            music.combat_exit_timer = 0.0;
+            if !music.prev_in_combat
+                || music.encounter_phase == EncounterMusicPhase::Ambient
+                || music.encounter_phase == EncounterMusicPhase::CombatSuccess
+            {
+                // Find the engaged foe's encounter spec and boss toughness if known.
+                let mut found_spec: Option<swtor_world::music::EncounterMusicSpec> = None;
+                let mut is_boss = false;
+                for u in &game.world.units {
+                    if u.id == viewer::PLAYER || !u.alive() || !u.in_combat {
+                        continue;
+                    }
+                    if game.foe_toughness.get(&u.id).copied().unwrap_or(0) >= 4 {
+                        is_boss = true;
+                    }
+                    if found_spec.is_none()
+                        && let Some((_, Some(enc_fqn))) = game.foe_spawners.get(&u.id)
+                        && let Some(spec) = music.encounter_catalog.get(enc_fqn)
+                    {
+                        found_spec = Some(spec.clone());
+                    }
+                }
+                music.trigger_encounter_combat(found_spec.as_ref(), is_boss);
+            }
+        } else if music.encounter_phase == EncounterMusicPhase::CombatIntro
+            || music.encounter_phase == EncounterMusicPhase::CombatMain
+        {
+            music.combat_exit_timer += dt;
+            if music.combat_exit_timer >= 1.5 {
+                if player_alive {
+                    music.trigger_encounter_victory();
+                } else {
+                    music.exit_encounter_combat();
+                }
+            }
+        }
+        music.prev_in_combat = player_in_combat;
     }
 
     // 1. Start a pending cutscene `Play Music` cue if one arrived.
@@ -318,14 +552,67 @@ pub fn step_music(
                 _ => {
                     music.in_cutscene_cue = false;
                     music.cue_name = None;
-                    if !music.zone_tracks.is_empty() {
+                    if music.encounter_phase != EncounterMusicPhase::Ambient {
+                        music.start_encounter_track = true;
+                    } else if !music.zone_tracks.is_empty() {
                         music.resume_zone = true;
                     }
                 }
             }
+        } else if music.encounter_phase != EncounterMusicPhase::Ambient {
+            music.advance_encounter_track_on_finish();
         } else if !music.zone_tracks.is_empty() {
             music.zone_index = (music.zone_index + 1) % music.zone_tracks.len();
             music.resume_zone = true;
+        }
+    }
+
+    // 2b. Start or crossfade into the active encounter combat music track.
+    if music.start_encounter_track
+        && !music.in_cutscene_cue
+        && music.pending_decode.is_none()
+        && let Some((label, enc_tracks)) = music
+            .current_encounter_tracks()
+            .map(|(l, t)| (l.to_string(), t.to_vec()))
+    {
+        music.start_encounter_track = false;
+        let phase = music.encounter_phase;
+        let idx = music.encounter_track_index % enc_tracks.len();
+        let src = enc_tracks[idx];
+        if let Some(handle) = music.cache.get(&src.source_id).cloned() {
+            if let Some(prev) = music.active.take()
+                && let Ok((_, mut tp, _)) = tracks.get_mut(prev)
+            {
+                tp.fading_out = true;
+            }
+            let entity = commands
+                .spawn((
+                    AudioPlayer(handle),
+                    PlaybackSettings::ONCE.with_volume(bevy::audio::Volume::Linear(0.0)),
+                    MusicTrackPlayer {
+                        volume: 0.0,
+                        fading_out: false,
+                    },
+                ))
+                .id();
+            music.active = Some(entity);
+            game.log.push(format!(
+                "encounter music ({phase:?}): {label} (wem {})",
+                src.source_id
+            ));
+        } else if let Some(area) = area.as_deref() {
+            let install = std::sync::Arc::clone(&area.install);
+            music.pending_decode =
+                Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let ogg = swtor_world::music::read_track_ogg(&install, src);
+                    PendingMusicResult::Encounter {
+                        phase,
+                        label,
+                        idx,
+                        source_id: src.source_id,
+                        ogg,
+                    }
+                }));
         }
     }
 
@@ -376,5 +663,115 @@ pub fn step_music(
                     PendingMusicResult::Zone { result }
                 }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::music::{EncounterMusicSpec, MusicBank, TrackSource, fnv1_32};
+
+    fn chunk(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_vec();
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn synthetic_encounter_bank() -> MusicBank {
+        let mut hirc = Vec::new();
+        let cues = [
+            ("playmusic_action_intro_01", 101u32, 201u32, 9001u32),
+            ("playmusic_action_highintensity_imperial_07", 102, 202, 9002),
+            ("playmusic_action_victory_01", 103, 203, 9003),
+        ];
+        // 3 objects per cue: Event (kind 4), Play Action (kind 3), MusicTrack (kind 11).
+        hirc.extend(((cues.len() * 3) as u32).to_le_bytes());
+        for (ev_name, act_id, trk_id, src_id) in cues {
+            // Event (kind 4)
+            let mut ev_body = Vec::new();
+            ev_body.extend(1u32.to_le_bytes());
+            ev_body.extend(act_id.to_le_bytes());
+            hirc.push(4);
+            hirc.extend(((4 + ev_body.len()) as u32).to_le_bytes());
+            hirc.extend(fnv1_32(ev_name).to_le_bytes());
+            hirc.extend(ev_body);
+
+            // Play Action (kind 3, type 0x04)
+            let mut act_body = vec![0u8, 0x04];
+            act_body.extend(trk_id.to_le_bytes());
+            hirc.push(3);
+            hirc.extend(((4 + act_body.len()) as u32).to_le_bytes());
+            hirc.extend(act_id.to_le_bytes());
+            hirc.extend(act_body);
+
+            // MusicTrack (kind 11)
+            let mut trk_body = vec![0u8; 8];
+            trk_body.extend(1u32.to_le_bytes()); // streamed
+            trk_body.extend(src_id.to_le_bytes());
+            hirc.push(11);
+            hirc.extend(((4 + trk_body.len()) as u32).to_le_bytes());
+            hirc.extend(trk_id.to_le_bytes());
+            hirc.extend(trk_body);
+        }
+        let mut bkhd = Vec::new();
+        bkhd.extend(62u32.to_le_bytes());
+        bkhd.extend(1u32.to_le_bytes());
+        let mut file = Vec::new();
+        file.extend(chunk(b"BKHD", &bkhd));
+        file.extend(chunk(b"HIRC", &hirc));
+        MusicBank::from_bytes(&file).expect("parse synthetic encounter bank")
+    }
+
+    #[test]
+    fn encounter_music_cue_triggers_crossfade() {
+        let mut player = MusicPlayer {
+            bank: Some(synthetic_encounter_bank()),
+            zone_tracks: vec![TrackSource {
+                stream_type: 1,
+                source_id: 5001,
+            }],
+            ..Default::default()
+        };
+
+        let spec = EncounterMusicSpec {
+            intro: Some("action.intro.01".into()),
+            main: Some("action.highintensity.imperial_07".into()),
+            success: Some("action.victory.01".into()),
+        };
+
+        // 1. Entering combat transitions Ambient -> CombatIntro and requests crossfade.
+        assert!(player.trigger_encounter_combat(Some(&spec), false));
+        assert_eq!(player.encounter_phase, EncounterMusicPhase::CombatIntro);
+        assert!(player.start_encounter_track);
+        assert_eq!(
+            player.current_encounter_tracks().unwrap().1[0].source_id,
+            9001
+        );
+
+        // 2. Finishing CombatIntro advances seamlessly to CombatMain.
+        player.start_encounter_track = false;
+        player.advance_encounter_track_on_finish();
+        assert_eq!(player.encounter_phase, EncounterMusicPhase::CombatMain);
+        assert!(player.start_encounter_track);
+        assert_eq!(
+            player.current_encounter_tracks().unwrap().1[0].source_id,
+            9002
+        );
+
+        // 3. Winning the encounter transitions to CombatSuccess stinger.
+        player.start_encounter_track = false;
+        assert!(player.trigger_encounter_victory());
+        assert_eq!(player.encounter_phase, EncounterMusicPhase::CombatSuccess);
+        assert!(player.start_encounter_track);
+        assert_eq!(
+            player.current_encounter_tracks().unwrap().1[0].source_id,
+            9003
+        );
+
+        // 4. Finishing the victory stinger returns to Ambient and schedules zone crossfade.
+        player.advance_encounter_track_on_finish();
+        assert_eq!(player.encounter_phase, EncounterMusicPhase::Ambient);
+        assert!(player.resume_zone);
     }
 }

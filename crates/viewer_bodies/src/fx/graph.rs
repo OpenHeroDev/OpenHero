@@ -1200,6 +1200,7 @@ pub fn step_fx_instances(
                     delay: 0.0,
                     always_play: *always_play,
                 });
+                trim_fx_sound_queue(&mut sound_queue.0, FX_SOUND_QUEUE_CAP);
             }
         }
         if !inst.implicit_applied && !inst.spec.implicit_bindings.is_empty() {
@@ -2533,10 +2534,7 @@ pub fn step_fx_instances(
                             });
                             inst.sounds_started.insert(i as u16);
                         }
-                        if sound_queue.0.len() > 64 {
-                            let drain_n = sound_queue.0.len() - 64;
-                            sound_queue.0.drain(0..drain_n);
-                        }
+                        trim_fx_sound_queue(&mut sound_queue.0, FX_SOUND_QUEUE_CAP);
                     }
                     ActionKind::StopSound(i) => {
                         // Only a sound this instance started is stopped, and
@@ -2921,6 +2919,78 @@ pub(super) fn spawn_fx_instance(
             overrides: FxInstanceOverrides::default(),
         })
         .id()
+}
+
+/// Per-frame sound queue cap matching SWTOR's 100-call Wwise `PostEvent` cap.
+const FX_SOUND_QUEUE_CAP: usize = 100;
+
+/// Assigns a Wwise-style priority to a queued FX sound event so queue trimming
+/// preserves stop events, player/always-play cues, and loud vocal/combat cues
+/// ahead of distant low-gain foley.
+fn fx_sound_event_priority(ev: &AttenuatedSoundEvent) -> u8 {
+    if ev.start_event.is_empty() && !ev.stop_event.is_empty() {
+        return 110;
+    }
+    if ev.always_play {
+        return 100;
+    }
+    if fmt_swtor::acb::classify_bark_name(&ev.start_event).is_some() {
+        return 90;
+    }
+    if !ev.is_3d {
+        return 85;
+    }
+    let gain_bonus = (ev.gain.clamp(0.0, 2.0) * 20.0).round() as u8;
+    40u8.saturating_add(gain_bonus).min(80)
+}
+
+/// Trims `queue` to at most `max_len` entries by evicting the lowest-priority
+/// (and lowest-gain) events instead of FIFO-dropping the oldest events.
+fn trim_fx_sound_queue(queue: &mut Vec<AttenuatedSoundEvent>, max_len: usize) {
+    while queue.len() > max_len {
+        let mut victim_idx = 0usize;
+        let mut victim_key = (u8::MAX, f32::INFINITY.to_bits());
+        for (i, ev) in queue.iter().enumerate() {
+            let key = (fx_sound_event_priority(ev), ev.gain.to_bits());
+            if key < victim_key {
+                victim_key = key;
+                victim_idx = i;
+            }
+        }
+        queue.remove(victim_idx);
+    }
+}
+
+/// Resolution result for a combat vocal cue against a character's live `.acb`
+/// voice bundle before falling back to `.epp` Wwise event strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+enum VoiceCueResolution<'a> {
+    AcbBark {
+        kind: fmt_swtor::acb::CombatBarkKind,
+        name: &'a str,
+        bytes: &'a [u8],
+    },
+    WwiseEvent(String),
+}
+
+#[allow(dead_code)]
+fn resolve_voice_cue_with_acb<'a>(
+    acb_table: Option<&'a fmt_swtor::acb::AcbBarkTable<'a>>,
+    vc_evt: &str,
+    seed: usize,
+) -> VoiceCueResolution<'a> {
+    if let Some(table) = acb_table
+        && let Some(kind) = fmt_swtor::acb::classify_bark_name(vc_evt)
+        && let Some(sound) = table.pick(kind, seed)
+    {
+        return VoiceCueResolution::AcbBark {
+            kind,
+            name: sound.name,
+            bytes: sound.bytes,
+        };
+    }
+    VoiceCueResolution::WwiseEvent(vc_evt.to_string())
 }
 
 #[cfg(test)]
@@ -4146,6 +4216,85 @@ mod timer_tests {
         assert!(
             tms.iter().all(|tm| tm.stopping),
             "StopGroup must set stopping = true on FADEOUT FxTimedMesh projectors"
+        );
+    }
+
+    #[test]
+    fn fx_sound_queue_trims_by_priority_not_fifo() {
+        let mut queue = Vec::new();
+        // Push a high-priority always_play player cue first (oldest).
+        queue.push(AttenuatedSoundEvent {
+            start_event: "Play_ability_player_slash".into(),
+            stop_event: String::new(),
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            is_3d: false,
+            world_pos: None,
+            source_entity: None,
+            min_distance: 8.0,
+            max_distance: 45.0,
+            cutoff_distance: 55.0,
+            volume_outside_cones: 1.0,
+            delay: 0.0,
+            always_play: true,
+        });
+        // Push a stop-only cue second.
+        queue.push(AttenuatedSoundEvent::stop_only("Stop_loop".into(), 0.2));
+        // Flood with 120 low-gain 3D foley cues.
+        for i in 0..120 {
+            queue.push(AttenuatedSoundEvent {
+                start_event: format!("Play_distant_foley_{i}"),
+                stop_event: String::new(),
+                gain: 0.15,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                is_3d: true,
+                world_pos: Some(Vec3::new(30.0, 0.0, 0.0)),
+                source_entity: None,
+                min_distance: 4.0,
+                max_distance: 35.0,
+                cutoff_distance: 45.0,
+                volume_outside_cones: 1.0,
+                delay: 0.0,
+                always_play: false,
+            });
+        }
+        trim_fx_sound_queue(&mut queue, FX_SOUND_QUEUE_CAP);
+        assert_eq!(queue.len(), FX_SOUND_QUEUE_CAP);
+        assert!(
+            queue
+                .iter()
+                .any(|e| e.start_event == "Play_ability_player_slash"),
+            "high-priority oldest player cue must survive priority trimming"
+        );
+        assert!(
+            queue.iter().any(|e| e.stop_event == "Stop_loop"),
+            "stop-only event must survive priority trimming"
+        );
+    }
+
+    #[test]
+    fn voice_cue_resolves_live_acb_bark_before_epp_fallback() {
+        let acb_bytes = fmt_swtor::acb::build(&[
+            ("voc_bh_aggro_01.wem", b"RIFFaggro"),
+            ("voc_bh_defeat_01.wem", b"RIFFdefeat"),
+        ]);
+        let table = fmt_swtor::acb::AcbBarkTable::parse(&acb_bytes).unwrap();
+        let res = resolve_voice_cue_with_acb(Some(&table), "Play_voc_grunt_attack_aggro", 0);
+        assert_eq!(
+            res,
+            VoiceCueResolution::AcbBark {
+                kind: fmt_swtor::acb::CombatBarkKind::Aggro,
+                name: "voc_bh_aggro_01.wem",
+                bytes: b"RIFFaggro",
+            }
+        );
+        // Unknown cue falls back to the `.epp` Wwise event name.
+        let fb = resolve_voice_cue_with_acb(Some(&table), "Play_ability_custom_boom", 0);
+        assert_eq!(
+            fb,
+            VoiceCueResolution::WwiseEvent("Play_ability_custom_boom".into())
         );
     }
 }

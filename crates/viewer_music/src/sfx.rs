@@ -103,9 +103,70 @@ pub struct SfxBanks(pub std::sync::Arc<swtor_world::sfx::SoundBanks>);
 #[derive(Component)]
 pub struct AbilitySound;
 
-/// The most ability sounds that play at once; a cue past it is dropped, so
-/// a big fight cannot pile up hundreds of sounds. This is our choice.
+/// Priority and loudness metadata attached to each active [`AbilitySound`]
+/// entity so voice-stealing evicts distant low-priority foley before player
+/// abilities, combat impacts, or vocal barks.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ActiveVoiceMeta {
+    pub priority: u8,
+    pub effective_gain: f32,
+    pub started_at: f64,
+    pub is_loop: bool,
+    pub is_player: bool,
+}
+
+/// Shared Bevy resource holding live Wwise RTPC, State, and Switch values
+/// updated from combat simulation telemetry.
+#[derive(Resource, Debug, Clone)]
+pub struct CombatAudioRuntime(pub swtor_world::combat_audio::CombatAudioState);
+
+impl Default for CombatAudioRuntime {
+    fn default() -> Self {
+        Self(swtor_world::combat_audio::CombatAudioState::new())
+    }
+}
+
+/// The most ability sounds that play at once; when full, higher-priority
+/// incoming sounds steal the lowest-priority active voice via
+/// [`pick_victim_for_steal`].
 pub const MOST_SOUNDS: usize = 48;
+
+/// Maximum queued sound events processed per frame (matching SWTOR's 100-call
+/// per-frame Wwise `PostEvent` limit).
+pub const MAX_QUEUED_EVENTS_PER_FRAME: usize = 100;
+
+/// Picks the best active voice to steal when at the polyphony cap.
+///
+/// Each entry in `active` is `(entity, priority, effective_gain, started_at, is_loop)`.
+/// Returns `Some(victim)` only if an active voice has strictly lower priority
+/// than `incoming_priority`, or equal priority with strictly lower
+/// `effective_gain`. Non-looping voices are preferred over looping hums/locks
+/// at the same priority.
+pub fn pick_victim_for_steal(
+    active: &[(Entity, u8, f32, f64, bool)],
+    incoming_priority: u8,
+    incoming_gain: f32,
+) -> Option<Entity> {
+    let mut best: Option<(Entity, u8, bool, f32, f64)> = None;
+    for &(ent, prio, gain, started, is_loop) in active {
+        let can_steal = prio < incoming_priority
+            || (prio == incoming_priority && !is_loop && gain + 0.02 < incoming_gain);
+        if !can_steal {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((_, bp, bloop, bgain, bstart)) => {
+                (prio, is_loop, gain.to_bits(), started.to_bits())
+                    < (bp, bloop, bgain.to_bits(), bstart.to_bits())
+            }
+        };
+        if better {
+            best = Some((ent, prio, is_loop, gain, started));
+        }
+    }
+    best.map(|(e, ..)| e)
+}
 
 /// A random index below `n`, from the clock: good enough to vary a swing.
 pub fn fastrand_index(n: usize) -> usize {
@@ -120,4 +181,61 @@ pub fn fastrand_index(n: usize) -> usize {
     x ^= x << 17;
     STATE.store(x, Ordering::Relaxed);
     (x % n as u64) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::combat_audio::{
+        AudioPriorityClass, CurveShape, RtpcCurve, RtpcCurvePoint, effective_priority,
+    };
+
+    #[test]
+    fn wwise_voice_stealing_and_rtpc() {
+        let mut world = World::new();
+        let e_ambient = world.spawn_empty().id();
+        let e_foley = world.spawn_empty().id();
+        let e_impact = world.spawn_empty().id();
+        let e_player = world.spawn_empty().id();
+
+        let active = vec![
+            (e_player, AudioPriorityClass::PlayerAbility.base_priority(), 0.9, 1.0, false),
+            (e_impact, AudioPriorityClass::CombatImpact.base_priority(), 0.8, 2.0, false),
+            (e_foley, effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 30.0, 40.0, -20), 0.3, 3.0, false),
+            (e_ambient, AudioPriorityClass::Ambient.base_priority(), 0.4, 4.0, true),
+        ];
+
+        // Incoming player vocal bark steals the lowest-priority voice (distant foley = 20 or ambient = 20; non-looping foley preferred over looping ambient).
+        let victim = pick_victim_for_steal(
+            &active,
+            AudioPriorityClass::VocalBark.base_priority(),
+            0.9,
+        );
+        assert_eq!(victim, Some(e_foley));
+
+        // Low-priority distant footstep cannot steal from a pool of higher-priority combat impacts.
+        let high_pool = vec![
+            (e_player, AudioPriorityClass::PlayerAbility.base_priority(), 0.9, 1.0, false),
+            (e_impact, AudioPriorityClass::CombatImpact.base_priority(), 0.8, 2.0, false),
+        ];
+        assert_eq!(
+            pick_victim_for_steal(&high_pool, AudioPriorityClass::NpcFoley.base_priority(), 0.25),
+            None
+        );
+
+        // Runtime RTPC state evaluates volume gain curve cleanly.
+        let mut rtpc = CombatAudioRuntime::default();
+        rtpc.0.update_combat_telemetry(0.5, true, 2, swtor_world::combat_audio::SurfaceMaterial::Water);
+        let curve = RtpcCurve {
+            rtpc_id: swtor_world::music::fnv1_32(swtor_world::combat_audio::RTPC_COMBAT_INTENSITY),
+            param_id: 0,
+            points: vec![
+                RtpcCurvePoint { x: 0.0, y: -6.0, shape: CurveShape::Linear },
+                RtpcCurvePoint { x: 100.0, y: 0.0, shape: CurveShape::Linear },
+            ],
+        };
+        let gain = rtpc.0.evaluate_rtpc_gain(&curve);
+        // Intensity = 2 * 25 = 50 -> -3 dB -> ~0.708
+        assert!((gain - 10.0f32.powf(-3.0 / 20.0)).abs() < 1e-3);
+    }
 }
