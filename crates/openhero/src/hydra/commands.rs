@@ -957,7 +957,10 @@ pub(crate) fn dispatch_command(
         }
 
         // --- Companion contacts ---
-        "contact add"
+        "grant companion"
+        | "summon companion"
+        | "dismiss_companion"
+        | "contact add"
         | "contact add at status"
         | "contact set status"
         | "contact summon"
@@ -972,6 +975,7 @@ pub(crate) fn dispatch_command(
                 .or_else(|| resolved_subj.clone())
                 .unwrap_or_else(|| arg.to_string());
             actors::update_contact(name_lower, &contact, arg);
+            apply_companion_command(world, name_lower, action, &contact, arg);
             queues::push_world(WorldCommand::ContactUpdate {
                 op: action.name.clone(),
                 contact,
@@ -1013,5 +1017,199 @@ pub(crate) fn dispatch_command(
         }
 
         _ => false,
+    }
+}
+
+fn parse_gom_id(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+        && let Ok(id) = u64::from_str_radix(hex, 16)
+    {
+        return Some(id);
+    }
+    if trimmed.len() == 16
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Ok(id) = u64::from_str_radix(trimmed, 16)
+    {
+        return Some(id);
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+fn resolve_companion_spec_id(
+    world: &World,
+    action: &Action,
+    contact: &str,
+    arg: &str,
+) -> Option<u64> {
+    if let Some(id) = action.subject.as_ref().and_then(|s| s.id) {
+        return Some(id);
+    }
+    if let Some(id) = parse_gom_id(contact).or_else(|| parse_gom_id(arg)) {
+        return Some(id);
+    }
+    let install = world.get_resource::<viewer::SharedInstall>()?;
+    let catalog = world.get_resource::<viewer::SharedCatalog>()?;
+    for candidate in [contact, arg] {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty()
+            && let Some(id) = catalog.0.id_by_name(&install.0, trimmed)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn apply_companion_command(
+    world: &mut World,
+    op_lower: &str,
+    action: &Action,
+    contact: &str,
+    arg: &str,
+) {
+    let spec_id = resolve_companion_spec_id(world, action, contact, arg);
+    let Some(mut game) = world.get_resource_mut::<Game>() else {
+        return;
+    };
+    let mut changed = false;
+    match op_lower {
+        "grant companion" | "contact add" | "contact add at status" => {
+            if let Some(id) = spec_id {
+                game.world.companions_mut().grant(id);
+                changed = true;
+            }
+        }
+        "summon companion" | "contact summon" | "contact summon active" => {
+            if let Some(id) = spec_id {
+                changed = game.world.companions_mut().summon(id);
+            }
+        }
+        "dismiss_companion" | "dismiss companion" => {
+            changed = match spec_id {
+                Some(id) => game.world.companions_mut().dismiss_id(id),
+                None => game.world.companions_mut().dismiss().is_some(),
+            };
+        }
+        "delete companion" => {
+            if let Some(id) = spec_id {
+                changed = game.world.companions_mut().remove(id).is_some();
+            }
+        }
+        "contact set status" => {
+            if let Some(id) = spec_id {
+                let unlocked = !arg.eq_ignore_ascii_case("locked") && arg != "0";
+                game.world.companions_mut().set_unlocked(id, unlocked);
+                changed = true;
+            }
+        }
+        "contact modify influence" => {
+            if let (Some(id), Ok(delta)) = (spec_id, arg.parse::<i64>()) {
+                game.world.companions_mut().add_influence(id, delta);
+                changed = true;
+            }
+        }
+        "contact set influence level" => {
+            if let (Some(id), Ok(val)) = (spec_id, arg.parse::<i64>()) {
+                changed = game.world.companions_mut().set_influence(id, val);
+            }
+        }
+        "contact set role" => {
+            if let (Some(id), Some(role)) = (spec_id, sim::companions::CompanionRole::parse(arg))
+            {
+                changed = game.world.companions_mut().set_role(id, role);
+            }
+        }
+        _ => {}
+    }
+    if changed {
+        crate::story::save_quests(&mut game);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::hydra::Term;
+
+    const KIRA: u64 = 0xe000_1111_2222_3333;
+    const T7: u64 = 0xe000_4444_5555_6666;
+
+    fn make_action(name: &str, id: Option<u64>, arg: &str) -> Action {
+        Action {
+            name: name.to_string(),
+            subject: id.map(|id| Term {
+                name: format!("{id:016x}"),
+                id: Some(id),
+                ..Default::default()
+            }),
+            arg: arg.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn grant_summon_and_dismiss_companion_commands() {
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        let ctx = ActorContext::default();
+
+        // Grant Kira.
+        let grant_kira = make_action("Grant Companion", Some(KIRA), "");
+        assert!(dispatch_command(
+            &mut world,
+            &grant_kira,
+            "grant companion",
+            &ctx,
+            None,
+            None,
+            ""
+        ));
+        assert!(world.resource::<Game>().world.companions().is_unlocked(KIRA));
+
+        // Summon Kira.
+        let summon_kira = make_action("Summon Companion", Some(KIRA), "");
+        assert!(dispatch_command(
+            &mut world,
+            &summon_kira,
+            "summon companion",
+            &ctx,
+            None,
+            None,
+            ""
+        ));
+        assert_eq!(
+            world.resource::<Game>().world.companions().summoned_id(),
+            Some(KIRA)
+        );
+
+        // Grant and summon T7 -> Kira is dismissed.
+        let grant_t7 = make_action("Grant Companion", Some(T7), "");
+        dispatch_command(&mut world, &grant_t7, "grant companion", &ctx, None, None, "");
+        let summon_t7 = make_action("Summon Companion", Some(T7), "");
+        dispatch_command(&mut world, &summon_t7, "summon companion", &ctx, None, None, "");
+        assert_eq!(
+            world.resource::<Game>().world.companions().summoned_id(),
+            Some(T7)
+        );
+
+        // dismiss_companion clears the active companion.
+        let dismiss = make_action("dismiss_companion", None, "");
+        assert!(dispatch_command(
+            &mut world,
+            &dismiss,
+            "dismiss_companion",
+            &ctx,
+            None,
+            None,
+            ""
+        ));
+        assert_eq!(
+            world.resource::<Game>().world.companions().summoned_id(),
+            None
+        );
     }
 }

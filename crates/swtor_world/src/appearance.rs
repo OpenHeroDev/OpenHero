@@ -211,6 +211,33 @@ pub fn appearance_for_record(
     appearance_of(install, catalog, &record)
 }
 
+/// A companion's appearance from its NPC record, with any equipped gear
+/// layered over its dressed base look (`npp.*` / `ipp.companion.*`).
+pub fn appearance_for_companion(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    npc_record: &str,
+    container: Option<&crate::companion_gear::EquipmentContainer>,
+    equipped: &[(usize, u64)],
+    class_id: Option<u64>,
+    hide_helmet: bool,
+) -> Result<(Appearance, Vec<crate::companion_gear::EquippedSlotReport>), String> {
+    let mut appearance = appearance_for_record(install, catalog, npc_record)?;
+    let reports = match container {
+        Some(c) if !equipped.is_empty() || hide_helmet => crate::companion_gear::apply_companion_gear(
+            install,
+            catalog,
+            &mut appearance,
+            c,
+            equipped,
+            class_id,
+            hide_helmet,
+        ),
+        _ => Vec::new(),
+    };
+    Ok((appearance, reports))
+}
+
 /// A record's head, by name: `npc.…` or `npp.…`.
 pub fn head_for_record(
     install: &tor_vfs::Install,

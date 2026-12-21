@@ -22,6 +22,7 @@ pub mod cloth;
 pub mod collision;
 pub mod combat;
 pub mod combat_audio;
+pub mod companion_gear;
 pub mod companions;
 pub mod conditions;
 pub mod creator;

@@ -4,6 +4,8 @@
 //! forwarding all `cmd*` UI commands dynamically and dispatching all 596
 //! `gets*` / `Get*` queries across binary-verified domain modules.
 
+pub mod alliance;
+pub mod companion;
 pub mod gets_ability;
 pub mod gets_character;
 pub mod gets_collections;
@@ -32,6 +34,12 @@ pub fn should_forward_command(name: &str) -> bool {
 /// Dispatch any `as.GetsItem`, `as.GetsAbility`, `as.GetsEffect`, Character Sheet,
 /// World/Codex/Currency, or fallback `ui_hud.swf` query.
 pub fn dispatch_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
+    if let Some(v) = companion::handle_query(name, args) {
+        return Some(v);
+    }
+    if let Some(v) = alliance::handle_query(name, args) {
+        return Some(v);
+    }
     if let Some(v) = gets_collections::handle(game, name, args) {
         return Some(v);
     }

@@ -189,6 +189,14 @@ impl Bridge {
                 Value::Number(id)
             }
             "cmdUseAbility" | "cmdUseQckLink" => Value::Bool(true),
+            "cmdToggleCompanionQuickbar" => {
+                let set_opt = match args.first() {
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(Value::Number(n)) => Some(*n != 0.0),
+                    _ => None,
+                };
+                Value::Bool(ext::companion::toggle_quickbar(set_opt))
+            }
             "getsInConversation" => Value::Bool(self.in_conversation),
             "getsOptionDescriptionData" => option_description_data(&self.game, &self.options),
             "cmdGuiNumberOfComponentsToLoad" => {
@@ -314,15 +322,15 @@ impl Bridge {
             "getsIsEligibleForWelcomeWindow" => Value::Bool(false),
             "getsGuildMemberCounts" => Value::List(vec![Value::Number(0.0), Value::Number(0.0)]),
             "getsInspectCharacterLevel" => Value::Number(1.0),
-            "getsCompanionDamageStat" | "getsInspectDamageStat" => Value::List(vec![
+            "getsInspectDamageStat" => Value::List(vec![
                 Value::String("DAMAGE".into()),
                 Value::String("0".into()),
             ]),
-            "getsCompanionSurvivabilityStat" | "getsInspectSurvivabilityStat" => Value::List(vec![
+            "getsInspectSurvivabilityStat" => Value::List(vec![
                 Value::String("SURVIVABILITY".into()),
                 Value::String("0".into()),
             ]),
-            "getsCompanionSupportStat" | "getsInspectSupportStat" => Value::List(vec![
+            "getsInspectSupportStat" => Value::List(vec![
                 Value::String("SUPPORT".into()),
                 Value::String("0".into()),
             ]),

@@ -19,6 +19,9 @@ pub(super) fn send(
     profiles: Option<Res<SavedProfiles>>,
     layout_req: Option<Res<LayoutRequest>>,
     scale_req: Option<Res<ScaleRequest>>,
+    active_comp: Option<Res<crate::companions::ActiveCompanion>>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
     if let (Some(g), Some(profiles)) = (game.as_deref_mut(), profiles.as_deref())
         && g.menu.hud_profiles.is_empty()
@@ -44,6 +47,16 @@ pub(super) fn send(
     if let Some(req) = scale_req {
         commands.remove_resource::<ScaleRequest>();
         overlay.thread.set_scale(f64::from(req.0));
+    }
+    if let Some(g) = game.as_deref_mut() {
+        super::companion_ui::sync_companion(&mut overlay, g, active_comp.as_deref());
+        super::companion_ui::sync_alliance(
+            &mut overlay,
+            g,
+            active_comp.as_deref(),
+            shared_install.as_deref().map(|s| &*s.0),
+            shared_catalog.as_deref().map(|c| &*c.0),
+        );
     }
     for msg in crate::hydra_runner::take_system_messages() {
         if let Some(g) = game.as_deref_mut() {
