@@ -2979,6 +2979,7 @@ pub(crate) fn apply_ability_on_world(
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
                 lifesteal: 0,
+                threat_multiplier: def.threat_multiplier,
             });
             applied = true;
         }
