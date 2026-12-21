@@ -593,7 +593,7 @@ pub(crate) struct PendingConversationEnd {
     actions: Vec<swtor_world::hydra::Action>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 struct NodeHydraDispatches {
     immediate_hooks: Vec<(String, String)>,
     immediate_actions: Vec<swtor_world::hydra::Action>,
@@ -689,7 +689,11 @@ fn collect_node_hydra_dispatches(
                     continue;
                 }
                 let subject = if act.actor != 0 {
-                    resolve_cast(act.actor).map(|name| swtor_world::hydra::Term { name, id: None })
+                    resolve_cast(act.actor).map(|name| swtor_world::hydra::Term {
+                        name,
+                        id: None,
+                        ..Default::default()
+                    })
                 } else {
                     None
                 };
@@ -697,6 +701,7 @@ fn collect_node_hydra_dispatches(
                     name: act.kind.trim().to_string(),
                     arg: act.arg.trim().to_string(),
                     subject,
+                    ..Default::default()
                 };
                 let defer = is_travel_action(&act.kind)
                     || (lower == "execute hydra script" && is_travel_script_call(&act.arg));
@@ -721,6 +726,7 @@ fn collect_node_hydra_dispatches(
                 name: name.to_string(),
                 arg: arg.trim().to_string(),
                 subject: None,
+                ..Default::default()
             });
         }
     }
@@ -761,11 +767,23 @@ fn dispatch_node_hydra_actions(
             &is_travel_hook,
             &is_travel_script_call,
         );
+        let ctx = crate::hydra_runner::ActorContext {
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            ..Default::default()
+        };
         for (script, hook) in d.immediate_hooks {
-            crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+            crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx.clone());
         }
         if !d.immediate_actions.is_empty() {
-            crate::hydra_runner::enqueue("conversation node", d.immediate_actions, area_id, false);
+            crate::hydra_runner::enqueue_actions_with_ctx(
+                "conversation node",
+                d.immediate_actions,
+                area_id,
+                false,
+                None,
+                ctx,
+            );
         }
         pending_end.hooks.extend(d.deferred_hooks);
         pending_end.actions.extend(d.deferred_actions);
@@ -851,11 +869,30 @@ pub(crate) fn follow_conversations(
     mut hooked: Local<Vec<u64>>,
     mut pending_end: Local<PendingConversationEnd>,
     mut last_talk_profile: Local<Option<(String, bool, Vec<(i64, String)>)>>,
+    mut prev_active_quests: Local<std::collections::HashMap<u64, i64>>,
 ) {
     let install = shared_install.as_deref().map(|s| s.0.clone());
     let catalog = shared_catalog.as_deref().map(|c| c.0.clone());
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     crate::combat_input::set_current_area_id(area_id);
+    // Detect abandoned or failed missions (removed from `At(step)` without completing)
+    // and fire their Hydra failure/abandon hooks.
+    if let Some(missions) = index.loaded() {
+        let mut current_active = std::collections::HashMap::new();
+        for (q, p) in game.world.quests.iter() {
+            if let sim::quests::Progress::At(step) = p {
+                current_active.insert(q, step);
+            }
+        }
+        for (&q, &prev_step) in prev_active_quests.iter() {
+            if !current_active.contains_key(&q)
+                && !matches!(game.world.quests.progress(q), Some(sim::quests::Progress::Done))
+            {
+                fire_quest_failed_or_abandoned(missions, q, Some(prev_step), area_id);
+            }
+        }
+        *prev_active_quests = current_active;
+    }
     // The nodes a conversation passed through in the frame it closed (a
     // fight's silent last nodes) still do what they do, first.
     let tail = std::mem::take(&mut game.talk_tail);
@@ -1001,11 +1038,23 @@ pub(crate) fn follow_conversations(
         }
         let end = std::mem::take(&mut *pending_end);
         *last_talk_profile = None;
+        let end_ctx = crate::hydra_runner::ActorContext {
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            ..Default::default()
+        };
         for (script, hook) in end.hooks {
-            crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+            crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, end_ctx.clone());
         }
         if !end.actions.is_empty() {
-            crate::hydra_runner::enqueue("conversation end", end.actions, area_id, false);
+            crate::hydra_runner::enqueue_actions_with_ctx(
+                "conversation end",
+                end.actions,
+                area_id,
+                false,
+                None,
+                end_ctx,
+            );
         }
         return;
     };
@@ -1088,6 +1137,82 @@ pub(crate) fn follow_conversations(
         area_id,
         Some(&mut pending_end),
     );
+}
+
+/// Fires Hydra failure/abandon hooks when a mission is failed or abandoned.
+pub(crate) fn fire_quest_failed_or_abandoned(
+    missions: &swtor_world::quests::Missions,
+    quest: u64,
+    step: Option<i64>,
+    area_id: &str,
+) {
+    let Some(m) = missions.get(quest) else {
+        return;
+    };
+    let ctx = crate::hydra_runner::ActorContext {
+        self_actor: Some(m.name.clone()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        ..Default::default()
+    };
+    if let Some(s) = step.and_then(|id| m.step(id)) {
+        if let Some((script, _)) = &s.hydra_on_start {
+            crate::hydra_runner::enqueue_event(script, "On Failure", area_id, false, ctx.clone());
+        }
+        for t in &s.tasks {
+            if let Some((script, _)) = &t.hydra_on_start {
+                crate::hydra_runner::enqueue_event(
+                    script,
+                    "On Failure",
+                    area_id,
+                    false,
+                    ctx.clone(),
+                );
+            }
+        }
+    }
+}
+
+/// Fires the `achRelatedHydraScript` attached to an `ach.*` achievement record
+/// when the player earns that achievement.
+#[allow(dead_code)]
+pub(crate) fn fire_achievement_hydra_script(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    ach_fqn: &str,
+    area_id: &str,
+) {
+    let Ok(fields) = catalog.fields_by_name(install, ach_fqn) else {
+        return;
+    };
+    for field in &fields.fields {
+        let script_id = match field.value {
+            fmt_swtor::gom::fields::Value::Ref(id)
+            | fmt_swtor::gom::fields::Value::Ref2(id)
+                if id != 0 =>
+            {
+                id
+            }
+            _ => continue,
+        };
+        let Some(name) = catalog.name_by_id(install, script_id).or_else(|| {
+            catalog
+                .fields_and_name_by_id(install, script_id)
+                .ok()
+                .map(|(n, _)| n)
+        }) else {
+            continue;
+        };
+        if name.starts_with("hyd.") {
+            let ctx = crate::hydra_runner::ActorContext {
+                self_actor: Some(ach_fqn.to_string()),
+                instigator: Some("player".to_string()),
+                phase_owner: Some("player".to_string()),
+                ..Default::default()
+            };
+            crate::hydra_runner::enqueue_event(&name, "On Custom", area_id, false, ctx);
+        }
+    }
 }
 
 /// Returns true when a quest lifecycle hook triggers travel (such as
@@ -1190,7 +1315,12 @@ fn apply_nodes(
                         || script_event_travels(install, catalog, script, hook)
                 },
                 &mut |script, hook| {
-                    crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+                    let ctx = crate::hydra_runner::ActorContext {
+                        instigator: Some("player".to_string()),
+                        phase_owner: Some("player".to_string()),
+                        ..Default::default()
+                    };
+                    crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
                 },
             );
             // A hidden mission (a class's global variables) is never

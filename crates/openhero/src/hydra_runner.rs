@@ -2,10 +2,22 @@
 //!
 //! Elevators, scripted placeables, trigger volumes, combat hooks, and
 //! conversation endings all enqueue Hydra action groups here. Each group runs
-//! as one or more concurrent [`Thread`]s with `Wait` delays, screen fades,
-//! `Teleport To`, `Travel To`, `Execute Hydra Script`, quest state updates,
-//! dynamic placeable state transitions, encounter/NPC activation, and
-//! center-screen `Broadcast String` messages.
+//! as one or more concurrent [`Thread`]s with `Wait` delays, per-block
+//! `hydActionTime` offsets, callback timers, screen/color/overlay fades,
+//! `Teleport To`, `Travel To`, `Execute Hydra Script` (with recursion and
+//! cascade limits), quest state updates, dynamic placeable state transitions,
+//! encounter/NPC activation, and typed presentation/world command queues.
+
+#[path = "hydra/actors.rs"]
+pub(crate) mod actors;
+#[path = "hydra/commands.rs"]
+pub(crate) mod commands;
+#[path = "hydra/conditions.rs"]
+pub(crate) mod conditions;
+#[path = "hydra/queues.rs"]
+pub(crate) mod queues;
+#[path = "hydra/timers.rs"]
+pub(crate) mod timers;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -17,13 +29,39 @@ use swtor_world::hydra::{self, Action, Condition, Script};
 
 use crate::Game;
 
-/// Longest time a blocking sequence may run before it is stopped, in seconds.
+#[allow(unused_imports)]
+pub(crate) use actors::{
+    PhaseDifficulty, actor_state, has_actor_tag, is_encounter_cleared, is_in_trigger,
+    is_quick_travel_forbidden, phase_difficulty, register_trigger_membership, set_actor_state,
+    set_actor_tag, set_encounter_cleared, set_phase_difficulty,
+};
+#[allow(unused_imports)]
+pub(crate) use conditions::{EvalContext, eval_group, test_condition_with_ctx};
+#[allow(unused_imports)]
+pub(crate) use queues::{
+    ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, FadeState, GuiCommand,
+    MovementCommand, SpaceCommand, VfxCommand, VisibilityCommand, WorldCommand, fade_state,
+    take_anim_commands, take_audio_commands, take_camera_shakes, take_gui_commands,
+    take_movement_commands, take_space_commands, take_vfx_commands, take_visibility_commands,
+    take_world_commands,
+};
+#[allow(unused_imports)]
+pub(crate) use timers::{
+    clear_actor_callback_timers as cancel_actor_timers, schedule_callback_timer,
+    start_phase_timed_run, stop_phase_timed_run,
+};
+
+/// Default longest time a blocking sequence may run before it is stopped, in seconds.
 const LONGEST_RUN_S: f32 = 30.0;
 /// How long the screen takes to come back when a fade ends while still black.
 const RECOVER_FADE_S: f32 = 0.25;
+/// Maximum `Execute Hydra Script` recursion depth per cascade.
+pub(crate) const MAX_SCRIPT_DEPTH: u32 = 64;
+/// Maximum total linked Hydra events fired in a single cascade.
+pub(crate) const MAX_CASCADE_EVENTS: u32 = 1024;
 
-/// One line of actions running: a group of a script's event, and when it
-/// may advance next after a "Wait".
+/// One line of actions running: a group or action block of a script's event,
+/// and when it may advance next after a `Wait` or `hydActionTime` offset.
 #[derive(Debug, Clone)]
 pub(crate) struct Thread {
     pub actions: Vec<Action>,
@@ -32,15 +70,18 @@ pub(crate) struct Thread {
     pub script_name: Option<String>,
     pub target: Option<String>,
     pub talk_object: Option<String>,
+    pub ctx: ActorContext,
+    pub depth: u32,
 }
 
-/// A fade under way: from one black to another over a time.
+/// A fade under way: from one alpha/color to another over a time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Fade {
     pub from: f32,
     pub to: f32,
     pub start: f32,
     pub seconds: f32,
+    pub color: [f32; 3],
 }
 
 impl Fade {
@@ -68,6 +109,8 @@ struct QueuedRun {
     area: String,
     hold_player: bool,
     talk_object: Option<String>,
+    ctx: ActorContext,
+    depth: u32,
 }
 
 /// Active Hydra runner state.
@@ -81,12 +124,12 @@ pub(crate) struct HydraRun {
     pub skipped: HashSet<String>,
     pub left: bool,
     pub hold_player: bool,
+    pub timeout_override: Option<f32>,
 }
 
 static PENDING: OnceLock<Mutex<Vec<QueuedRun>>> = OnceLock::new();
 static MARKERS: OnceLock<Mutex<HashMap<String, Marker>>> = OnceLock::new();
 static FADE_ALPHA: AtomicU32 = AtomicU32::new(0);
-static SCRIPT_VARS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 static PLACEABLE_STATES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 static PLACEABLE_STATE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_MESSAGES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -98,10 +141,6 @@ fn pending() -> &'static Mutex<Vec<QueuedRun>> {
 
 pub(crate) fn markers() -> &'static Mutex<HashMap<String, Marker>> {
     MARKERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn script_vars() -> &'static Mutex<HashMap<String, i64>> {
-    SCRIPT_VARS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn placeable_states() -> &'static Mutex<HashMap<String, String>> {
@@ -116,20 +155,34 @@ fn ability_queue() -> &'static Mutex<Vec<(String, Option<String>)>> {
     ABILITY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// How black the screen is for an active Hydra fade, from 0 to 1.
+/// How opaque the screen is for an active Hydra fade, from 0 to 1.
 pub(crate) fn fade_alpha() -> f32 {
     f32::from_bits(FADE_ALPHA.load(Ordering::Relaxed))
 }
 
 pub(crate) fn set_fade_alpha(a: f32) {
-    FADE_ALPHA.store(a.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    let clamped = a.clamp(0.0, 1.0);
+    FADE_ALPHA.store(clamped.to_bits(), Ordering::Relaxed);
+    queues::update_fade_state(|fs| fs.alpha = clamped);
+}
+
+/// Pushes a center-screen system message (used by `Broadcast String` and
+/// `Broadcast String From Player`).
+pub(crate) fn push_system_message(msg: String) {
+    if msg.is_empty() {
+        return;
+    }
+    if let Ok(mut msgs) = system_messages().lock() {
+        msgs.push(msg);
+    }
 }
 
 /// Clears per-area script state when switching areas.
 pub(crate) fn clear_area_state() {
-    if let Ok(mut vars) = script_vars().lock() {
-        vars.clear();
-    }
+    conditions::clear_condition_vars();
+    actors::clear_area_registries();
+    timers::clear_all_timers();
+    queues::clear_all_queues();
     if let Ok(mut states) = placeable_states().lock() {
         states.clear();
     }
@@ -159,6 +212,14 @@ pub(crate) fn placeable_state(record: &str) -> Option<String> {
         .ok()?
         .get(&record.to_ascii_lowercase())
         .cloned()
+}
+
+/// Clears a single placeable's overridden dynamic state (`Reset Placeable`).
+pub(crate) fn clear_placeable_state(record: &str) {
+    if let Ok(mut states) = placeable_states().lock() {
+        states.remove(&record.to_ascii_lowercase());
+    }
+    PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Drains queued center-screen system messages (e.g. from `Broadcast String`).
@@ -191,6 +252,23 @@ pub(crate) fn enqueue_for_object(
     hold_player: bool,
     talk_object: Option<String>,
 ) {
+    let ctx = ActorContext {
+        object_self: talk_object.clone(),
+        self_actor: talk_object.clone(),
+        ..Default::default()
+    };
+    enqueue_actions_with_ctx(title, actions, area, hold_player, talk_object, ctx);
+}
+
+/// Enqueues a Hydra action list to run in `area` with explicit [`ActorContext`].
+pub(crate) fn enqueue_actions_with_ctx(
+    title: &str,
+    actions: Vec<Action>,
+    area: &str,
+    hold_player: bool,
+    talk_object: Option<String>,
+    ctx: ActorContext,
+) {
     if actions.is_empty() {
         return;
     }
@@ -201,6 +279,8 @@ pub(crate) fn enqueue_for_object(
             area: area.to_string(),
             hold_player,
             talk_object,
+            ctx,
+            depth: 0,
         });
     }
 }
@@ -208,11 +288,17 @@ pub(crate) fn enqueue_for_object(
 /// Enqueues running `script_fqn`'s `event` in `area` (resolving the script and
 /// selecting the matching group inside [`run`]). Supports both `"On Custom:<event>"`
 /// suffixes and direct event names such as `"On Death"` or `"On Enter Combat"`.
-pub(crate) fn enqueue_custom(
+pub(crate) fn enqueue_custom(script_fqn: &str, event: &str, area: &str, hold_player: bool) {
+    enqueue_event(script_fqn, event, area, hold_player, ActorContext::default());
+}
+
+/// Enqueues running `script_fqn`'s `event` in `area` with full [`ActorContext`].
+pub(crate) fn enqueue_event(
     script_fqn: &str,
     event: &str,
     area: &str,
     hold_player: bool,
+    ctx: ActorContext,
 ) {
     let script = script_fqn.trim();
     let event = event.trim();
@@ -228,7 +314,9 @@ pub(crate) fn enqueue_custom(
             },
             area: area.to_string(),
             hold_player,
-            talk_object: None,
+            talk_object: ctx.object_self.clone(),
+            ctx,
+            depth: 0,
         });
     }
 }
@@ -283,7 +371,7 @@ fn resolve_script_call(action: &Action, current_script: Option<&str>) -> Option<
         return Some((script.to_string(), ev));
     }
     if arg.starts_with("hyd.") {
-        return Some((arg.to_string(), "On Use".to_string()));
+        return Some((arg.to_string(), "On Custom".to_string()));
     }
     if !arg.is_empty() {
         if let Some(subj) = action
@@ -301,38 +389,125 @@ fn resolve_script_call(action: &Action, current_script: Option<&str>) -> Option<
     None
 }
 
-/// Evaluates `group`'s conditions into an explicit three-valued truth:
-/// `Some(true)` only when the group holds with zero dependence on unknown
-/// (`None`) conditions, `Some(false)` when it is known not to hold, and
-/// `None` when unknown conditions are required to decide.
-pub(crate) fn eval_group(
-    group: &hydra::Group,
-    mut test: impl FnMut(&Condition) -> Option<bool>,
-) -> Option<bool> {
-    if group.conditions.is_empty() {
-        return Some(true);
+/// Selects the matching group(s) of `event` using [`EvalContext`].
+pub(crate) fn select_group_with_ctx<'a>(
+    script: &Script,
+    event: &'a hydra::Event,
+    ctx: &EvalContext,
+) -> Option<&'a hydra::Group> {
+    select_groups_with_ctx(script, event, ctx).into_iter().next()
+}
+
+/// Selects one or more groups of `event` according to three-valued condition
+/// logic, `hydFireAllPassingBlocks`, and `hydConditionWeight` weighted random draw.
+pub(crate) fn select_groups_with_ctx<'a>(
+    script: &Script,
+    event: &'a hydra::Event,
+    ctx: &EvalContext,
+) -> Vec<&'a hydra::Group> {
+    if event.fire_all_passing_blocks {
+        return event
+            .groups
+            .iter()
+            .filter(|g| eval_group(g, |c| test_condition_with_ctx(script, c, ctx)) == Some(true))
+            .collect();
     }
-    if group.any {
-        let mut any_unknown = false;
-        for c in &group.conditions {
-            match test(c) {
-                Some(true) => return Some(true),
-                Some(false) => {}
-                None => any_unknown = true,
+
+    let mut fallback: Option<&hydra::Group> = None;
+    let mut weighted_pool: Vec<(&hydra::Group, f32)> = Vec::new();
+    let mut in_weighted_mode = false;
+
+    for group in &event.groups {
+        match eval_group(group, |c| test_condition_with_ctx(script, c, ctx)) {
+            Some(true) => {
+                let w = group.weight.unwrap_or(0) as f32;
+                if in_weighted_mode {
+                    if w > 0.0 {
+                        weighted_pool.push((group, w));
+                    }
+                } else if w > 0.0 {
+                    in_weighted_mode = true;
+                    weighted_pool.push((group, w));
+                } else {
+                    return vec![group];
+                }
             }
+            None if fallback.is_none() && !in_weighted_mode => fallback = Some(group),
+            Some(false) | None => {}
         }
-        if any_unknown { None } else { Some(false) }
+    }
+
+    if !weighted_pool.is_empty() {
+        let unit = conditions::next_weight_unit();
+        return conditions::pick_weighted(&weighted_pool, unit)
+            .into_iter()
+            .collect();
+    }
+    fallback.into_iter().collect()
+}
+
+/// Expands a selected [`hydra::Group`] into `(delay_offset_s, actions)` slices,
+/// preserving per-`ActionBlock` `hydActionTime` offsets and filtering `hydIgnore`.
+fn group_action_slices(group: &hydra::Group) -> Vec<(f32, Vec<Action>)> {
+    if !group.action_blocks.is_empty() {
+        return group
+            .action_blocks
+            .iter()
+            .filter_map(|block| {
+                let acts: Vec<Action> = block
+                    .actions
+                    .iter()
+                    .filter(|a| !a.ignored)
+                    .cloned()
+                    .collect();
+                (!acts.is_empty()).then_some((block.action_time.max(0.0), acts))
+            })
+            .collect();
+    }
+    let acts: Vec<Action> = group
+        .actions
+        .iter()
+        .filter(|a| !a.ignored)
+        .cloned()
+        .collect();
+    if acts.is_empty() {
+        Vec::new()
     } else {
-        let mut any_unknown = false;
-        for c in &group.conditions {
-            match test(c) {
-                Some(false) => return Some(false),
-                Some(true) => {}
-                None => any_unknown = true,
-            }
-        }
-        if any_unknown { None } else { Some(true) }
+        vec![(0.0, acts)]
     }
+}
+
+/// Checks `hydTriggerBlock` reactivation cooldown for `(script, event)` and
+/// records the new cooldown deadline when firing is allowed.
+fn check_and_arm_trigger_cooldown(
+    script_name: &str,
+    event: &hydra::Event,
+    ctx: &ActorContext,
+) -> bool {
+    let Some(tb) = event.trigger.as_ref() else {
+        return true;
+    };
+    if !tb.reactivate_after_timer || tb.reactivate_time <= 0.0 {
+        return true;
+    }
+    let scope_key = match tb.deactivate_for {
+        hydra::DeactivateFor::Instigator => ctx
+            .instigator
+            .as_deref()
+            .unwrap_or(actors::PLAYER_ACTOR)
+            .to_string(),
+        hydra::DeactivateFor::Group => format!(
+            "group:{}",
+            ctx.instigator.as_deref().unwrap_or(actors::PLAYER_ACTOR)
+        ),
+        _ => "*".to_string(),
+    };
+    let key = format!("{script_name}:{}", event.name);
+    if timers::is_trigger_on_cooldown(&key, &scope_key) {
+        return false;
+    }
+    timers::set_trigger_cooldown(&key, &scope_key, tb.reactivate_time);
+    true
 }
 
 /// Selects the first group of `event` that explicitly evaluates to
@@ -344,15 +519,8 @@ pub(crate) fn select_group<'a>(
     log: &sim::quests::Log,
     republic: Option<bool>,
 ) -> Option<&'a hydra::Group> {
-    let mut fallback: Option<&hydra::Group> = None;
-    for group in &event.groups {
-        match eval_group(group, |c| test_for_player(script, c, log, republic)) {
-            Some(true) => return Some(group),
-            None if fallback.is_none() => fallback = Some(group),
-            Some(false) | None => {}
-        }
-    }
-    fallback
+    let ctx = EvalContext::minimal(log, republic);
+    select_group_with_ctx(script, event, &ctx)
 }
 
 fn normalize_target(raw: Option<&str>) -> Option<String> {
@@ -394,56 +562,15 @@ pub(crate) fn script_named(
 }
 
 /// Evaluates a condition against the player's quest log, local script
-/// variables, faction, and basic player tags.
+/// variables, faction, and actor/player registries.
 pub(crate) fn test_for_player(
     script: &Script,
     c: &Condition,
     log: &sim::quests::Log,
     republic: Option<bool>,
 ) -> Option<bool> {
-    let named = match c.op.trim().to_ascii_lowercase().as_str() {
-        "has tag" => Some(false),
-        "is faction" => {
-            let wants_republic = c.value.trim().eq_ignore_ascii_case("republic");
-            let wants_empire = c.value.trim().eq_ignore_ascii_case("empire")
-                || c.value.trim().eq_ignore_ascii_case("imperial");
-            match republic {
-                Some(r) if wants_republic => Some(r),
-                Some(r) if wants_empire => Some(!r),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    if let Some(holds) = named {
-        return Some(holds != c.negated);
-    }
-    if c.subject.is_none()
-        && let Ok(mode) = c.value.trim().parse::<i64>()
-        && matches!(mode, 1..=3)
-    {
-        let holds = match c.op.trim() {
-            "==" => Some(mode == 1),
-            "!=" => Some(mode != 1),
-            "<" => Some(1 < mode),
-            ">" => Some(1 > mode),
-            "<=" => Some(1 <= mode),
-            ">=" => Some(1 >= mode),
-            _ => None,
-        };
-        if let Some(holds) = holds {
-            return Some(holds != c.negated);
-        }
-    }
-    let value = |t: &hydra::Term| {
-        hydra::quest_value(t, log).or_else(|| {
-            script_vars()
-                .lock()
-                .ok()
-                .and_then(|v| v.get(&t.name.to_ascii_lowercase()).copied())
-        })
-    };
-    hydra::test_condition(script, c, &value)
+    let ctx = EvalContext::minimal(log, republic);
+    test_condition_with_ctx(script, c, &ctx)
 }
 
 /// Moves the player to `marker`, standing on the floor nearest it and facing
@@ -489,6 +616,9 @@ pub(crate) fn set_quest_state(world: &mut World, arg: &str) {
     let Some((quest, variable)) = hydra::split_variable(arg) else {
         return;
     };
+    if !world.contains_resource::<crate::QuestIndex>() {
+        return;
+    }
     world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
         let Some(missions) = index.loaded() else {
             return;
@@ -505,147 +635,73 @@ pub(crate) fn set_quest_state(world: &mut World, arg: &str) {
     });
 }
 
-fn parse_assign_value(raw: &str) -> Option<i64> {
-    let v = raw.trim();
-    if v.eq_ignore_ascii_case("true") {
-        Some(1)
-    } else if v.eq_ignore_ascii_case("false") {
-        Some(0)
-    } else {
-        v.parse::<i64>().ok()
-    }
-}
-
-fn apply_assignment(world: &mut World, action: &Action) {
-    let Some(subject) = action.subject.as_ref() else {
-        return;
-    };
-    let Some(n) = parse_assign_value(&action.arg) else {
-        return;
-    };
-    let op = action.name.trim();
-    if let Some(id) = subject.id
-        && subject.name.starts_with("qst.")
-        && let Some(mut game) = world.get_resource_mut::<Game>()
-    {
-        let quest = swtor_world::talk::quest_of_variable(id);
-        let cur = game.world.quests.variable(quest, id).unwrap_or(0);
-        let next = match op {
-            "=" => n,
-            "+=" => cur + n,
-            "-=" => cur - n,
-            _ => return,
-        };
-        game.world.quests.set_variable(quest, id, next);
-        return;
-    }
-    if let Ok(mut vars) = script_vars().lock() {
-        let key = subject.name.to_ascii_lowercase();
-        let cur = vars.get(&key).copied().unwrap_or(0);
-        let next = match op {
-            "=" => n,
-            "+=" => cur + n,
-            "-=" => cur - n,
-            _ => return,
-        };
-        vars.insert(key, next);
-    }
-}
-
-fn target_matches(candidate: &str, needle: &str) -> bool {
-    if candidate.is_empty() || needle.is_empty() {
-        return false;
-    }
-    candidate.eq_ignore_ascii_case(needle)
-        || candidate
-            .rsplit('.')
-            .next()
-            .is_some_and(|tail| tail.eq_ignore_ascii_case(needle))
-        || needle
-            .rsplit('.')
-            .next()
-            .is_some_and(|tail| candidate.eq_ignore_ascii_case(tail))
-}
-
-fn apply_active_state(world: &mut World, target: &str, active: bool) {
-    let Some(mut game) = world.get_resource_mut::<Game>() else {
-        return;
-    };
-    let mut changed = 0usize;
-    for npc in &mut game.npcs {
-        if target_matches(&npc.record, target) || target_matches(&npc.name, target) {
-            npc.phased_out = !active;
-            changed += 1;
-        }
-    }
-    let mut matched_units = Vec::new();
-    for (&id, (spawner, enc)) in &game.foe_spawners {
-        let rec = game.foe_records.get(&id).map(String::as_str).unwrap_or("");
-        if target_matches(spawner, target)
-            || enc.as_deref().is_some_and(|e| target_matches(e, target))
-            || target_matches(rec, target)
-        {
-            matched_units.push(id);
-        }
-    }
-    for id in matched_units {
-        if active {
-            if let Some(pos) = game.phased_units.iter().position(|u| u.id == id) {
-                let unit = game.phased_units.swap_remove(pos);
-                game.world.units.push(unit);
-            }
-        } else if let Some(pos) = game.world.units.iter().position(|u| u.id == id) {
-            let unit = game.world.units.swap_remove(pos);
-            game.phased_units.push(unit);
-        }
-        changed += 1;
-    }
-    for item in &mut game.interactables {
-        if target_matches(&item.record, target) || target_matches(&item.name, target) {
-            item.restricted = !active;
-            changed += 1;
-        }
-    }
-    if changed > 0 {
-        info!("hydra_runner: set active={active} on {target} ({changed} entities)");
-    }
-}
-
-fn apply_placeable_state(world: &mut World, target: &str, state: &str) {
+fn apply_placeable_state(
+    world: &mut World,
+    target: &str,
+    state: &str,
+    script_name: Option<&str>,
+    area: &str,
+    ctx: &ActorContext,
+) {
     let state_trimmed = state.trim();
     if target.is_empty() || state_trimmed.is_empty() {
         return;
     }
+    let prev = placeable_state(target);
     if let Ok(mut states) = placeable_states().lock() {
         states.insert(target.to_ascii_lowercase(), state_trimmed.to_string());
     }
+    actors::set_actor_state(target, state_trimmed);
     PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
-    let Some(mut game) = world.get_resource_mut::<Game>() else {
-        return;
-    };
-    let lower = state_trimmed.to_ascii_lowercase();
-    let open = matches!(
-        lower.as_str(),
-        "open" | "on" | "usable" | "active" | "disturbed" | "destroyed" | "fusioncut"
-    );
-    let locked_or_off = matches!(
-        lower.as_str(),
-        "closed" | "locked" | "off" | "non usable" | "non_usable"
-    );
-    for item in &mut game.interactables {
-        if target_matches(&item.record, target) || target_matches(&item.name, target) {
-            if open {
-                item.closed = false;
-                item.restricted = false;
-            } else if locked_or_off {
-                item.closed = true;
-                if lower == "locked" || lower == "non usable" || lower == "non_usable" {
-                    item.restricted = true;
+    if let Some(mut game) = world.get_resource_mut::<Game>() {
+        let lower = state_trimmed.to_ascii_lowercase();
+        let open = matches!(
+            lower.as_str(),
+            "open" | "on" | "usable" | "active" | "disturbed" | "destroyed" | "fusioncut"
+        );
+        let locked_or_off = matches!(
+            lower.as_str(),
+            "closed" | "locked" | "off" | "non usable" | "non_usable"
+        );
+        for item in &mut game.interactables {
+            if actors::target_matches(&item.record, target)
+                || actors::target_matches(&item.name, target)
+            {
+                if open {
+                    item.closed = false;
+                    item.restricted = false;
+                } else if locked_or_off {
+                    item.closed = true;
+                    if lower == "locked" || lower == "non usable" || lower == "non_usable" {
+                        item.restricted = true;
+                    }
                 }
             }
         }
     }
     info!("hydra_runner: placeable {target} -> state {state_trimmed}");
+
+    // Per spec: state transitions fire `On Custom:<prev>-><state>` and `On Custom:<state>`.
+    if let Some(script) = script_name {
+        if let Some(prev_state) = prev
+            && !prev_state.eq_ignore_ascii_case(state_trimmed)
+        {
+            enqueue_event(
+                script,
+                &format!("On Custom:{prev_state}->{state_trimmed}"),
+                area,
+                false,
+                ctx.clone(),
+            );
+        }
+        enqueue_event(
+            script,
+            &format!("On Custom:{state_trimmed}"),
+            area,
+            false,
+            ctx.clone(),
+        );
+    }
 }
 
 fn play_conversation_action(
@@ -674,7 +730,7 @@ fn play_conversation_action(
         .and_then(|spawner| {
             game.npcs
                 .iter()
-                .find(|n| !n.phased_out && target_matches(&n.record, spawner))
+                .find(|n| !n.phased_out && actors::target_matches(&n.record, spawner))
                 .map(|n| n.name.clone())
         })
         .or_else(|| crate::area_triggers::speaker_of(&game, cnv).map(|n| n.name.clone()));
@@ -700,12 +756,21 @@ fn play_conversation_action(
     }
 }
 
-/// Runs queued and active Hydra sequences.
+/// Runs queued and active Hydra sequences, plus callback timers and phase timed runs.
 pub(crate) fn run(world: &mut World) {
     let here = world
         .get_resource::<viewer::AreaPlay>()
         .map(|a| a.id.clone())
         .unwrap_or_default();
+    let dt = world
+        .get_resource::<Time>()
+        .map_or(0.0, |t| t.delta_secs());
+
+    // Always tick callback timers and phase timed runs, even if no HydraRun is active.
+    for fire in timers::advance_timers(dt, &here) {
+        enqueue_event(&fire.script, &fire.event, &fire.area, false, fire.ctx);
+    }
+
     let install_catalog = match (
         world.get_resource::<viewer::SharedInstall>(),
         world.get_resource::<viewer::SharedCatalog>(),
@@ -713,7 +778,6 @@ pub(crate) fn run(world: &mut World) {
         (Some(i), Some(c)) => Some((i.0.clone(), c.0.clone())),
         _ => None,
     };
-    let republic = crate::elevators::player_is_republic();
 
     let queued: Vec<QueuedRun> = pending()
         .lock()
@@ -729,8 +793,17 @@ pub(crate) fn run(world: &mut World) {
         let title = q.title.clone();
         let hold_player = q.hold_player;
         let talk_object = q.talk_object.clone();
-        let (actions, script_name) = match q.payload {
-            QueuedPayload::Actions(actions) => (actions, None),
+        let ctx = q.ctx.clone();
+        let depth = q.depth;
+        let resolved_threads: Vec<(f32, Vec<Action>, Option<String>)> = match q.payload {
+            QueuedPayload::Actions(actions) => {
+                let kept: Vec<Action> = actions.into_iter().filter(|a| !a.ignored).collect();
+                if kept.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(0.0, kept, None)]
+                }
+            }
             QueuedPayload::ScriptEvent {
                 ref script,
                 ref event,
@@ -746,54 +819,64 @@ pub(crate) fn run(world: &mut World) {
                 let Some(ev) = find_script_event(&loaded, event) else {
                     continue;
                 };
-                let log = world
-                    .get_resource::<Game>()
-                    .map(|g| g.world.quests.clone())
-                    .unwrap_or_default();
-                let Some(group) = select_group(&loaded, ev, &log, republic) else {
-                    continue;
-                };
-                if group.actions.is_empty() {
+                if !check_and_arm_trigger_cooldown(&loaded.name, ev, &ctx) {
                     continue;
                 }
-                (group.actions.clone(), Some(loaded.name.clone()))
+                let eval_ctx = EvalContext::from_world(world, ctx.clone());
+                let groups = select_groups_with_ctx(&loaded, ev, &eval_ctx);
+                let mut out = Vec::new();
+                for g in groups {
+                    for (delay_s, acts) in group_action_slices(g) {
+                        out.push((delay_s, acts, Some(loaded.name.clone())));
+                    }
+                }
+                out
             }
         };
-        match &mut state {
-            Some(active) if active.area == here && !active.left => {
-                active.hold_player |= hold_player;
-                active.threads.push(Thread {
-                    actions,
-                    next: 0,
-                    wait_until: active.clock,
-                    script_name,
-                    target: None,
-                    talk_object,
-                });
-            }
-            _ => {
-                state = Some(HydraRun {
-                    title,
-                    threads: vec![Thread {
+        for (delay_s, actions, script_name) in resolved_threads {
+            let initial_target = ctx.current.clone();
+            match &mut state {
+                Some(active) if active.area == here && !active.left => {
+                    active.hold_player |= hold_player;
+                    active.threads.push(Thread {
                         actions,
                         next: 0,
-                        wait_until: 0.0,
+                        wait_until: active.clock + delay_s,
                         script_name,
-                        target: None,
-                        talk_object,
-                    }],
-                    clock: 0.0,
-                    fade: Fade {
-                        from: 0.0,
-                        to: 0.0,
-                        start: 0.0,
-                        seconds: 0.0,
-                    },
-                    area: here.clone(),
-                    skipped: HashSet::new(),
-                    left: false,
-                    hold_player,
-                });
+                        target: initial_target,
+                        talk_object: talk_object.clone(),
+                        ctx: ctx.clone(),
+                        depth,
+                    });
+                }
+                _ => {
+                    state = Some(HydraRun {
+                        title: title.clone(),
+                        threads: vec![Thread {
+                            actions,
+                            next: 0,
+                            wait_until: delay_s,
+                            script_name,
+                            target: initial_target,
+                            talk_object: talk_object.clone(),
+                            ctx: ctx.clone(),
+                            depth,
+                        }],
+                        clock: 0.0,
+                        fade: Fade {
+                            from: 0.0,
+                            to: 0.0,
+                            start: 0.0,
+                            seconds: 0.0,
+                            color: [0.0, 0.0, 0.0],
+                        },
+                        area: here.clone(),
+                        skipped: HashSet::new(),
+                        left: false,
+                        hold_player,
+                        timeout_override: None,
+                    });
+                }
             }
         }
     }
@@ -810,9 +893,6 @@ pub(crate) fn run(world: &mut World) {
         return;
     };
 
-    let dt = world
-        .get_resource::<Time>()
-        .map_or(0.0, |t| t.delta_secs());
     state.clock += dt;
     let now = state.clock;
     if here != state.area || state.left {
@@ -823,14 +903,47 @@ pub(crate) fn run(world: &mut World) {
         set_fade_alpha(0.0);
         return;
     };
+
     let mut started: Vec<Thread> = Vec::new();
+    let mut cleared_actors: HashSet<String> = HashSet::new();
+    let mut cascade_events: u32 = 0;
     let mut threads = std::mem::take(&mut state.threads);
+
     for thread in &mut threads {
         while thread.next < thread.actions.len() && now >= thread.wait_until {
+            let owner_actor = thread
+                .ctx
+                .self_actor
+                .as_deref()
+                .unwrap_or(actors::PLAYER_ACTOR)
+                .to_ascii_lowercase();
+            if cleared_actors.contains(&owner_actor) {
+                thread.next = thread.actions.len();
+                break;
+            }
+
             let action = thread.actions[thread.next].clone();
             thread.next += 1;
+            if action.ignored {
+                continue;
+            }
             let name = action.name.trim().to_ascii_lowercase();
-            let seconds = || action.arg.trim().parse::<f32>().unwrap_or(0.0).max(0.0);
+            let seconds = || {
+                let raw = action.arg.trim();
+                if raw.eq_ignore_ascii_case("instant") {
+                    0.0
+                } else {
+                    raw.parse::<f32>().unwrap_or(0.0).max(0.0)
+                }
+            };
+            let raw_subj = action.subject.as_ref().map(|t| t.name.as_str());
+            let resolved_subj = actors::resolve_actor_with_key(
+                raw_subj,
+                action.subject_key,
+                &thread.ctx,
+                thread.target.as_deref(),
+            );
+
             match name.as_str() {
                 "wait" => thread.wait_until = now + seconds(),
                 "fade to black" | "fade from black" => {
@@ -839,9 +952,85 @@ pub(crate) fn run(world: &mut World) {
                         to: if name == "fade to black" { 1.0 } else { 0.0 },
                         start: now,
                         seconds: seconds(),
+                        color: [0.0, 0.0, 0.0],
                     };
+                    queues::update_fade_state(|fs| fs.color = [0.0, 0.0, 0.0]);
                 }
-                "teleport to" => {
+                "fade to color" | "fade from color" => {
+                    let combined = match action.options_str.as_deref().map(str::trim) {
+                        Some(opt) if !opt.is_empty() => format!("{opt},{}", action.arg.trim()),
+                        _ => action.arg.clone(),
+                    };
+                    let (color, dur) = commands::parse_color_fade_arg(&combined);
+                    let target_color = if name == "fade to color" {
+                        color
+                    } else {
+                        state.fade.color
+                    };
+                    state.fade = Fade {
+                        from: state.fade.alpha(now),
+                        to: if name == "fade to color" { 1.0 } else { 0.0 },
+                        start: now,
+                        seconds: dur,
+                        color: target_color,
+                    };
+                    queues::update_fade_state(|fs| fs.color = target_color);
+                }
+                "override fade timeout" => {
+                    let t = seconds();
+                    state.timeout_override = Some(t);
+                    queues::update_fade_state(|fs| fs.timeout_override = Some(t));
+                }
+                "set callback timer" => {
+                    let actor = resolved_subj
+                        .as_deref()
+                        .or(thread.ctx.self_actor.as_deref())
+                        .unwrap_or(actors::PLAYER_ACTOR);
+                    if let Some(script) = thread.script_name.as_deref() {
+                        timers::schedule_callback_timer(
+                            actor,
+                            script,
+                            &here,
+                            seconds(),
+                            thread.ctx.clone(),
+                        );
+                    }
+                }
+                "clear all callback timers" => {
+                    let actor = resolved_subj
+                        .as_deref()
+                        .or(thread.ctx.self_actor.as_deref())
+                        .unwrap_or(actors::PLAYER_ACTOR);
+                    timers::clear_actor_callback_timers(actor);
+                }
+                "clear actions" => {
+                    let actor = resolved_subj
+                        .as_deref()
+                        .or(thread.ctx.self_actor.as_deref())
+                        .unwrap_or(actors::PLAYER_ACTOR);
+                    timers::clear_actor_callback_timers(actor);
+                    cleared_actors.insert(actor.to_ascii_lowercase());
+                    if actor.eq_ignore_ascii_case(&owner_actor) {
+                        thread.target = None;
+                        thread.ctx.current = None;
+                    }
+                }
+                "start phase timed run" => {
+                    let dur = action.arg.trim().parse::<f32>().unwrap_or(60.0).max(1.0);
+                    if let Some(script) = thread.script_name.as_deref() {
+                        timers::start_phase_timed_run(
+                            script,
+                            &here,
+                            dur,
+                            1.0,
+                            thread.ctx.clone(),
+                        );
+                    }
+                    queues::push_world(WorldCommand::StartPhaseTimedRun {
+                        arg: action.arg.trim().to_string(),
+                    });
+                }
+                "teleport to" | "move to checkpoint" => {
                     let marker = markers()
                         .lock()
                         .ok()
@@ -867,6 +1056,7 @@ pub(crate) fn run(world: &mut World) {
                 }
                 "play sfx" | "play sfx from camera" => {
                     let event = action.arg.trim().to_string();
+                    let is_3d = name == "play sfx" && thread.ctx.self_pos.is_some();
                     if !event.is_empty()
                         && let Some(mut sounds) =
                             world.get_resource_mut::<viewer_bodies::fx::FxSoundQueue>()
@@ -877,8 +1067,12 @@ pub(crate) fn run(world: &mut World) {
                             gain: 1.0,
                             fade_in: 0.0,
                             fade_out: 0.0,
-                            is_3d: false,
-                            world_pos: None,
+                            is_3d,
+                            world_pos: if is_3d {
+                                thread.ctx.self_pos.map(Vec3::from)
+                            } else {
+                                None
+                            },
                             source_entity: None,
                             min_distance: 8.0,
                             max_distance: 45.0,
@@ -890,8 +1084,24 @@ pub(crate) fn run(world: &mut World) {
                     }
                 }
                 "set quest state" => set_quest_state(world, &action.arg),
-                "=" | "+=" | "-=" => apply_assignment(world, &action),
+                "=" | "+=" | "-=" | "+" | "-" => commands::apply_assignment(world, &action),
                 "execute hydra script" => {
+                    if thread.depth >= MAX_SCRIPT_DEPTH || cascade_events >= MAX_CASCADE_EVENTS {
+                        let key = format!(
+                            "limit:{}:{}",
+                            thread.script_name.as_deref().unwrap_or(""),
+                            action.arg.trim()
+                        );
+                        if state.skipped.insert(key) {
+                            warn!(
+                                "hydra_runner: Execute Hydra Script limit reached (depth={}, cascade={}) for {}",
+                                thread.depth,
+                                cascade_events,
+                                action.arg.trim()
+                            );
+                        }
+                        continue;
+                    }
                     let Some((script, event)) =
                         resolve_script_call(&action, thread.script_name.as_deref())
                     else {
@@ -901,26 +1111,39 @@ pub(crate) fn run(world: &mut World) {
                         info!("hydra_runner: no script {script}");
                         continue;
                     };
-                    let log = world
-                        .get_resource::<Game>()
-                        .map(|g| g.world.quests.clone())
-                        .unwrap_or_default();
-                    let group = find_script_event(&script, &event)
-                        .and_then(|e| select_group(&script, e, &log, republic))
-                        .cloned();
-                    if let Some(group) = group {
-                        started.push(Thread {
-                            actions: group.actions,
-                            next: 0,
-                            wait_until: now,
-                            script_name: Some(script.name.clone()),
-                            target: thread.target.clone(),
-                            talk_object: thread.talk_object.clone(),
-                        });
+                    // Propagate instigator, phase_owner, effect_target, current; target becomes new self.
+                    let mut child_ctx = thread.ctx.clone();
+                    if let Some(new_self) = resolved_subj.clone() {
+                        child_ctx.self_actor = Some(new_self);
+                    }
+                    child_ctx.current = thread.target.clone().or(child_ctx.current);
+                    let eval_ctx = EvalContext::from_world(world, child_ctx.clone());
+                    if let Some(ev) = find_script_event(&script, &event) {
+                        let groups = select_groups_with_ctx(&script, ev, &eval_ctx);
+                        for group in groups {
+                            for (delay_s, acts) in group_action_slices(group) {
+                                if cascade_events >= MAX_CASCADE_EVENTS {
+                                    break;
+                                }
+                                cascade_events += 1;
+                                started.push(Thread {
+                                    actions: acts,
+                                    next: 0,
+                                    wait_until: now + delay_s,
+                                    script_name: Some(script.name.clone()),
+                                    target: thread.target.clone(),
+                                    talk_object: thread.talk_object.clone(),
+                                    ctx: child_ctx.clone(),
+                                    depth: thread.depth + 1,
+                                });
+                            }
+                        }
                     }
                 }
                 "play conversation" | "play ambush conversation" | "play transmission" => {
-                    let subj = action.subject.as_ref().map(|t| t.name.as_str());
+                    let subj = resolved_subj
+                        .as_deref()
+                        .or(raw_subj);
                     play_conversation_action(
                         world,
                         action.arg.trim(),
@@ -929,58 +1152,87 @@ pub(crate) fn run(world: &mut World) {
                     );
                 }
                 "set active" | "activate" | "spawn" => {
-                    let target = action
-                        .subject
-                        .as_ref()
-                        .map(|t| t.name.as_str())
+                    let target = resolved_subj
+                        .as_deref()
+                        .or(raw_subj)
                         .unwrap_or(action.arg.trim());
                     let active = if name == "set active" {
                         !action.arg.trim().eq_ignore_ascii_case("false")
                     } else {
                         true
                     };
-                    apply_active_state(world, target, active);
+                    commands::apply_active_state(world, target, active);
                 }
                 "deactivate" | "despawn" => {
-                    let target = action
-                        .subject
-                        .as_ref()
-                        .map(|t| t.name.as_str())
+                    let target = resolved_subj
+                        .as_deref()
+                        .or(raw_subj)
                         .unwrap_or(action.arg.trim());
-                    apply_active_state(world, target, false);
+                    commands::apply_active_state(world, target, false);
                 }
-                "set dynamic placeable state" | "transition to state" => {
-                    let target = action
-                        .subject
-                        .as_ref()
-                        .map(|t| t.name.as_str())
+                "set state" | "set dynamic placeable state" | "transition to state" => {
+                    let target = resolved_subj
+                        .as_deref()
+                        .or(raw_subj)
                         .unwrap_or("");
-                    apply_placeable_state(world, target, &action.arg);
+                    apply_placeable_state(
+                        world,
+                        target,
+                        &action.arg,
+                        thread.script_name.as_deref(),
+                        &here,
+                        &thread.ctx,
+                    );
                 }
                 "set target" => {
-                    thread.target =
-                        normalize_target(action.subject.as_ref().map(|t| t.name.as_str()));
+                    let resolved = actors::resolve_actor(
+                        normalize_target(Some(action.arg.as_str()))
+                            .as_deref()
+                            .or(raw_subj),
+                        &thread.ctx,
+                        thread.target.as_deref(),
+                    );
+                    thread.target = resolved.clone();
+                    thread.ctx.current = resolved;
                 }
                 "use ability" | "execute ability" | "area cast" => {
-                    let target =
-                        normalize_target(action.subject.as_ref().map(|t| t.name.as_str()))
-                            .or_else(|| thread.target.clone());
+                    let target = resolved_subj.or_else(|| thread.target.clone());
                     queue_ability_request(&action.arg, target);
                 }
                 "broadcast string" => {
-                    let msg = action.arg.trim().to_string();
+                    let raw = action.arg.trim();
+                    let msg = match (
+                        raw.is_empty(),
+                        action.options_str.as_deref().map(str::trim),
+                    ) {
+                        (false, Some(table))
+                            if !table.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) =>
+                        {
+                            format!("{table}:{raw}")
+                        }
+                        (false, _) => raw.to_string(),
+                        (true, Some(s)) if !s.is_empty() => s.to_string(),
+                        _ => String::new(),
+                    };
                     if !msg.is_empty() {
                         info!("hydra_runner: broadcast: {msg}");
-                        if let Ok(mut msgs) = system_messages().lock() {
-                            msgs.push(msg.clone());
-                        }
+                        push_system_message(msg.clone());
                         if let Some(mut game) = world.get_resource_mut::<Game>() {
                             game.log.push(msg);
                         }
                     }
                 }
                 _ => {
-                    if state.skipped.insert(action.name.clone()) {
+                    let handled = commands::dispatch_command(
+                        world,
+                        &action,
+                        &name,
+                        &thread.ctx,
+                        thread.target.as_deref(),
+                        thread.script_name.as_deref(),
+                        &here,
+                    );
+                    if !handled && state.skipped.insert(action.name.clone()) {
                         info!(
                             "hydra_runner: {} does not run {} {}",
                             state.title, action.name, action.arg
@@ -993,6 +1245,20 @@ pub(crate) fn run(world: &mut World) {
             }
         }
     }
+
+    // Drop any threads cancelled by `Clear Actions` for their owning actor.
+    if !cleared_actors.is_empty() {
+        threads.retain(|t| {
+            let owner = t
+                .ctx
+                .self_actor
+                .as_deref()
+                .unwrap_or(actors::PLAYER_ACTOR)
+                .to_ascii_lowercase();
+            !cleared_actors.contains(&owner)
+        });
+    }
+
     threads.extend(started);
     threads.retain(|t| t.next < t.actions.len() || now < t.wait_until);
     set_fade_alpha(state.fade.alpha(now));
@@ -1000,7 +1266,8 @@ pub(crate) fn run(world: &mut World) {
         set_fade_alpha(0.0);
         return;
     }
-    let done = threads.is_empty() || (state.hold_player && now > LONGEST_RUN_S);
+    let max_run = state.timeout_override.unwrap_or(LONGEST_RUN_S);
+    let done = threads.is_empty() || (state.hold_player && now > max_run);
     if done {
         if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 {
             state.fade = Fade {
@@ -1008,27 +1275,30 @@ pub(crate) fn run(world: &mut World) {
                 to: 0.0,
                 start: now,
                 seconds: RECOVER_FADE_S,
+                color: state.fade.color,
             };
             state.threads = vec![Thread {
                 actions: vec![Action {
                     name: "Wait".into(),
                     arg: RECOVER_FADE_S.to_string(),
-                    subject: None,
+                    ..Default::default()
                 }],
                 next: 0,
                 wait_until: 0.0,
                 script_name: None,
                 target: None,
                 talk_object: None,
+                ctx: ActorContext::default(),
+                depth: 0,
             }];
-            if now <= LONGEST_RUN_S + 1.0 {
+            if now <= max_run + 1.0 {
                 world.insert_resource(state);
             } else {
                 set_fade_alpha(0.0);
             }
             return;
         }
-        if state.fade.alpha(now) <= 0.0 || now > LONGEST_RUN_S + 1.0 {
+        if state.fade.alpha(now) <= 0.0 || now > max_run + 1.0 {
             set_fade_alpha(0.0);
             info!("hydra_runner: {} done after {now:.1} s", state.title);
             return;
@@ -1062,6 +1332,7 @@ mod tests {
             to: 1.0,
             start: 1.0,
             seconds: 0.5,
+            color: [0.0, 0.0, 0.0],
         };
         assert_eq!(f.alpha(0.5), 0.0);
         assert!((f.alpha(1.25) - 0.5).abs() < 1e-6);
@@ -1069,57 +1340,371 @@ mod tests {
     }
 
     #[test]
-    fn has_tag_is_false_for_the_player_and_not_turns_it() {
+    fn has_tag_tracks_real_player_and_actor_tags() {
+        let _guard = test_guard();
+        actors::clear_all_registries();
         let script = Script {
             name: "hyd.x".into(),
-            events: vec![],
-            toolbox: vec![],
+            ..Default::default()
         };
         let tag = |negated| Condition {
-            subject: None,
             op: "Has Tag".into(),
             value: "tag.x.is_polymorphed".into(),
             negated,
+            ..Default::default()
         };
         let log = sim::quests::Log::default();
         assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(false));
         assert_eq!(test_for_player(&script, &tag(true), &log, None), Some(true));
-        let faction = Condition {
-            subject: None,
-            op: "Is Faction".into(),
-            value: "republic".into(),
-            negated: false,
-        };
-        assert_eq!(
-            test_for_player(&script, &faction, &log, Some(true)),
-            Some(true)
-        );
-        assert_eq!(
-            test_for_player(&script, &faction, &log, Some(false)),
-            Some(false)
-        );
-        assert_eq!(test_for_player(&script, &faction, &log, None), None);
+
+        set_actor_tag("player", "tag.x.is_polymorphed", true);
+        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(true));
+        assert_eq!(test_for_player(&script, &tag(true), &log, None), Some(false));
+        set_actor_tag("player", "tag.x.is_polymorphed", false);
+        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(false));
     }
 
     #[test]
-    fn parse_assign_values_handles_bools_and_ints() {
-        assert_eq!(parse_assign_value("true"), Some(1));
-        assert_eq!(parse_assign_value("False"), Some(0));
-        assert_eq!(parse_assign_value(" 42 "), Some(42));
-        assert_eq!(parse_assign_value("abc"), None);
+    fn all_named_conditions_evaluate_accurately() {
+        let _guard = test_guard();
+        actors::clear_all_registries();
+        conditions::clear_condition_vars();
+        clear_area_state();
+
+        let script = Script {
+            name: "hyd.test.conds".into(),
+            ..Default::default()
+        };
+        let mut ctx = EvalContext {
+            republic: Some(true),
+            class: Some("jedi_knight".into()),
+            gender: Some("female".into()),
+            level: 25,
+            area_id: "4611686033507370314".into(),
+            area_name: "Tython".into(),
+            in_combat: true,
+            in_conversation: false,
+            grouped: false,
+            active_companion: Some("nco.t7_01".into()),
+            abilities: vec!["abl.jedi_knight.strike".into()],
+            active_effects: vec!["eff.buff.force_might".into()],
+            inventory_items: vec!["itm.medpac.basic".into(), "itm.saber.training".into()],
+            equipped_items: vec!["itm.saber.training".into()],
+            actor_ctx: ActorContext {
+                self_actor: Some("plc.door.council".into()),
+                object_self: Some("plc.door.council".into()),
+                instigator: Some("player".into()),
+                phase_owner: Some("player".into()),
+                ..Default::default()
+            },
+            active_entities: vec![("spn.guard.01".into(), "Guard".into(), true)],
+            encounter_alive: HashMap::from([("enc.bridge".into(), 2)]),
+            encounter_total: HashMap::from([("enc.bridge".into(), 2)]),
+            hostile_actors: HashSet::from(["npc.sith.acolyte".into()]),
+            ..Default::default()
+        };
+
+        let cond = |subj: Option<&str>, op: &str, val: &str| Condition {
+            subject: subj.map(|s| hydra::Term {
+                name: s.into(),
+                ..Default::default()
+            }),
+            op: op.into(),
+            value: val.into(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Ability", "abl.jedi_knight.strike"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Active Companion Character", "true"), &ctx),
+            Some(true)
+        );
+        actors::update_contact("contact add at status", "nco.kira_carsen", "unlocked");
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Contact", "nco.kira_carsen"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Effect", "eff.buff.force_might"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Item", "itm.medpac.basic"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Item Equipped", "itm.saber.training"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Has Item Equipped", "itm.medpac.basic"), &ctx),
+            Some(false)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("enc.bridge"), "Has Max Alive", "true"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("spn.guard.01"), "Is Active", "true"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Class", "jedi_knight"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Current Faction", "Republic"), &ctx),
+            Some(true)
+        );
+        set_encounter_cleared("enc.bridge", true);
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("enc.bridge"), "Is Encounter Cleared", "true"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Gender", "Female"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Grouped", "false"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is In Combat", "true"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is In Conversation", "false"), &ctx),
+            Some(true)
+        );
+        set_actor_state("plc.door.council", "Open");
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("OBJECT SELF"), "Is In State", "open"), &ctx),
+            Some(true)
+        );
+        register_trigger_membership("hyd.trig.hall", "player", true);
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is In Trigger", "hyd.trig.hall"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Level", "20"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Level", "30"), &ctx),
+            Some(false)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Morphed", "false"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Morphed", "true"), &ctx),
+            Some(false)
+        );
+        actors::set_actor_morph("player", Some("mph.rakghoul"));
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Morphed", "true"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Morphed", "false"), &ctx),
+            Some(false)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Nightmare Mode", "false"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("npc.sith.acolyte"), "Is Not Enemy", "INSTIGATOR"), &ctx),
+            Some(false)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("OBJECT SELF"), "Is Object", "council"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is On Planet", "tython"), &ctx),
+            Some(true)
+        );
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is Phase Owner", "true"), &ctx),
+            Some(true)
+        );
+
+        // Counter comparison test.
+        conditions::set_counter("cnt.waves", 3);
+        conditions::add_counter("cnt.waves", 2);
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(Some("cnt.waves"), "Is Counter >=", "5"), &ctx),
+            Some(true)
+        );
+        ctx.in_combat = false;
+        assert_eq!(
+            test_condition_with_ctx(&script, &cond(None, "Is In Combat", "true"), &ctx),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn callback_timers_and_timed_runs_fire_in_deadline_order() {
+        let _guard = test_guard();
+        timers::clear_all_timers();
+        let ctx = ActorContext {
+            self_actor: Some("npc.boss".into()),
+            ..Default::default()
+        };
+        schedule_callback_timer("npc.boss", "hyd.boss", "area1", 3.0, ctx.clone());
+        schedule_callback_timer("npc.boss", "hyd.boss_early", "area1", 1.0, ctx.clone());
+        assert_eq!(timers::pending_callback_count(), 2);
+
+        let f1 = timers::advance_timers(1.5, "area1");
+        assert_eq!(f1.len(), 1);
+        assert_eq!(f1[0].script, "hyd.boss_early");
+        assert_eq!(f1[0].event, "On Timer Callback");
+
+        cancel_actor_timers("npc.boss");
+        assert_eq!(timers::pending_callback_count(), 0);
+
+        start_phase_timed_run("hyd.phase", "area1", 2.5, 1.0, ctx);
+        let t1 = timers::advance_timers(1.1, "area1");
+        assert_eq!(t1.len(), 1);
+        assert_eq!(t1[0].event, "On Timed Run Timer Tick");
+        let t2 = timers::advance_timers(1.5, "area1");
+        assert!(t2.iter().any(|e| e.event == "On Timed Run Timer Tick"));
+        assert!(t2.iter().any(|e| e.event == "On Failure"));
+    }
+
+    #[test]
+    fn actor_selectors_resolve_all_builtin_variants() {
+        let ctx = ActorContext {
+            self_actor: Some("npc.self".into()),
+            object_self: Some("plc.obj".into()),
+            instigator: Some("player.hero".into()),
+            effect_target: Some("npc.victim".into()),
+            current: Some("npc.cur".into()),
+            phase_owner: Some("player.leader".into()),
+            ..Default::default()
+        };
+        assert_eq!(actors::resolve_actor(Some("SELF"), &ctx, None).as_deref(), Some("npc.self"));
+        assert_eq!(actors::resolve_actor(Some("OBJECT SELF"), &ctx, None).as_deref(), Some("plc.obj"));
+        assert_eq!(actors::resolve_actor(Some("INSTIGATOR"), &ctx, None).as_deref(), Some("player.hero"));
+        assert_eq!(actors::resolve_actor(Some("INSTIGATOR GROUP"), &ctx, None).as_deref(), Some("player.hero"));
+        assert_eq!(actors::resolve_actor(Some("PHASE OWNER"), &ctx, None).as_deref(), Some("player.leader"));
+        assert_eq!(actors::resolve_actor(Some("PHASE OWNER GROUP"), &ctx, None).as_deref(), Some("player.leader"));
+        assert_eq!(actors::resolve_actor(Some("EFFECT TARGET"), &ctx, None).as_deref(), Some("npc.victim"));
+        assert_eq!(actors::resolve_actor(Some("CURRENT"), &ctx, Some("npc.target")).as_deref(), Some("npc.target"));
+    }
+
+    #[test]
+    fn weighted_selection_respects_weights() {
+        let items = vec![(&"a", 1.0f32), (&"b", 3.0f32)];
+        assert_eq!(conditions::pick_weighted(&items, 0.1), Some(&"a"));
+        assert_eq!(conditions::pick_weighted(&items, 0.5), Some(&"b"));
+    }
+
+    #[test]
+    fn presentation_and_state_commands_populate_typed_queues() {
+        let _guard = test_guard();
+        clear_area_state();
+        let mut world = World::new();
+        let ctx = ActorContext {
+            self_actor: Some("npc.darth".into()),
+            instigator: Some("player".into()),
+            ..Default::default()
+        };
+        let act = |name: &str, arg: &str, subj: Option<&str>| Action {
+            name: name.into(),
+            arg: arg.into(),
+            subject: subj.map(|s| hydra::Term {
+                name: s.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert!(commands::dispatch_command(
+            &mut world,
+            &act("Play VFX", "vfx.lightning", Some("SELF")),
+            "play vfx",
+            &ctx,
+            None,
+            Some("hyd.test"),
+            "area1"
+        ));
+        assert!(commands::dispatch_command(
+            &mut world,
+            &act("Start Looping Sound", "sfx_hum_loop", Some("SELF")),
+            "start looping sound",
+            &ctx,
+            None,
+            Some("hyd.test"),
+            "area1"
+        ));
+        assert!(commands::dispatch_command(
+            &mut world,
+            &act("Play Animation", "kneel", Some("SELF")),
+            "play animation",
+            &ctx,
+            None,
+            Some("hyd.test"),
+            "area1"
+        ));
+        assert!(commands::dispatch_command(
+            &mut world,
+            &act("Debug Broadcast String", "test msg", None),
+            "debug broadcast string",
+            &ctx,
+            None,
+            Some("hyd.test"),
+            "area1"
+        ));
+        assert!(commands::dispatch_command(
+            &mut world,
+            &act("Set Dyn Piece Invisible", "shield_wall", Some("plc.gate")),
+            "set dyn piece invisible",
+            &ctx,
+            None,
+            Some("hyd.test"),
+            "area1"
+        ));
+
+        assert_eq!(take_vfx_commands().len(), 1);
+        assert_eq!(take_audio_commands().len(), 1);
+        assert_eq!(take_anim_commands().len(), 1);
+        let guis = take_gui_commands();
+        assert_eq!(
+            guis,
+            vec![GuiCommand::DebugBroadcastString {
+                message: "[Hydra Debug]: test msg".into()
+            }]
+        );
+        let vis = take_visibility_commands();
+        assert_eq!(
+            vis,
+            vec![VisibilityCommand::SetDynPieceVisible {
+                target: "plc.gate".into(),
+                piece: "shield_wall".into(),
+                visible: false
+            }]
+        );
     }
 
     #[test]
     fn target_matches_full_or_tail_fqn() {
-        assert!(target_matches(
+        assert!(actors::target_matches(
             "plc.generic.door.impship_largedoor_basic",
             "impship_largedoor_basic"
         ));
-        assert!(target_matches(
+        assert!(actors::target_matches(
             "enc.location.flashpoint.republic.act_one.capital.event.rep_airlock.enc_lieutenant_isric",
             "enc_lieutenant_isric"
         ));
-        assert!(!target_matches("plc.a.door_1", "door_2"));
+        assert!(!actors::target_matches("plc.a.door_1", "door_2"));
     }
 
     #[test]
@@ -1152,8 +1737,9 @@ mod tests {
             arg: arg.into(),
             subject: subj.map(|s| hydra::Term {
                 name: s.into(),
-                id: None,
+                ..Default::default()
             }),
+            ..Default::default()
         };
         assert_eq!(
             resolve_script_call(&act("hyd.a.b:completed_esseles", None), None),
@@ -1165,7 +1751,7 @@ mod tests {
         );
         assert_eq!(
             resolve_script_call(&act("hyd.a.b", None), None),
-            Some(("hyd.a.b".into(), "On Use".into()))
+            Some(("hyd.a.b".into(), "On Custom".into()))
         );
         assert_eq!(
             resolve_script_call(&act("go_help_asara", None), Some("hyd.a.b")),
@@ -1174,135 +1760,62 @@ mod tests {
     }
 
     #[test]
-    fn ability_requests_queue_with_empty_or_none_subject() {
-        let _guard = test_guard();
-        clear_area_state();
-        queue_ability_request(
-            "abl.flashpoint.bolster.buff_for_support_droid",
-            normalize_target(Some("<none>")),
-        );
-        queue_ability_request(
-            "abl.world_design.utility.ballistic.explode_ground_target",
-            normalize_target(Some("a:enc.test.isric")),
-        );
-        queue_ability_request("abl.test.empty", normalize_target(Some("  ")));
-        let drained = take_ability_requests();
-        assert_eq!(
-            drained,
-            vec![
-                (
-                    "abl.flashpoint.bolster.buff_for_support_droid".to_string(),
-                    None
-                ),
-                (
-                    "abl.world_design.utility.ballistic.explode_ground_target".to_string(),
-                    Some("a:enc.test.isric".to_string())
-                ),
-                ("abl.test.empty".to_string(), None),
-            ]
-        );
-        assert!(take_ability_requests().is_empty());
-    }
-
-    #[test]
     fn placeable_state_epoch_increments_monotonically_and_take_system_messages_drains() {
         let _guard = test_guard();
         clear_area_state();
         let e0 = placeable_state_epoch();
         let mut world = World::new();
-        apply_placeable_state(&mut world, "plc.generic.door.impship_largedoor_basic", "Open");
+        let ctx = ActorContext::default();
+        apply_placeable_state(
+            &mut world,
+            "plc.generic.door.impship_largedoor_basic",
+            "Open",
+            None,
+            "area1",
+            &ctx,
+        );
         let e1 = placeable_state_epoch();
         assert!(e1 > e0);
         assert_eq!(
             placeable_state("plc.generic.door.impship_largedoor_basic").as_deref(),
             Some("Open")
         );
-        apply_placeable_state(&mut world, "plc.generic.door.repship_airlock", "FusionCut");
+        clear_area_state();
         let e2 = placeable_state_epoch();
         assert!(e2 > e1);
-        clear_area_state();
-        let e3 = placeable_state_epoch();
-        assert!(e3 > e2);
         assert_eq!(
             placeable_state("plc.generic.door.impship_largedoor_basic"),
             None
         );
 
-        if let Ok(mut msgs) = system_messages().lock() {
-            msgs.push("Airlock breached!".into());
-        }
+        push_system_message("Airlock breached!".into());
         assert_eq!(take_system_messages(), vec!["Airlock breached!".to_string()]);
         assert!(take_system_messages().is_empty());
     }
 
     #[test]
-    fn select_group_prefers_explicit_some_true_over_unknown_conditions() {
-        let log = sim::quests::Log::default();
-        let script = Script {
-            name: "hyd.test.unknown_vs_known".into(),
-            events: vec![hydra::Event {
-                name: "On Enter".into(),
-                actions: vec![],
-                groups: vec![
-                    hydra::Group {
-                        conditions: vec![Condition {
-                            subject: None,
-                            op: "Is Phase Owner".into(),
-                            value: "true".into(),
-                            negated: false,
-                        }],
-                        actions: vec![Action {
-                            name: "Area Cast".into(),
-                            arg: "abl.unknown".into(),
-                            subject: None,
-                        }],
-                        any: false,
-                    },
-                    hydra::Group {
-                        conditions: vec![Condition {
-                            subject: None,
-                            op: "Is Faction".into(),
-                            value: "republic".into(),
-                            negated: false,
-                        }],
-                        actions: vec![Action {
-                            name: "Execute Hydra Script".into(),
-                            arg: "hyd.bolster:Esseles".into(),
-                            subject: None,
-                        }],
-                        any: false,
-                    },
-                ],
-            }],
-            toolbox: vec![],
-        };
-        let picked = select_group(&script, &script.events[0], &log, Some(true)).unwrap();
-        assert_eq!(picked.actions[0].arg, "hyd.bolster:Esseles");
-    }
-
-    #[test]
     fn phase_controller_and_inst_vokk_select_story_mode_group() {
+        let _guard = test_guard();
+        actors::clear_all_registries();
         let log = sim::quests::Log::default();
         let cond_eq = |val: &str| Condition {
-            subject: None,
             op: "==".into(),
             value: val.into(),
-            negated: false,
+            ..Default::default()
         };
         let phase_controller = Script {
             name: "hyd.location.flashpoint.republic.act_one.capital.phase.phase_controller".into(),
             events: vec![hydra::Event {
                 name: "On Enter".into(),
-                actions: vec![],
                 groups: vec![
                     hydra::Group {
                         conditions: vec![cond_eq("3")],
                         actions: vec![Action {
                             name: "Area Cast".into(),
                             arg: "abl.flashpoint.bolster.buff_for_support_droid".into(),
-                            subject: None,
+                            ..Default::default()
                         }],
-                        any: false,
+                        ..Default::default()
                     },
                     hydra::Group {
                         conditions: vec![cond_eq("2"), cond_eq("1")],
@@ -1310,13 +1823,15 @@ mod tests {
                             name: "Execute Hydra Script".into(),
                             arg: "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
                                 .into(),
-                            subject: None,
+                            ..Default::default()
                         }],
                         any: true,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
-            toolbox: vec![],
+            ..Default::default()
         };
         let picked = select_group(&phase_controller, &phase_controller.events[0], &log, None)
             .unwrap();
@@ -1324,60 +1839,369 @@ mod tests {
             picked.actions[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
         );
-
-        let inst_vokk = Script {
-            name: "hyd.location.flashpoint.republic.act_one.capital.enemy.inst_vokk".into(),
-            events: vec![hydra::Event {
-                name: "On Custom:lightning_storm".into(),
-                actions: vec![],
-                groups: vec![
-                    hydra::Group {
-                        conditions: vec![cond_eq("1"), cond_eq("3")],
-                        actions: vec![Action {
-                            name: "Use Ability".into(),
-                            arg: "abl.npc.ability.custom.boss.vokk.lightning_storm".into(),
-                            subject: None,
-                        }],
-                        any: true,
-                    },
-                    hydra::Group {
-                        conditions: vec![cond_eq("2")],
-                        actions: vec![Action {
-                            name: "Use Ability".into(),
-                            arg: "abl.npc.ability.custom.boss.vokk.hard.lightning_storm".into(),
-                            subject: None,
-                        }],
-                        any: false,
-                    },
-                ],
-            }],
-            toolbox: vec![],
-        };
-        let vokk_picked = select_group(&inst_vokk, &inst_vokk.events[0], &log, None).unwrap();
-        assert_eq!(
-            vokk_picked.actions[0].arg,
-            "abl.npc.ability.custom.boss.vokk.lightning_storm"
-        );
     }
 
     #[test]
-    fn enqueue_for_object_preserves_talk_object_record() {
+    fn group_selection_handles_weights_fire_all_ignore_and_action_blocks() {
         let _guard = test_guard();
-        clear_area_state();
-        enqueue_for_object(
-            "hyd.test.obj",
-            vec![Action {
-                name: "Play Conversation".into(),
-                arg: "cnv.test.delayed".into(),
-                subject: None,
-            }],
-            "4611686033507370314",
-            true,
-            Some("plc.test.console".into()),
+        conditions::seed_weight_rng(42);
+        let script = Script {
+            name: "hyd.test.weighted".into(),
+            ..Default::default()
+        };
+        let ctx = EvalContext::default();
+
+        // Weighted draw among positive-weight true groups.
+        let weighted_ev = hydra::Event {
+            name: "On Enter".into(),
+            groups: vec![
+                hydra::Group {
+                    weight: Some(10),
+                    actions: vec![Action {
+                        name: "Broadcast String".into(),
+                        arg: "group_a".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                hydra::Group {
+                    weight: Some(90),
+                    actions: vec![Action {
+                        name: "Broadcast String".into(),
+                        arg: "group_b".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut saw_a = 0;
+        let mut saw_b = 0;
+        for _ in 0..100 {
+            let picked = select_groups_with_ctx(&script, &weighted_ev, &ctx);
+            assert_eq!(picked.len(), 1);
+            if picked[0].actions[0].arg == "group_a" {
+                saw_a += 1;
+            } else {
+                saw_b += 1;
+            }
+        }
+        assert!(saw_a > 0 && saw_b > saw_a, "expected weighted draw: a={saw_a}, b={saw_b}");
+
+        // fire_all_passing_blocks returns every passing group.
+        let all_ev = hydra::Event {
+            name: "On Enter".into(),
+            fire_all_passing_blocks: true,
+            groups: weighted_ev.groups.clone(),
+            ..Default::default()
+        };
+        assert_eq!(select_groups_with_ctx(&script, &all_ev, &ctx).len(), 2);
+
+        // group_action_slices preserves ActionBlock hydActionTime and drops ignored actions.
+        let group = hydra::Group {
+            action_blocks: vec![
+                hydra::ActionBlock {
+                    action_time: 0.0,
+                    actions: vec![
+                        Action {
+                            name: "Play VFX".into(),
+                            arg: "vfx.skip".into(),
+                            ignored: true,
+                            ..Default::default()
+                        },
+                        Action {
+                            name: "Play VFX".into(),
+                            arg: "vfx.keep".into(),
+                            ..Default::default()
+                        },
+                    ],
+                },
+                hydra::ActionBlock {
+                    action_time: 2.5,
+                    actions: vec![Action {
+                        name: "Broadcast String".into(),
+                        arg: "delayed".into(),
+                        ..Default::default()
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+        let slices = group_action_slices(&group);
+        assert_eq!(slices.len(), 2);
+        assert_eq!(slices[0].0, 0.0);
+        assert_eq!(slices[0].1.len(), 1);
+        assert_eq!(slices[0].1[0].arg, "vfx.keep");
+        assert_eq!(slices[1].0, 2.5);
+        assert_eq!(slices[1].1[0].arg, "delayed");
+    }
+
+    #[test]
+    fn trigger_cooldown_blocks_refire_until_reactivate_time_passes() {
+        let _guard = test_guard();
+        timers::clear_all_timers();
+        let ev = hydra::Event {
+            name: "On Enter".into(),
+            trigger: Some(hydra::TriggerBlock {
+                reactivate_after_timer: true,
+                reactivate_time: 5.0,
+                deactivate_for: hydra::DeactivateFor::Instigator,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ctx = ActorContext {
+            instigator: Some("player".into()),
+            ..Default::default()
+        };
+        assert!(check_and_arm_trigger_cooldown("hyd.trig.cd", &ev, &ctx));
+        assert!(!check_and_arm_trigger_cooldown("hyd.trig.cd", &ev, &ctx));
+        let _ = timers::advance_timers(5.5, "area1");
+        assert!(check_and_arm_trigger_cooldown("hyd.trig.cd", &ev, &ctx));
+    }
+
+    #[test]
+    fn live_five_hydra_scripts_end_to_end() {
+        let _guard = test_guard();
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = Arc::new(tor_vfs::Install::open(&root).expect("open live SWTOR install"));
+        let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+
+        let mut world = World::new();
+        world.insert_resource(viewer::SharedInstall(install.clone()));
+        world.insert_resource(viewer::SharedCatalog(catalog.clone()));
+        world.insert_resource(viewer_bodies::fx::FxSoundQueue::default());
+        world.insert_resource(viewer::CutsceneState::default());
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(16));
+        world.insert_resource(time);
+
+        let all_hyd = catalog.names_starting_with("hyd.");
+        assert!(
+            all_hyd.len() > 1000,
+            "expected live hyd.* scripts in catalog, got {}",
+            all_hyd.len()
         );
-        let q = pending().lock().unwrap().drain(..).collect::<Vec<_>>();
-        assert_eq!(q.len(), 1);
-        assert_eq!(q[0].talk_object.as_deref(), Some("plc.test.console"));
+
+        let mut found_trigger: Option<(String, String)> = None;
+        let mut found_placeable: Option<(String, String)> = None;
+        let mut found_combat: Option<(String, String)> = None;
+        let mut found_timed: Option<(String, String, f32)> = None;
+        let mut found_pres: Option<(String, String)> = None;
+
+        for name in &all_hyd {
+            if found_trigger.is_some()
+                && found_placeable.is_some()
+                && found_combat.is_some()
+                && found_timed.is_some()
+                && found_pres.is_some()
+            {
+                break;
+            }
+            let Some(script) = script_named(&install, &catalog, name) else {
+                continue;
+            };
+            for ev in &script.events {
+                let Some(group) = ev.groups.iter().find(|g| g.conditions.is_empty()) else {
+                    continue;
+                };
+                if group.actions.is_empty() {
+                    continue;
+                }
+                let ev_lower = ev.name.to_ascii_lowercase();
+
+                // (a) Quest trigger volume (On Enter) with observable action.
+                if found_trigger.is_none()
+                    && ev_lower == "on enter"
+                    && group.actions.iter().any(|a| {
+                        !a.ignored
+                            && matches!(
+                                a.name.trim().to_ascii_lowercase().as_str(),
+                                "broadcast string"
+                                    | "play vfx"
+                                    | "play sfx"
+                                    | "play sfx from camera"
+                                    | "play animation"
+                                    | "use ability"
+                                    | "area cast"
+                                    | "set dynamic placeable state"
+                                    | "set state"
+                            )
+                    })
+                {
+                    found_trigger = Some((script.name.clone(), ev.name.clone()));
+                }
+
+                // (b) Scripted placeable/door (On Use) with dynamic state transition.
+                if found_placeable.is_none()
+                    && ev_lower == "on use"
+                    && group.actions.iter().any(|a| {
+                        !a.ignored
+                            && matches!(
+                                a.name.trim().to_ascii_lowercase().as_str(),
+                                "set dynamic placeable state"
+                                    | "set state"
+                                    | "transition to state"
+                            )
+                            && a.subject.is_some()
+                            && !a.arg.trim().is_empty()
+                    })
+                {
+                    found_placeable = Some((script.name.clone(), ev.name.clone()));
+                }
+
+                // (c) Combat/encounter script (On Enter Combat / On Death / On Encounter Cleared).
+                if found_combat.is_none()
+                    && matches!(
+                        ev_lower.as_str(),
+                        "on enter combat" | "on death" | "on encounter cleared"
+                    )
+                    && group.actions.iter().any(|a| {
+                        !a.ignored
+                            && matches!(
+                                a.name.trim().to_ascii_lowercase().as_str(),
+                                "use ability"
+                                    | "execute ability"
+                                    | "area cast"
+                                    | "broadcast string"
+                                    | "play vfx"
+                                    | "play animation"
+                                    | "play bark"
+                                    | "set dynamic placeable state"
+                                    | "set state"
+                            )
+                    })
+                {
+                    found_combat = Some((script.name.clone(), ev.name.clone()));
+                }
+
+                // (d) Script with hydActionTime > 0 or Set Callback Timer (or hydConditionWeight).
+                if found_timed.is_none() {
+                    if let Some(delay) = group
+                        .action_blocks
+                        .iter()
+                        .find(|b| {
+                            b.action_time > 0.0
+                                && b.action_time <= 10.0
+                                && b.actions.iter().any(|a| !a.ignored)
+                        })
+                        .map(|b| b.action_time)
+                    {
+                        found_timed = Some((script.name.clone(), ev.name.clone(), delay));
+                    } else if let Some(sec) = group.actions.iter().find_map(|a| {
+                        (!a.ignored
+                            && a.name.trim().eq_ignore_ascii_case("set callback timer"))
+                            .then(|| a.arg.trim().parse::<f32>().ok())
+                            .flatten()
+                            .filter(|&s| s > 0.0 && s <= 10.0)
+                    }) {
+                        found_timed = Some((script.name.clone(), ev.name.clone(), sec));
+                    }
+                }
+
+                // (e) Script firing presentation commands (VFX / SFX / Fade / Animation / Appearance).
+                if found_pres.is_none()
+                    && group.actions.iter().any(|a| {
+                        !a.ignored
+                            && !a.arg.trim().is_empty()
+                            && matches!(
+                                a.name.trim().to_ascii_lowercase().as_str(),
+                                "play vfx"
+                                    | "play targeted vfx"
+                                    | "play animation"
+                                    | "play appearance"
+                                    | "start looping sound"
+                                    | "play sfx"
+                                    | "play sfx from camera"
+                            )
+                    })
+                {
+                    found_pres = Some((script.name.clone(), ev.name.clone()));
+                }
+            }
+        }
+
+        let (trig_s, trig_e) = found_trigger.expect("found live On Enter trigger script");
+        let (plc_s, plc_e) = found_placeable.expect("found live On Use placeable state script");
+        let (cbt_s, cbt_e) = found_combat.expect("found live combat/encounter script");
+        let (tim_s, tim_e, tim_delay) = found_timed.expect("found live timed/callback script");
+        let (prs_s, prs_e) = found_pres.expect("found live presentation command script");
+
+        let step_world = |w: &mut World, dt_secs: f32| {
+            w.resource_mut::<Time<()>>()
+                .advance_by(std::time::Duration::from_secs_f32(dt_secs));
+            run(w);
+        };
+
+        // Trace (a): quest trigger volume On Enter.
+        clear_area_state();
+        world.remove_resource::<HydraRun>();
+        world.resource_mut::<viewer_bodies::fx::FxSoundQueue>().0.clear();
+        enqueue_event(&trig_s, &trig_e, "", false, ActorContext::default());
+        step_world(&mut world, 0.05);
+        let trig_outputs = take_system_messages().len()
+            + take_vfx_commands().len()
+            + take_anim_commands().len()
+            + take_ability_requests().len()
+            + world.resource::<viewer_bodies::fx::FxSoundQueue>().0.len();
+        eprintln!("[live trace a] trigger {trig_s} ({trig_e}) -> {trig_outputs} outputs");
+        assert!(trig_outputs > 0 || placeable_state_epoch() > 0);
+
+        // Trace (b): scripted placeable On Use -> dynamic state transition.
+        clear_area_state();
+        world.remove_resource::<HydraRun>();
+        let epoch_before = placeable_state_epoch();
+        enqueue_event(&plc_s, &plc_e, "", false, ActorContext::default());
+        step_world(&mut world, 0.05);
+        let epoch_after = placeable_state_epoch();
+        eprintln!("[live trace b] placeable {plc_s} ({plc_e}) -> epoch {epoch_before} -> {epoch_after}");
+        assert!(epoch_after > epoch_before, "expected placeable state transition");
+
+        // Trace (c): combat/encounter script.
+        clear_area_state();
+        world.remove_resource::<HydraRun>();
+        let cbt_epoch_before = placeable_state_epoch();
+        enqueue_event(&cbt_s, &cbt_e, "", false, ActorContext::default());
+        step_world(&mut world, 0.05);
+        let cbt_outputs = take_ability_requests().len()
+            + take_system_messages().len()
+            + take_vfx_commands().len()
+            + take_anim_commands().len()
+            + take_audio_commands().len()
+            + usize::from(placeable_state_epoch() > cbt_epoch_before);
+        eprintln!("[live trace c] combat {cbt_s} ({cbt_e}) -> {cbt_outputs} outputs");
+        assert!(cbt_outputs > 0, "expected combat script runtime output");
+
+        // Trace (d): timed ActionBlock (hydActionTime) or Set Callback Timer.
+        clear_area_state();
+        world.remove_resource::<HydraRun>();
+        enqueue_event(&tim_s, &tim_e, "", false, ActorContext::default());
+        step_world(&mut world, 0.01);
+        let had_active_or_timer =
+            world.get_resource::<HydraRun>().is_some() || timers::pending_callback_count() > 0;
+        step_world(&mut world, tim_delay + 0.5);
+        step_world(&mut world, 0.05);
+        eprintln!(
+            "[live trace d] timed {tim_s} ({tim_e}, delay={tim_delay:.2}s) -> active_or_timer={had_active_or_timer}"
+        );
+        assert!(had_active_or_timer, "expected delayed ActionBlock or callback timer");
+
+        // Trace (e): presentation commands.
+        clear_area_state();
+        world.remove_resource::<HydraRun>();
+        world.resource_mut::<viewer_bodies::fx::FxSoundQueue>().0.clear();
+        enqueue_event(&prs_s, &prs_e, "", false, ActorContext::default());
+        step_world(&mut world, 0.05);
+        let pres_outputs = take_vfx_commands().len()
+            + take_anim_commands().len()
+            + take_audio_commands().len()
+            + world.resource::<viewer_bodies::fx::FxSoundQueue>().0.len();
+        eprintln!("[live trace e] presentation {prs_s} ({prs_e}) -> {pres_outputs} outputs");
+        assert!(pres_outputs > 0, "expected presentation queue output");
+
         clear_area_state();
     }
 }

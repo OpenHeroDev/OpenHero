@@ -743,7 +743,15 @@ fn start_floor(
         info!("elevators: {} floor {n}: no group holds", panel.record);
         return;
     };
-    hydra_runner::enqueue(&panel.title, group.actions, here, true);
+    let ctx = hydra_runner::ActorContext {
+        self_actor: Some(panel.record.clone()),
+        object_self: Some(panel.record.clone()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        self_pos: Some(panel.at),
+        ..Default::default()
+    };
+    hydra_runner::enqueue_actions_with_ctx(&panel.title, group.actions, here, true, None, ctx);
 }
 
 /// Runs the floor's sequence via the shared Hydra runner.
@@ -804,9 +812,11 @@ mod tests {
                             name: "Travel To".into(),
                             arg: fleet.into(),
                             subject: None,
+                            ..Default::default()
                         }],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 hydra::Event {
                     name: "On Custom:Floor_2".into(),
@@ -816,12 +826,15 @@ mod tests {
                             name: "Travel To".into(),
                             arg: esseles_lobby.into(),
                             subject: None,
+                            ..Default::default()
                         }],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
             toolbox: vec![],
+            ..Default::default()
         };
         let resolve = |arg: &str| {
             let area = if arg == esseles_lobby { esseles } else { arg };

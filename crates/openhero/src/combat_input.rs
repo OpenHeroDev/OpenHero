@@ -953,6 +953,8 @@ fn use_near_object(
     missions: Option<&swtor_world::quests::Missions>,
     walk: &mut Walk,
     door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+    shared_install: Option<&viewer::SharedInstall>,
+    shared_catalog: Option<&viewer::SharedCatalog>,
 ) {
     let Some(me) = g.world.unit(PLAYER) else {
         return;
@@ -981,10 +983,21 @@ fn use_near_object(
     let Some(n) = found else {
         return;
     };
-    let (id, name, channel_ms, kind) = {
+    let (id, name, record, pos, channel_ms, kind) = {
         let item = &g.interactables[n];
-        (item.id, item.name.clone(), item.channel_ms, item.kind)
+        (
+            item.id,
+            item.name.clone(),
+            item.record.clone(),
+            item.position,
+            item.channel_ms,
+            item.kind,
+        )
     };
+    if let (Some(install), Some(catalog)) = (shared_install, shared_catalog) {
+        let area_id = current_area_id();
+        crate::object_scripts::run_on_interact(&record, &area_id, &install.0, &catalog.0, Some(pos));
+    }
     if channel_ms > 0 {
         g.interact_channel = Some(play::interact::InteractChannel::start(
             id,
@@ -1638,9 +1651,83 @@ pub(crate) enum EncounterKey {
 #[derive(Default)]
 pub(crate) struct CombatHydraState {
     area: String,
+    spawned_units: std::collections::HashSet<EntityId>,
     engaged_units: std::collections::HashSet<EntityId>,
     engaged_encounters: std::collections::HashSet<EncounterKey>,
     cleared_encounters: std::collections::HashSet<EncounterKey>,
+}
+
+fn actor_context_for_unit(g: &Game, who: EntityId, instigator: Option<&str>) -> crate::hydra_runner::ActorContext {
+    let self_actor = g
+        .foe_spawners
+        .get(&who)
+        .map(|(spn, _)| spn.clone())
+        .or_else(|| g.foe_records.get(&who).cloned());
+    let self_pos = g.world.unit(who).map(|u| to_bevy(u.position).to_array());
+    crate::hydra_runner::ActorContext {
+        self_actor: self_actor.clone(),
+        object_self: self_actor,
+        instigator: instigator.map(str::to_string),
+        phase_owner: Some("player".to_string()),
+        self_pos,
+        ..Default::default()
+    }
+}
+
+fn npc_hydra_scripts(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    record: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if record.starts_with("spn.")
+        && let Some(script) = hydra_script_ref_on(install, catalog, record, SPN_HYDRA_SCRIPT)
+    {
+        out.push(script);
+    }
+    if let Some(script) = hydra_script_ref_on(install, catalog, record, NPC_HYDRA_SCRIPT)
+        && !out.contains(&script)
+    {
+        out.push(script);
+    }
+    out
+}
+
+/// Checks an ability record for a linked Hydra script reference (`Execute Hydra Hook`)
+/// and returns `(script_fqn, hook_event)` if present.
+fn ability_hydra_hook(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    ability_fqn: &str,
+) -> Option<(String, String)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<(String, String)>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = ability_fqn.to_ascii_lowercase();
+    if let Some(found) = cache.lock().ok()?.get(&key) {
+        return found.clone();
+    }
+    let resolved = catalog
+        .fields_by_name(install, ability_fqn)
+        .ok()
+        .and_then(|fields| {
+            for f in &fields.fields {
+                if let fmt_swtor::gom::fields::Value::Ref(id)
+                | fmt_swtor::gom::fields::Value::Ref2(id) = f.value
+                    && id != 0
+                    && let Some(name) = catalog.name_by_id(install, id)
+                    && name.starts_with("hyd.")
+                {
+                    return Some((name, "On Custom".to_string()));
+                }
+            }
+            None
+        });
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, resolved.clone());
+    }
+    resolved
 }
 
 fn hydra_script_ref_on(
@@ -1894,7 +1981,12 @@ pub(crate) fn report_mission_changes_in_area(
     area_id: &str,
 ) {
     for (script, hook) in collect_change_hydra_hooks(missions, &changes) {
-        crate::hydra_runner::enqueue_custom(&script, &hook, area_id, false);
+        let ctx = crate::hydra_runner::ActorContext {
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            ..Default::default()
+        };
+        crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
     }
     for change in changes {
         let label = |mission| missions.by_index(mission).map_or("?", |m| m.label());
@@ -1959,8 +2051,30 @@ pub(crate) fn interact(
         let picked = game.picked_npc.and_then(|i| game.npcs.get(i));
         let droid = near_taxi_droid(&game)
             .filter(|d| picked.is_some_and(|p| p.record == d.record) || near_npc(&game).is_none())
-            .map(|d| (to_bevy(d.position).to_array(), d.name.clone()));
-        if let Some((at, name)) = droid {
+            .map(|d| (to_bevy(d.position).to_array(), d.name.clone(), d.record.clone()));
+        if let Some((at, name, record)) = droid {
+            if let (Some(install), Some(catalog)) =
+                (shared_install.as_deref(), shared_catalog.as_deref())
+            {
+                let area_id = current_area_id();
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(record.clone()),
+                    object_self: Some(record.clone()),
+                    instigator: Some("player".to_string()),
+                    phase_owner: Some("player".to_string()),
+                    self_pos: Some(at),
+                    ..Default::default()
+                };
+                for script in npc_hydra_scripts(&install.0, &catalog.0, &record) {
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Interact",
+                        &area_id,
+                        false,
+                        ctx.clone(),
+                    );
+                }
+            }
             crate::taxi::use_pad(at);
             game.log.push(format!("used {name}"));
             return;
@@ -1974,9 +2088,33 @@ pub(crate) fn interact(
             index.loaded(),
             &mut walk,
             door_colliders.as_deref(),
+            shared_install.as_deref(),
+            shared_catalog.as_deref(),
         );
         return;
     };
+    // Fire `On Interact` on the NPC's Hydra script when interacted with.
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
+    {
+        let area_id = current_area_id();
+        let ctx = crate::hydra_runner::ActorContext {
+            self_actor: Some(npc.record.clone()),
+            object_self: Some(npc.record.clone()),
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            self_pos: Some(to_bevy(npc.position).to_array()),
+            ..Default::default()
+        };
+        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+            crate::hydra_runner::enqueue_event(
+                &script,
+                "On Interact",
+                &area_id,
+                false,
+                ctx.clone(),
+            );
+        }
+    }
     // A story intro the player left part way starts over from its
     // beginning, as SWTOR's do.
     if story::reopen_intro(
@@ -2003,6 +2141,28 @@ pub(crate) fn interact(
             info!("missions: greeted {}: {changes:?}", npc.record);
             report_mission_changes(&mut game, missions, changes);
             story::save_quests(&mut game);
+        }
+    }
+    // Fire `On Converse` immediately before dialogue begins (spec §4.2).
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
+    {
+        let area_id = current_area_id();
+        let ctx = crate::hydra_runner::ActorContext {
+            self_actor: Some(npc.record.clone()),
+            object_self: Some(npc.record.clone()),
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            self_pos: Some(to_bevy(npc.position).to_array()),
+            ..Default::default()
+        };
+        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+            crate::hydra_runner::enqueue_event(
+                &script,
+                "On Converse",
+                &area_id,
+                false,
+                ctx.clone(),
+            );
         }
     }
     // The conversation starts from the mission's step before the talk counts:
@@ -4103,9 +4263,44 @@ pub(crate) fn step(
             g.queued.clear();
         }
     }
-    // Dispatch Hydra combat, death, and encounter lifecycle hooks.
+    // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
     {
+        // Fire `On Spawn` and initial `On Enter Idle` for newly spawned living units.
+        let living_npcs: Vec<EntityId> = g
+            .world
+            .units
+            .iter()
+            .filter(|u| u.id != PLAYER && u.alive())
+            .map(|u| u.id)
+            .collect();
+        for who in living_npcs {
+            if hydra_state.spawned_units.insert(who) {
+                let self_name = g
+                    .foe_spawners
+                    .get(&who)
+                    .map(|(s, _)| s.as_str())
+                    .or_else(|| g.foe_records.get(&who).map(String::as_str));
+                let ctx = actor_context_for_unit(g, who, self_name);
+                for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Spawn",
+                        area_id,
+                        false,
+                        ctx.clone(),
+                    );
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Enter Idle",
+                        area_id,
+                        false,
+                        ctx.clone(),
+                    );
+                }
+            }
+        }
+
         let hit_by_player: std::collections::HashSet<EntityId> = g
             .world
             .events
@@ -4132,25 +4327,55 @@ pub(crate) fn step(
             .collect();
         for (who, enc_key) in newly_engaged {
             if hydra_state.engaged_units.insert(who) {
+                let self_name = g
+                    .foe_spawners
+                    .get(&who)
+                    .map(|(s, _)| s.as_str())
+                    .or_else(|| g.foe_records.get(&who).map(String::as_str));
+                let idle_ctx = actor_context_for_unit(g, who, self_name);
+                let combat_ctx = actor_context_for_unit(g, who, Some("player"));
                 for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                    crate::hydra_runner::enqueue_custom(
+                    // Spec §4.2: `On Exit Idle` fires immediately before `On Enter Combat`.
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Exit Idle",
+                        area_id,
+                        false,
+                        idle_ctx.clone(),
+                    );
+                    crate::hydra_runner::enqueue_event(
                         &script,
                         "On Enter Combat",
                         area_id,
                         false,
+                        combat_ctx.clone(),
                     );
                 }
                 if let Some(key) = enc_key
                     && hydra_state.engaged_encounters.insert(key.clone())
                 {
                     hydra_state.cleared_encounters.remove(&key);
+                    if let Some(enc_fqn) = g.foe_spawners.get(&who).and_then(|(_, e)| e.as_deref())
+                    {
+                        crate::hydra_runner::set_encounter_cleared(enc_fqn, false);
+                    }
                     if let Some(enc_script) = encounter_hydra_script(&install.0, &catalog.0, g, who)
                     {
-                        crate::hydra_runner::enqueue_custom(
+                        let enc_name = g.foe_spawners.get(&who).and_then(|(_, e)| e.clone());
+                        let enc_ctx = crate::hydra_runner::ActorContext {
+                            self_actor: enc_name.clone(),
+                            object_self: enc_name,
+                            instigator: Some("player".to_string()),
+                            phase_owner: Some("player".to_string()),
+                            self_pos: g.world.unit(who).map(|u| to_bevy(u.position).to_array()),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(
                             &enc_script,
                             "On Encounter Aggro",
                             area_id,
                             false,
+                            enc_ctx,
                         );
                     }
                 }
@@ -4168,14 +4393,103 @@ pub(crate) fn step(
         };
         for e in &g.world.events {
             match *e {
+                Event::Hit {
+                    by,
+                    on,
+                    ability,
+                    amount,
+                    ..
+                } => {
+                    if on != PLAYER && amount > 0 && g.world.unit(on).is_some_and(|u| u.alive()) {
+                        let instigator = if by == PLAYER {
+                            Some("player")
+                        } else {
+                            g.foe_spawners
+                                .get(&by)
+                                .map(|(s, _)| s.as_str())
+                                .or_else(|| g.foe_records.get(&by).map(String::as_str))
+                        };
+                        let ctx = actor_context_for_unit(g, on, instigator);
+                        for script in unit_hydra_scripts(&install.0, &catalog.0, g, on) {
+                            crate::hydra_runner::enqueue_event(
+                                &script,
+                                "On Damaged",
+                                area_id,
+                                false,
+                                ctx.clone(),
+                            );
+                        }
+                        if let Some(enc_script) =
+                            encounter_hydra_script(&install.0, &catalog.0, g, on)
+                        {
+                            crate::hydra_runner::enqueue_event(
+                                &enc_script,
+                                "On Damaged",
+                                area_id,
+                                false,
+                                ctx,
+                            );
+                        }
+                    }
+                    // Ability `Execute Hydra Hook` trigger on hit.
+                    let abl_fqn = crate::armory::name_of(ability);
+                    if abl_fqn.starts_with("abl.")
+                        && let Some((script, hook)) =
+                            ability_hydra_hook(&install.0, &catalog.0, &abl_fqn)
+                    {
+                        let target_name = if on == PLAYER {
+                            Some("player".to_string())
+                        } else {
+                            g.foe_spawners
+                                .get(&on)
+                                .map(|(s, _)| s.clone())
+                                .or_else(|| g.foe_records.get(&on).cloned())
+                        };
+                        let caster_name = if by == PLAYER {
+                            Some("player".to_string())
+                        } else {
+                            g.foe_spawners
+                                .get(&by)
+                                .map(|(s, _)| s.clone())
+                                .or_else(|| g.foe_records.get(&by).cloned())
+                        };
+                        let ctx = crate::hydra_runner::ActorContext {
+                            self_actor: caster_name.clone(),
+                            instigator: caster_name,
+                            effect_target: target_name,
+                            phase_owner: Some("player".to_string()),
+                            ..Default::default()
+                        };
+                        crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
+                    }
+                }
                 Event::Died { who } if who != PLAYER => {
                     hydra_state.engaged_units.remove(&who);
+                    if let Some((spn, _)) = g.foe_spawners.get(&who) {
+                        crate::hydra_runner::cancel_actor_timers(spn);
+                    }
+                    if let Some(rec) = g.foe_records.get(&who) {
+                        crate::hydra_runner::cancel_actor_timers(rec);
+                    }
+                    let ctx = actor_context_for_unit(g, who, Some("player"));
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                        crate::hydra_runner::enqueue_custom(&script, "On Death", area_id, false);
+                        crate::hydra_runner::enqueue_event(
+                            &script,
+                            "On Death",
+                            area_id,
+                            false,
+                            ctx.clone(),
+                        );
                     }
                     let enc_script = encounter_hydra_script(&install.0, &catalog.0, g, who);
                     if let Some(ref script) = enc_script {
-                        crate::hydra_runner::enqueue_custom(script, "On Death", area_id, false);
+                        crate::hydra_runner::enqueue_event(
+                            script,
+                            "On Death",
+                            area_id,
+                            false,
+                            ctx.clone(),
+                        );
                     }
                     let unit = g.world.unit(who);
                     let aggro_group = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
@@ -4191,27 +4505,48 @@ pub(crate) fn step(
                         )
                     {
                         hydra_state.engaged_encounters.remove(&key);
-                        if hydra_state.cleared_encounters.insert(key)
-                            && let Some(script) = enc_script
-                        {
-                            crate::hydra_runner::enqueue_custom(
-                                &script,
-                                "On Encounter Cleared",
-                                area_id,
-                                false,
-                            );
+                        if hydra_state.cleared_encounters.insert(key) {
+                            if let Some(fqn) = enc_fqn {
+                                crate::hydra_runner::set_encounter_cleared(fqn, true);
+                            }
+                            if let Some(script) = enc_script {
+                                crate::hydra_runner::enqueue_event(
+                                    &script,
+                                    "On Encounter Cleared",
+                                    area_id,
+                                    false,
+                                    ctx,
+                                );
+                            }
                         }
                     }
                 }
                 Event::LeftCombat { who } if who != PLAYER => {
                     let alive = g.world.unit(who).is_some_and(|u| u.alive());
                     if hydra_state.engaged_units.remove(&who) && alive {
+                        let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                            crate::hydra_runner::enqueue_custom(
+                            // Spec §4.2: `On Exit Combat`, then `On Survive Combat`, then `On Enter Idle`.
+                            crate::hydra_runner::enqueue_event(
                                 &script,
                                 "On Exit Combat",
                                 area_id,
                                 false,
+                                ctx.clone(),
+                            );
+                            crate::hydra_runner::enqueue_event(
+                                &script,
+                                "On Survive Combat",
+                                area_id,
+                                false,
+                                ctx.clone(),
+                            );
+                            crate::hydra_runner::enqueue_event(
+                                &script,
+                                "On Enter Idle",
+                                area_id,
+                                false,
+                                ctx.clone(),
                             );
                         }
                     }
@@ -4219,12 +4554,28 @@ pub(crate) fn step(
                 Event::Leashed { who, .. } if who != PLAYER => {
                     let alive = g.world.unit(who).is_some_and(|u| u.alive());
                     if !has_left_combat(who) && hydra_state.engaged_units.remove(&who) && alive {
+                        let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                            crate::hydra_runner::enqueue_custom(
+                            crate::hydra_runner::enqueue_event(
                                 &script,
                                 "On Exit Combat",
                                 area_id,
                                 false,
+                                ctx.clone(),
+                            );
+                            crate::hydra_runner::enqueue_event(
+                                &script,
+                                "On Survive Combat",
+                                area_id,
+                                false,
+                                ctx.clone(),
+                            );
+                            crate::hydra_runner::enqueue_event(
+                                &script,
+                                "On Enter Idle",
+                                area_id,
+                                false,
+                                ctx.clone(),
                             );
                         }
                     }
@@ -4245,11 +4596,13 @@ pub(crate) fn step(
                             if let Some(script) =
                                 encounter_hydra_script(&install.0, &catalog.0, g, who)
                             {
-                                crate::hydra_runner::enqueue_custom(
+                                let ctx = actor_context_for_unit(g, who, Some("player"));
+                                crate::hydra_runner::enqueue_event(
                                     &script,
                                     "On Encounter Leashed",
                                     area_id,
                                     false,
+                                    ctx,
                                 );
                             }
                         }
@@ -4263,9 +4616,516 @@ pub(crate) fn step(
     g.log.drain(..keep);
     let revived = revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
     for who in revived {
+        hydra_state.spawned_units.remove(&who);
         if let Some(key) = encounter_key_for(g.world.unit(who), &g.foe_spawners, who) {
             hydra_state.cleared_encounters.remove(&key);
         }
+        if let Some(enc_fqn) = g.foe_spawners.get(&who).and_then(|(_, e)| e.as_deref()) {
+            crate::hydra_runner::set_encounter_cleared(enc_fqn, false);
+        }
+    }
+}
+
+/// Resolves an optional Hydra actor name to a combat [`EntityId`] and Bevy position.
+fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
+    let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (
+            Some(PLAYER),
+            g.world.unit(PLAYER).map(|u| to_bevy(u.position)),
+        );
+    };
+    if t.eq_ignore_ascii_case("player")
+        || t.eq_ignore_ascii_case("instigator")
+        || t.eq_ignore_ascii_case("phase owner")
+    {
+        return (
+            Some(PLAYER),
+            g.world.unit(PLAYER).map(|u| to_bevy(u.position)),
+        );
+    }
+    for (&id, (spn, enc)) in &g.foe_spawners {
+        let rec = g.foe_records.get(&id).map(String::as_str).unwrap_or("");
+        if crate::hydra_runner::actors::target_matches(spn, t)
+            || crate::hydra_runner::actors::target_matches(rec, t)
+            || enc
+                .as_deref()
+                .is_some_and(|e| crate::hydra_runner::actors::target_matches(e, t))
+        {
+            return (Some(id), g.world.unit(id).map(|u| to_bevy(u.position)));
+        }
+    }
+    if let Some(npc) = g.npcs.iter().find(|n| {
+        crate::hydra_runner::actors::target_matches(&n.record, t)
+            || crate::hydra_runner::actors::target_matches(&n.name, t)
+    }) {
+        return (None, Some(to_bevy(npc.position)));
+    }
+    if let Some(item) = g.interactables.iter().find(|i| {
+        crate::hydra_runner::actors::target_matches(&i.record, t)
+            || crate::hydra_runner::actors::target_matches(&i.name, t)
+    }) {
+        return (None, Some(Vec3::from(item.position)));
+    }
+    (None, None)
+}
+
+/// Drains Hydra presentation and world command queues (`VfxCommand`,
+/// `AudioCommand`, `AnimCommand`, `CameraShakeCommand`, `FadeState` overlay,
+/// `WorldCommand`, and `SpaceCommand`) into the real viewer subsystems.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn consume_hydra_commands(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    mut fx_sounds: ResMut<viewer_bodies::fx::FxSoundQueue>,
+    mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
+    mut camera_shake: ResMut<viewer_bodies::fx::FxCameraShake>,
+    mut asks: ResMut<driven::Asks>,
+    mut music: Option<ResMut<viewer_music::MusicPlayer>>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    area_play: Option<Res<AreaPlay>>,
+    mut active_vfx: Local<std::collections::HashMap<(String, String), Vec<Entity>>>,
+    mut active_overlay: Local<Option<String>>,
+    mut shake_seed: Local<u32>,
+) {
+    use crate::hydra_runner::{
+        AnimCommand, AudioCommand, SpaceCommand, VfxCommand, WorldCommand,
+    };
+
+    let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+
+    // 1. VFX commands (`Play VFX`, `Play Targeted VFX`, `Stop Character VFX`).
+    for cmd in crate::hydra_runner::take_vfx_commands() {
+        match cmd {
+            VfxCommand::PlayVfx { vfx, target, pos } => {
+                let (ent_id, resolved_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
+                let world_pos = pos.map(Vec3::from).or(resolved_pos);
+                let mut spawned_entity = None;
+                if let Some(install) = shared_install.as_deref()
+                    && let Some(resolved) = swtor_world::fx::resolve(&install.0, &vfx, false)
+                {
+                    let e = match (ent_id, world_pos) {
+                        (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),
+                        (None, Some(at)) => viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at),
+                        (None, None) => {
+                            let at = game
+                                .world
+                                .unit(PLAYER)
+                                .map(|u| to_bevy(u.position))
+                                .unwrap_or(Vec3::ZERO);
+                            viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at)
+                        }
+                    };
+                    spawned_entity = Some(e);
+                }
+                if let Some(e) = spawned_entity {
+                    let key = (
+                        target.unwrap_or_else(|| "player".into()).to_ascii_lowercase(),
+                        vfx.to_ascii_lowercase(),
+                    );
+                    active_vfx.entry(key).or_default().push(e);
+                } else {
+                    info!("hydra_vfx: Play VFX '{vfx}' on {target:?} (unresolved spec)");
+                }
+            }
+            VfxCommand::PlayTargetedVfx {
+                vfx,
+                source,
+                target,
+            } => {
+                let (ent_id, resolved_pos) =
+                    resolve_hydra_actor_entity(&game, target.as_deref().or(source.as_deref()));
+                if let Some(install) = shared_install.as_deref()
+                    && let Some(resolved) = swtor_world::fx::resolve(&install.0, &vfx, true)
+                {
+                    let e = match (ent_id, resolved_pos) {
+                        (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),
+                        (None, Some(at)) => viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at),
+                        (None, None) => {
+                            let at = game
+                                .world
+                                .unit(PLAYER)
+                                .map(|u| to_bevy(u.position))
+                                .unwrap_or(Vec3::ZERO);
+                            viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at)
+                        }
+                    };
+                    let key = (
+                        target
+                            .or(source)
+                            .unwrap_or_else(|| "player".into())
+                            .to_ascii_lowercase(),
+                        vfx.to_ascii_lowercase(),
+                    );
+                    active_vfx.entry(key).or_default().push(e);
+                } else {
+                    info!("hydra_vfx: Play Targeted VFX '{vfx}' {source:?} -> {target:?}");
+                }
+            }
+            VfxCommand::StopCharacterVfx { vfx, target } => {
+                let actor_key = target
+                    .as_deref()
+                    .unwrap_or("player")
+                    .to_ascii_lowercase();
+                let stop_all = vfx.trim().is_empty() || vfx.trim().eq_ignore_ascii_case("all");
+                let vfx_key = vfx.to_ascii_lowercase();
+                active_vfx.retain(|(a, name), entities| {
+                    let matches = *a == actor_key && (stop_all || *name == vfx_key);
+                    if matches {
+                        for &e in entities.iter() {
+                            viewer_bodies::fx::stop_world_fx(&mut commands, e);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if stop_all
+                    && let (Some(ent_id), _) = resolve_hydra_actor_entity(&game, target.as_deref())
+                {
+                    fx_stops.0.push((ent_id, None));
+                }
+            }
+        }
+    }
+
+    // 2. Audio commands (looping Wwise start/stop, music, barks, ambient).
+    for cmd in crate::hydra_runner::take_audio_commands() {
+        match cmd {
+            AudioCommand::StartLoopingSound { event, target, pos } => {
+                let (ent_id, resolved_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
+                let world_pos = pos.map(Vec3::from).or(resolved_pos);
+                fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
+                    start_event: event,
+                    stop_event: String::new(),
+                    gain: 1.0,
+                    fade_in: 0.1,
+                    fade_out: 0.2,
+                    is_3d: world_pos.is_some(),
+                    world_pos,
+                    source_entity: ent_id,
+                    min_distance: 8.0,
+                    max_distance: 45.0,
+                    cutoff_distance: 55.0,
+                    volume_outside_cones: 1.0,
+                    delay: 0.0,
+                    always_play: true,
+                });
+            }
+            AudioCommand::StopLoopingSound { event, target } => {
+                let (ent_id, _) = resolve_hydra_actor_entity(&game, target.as_deref());
+                fx_sounds.0.push(
+                    viewer_bodies::fx::AttenuatedSoundEvent::stop_only_for(event, 0.25, ent_id),
+                );
+            }
+            AudioCommand::PlayMusic { track } => {
+                if let Some(m) = music.as_deref_mut()
+                    && !track.trim().is_empty()
+                {
+                    m.pending_cue = Some(track);
+                }
+            }
+            AudioCommand::PlayBark { bark, speaker } => {
+                let (ent_id, world_pos) = resolve_hydra_actor_entity(&game, speaker.as_deref());
+                fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
+                    start_event: bark,
+                    stop_event: String::new(),
+                    gain: 1.0,
+                    fade_in: 0.0,
+                    fade_out: 0.1,
+                    is_3d: world_pos.is_some(),
+                    world_pos,
+                    source_entity: ent_id,
+                    min_distance: 6.0,
+                    max_distance: 35.0,
+                    cutoff_distance: 45.0,
+                    volume_outside_cones: 1.0,
+                    delay: 0.0,
+                    always_play: true,
+                });
+            }
+            AudioCommand::PlayAmbient {
+                ambient,
+                target,
+                is_cc,
+            } => {
+                let (ent_id, world_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
+                if ambient.starts_with("cnv.") {
+                    info!(
+                        "hydra_audio: ambient{} conversation '{ambient}' on {target:?}",
+                        if is_cc { " CC" } else { "" }
+                    );
+                    game.log.push(format!("Ambient: {ambient}"));
+                } else {
+                    fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
+                        start_event: ambient,
+                        stop_event: String::new(),
+                        gain: 0.85,
+                        fade_in: 0.1,
+                        fade_out: 0.2,
+                        is_3d: world_pos.is_some(),
+                        world_pos,
+                        source_entity: ent_id,
+                        min_distance: 8.0,
+                        max_distance: 40.0,
+                        cutoff_distance: 50.0,
+                        volume_outside_cones: 1.0,
+                        delay: 0.0,
+                        always_play: true,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Animation, weapon draw, and morph commands.
+    for cmd in crate::hydra_runner::take_anim_commands() {
+        match cmd {
+            AnimCommand::PlayAnimation { anim, target }
+            | AnimCommand::PlayClassAnimation { anim, target }
+            | AnimCommand::PlayWeaponTypeAnimation { anim, target }
+            | AnimCommand::QueueAnimation { anim, target }
+            | AnimCommand::PlayAppearance {
+                appearance: anim,
+                target,
+            } => {
+                if let (Some(who), _) = resolve_hydra_actor_entity(&game, target.as_deref()) {
+                    driven::push_script_action(driven::ScriptAction {
+                        who,
+                        ability: play::AbilityId(0),
+                        action: anim,
+                        choices: Vec::new(),
+                    });
+                }
+            }
+            AnimCommand::PopWeaponOut { target } | AnimCommand::PopWeaponIn { target } => {
+                if let (Some(who), _) = resolve_hydra_actor_entity(&game, target.as_deref()) {
+                    asks.0
+                        .push((who, driven::Ask::Holster, driven::Wait::Seconds(0.0)));
+                }
+            }
+            AnimCommand::MorphApply { morph, target } => {
+                info!("hydra_anim: Morph Apply '{morph}' on {target:?}");
+                game.log.push(format!("Transformed: {morph}"));
+            }
+            AnimCommand::MorphRemove { target, .. } => {
+                info!("hydra_anim: Morph Remove on {target:?}");
+            }
+        }
+    }
+
+    // 4. Camera shake commands.
+    for cmd in crate::hydra_runner::take_camera_shakes() {
+        *shake_seed = shake_seed.wrapping_add(1);
+        camera_shake.active.push(viewer_bodies::fx::ActiveShake::new(
+            cmd.magnitude,
+            cmd.duration,
+            0.0,
+            2,
+            *shake_seed,
+        ));
+    }
+
+    // 5. Screen overlay fade state (`Fade to Overlay` / `Fade from Overlay`).
+    let fade = crate::hydra_runner::fade_state();
+    if fade.overlay != *active_overlay {
+        if let Some(prev) = active_overlay.take() {
+            game.overlay_requests.push(viewer::OverlayRequest {
+                overlay: swtor_world::overlays::OverlayScreen {
+                    kind: 1,
+                    priority: 1,
+                    cinematic: false,
+                    swf: prev,
+                },
+                on: false,
+                seconds: 0.5,
+            });
+        }
+        if let Some(next) = fade.overlay.clone() {
+            let ov = swtor_world::overlays::OverlayScreen {
+                kind: 1,
+                priority: 1,
+                cinematic: false,
+                swf: next.clone(),
+            };
+            game.overlay_preload.push(ov.clone());
+            game.overlay_requests.push(viewer::OverlayRequest {
+                overlay: ov,
+                on: true,
+                seconds: 0.5,
+            });
+            *active_overlay = Some(next);
+        }
+    }
+
+    // 6. World/encounter/inventory state commands.
+    for cmd in crate::hydra_runner::take_world_commands() {
+        match cmd {
+            WorldCommand::ResetEncounter { encounter } => {
+                let mut restored = 0usize;
+                let mut to_restore = Vec::new();
+                for (i, u) in game.phased_units.iter().enumerate() {
+                    if game
+                        .foe_spawners
+                        .get(&u.id)
+                        .and_then(|(_, e)| e.as_deref())
+                        .is_some_and(|e| crate::hydra_runner::actors::target_matches(e, &encounter))
+                    {
+                        to_restore.push(i);
+                    }
+                }
+                for i in to_restore.into_iter().rev() {
+                    let mut u = game.phased_units.swap_remove(i);
+                    u.hp = u.max_hp;
+                    u.in_combat = false;
+                    u.target = None;
+                    game.world.units.push(u);
+                    restored += 1;
+                }
+                {
+                    let Game {
+                        world,
+                        foe_spawners,
+                        ..
+                    } = &mut *game;
+                    for u in &mut world.units {
+                        if foe_spawners
+                            .get(&u.id)
+                            .and_then(|(_, e)| e.as_deref())
+                            .is_some_and(|e| {
+                                crate::hydra_runner::actors::target_matches(e, &encounter)
+                            })
+                        {
+                            u.hp = u.max_hp;
+                            u.in_combat = false;
+                            u.target = None;
+                            restored += 1;
+                        }
+                    }
+                }
+                crate::hydra_runner::set_encounter_cleared(&encounter, false);
+                if let (Some(install), Some(catalog)) =
+                    (shared_install.as_deref(), shared_catalog.as_deref())
+                    && let Some(script) =
+                        hydra_script_ref_on(&install.0, &catalog.0, &encounter, ENC_HYDRA_SCRIPT)
+                {
+                    let ctx = crate::hydra_runner::ActorContext {
+                        self_actor: Some(encounter.clone()),
+                        object_self: Some(encounter.clone()),
+                        instigator: Some("player".to_string()),
+                        phase_owner: Some("player".to_string()),
+                        ..Default::default()
+                    };
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Encounter Reset",
+                        area_id,
+                        false,
+                        ctx,
+                    );
+                }
+                info!("hydra_world: Reset Encounter '{encounter}' ({restored} unit(s))");
+            }
+            WorldCommand::ResetPlaceable { placeable } => {
+                crate::hydra_runner::clear_placeable_state(&placeable);
+                for item in &mut game.interactables {
+                    if crate::hydra_runner::actors::target_matches(&item.record, &placeable)
+                        || crate::hydra_runner::actors::target_matches(&item.name, &placeable)
+                    {
+                        item.closed = false;
+                        item.restricted = false;
+                    }
+                }
+                info!("hydra_world: Reset Placeable '{placeable}'");
+            }
+            WorldCommand::DeactivateDispensedEncounter { encounter } => {
+                let mut phased = Vec::new();
+                for (i, u) in game.world.units.iter().enumerate() {
+                    if u.id != PLAYER
+                        && game
+                            .foe_spawners
+                            .get(&u.id)
+                            .and_then(|(_, e)| e.as_deref())
+                            .is_some_and(|e| {
+                                crate::hydra_runner::actors::target_matches(e, &encounter)
+                            })
+                    {
+                        phased.push(i);
+                    }
+                }
+                for i in phased.into_iter().rev() {
+                    let u = game.world.units.swap_remove(i);
+                    game.phased_units.push(u);
+                }
+                info!("hydra_world: Deactivate Dispensed Encounter '{encounter}'");
+            }
+            WorldCommand::SetAttackWave { encounter, wave } => {
+                info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}'");
+            }
+            WorldCommand::SetFaction { target, faction } => {
+                let lower = faction.trim().to_ascii_lowercase();
+                let hostile = lower.contains("hostile")
+                    || lower.contains("enemy")
+                    || lower.contains("aggro");
+                let friendly = lower.contains("friendly") || lower.contains("neutral");
+                if (hostile || friendly)
+                    && let (Some(id), _) = resolve_hydra_actor_entity(&game, target.as_deref())
+                    && id != PLAYER
+                    && let Some(u) = game.world.units.iter_mut().find(|u| u.id == id)
+                {
+                    u.hostile = hostile && !friendly;
+                }
+            }
+            WorldCommand::StartPhaseTimedRun { arg } => {
+                game.log.push(format!("Timed run started ({arg})"));
+            }
+            WorldCommand::SetActiveAndOwned { target, owner } => {
+                info!("hydra_world: Set Active and Owned '{target}' owner={owner:?}");
+            }
+            WorldCommand::GiveItems {
+                item,
+                count,
+                is_quest_item,
+                ..
+            } => {
+                let kind = if is_quest_item { "quest item" } else { "item" };
+                game.log.push(format!("Received {count}x {kind}: {item}"));
+            }
+            WorldCommand::TakeItems {
+                item,
+                count,
+                is_quest_item,
+                ..
+            } => {
+                let kind = if is_quest_item { "quest item" } else { "item" };
+                game.log.push(format!("Removed {count}x {kind}: {item}"));
+            }
+            WorldCommand::ContactUpdate { op, contact, arg } => {
+                info!("hydra_world: Contact {op} on '{contact}' ({arg})");
+            }
+        }
+    }
+
+    // 7. Space-combat commands (explicitly documented out-of-scope until space rail-shooter mode exists).
+    for cmd in crate::hydra_runner::take_space_commands() {
+        match cmd {
+            SpaceCommand::VoLine { line } => {
+                info!(
+                    "hydra_space: [out-of-scope: no space combat mode] Space Combat VO Line '{line}'"
+                );
+            }
+            SpaceCommand::ChangeSpacedust { arg } => {
+                info!(
+                    "hydra_space: [out-of-scope: no space combat mode] Space Combat Change Spacedust '{arg}'"
+                );
+            }
+        }
+    }
+
+    // Fallback drain for GUI commands when compiled without `flash_hud`.
+    #[cfg(not(feature = "flash_hud"))]
+    for cmd in crate::hydra_runner::take_gui_commands() {
+        game.log.push(format!("Hydra UI: {cmd:?}"));
     }
 }
 
@@ -5005,7 +5865,7 @@ mod respawn_tests {
         ];
 
         // Keyboard interact opens unlocked door without softlocking.
-        use_near_object(&mut g, None, &mut walk, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None);
         assert!(!g.interactables[0].closed);
         assert_eq!(g.used_object, Some(1_000_010));
         g.used_object = None;
@@ -5064,7 +5924,7 @@ mod respawn_tests {
         assert!(!g.interactables[1].restricted, "door without unlock script must not softlock");
         g.interactables[0].position = [50.0, 0.0, 0.0];
         g.interactables[1].position = [1.5, 0.0, 0.0];
-        use_near_object(&mut g, None, &mut walk, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None);
         assert!(!g.interactables[1].closed, "player must still toggle door open");
 
         crate::hydra_runner::clear_area_state();
@@ -5089,7 +5949,7 @@ mod respawn_tests {
             use_ability: None,
         });
 
-        use_near_object(&mut g, None, &mut walk, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None);
         assert_eq!(g.used_object, Some(1_000_020));
 
         // Mission credit reward calculation: visible missions grant row credits and hidden grant 0.

@@ -79,6 +79,32 @@ fn filter_enqueued_actions(
     (remaining, enqueued_cnv, hold_player)
 }
 
+/// Runs the "On Interact" event of an object's or NPC's Hydra script when the
+/// player interacts with it.
+pub(crate) fn run_on_interact(
+    record: &str,
+    area_id: &str,
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    self_pos: Option<[f32; 3]>,
+) {
+    let Some(script) = program_of(catalog, install, record) else {
+        return;
+    };
+    if script.event_named("On Interact").is_none() {
+        return;
+    }
+    let ctx = crate::hydra_runner::ActorContext {
+        self_actor: Some(record.to_string()),
+        object_self: Some(record.to_string()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        self_pos,
+        ..Default::default()
+    };
+    crate::hydra_runner::enqueue_event(&script.name, "On Interact", area_id, false, ctx);
+}
+
 /// Runs the "On Use" of the object `record` for the player. Returns `true`
 /// whenever a conversation opens immediately or is enqueued by the script,
 /// whose end then counts the use.
@@ -201,14 +227,35 @@ fn run_script_on_use(
 
     let (remaining, enqueued_cnv, hold_player) =
         filter_enqueued_actions(&group.actions, talk_was_open);
+    let ctx = crate::hydra_runner::ActorContext {
+        self_actor: Some(record.to_string()),
+        object_self: Some(record.to_string()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        ..Default::default()
+    };
     if !remaining.is_empty() {
         let talk_obj = enqueued_cnv.then(|| record.to_string());
-        crate::hydra_runner::enqueue_for_object(
+        crate::hydra_runner::enqueue_actions_with_ctx(
             &script.name,
             remaining,
             area_id,
             hold_player,
             talk_obj,
+            ctx.clone(),
+        );
+    }
+    // In solo play the player is the full party: if the script authored both
+    // `On Use` and `On Party Gathered`, fire `On Party Gathered` right after.
+    if script.event_named("On Use").is_some()
+        && script.event_named("On Party Gathered").is_some()
+    {
+        crate::hydra_runner::enqueue_event(
+            &script.name,
+            "On Party Gathered",
+            area_id,
+            false,
+            ctx,
         );
     }
     opened_now || enqueued_cnv
@@ -226,7 +273,9 @@ mod tests {
             subject: subj.map(|(n, id)| Term {
                 name: n.into(),
                 id,
+                ..Default::default()
             }),
+            ..Default::default()
         }
     }
 
@@ -282,9 +331,11 @@ mod tests {
                             op: "Is Faction".into(),
                             value: "empire".into(),
                             negated: false,
+                            ..Default::default()
                         }],
                         actions: vec![act("Broadcast String", "Empire only", None)],
                         any: false,
+                        ..Default::default()
                     },
                     Group {
                         conditions: vec![Condition {
@@ -292,13 +343,17 @@ mod tests {
                             op: "Is Faction".into(),
                             value: "republic".into(),
                             negated: false,
+                            ..Default::default()
                         }],
                         actions: vec![act("Broadcast String", "Republic only", None)],
                         any: false,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
             toolbox: vec![],
+            ..Default::default()
         };
         let log = sim::quests::Log::default();
         let rep = crate::hydra_runner::select_group(&script, &script.events[0], &log, Some(true))

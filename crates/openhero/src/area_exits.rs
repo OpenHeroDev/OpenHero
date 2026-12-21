@@ -623,6 +623,7 @@ mod tests {
             name: name.into(),
             arg: arg.into(),
             subject: None,
+            ..Default::default()
         }
     }
 
@@ -633,10 +634,12 @@ mod tests {
             subject: Some(Term {
                 name: "qst.x.is_on_quest".into(),
                 id: Some(1),
+                ..Default::default()
             }),
             op: "==".into(),
             value: "true".into(),
             negated: false,
+            ..Default::default()
         };
         Script {
             name: "hyd.location.ship.planet_transition.inst_shuttle_coruscant".into(),
@@ -651,6 +654,7 @@ mod tests {
                         )],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 Event {
                     name: "On Custom:Floor_2".into(),
@@ -660,15 +664,18 @@ mod tests {
                             actions: vec![travel("Travel To", "99")],
                             conditions: vec![on_mission],
                             any: false,
+                            ..Default::default()
                         },
                         Group {
                             actions: vec![travel("Travel To", "4611686019047870293")],
                             ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
             ],
             toolbox: vec![],
+            ..Default::default()
         }
     }
 
@@ -825,6 +832,7 @@ mod tests {
                         actions: vec![travel("Travel To", ESSELES_LOBBY)],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 Event {
                     name: "On Custom:Floor_2".into(),
@@ -833,9 +841,11 @@ mod tests {
                         actions: vec![travel("Travel To", tython)],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
             toolbox: vec![],
+            ..Default::default()
         };
         let esseles_script = Script {
             name: "hyd.location.flashpoint.republic.shuttle_esseles".into(),
@@ -847,6 +857,7 @@ mod tests {
                         actions: vec![travel("Travel To", REPUBLIC_FLEET)],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 Event {
                     name: "On Custom:Floor_2".into(),
@@ -855,9 +866,11 @@ mod tests {
                         actions: vec![travel("Travel to via Path", &format!("{ESSELES_LOBBY};lobby_path"))],
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
             toolbox: vec![],
+            ..Default::default()
         };
         // Install has Republic Fleet, Tython, and The Esseles, but NOT Lobby: Esseles.
         let exists = |id: &str| matches!(id, REPUBLIC_FLEET | "4611686019869492753" | ESSELES);

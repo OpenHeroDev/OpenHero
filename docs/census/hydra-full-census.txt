@@ -1,0 +1,1102 @@
+# Hydra Full Live-Data Census
+Total hyd.* records: 35968
+Records with hydScriptMap: 35947
+Records without hydScriptMap: 21
+Records with hydScriptFQN: 35968
+Total field instances walked (Pass 1): 5773183
+Distinct field IDs across all depths: 45
+Total toolbox entries: 257095
+Total groups: 99088 (with weight: 11810, with hydIgnore: 0)
+Total action blocks: 120151 (non-zero hydActionTime: 21079, with hydIgnore: 0)
+Total trigger blocks: 67963
+Event map-key vs hydHook mismatches: 308
+
+## 1. All Distinct Field IDs (45 total)
+   355648  0x40000001e5346fa0  hydAction                   kinds=[str:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"Set Quest State\"", "\"Play Appearance\"", "\"Use Ability\"", "\"Pop Weapon Out\""]
+   355648  0x4000001ced10e6a4  hydObject                   kinds=[int:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "6879241354091199762", "-7813765306377090648", "1800256264230854191"]
+   355648  0x400000438bc81b80  hydOptionIntValues          kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   355648  0x400000438bc81b81  hydOptionStringValues       kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=2)", "map(len=1)"]
+   355648  0x400000438bc81b82  hydOptionIdValues           kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=1)", "map(len=0)", "map(len=4)", "map(len=3)"]
+   355648  0x400000438bc81b83  hydOptionFloatValues        kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)"]
+   355648  0x400003d28484f770  hydOptionBoolValues         kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   355648  0x400003d288e5e090  hydOptionStringToStringMaps  kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   349265  0x40000001e5346faf  hydValue                    kinds=[str:349265]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"-3838772324142542231\"", "\"8148670156697364756\"", "\"epp.social.social_tier_increase\"", "\"2182408813713733076\""]
+   257095  0x4000001ced10e6a5  hydCompiledIdList           kinds=[list:257095]  paths=[root/4000001ced10e6a0{v}]  samples=["list(len=0)", "list(len=1)"]
+   247875  0x40000002f21c80b6  hydObjectType               kinds=[enum:247875]  paths=[root/4000001ced10e6a0{v}]  samples=["enum(21)", "enum(6)", "enum(23)", "enum(3)"]
+   247397  0x40000002080ce2d2  hydFQN                      kinds=[str:247397]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
+   247397  0x40000043d5fb02d0  hydTag                      kinds=[str:247397]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
+   170018  0x40000002080ce2f1  hydHintID                   kinds=[ref:170018]  paths=[root/4000001ced10e6a0{v}]  samples=["ref(0x2466d9ccd4430104)", "ref(0x2466d9ccd4430105)", "ref(0x2466d9ccd4430004)", "ref(0x2466d9ccd4430005)"]
+   120151  0x40000001e534715a  hydActions                  kinds=[list:120151]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]]  samples=["list(len=1)", "list(len=0)", "list(len=3)", "list(len=2)"]
+   105606  0x400000279756f193  hydQueueObject              kinds=[int:105606]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "-5884164427836654390", "-7813765306377090648", "4070900709849872319"]
+    99088  0x40000001e52e42ef  hydActionBlocks             kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["list(len=1)", "list(len=2)", "list(len=3)", "list(len=4)"]
+    99088  0x40000001e52e4395  hydConditionBlock           kinds=[object:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["object(fields=4)", "object(fields=5)"]
+    99088  0x400000029e1f7013  hydConditions               kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=1)", "list(len=2)", "list(len=3)"]
+    99088  0x400000029e1f7025  hydConditionOperator        kinds=[str:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["\"and\"", "\"or\"", "\"not\""]
+    99088  0x40000002a9189c1a  hydConditionSubBlocks       kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=2)", "list(len=4)", "list(len=40)"]
+    99088  0x40000034bc126750  hydCompiledConditionList    kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=3)", "list(len=4)", "list(len=7)"]
+    67963  0x40000001e3c45ddd  hydHook                     kinds=[str:67963]  paths=[root/40000001e389e2e3{v}]  samples=["\"On Custom:won_ranked_warzone\"", "\"On Custom:starfighter_win\"", "\"On Custom:play_appearance\"", "\"On Custom:complete - C2\""]
+    67963  0x40000001e52e3b17  hydScriptBlocks             kinds=[list:67963]  paths=[root/40000001e389e2e3{v}]  samples=["list(len=1)", "list(len=2)", "list(len=13)", "list(len=6)"]
+    67963  0x40000002bb835993  hydTriggerCustomInstigators  kinds=[list:67963]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["list(len=0)", "list(len=1)", "list(len=4)", "list(len=2)"]
+    67963  0x40000002c13aaad0  hydTriggerBlock             kinds=[object:67963]  paths=[root/40000001e389e2e3{v}]  samples=["object(fields=3)", "object(fields=5)", "object(fields=6)", "object(fields=4)"]
+    67963  0x4000000564513cfb  hydTriggerDeactivateFor     kinds=[enum:67963]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["enum(4)", "enum(2)", "enum(3)"]
+    66077  0x40000002bb83598f  hydTriggerInstigatedByPlayer  kinds=[bool:66077]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+    35968  0x4000000a4e63e81c  hydScriptFQN                kinds=[ref:35968]  paths=[root]  samples=["ref(0xe000ce94318f4170)", "ref(0xe000d775e746e3ac)", "ref(0xe00089e88b7994ae)", "ref(0xe00091734a89c854)"]
+    35947  0x40000001e389e2e3  hydScriptMap                kinds=[map:35947]  paths=[root]  samples=["map(len=1)", "map(len=2)", "map(len=7)", "map(len=8)"]
+    29815  0x4000001ced10e6a0  hydToolbox                  kinds=[map:29815]  paths=[root]  samples=["map(len=10)", "map(len=3)", "map(len=2)", "map(len=4)"]
+    21079  0x40000001e9b93dcd  hydActionTime               kinds=[float:21079]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]]  samples=["0.1000", "0.5000", "2.0000", "1.5000"]
+    13715  0x4000000290144511  hydConditionNot             kinds=[str:13715]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"nco.companions_updated.broonmark_updated\"", "\"not\"", "\"16140918188087132963\"", "\"nco.companions_updated.eckard_lokin_updated\""]
+    11810  0x400000057feea290  hydConditionWeight          kinds=[int:11810]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["50", "100", "1", "33"]
+     8702  0x40000003b970d7ce  hydIgnore                   kinds=[bool:8702]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["true"]
+     7865  0x40000002bb835995  hydTriggerReactivateAfterTimer  kinds=[bool:7865]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+     6686  0x40000002eeb9d0ae  hydObjectSearchScope        kinds=[enum:6686]  paths=[root/4000001ced10e6a0{v}]  samples=["enum(3)", "enum(2)"]
+     6081  0x40000002bb835996  hydTriggerReactivateTime    kinds=[float:6081]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["3.0000", "5.0000", "1.0000", "10.0000"]
+     1987  0x40000002c1e89e13  hydWait                     kinds=[bool:1987]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]]  samples=["true"]
+      927  0x40000002bb835990  hydTriggerInstigatedByCompanion  kinds=[bool:927]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+      771  0x40000002bb835991  hydTriggerInstigatedByNpc   kinds=[bool:771]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+      412  0x4000004f83648418  hydFireAllPassingBlocks     kinds=[bool:412]  paths=[root/40000001e389e2e3{v}]  samples=["true"]
+      385  0x40000002bb835994  hydTriggerDeactivateForInstigatorOnly  kinds=[bool:385]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+      342  0x4000000cd6b80e69  hydIsSpace                  kinds=[bool:342]  paths=[root]  samples=["true"]
+      283  0x40000002bb835992  hydTriggerInstigatedByCustom  kinds=[bool:283]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+
+## 2. Events — Base Names (43 distinct)
+   34744  On Custom:*
+   10423  On Enter
+    6794  On Use
+    3055  On Spawn
+    2116  On Exit
+    1418  On Arrive
+    1395  On Timer Callback
+     982  On Enter Idle
+     964  On Death
+     950  On Enter Combat
+     819  On Encounter Leashed
+     568  On Encounter Cleared
+     514  On Survive Combat
+     489  On Encounter Reset
+     385  On Encounter Aggro
+     325  On Party Gathered
+     302  On Converse
+     236  On Loot
+     155  On Phase Needs Continue
+     154  On Interact
+     153  On ArbGameState
+     121  On ArbTimer:*
+     121  On Exit Combat
+     112  On ArbScore:*
+      89  On Mbn Scan End
+      83  On ArbControlState:*
+      67  On Spinup
+      65  On Heartbeat
+      60  On ArbCounter:*
+      50  On Damaged
+      44  On Mbn Scan Begin
+      37  On Failure
+      25  On Custom
+      25  On GlobalHeartbeat
+      25  On Owner Arrive
+      25  On Owner Overdue
+      23  On Perceive
+      12  On Depart
+      11  On ArbShutDownWarzone
+      11  On Exit Idle
+       7  On ArbTeamAPlayerDeath
+       7  On ArbTeamBPlayerDeath
+       2  On Timed Run Timer Tick
+
+## 2b. Events — Exact Non-Custom Names (total exact distinct = 17475)
+   10423  On Enter
+    6794  On Use
+    3055  On Spawn
+    2116  On Exit
+    1418  On Arrive
+    1395  On Timer Callback
+     982  On Enter Idle
+     964  On Death
+     950  On Enter Combat
+     819  On Encounter Leashed
+     568  On Encounter Cleared
+     514  On Survive Combat
+     489  On Encounter Reset
+     385  On Encounter Aggro
+     325  On Party Gathered
+     302  On Converse
+     236  On Loot
+     155  On Phase Needs Continue
+     154  On Interact
+     153  On ArbGameState
+     121  On Exit Combat
+      89  On Mbn Scan End
+      67  On Spinup
+      65  On Heartbeat
+      50  On Damaged
+      44  On Mbn Scan Begin
+      43  On ArbScore:TeamA Score1
+      42  On ArbScore:TeamB Score1
+      37  On ArbControlState:ARENA Ball State
+      37  On Failure
+      29  On ArbTimer:ArbTimer3
+      26  On ArbTimer:ArbTimer1Countdown
+      25  On Custom
+      25  On GlobalHeartbeat
+      25  On Owner Arrive
+      25  On Owner Overdue
+      23  On Perceive
+      22  On ArbTimer:ArbTimer1ServerOnly
+      17  On ArbTimer:ArbTimer2
+      14  On ArbTimer:ArbTimer4
+      13  On ArbScore:TeamA Score2
+      13  On ArbTimer:ArbTimer2ServerOnly
+      12  On Depart
+      11  On ArbScore:TeamB Score2
+      11  On ArbShutDownWarzone
+      11  On Exit Idle
+       8  On ArbCounter:GameState
+       7  On ArbTeamAPlayerDeath
+       7  On ArbTeamBPlayerDeath
+       5  On ArbControlState:ALD West Turret Control State
+       5  On ArbCounter:WZ Played Minutes
+       4  On ArbControlState:ALD East Turret Control State
+       4  On ArbCounter:DEN_South_Control_Counter
+       4  On ArbCounter:Psudo Gamestate
+       3  On ArbControlState:COMM Generator East
+       3  On ArbControlState:COMM Generator South
+       3  On ArbControlState:COMM Generator West
+       3  On ArbControlState:Control Point 1
+       3  On ArbControlState:Control Point 2
+       3  On ArbControlState:Control Point 3
+       3  On ArbControlState:Control Point 4
+       3  On ArbControlState:Control Point 5
+       3  On ArbCounter:Imp Unlock
+       3  On ArbCounter:Rep Unlock
+       2  On ArbControlState:ALD Central Point Control State
+       2  On ArbControlState:YAV Central Turret Control State
+       2  On ArbControlState:YAV East Turret Control State
+       2  On ArbControlState:YAV West Turret Control State
+       2  On ArbCounter:DEN_East_Control_Counter
+       2  On ArbCounter:DEN_West_Control_Counter
+       2  On ArbCounter:Score_Difference_Team_A
+       2  On ArbScore:TeamA Score3
+       2  On Timed Run Timer Tick
+       1  On ArbControlState:ALD Central Point Turn State
+       1  On ArbControlState:ALD East Turret Turn State
+       1  On ArbControlState:ALD West Turret Turn State
+       1  On ArbControlState:SELINE East Objective
+       1  On ArbControlState:SELINE West Objective
+       1  On ArbCounter:ARENA Ball Counter
+       1  On ArbCounter:COR Turret Destroyed Counter
+       1  On ArbCounter:Imp Boss 1
+       1  On ArbCounter:OW Obj1 Counter
+       1  On ArbCounter:OW Obj2 Counter
+       1  On ArbCounter:OW Obj3 Counter
+       1  On ArbCounter:OW Obj4 Counter
+       1  On ArbCounter:OW Obj5 Counter
+       1  On ArbCounter:Rep Boss 1
+       1  On ArbCounter:SELINE_Cap_Timer
+       1  On ArbCounter:SHIP Atk Team
+       1  On ArbCounter:SHIP Rm 1 OBJ 2 Owner
+       1  On ArbCounter:SHIP Rm 1 OBJ 3 Owner
+       1  On ArbCounter:SHIP Rm 1 OBJ 4 Owner
+       1  On ArbCounter:SHIP Timer
+       1  On ArbCounter:Score_Difference_Team_B
+       1  On ArbCounter:Ship Rm 1 Volume A Attackers
+       1  On ArbCounter:Ship Rm 1 Volume B Attackers
+       1  On ArbCounter:Ship Rm 3 Volume A Attackers
+       1  On ArbCounter:Ship Rm 3 Volume B Attackers
+       1  On ArbCounter:Temp Counter
+       1  On ArbCounter:Test Counter
+       1  On ArbCounter:VS Clock Counter A
+       1  On ArbCounter:VS Clock Counter B
+       1  On ArbCounter:WarzoneArena Sudden Death Start
+       1  On ArbCounter:test_teamA_round_score
+       1  On ArbCounter:test_teamB_round_score
+       1  On ArbScore:TeamA Score4
+Distinct On Custom:* exact names: 17369
+
+## 3. hydTriggerBlock (0x40000002c13aaad0) — 67963 total, 60 shapes
+   58230  40000002bb83598f:bool, 40000002bb835993:list, 4000000564513cfb:enum
+    4476  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+    1954  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+    1226  40000002bb835993:list, 4000000564513cfb:enum
+     498  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+     330  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+     292  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+     174  40000002bb835990:bool, 40000002bb835993:list, 4000000564513cfb:enum
+     116  40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      87  40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      76  40000002bb835990:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      57  40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+      45  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      37  40000002bb835990:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+      36  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      34  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+      26  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 4000000564513cfb:enum
+      26  40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+      25  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835993:list, 4000000564513cfb:enum
+      18  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+      18  40000002bb83598f:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      16  40000002bb83598f:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+      16  40000002bb835991:bool, 40000002bb835993:list, 4000000564513cfb:enum
+      16  40000002bb835992:bool, 40000002bb835993:list, 4000000564513cfb:enum
+      15  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      11  40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+      10  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       9  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       9  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
+       9  40000002bb835991:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       8  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       8  40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       5  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       5  40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       5  40000002bb835992:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       4  40000002bb835991:bool, 40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
+       3  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       3  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       3  40000002bb83598f:bool, 40000002bb835992:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       3  40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       2  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 4000000564513cfb:enum
+       2  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       2  40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       2  40000002bb835992:bool, 40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835990:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835991:bool, 40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 4000000564513cfb:enum
+       1  40000002bb83598f:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb835990:bool, 40000002bb835991:bool, 40000002bb835993:list, 4000000564513cfb:enum
+       1  40000002bb835990:bool, 40000002bb835992:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       1  40000002bb835990:bool, 40000002bb835993:list, 40000002bb835994:bool, 40000002bb835996:float, 4000000564513cfb:enum
+       1  40000002bb835990:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
+       1  40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
+
+### hydTriggerBlock sub-field 0x40000002bb83598f (1 distinct values)
+   66077  true
+
+### hydTriggerBlock sub-field 0x40000002bb835990 (1 distinct values)
+     927  true
+
+### hydTriggerBlock sub-field 0x40000002bb835991 (1 distinct values)
+     771  true
+
+### hydTriggerBlock sub-field 0x40000002bb835992 (1 distinct values)
+     283  true
+
+### hydTriggerBlock sub-field 0x40000002bb835993 (244 distinct values)
+   67649  list(len=0) []
+      13  list(len=3) ["npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor", "npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor", "npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor"]
+      10  list(len=1) ["npc.dynamic_events.ryloth.battle_events.sky_palace.sky_palac"]
+       6  list(len=1) ["npc.exp.uprisings.makeb.shaft.payload.payload_mote"]
+       6  list(len=1) ["npc.location.alderaan.mob.killik.xomox.xomox_sapper"]
+       5  list(len=1) ["npc.daily_area.ziost.world.eyes_into_the_past.gsi_astromech_"]
+       4  list(len=1) ["npc.location.balmorra_republic.world.breakthrough.hub_4.barr"]
+       3  list(len=1) ["npc.dynamic_events.tatooine.dune_sea.scavengers_tale_3.battl"]
+       3  list(len=1) ["npc.exp.01.makeb.mob.hub1.republic.poi010.boss02.boss3_m_01"]
+       3  list(len=1) ["npc.exp.seasons.01.ep_15.mob.mini_boss_01"]
+       3  list(len=1) ["npc.location.open_worlds.class.jedi_wizard.chapter_3.shatter"]
+       3  list(len=1) ["npc.location.open_worlds.class.trooper.chapter_3.the_battle_"]
+       3  list(len=3) ["npc.location.dromund_kaas.class.sith_sorcerer.dismantling_th", "npc.location.dromund_kaas.class.sith_sorcerer.dismantling_th", "npc.location.dromund_kaas.class.sith_sorcerer.dismantling_th"]
+       3  list(len=4) ["npc.dynamic_events.ryloth.highlands.didnt_read_the_signs.stu", "npc.dynamic_events.ryloth.highlands.didnt_read_the_signs.stu", "npc.dynamic_events.ryloth.highlands.didnt_read_the_signs.stu"]
+       3  list(len=4) ["npc.operation.oricon.fortress.enemy.difficulty_1.boss.mecha_", "npc.operation.oricon.fortress.enemy.difficulty_2.boss.mecha_", "npc.operation.oricon.fortress.enemy.difficulty_3.boss.mecha_"]
+       2  list(len=1) ["npc.alliance.legacy_reborn.boss.sith_monstrosity"]
+       2  list(len=1) ["npc.daily_area.iokath.iokath_droids.colossus_droid"]
+       2  list(len=1) ["npc.daily_area.ord_mantell.story.shared.boss.tyrus_brokenbla"]
+       2  list(len=1) ["npc.dynamic_events.dantooine.snow_biome.transition_event_2.c"]
+       2  list(len=1) ["npc.exp.02.rishi.world_arc.shared.hub_1.the_cove_crier.crier"]
+       2  list(len=1) ["npc.flashpoint.nathema.boss.boss1.voreclaw"]
+       2  list(len=1) ["npc.location.hoth.world.imperial.breaking_the_maw.loramarr_r"]
+       2  list(len=1) ["npc.location.hoth.world.republic.hot_springs.engineer_1"]
+       2  list(len=1) ["npc.location.open_worlds.class.smuggler.chapter_3.the_final_"]
+       2  list(len=1) ["npc.location.open_worlds.class.trooper.chapter_1.public_rela"]
+       2  list(len=1) ["npc.test.qa.jkoch.he15.is_in_trigger"]
+       2  list(len=1) ["plc.test.hlarsen.test_dropship"]
+       2  list(len=2) ["npc.dynamic_events.ryloth.highlands.rough_landing.hutt_elite", "npc.dynamic_events.ryloth.highlands.rough_landing.hutt_scout"]
+       2  list(len=2) ["npc.location.flashpoint.shared.bringing_down_the_hammer.enem", "npc.location.flashpoint.shared.bringing_down_the_hammer.enem"]
+       2  list(len=2) ["npc.operation.yavin_4.enemy.difficulty_1.boss.the_returned.f", "npc.operation.yavin_4.enemy.difficulty_1.boss.the_returned.f"]
+       2  list(len=4) ["npc.location.open_worlds.class.bounty_hunter.chapter_1.a_dan", "npc.location.open_worlds.class.bounty_hunter.chapter_1.a_dan", "npc.location.open_worlds.class.bounty_hunter.chapter_1.a_dan"]
+       2  list(len=8) ["npc.flashpoint.star_fortress.boss.expert_boss.reactor_drone", "npc.flashpoint.star_fortress.boss.expert_boss.reactor_drone", "npc.flashpoint.star_fortress.boss.expert_boss.skytrooper_eli"]
+       1  list(len=1) ["abl.test.jgraves.ryloth.sabotaged_cargo.cargo_barrel_wine"]
+       1  list(len=1) ["enc.flashpoint.spirit_of_vengeance.boss.bask_sunn"]
+       1  list(len=1) ["mako_girard"]
+       1  list(len=1) ["npc.alliance.desperate_defiance.shared.boss.acklay_hutt_droi"]
+       1  list(len=1) ["npc.alliance.desperate_defiance.shared.boss.rikan_kateen.rik"]
+       1  list(len=1) ["npc.alliance.desperate_defiance.shared.quest_4.hidden_chain_"]
+       1  list(len=1) ["npc.alliance.satele_ship.servant_fifteen"]
+       1  list(len=1) ["npc.companion.jedi_wizard.qyzen_fess"]
+  ... (204 more distinct values)
+
+### hydTriggerBlock sub-field 0x40000002bb835994 (1 distinct values)
+     385  true
+
+### hydTriggerBlock sub-field 0x40000002bb835995 (1 distinct values)
+    7865  true
+
+### hydTriggerBlock sub-field 0x40000002bb835996 (56 distinct values)
+    2590  5.0000
+    1339  1.0000
+     350  300.0000
+     299  10.0000
+     200  30.0000
+     171  3.0000
+     156  15.0000
+     125  120.0000
+     119  2.0000
+     108  60.0000
+      97  900.0000
+      66  0.1000
+      61  600.0000
+      46  270.0000
+      43  8.0000
+      39  20.0000
+      32  4.0000
+      32  90.0000
+      28  0.2000
+      28  245.0000
+      24  0.5000
+      17  180.0000
+      15  240.0000
+      11  12.0000
+      11  500.0000
+       9  6.0000
+       7  25.0000
+       6  70.0000
+       4  40.0000
+       4  45.0000
+       3  0.0100
+       3  0.2500
+       3  1000.0000
+       3  200.0000
+       3  50.0000
+       3  5000.0000
+       3  7.0000
+       3  9.0000
+       2  11.0000
+       2  1800.0000
+  ... (16 more distinct values)
+
+### hydTriggerBlock sub-field 0x4000000564513cfb (3 distinct values)
+   61932  enum(4)
+    5259  enum(2)
+     772  enum(3)
+
+## 4. hydObjectType (0x40000002f21c80b6) — 27 distinct values
+   2  count=25990     samples=["plc.alliance.alderaan.lokin.probe_deploy_marker", "plc.alliance.camp.andronikos.shuttle_panel", "plc.location.ship.spy.ship_landed_new", "plc.exp.seasons.01.ep_09.teleport_hangar_door", "plc.alliance.camp.military.rakcaddy_transit"]
+   3  count=12059     samples=["npc.alliance.alderaan.broonmark.broonmark_no_surrender", "npc.companion.alliance.broonmark", "npc.alliance.alderaan.broonmark.broonmark", "npc.alliance.alderaan.vector.vector", "npc.alliance.camp.felix.felix_iresso"]
+   6  count=53881     samples=["qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligible_for_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.experienced_alternate_ending", "qst.daily_area.ossus.systems.weekly.ranked_warzones.is_on_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.has_completed_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.2"]
+   7  count=14049     samples=["spn.alliance.alderaan.vector.vector", "spn.alliance.camp.jaesa.beywan_aygo", "spn.alliance.camp.military.rakcaddy_transit", "spn.alliance.camp.military.rakcaddy", "spn.alliance.camp.military.lokin.scritchy_caddy_running_out"]
+   8  count=862       samples=["itm.alliance.alerts.companions.adon.instant_gratification", "itm.alliance.alerts.companions.adon.alert_unlock", "itm.alliance.alerts.companions.amity.instant_gratification", "itm.alliance.alerts.companions.amity.unlock", "itm.alliance.alerts.companions.fen_zeil.instant_gratification"]
+   9  count=8737      samples=["abl.world_design.utility.damage.damage_max_health_75", "abl.alliance.alderaan.lokin.probe_channel", "abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.camp.military.remove_thranta_meat", "abl.alliance.camp.misc.hk_55.area_cast_authorize_silent"]
+  10  count=228       samples=["mpn.exp.03.multi.phase_odessen_conference_room", "mpn.alliance.relentless_ambitions.checkpoints.checkpoint_war_table", "mpn.alliance.relentless_ambitions.phase_war_table", "mpn.alliance.whispers_in_the_force.checkpoints.checkpoint_war_table", "mpn.alliance.whispers_in_the_force.phase_war_table"]
+  11  count=6038      samples=["wb.4611686308726634000", "Research_Elev_Prototype_Lab", "Research_Elev_Research_Lab", "wb.4611690223628230002", "wb.4611690223628230001"]
+  12  count=2         samples=["Alpha", "Get on the ship"]
+  13  count=20077     samples=["cnv.alliance.camp.companions.hk_55.hk_55.s0_spare_furniture", "cnv.alliance.camp.companions.hk_55.hk_55.s3_kill_friend_mil", "cnv.alliance.camp.companions.hk_55.hk_55.s3_spare_friend_mil", "cnv.alliance.camp.companions.hk_55.hk_55.s0_spare_lab_equip", "cnv.alliance.camp.companions.hk_55.hk_55.s0_spare_hk55"]
+  19  count=23091     samples=["cnv.alliance.camp.doctor_oggurobb.bwaha", "cnv.exp.seasons.02.ep_08.barks.senya_vet2", "cnv.exp.seasons.02.ep_08.barks.lana1", "cnv.exp.seasons.02.ep_08.barks.theron_vet1", "cnv.exp.seasons.02.ep_08.barks.theron_tor1"]
+  20  count=7321      samples=["cnv.alliance.alderaan.broonmark.broonmark", "cnv.alliance.alderaan.vector.vector_recruit", "cnv.alliance.hearts_and_minds.holoterminal", "cnv.alliance.pinnacles_of_power.republic.daeruun_gnost", "cnv.alliance.camp.andronikos.andronikos_return"]
+  21  count=26894     samples=["qst.daily_area.ossus.systems.weekly.ranked_warzones.track_win_ranked_games", "qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play_ranked_games", "qst.daily_area.ossus.systems.weekly.starfighter.track_complete_starfighter_matches", "qst.daily_area.ossus.systems.weekly.starfighter.jrn_complete_starfighter_matches", "qst.alliance.alerts.companions.lokin.a_kindly_old_monster.str_scan_starting"]
+  23  count=2648      samples=["qst.daily_area.ossus.systems.weekly.ranked_warzones", "qst.daily_area.ossus.systems.weekly.starfighter", "qst.alliance.alerts.companions.adon.instant_gratification", "qst.alliance.alerts.companions.amity.instant_gratification", "qst.alliance.alerts.companions.amity.amity_recruitment_rep"]
+  24  count=1098      samples=["lokin_site_2_credit_area", "lokin_site_1_credit_area", "lokin_site_bonus_credit_area", "lokin_site_3_credit_area", "lokin_probe_site_bonus"]
+  25  count=10912     samples=["enc.alliance.alderaan.lokin.enc_probe_adds_40s", "enc.alliance.alderaan.lokin.enc_genetic_research_probe", "enc.alliance.alderaan.lokin.enc_probe_adds_00s", "enc.alliance.alderaan.lokin.enc_probe_adds_20s", "enc.alliance.camp.misc.hk_55.enc_scenario_3"]
+  29  count=22066     samples=["dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer", "dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine", "dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor", "dyn.alliance.desperate_defiance.shared.quest_4.hall_door", "dyn.alliance.desperate_defiance.shared.quest_1.warehouse_door"]
+  31  count=297       samples=["Warzone", "Game State", "warzone.arbiter"]
+  32  count=718       samples=["WarzoneArena Team A Rounds Won", "WarzoneArena Team B Rounds Won", "WarzoneArena Sudden Death Start", "WZN ID", "warzone.arbiter"]
+  33  count=432       samples=["ALD Central Point Turn State", "warzone.arbiter", "ALD Central Point Control State", "ALD East Turret Turn State", "ALD East Turret Control State"]
+  34  count=521       samples=["TeamB Score1", "TeamA Score1", "TeamB Score5", "warzone.arbiter", "TeamB Score2"]
+  35  count=127       samples=["TeamB Players", "TeamA Players", "warzone.arbiter"]
+  36  count=1283      samples=["qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.itm_gift_berries", "qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.itm_gift_carving", "qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.itm_gift_blade", "qst.alliance.alerts.companions.adon.instant_gratification.itm_communicator", "qst.alliance.alerts.companions.amity.instant_gratification.itm_communicator"]
+  37  count=214       samples=["ArbTimer1ServerOnly", "ArbTimer2ServerOnly", "ArbTimer1Countdown", "ArbTimer2", "ArbTimer4"]
+  38  count=383       samples=["4611686343831750003", "4611687154292390001", "4611686344870000003", "4611686317380944000", "4611690223868510021"]
+  39  count=354       samples=["REGION_OCCUPANTS"]
+  40  count=7593      samples=["dyn.alliance.alderaan.lokin.probe_deploy_marker", "dyn.alliance.camp.military.rakcaddy", "dyn.alliance.camp.research.hk55_vehicles", "dyn.alliance.camp.research.hk55_munitions", "dyn.alliance.camp.research.hk55_explosive_barrel"]
+
+## 4b. Unresolved / Special Subject Keys (71 distinct)
+   46436  0x96f1065488f8e405 (-7570262538488060923)  samples=["act:Set Quest State", "act:Set Quest State", "act:Play Appearance"]
+   14595  0xd7af86492b348934 (-2904955585815082700)  samples=["act:Debug Broadcast String", "act:Debug Broadcast String", "act:Debug Broadcast String"]
+    3202  0x387ebea0867cb7bf (4070900709849872319)  samples=["act:Debug Broadcast String", "act:Debug Broadcast String", "act:Debug Broadcast String"]
+    2454  0xaf706974e7fa4485 (-5805023968851508091)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script", "act:Play Ambient"]
+    1305  0x278e443ac25fc106 (2850290633331949830)  samples=["act:Teleport To", "act:Teleport To", "act:Play Camera Shake"]
+     684  0x96225e7bcf01bdbf (-7628430932965212737)  samples=["act:Play Ambient", "act:Play Ambient", "act:Play Ambient"]
+     290  0xade7482c70c04711 (-5915680229820446959)  samples=["act:End Raid Event", "act:End Raid Event", "act:Start Raid Event"]
+     172  0x138c970d71d022e6 (1408666867459957478)  samples=["act:Play Transmission", "act:Play Transmission", "act:Play Transmission"]
+      99  0x5f6436ef5024174f (6873679332743845711)  samples=["act:Play VFX", "act:Play VFX", "act:Play VFX"]
+      85  0x84c70d31387d164a (-8879113635285363126)  samples=["act:Play Camera Shake", "cond:Is Phase Owner", "cond:Is Phase Owner"]
+      68  0x152468caa936a429 (1523457793589683241)  samples=["act:Play Camera Shake", "act:Fade to Black", "act:Play SFX"]
+      18  0xc371261de3a75935 (-4363664654129997515)  samples=["act:Move To Checkpoint", "act:Move To Checkpoint", "act:Play Transmission"]
+       9  0x006ef5df23c8b9d1 (31232586165041617)  samples=["act:Play Appearance", "act:Set Quest State", "act:Debug Broadcast String"]
+       8  0xb55a5f023900d95a (-5378882341789705894)  samples=["act:Set Target", "act:Use Ability", "act:Set Target"]
+       8  0xf088e601520519dd (-1114388014428775971)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script", "act:Execute Hydra Script"]
+       8  0x6618c25e3dabcdfc (7356843701327089148)  samples=["act:Play SFX", "act:Play SFX", "act:Play SFX"]
+       8  0x6af4e3f2f7d600b5 (7707035495017349301)  samples=["act:Set Active", "act:Set Active", "act:Set Active"]
+       7  0x426710d416abd6c8 (4784811632203912904)  samples=["act:Achievement Event", "act:Set Target", "act:Use Ability"]
+       5  0x4c9a64cfd5c82447 (5519835137103635527)  samples=["act:Play VFX", "act:Play VFX", "act:Play VFX"]
+       5  0x70a671c1168cdd98 (8117300452502855064)  samples=["act:Play VFX", "act:Play VFX", "act:Play VFX"]
+       4  0x9ae7f4780f790882 (-7284585075755644798)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script", "act:Execute Hydra Script"]
+       4  0x475046344e9c0f49 (5138684365300830025)  samples=["cond:==", "cond:==", "cond:=="]
+       4  0x5328b817923ba672 (5992241715593586290)  samples=["act:Set Dynamic Placeable State", "act:Set Dynamic Placeable State", "act:Set Dynamic Placeable State"]
+       4  0x75e9064e30954ee7 (8496329104903458535)  samples=["act:Set Dyn Piece Invisible", "act:Set Dyn Piece Invisible", "act:Set Dyn Piece Invisible"]
+       3  0xaf63aa4c86019796 (-5808611848735320170)  samples=["act:Set Active", "act:Set Active", "act:Set Active"]
+       3  0xaf63ab4c86019949 (-5808610749223691959)  samples=["act:Set Active", "act:Set Active", "act:Set Active"]
+       3  0xed7732ea290908d1 (-1335542783199868719)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script", "act:Execute Hydra Script"]
+       3  0x565e0414de611032 (6223416222749364274)  samples=["act:Stop Character VFX", "act:Play VFX", "act:Play VFX"]
+       3  0x5ed4b230e339d9df (6833282457668278751)  samples=["act:Play SFX", "act:Play SFX", "act:Play SFX"]
+       2  0xaf63a84c86019430 (-5808614047758576592)  samples=["act:Set Active", "act:Set Active"]
+       2  0xaf63a94c860195e3 (-5808612948246948381)  samples=["act:Set Active", "act:Set Active"]
+       2  0xaf63ae4c86019e62 (-5808607450688807326)  samples=["act:Set Active", "act:Set Active"]
+       2  0xdc70de3d099aa641 (-2562303834238310847)  samples=["act:Set Dyn Piece Invisible", "act:Set Dyn Piece Invisible"]
+       2  0x24bd2ef79d003a25 (2647323796989557285)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script"]
+       2  0x44a8ab89e04fd46c (4947392799328687212)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script"]
+       2  0x73fa876ff53bf34c (8357140973464843084)  samples=["act:Set Target", "act:Area Cast"]
+       1  0x80d068dffc9abdb8 (-9164709930473964104)  samples=["act:Set Active"]
+       1  0x80d069dffc9abf6b (-9164708830962335893)  samples=["act:Set Active"]
+       1  0x8b9bd5b0b69bab5d (-8386874926092801187)  samples=["act:Execute Hydra Script"]
+       1  0x97ce9a144e4e8b24 (-7507894116776244444)  samples=["act:Execute Hydra Script"]
+       1  0xa67a3c7ecaafb774 (-6450777000990754956)  samples=["act:Transition to State"]
+       1  0xa6d685bd52bc6a3a (-6424800770214041030)  samples=["act:Execute Hydra Script"]
+       1  0xac7c70fb6dca2a32 (-6017810776892757454)  samples=["act:Execute Hydra Script"]
+       1  0xaf63ac4c86019afc (-5808609649712063748)  samples=["act:Set Active"]
+       1  0xaf63af4c8601a015 (-5808606351177179115)  samples=["act:Set Active"]
+       1  0xbcd3f3ba2efe1913 (-4840257193515280109)  samples=["act:Set Dynamic Placeable State"]
+       1  0xbcd3f6ba2efe1e2c (-4840253894980395476)  samples=["act:Set Dynamic Placeable State"]
+       1  0xbcd3f8ba2efe2192 (-4840251695957139054)  samples=["act:Set Dynamic Placeable State"]
+       1  0xbcd3f9ba2efe2345 (-4840250596445510843)  samples=["act:Set Dynamic Placeable State"]
+       1  0xbefb8ada36974a56 (-4684998317525480874)  samples=["act:Play Conversation"]
+       1  0xcb79f87161461bcb (-3784720845981213749)  samples=["act:Execute Hydra Script"]
+       1  0xcc5248c79b837c36 (-3723833919737201610)  samples=["act:Execute Hydra Script"]
+       1  0xe2cedcab6d53f6c9 (-2103501347103705399)  samples=["act:Execute Hydra Script"]
+       1  0xe99928a9e8a716cc (-1614214281217763636)  samples=["cond:=="]
+       1  0x0277929a32211330 (177771901268071216)  samples=["act:Set Active"]
+       1  0x0277939a322114e3 (177773000779699427)  samples=["act:Set Active"]
+       1  0x0277959a32211849 (177775199802955849)  samples=["act:Set Active"]
+       1  0x0b174dcf5dd97b4a (799193011909655370)  samples=["act:Execute Hydra Script"]
+       1  0x0c2f62ec4a9fe283 (878029219364332163)  samples=["act:Execute Hydra Script"]
+       1  0x376453b81eb9314c (3991407220011643212)  samples=["act:Wait"]
+       1  0x429b47810f76fb35 (4799508447529204533)  samples=["act:Execute Hydra Script"]
+       1  0x4d70ca699ca5c813 (5580182493260531731)  samples=["cond:=="]
+       1  0x5a3c448a4db70683 (6502147322816169603)  samples=["act:Set Active"]
+       1  0x6649ff01c4cb32b1 (7370702648230228657)  samples=["act:Execute Hydra Script"]
+       1  0x69ec639bf3f82347 (7632584989950354247)  samples=["cond:=="]
+       1  0x6b3dfa22db1f78e2 (7727607563249744098)  samples=["act:Execute Hydra Script"]
+       1  0x77336371f8d61a28 (8589318255482903080)  samples=["act:Play Conversation"]
+       1  0x7ae289df5e66ac48 (8854791409818315848)  samples=["act:Play Appearance"]
+       1  0x7ae28adf5e66adfb (8854792509329944059)  samples=["act:Play Appearance"]
+       1  0x7ae28bdf5e66afae (8854793608841572270)  samples=["act:Play Appearance"]
+       1  0x7ae290df5e66b82d (8854799106399713325)  samples=["act:Play Appearance"]
+
+## 4c. Toolbox hydTag (59555 distinct values)
+    2469  "plc.qtr.1x2.raid.denova.puzzle.mine"
+    1642  "spn.location.universal.training_dummy_invis_target"
+    1359  "plc.location.universal.training_dummy_invis_target"
+     858  "qst.qtr.flashpoint.rishi.flashpoint_1.flashpoint_blood_hunt."
+     840  "plc.qtr.1x2.raid.denova.puzzle.grid_piece"
+     575  "cnv.alliance.desperate_defiance.scene_04a_barks_worker_camp."
+     532  "qst.location.open_world.republic.act_1.trooper.public_relati"
+     495  "abl.dynamic_events.ryloth.battle_events.city_hub.sabotaged_s"
+     471  "abl.dynamic_events.ryloth.battle_events.sky_palace.sky_palac"
+     425  "qst.alliance.alerts.companions.hk_55.am_i_shot_or_not.hook_s"
+     392  "qst.location.open_world.imperial.act_1.bounty_hunter.a_dange"
+     389  "qst.daily_area.ord_mantell.world.shared.treasure_hunt.missio"
+     354  "REGION_OCCUPANTS"
+     342  "qst.utility.strings.broadcast_access_denied"
+     326  "plc.exp.macrobinoculars.roth.multi.nar_shaddaa.shroud_finale"
+     304  "qst.location.open_world.republic.act_1.trooper.inconspicuous"
+     303  "plc.flashpoint.star_fortress.logic.side_room_controllers.tie"
+     297  "plc.qtr.1x6.raid.darvannis.enemy.boss.shadow_dealer.console_"
+     276  "plc.location.flashpoint.raid.eternity_vault.boss.soa.platfor"
+     272  "qst.location.open_world.republic.act_1.trooper.the_shadow_fi"
+     261  "cnv.qtr.1x4.raid.scum_and_villainy.shared.patrol_transmissio"
+     254  "qst.location.voss.class.sith_sorcerer.visions_and_visionarie"
+     242  "dyn.location.taris_imperial.world.the_hidden_hangar.destroya"
+     239  "qst.flashpoint.secrets_of_the_enclave.secrets_of_the_enclave"
+     239  "qst.location.tython.class.jedi_knight.attack_of_the_flesh_ra"
+     237  "dyn.location.flashpoint.generic.logic.state_machine"
+     224  "qst.companion.globalcompaniontracker.companion_summoned"
+     224  "spn.dynamic_events.dantooine.biome_crossovers.lost_researche"
+     217  "qst.exp.uprisings.station_256.trial_and_error.uprising_logic"
+     213  "plc.daily_area.ziost.world_arc.shared.dead_center.targeting_"
+
+## 4d. Toolbox hydCompiledIdList non-empty count: 611
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390072))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine): len=1 first=Some(Ref(4611690223142390054))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor): len=1 first=Some(Ref(4611686316252834095))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390074))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390076))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.hall_door): len=1 first=Some(Ref(4611690223142390144))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.inst_intermission_room_damage (dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine): len=1 first=Some(Ref(4611690223142390054))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.inst_intermission_room_damage (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390072))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.inst_intermission_room_damage (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390074))
+  hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.inst_intermission_room_damage (dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor): len=1 first=Some(Ref(4611686316252834095))
+
+## 5a. hydConditionWeight (93 distinct values, 11810 groups)
+    6112  1
+    1118  100
+     610  2
+     546  10
+     527  50
+     403  20
+     400  25
+     355  3
+     304  33
+     228  5
+     211  34
+     160  66
+     107  4
+      67  40
+      60  7
+      52  15
+      51  30
+      50  8
+      42  12
+      40  9
+      34  6
+      34  99
+      29  11
+      28  60
+      24  80
+      22  17
+      16  90
+      15  75
+      14  16
+      11  300
+
+## 5b. hydActionTime (803 distinct values, 21079 non-zero blocks)
+    2439  1.0000
+    1537  2.0000
+    1443  0.5000
+    1282  3.0000
+    1058  5.0000
+     741  0.1000
+     644  4.0000
+     603  1.5000
+     575  10.0000
+     463  0.2500
+     461  6.0000
+     425  7.0000
+     367  0.2000
+     330  2.5000
+     295  8.0000
+     258  9.0000
+     234  0.7500
+     230  20.0000
+     222  30.0000
+     206  0.3000
+     198  3.5000
+     178  0.4000
+     172  0.9000
+     172  13.0000
+     170  0.6000
+     166  0.0100
+     162  15.0000
+     154  4.5000
+     143  5.5000
+     141  1.2500
+
+## 5c. hydIgnore occurrences
+    7777  action:true
+     925  cond_term:true
+
+## 5d. hydConditionNot values
+    6344  "not"
+
+## 6. Actions / Commands (176 distinct)
+   26858  Set Dynamic Placeable State           ignored=589  subj=12216 [raw_key:0x5328b817923ba672:4,raw_key:0x96f1065488f8e405:26,raw_key:0xaf706974e7fa4485:1,raw_key:0xbcd3f3ba2efe1913:1,raw_key:0xbcd3f6ba2efe1e2c:1,raw_key:0xbcd3f8ba2efe2192:1,raw_key:0xbcd3f9ba2efe2345:1,type_2:10643,type_29:394,type_40:1144]  args=[int:584,str:dotted:27,str:plain:26247]  samples=["Off", "On", "Off_Usable", "Off_Baited"]
+          extra_fields=[40000002c1e89e13:bool:4, 400000279756f193:int:3570, 400000438bc81b80:map:26858, 400000438bc81b81:map:26858, 400000438bc81b82:map:26858, 400000438bc81b83:map:26858, 400003d28484f770:map:26858, 400003d288e5e090:map:26858]
+   24636  Set Active                            ignored=519  subj=23707 [raw_key:0x0277929a32211330:1,raw_key:0x0277939a322114e3:1,raw_key:0x0277959a32211849:1,raw_key:0x5a3c448a4db70683:1,raw_key:0x6af4e3f2f7d600b5:4,raw_key:0x80d068dffc9abdb8:1,raw_key:0x80d069dffc9abf6b:1,raw_key:0x96f1065488f8e405:135,raw_key:0xaf63a84c86019430:2,raw_key:0xaf63a94c860195e3:2,raw_key:0xaf63aa4c86019796:3,raw_key:0xaf63ab4c86019949:3,raw_key:0xaf63ac4c86019afc:1,raw_key:0xaf63ae4c86019e62:2,raw_key:0xaf63af4c8601a015:1,raw_key:0xaf706974e7fa4485:59,tb_no_type:4,type_2:18,type_25:7001,type_3:740,type_32:7,type_7:15719]  args=[<empty>:2,bool:24633,str:dotted:1]  samples=["false", "true", "", "fx.FxSpec.1"]
+          extra_fields=[40000002c1e89e13:bool:21, 400000279756f193:int:7076, 400000438bc81b80:map:24636, 400000438bc81b81:map:24636, 400000438bc81b82:map:24636, 400000438bc81b83:map:24636, 400003d28484f770:map:24636, 400003d288e5e090:map:24636]
+   20175  Set Target                            ignored=764  subj=13533 [raw_key:0x278e443ac25fc106:15,raw_key:0x387ebea0867cb7bf:92,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:2,raw_key:0x73fa876ff53bf34c:1,raw_key:0x84c70d31387d164a:1,raw_key:0x96225e7bcf01bdbf:51,raw_key:0x96f1065488f8e405:4525,raw_key:0xaf706974e7fa4485:464,raw_key:0xb55a5f023900d95a:2,raw_key:0xd7af86492b348934:56,tb_no_type:4103,type_11:20,type_2:78,type_29:54,type_3:3460,type_7:608]  args=[<empty>:6,int:51,str:dotted:1,str:plain:20117]  samples=["OBJECT SELF", "INSTIGATOR", "npc_s5_military_allied_armed_1", "npc_s5_military_allied_armed_2"]
+          extra_fields=[40000002c1e89e13:bool:24, 400000279756f193:int:10984, 400000438bc81b80:map:20175, 400000438bc81b81:map:20175, 400000438bc81b82:map:20175, 400000438bc81b83:map:20175, 400003d28484f770:map:20175, 400003d288e5e090:map:20175]
+   17159  Transition to State                   ignored=364  subj=13927 [raw_key:0x5f6436ef5024174f:3,raw_key:0xa67a3c7ecaafb774:1,type_2:13125,type_40:788,type_7:10]  args=[int:510,str:dotted:30,str:plain:16619]  samples=["Explosion", "Open", "Closed", "On"]
+          extra_fields=[40000002c1e89e13:bool:32, 400000279756f193:int:6488, 400000438bc81b80:map:17159, 400000438bc81b81:map:17159, 400000438bc81b82:map:17159, 400000438bc81b83:map:17159, 400003d28484f770:map:17159, 400003d288e5e090:map:17159]
+   15468  Play SFX                              ignored=318  subj=10951 [raw_key:0x152468caa936a429:1,raw_key:0x278e443ac25fc106:81,raw_key:0x387ebea0867cb7bf:397,raw_key:0x5ed4b230e339d9df:3,raw_key:0x5f6436ef5024174f:3,raw_key:0x6618c25e3dabcdfc:8,raw_key:0x96225e7bcf01bdbf:4,raw_key:0x96f1065488f8e405:2149,raw_key:0xaf706974e7fa4485:61,raw_key:0xd7af86492b348934:1778,tb_no_type:1098,type_11:185,type_2:902,type_29:4160,type_3:109,type_39:2,type_7:10]  args=[str:csv:4,str:plain:15464]  samples=["Play_worldevent_beep_07", "Play_worldevent_beep_06", "Play_worldevent_puddlesplat", "Play_woldevent_explosion_large_distant_01"]
+          extra_fields=[40000002c1e89e13:bool:39, 400000279756f193:int:4320, 400000438bc81b80:map:15468, 400000438bc81b81:map:15468, 400000438bc81b82:map:15468, 400000438bc81b83:map:15468, 400003d28484f770:map:15468, 400003d288e5e090:map:15468]
+   14678  Execute Hydra Script                  ignored=302  subj=9329 [raw_key:0x0b174dcf5dd97b4a:1,raw_key:0x0c2f62ec4a9fe283:1,raw_key:0x138c970d71d022e6:3,raw_key:0x24bd2ef79d003a25:2,raw_key:0x278e443ac25fc106:88,raw_key:0x387ebea0867cb7bf:325,raw_key:0x429b47810f76fb35:1,raw_key:0x44a8ab89e04fd46c:2,raw_key:0x6649ff01c4cb32b1:1,raw_key:0x6b3dfa22db1f78e2:1,raw_key:0x8b9bd5b0b69bab5d:1,raw_key:0x96225e7bcf01bdbf:1,raw_key:0x96f1065488f8e405:3328,raw_key:0x97ce9a144e4e8b24:1,raw_key:0x9ae7f4780f790882:4,raw_key:0xa6d685bd52bc6a3a:1,raw_key:0xac7c70fb6dca2a32:1,raw_key:0xaf706974e7fa4485:27,raw_key:0xb55a5f023900d95a:1,raw_key:0xcb79f87161461bcb:1,raw_key:0xcc5248c79b837c36:1,raw_key:0xd7af86492b348934:686,raw_key:0xe2cedcab6d53f6c9:1,raw_key:0xed7732ea290908d1:3,raw_key:0xf088e601520519dd:8,tb_no_type:2456,type_2:1374,type_25:34,type_3:890,type_39:76,type_40:1,type_7:8]  args=[str:dotted:2,str:hyd.*:14676]  samples=["hyd.alliance.allied_opinions.inst_mail:send_koth_mail", "hyd.alliance.camp.amity.inst_contact_control:hidden", "hyd.alliance.camp.amity.inst_recruitment_logic:grant_item", "hyd.alliance.camp.fen_zeil.inst_contact_control:hidden"]
+          extra_fields=[4000000290144511:str:1, 40000002c1e89e13:bool:53, 400000279756f193:int:7295, 400000438bc81b80:map:14678, 400000438bc81b81:map:14678, 400000438bc81b82:map:14678, 400000438bc81b83:map:14678, 400003d28484f770:map:14678, 400003d288e5e090:map:14678]
+   14599  Wait                                  ignored=354  subj=7555 [raw_key:0x278e443ac25fc106:43,raw_key:0x376453b81eb9314c:1,raw_key:0x387ebea0867cb7bf:441,raw_key:0x5f6436ef5024174f:10,raw_key:0x84c70d31387d164a:2,raw_key:0x96225e7bcf01bdbf:15,raw_key:0x96f1065488f8e405:3981,raw_key:0xaf706974e7fa4485:80,raw_key:0xd7af86492b348934:101,tb_no_type:2418,type_11:15,type_2:40,type_29:1,type_3:371,type_35:36]  args=[float:7191,int:7403,str:colon:3,str:dotted:2]  samples=["1", "4", "0.5", "3.5"]
+          extra_fields=[40000002c1e89e13:bool:1020, 400000279756f193:int:12659, 400000438bc81b80:map:14599, 400000438bc81b81:map:14599, 400000438bc81b82:map:14599, 400000438bc81b83:map:14599, 400003d28484f770:map:14599, 400003d288e5e090:map:14599]
+   11274  Set Quest State                       ignored=177  subj=11026 [raw_key:0x006ef5df23c8b9d1:1,raw_key:0x152468caa936a429:12,raw_key:0x278e443ac25fc106:225,raw_key:0x387ebea0867cb7bf:653,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:7,raw_key:0x84c70d31387d164a:29,raw_key:0x96f1065488f8e405:5238,raw_key:0xaf706974e7fa4485:259,raw_key:0xd7af86492b348934:558,tb_no_type:4004,type_35:20,type_39:19]  args=[int:260,toolbox:other:2,toolbox:qst.*:11012]  samples=["-3838772324142542231 -> qst.daily_area.ossus.systems.weekly.ranked_warzones.hook_win ranked games", "8148670156697364756 -> qst.daily_area.ossus.systems.weekly.starfighter.hook_complete starfighter matches", "2182408813713733076 -> qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.hook_complete_c2", "6778667302900302172 -> qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.hook_complete"]
+          extra_fields=[40000002c1e89e13:bool:17, 400000279756f193:int:5045, 400000438bc81b80:map:11274, 400000438bc81b81:map:11274, 400000438bc81b82:map:11274, 400000438bc81b83:map:11274, 400003d28484f770:map:11274, 400003d288e5e090:map:11274]
+          option_keys=[400000438bc81b82[0xd8716b6d276a96bb]:ref:11173]
+    9638  Use Ability                           ignored=611  subj=6643 [raw_key:0x278e443ac25fc106:18,raw_key:0x387ebea0867cb7bf:39,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:2,raw_key:0x84c70d31387d164a:4,raw_key:0x96225e7bcf01bdbf:19,raw_key:0x96f1065488f8e405:2437,raw_key:0xaf706974e7fa4485:196,raw_key:0xb55a5f023900d95a:1,raw_key:0xd7af86492b348934:63,tb_no_type:1661,type_11:1,type_2:1,type_29:12,type_3:1795,type_7:393]  args=[<empty>:2,str:abl.*:9631,str:plain:5]  samples=["abl.world_design.utility.damage.damage_max_health_75", "abl.alliance.alderaan.lokin.probe_channel", "abl.alliance.camp.research.alliance_tutorial_trigger", "abl.alliance.camp.research.droid_control_datapad"]
+          extra_fields=[40000002c1e89e13:bool:33, 400000279756f193:int:4207, 400000438bc81b80:map:9638, 400000438bc81b81:map:9638, 400000438bc81b82:map:9638, 400000438bc81b83:map:9638, 400003d28484f770:map:9638, 400003d288e5e090:map:9638]
+    8375  Play VFX                              ignored=583  subj=6937 [raw_key:0x006ef5df23c8b9d1:1,raw_key:0x152468caa936a429:4,raw_key:0x278e443ac25fc106:21,raw_key:0x387ebea0867cb7bf:26,raw_key:0x426710d416abd6c8:1,raw_key:0x4c9a64cfd5c82447:5,raw_key:0x565e0414de611032:2,raw_key:0x5f6436ef5024174f:12,raw_key:0x70a671c1168cdd98:5,raw_key:0x84c70d31387d164a:15,raw_key:0x96f1065488f8e405:879,raw_key:0xaf706974e7fa4485:110,raw_key:0xd7af86492b348934:27,tb_no_type:420,type_11:1504,type_2:274,type_29:3324,type_3:246,type_39:3,type_7:58]  args=[<empty>:197,int:1928,str:plain:6250]  samples=["250", "103", "worlddesign/explosions/expl_standard_large", "standards/standard_explosion_huge"]
+          extra_fields=[4000000290144511:str:9, 40000002c1e89e13:bool:24, 400000279756f193:int:1348, 400000438bc81b80:map:8375, 400000438bc81b81:map:8375, 400000438bc81b82:map:8375, 400000438bc81b83:map:8375, 400003d28484f770:map:8375, 400003d288e5e090:map:8375]
+          option_keys=[400003d288e5e090[0xb4b3ef003a0274fc]:map:7]
+    7827  Play Appearance                       ignored=170  subj=4087 [raw_key:0x006ef5df23c8b9d1:1,raw_key:0x278e443ac25fc106:5,raw_key:0x387ebea0867cb7bf:9,raw_key:0x7ae289df5e66ac48:1,raw_key:0x7ae28adf5e66adfb:1,raw_key:0x7ae28bdf5e66afae:1,raw_key:0x7ae290df5e66b82d:1,raw_key:0x96225e7bcf01bdbf:28,raw_key:0x96f1065488f8e405:876,raw_key:0xaf706974e7fa4485:73,raw_key:0xd7af86492b348934:45,tb_no_type:297,type_11:43,type_2:406,type_29:534,type_3:1645,type_7:121]  args=[str:vfx/epp.*:7827]  samples=["epp.social.social_tier_increase", "epp.alliance.camp.misc.hk_55.shoot_authorized_target_object", "epp.alliance.camp.misc.hk_55.grenade_throw_higharc", "epp.agent.skill.ta_proc_giggle"]
+          extra_fields=[4000000290144511:str:2, 40000002c1e89e13:bool:12, 400000279756f193:int:4806, 400000438bc81b80:map:7827, 400000438bc81b81:map:7827, 400000438bc81b82:map:7827, 400000438bc81b83:map:7827, 400003d28484f770:map:7827, 400003d288e5e090:map:7827]
+    6863  Play Transmission                     ignored=47  subj=6627 [raw_key:0x138c970d71d022e6:164,raw_key:0x278e443ac25fc106:129,raw_key:0x387ebea0867cb7bf:92,raw_key:0x96225e7bcf01bdbf:5,raw_key:0x96f1065488f8e405:1238,raw_key:0xaf706974e7fa4485:74,raw_key:0xc371261de3a75935:1,raw_key:0xd7af86492b348934:3249,tb_no_type:536,type_3:42,type_35:1084,type_39:13]  args=[<empty>:1,str:cnv.*:6862]  samples=["cnv.alliance.camp.doctor_oggurobb.bwaha", "cnv.exp.seasons.02.ep_08.barks.deathtorian", "cnv.alliance.desperate_defiance.scene_04a_barks_worker_camp.", "cnv.alliance.desperate_defiance.scene_05a_barks_worker_hideo"]
+          extra_fields=[40000002c1e89e13:bool:4, 400000279756f193:int:1612, 400000438bc81b80:map:6863, 400000438bc81b81:map:6863, 400000438bc81b82:map:6863, 400000438bc81b83:map:6863, 400003d28484f770:map:6863, 400003d288e5e090:map:6863]
+    5450  Set Callback Timer                    ignored=33  subj=381 [raw_key:0x278e443ac25fc106:15,raw_key:0x387ebea0867cb7bf:6,raw_key:0x96f1065488f8e405:114,raw_key:0xd7af86492b348934:43,tb_no_type:100,type_2:3,type_3:99,type_7:1]  args=[float:309,int:5141]  samples=["60", "5", "4", "15"]
+          extra_fields=[400000279756f193:int:3345, 400000438bc81b80:map:5450, 400000438bc81b81:map:5450, 400000438bc81b82:map:5450, 400000438bc81b83:map:5450, 400003d28484f770:map:5450, 400003d288e5e090:map:5450]
+    5090  Broadcast String                      ignored=193  subj=4707 [raw_key:0x152468caa936a429:6,raw_key:0x278e443ac25fc106:160,raw_key:0x387ebea0867cb7bf:123,raw_key:0x5f6436ef5024174f:20,raw_key:0x84c70d31387d164a:15,raw_key:0x96f1065488f8e405:1725,raw_key:0xaf706974e7fa4485:124,raw_key:0xd7af86492b348934:548,tb_no_type:1958,type_35:28]  args=[int:4742,str:colon:4,str:dotted:11,str:plain:333]  samples=["359", "353", "355", "358"]
+          extra_fields=[4000000290144511:str:4741, 40000002c1e89e13:bool:10, 400000279756f193:int:1723, 400000438bc81b80:map:5090, 400000438bc81b81:map:5090, 400000438bc81b82:map:5090, 400000438bc81b83:map:5090, 400003d28484f770:map:5090, 400003d288e5e090:map:5090]
+    4850  Teleport To                           ignored=50  subj=4276 [raw_key:0x152468caa936a429:39,raw_key:0x278e443ac25fc106:80,raw_key:0x387ebea0867cb7bf:5,raw_key:0x96225e7bcf01bdbf:86,raw_key:0x96f1065488f8e405:2632,raw_key:0xaf706974e7fa4485:71,raw_key:0xb55a5f023900d95a:1,raw_key:0xd7af86492b348934:92,tb_no_type:973,type_3:258,type_35:34,type_7:5]  args=[<empty>:7,int:1,str:dotted:4,str:plain:13,toolbox:enc.*:5,toolbox:mpn.*:110,toolbox:npc.*:33,toolbox:other:4117,toolbox:plc.*:404,toolbox:spn.*:156]  samples=["2092101709567945727 -> wb.4611686308726634000", "-4495406335411195975 -> Research_Elev_Research_Lab", "4754137184296994814 -> Research_Elev_Prototype_Lab", "212081961357450629 -> wb.4611690223628230002"]
+          extra_fields=[40000002c1e89e13:bool:9, 400000279756f193:int:2749, 400000438bc81b80:map:4850, 400000438bc81b81:map:4850, 400000438bc81b82:map:4850, 400000438bc81b83:map:4850, 400003d28484f770:map:4850, 400003d288e5e090:map:4850]
+    4145  Play Animation                        ignored=159  subj=3268 [raw_key:0x006ef5df23c8b9d1:3,raw_key:0x152468caa936a429:2,raw_key:0x278e443ac25fc106:7,raw_key:0x96225e7bcf01bdbf:17,raw_key:0x96f1065488f8e405:413,raw_key:0xaf706974e7fa4485:17,raw_key:0xb55a5f023900d95a:1,raw_key:0xd7af86492b348934:1,tb_no_type:188,type_11:20,type_2:37,type_29:1481,type_3:1081]  args=[str:dotted:4144,str:plain:1]  samples=["_conversation._standing.body.dl_surrender_1", "emote.gamble_lose_1", "cineaction.ad_head_look_quick_left_01", "cineaction.ad_head_look_quick_right_01"]
+          extra_fields=[4000000290144511:str:225, 40000002c1e89e13:bool:363, 400000279756f193:int:1236, 400000438bc81b80:map:4145, 400000438bc81b81:map:4145, 400000438bc81b82:map:4145, 400000438bc81b83:map:4145, 400003d28484f770:map:4145, 400003d288e5e090:map:4145]
+    4044  Set Active and Owned                  ignored=67  subj=4044 [type_25:4041,type_7:3]  args=[bool:1,str:plain:4043]  samples=["INSTIGATOR GROUP", "true", "INSTIGATOR", "INSTIGATOR OWNER"]
+          extra_fields=[40000002c1e89e13:bool:14, 400000279756f193:int:1030, 400000438bc81b80:map:4044, 400000438bc81b81:map:4044, 400000438bc81b82:map:4044, 400000438bc81b83:map:4044, 400003d28484f770:map:4044, 400003d288e5e090:map:4044]
+    3890  Area Cast                             ignored=354  subj=3410 [raw_key:0x387ebea0867cb7bf:11,raw_key:0x73fa876ff53bf34c:1,raw_key:0x96225e7bcf01bdbf:3,raw_key:0x96f1065488f8e405:1114,raw_key:0xaf706974e7fa4485:150,raw_key:0xb55a5f023900d95a:1,raw_key:0xd7af86492b348934:2,tb_no_type:997,type_2:30,type_3:927,type_39:1,type_7:173]  args=[<empty>:1,str:abl.*:3889]  samples=["abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.camp.military.remove_thranta_meat", "abl.alliance.camp.misc.hk_55.area_cast_grant_config_abilitie", "abl.alliance.camp.misc.hk_55.area_cast_suppress_configuratio"]
+          extra_fields=[400000279756f193:int:892, 400000438bc81b80:map:3890, 400000438bc81b81:map:3890, 400000438bc81b82:map:3890, 400000438bc81b83:map:3890, 400003d28484f770:map:3890, 400003d288e5e090:map:3890]
+    3762  Execute Ability                       ignored=89  subj=3458 [raw_key:0x138c970d71d022e6:2,raw_key:0x387ebea0867cb7bf:40,raw_key:0x96225e7bcf01bdbf:5,raw_key:0x96f1065488f8e405:1130,raw_key:0xaf706974e7fa4485:104,raw_key:0xd7af86492b348934:2,tb_no_type:1591,type_3:500,type_7:84]  args=[<empty>:1,str:abl.*:3761]  samples=["abl.alliance.date_night.lana.dispel", "abl.alliance.date_night.lana.master_round_clear", "abl.alliance.date_night.lana.clear_mode_only", "abl.alliance.date_night.lana.grant_modes"]
+          extra_fields=[400000279756f193:int:3082, 400000438bc81b80:map:3762, 400000438bc81b81:map:3762, 400000438bc81b82:map:3762, 400000438bc81b83:map:3762, 400003d28484f770:map:3762, 400003d288e5e090:map:3762]
+    3719  Play Conversation                     ignored=47  subj=1833 [raw_key:0x387ebea0867cb7bf:3,raw_key:0x77336371f8d61a28:1,raw_key:0x96225e7bcf01bdbf:37,raw_key:0x96f1065488f8e405:16,raw_key:0xbefb8ada36974a56:1,raw_key:0xd7af86492b348934:1,tb_no_type:3,type_2:921,type_3:846,type_35:4]  args=[<empty>:4,str:cnv.*:3715]  samples=["cnv.alliance.alderaan.broonmark.broonmark", "cnv.alliance.alderaan.vector.vector_recruit", "cnv.alliance.hearts_and_minds.holoterminal", "cnv.alliance.pinnacles_of_power.republic.daeruun_gnost"]
+          extra_fields=[40000002c1e89e13:bool:16, 400000279756f193:int:1556, 400000438bc81b80:map:3719, 400000438bc81b81:map:3719, 400000438bc81b82:map:3719, 400000438bc81b83:map:3719, 400003d28484f770:map:3719, 400003d288e5e090:map:3719]
+    3239  Debug Broadcast String                ignored=111  subj=3001 [raw_key:0x006ef5df23c8b9d1:3,raw_key:0x278e443ac25fc106:3,raw_key:0x387ebea0867cb7bf:88,raw_key:0x84c70d31387d164a:2,raw_key:0x96f1065488f8e405:385,raw_key:0xaf706974e7fa4485:19,raw_key:0xd7af86492b348934:2208,tb_no_type:293]  args=[int:10,str:colon:278,str:csv:40,str:dotted:170,str:plain:2741]  samples=["Probe is Already In Use", "Awarding Tatooine Credit", "Giving Site 1 Credit", "Giving Site 2 Credit"]
+          extra_fields=[400000279756f193:int:175, 400000438bc81b80:map:3239, 400000438bc81b81:map:3239, 400000438bc81b82:map:3239, 400000438bc81b83:map:3239, 400003d28484f770:map:3239, 400003d288e5e090:map:3239]
+    3109  =                                     ignored=64  subj=3109 [type_6:3109]  args=[<empty>:1,bool:2311,int:782,str:dotted:2,str:plain:11,str:qst.*:2]  samples=["true", "1", "2", "false"]
+          extra_fields=[40000002c1e89e13:bool:2, 400000279756f193:int:1634, 400000438bc81b80:map:3109, 400000438bc81b81:map:3109, 400000438bc81b82:map:3109, 400000438bc81b83:map:3109, 400003d28484f770:map:3109, 400003d288e5e090:map:3109]
+    2931  Play Camera Shake                     ignored=31  subj=2878 [raw_key:0x152468caa936a429:2,raw_key:0x278e443ac25fc106:125,raw_key:0x387ebea0867cb7bf:58,raw_key:0x426710d416abd6c8:1,raw_key:0x84c70d31387d164a:2,raw_key:0x96f1065488f8e405:737,raw_key:0xaf706974e7fa4485:6,raw_key:0xd7af86492b348934:1739,tb_no_type:164,type_11:4,type_29:37,type_39:3]  args=[str:plain:2931]  samples=["heavy", "bump", "shake_heavy_50", "shake_heavy_25"]
+          extra_fields=[40000002c1e89e13:bool:4, 400000279756f193:int:964, 400000438bc81b80:map:2931, 400000438bc81b81:map:2931, 400000438bc81b82:map:2931, 400000438bc81b83:map:2931, 400003d28484f770:map:2931, 400003d288e5e090:map:2931]
+    2906  Achievement Event                     ignored=34  subj=2640 [raw_key:0x278e443ac25fc106:3,raw_key:0x387ebea0867cb7bf:5,raw_key:0x426710d416abd6c8:1,raw_key:0x96f1065488f8e405:814,raw_key:0xaf706974e7fa4485:80,raw_key:0xd7af86492b348934:400,tb_no_type:1330,type_35:7]  args=[str:dotted:3,str:plain:2903]  samples=["BroonmarkNotRecruited", "LokinBarnacleTurnin", "FeedScritchy", "LokinRejected"]
+          extra_fields=[400000279756f193:int:1035, 400000438bc81b80:map:2906, 400000438bc81b81:map:2906, 400000438bc81b82:map:2906, 400000438bc81b83:map:2906, 400003d28484f770:map:2906, 400003d288e5e090:map:2906]
+    2866  Play Ambient                          ignored=26  subj=2291 [raw_key:0x138c970d71d022e6:3,raw_key:0x387ebea0867cb7bf:11,raw_key:0x96225e7bcf01bdbf:399,raw_key:0x96f1065488f8e405:416,raw_key:0xaf706974e7fa4485:51,raw_key:0xd7af86492b348934:251,tb_no_type:109,type_2:15,type_3:1036]  args=[<empty>:2,str:cnv.*:2864]  samples=["cnv.alliance.camp.companions.hk_55.hk_55.s1_setup", "cnv.alliance.camp.companions.hk_55.hk_55.s2_setup", "cnv.alliance.camp.companions.hk_55.hk_55.s3_setup", "cnv.alliance.camp.companions.hk_55.hk_55.s4_setup"]
+          extra_fields=[40000002c1e89e13:bool:41, 400000279756f193:int:1483, 400000438bc81b80:map:2866, 400000438bc81b81:map:2866, 400000438bc81b82:map:2866, 400000438bc81b83:map:2866, 400003d28484f770:map:2866, 400003d288e5e090:map:2866]
+    2775  Play Music                            ignored=58  subj=2709 [raw_key:0x278e443ac25fc106:81,raw_key:0x387ebea0867cb7bf:190,raw_key:0x5f6436ef5024174f:2,raw_key:0x96f1065488f8e405:1277,raw_key:0xaf706974e7fa4485:11,raw_key:0xd7af86492b348934:939,tb_no_type:207,type_11:1,type_3:1]  args=[str:dotted:2774,str:plain:1]  samples=["action.lowintensity.imperialrollsin", "action.lowintensity.republicpreps", "fadeout.silence_instant_25", "action.fadeout"]
+          extra_fields=[40000002c1e89e13:bool:47, 400000279756f193:int:893, 400000438bc81b80:map:2775, 400000438bc81b81:map:2775, 400000438bc81b82:map:2775, 400000438bc81b83:map:2775, 400003d28484f770:map:2775, 400003d288e5e090:map:2775]
+    2415  Fade to Black                         ignored=37  subj=2395 [raw_key:0x152468caa936a429:1,raw_key:0x278e443ac25fc106:18,raw_key:0x387ebea0867cb7bf:64,raw_key:0x96f1065488f8e405:1084,raw_key:0xaf706974e7fa4485:48,raw_key:0xd7af86492b348934:120,tb_no_type:1042,type_35:18]  args=[<empty>:1,float:1580,str:plain:834]  samples=["0.50", "1.00", "2.00", "Instant"]
+          extra_fields=[400000279756f193:int:1705, 400000438bc81b80:map:2415, 400000438bc81b81:map:2415, 400000438bc81b82:map:2415, 400000438bc81b83:map:2415, 400003d28484f770:map:2415, 400003d288e5e090:map:2415]
+    2096  Use Move Point                        ignored=43  subj=1842 [raw_key:0x6af4e3f2f7d600b5:4,raw_key:0x96f1065488f8e405:19,raw_key:0xaf706974e7fa4485:30,tb_no_type:17,type_25:543,type_3:1229]  args=[int:2096]  samples=["1", "2", "3", "4"]
+          extra_fields=[40000002c1e89e13:bool:23, 400000279756f193:int:859, 400000438bc81b80:map:2096, 400000438bc81b81:map:2096, 400000438bc81b82:map:2096, 400000438bc81b83:map:2096, 400003d28484f770:map:2096, 400003d288e5e090:map:2096]
+    1928  Set Dyn Piece Visible                 ignored=120  subj=85 [type_2:67,type_29:18]  args=[int:1925,str:dotted:1,str:plain:2]  samples=["3", "1", "2", "4"]
+          extra_fields=[400000279756f193:int:219, 400000438bc81b80:map:1928, 400000438bc81b81:map:1928, 400000438bc81b82:map:1928, 400000438bc81b83:map:1928, 400003d28484f770:map:1928, 400003d288e5e090:map:1928]
+    1891  Set Dyn Piece Invisible               ignored=126  subj=101 [raw_key:0x75e9064e30954ee7:4,raw_key:0xdc70de3d099aa641:2,type_2:63,type_29:17,type_40:15]  args=[int:1886,str:plain:5]  samples=["3", "2", "1", "6"]
+          extra_fields=[400000279756f193:int:373, 400000438bc81b80:map:1891, 400000438bc81b81:map:1891, 400000438bc81b82:map:1891, 400000438bc81b83:map:1891, 400003d28484f770:map:1891, 400003d288e5e090:map:1891]
+    1851  Fade from Black                       ignored=34  subj=1834 [raw_key:0x152468caa936a429:1,raw_key:0x278e443ac25fc106:12,raw_key:0x387ebea0867cb7bf:10,raw_key:0x96f1065488f8e405:1184,raw_key:0xaf706974e7fa4485:47,raw_key:0xd7af86492b348934:103,tb_no_type:459,type_35:18]  args=[float:1795,str:plain:56]  samples=["0.50", "1.50", "0.75", "0.25"]
+          extra_fields=[40000002c1e89e13:bool:21, 400000279756f193:int:1272, 400000438bc81b80:map:1851, 400000438bc81b81:map:1851, 400000438bc81b82:map:1851, 400000438bc81b83:map:1851, 400003d28484f770:map:1851, 400003d288e5e090:map:1851]
+    1691  Grant Codex                           ignored=53  subj=1680 [raw_key:0x278e443ac25fc106:4,raw_key:0x387ebea0867cb7bf:8,raw_key:0x96f1065488f8e405:1214,raw_key:0xaf706974e7fa4485:13,raw_key:0xd7af86492b348934:195,tb_no_type:205,type_35:41]  args=[str:cdx.*:1691]  samples=["cdx.lore.date_night.singing_stones", "cdx.planets.hut_lz", "cdx.advanced_classes.mercenary", "cdx.advanced_classes.powertech"]
+          extra_fields=[400000279756f193:int:284, 400000438bc81b80:map:1691, 400000438bc81b81:map:1691, 400000438bc81b82:map:1691, 400000438bc81b83:map:1691, 400003d28484f770:map:1691, 400003d288e5e090:map:1691]
+    1644  Broadcast String From Player          ignored=56  subj=1642 [raw_key:0x278e443ac25fc106:4,raw_key:0x387ebea0867cb7bf:1,raw_key:0x84c70d31387d164a:2,raw_key:0x96f1065488f8e405:135,raw_key:0xaf706974e7fa4485:23,raw_key:0xd7af86492b348934:1094,tb_no_type:296,type_35:12,type_39:75]  args=[<empty>:1,str:colon:1643]  samples=["str.sys.flashpoint:2469378561934236", "str.sys.flashpoint:2469378561934407", "str.sys.flashpoint:2469378561934406", "str.sys.flashpoint:2469378561934410"]
+          extra_fields=[4000000290144511:str:2, 400000279756f193:int:77, 400000438bc81b80:map:1644, 400000438bc81b81:map:1644, 400000438bc81b82:map:1644, 400000438bc81b83:map:1644, 400003d28484f770:map:1644, 400003d288e5e090:map:1644]
+    1504  Set Attack Wave                       ignored=13  subj=758 [raw_key:0x96f1065488f8e405:59,raw_key:0xaf706974e7fa4485:6,tb_no_type:2,type_3:668,type_7:23]  args=[int:1504]  samples=["5", "6", "1", "2"]
+          extra_fields=[400000279756f193:int:166, 400000438bc81b80:map:1504, 400000438bc81b81:map:1504, 400000438bc81b82:map:1504, 400000438bc81b83:map:1504, 400003d28484f770:map:1504, 400003d288e5e090:map:1504]
+    1282  Set Quest Granted                     ignored=46  subj=1262 [raw_key:0x278e443ac25fc106:13,raw_key:0x387ebea0867cb7bf:5,raw_key:0x96f1065488f8e405:754,raw_key:0xaf706974e7fa4485:7,raw_key:0xd7af86492b348934:21,tb_no_type:444,type_39:18]  args=[str:qst.*:1282]  samples=["qst.alliance.alerts.companions.amity.amity_recruitment_imp", "qst.alliance.alerts.companions.amity.amity_recruitment_rep", "qst.alliance.alerts.companions.fen_zeil.fen_recruitment", "qst.event.galactic_seasons.season_2.syndicate_introduction"]
+          extra_fields=[400000279756f193:int:465, 400000438bc81b80:map:1282, 400000438bc81b81:map:1282, 400000438bc81b82:map:1282, 400000438bc81b83:map:1282, 400003d28484f770:map:1282, 400003d288e5e090:map:1282]
+    1265  Send Mail                             ignored=33  subj=1243 [raw_key:0x96f1065488f8e405:686,tb_no_type:557]  args=[str:dotted:1265]  samples=["mail.alliance.allied_opinions.koth.refused", "mail.alliance.allied_opinions.koth.helped", "mail.alliance.allied_opinions.imp.meeting_followup", "mail.alliance.allied_opinions.rep.meeting_followup_spared"]
+          extra_fields=[400000279756f193:int:629, 400000438bc81b80:map:1265, 400000438bc81b81:map:1265, 400000438bc81b82:map:1265, 400000438bc81b83:map:1265, 400003d28484f770:map:1265, 400003d288e5e090:map:1265]
+    1228  Reset Encounter                       ignored=41  subj=802 [type_25:802]  args=[<empty>:1212,bool:12,str:dotted:3,str:plain:1]  samples=["", "INSTIGATOR GROUP", "true", "false"]
+          extra_fields=[400000279756f193:int:201, 400000438bc81b80:map:1228, 400000438bc81b81:map:1228, 400000438bc81b82:map:1228, 400000438bc81b83:map:1228, 400003d28484f770:map:1228, 400003d288e5e090:map:1228]
+    1122  Set Facing                            ignored=21  subj=611 [raw_key:0x96225e7bcf01bdbf:2,raw_key:0x96f1065488f8e405:86,raw_key:0xaf706974e7fa4485:10,tb_no_type:95,type_3:418]  args=[int:2,str:colon:1,str:plain:1111,toolbox:npc.*:5,toolbox:plc.*:1,toolbox:spn.*:2]  samples=["spn_high_value_target", "plc_artistic_decor_a", "spn_s4_hvt", "plc_artistic_decor_b"]
+          extra_fields=[40000002c1e89e13:bool:5, 400000279756f193:int:608, 400000438bc81b80:map:1122, 400000438bc81b81:map:1122, 400000438bc81b82:map:1122, 400000438bc81b83:map:1122, 400003d28484f770:map:1122, 400003d288e5e090:map:1122]
+     992  Clear Actions                         ignored=12  subj=199 [raw_key:0x96f1065488f8e405:7,raw_key:0xaf706974e7fa4485:4,tb_no_type:2,type_11:1,type_2:76,type_29:1,type_3:102,type_7:6]  args=[<empty>:983,bool:1,str:dotted:8]  samples=["", "fxspec.1", "true"]
+          extra_fields=[40000002c1e89e13:bool:10, 400000279756f193:int:216, 400000438bc81b80:map:992, 400000438bc81b81:map:992, 400000438bc81b82:map:992, 400000438bc81b83:map:992, 400003d28484f770:map:992, 400003d288e5e090:map:992]
+     926  Deactivate Dispensed Encounter        ignored=1  subj=926 [type_25:923,type_7:3]  args=[<empty>:922,bool:4]  samples=["false", ""]
+          extra_fields=[400000279756f193:int:216, 400000438bc81b80:map:926, 400000438bc81b81:map:926, 400000438bc81b82:map:926, 400000438bc81b83:map:926, 400003d28484f770:map:926, 400003d288e5e090:map:926]
+     926  Use Walk Path                         ignored=9  subj=708 [raw_key:0x96f1065488f8e405:81,raw_key:0xaf706974e7fa4485:32,tb_no_type:18,type_3:577]  args=[str:dotted:926]  samples=["pth.alliance.desperate_defiance.shared.quest_1.prisoner_esca", "pth.alliance.desperate_defiance.shared.quest_1.virta_escape", "pth.alliance.desperate_defiance.shared.quest_1.balba_escape", "pth.alliance.desperate_defiance.shared.quest_1.ereesa_escape"]
+          extra_fields=[40000002c1e89e13:bool:4, 400000279756f193:int:466, 400000438bc81b80:map:926, 400000438bc81b81:map:926, 400000438bc81b82:map:926, 400000438bc81b83:map:926, 400003d28484f770:map:926, 400003d288e5e090:map:926]
+     907  Play Ambush Conversation              ignored=22  subj=907 [raw_key:0x96225e7bcf01bdbf:2,raw_key:0x96f1065488f8e405:1,type_3:15,type_7:889]  args=[str:cnv.*:907]  samples=["cnv.alliance.camp.jaesa.jaesa_return", "cnv.operation.deepstation.imperial_wrapper", "cnv.operation.deepstation.republic_wrapper", "cnv.alliance.whispers_in_the_force.witf_scene3_akaavi"]
+          extra_fields=[40000002c1e89e13:bool:3, 400000279756f193:int:755, 400000438bc81b80:map:907, 400000438bc81b81:map:907, 400000438bc81b82:map:907, 400000438bc81b83:map:907, 400003d28484f770:map:907, 400003d288e5e090:map:907]
+     898  Set Counter                           ignored=8  subj=898 [type_32:898]  args=[int:882,str:plain:16]  samples=["0", "1", "2", "3"]
+          extra_fields=[400000438bc81b80:map:898, 400000438bc81b81:map:898, 400000438bc81b82:map:898, 400000438bc81b83:map:898, 400003d28484f770:map:898, 400003d288e5e090:map:898]
+     824  Reset Placeable                       ignored=32  subj=824 [type_2:4,type_7:820]  args=[<empty>:823,bool:1]  samples=["", "true"]
+          extra_fields=[400000279756f193:int:172, 400000438bc81b80:map:824, 400000438bc81b81:map:824, 400000438bc81b82:map:824, 400000438bc81b83:map:824, 400003d28484f770:map:824, 400003d288e5e090:map:824]
+     765  Pause Walk Path                       ignored=338  subj=738 [raw_key:0x96f1065488f8e405:572,raw_key:0xaf706974e7fa4485:2,tb_no_type:49,type_3:115]  args=[<empty>:745,bool:1,int:2,str:dotted:15,str:plain:2]  samples=["false", "", "5", "INSTIGATOR GROUP"]
+          extra_fields=[40000002c1e89e13:bool:5, 400000279756f193:int:511, 400000438bc81b80:map:765, 400000438bc81b81:map:765, 400000438bc81b82:map:765, 400000438bc81b83:map:765, 400003d28484f770:map:765, 400003d288e5e090:map:765]
+     739  Set Control State                     ignored=0  subj=739 [tb_no_type:4,type_33:735]  args=[str:plain:739]  samples=["wzControlStateTeamB", "wzControlStateTeamA", "wzControlStateAltTeamA", "wzControlStateAltTeamB"]
+          extra_fields=[400000438bc81b80:map:739, 400000438bc81b81:map:739, 400000438bc81b82:map:739, 400000438bc81b83:map:739, 400003d28484f770:map:739, 400003d288e5e090:map:739]
+     737  Space Combat Encounter                ignored=53  subj=737 [raw_key:0x96f1065488f8e405:353,tb_no_type:384]  args=[str:dotted:737]  samples=["sce.alderaan.ambient.ambient_speeder_van_h5_emp_poi12_outpos", "sce.alderaan.ambient.ambient_thranta_h1_emp_poi00_wilderness", "sce.alderaan.ambient.ambient_thranta_h1_emp_poi02_house_thul", "sce.alderaan.ambient.ambient_thranta_h1_rep_poi00_wilderness"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:737, 400000438bc81b81:map:737, 400000438bc81b82:map:737, 400000438bc81b83:map:737, 400003d28484f770:map:737, 400003d288e5e090:map:737]
+     725  Unlock Taxi Destination               ignored=29  subj=725 [raw_key:0x96f1065488f8e405:532,raw_key:0xd7af86492b348934:2,tb_no_type:191]  args=[str:dotted:725]  samples=["tax.ord_daily.all_city", "tax.ord_daily.all_port", "tax.ord_daily.all_cove", "tax.daily.ossus.imp_lair_boss"]
+          extra_fields=[400000279756f193:int:73, 400000438bc81b80:map:725, 400000438bc81b81:map:725, 400000438bc81b82:map:725, 400000438bc81b83:map:725, 400003d28484f770:map:725, 400003d288e5e090:map:725]
+     581  Take Quest Item                       ignored=5  subj=569 [raw_key:0x387ebea0867cb7bf:249,raw_key:0x96f1065488f8e405:131,raw_key:0xaf706974e7fa4485:1,raw_key:0xd7af86492b348934:16,tb_no_type:172]  args=[str:plain:581]  samples=["itm_communicator", "itm_holocommunicator", "itm_communicator1", "itm_instant"]
+          extra_fields=[400000279756f193:int:201, 400000438bc81b80:map:581, 400000438bc81b81:map:581, 400000438bc81b82:map:581, 400000438bc81b83:map:581, 400003d28484f770:map:581, 400003d288e5e090:map:581]
+     543  Add Score                             ignored=9  subj=543 [type_34:543]  args=[int:507,str:plain:36]  samples=["6", "-6", "-12", "12"]
+          extra_fields=[400000438bc81b80:map:543, 400000438bc81b81:map:543, 400000438bc81b82:map:543, 400000438bc81b83:map:543, 400003d28484f770:map:543, 400003d288e5e090:map:543]
+     518  Give Quest Item                       ignored=5  subj=510 [raw_key:0x278e443ac25fc106:6,raw_key:0x387ebea0867cb7bf:168,raw_key:0x96f1065488f8e405:157,raw_key:0xd7af86492b348934:60,tb_no_type:119]  args=[<empty>:1,str:plain:517]  samples=["itm_gift_berries", "itm_gift_blade", "itm_gift_carving", "itm_data_1"]
+          extra_fields=[400000279756f193:int:125, 400000438bc81b80:map:518, 400000438bc81b81:map:518, 400000438bc81b82:map:518, 400000438bc81b83:map:518, 400003d28484f770:map:518, 400003d288e5e090:map:518]
+     510  Give Items                            ignored=1  subj=507 [raw_key:0x96f1065488f8e405:88,raw_key:0xaf706974e7fa4485:24,tb_no_type:395]  args=[str:plain:510]  samples=["instant_gratification", "alert_unlock", "instant_gratification_item", "unlock"]
+          extra_fields=[4000000290144511:str:510, 400000279756f193:int:111, 400000438bc81b80:map:510, 400000438bc81b81:map:510, 400000438bc81b82:map:510, 400000438bc81b83:map:510, 400003d28484f770:map:510, 400003d288e5e090:map:510]
+          option_keys=[400000438bc81b80[0xe0f6f4c8b1773892]:int:510]
+     491  Discover Bindpoint                    ignored=0  subj=491 [raw_key:0x96f1065488f8e405:117,raw_key:0xd7af86492b348934:1,tb_no_type:373]  args=[float:491]  samples=["12653505796708696728", "12653505796708696730", "12653505796708696731", "12653505796708696722"]
+          extra_fields=[400000279756f193:int:84, 400000438bc81b80:map:491, 400000438bc81b81:map:491, 400000438bc81b82:map:491, 400000438bc81b83:map:491, 400003d28484f770:map:491, 400003d288e5e090:map:491]
+     488  Contact Set Status                    ignored=16  subj=488 [raw_key:0x387ebea0867cb7bf:5,raw_key:0x96f1065488f8e405:165,tb_no_type:318]  args=[str:plain:488]  samples=["cntAllianceStatus_Hidden", "cntAllianceStatus_Dead", "cntAllianceStatus_Joined", "cntAllianceStatus_Summonable"]
+          extra_fields=[4000000290144511:str:488, 400000279756f193:int:258, 400000438bc81b80:map:488, 400000438bc81b81:map:488, 400000438bc81b82:map:488, 400000438bc81b83:map:488, 400003d28484f770:map:488, 400003d288e5e090:map:488]
+     486  Contact Summon                        ignored=4  subj=478 [raw_key:0x387ebea0867cb7bf:12,raw_key:0x96f1065488f8e405:189,tb_no_type:277]  args=[str:dotted:486]  samples=["nco.companions_updated.vector_hyllus_updated", "nco.alliance.altuur_zok_adon", "nco.galactic_seasons.season_4.amity", "nco.companions_updated.andronikos_revel_updated"]
+          extra_fields=[4000000290144511:str:41, 400000279756f193:int:273, 400000438bc81b80:map:486, 400000438bc81b81:map:486, 400000438bc81b82:map:486, 400000438bc81b83:map:486, 400003d28484f770:map:486, 400003d288e5e090:map:486]
+     484  Set Faction                           ignored=4  subj=358 [raw_key:0x96f1065488f8e405:23,raw_key:0xaf706974e7fa4485:14,tb_no_type:8,type_3:313]  args=[str:plain:484]  samples=["friendly", "hostile1", "coalition_empire", "coalition_republic"]
+          extra_fields=[400000279756f193:int:141, 400000438bc81b80:map:484, 400000438bc81b81:map:484, 400000438bc81b82:map:484, 400000438bc81b83:map:484, 400003d28484f770:map:484, 400003d288e5e090:map:484]
+     429  Set Warzone Timer                     ignored=17  subj=429 [type_37:429]  args=[int:429]  samples=["120", "1800", "540", "20"]
+          extra_fields=[400000438bc81b80:map:429, 400000438bc81b81:map:429, 400000438bc81b82:map:429, 400000438bc81b83:map:429, 400003d28484f770:map:429, 400003d288e5e090:map:429]
+     427  Disable Wnkavator                     ignored=25  subj=422 [raw_key:0x96f1065488f8e405:155,tb_no_type:267]  args=[int:427]  samples=["1", "2", "3", "4"]
+          extra_fields=[400000279756f193:int:74, 400000438bc81b80:map:427, 400000438bc81b81:map:427, 400000438bc81b82:map:427, 400000438bc81b83:map:427, 400003d28484f770:map:427, 400003d288e5e090:map:427]
+     415  Resume Walk Path                      ignored=44  subj=386 [raw_key:0x96f1065488f8e405:281,raw_key:0xaf706974e7fa4485:6,tb_no_type:17,type_3:82]  args=[<empty>:404,int:1,str:dotted:10]  samples=["", "fxspec.1", "1", "fx.FxSpec.1"]
+          extra_fields=[40000002c1e89e13:bool:2, 400000279756f193:int:251, 400000438bc81b80:map:415, 400000438bc81b81:map:415, 400000438bc81b82:map:415, 400000438bc81b83:map:415, 400003d28484f770:map:415, 400003d288e5e090:map:415]
+     414  Set Usable Warzone Team               ignored=0  subj=52 [type_2:52]  args=[str:plain:414]  samples=["wzTeamB", "wzTeamA", "wzTeamAny", "wzTeamNone"]
+          extra_fields=[400000438bc81b80:map:414, 400000438bc81b81:map:414, 400000438bc81b82:map:414, 400000438bc81b83:map:414, 400003d28484f770:map:414, 400003d288e5e090:map:414]
+     387  Move To Checkpoint                    ignored=12  subj=386 [raw_key:0x278e443ac25fc106:31,raw_key:0x387ebea0867cb7bf:11,raw_key:0x96225e7bcf01bdbf:7,raw_key:0x96f1065488f8e405:80,raw_key:0xc371261de3a75935:17,raw_key:0xd7af86492b348934:88,tb_no_type:152]  args=[str:dotted:387]  samples=["mpn.exp.seasons.01.ep_09.checkpoint_public", "mpn.alliance.desperate_defiance.shared.quest_2_5.checkpoint_", "mpn.alliance.desperate_defiance.shared.quest_4.checkpoint_ha", "mpn.alliance.desperate_defiance.shared.quest_4.checkpoint_es"]
+          extra_fields=[400000279756f193:int:335, 400000438bc81b80:map:387, 400000438bc81b81:map:387, 400000438bc81b82:map:387, 400000438bc81b83:map:387, 400003d28484f770:map:387, 400003d288e5e090:map:387]
+     365  Travel to via Path                    ignored=1  subj=364 [raw_key:0x96f1065488f8e405:250,raw_key:0xd7af86492b348934:3,tb_no_type:111]  args=[int:64,str:colon:3,str:plain:298]  samples=["4611686358907337000;ossus_imperial_crit_path_m3_tele", "4611686142106770000;arrival_ziost", "4611686198204660000;arrival_ziost", "4611686023868513034;_arrive_rakghoul_ald_spike_imp"]
+          extra_fields=[400000279756f193:int:287, 400000438bc81b80:map:365, 400000438bc81b81:map:365, 400000438bc81b82:map:365, 400000438bc81b83:map:365, 400003d28484f770:map:365, 400003d288e5e090:map:365]
+     364  Show GUI Dialog                       ignored=0  subj=356 [raw_key:0x96f1065488f8e405:13,tb_no_type:343]  args=[<empty>:357,str:hyd.*:1,str:plain:6]  samples=["", "effActionGUIInventory", "hyd.alliance.legacy_reborn.inst_sith_space_component:Start S", "broadcast_imp_leave_combat"]
+          extra_fields=[4000000290144511:str:364, 400000279756f193:int:33, 400000438bc81b80:map:364, 400000438bc81b81:map:364, 400000438bc81b82:map:364, 400000438bc81b83:map:364, 400003d28484f770:map:364, 400003d288e5e090:map:364]
+          option_keys=[400000438bc81b81[0x1337a87dfc20de0e]:str:364, 400000438bc81b81[0x571d7aa4351f495d]:str:363, 400000438bc81b82[0x1337a87dfc20de0e]:ref:364, 400000438bc81b82[0x571d7aa4351f495d]:ref:363, 400000438bc81b82[0xa1648b42c27e9a0c]:ref:364, 400000438bc81b82[0xc515f7826fe740b0]:ref:364]
+     359  Start Dynamic World Event             ignored=0  subj=331 [raw_key:0x96f1065488f8e405:4,raw_key:0xaf706974e7fa4485:5,tb_no_type:322]  args=[int:359]  samples=["-2434440462494112845", "-3921598240421413062", "-5718140078457833397", "-2880333991033113145"]
+          extra_fields=[400000279756f193:int:257, 400000438bc81b80:map:359, 400000438bc81b81:map:359, 400000438bc81b82:map:359, 400000438bc81b83:map:359, 400003d28484f770:map:359, 400003d288e5e090:map:359]
+     340  +                                     ignored=4  subj=340 [type_6:340]  args=[int:335,str:dotted:2,str:plain:1,str:qst.*:2]  samples=["1", "4", "3", "2"]
+          extra_fields=[400000279756f193:int:140, 400000438bc81b80:map:340, 400000438bc81b81:map:340, 400000438bc81b82:map:340, 400000438bc81b83:map:340, 400003d28484f770:map:340, 400003d288e5e090:map:340]
+     337  Set Game State                        ignored=2  subj=337 [type_31:337]  args=[int:337]  samples=["2", "3", "4", "0"]
+          extra_fields=[400000438bc81b80:map:337, 400000438bc81b81:map:337, 400000438bc81b82:map:337, 400000438bc81b83:map:337, 400003d28484f770:map:337, 400003d288e5e090:map:337]
+     292  Set Quest Failed                      ignored=19  subj=292 [raw_key:0x278e443ac25fc106:102,raw_key:0x387ebea0867cb7bf:3,raw_key:0x5f6436ef5024174f:38,raw_key:0x84c70d31387d164a:10,raw_key:0x96f1065488f8e405:70,raw_key:0xaf706974e7fa4485:11,raw_key:0xd7af86492b348934:4,tb_no_type:54]  args=[<empty>:1,str:dotted:1,str:qst.*:290]  samples=["qst.alliance.desperate_defiance.shared.quest_2_5_gonk", "qst.daily_area.ossus.world.ood_bnar", "qst.daily_area.ruhnuk.world.shared.daily_missions.daily_poly", "qst.dynamic_events.coruscant.senate_plaza.senate_celebration"]
+          extra_fields=[400000279756f193:int:150, 400000438bc81b80:map:292, 400000438bc81b81:map:292, 400000438bc81b82:map:292, 400000438bc81b83:map:292, 400003d28484f770:map:292, 400003d288e5e090:map:292]
+     276  Queue Animation                       ignored=153  subj=73 [raw_key:0x96f1065488f8e405:23,type_11:10,type_29:1,type_3:39]  args=[int:1,str:dotted:274,str:plain:1]  samples=["_conversation.postures.Loops.po_2hands_hips_idle", "ambient.pace_loop", "action_station.sit_normal_loop", "action_station.sit_normal_relax_loop_1"]
+          extra_fields=[4000000290144511:str:3, 40000002c1e89e13:bool:53, 400000279756f193:int:65, 400000438bc81b80:map:276, 400000438bc81b81:map:276, 400000438bc81b82:map:276, 400000438bc81b83:map:276, 400003d28484f770:map:276, 400003d288e5e090:map:276]
+     263  Play Ambient CC                       ignored=0  subj=263 [raw_key:0x96225e7bcf01bdbf:2,raw_key:0x96f1065488f8e405:255,tb_no_type:5,type_3:1]  args=[str:cnv.*:263]  samples=["cnv.alliance.yavin_4.talos.talos.talos_without_force_wouldnt", "cnv.exp.01.makeb.ambient.cc_poi_barks.imp_cartelmining_shoot", "cnv.exp.01.makeb.ambient.cc_poi_barks.imp_drillsite_beasts", "cnv.exp.01.makeb.ambient.cc_poi_barks.imp_solida_landingpad"]
+          extra_fields=[400000279756f193:int:19, 400000438bc81b80:map:263, 400000438bc81b81:map:263, 400000438bc81b82:map:263, 400000438bc81b83:map:263, 400003d28484f770:map:263, 400003d288e5e090:map:263]
+     244  Stop Character VFX                    ignored=4  subj=126 [raw_key:0x565e0414de611032:1,raw_key:0x96f1065488f8e405:62,raw_key:0xaf706974e7fa4485:4,raw_key:0xd7af86492b348934:4,tb_no_type:27,type_29:8,type_3:20]  args=[int:2,str:plain:242]  samples=["Cinematics/audio_dummies/sfx_cine_tech_normal_loop_22", "vehicles/veh_neu_ship_small_02_engines", "All", "worlddesign/daily_area/ziost/wd_vfx_ziost_idle_possessed_wor"]
+          extra_fields=[400000279756f193:int:72, 400000438bc81b80:map:244, 400000438bc81b81:map:244, 400000438bc81b82:map:244, 400000438bc81b83:map:244, 400003d28484f770:map:244, 400003d288e5e090:map:244]
+     238  Play Targeted VFX                     ignored=6  subj=171 [raw_key:0x96f1065488f8e405:30,raw_key:0xaf706974e7fa4485:2,tb_no_type:23,type_11:18,type_2:47,type_29:19,type_3:32]  args=[int:7,str:plain:231]  samples=["abilities/sith_inquisitor/si_force_lightning_caster_end", "worlddesign/daily_area/ossus/vfx_force_channel", "daily_area/ossus/daily/imperial/darksideenergy_target", "Cinematics/exp/seasons/01/ep_01/cine_vfx_dark_force_ritual"]
+          extra_fields=[400000279756f193:int:84, 400000438bc81b80:map:238, 400000438bc81b81:map:238, 400000438bc81b82:map:238, 400000438bc81b83:map:238, 400003d28484f770:map:238, 400003d288e5e090:map:238]
+     210  Grant Title                           ignored=1  subj=190 [raw_key:0x96f1065488f8e405:122,raw_key:0xaf706974e7fa4485:8,raw_key:0xd7af86492b348934:27,tb_no_type:32,type_39:1]  args=[int:210]  samples=["28", "2", "10", "3"]
+          extra_fields=[400000279756f193:int:29, 400000438bc81b80:map:210, 400000438bc81b81:map:210, 400000438bc81b82:map:210, 400000438bc81b83:map:210, 400003d28484f770:map:210, 400003d288e5e090:map:210]
+     209  Contact Add At Status                 ignored=1  subj=209 [raw_key:0x96f1065488f8e405:65,tb_no_type:144]  args=[str:plain:209]  samples=["cntAllianceStatus_Joined", "cntAllianceStatus_Summonable", "cntAllianceStatus_Hidden", "cntAllianceStatus_Known"]
+          extra_fields=[4000000290144511:str:209, 400000279756f193:int:98, 400000438bc81b80:map:209, 400000438bc81b81:map:209, 400000438bc81b82:map:209, 400000438bc81b83:map:209, 400003d28484f770:map:209, 400003d288e5e090:map:209]
+     206  Set Quest Removed                     ignored=1  subj=152 [raw_key:0x387ebea0867cb7bf:3,raw_key:0x96f1065488f8e405:86,raw_key:0xd7af86492b348934:5,tb_no_type:58]  args=[str:qst.*:206]  samples=["qst.alliance.alerts.companions.adon.instant_gratification", "qst.alliance.alerts.companions.amity.instant_gratification", "qst.alliance.alerts.companions.fen_zeil.instant_gratificatio", "qst.alliance.alerts.companions.ph4lnx.instant_gratification"]
+          extra_fields=[4000000290144511:str:3, 400000279756f193:int:119, 400000438bc81b80:map:206, 400000438bc81b81:map:206, 400000438bc81b82:map:206, 400000438bc81b83:map:206, 400003d28484f770:map:206, 400003d288e5e090:map:206]
+     205  End Warzone                           ignored=0  subj=0 []  args=[str:plain:205]  samples=["wzTeamB", "wzTeamA"]
+          extra_fields=[400000438bc81b80:map:205, 400000438bc81b81:map:205, 400000438bc81b82:map:205, 400000438bc81b83:map:205, 400003d28484f770:map:205, 400003d288e5e090:map:205]
+     202  Set Area Explored                     ignored=0  subj=202 [raw_key:0x96f1065488f8e405:156,tb_no_type:46]  args=[<empty>:2,int:199,str:plain:1]  samples=["4611686142106770000", "4611686198204660000", "4611686041944170162", "4611686284920210047"]
+          extra_fields=[400000279756f193:int:27, 400000438bc81b80:map:202, 400000438bc81b81:map:202, 400000438bc81b82:map:202, 400000438bc81b83:map:202, 400003d28484f770:map:202, 400003d288e5e090:map:202]
+     197  Add Counter                           ignored=0  subj=197 [type_32:197]  args=[int:192,str:plain:5]  samples=["1", "-1", "20", "-2"]
+          extra_fields=[400000438bc81b80:map:197, 400000438bc81b81:map:197, 400000438bc81b82:map:197, 400000438bc81b83:map:197, 400003d28484f770:map:197, 400003d288e5e090:map:197]
+     193  Travel To                             ignored=40  subj=193 [raw_key:0x96f1065488f8e405:69,raw_key:0xd7af86492b348934:6,tb_no_type:118]  args=[int:188,str:plain:5]  samples=["4611686315981804001", "4611686142106770000", "4611686198204660000", "4611686334196290046"]
+          extra_fields=[400000279756f193:int:102, 400000438bc81b80:map:193, 400000438bc81b81:map:193, 400000438bc81b82:map:193, 400000438bc81b83:map:193, 400003d28484f770:map:193, 400003d288e5e090:map:193]
+     192  End Raid Event                        ignored=0  subj=192 [raw_key:0xade7482c70c04711:183,tb_no_type:9]  args=[int:186,toolbox:other:6]  samples=["1671333824243205893", "-8182537780801752224", "-4375650964316952257", "3176502740857036296"]
+          extra_fields=[400000279756f193:int:13, 400000438bc81b80:map:192, 400000438bc81b81:map:192, 400000438bc81b82:map:192, 400000438bc81b83:map:192, 400003d28484f770:map:192, 400003d288e5e090:map:192]
+     191  Take Items                            ignored=12  subj=191 [raw_key:0x387ebea0867cb7bf:2,raw_key:0x96f1065488f8e405:19,raw_key:0xaf706974e7fa4485:14,tb_no_type:156]  args=[str:plain:191]  samples=["pollen", "discarded_vorantisteak", "delicious_gourd", "delicious_mawvorr_chow"]
+          extra_fields=[4000000290144511:str:191, 400000279756f193:int:146, 400000438bc81b80:map:191, 400000438bc81b81:map:191, 400000438bc81b82:map:191, 400000438bc81b83:map:191, 400003d28484f770:map:191, 400003d288e5e090:map:191]
+          option_keys=[400000438bc81b80[0x4fe11dd029cf53e4]:int:191]
+     187  Delete Companion                      ignored=4  subj=187 [raw_key:0x387ebea0867cb7bf:3,raw_key:0x96f1065488f8e405:75,tb_no_type:109]  args=[<empty>:187]  samples=[""]
+          extra_fields=[400000279756f193:int:53, 400000438bc81b80:map:187, 400000438bc81b81:map:187, 400000438bc81b82:map:187, 400000438bc81b83:map:187, 400003d28484f770:map:187, 400003d288e5e090:map:187]
+     172  Set MedCenter Enable                  ignored=0  subj=172 [type_7:172]  args=[bool:172]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:172, 400000438bc81b81:map:172, 400000438bc81b82:map:172, 400000438bc81b83:map:172, 400003d28484f770:map:172, 400003d288e5e090:map:172]
+     171  Contact Add                           ignored=3  subj=171 [raw_key:0x278e443ac25fc106:1,raw_key:0x96f1065488f8e405:63,tb_no_type:107]  args=[str:dotted:171]  samples=["nco.companions_updated.broonmark_updated", "nco.companions_updated.eckard_lokin_updated", "nco.companions_updated.m1_4x_updated", "nco.companions_updated.pierce_updated"]
+          extra_fields=[4000000290144511:str:40, 400000279756f193:int:109, 400000438bc81b80:map:171, 400000438bc81b81:map:171, 400000438bc81b82:map:171, 400000438bc81b83:map:171, 400003d28484f770:map:171, 400003d288e5e090:map:171]
+     166  Morph Remove                          ignored=4  subj=166 [raw_key:0x96f1065488f8e405:46,raw_key:0xaf706974e7fa4485:11,tb_no_type:109]  args=[<empty>:5,str:dotted:161]  samples=["mrp.alliance.desperate_defiance.shared.quest_2_5.gonk_droid", "mrp.alliance.galactic_threads.elom.probe_droid", "mrp.alliance.legacy_reborn.malgus", "mrp.alliance.legacy_reborn.lana"]
+          extra_fields=[400000279756f193:int:131, 400000438bc81b80:map:166, 400000438bc81b81:map:166, 400000438bc81b82:map:166, 400000438bc81b83:map:166, 400003d28484f770:map:166, 400003d288e5e090:map:166]
+     162  Force Leash                           ignored=0  subj=154 [raw_key:0x96f1065488f8e405:26,raw_key:0xaf706974e7fa4485:4,tb_no_type:10,type_3:114]  args=[<empty>:158,bool:2,str:dotted:1,str:hyd.*:1]  samples=["", "false", "fx.FxSpec.250", "hyd.common"]
+          extra_fields=[400000279756f193:int:17, 400000438bc81b80:map:162, 400000438bc81b81:map:162, 400000438bc81b82:map:162, 400000438bc81b83:map:162, 400003d28484f770:map:162, 400003d288e5e090:map:162]
+     160  Set Score                             ignored=0  subj=160 [type_34:160]  args=[int:124,str:dotted:4,str:plain:32]  samples=["8", "600", "300", "500"]
+          extra_fields=[400000438bc81b80:map:160, 400000438bc81b81:map:160, 400000438bc81b82:map:160, 400000438bc81b83:map:160, 400003d28484f770:map:160, 400003d288e5e090:map:160]
+     158  Play SFX From Camera                  ignored=4  subj=102 [raw_key:0x278e443ac25fc106:2,raw_key:0x387ebea0867cb7bf:30,raw_key:0x96f1065488f8e405:40,raw_key:0xd7af86492b348934:11,tb_no_type:9,type_2:2,type_29:8]  args=[str:plain:158]  samples=["Play_env_6_2_dreamscape_portal_flash", "Play_worldevent_airstrike_far_ship_flyby", "Play_worldevent_airstrike_far_explosion", "Play_worldevent_killik_eggimpact"]
+          extra_fields=[400000279756f193:int:16, 400000438bc81b80:map:158, 400000438bc81b81:map:158, 400000438bc81b82:map:158, 400000438bc81b83:map:158, 400003d28484f770:map:158, 400003d288e5e090:map:158]
+     149  Set Visible                           ignored=0  subj=149 [type_11:146,type_29:3]  args=[bool:149]  samples=["false", "true"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:149, 400000438bc81b81:map:149, 400000438bc81b82:map:149, 400000438bc81b83:map:149, 400003d28484f770:map:149, 400003d288e5e090:map:149]
+     149  Take Taxi Route                       ignored=5  subj=149 [raw_key:0x96f1065488f8e405:81,raw_key:0xaf706974e7fa4485:22,tb_no_type:46]  args=[str:dotted:149]  samples=["tax.elom_library.rappel_source;tax.elom_library.rappel_desti", "tax.hoth_ship.ladder_source;tax.hoth_ship.ladder_destination", "tax.ilum_library.rappel_1_source;tax.ilum_library.rappel_1_d", "tax.ilum_library.rappel_2_source;tax.ilum_library.rappel_2_d"]
+          extra_fields=[400000279756f193:int:59, 400000438bc81b80:map:149, 400000438bc81b81:map:149, 400000438bc81b82:map:149, 400000438bc81b83:map:149, 400003d28484f770:map:149, 400003d288e5e090:map:149]
+     147  Toggle Exhaustion Volume              ignored=0  subj=147 [type_38:147]  args=[bool:147]  samples=["false", "true"]
+          extra_fields=[400000438bc81b80:map:147, 400000438bc81b81:map:147, 400000438bc81b82:map:147, 400000438bc81b83:map:147, 400003d28484f770:map:147, 400003d288e5e090:map:147]
+     142  Forbid Quick Travel                   ignored=4  subj=142 [raw_key:0x387ebea0867cb7bf:2,raw_key:0x96f1065488f8e405:91,tb_no_type:49]  args=[bool:142]  samples=["true", "false"]
+          extra_fields=[400000279756f193:int:86, 400000438bc81b80:map:142, 400000438bc81b81:map:142, 400000438bc81b82:map:142, 400000438bc81b83:map:142, 400003d28484f770:map:142, 400003d288e5e090:map:142]
+     130  Contact Summon Active                 ignored=1  subj=130 [raw_key:0x96f1065488f8e405:37,raw_key:0xaf706974e7fa4485:12,tb_no_type:81]  args=[<empty>:130]  samples=[""]
+          extra_fields=[400000279756f193:int:111, 400000438bc81b80:map:130, 400000438bc81b81:map:130, 400000438bc81b82:map:130, 400000438bc81b83:map:130, 400003d28484f770:map:130, 400003d288e5e090:map:130]
+     117  Morph Apply                           ignored=2  subj=117 [raw_key:0x96f1065488f8e405:31,raw_key:0xaf706974e7fa4485:3,tb_no_type:83]  args=[str:dotted:117]  samples=["mrp.alliance.desperate_defiance.shared.quest_2_5.gonk_droid", "mrp.alliance.galactic_threads.elom.probe_droid", "mrp.alliance.legacy_reborn.daeruun", "mrp.alliance.legacy_reborn.krovos"]
+          extra_fields=[400000279756f193:int:92, 400000438bc81b80:map:117, 400000438bc81b81:map:117, 400000438bc81b82:map:117, 400000438bc81b83:map:117, 400003d28484f770:map:117, 400003d288e5e090:map:117]
+     115  Contact Transition                    ignored=1  subj=115 [raw_key:0x96f1065488f8e405:40,tb_no_type:75]  args=[str:dotted:115]  samples=["nco.companions_original.warrior.broonmark", "nco.companions_original.agent.doctor_eckard_lokin", "nco.companions_original.agent.vector_hyllus", "nco.companions_original.other.2v_r8"]
+          extra_fields=[4000000290144511:str:115, 400000279756f193:int:89, 400000438bc81b80:map:115, 400000438bc81b81:map:115, 400000438bc81b82:map:115, 400000438bc81b83:map:115, 400003d28484f770:map:115, 400003d288e5e090:map:115]
+     106  Dismiss Companion                     ignored=2  subj=106 [raw_key:0x387ebea0867cb7bf:2,raw_key:0x96f1065488f8e405:29,raw_key:0xaf706974e7fa4485:5,tb_no_type:70]  args=[<empty>:1,str:plain:105]  samples=["Hide_CC_Portrait", "Dont_Hide_CC_Portrait", ""]
+          extra_fields=[400000279756f193:int:76, 400000438bc81b80:map:106, 400000438bc81b81:map:106, 400000438bc81b82:map:106, 400000438bc81b83:map:106, 400003d28484f770:map:106, 400003d288e5e090:map:106]
+          option_keys=[400003d28484f770[0xac5ea168af404abe]:bool:106]
+      99  -                                     ignored=5  subj=99 [type_6:99]  args=[int:97,str:qst.*:2]  samples=["1", "10", "47", "9"]
+          extra_fields=[400000279756f193:int:21, 400000438bc81b80:map:99, 400000438bc81b81:map:99, 400000438bc81b82:map:99, 400000438bc81b83:map:99, 400003d28484f770:map:99, 400003d288e5e090:map:99]
+      99  Register As Warzone Mapnote           ignored=0  subj=17 [tb_no_type:10,type_2:7]  args=[str:plain:99]  samples=["ALD Central Point Control State", "ALD East Turret Control State", "ALD West Turret Control State", "ARENA Ball State"]
+          extra_fields=[400000438bc81b80:map:99, 400000438bc81b81:map:99, 400000438bc81b82:map:99, 400000438bc81b83:map:99, 400003d28484f770:map:99, 400003d288e5e090:map:99]
+      92  Show Taxi UI                          ignored=0  subj=92 [raw_key:0x96f1065488f8e405:60,tb_no_type:32]  args=[str:dotted:92]  samples=["tax.ord_daily.all_city", "tax.ord_daily.all_cove", "tax.ord_daily.all_port", "tax.daily.ossus.imp_hidden_base"]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:92, 400000438bc81b81:map:92, 400000438bc81b82:map:92, 400000438bc81b83:map:92, 400003d28484f770:map:92, 400003d288e5e090:map:92]
+      92  Start Raid Event                      ignored=0  subj=92 [raw_key:0xade7482c70c04711:80,tb_no_type:12]  args=[int:88,toolbox:npc.*:1,toolbox:other:3]  samples=["1671333824243205893", "-8182537780801752224", "-4375650964316952257", "3176502740857036296"]
+          extra_fields=[400000279756f193:int:6, 400000438bc81b80:map:92, 400000438bc81b81:map:92, 400000438bc81b82:map:92, 400000438bc81b83:map:92, 400003d28484f770:map:92, 400003d288e5e090:map:92]
+      89  Run To                                ignored=2  subj=62 [raw_key:0x96f1065488f8e405:2,type_3:60]  args=[str:dotted:2,toolbox:enc.*:1,toolbox:mpn.*:1,toolbox:npc.*:14,toolbox:other:46,toolbox:plc.*:7,toolbox:spn.*:18]  samples=["3452991443323168971 -> plc.exp.01.makeb.world.republic.hub_1.unstable.district_3_evacuation_console", "7630740990985907648 -> plc.exp.01.makeb.prototype.prisoner_run_to_point", "-5092354960071723110 -> npc.exp.macrobinoculars.support.alderaan.shared.trade_secrets.boss_spy_01", "-5092356059583351321 -> npc.exp.macrobinoculars.support.alderaan.shared.trade_secrets.boss_spy_02"]
+          extra_fields=[40000002c1e89e13:bool:17, 400000279756f193:int:39, 400000438bc81b80:map:89, 400000438bc81b81:map:89, 400000438bc81b82:map:89, 400000438bc81b83:map:89, 400003d28484f770:map:89, 400003d288e5e090:map:89]
+      89  Stop Dynamic World Event              ignored=4  subj=89 [raw_key:0x96f1065488f8e405:8,raw_key:0xaf706974e7fa4485:1,tb_no_type:80]  args=[int:89]  samples=["942589378956324948", "-3609608632417164675", "4459710810378822158", "-429095974918271586"]
+          extra_fields=[400000279756f193:int:78, 400000438bc81b80:map:89, 400000438bc81b81:map:89, 400000438bc81b82:map:89, 400000438bc81b83:map:89, 400003d28484f770:map:89, 400003d288e5e090:map:89]
+      88  Fade to Color                         ignored=21  subj=55 [raw_key:0x96f1065488f8e405:40,raw_key:0xd7af86492b348934:5,tb_no_type:10]  args=[float:50,str:plain:38]  samples=["Instant", "0.25", "1.00", "0.50"]
+          extra_fields=[4000000290144511:str:88, 400000279756f193:int:41, 400000438bc81b80:map:88, 400000438bc81b81:map:88, 400000438bc81b82:map:88, 400000438bc81b83:map:88, 400003d28484f770:map:88, 400003d288e5e090:map:88]
+      75  Fade to Overlay                       ignored=14  subj=66 [raw_key:0x96f1065488f8e405:23,raw_key:0xaf706974e7fa4485:4,raw_key:0xd7af86492b348934:11,tb_no_type:28]  args=[float:40,str:plain:35]  samples=["Instant", "0.25", "0.50", "1.00"]
+          extra_fields=[4000000290144511:str:75, 400000279756f193:int:34, 400000438bc81b80:map:75, 400000438bc81b81:map:75, 400000438bc81b82:map:75, 400000438bc81b83:map:75, 400003d28484f770:map:75, 400003d288e5e090:map:75]
+      74  Unregister As Warzone Mapnote         ignored=0  subj=54 [tb_no_type:54]  args=[<empty>:74]  samples=[""]
+          extra_fields=[400000438bc81b80:map:74, 400000438bc81b81:map:74, 400000438bc81b82:map:74, 400000438bc81b83:map:74, 400003d28484f770:map:74, 400003d288e5e090:map:74]
+      73  Fade from Overlay                     ignored=9  subj=61 [raw_key:0x96f1065488f8e405:30,raw_key:0xaf706974e7fa4485:6,raw_key:0xd7af86492b348934:8,tb_no_type:17]  args=[float:43,str:plain:30]  samples=["Instant", "1.00", "0.50", "0.25"]
+          extra_fields=[4000000290144511:str:66, 400000279756f193:int:42, 400000438bc81b80:map:73, 400000438bc81b81:map:73, 400000438bc81b82:map:73, 400000438bc81b83:map:73, 400003d28484f770:map:73, 400003d288e5e090:map:73]
+      63  Override Fade Timeout                 ignored=0  subj=61 [raw_key:0x96f1065488f8e405:48,tb_no_type:13]  args=[float:63]  samples=["10.00", "2.00", "15.00", "5.00"]
+          extra_fields=[400000279756f193:int:14, 400000438bc81b80:map:63, 400000438bc81b81:map:63, 400000438bc81b82:map:63, 400000438bc81b83:map:63, 400003d28484f770:map:63, 400003d288e5e090:map:63]
+      61  Fade from Color                       ignored=0  subj=56 [raw_key:0x96f1065488f8e405:45,raw_key:0xd7af86492b348934:9,tb_no_type:2]  args=[float:59,str:plain:2]  samples=["1.00", "Instant", "1.50", "2.00"]
+          extra_fields=[4000000290144511:str:52, 400000279756f193:int:41, 400000438bc81b80:map:61, 400000438bc81b81:map:61, 400000438bc81b82:map:61, 400000438bc81b83:map:61, 400003d28484f770:map:61, 400003d288e5e090:map:61]
+      60  Contact Modify Influence              ignored=0  subj=40 [raw_key:0x96f1065488f8e405:7,tb_no_type:33]  args=[int:60]  samples=["2500", "82500", "1000", "500"]
+          extra_fields=[4000000290144511:str:50, 400000279756f193:int:11, 400000438bc81b80:map:60, 400000438bc81b81:map:60, 400000438bc81b82:map:60, 400000438bc81b83:map:60, 400003d28484f770:map:60, 400003d288e5e090:map:60]
+      58  Set Area Unexplored                   ignored=0  subj=58 [raw_key:0x96f1065488f8e405:58]  args=[int:58]  samples=["4611686346500132760", "4611686354354137004", "4611686022825732973", "4611686303496684003"]
+          extra_fields=[400000279756f193:int:12, 400000438bc81b80:map:58, 400000438bc81b81:map:58, 400000438bc81b82:map:58, 400000438bc81b83:map:58, 400003d28484f770:map:58, 400003d288e5e090:map:58]
+      54  Wait For Owner                        ignored=28  subj=52 [raw_key:0x278e443ac25fc106:1,raw_key:0x96f1065488f8e405:41,type_3:10]  args=[int:54]  samples=["30", "60", "15", "5653"]
+          extra_fields=[40000002c1e89e13:bool:1, 400000279756f193:int:11, 400000438bc81b80:map:54, 400000438bc81b81:map:54, 400000438bc81b82:map:54, 400000438bc81b83:map:54, 400003d28484f770:map:54, 400003d288e5e090:map:54]
+      51  Clear All Callback Timers             ignored=17  subj=36 [raw_key:0x96f1065488f8e405:4,tb_no_type:17,type_3:15]  args=[<empty>:51]  samples=[""]
+          extra_fields=[400000279756f193:int:28, 400000438bc81b80:map:51, 400000438bc81b81:map:51, 400000438bc81b82:map:51, 400000438bc81b83:map:51, 400003d28484f770:map:51, 400003d288e5e090:map:51]
+      50  Roll Loot Package                     ignored=0  subj=50 [raw_key:0x96f1065488f8e405:16,raw_key:0xaf706974e7fa4485:2,tb_no_type:32]  args=[int:50]  samples=["1893178550218353425", "3546931179334010053", "-731697646277463814", "-5514660535019793186"]
+          extra_fields=[400000279756f193:int:29, 400000438bc81b80:map:50, 400000438bc81b81:map:50, 400000438bc81b82:map:50, 400000438bc81b83:map:50, 400003d28484f770:map:50, 400003d288e5e090:map:50]
+      48  Queue Taxi Route                      ignored=0  subj=48 [raw_key:0x96f1065488f8e405:38,tb_no_type:10]  args=[str:dotted:48]  samples=["tax.alliance.legacy_reborn.sith_ship_1_pass_1_source;tax.all", "tax.alliance.legacy_reborn.sith_ship_1_pass_2_source;tax.all", "tax.alliance.legacy_reborn.sith_ship_1_pass_3_source;tax.all", "tax.alliance.legacy_reborn.sith_ship_1_return_1_source;tax.a"]
+          extra_fields=[400000279756f193:int:48, 400000438bc81b80:map:48, 400000438bc81b81:map:48, 400000438bc81b82:map:48, 400000438bc81b83:map:48, 400003d28484f770:map:48, 400003d288e5e090:map:48]
+      46  Contact Set Influence Level           ignored=4  subj=42 [raw_key:0x96f1065488f8e405:10,tb_no_type:32]  args=[int:46]  samples=["25", "50", "10"]
+          extra_fields=[4000000290144511:str:45, 400000279756f193:int:33, 400000438bc81b80:map:46, 400000438bc81b81:map:46, 400000438bc81b82:map:46, 400000438bc81b83:map:46, 400003d28484f770:map:46, 400003d288e5e090:map:46]
+      45  Clear Walk Path                       ignored=0  subj=34 [raw_key:0x96f1065488f8e405:19,raw_key:0xaf706974e7fa4485:14,type_3:1]  args=[<empty>:45]  samples=[""]
+          extra_fields=[400000279756f193:int:19, 400000438bc81b80:map:45, 400000438bc81b81:map:45, 400000438bc81b82:map:45, 400000438bc81b83:map:45, 400003d28484f770:map:45, 400003d288e5e090:map:45]
+      45  Stop Looping Sound                    ignored=0  subj=39 [raw_key:0x387ebea0867cb7bf:1,raw_key:0x96f1065488f8e405:4,tb_no_type:34]  args=[str:plain:45]  samples=["Stop_sfx_cine_mechanisim_camera_loop_01_ui_overlay", "Stop_sfx_cine_mechanisim_camera_loop_02", "Stop_sfx_mouse_droid_polymorph_vox_idle", "Stop_sfx_5_0_voss_skytrooper_drop_ship_engine_hover_loop"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:45, 400000438bc81b81:map:45, 400000438bc81b82:map:45, 400000438bc81b83:map:45, 400003d28484f770:map:45, 400003d288e5e090:map:45]
+      44  Play Bark                             ignored=0  subj=34 [raw_key:0x96225e7bcf01bdbf:1,raw_key:0x96f1065488f8e405:5,raw_key:0xaf706974e7fa4485:7,raw_key:0xb55a5f023900d95a:1,type_3:19,type_35:1]  args=[str:plain:44]  samples=["bark_cc_gift_love", "bark_cc_gift_favorite", "bark_cc_gift_like", "bark_ai_enemy_spotted"]
+          extra_fields=[400000279756f193:int:18, 400000438bc81b80:map:44, 400000438bc81b81:map:44, 400000438bc81b82:map:44, 400000438bc81b83:map:44, 400003d28484f770:map:44, 400003d288e5e090:map:44]
+      44  Space Combat VO Line                  ignored=0  subj=44 [raw_key:0x96f1065488f8e405:44]  args=[str:csv:44]  samples=["mission1_specific#1,SPACE_COMBAT_VO_ACTOR_COMPANION", "mission1_specific#2,SPACE_COMBAT_VO_ACTOR_COMPANION", "mission1_specific#3,SPACE_COMBAT_VO_ACTOR_COMPANION", "mission2_specific#1,SPACE_COMBAT_VO_ACTOR_COMPANION"]
+          extra_fields=[400000438bc81b80:map:44, 400000438bc81b81:map:44, 400000438bc81b82:map:44, 400000438bc81b83:map:44, 400003d28484f770:map:44, 400003d288e5e090:map:44]
+      43  Grant Collection Unlock               ignored=0  subj=43 [raw_key:0x96f1065488f8e405:7,tb_no_type:36]  args=[int:43]  samples=["4186572604318287369", "-5160415189211621312", "6627396495864980180", "7963342761345534954"]
+          extra_fields=[400000279756f193:int:6, 400000438bc81b80:map:43, 400000438bc81b81:map:43, 400000438bc81b82:map:43, 400000438bc81b83:map:43, 400003d28484f770:map:43, 400003d288e5e090:map:43]
+      41  Space Combat Enter Combat             ignored=0  subj=41 [raw_key:0x96f1065488f8e405:41]  args=[str:dotted:41]  samples=["FlyPath01 qst.space_combat.m01.republic.fondor_escort scDiff", "FlyPathImp qst.space_combat.m01.imperial.jabiim_escort scDif", "FlyPath01 qst.space_combat.m02.imperial.taspan_ambush scDiff", "FlyPath01 qst.space_combat.m02.republic.syvris_evacuation sc"]
+          extra_fields=[40000002c1e89e13:bool:40, 400000438bc81b80:map:41, 400000438bc81b81:map:41, 400000438bc81b82:map:41, 400000438bc81b83:map:41, 400003d28484f770:map:41, 400003d288e5e090:map:41]
+      39  Set State                             ignored=1  subj=32 [type_2:32]  args=[<empty>:1,str:plain:38]  samples=["Closed", "open", "closed", "reset"]
+          extra_fields=[400000438bc81b80:map:39, 400000438bc81b81:map:39, 400000438bc81b82:map:39, 400000438bc81b83:map:39, 400003d28484f770:map:39, 400003d288e5e090:map:39]
+      39  Start Looping Sound                   ignored=2  subj=33 [raw_key:0x387ebea0867cb7bf:1,raw_key:0x96f1065488f8e405:4,tb_no_type:28]  args=[str:plain:39]  samples=["Play_sfx_cine_mechanisim_camera_loop_02", "Play_sfx_cine_mechanisim_camera_loop_01_ui_overlay", "Play_sfx_mouse_droid_polymorph_vox_idle", "Play_sfx_5_0_voss_skytrooper_drop_ship_engine_hover_loop"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:39, 400000438bc81b81:map:39, 400000438bc81b82:map:39, 400000438bc81b83:map:39, 400003d28484f770:map:39, 400003d288e5e090:map:39]
+      38  Set Apartment Bind Point              ignored=0  subj=38 [tb_no_type:38]  args=[int:38]  samples=["0", "1", "2", "3"]
+          extra_fields=[400000279756f193:int:38, 400000438bc81b80:map:38, 400000438bc81b81:map:38, 400000438bc81b82:map:38, 400000438bc81b83:map:38, 400003d28484f770:map:38, 400003d288e5e090:map:38]
+      37  Apply Raid State                      ignored=2  subj=37 [raw_key:0xade7482c70c04711:21,tb_no_type:16]  args=[int:30,str:plain:7]  samples=["1782634766139703", "1782634766139652", "1782634766139655", "1782634766139685"]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:37, 400000438bc81b81:map:37, 400000438bc81b82:map:37, 400000438bc81b83:map:37, 400003d28484f770:map:37, 400003d288e5e090:map:37]
+      32  Space Combat Exit Combat              ignored=0  subj=32 [raw_key:0x96f1065488f8e405:32]  args=[bool:32]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:32, 400000438bc81b81:map:32, 400000438bc81b82:map:32, 400000438bc81b83:map:32, 400003d28484f770:map:32, 400003d288e5e090:map:32]
+      30  Set Owner                             ignored=2  subj=25 [raw_key:0x426710d416abd6c8:1,raw_key:0xaf706974e7fa4485:2,type_3:22]  args=[str:dotted:1,str:plain:29]  samples=["INSTIGATOR", "fx.FxSpec.1", "INSTIGATOR OWNER"]
+          extra_fields=[400000279756f193:int:4, 400000438bc81b80:map:30, 400000438bc81b81:map:30, 400000438bc81b82:map:30, 400000438bc81b83:map:30, 400003d28484f770:map:30, 400003d288e5e090:map:30]
+      25  Contact Revive                        ignored=1  subj=25 [tb_no_type:25]  args=[str:plain:25]  samples=["cntAllianceStatus_Hidden", "cntAllianceStatus_Summonable"]
+          extra_fields=[4000000290144511:str:25, 400000279756f193:int:14, 400000438bc81b80:map:25, 400000438bc81b81:map:25, 400000438bc81b82:map:25, 400000438bc81b83:map:25, 400003d28484f770:map:25, 400003d288e5e090:map:25]
+      25  Walk To                               ignored=5  subj=20 [raw_key:0x96f1065488f8e405:1,type_3:19]  args=[<empty>:2,int:1,toolbox:mpn.*:1,toolbox:npc.*:7,toolbox:other:7,toolbox:plc.*:4,toolbox:spn.*:3]  samples=["-1101324682642079774 -> npc.exp.uprisings.tat.dust.boss_3.viper_walker", "2056375143864369511 -> wp_keeper_walk_01", "2056376243375997722 -> wp_keeper_walk_02", "2056377342887625933 -> wp_keeper_walk_03"]
+          extra_fields=[40000002c1e89e13:bool:13, 400000279756f193:int:5, 400000438bc81b80:map:25, 400000438bc81b81:map:25, 400000438bc81b82:map:25, 400000438bc81b83:map:25, 400003d28484f770:map:25, 400003d288e5e090:map:25]
+      19  Show Survey                           ignored=0  subj=19 [raw_key:0x278e443ac25fc106:1,raw_key:0x96f1065488f8e405:18]  args=[str:dotted:19]  samples=["svy.cohort.companion", "svy.cohort.level", "svy.cohort.map", "svy.cohort.quest"]
+          extra_fields=[40000002c1e89e13:bool:1, 400000279756f193:int:1, 400000438bc81b80:map:19, 400000438bc81b81:map:19, 400000438bc81b82:map:19, 400000438bc81b83:map:19, 400003d28484f770:map:19, 400003d288e5e090:map:19]
+      19  Space Combat Remove Reticles          ignored=0  subj=19 [raw_key:0x96f1065488f8e405:19]  args=[str:dotted:19]  samples=["sc.type.station_antenna_enemy", "sc.type.station_hangar_enemy", "sc.Imp_station_turrets_d", "sc.Imp_station_turrets_t"]
+          extra_fields=[400000438bc81b80:map:19, 400000438bc81b81:map:19, 400000438bc81b82:map:19, 400000438bc81b83:map:19, 400003d28484f770:map:19, 400003d288e5e090:map:19]
+      18  Boost To Max Level                    ignored=0  subj=18 [raw_key:0x96f1065488f8e405:14,tb_no_type:4]  args=[str:plain:18]  samples=["chrInGameBoost_Five", "chrInGameBoost_Six"]
+          extra_fields=[400000279756f193:int:4, 400000438bc81b80:map:18, 400000438bc81b81:map:18, 400000438bc81b82:map:18, 400000438bc81b83:map:18, 400003d28484f770:map:18, 400003d288e5e090:map:18]
+      16  Space Combat Enter Free Flight Combat  ignored=0  subj=16 [raw_key:0x96f1065488f8e405:16]  args=[str:dotted:16]  samples=["scs.demo.heavyfighter_imp", "scs.demo.lightfighter_imp", "scs.demo.medfighter_imp", "scs.demo.missileskiff_imp"]
+          extra_fields=[400000438bc81b80:map:16, 400000438bc81b81:map:16, 400000438bc81b82:map:16, 400000438bc81b83:map:16, 400003d28484f770:map:16, 400003d288e5e090:map:16]
+      16  Unlock Additional Advanced Class      ignored=0  subj=16 [raw_key:0x96f1065488f8e405:16]  args=[float:16]  samples=["16141163438392504574", "16141067504602942620", "16140975849784542883", "16141041084185282043"]
+          extra_fields=[400000279756f193:int:16, 400000438bc81b80:map:16, 400000438bc81b81:map:16, 400000438bc81b82:map:16, 400000438bc81b83:map:16, 400003d28484f770:map:16, 400003d288e5e090:map:16]
+      14  Destroy All Enemy Ships               ignored=0  subj=14 [raw_key:0x96f1065488f8e405:14]  args=[<empty>:14]  samples=[""]
+          extra_fields=[400000438bc81b80:map:14, 400000438bc81b81:map:14, 400000438bc81b82:map:14, 400000438bc81b83:map:14, 400003d28484f770:map:14, 400003d288e5e090:map:14]
+      14  Pause Scoreboard                      ignored=0  subj=14 [type_31:14]  args=[bool:14]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:14, 400000438bc81b81:map:14, 400000438bc81b82:map:14, 400000438bc81b83:map:14, 400003d28484f770:map:14, 400003d288e5e090:map:14]
+      14  Show Credits                          ignored=2  subj=12 [raw_key:0x278e443ac25fc106:11,raw_key:0x96f1065488f8e405:1]  args=[str:plain:14]  samples=["crdCreditsScreen_LOTS", "crdCreditsScreen_KOTFECont", "crdCreditsScreen_KOTET", "crdCreditsScreen_Onslaught"]
+          extra_fields=[400000279756f193:int:12, 400000438bc81b80:map:14, 400000438bc81b81:map:14, 400000438bc81b82:map:14, 400000438bc81b83:map:14, 400003d28484f770:map:14, 400003d288e5e090:map:14]
+      14  Space Combat Change Spacedust         ignored=0  subj=14 [raw_key:0x96f1065488f8e405:14]  args=[str:plain:14]  samples=["fxSCDustToHyperdrive"]
+          extra_fields=[400000438bc81b80:map:14, 400000438bc81b81:map:14, 400000438bc81b82:map:14, 400000438bc81b83:map:14, 400003d28484f770:map:14, 400003d288e5e090:map:14]
+      12  Contact Set Role                      ignored=0  subj=12 [raw_key:0x96f1065488f8e405:12]  args=[str:plain:12]  samples=["chrRoleDPS", "chrRoleHealer", "chrRoleTank"]
+          extra_fields=[4000000290144511:str:12, 400000279756f193:int:12, 400000438bc81b80:map:12, 400000438bc81b81:map:12, 400000438bc81b82:map:12, 400000438bc81b83:map:12, 400003d28484f770:map:12, 400003d288e5e090:map:12]
+      12  Disable Backfilling                   ignored=0  subj=12 [type_31:12]  args=[int:12]  samples=["1"]
+          extra_fields=[400000438bc81b80:map:12, 400000438bc81b81:map:12, 400000438bc81b82:map:12, 400000438bc81b83:map:12, 400003d28484f770:map:12, 400003d288e5e090:map:12]
+      12  Set Discipline                        ignored=0  subj=12 [raw_key:0x96f1065488f8e405:12]  args=[float:12]  samples=["16140921310470355353", "16140917232426450016", "16141041828116344571", "16141047649306563952"]
+          extra_fields=[400000438bc81b80:map:12, 400000438bc81b81:map:12, 400000438bc81b82:map:12, 400000438bc81b83:map:12, 400003d28484f770:map:12, 400003d288e5e090:map:12]
+      12  Space Combat Player Change Path       ignored=0  subj=12 [raw_key:0x96f1065488f8e405:12]  args=[str:plain:12]  samples=["endLoop01", "endloop01", "flyLoop01", "FlyPath01 4611686048139270069"]
+          extra_fields=[400000438bc81b80:map:12, 400000438bc81b81:map:12, 400000438bc81b82:map:12, 400000438bc81b83:map:12, 400003d28484f770:map:12, 400003d288e5e090:map:12]
+      12  Stop Dynamic World Events From Group  ignored=0  subj=12 [tb_no_type:12]  args=[int:12]  samples=["-8672788541770549190", "8401713127681055985", "100705228761182121", "3227768629546410796"]
+          extra_fields=[400000279756f193:int:6, 400000438bc81b80:map:12, 400000438bc81b81:map:12, 400000438bc81b82:map:12, 400000438bc81b83:map:12, 400003d28484f770:map:12, 400003d288e5e090:map:12]
+      11  Remove Active Morph                   ignored=0  subj=11 [raw_key:0x96f1065488f8e405:7,tb_no_type:4]  args=[<empty>:11]  samples=[""]
+          extra_fields=[400000279756f193:int:9, 400000438bc81b80:map:11, 400000438bc81b81:map:11, 400000438bc81b82:map:11, 400000438bc81b83:map:11, 400003d28484f770:map:11, 400003d288e5e090:map:11]
+      10  Grant Command Points                  ignored=0  subj=10 [raw_key:0x96f1065488f8e405:1,raw_key:0xd7af86492b348934:9]  args=[int:10]  samples=["200", "100", "500"]
+          extra_fields=[400000279756f193:int:4, 400000438bc81b80:map:10, 400000438bc81b81:map:10, 400000438bc81b82:map:10, 400000438bc81b83:map:10, 400003d28484f770:map:10, 400003d288e5e090:map:10]
+       9  Fail Absent Owners                    ignored=0  subj=9 [raw_key:0x96f1065488f8e405:9]  args=[str:qst.*:9]  samples=["qst.location.balmorra.world.quiet_kill", "qst.location.balmorra_republic.world.undercover_escape", "qst.test.ammer.escorttestfighterpath", "qst.test.ammer.escorttestneutralpath"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:9, 400000438bc81b81:map:9, 400000438bc81b82:map:9, 400000438bc81b83:map:9, 400003d28484f770:map:9, 400003d288e5e090:map:9]
+       9  Leave Warzone                         ignored=0  subj=9 [raw_key:0xaf706974e7fa4485:9]  args=[<empty>:9]  samples=[""]
+          extra_fields=[400000438bc81b80:map:9, 400000438bc81b81:map:9, 400000438bc81b82:map:9, 400000438bc81b83:map:9, 400003d28484f770:map:9, 400003d288e5e090:map:9]
+       8  Mirror Advanced Class                 ignored=0  subj=8 [raw_key:0x96f1065488f8e405:8]  args=[float:8]  samples=["16141082698337403481", "16141180228828243745", "16140975849784542883", "16141154905109553504"]
+          extra_fields=[400000279756f193:int:8, 400000438bc81b80:map:8, 400000438bc81b81:map:8, 400000438bc81b82:map:8, 400000438bc81b83:map:8, 400003d28484f770:map:8, 400003d288e5e090:map:8]
+       8  Reload Ability Packages               ignored=1  subj=7 [raw_key:0x96f1065488f8e405:7]  args=[<empty>:3,bool:5]  samples=["", "true", "false"]
+          extra_fields=[400000279756f193:int:8, 400000438bc81b80:map:8, 400000438bc81b81:map:8, 400000438bc81b82:map:8, 400000438bc81b83:map:8, 400003d28484f770:map:8, 400003d288e5e090:map:8]
+       8  Set Game Option                       ignored=0  subj=8 [raw_key:0x96f1065488f8e405:6,tb_no_type:2]  args=[str:plain:8]  samples=["GUI_EnableSubtitles"]
+          extra_fields=[4000000290144511:str:8, 400000279756f193:int:8, 400000438bc81b80:map:8, 400000438bc81b81:map:8, 400000438bc81b82:map:8, 400000438bc81b83:map:8, 400003d28484f770:map:8, 400003d288e5e090:map:8]
+       7  Contact Grant Reaction                ignored=0  subj=1 [raw_key:0xd7af86492b348934:1]  args=[str:plain:7]  samples=["star_fortress_bonus_current_companion", "star_fortress_bonus_planetary_contact"]
+          extra_fields=[4000000290144511:str:6, 400000438bc81b80:map:7, 400000438bc81b81:map:7, 400000438bc81b82:map:7, 400000438bc81b83:map:7, 400003d28484f770:map:7, 400003d288e5e090:map:7]
+       7  Lock Taxi Destination                 ignored=0  subj=7 [raw_key:0x96f1065488f8e405:6,raw_key:0xd7af86492b348934:1]  args=[str:dotted:7]  samples=["tax.tatooine.hub4_poi16_ghost_cell_training", "tax.test.maudy.fifth", "tax.test.qa.jgibbs.qataxi2", "tax.test.qa.jgibbs.qataxi1"]
+          extra_fields=[400000438bc81b80:map:7, 400000438bc81b81:map:7, 400000438bc81b82:map:7, 400000438bc81b83:map:7, 400003d28484f770:map:7, 400003d288e5e090:map:7]
+       7  Open GUI                              ignored=0  subj=7 [raw_key:0x96f1065488f8e405:7]  args=[str:plain:7]  samples=["effActionGUIHangar", "effActionGUICompanionsAndContacts"]
+          extra_fields=[400000438bc81b80:map:7, 400000438bc81b81:map:7, 400000438bc81b82:map:7, 400000438bc81b83:map:7, 400003d28484f770:map:7, 400003d288e5e090:map:7]
+       6  Execute Deeplink                      ignored=0  subj=6 [tb_no_type:6]  args=[float:6]  samples=["16140966033567835535", "16141133774049181651", "16140951432420301257", "16140965369397182914"]
+          extra_fields=[400000279756f193:int:6, 400000438bc81b80:map:6, 400000438bc81b81:map:6, 400000438bc81b82:map:6, 400000438bc81b83:map:6, 400003d28484f770:map:6, 400003d288e5e090:map:6]
+       5  Set All Companions Status to Hidden   ignored=0  subj=5 [raw_key:0x96f1065488f8e405:3,tb_no_type:2]  args=[<empty>:5]  samples=[""]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:5, 400000438bc81b81:map:5, 400000438bc81b82:map:5, 400000438bc81b83:map:5, 400003d28484f770:map:5, 400003d288e5e090:map:5]
+       4  Pop Weapon In                         ignored=0  subj=3 [tb_no_type:1,type_3:2]  args=[str:plain:4]  samples=["PRIMARY MELEE", "ALL", "PRIMARY RANGED"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:4, 400000438bc81b81:map:4, 400000438bc81b82:map:4, 400000438bc81b83:map:4, 400003d28484f770:map:4, 400003d288e5e090:map:4]
+       3  Bind to Mapnote                       ignored=0  subj=3 [raw_key:0x96f1065488f8e405:3]  args=[str:dotted:3]  samples=["mpn.test.damon.damon4_test", "mpn.location.korriban.hearthstone.wildslandingpad"]
+          extra_fields=[400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Grant Player Flair                    ignored=0  subj=3 [raw_key:0x96f1065488f8e405:3]  args=[int:3]  samples=["2", "3", "4"]
+          extra_fields=[400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Prime Contacts                        ignored=0  subj=3 [tb_no_type:3]  args=[int:3]  samples=["3"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Prime Quest State                     ignored=0  subj=3 [tb_no_type:3]  args=[int:3]  samples=["3"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Set Max Score                         ignored=0  subj=0 []  args=[int:3]  samples=["600", "500"]
+          extra_fields=[400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Set PVP Enabled                       ignored=0  subj=3 [raw_key:0x96f1065488f8e405:3]  args=[bool:3]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       3  Show Tutorial                         ignored=0  subj=3 [raw_key:0x96f1065488f8e405:2,tb_no_type:1]  args=[str:plain:3]  samples=["tutTutorialEvent_ZakuulArena", "tutTutorialEvent_InGameBoostOne", "tutTutorialEvent_VenturesBasilisk"]
+          extra_fields=[400000279756f193:int:3, 400000438bc81b80:map:3, 400000438bc81b81:map:3, 400000438bc81b82:map:3, 400000438bc81b83:map:3, 400003d28484f770:map:3, 400003d288e5e090:map:3]
+       2  Grant Mount                           ignored=0  subj=1 [raw_key:0xd7af86492b348934:1]  args=[str:dotted:2]  samples=["mnt.deepstation.creep_jetpack", "mnt.creature.mawvorr.a01v01"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Make All Shared Event Active Characters Into Contributors  ignored=0  subj=2 [raw_key:0xaf706974e7fa4485:2]  args=[<empty>:2]  samples=[""]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Play Class Animation                  ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[int:1,str:plain:1]  samples=["1", "Quest Start"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Show Ability Tutorial Notification    ignored=0  subj=2 [raw_key:0x96f1065488f8e405:2]  args=[<empty>:2]  samples=[""]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Start Phase Timed Run                 ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[int:2]  samples=["-7442480967051341311", "-4472905672764864832"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       1  Force Bind to Mapnote                 ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[str:dotted:1]  samples=["mpn.location.korriban.hearthstone.sith_academy"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Grant Guild Bux                       ignored=0  subj=1 [tb_no_type:1]  args=[int:1]  samples=["50"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Grant Guild XP                        ignored=0  subj=1 [tb_no_type:1]  args=[int:1]  samples=["5000000"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Is In Trigger                         ignored=0  subj=1 [tb_no_type:1]  args=[int:1]  samples=["4611686300110514010"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Jump to Medcenter                     ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[<empty>:1]  samples=[""]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Play WeaponType Animation             ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[str:plain:1]  samples=["Test"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Pop Weapon Out                        ignored=0  subj=0 []  args=[str:plain:1]  samples=["PRIMARY MELEE"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Set Ship Crafting Table               ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[str:dotted:1]  samples=["prf.table.artifice_upgrade"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Show GUI Info Popup                   ignored=0  subj=1 [raw_key:0x96f1065488f8e405:1]  args=[int:1]  samples=["-8809997298348346967"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+
+## 7a. Condition Logic Operators (3 distinct)
+   96083  and
+     267  not
+    2738  or
+Condition blocks with compiled postfix list: 99088
+Condition nesting depths: {0: 99088}
+
+## 7b. Condition Operators (66 distinct)
+   29995  ==                                    neg=248  ignored=365  subj=29995 [raw_key:0x475046344e9c0f49:3,raw_key:0x4d70ca699ca5c813:1,raw_key:0x69ec639bf3f82347:1,raw_key:0xe99928a9e8a716cc:1,tb_no_type:1871,type_21:4,type_36:675,type_6:27439]  vals=[bool:27222,int:2496,str:qst.*:277]  samples=["true", "false", "qst.alliance.camp.military.touring_scritchy.const_loc_unknow", "4"]
+          extra_fields=[400000279756f193:int:26, 400000438bc81b80:map:29995, 400000438bc81b81:map:29995, 400000438bc81b82:map:29995, 400000438bc81b83:map:29995, 400003d28484f770:map:29995, 400003d288e5e090:map:29995]
+   15362  Is In State                           neg=1750  ignored=133  subj=12677 [tb_no_type:6,type_2:12085,type_40:583,type_7:3]  vals=[int:772,str:dotted:7,str:plain:14583]  samples=["On", "Off_Usable", "Off_Baited_Usable", "On_Usable"]
+          extra_fields=[400000279756f193:int:37, 400000438bc81b80:map:15362, 400000438bc81b81:map:15362, 400000438bc81b82:map:15362, 400000438bc81b83:map:15362, 400003d28484f770:map:15362, 400003d288e5e090:map:15362]
+    4737  Is In Combat                          neg=19  ignored=26  subj=2410 [raw_key:0x96f1065488f8e405:13,tb_no_type:1497,type_11:1,type_3:899]  vals=[<empty>:3,bool:4734]  samples=["false", "true", "True", "False"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:4737, 400000438bc81b81:map:4737, 400000438bc81b82:map:4737, 400000438bc81b83:map:4737, 400003d28484f770:map:4737, 400003d288e5e090:map:4737]
+    4287  Passes Conditional                    neg=1125  ignored=48  subj=4000 [raw_key:0x96f1065488f8e405:8,tb_no_type:3991,type_3:1]  vals=[str:cnd.*:4287]  samples=["cnd.alliance.alerts.companions.broonmark.broonmark_dead", "cnd.contacts.companions_kotfe.koth_vortena.not_dead_or_exile", "cnd.global.is_imp", "cnd.global.is_rep"]
+          extra_fields=[400000438bc81b80:map:4287, 400000438bc81b81:map:4287, 400000438bc81b82:map:4287, 400000438bc81b83:map:4287, 400003d28484f770:map:4287, 400003d288e5e090:map:4287]
+    2898  Has Effect                            neg=1266  ignored=38  subj=2493 [raw_key:0x96f1065488f8e405:13,tb_no_type:2200,type_11:1,type_3:279]  vals=[bool:3,str:abl.*:2892,str:vfx/epp.*:3]  samples=["abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.date_night.lana.aggressive_player", "abl.alliance.date_night.lana.focused_player", "abl.alliance.date_night.lana.defensive_player"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:2898, 400000438bc81b81:map:2898, 400000438bc81b82:map:2898, 400000438bc81b83:map:2898, 400003d28484f770:map:2898, 400003d288e5e090:map:2898]
+    2826  Is Faction                            neg=14  ignored=22  subj=2790 [raw_key:0x387ebea0867cb7bf:4,tb_no_type:2779,type_3:7]  vals=[str:plain:2826]  samples=["empire", "republic", "hostile1", "neutral"]
+          extra_fields=[400000438bc81b80:map:2826, 400000438bc81b81:map:2826, 400000438bc81b82:map:2826, 400000438bc81b83:map:2826, 400003d28484f770:map:2826, 400003d288e5e090:map:2826]
+    2134  Is Phase Owner                        neg=9  ignored=19  subj=2129 [raw_key:0x84c70d31387d164a:2,raw_key:0x96f1065488f8e405:9,tb_no_type:2118]  vals=[bool:2134]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:2134, 400000438bc81b81:map:2134, 400000438bc81b82:map:2134, 400000438bc81b83:map:2134, 400003d28484f770:map:2134, 400003d288e5e090:map:2134]
+    1809  Is Object                             neg=207  ignored=35  subj=481 [raw_key:0x96f1065488f8e405:12,tb_no_type:351,type_2:106,type_3:12]  vals=[str:plain:1809]  samples=["npc_artistic_decor_a", "npc_artistic_decor_b", "npc_barrels_explosive", "npc_barrels_chemical"]
+          extra_fields=[400000438bc81b80:map:1809, 400000438bc81b81:map:1809, 400000438bc81b82:map:1809, 400000438bc81b83:map:1809, 400003d28484f770:map:1809, 400003d288e5e090:map:1809]
+    1642  Has Max Alive                         neg=1  ignored=17  subj=1642 [tb_no_type:7,type_25:1594,type_7:41]  vals=[bool:1642]  samples=["false", "true"]
+          extra_fields=[400000438bc81b80:map:1642, 400000438bc81b81:map:1642, 400000438bc81b82:map:1642, 400000438bc81b83:map:1642, 400003d28484f770:map:1642, 400003d288e5e090:map:1642]
+    1601  Is In Trigger                         neg=292  ignored=17  subj=1356 [raw_key:0x387ebea0867cb7bf:2,raw_key:0x84c70d31387d164a:1,raw_key:0x96f1065488f8e405:3,raw_key:0xd7af86492b348934:1,tb_no_type:1140,type_3:209]  vals=[<empty>:2,int:1598,str:itm.*:1]  samples=["4611686304253654000", "4611686304253654007", "4611686304253654004", "4611686304253654015"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:1601, 400000438bc81b81:map:1601, 400000438bc81b82:map:1601, 400000438bc81b83:map:1601, 400003d28484f770:map:1601, 400003d288e5e090:map:1601]
+    1394  Is On Planet                          neg=28  ignored=14  subj=864 [raw_key:0x96f1065488f8e405:13,tb_no_type:851]  vals=[str:plain:1394]  samples=["hut_lz", "zio_main", "vaiken_spacedock", "carrick_station"]
+          extra_fields=[400000438bc81b80:map:1394, 400000438bc81b81:map:1394, 400000438bc81b82:map:1394, 400000438bc81b83:map:1394, 400003d28484f770:map:1394, 400003d288e5e090:map:1394]
+    1266  Is Active                             neg=8  ignored=25  subj=1266 [tb_no_type:4,type_25:297,type_7:965]  vals=[bool:1266]  samples=["false", "true"]
+          extra_fields=[400000438bc81b80:map:1266, 400000438bc81b81:map:1266, 400000438bc81b82:map:1266, 400000438bc81b83:map:1266, 400003d28484f770:map:1266, 400003d288e5e090:map:1266]
+    1170  Is Game State ==                      neg=4  ignored=6  subj=1170 [tb_no_type:10,type_31:1160]  vals=[int:1170]  samples=["4", "3", "5", "2"]
+          extra_fields=[400000438bc81b80:map:1170, 400000438bc81b81:map:1170, 400000438bc81b82:map:1170, 400000438bc81b83:map:1170, 400003d28484f770:map:1170, 400003d288e5e090:map:1170]
+    1044  !=                                    neg=2  ignored=36  subj=1044 [tb_no_type:115,type_21:1,type_6:928]  vals=[bool:735,int:161,str:qst.*:148]  samples=["true", "2", "qst.companion.globalcompaniontracker.corso_riggs", "qst.companion.globalcompaniontracker.skadge"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:1044, 400000438bc81b81:map:1044, 400000438bc81b82:map:1044, 400000438bc81b83:map:1044, 400003d28484f770:map:1044, 400003d288e5e090:map:1044]
+     840  Is Counter ==                         neg=4  ignored=4  subj=840 [tb_no_type:13,type_32:827]  vals=[int:826,str:plain:14]  samples=["2", "1", "0", "3"]
+          extra_fields=[400000438bc81b80:map:840, 400000438bc81b81:map:840, 400000438bc81b82:map:840, 400000438bc81b83:map:840, 400003d28484f770:map:840, 400003d288e5e090:map:840]
+     763  Is Team ==                            neg=0  ignored=4  subj=683 [raw_key:0x96f1065488f8e405:4,tb_no_type:679]  vals=[str:plain:763]  samples=["wzTeamA", "wzTeamB"]
+          extra_fields=[400000438bc81b80:map:763, 400000438bc81b81:map:763, 400000438bc81b82:map:763, 400000438bc81b83:map:763, 400003d28484f770:map:763, 400003d288e5e090:map:763]
+     674  Has Item                              neg=122  ignored=23  subj=665 [raw_key:0x96f1065488f8e405:10,tb_no_type:655]  vals=[str:itm.*:674]  samples=["itm.alliance.alerts.companions.adon.instant_gratification", "itm.alliance.alerts.companions.adon.alert_unlock", "itm.alliance.alerts.companions.amity.instant_gratification", "itm.alliance.alerts.companions.amity.unlock"]
+          extra_fields=[400000438bc81b80:map:674, 400000438bc81b81:map:674, 400000438bc81b82:map:674, 400000438bc81b83:map:674, 400003d28484f770:map:674, 400003d288e5e090:map:674]
+     669  Is Control State ==                   neg=56  ignored=0  subj=669 [tb_no_type:4,type_33:665]  vals=[str:plain:669]  samples=["wzControlStateTeamA", "wzControlStateTeamB", "wzControlStateNeutral", "wzControlStateDisabled"]
+          extra_fields=[400000438bc81b80:map:669, 400000438bc81b81:map:669, 400000438bc81b82:map:669, 400000438bc81b83:map:669, 400003d28484f770:map:669, 400003d288e5e090:map:669]
+     666  Is Class                              neg=77  ignored=5  subj=665 [tb_no_type:665]  vals=[str:plain:666]  samples=["sith_warrior", "spy", "trooper", "sith_sorcerer"]
+          extra_fields=[400000279756f193:int:8, 400000438bc81b80:map:666, 400000438bc81b81:map:666, 400000438bc81b82:map:666, 400000438bc81b83:map:666, 400003d28484f770:map:666, 400003d288e5e090:map:666]
+     532  Is Achievement Complete               neg=532  ignored=0  subj=532 [tb_no_type:532]  vals=[str:dotted:532]  samples=["ach.ventures.master.agent.progression.set_1.category_1.explo", "ach.ventures.master.bounty_hunter.progression.set_1.category", "ach.ventures.master.sith_inquisitor.progression.set_1.catego", "ach.ventures.master.sith_warrior.progression.set_1.category_"]
+          extra_fields=[400000438bc81b80:map:532, 400000438bc81b81:map:532, 400000438bc81b82:map:532, 400000438bc81b83:map:532, 400003d28484f770:map:532, 400003d288e5e090:map:532]
+     435  &gt;=                                 neg=0  ignored=4  subj=435 [tb_no_type:6,type_36:19,type_6:410]  vals=[int:422,str:qst.*:13]  samples=["qst.alliance.alerts.companions.hk_55.am_i_shot_or_not.const_", "qst.alliance.allied_opinions.allied_opinions.const_threshold", "5", "2"]
+          extra_fields=[400000438bc81b80:map:435, 400000438bc81b81:map:435, 400000438bc81b82:map:435, 400000438bc81b83:map:435, 400003d28484f770:map:435, 400003d288e5e090:map:435]
+     396  Has Tag                               neg=193  ignored=24  subj=382 [raw_key:0x96f1065488f8e405:15,tb_no_type:295,type_3:72]  vals=[str:tag.*:396]  samples=["tag.abl.daily_area.iokath.world.mission_3.has_ball", "tag.abl.utility.ball_held_center", "tag.abl.utility.ball_held_left", "tag.abl.utility.ball_held_right"]
+          extra_fields=[400000438bc81b80:map:396, 400000438bc81b81:map:396, 400000438bc81b82:map:396, 400000438bc81b83:map:396, 400003d28484f770:map:396, 400003d288e5e090:map:396]
+     384  Is Score ==                           neg=0  ignored=0  subj=384 [type_34:384]  vals=[int:303,str:plain:81]  samples=["2", "0", "TeamA Score1", "1"]
+          extra_fields=[400000438bc81b80:map:384, 400000438bc81b81:map:384, 400000438bc81b82:map:384, 400000438bc81b83:map:384, 400003d28484f770:map:384, 400003d288e5e090:map:384]
+     364  Is Nightmare Mode                     neg=3  ignored=3  subj=364 [raw_key:0x475046344e9c0f49:1,tb_no_type:363]  vals=[bool:364]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:364, 400000438bc81b81:map:364, 400000438bc81b82:map:364, 400000438bc81b83:map:364, 400003d28484f770:map:364, 400003d288e5e090:map:364]
+     339  Is Encounter Cleared                  neg=0  ignored=7  subj=339 [type_25:339]  vals=[bool:339]  samples=["false", "true"]
+          extra_fields=[400000438bc81b80:map:339, 400000438bc81b81:map:339, 400000438bc81b82:map:339, 400000438bc81b83:map:339, 400003d28484f770:map:339, 400003d288e5e090:map:339]
+     320  Is Raid State Applied                 neg=180  ignored=8  subj=320 [raw_key:0xade7482c70c04711:6,tb_no_type:314]  vals=[int:306,str:plain:14]  samples=["1782634766139650", "1782634766139654", "1782634766139702", "1782634766139652"]
+          extra_fields=[400000438bc81b80:map:320, 400000438bc81b81:map:320, 400000438bc81b82:map:320, 400000438bc81b83:map:320, 400003d28484f770:map:320, 400003d288e5e090:map:320]
+     231  Is Score &gt;=                        neg=23  ignored=4  subj=231 [type_34:231]  vals=[int:166,str:plain:65]  samples=["TeamA Score1", "TeamB Score1", "1", "10"]
+          extra_fields=[400000438bc81b80:map:231, 400000438bc81b81:map:231, 400000438bc81b82:map:231, 400000438bc81b83:map:231, 400003d28484f770:map:231, 400003d288e5e090:map:231]
+     211  Is Game State !=                      neg=0  ignored=0  subj=211 [tb_no_type:6,type_31:205]  vals=[int:211]  samples=["4", "3", "2", "201"]
+          extra_fields=[400000438bc81b80:map:211, 400000438bc81b81:map:211, 400000438bc81b82:map:211, 400000438bc81b83:map:211, 400003d28484f770:map:211, 400003d288e5e090:map:211]
+     194  Is Control State !=                   neg=0  ignored=0  subj=194 [tb_no_type:2,type_33:192]  vals=[str:plain:194]  samples=["wzControlStateTeamA", "wzControlStateTeamB", "wzControlStateNeutral", "wzControlStateAltTeamA"]
+          extra_fields=[400000438bc81b80:map:194, 400000438bc81b81:map:194, 400000438bc81b82:map:194, 400000438bc81b83:map:194, 400003d28484f770:map:194, 400003d288e5e090:map:194]
+     186  Is Counter &gt;=                      neg=0  ignored=0  subj=186 [tb_no_type:3,type_32:183]  vals=[int:146,str:plain:40]  samples=["4", "1", "3", "8"]
+          extra_fields=[400000438bc81b80:map:186, 400000438bc81b81:map:186, 400000438bc81b82:map:186, 400000438bc81b83:map:186, 400003d28484f770:map:186, 400003d288e5e090:map:186]
+     183  Is Score &lt;=                        neg=0  ignored=0  subj=183 [type_34:183]  vals=[int:154,str:plain:29]  samples=["500", "400", "300", "200"]
+          extra_fields=[400000438bc81b80:map:183, 400000438bc81b81:map:183, 400000438bc81b82:map:183, 400000438bc81b83:map:183, 400003d28484f770:map:183, 400003d288e5e090:map:183]
+     158  Is Counter &lt;=                      neg=0  ignored=0  subj=158 [type_32:158]  vals=[int:154,str:plain:4]  samples=["0", "3", "1", "2"]
+          extra_fields=[400000438bc81b80:map:158, 400000438bc81b81:map:158, 400000438bc81b82:map:158, 400000438bc81b83:map:158, 400003d28484f770:map:158, 400003d288e5e090:map:158]
+     151  Is Counter !=                         neg=0  ignored=0  subj=151 [type_32:151]  vals=[int:109,str:plain:42]  samples=["1", "0", "2", "VS B Time to Obj"]
+          extra_fields=[400000438bc81b80:map:151, 400000438bc81b81:map:151, 400000438bc81b82:map:151, 400000438bc81b83:map:151, 400003d28484f770:map:151, 400003d288e5e090:map:151]
+     136  Is Score !=                           neg=0  ignored=0  subj=136 [type_34:136]  vals=[int:62,str:plain:74]  samples=["0", "TeamB Score1", "6", "TeamA Score1"]
+          extra_fields=[400000438bc81b80:map:136, 400000438bc81b81:map:136, 400000438bc81b82:map:136, 400000438bc81b83:map:136, 400003d28484f770:map:136, 400003d288e5e090:map:136]
+     135  Has Contact                           neg=51  ignored=3  subj=135 [tb_no_type:135]  vals=[str:dotted:135]  samples=["nco.alliance.altuur_zok_adon", "nco.galactic_seasons.season_4.amity", "nco.galactic_seasons.season_2.fen_zeil", "nco.companions_kotet.hexid"]
+          extra_fields=[400000438bc81b80:map:135, 400000438bc81b81:map:135, 400000438bc81b82:map:135, 400000438bc81b83:map:135, 400003d28484f770:map:135, 400003d288e5e090:map:135]
+     113  Is Level                              neg=38  ignored=2  subj=106 [raw_key:0x387ebea0867cb7bf:1,tb_no_type:104,type_3:1]  vals=[bool:2,int:111]  samples=["50", "47", "75", "7"]
+          extra_fields=[400000279756f193:int:2, 400000438bc81b80:map:113, 400000438bc81b81:map:113, 400000438bc81b82:map:113, 400000438bc81b83:map:113, 400003d28484f770:map:113, 400003d288e5e090:map:113]
+     111  Has Ability                           neg=66  ignored=6  subj=100 [raw_key:0x96f1065488f8e405:1,tb_no_type:99]  vals=[<empty>:1,str:abl.*:110]  samples=["abl.alliance.masters_enigma.walk_dont_run", "abl.daily_area.iokath.player_abilities.mounted_turret.imperi", "abl.daily_area.iokath.player_abilities.mounted_turret.republ", "abl.event.pirate_onslaught.pirate.heroic.walker.player_abili"]
+          extra_fields=[400000438bc81b80:map:111, 400000438bc81b81:map:111, 400000438bc81b82:map:111, 400000438bc81b83:map:111, 400003d28484f770:map:111, 400003d288e5e090:map:111]
+     103  &lt;                                  neg=0  ignored=0  subj=103 [type_6:103]  vals=[int:89,str:qst.*:14]  samples=["1", "2", "3", "4"]
+          extra_fields=[400000438bc81b80:map:103, 400000438bc81b81:map:103, 400000438bc81b82:map:103, 400000438bc81b83:map:103, 400003d28484f770:map:103, 400003d288e5e090:map:103]
+      91  &gt;                                  neg=0  ignored=0  subj=91 [type_36:12,type_6:79]  vals=[int:29,str:qst.*:62]  samples=["0", "1", "2", "50"]
+          extra_fields=[400000438bc81b80:map:91, 400000438bc81b81:map:91, 400000438bc81b82:map:91, 400000438bc81b83:map:91, 400003d28484f770:map:91, 400003d288e5e090:map:91]
+      82  Is Morphed                            neg=1  ignored=17  subj=82 [raw_key:0x96f1065488f8e405:2,raw_key:0xaf706974e7fa4485:2,tb_no_type:78]  vals=[bool:82]  samples=["false", "true"]
+          extra_fields=[400000438bc81b80:map:82, 400000438bc81b81:map:82, 400000438bc81b82:map:82, 400000438bc81b83:map:82, 400003d28484f770:map:82, 400003d288e5e090:map:82]
+      79  Has Active Companion Character        neg=0  ignored=2  subj=79 [raw_key:0x387ebea0867cb7bf:1,tb_no_type:78]  vals=[bool:79]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:79, 400000438bc81b81:map:79, 400000438bc81b82:map:79, 400000438bc81b83:map:79, 400003d28484f770:map:79, 400003d288e5e090:map:79]
+      77  Is Game State &gt;=                   neg=0  ignored=2  subj=77 [type_31:77]  vals=[int:77]  samples=["1", "101", "103", "3"]
+          extra_fields=[400000438bc81b80:map:77, 400000438bc81b81:map:77, 400000438bc81b82:map:77, 400000438bc81b83:map:77, 400003d28484f770:map:77, 400003d288e5e090:map:77]
+      72  Is Game State &lt;=                   neg=0  ignored=2  subj=72 [type_31:72]  vals=[float:1,int:71]  samples=["100", "8", "8.", "108"]
+          extra_fields=[400000438bc81b80:map:72, 400000438bc81b81:map:72, 400000438bc81b82:map:72, 400000438bc81b83:map:72, 400003d28484f770:map:72, 400003d288e5e090:map:72]
+      71  Is Gender                             neg=0  ignored=0  subj=71 [tb_no_type:71]  vals=[str:itm.*:1,str:plain:70]  samples=["female", "male", "itm.cash_drop"]
+          extra_fields=[400000438bc81b80:map:71, 400000438bc81b81:map:71, 400000438bc81b82:map:71, 400000438bc81b83:map:71, 400003d28484f770:map:71, 400003d288e5e090:map:71]
+      69  Is Match Type ==                      neg=0  ignored=0  subj=69 [type_31:69]  vals=[int:69]  samples=["1", "2", "0"]
+          extra_fields=[400000438bc81b80:map:69, 400000438bc81b81:map:69, 400000438bc81b82:map:69, 400000438bc81b83:map:69, 400003d28484f770:map:69, 400003d288e5e090:map:69]
+      66  Is Event Active                       neg=14  ignored=0  subj=66 [tb_no_type:66]  vals=[str:plain:66]  samples=["Ziost_4", "Ziost", "Rakghoul_Alderaan", "Rakghoul_Corellia"]
+          extra_fields=[400000438bc81b80:map:66, 400000438bc81b81:map:66, 400000438bc81b82:map:66, 400000438bc81b83:map:66, 400003d28484f770:map:66, 400003d288e5e090:map:66]
+      57  Is In Conversation                    neg=0  ignored=1  subj=38 [raw_key:0x96f1065488f8e405:1,tb_no_type:35,type_3:2]  vals=[bool:57]  samples=["false", "true"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:57, 400000438bc81b81:map:57, 400000438bc81b82:map:57, 400000438bc81b83:map:57, 400003d28484f770:map:57, 400003d288e5e090:map:57]
+      55  Is Not Enemy                          neg=0  ignored=0  subj=55 [tb_no_type:52,type_3:3]  vals=[bool:2,str:plain:53]  samples=["INSTIGATOR", "PHASE OWNER", "True", "is_not_enemy"]
+          extra_fields=[400000438bc81b80:map:55, 400000438bc81b81:map:55, 400000438bc81b82:map:55, 400000438bc81b83:map:55, 400003d28484f770:map:55, 400003d288e5e090:map:55]
+      44  Is Grouped                            neg=4  ignored=0  subj=44 [tb_no_type:44]  vals=[bool:44]  samples=["false", "true"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:44, 400000438bc81b81:map:44, 400000438bc81b82:map:44, 400000438bc81b83:map:44, 400003d28484f770:map:44, 400003d288e5e090:map:44]
+      42  &lt;=                                 neg=0  ignored=1  subj=42 [type_6:42]  vals=[int:34,str:qst.*:8]  samples=["0", "1", "3", "50"]
+          extra_fields=[400000438bc81b80:map:42, 400000438bc81b81:map:42, 400000438bc81b82:map:42, 400000438bc81b83:map:42, 400003d28484f770:map:42, 400003d288e5e090:map:42]
+      31  Is Body Type                          neg=0  ignored=0  subj=31 [tb_no_type:31]  vals=[str:plain:31]  samples=["Agile", "Fat", "Athletic", "Strong"]
+          extra_fields=[400000438bc81b80:map:31, 400000438bc81b81:map:31, 400000438bc81b82:map:31, 400000438bc81b83:map:31, 400003d28484f770:map:31, 400003d288e5e090:map:31]
+      30  Is Attack Wave                        neg=0  ignored=0  subj=26 [type_3:26]  vals=[int:30]  samples=["4", "3", "2", "1"]
+          extra_fields=[400000438bc81b80:map:30, 400000438bc81b81:map:30, 400000438bc81b82:map:30, 400000438bc81b83:map:30, 400003d28484f770:map:30, 400003d288e5e090:map:30]
+      26  Is Match Type !=                      neg=0  ignored=0  subj=26 [type_31:26]  vals=[int:26]  samples=["1", "2", "0"]
+          extra_fields=[400000438bc81b80:map:26, 400000438bc81b81:map:26, 400000438bc81b82:map:26, 400000438bc81b83:map:26, 400003d28484f770:map:26, 400003d288e5e090:map:26]
+      21  Is Enemy                              neg=0  ignored=0  subj=21 [tb_no_type:16,type_3:5]  vals=[bool:1,str:plain:20]  samples=["INSTIGATOR", "PHASE OWNER", "OBJECT SELF", "is_enemy"]
+          extra_fields=[400000438bc81b80:map:21, 400000438bc81b81:map:21, 400000438bc81b82:map:21, 400000438bc81b83:map:21, 400003d28484f770:map:21, 400003d288e5e090:map:21]
+      16  Is Raid Event Active                  neg=7  ignored=0  subj=16 [tb_no_type:16]  vals=[str:plain:16]  samples=["Disciples", "lord_kanoth", "HoldingPens", "Aivelesne"]
+          extra_fields=[400000438bc81b80:map:16, 400000438bc81b81:map:16, 400000438bc81b82:map:16, 400000438bc81b83:map:16, 400003d28484f770:map:16, 400003d288e5e090:map:16]
+      15  Has Stronghold Key                    neg=0  ignored=0  subj=15 [tb_no_type:15]  vals=[str:plain:15]  samples=["aptAccessGold"]
+          extra_fields=[400000438bc81b80:map:15, 400000438bc81b81:map:15, 400000438bc81b82:map:15, 400000438bc81b83:map:15, 400003d28484f770:map:15, 400003d288e5e090:map:15]
+      14  Is Dark                               neg=0  ignored=2  subj=13 [raw_key:0x96f1065488f8e405:2,tb_no_type:11]  vals=[bool:14]  samples=["true", "false"]
+          extra_fields=[400000438bc81b80:map:14, 400000438bc81b81:map:14, 400000438bc81b82:map:14, 400000438bc81b83:map:14, 400003d28484f770:map:14, 400003d288e5e090:map:14]
+       7  Has Item Equipped                     neg=0  ignored=0  subj=7 [tb_no_type:7]  vals=[bool:1,str:itm.*:6]  samples=["itm.location.hutta.class.spy.economies_of_scale.guard_disgui", "itm.qtr.1x4.endgame.custom.09x2.moddable_dread_guard_mask", "itm.test.qa.jkoch.he2.test_quests.has_item.equipped", "itm.cash_drop"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:7, 400000438bc81b81:map:7, 400000438bc81b82:map:7, 400000438bc81b83:map:7, 400003d28484f770:map:7, 400003d288e5e090:map:7]
+       7  Is Light                              neg=0  ignored=0  subj=7 [tb_no_type:7]  vals=[bool:7]  samples=["false", "true", "True"]
+          extra_fields=[400000438bc81b80:map:7, 400000438bc81b81:map:7, 400000438bc81b82:map:7, 400000438bc81b83:map:7, 400003d28484f770:map:7, 400003d288e5e090:map:7]
+       5  Is Current Faction                    neg=0  ignored=0  subj=5 [tb_no_type:5]  vals=[str:plain:5]  samples=["empire", "republic"]
+          extra_fields=[400000438bc81b80:map:5, 400000438bc81b81:map:5, 400000438bc81b82:map:5, 400000438bc81b83:map:5, 400003d28484f770:map:5, 400003d288e5e090:map:5]
+       4  Is Alien                              neg=0  ignored=0  subj=4 [tb_no_type:4]  vals=[bool:4]  samples=["false", "True", "true"]
+          extra_fields=[400000279756f193:int:1, 400000438bc81b80:map:4, 400000438bc81b81:map:4, 400000438bc81b82:map:4, 400000438bc81b83:map:4, 400003d28484f770:map:4, 400003d288e5e090:map:4]
+       2  Is Match Type                         neg=0  ignored=0  subj=2 [type_31:2]  vals=[str:plain:2]  samples=["SoloRanked"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Is Match Type Ranked                  neg=0  ignored=0  subj=2 [type_31:2]  vals=[bool:2]  samples=["False", "True"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       2  Is Warzone Timer &gt;                 neg=0  ignored=0  subj=2 [type_37:2]  vals=[int:2]  samples=["999", "0"]
+          extra_fields=[400000438bc81b80:map:2, 400000438bc81b81:map:2, 400000438bc81b82:map:2, 400000438bc81b83:map:2, 400003d28484f770:map:2, 400003d288e5e090:map:2]
+       1  Is Waiting For Owner                  neg=0  ignored=0  subj=1 [type_3:1]  vals=[bool:1]  samples=["true"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
+       1  Is Warzone Timer &lt;                 neg=0  ignored=0  subj=1 [type_37:1]  vals=[int:1]  samples=["5"]
+          extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]

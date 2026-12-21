@@ -86,6 +86,8 @@ pub(crate) struct AreaNpcPatrols(pub(crate) Vec<swtor_world::patrols::NpcPatrolR
 /// Per-entity patrol state for friendly/neutral `AreaNpc` entities without a `sim::Unit`.
 #[derive(Component)]
 pub(crate) struct NpcPatrol {
+    pub(crate) spawner_fqn: String,
+    pub(crate) path_fqn: String,
     pub(crate) waypoints: Vec<swtor_world::patrols::PatrolWaypoint>,
     pub(crate) style: fmt_swtor::gom::known::PathTraversalStyle,
     pub(crate) speed_mps: f32,
@@ -93,10 +95,19 @@ pub(crate) struct NpcPatrol {
     pub(crate) index: usize,
     pub(crate) dir: i8,
     pub(crate) pause_remaining: f32,
+    pub(crate) paused: bool,
     pub(crate) finished: bool,
     pub(crate) motion: viewer::collision::Motion,
     pub(crate) stuck_secs: f32,
     pub(crate) rng_state: u32,
+    /// Lazily resolved per-waypoint Hydra script FQNs (from `PatrolPathRecord`).
+    pub(crate) waypoint_scripts: Option<Vec<Option<String>>>,
+    /// Waypoint Hydra script waiting to fire `On Depart` once the pause finishes.
+    pub(crate) pending_depart_script: Option<String>,
+    /// Elapsed wait time at a paused waypoint for `On Owner Arrive` / `On Owner Overdue`.
+    pub(crate) owner_wait_secs: f32,
+    pub(crate) owner_arrived: bool,
+    pub(crate) owner_overdue_fired: bool,
 }
 
 impl NpcPatrol {
@@ -123,6 +134,8 @@ impl NpcPatrol {
         };
         let seed = ((start_pos[0].to_bits() ^ start_pos[2].to_bits()) | 1) as u32;
         Self {
+            spawner_fqn: route.spawner_fqn.clone(),
+            path_fqn: route.path_fqn.clone(),
             waypoints: route.waypoints.clone(),
             style: route.style,
             speed_mps,
@@ -130,6 +143,7 @@ impl NpcPatrol {
             index,
             dir,
             pause_remaining: 0.0,
+            paused: false,
             finished: len < 2,
             motion: viewer::collision::Motion {
                 feet: bevy_to_area(Vec3::from(start_pos)),
@@ -137,6 +151,47 @@ impl NpcPatrol {
             },
             stuck_secs: 0.0,
             rng_state: seed,
+            waypoint_scripts: None,
+            pending_depart_script: None,
+            owner_wait_secs: 0.0,
+            owner_arrived: false,
+            owner_overdue_fired: false,
+        }
+    }
+
+    pub(crate) fn single_destination(
+        spawner_fqn: String,
+        start_pos: [f32; 3],
+        dest: [f32; 3],
+        walking: bool,
+    ) -> Self {
+        Self {
+            spawner_fqn,
+            path_fqn: String::new(),
+            waypoints: vec![swtor_world::patrols::PatrolWaypoint {
+                position: dest,
+                rotation: [0.0, 0.0, 0.0],
+                pause_secs: 0.0,
+            }],
+            style: fmt_swtor::gom::known::PathTraversalStyle::Forward,
+            speed_mps: if walking { 2.0 } else { 5.5 },
+            walking,
+            index: 0,
+            dir: 1,
+            pause_remaining: 0.0,
+            paused: false,
+            finished: false,
+            motion: viewer::collision::Motion {
+                feet: bevy_to_area(Vec3::from(start_pos)),
+                ..Default::default()
+            },
+            stuck_secs: 0.0,
+            rng_state: 1,
+            waypoint_scripts: Some(vec![None]),
+            pending_depart_script: None,
+            owner_wait_secs: 0.0,
+            owner_arrived: false,
+            owner_overdue_fired: false,
         }
     }
 
@@ -206,11 +261,50 @@ pub(crate) fn attach_npc_patrol(
     }
 }
 
-/// Steps friendly and neutral patrolling NPCs along their resolved routes.
+/// Resolves per-waypoint Hydra script FQNs for `path_fqn` from its `pth.*` record.
+fn resolve_patrol_waypoint_scripts(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    path_fqn: &str,
+    waypoint_count: usize,
+) -> Vec<Option<String>> {
+    if path_fqn.is_empty() || waypoint_count == 0 {
+        return vec![None; waypoint_count];
+    }
+    let Ok(fields) = catalog.fields_by_name(install, path_fqn) else {
+        return vec![None; waypoint_count];
+    };
+    let rec = fmt_swtor::gom::known::PatrolPathRecord::from_fields(&fields);
+    let mut out = vec![None; waypoint_count];
+    for (idx, pt) in rec.points.iter().enumerate() {
+        if idx >= waypoint_count {
+            break;
+        }
+        if let Some(hyd_id) = pt.hydra_id
+            && hyd_id != 0
+        {
+            out[idx] = catalog.name_by_id(install, hyd_id).or_else(|| {
+                catalog
+                    .fields_and_name_by_id(install, hyd_id)
+                    .ok()
+                    .map(|(n, _)| n)
+            });
+        }
+    }
+    out
+}
+
+/// Steps friendly and neutral patrolling NPCs along their resolved routes,
+/// firing Hydra patrol events (`On Arrive Instant`, `On Arrive`, `On Depart`,
+/// `On Owner Arrive`, `On Owner Overdue`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_npc_patrols(
     time: Res<Time>,
     game: Res<Game>,
     mut walk: Option<ResMut<Walk>>,
+    area_play: Option<Res<AreaPlay>>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
     camera: Query<&Transform, (With<MainCamera>, Without<NpcPatrol>)>,
     mut npcs: Query<
         (
@@ -225,6 +319,8 @@ pub(crate) fn step_npc_patrols(
 ) {
     const ACTIVE_RADIUS_SQ: f32 = 120.0 * 120.0;
     const AVOID_RADIUS: f32 = 1.6;
+    const OWNER_ARRIVE_RADIUS: f32 = 12.0;
+    const OWNER_OVERDUE_SECS: f32 = 20.0;
     let dt = time.delta_secs().clamp(0.0, 0.1);
     if dt <= 0.0 {
         return;
@@ -238,6 +334,7 @@ pub(crate) fn step_npc_patrols(
     let Some(walk) = walk.as_deref_mut() else {
         return;
     };
+    let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     let origin = if !walk.collision.is_empty() {
         area_to_bevy(walk.motion.feet)
     } else if let Ok(cam) = camera.single() {
@@ -259,9 +356,21 @@ pub(crate) fn step_npc_patrols(
     } = walk;
 
     for (entity, mut patrol, mut transform, mut loco) in &mut npcs {
-        if patrol.finished || patrol.waypoints.is_empty() {
+        if patrol.finished || patrol.paused || patrol.waypoints.is_empty() {
             loco.moving = false;
             continue;
+        }
+        if patrol.waypoint_scripts.is_none()
+            && let (Some(install), Some(catalog)) =
+                (shared_install.as_deref(), shared_catalog.as_deref())
+        {
+            let scripts = resolve_patrol_waypoint_scripts(
+                &install.0,
+                &catalog.0,
+                &patrol.path_fqn,
+                patrol.waypoints.len(),
+            );
+            patrol.waypoint_scripts = Some(scripts);
         }
         let current_pos = area_to_bevy(patrol.motion.feet);
         if current_pos.distance_squared(origin) > ACTIVE_RADIUS_SQ {
@@ -270,11 +379,58 @@ pub(crate) fn step_npc_patrols(
         }
         if patrol.pause_remaining > 0.0 {
             patrol.pause_remaining = (patrol.pause_remaining - dt).max(0.0);
+            patrol.owner_wait_secs += dt;
+            if let Some(script) = patrol.pending_depart_script.clone() {
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(patrol.path_fqn.clone()),
+                    instigator: Some(patrol.spawner_fqn.clone()),
+                    phase_owner: Some("player".to_string()),
+                    source_entity: Some(entity),
+                    self_pos: Some(current_pos.to_array()),
+                    ..Default::default()
+                };
+                if !patrol.owner_arrived && current_pos.distance(origin) <= OWNER_ARRIVE_RADIUS {
+                    patrol.owner_arrived = true;
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Owner Arrive",
+                        area_id,
+                        false,
+                        ctx.clone(),
+                    );
+                } else if !patrol.owner_arrived
+                    && !patrol.owner_overdue_fired
+                    && patrol.owner_wait_secs >= OWNER_OVERDUE_SECS
+                {
+                    patrol.owner_overdue_fired = true;
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        "On Owner Overdue",
+                        area_id,
+                        false,
+                        ctx,
+                    );
+                }
+            }
+            if patrol.pause_remaining <= 0.0
+                && let Some(script) = patrol.pending_depart_script.take()
+            {
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(patrol.path_fqn.clone()),
+                    instigator: Some(patrol.spawner_fqn.clone()),
+                    phase_owner: Some("player".to_string()),
+                    source_entity: Some(entity),
+                    self_pos: Some(current_pos.to_array()),
+                    ..Default::default()
+                };
+                crate::hydra_runner::enqueue_event(&script, "On Depart", area_id, false, ctx);
+            }
             loco.moving = false;
             continue;
         }
 
-        let wp = &patrol.waypoints[patrol.index];
+        let wp_idx = patrol.index;
+        let wp = &patrol.waypoints[wp_idx];
         let goal = Vec3::from(wp.position);
         let to_goal = Vec3::new(goal.x - current_pos.x, 0.0, goal.z - current_pos.z);
         let dist = to_goal.length();
@@ -284,7 +440,46 @@ pub(crate) fn step_npc_patrols(
         });
         let arrive_dist = if goal_occupied { 1.4 } else { 0.8 };
         if dist <= arrive_dist {
-            patrol.pause_remaining = wp.pause_secs;
+            let pause_secs = wp.pause_secs;
+            let wp_script = patrol
+                .waypoint_scripts
+                .as_ref()
+                .and_then(|s| s.get(wp_idx))
+                .and_then(|s| s.clone());
+            if let Some(ref script) = wp_script {
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(patrol.path_fqn.clone()),
+                    instigator: Some(patrol.spawner_fqn.clone()),
+                    phase_owner: Some("player".to_string()),
+                    source_entity: Some(entity),
+                    self_pos: Some(current_pos.to_array()),
+                    ..Default::default()
+                };
+                // Spec §4.2: `On Arrive Instant` fires first, then `On Arrive`.
+                crate::hydra_runner::enqueue_event(
+                    script,
+                    "On Arrive Instant",
+                    area_id,
+                    false,
+                    ctx.clone(),
+                );
+                crate::hydra_runner::enqueue_event(
+                    script,
+                    "On Arrive",
+                    area_id,
+                    false,
+                    ctx.clone(),
+                );
+                if pause_secs <= 0.0 {
+                    crate::hydra_runner::enqueue_event(script, "On Depart", area_id, false, ctx);
+                } else {
+                    patrol.pending_depart_script = Some(script.clone());
+                }
+            }
+            patrol.pause_remaining = pause_secs;
+            patrol.owner_wait_secs = 0.0;
+            patrol.owner_arrived = false;
+            patrol.owner_overdue_fired = false;
             patrol.stuck_secs = 0.0;
             patrol.advance();
             loco.moving = false;
@@ -347,6 +542,296 @@ pub(crate) fn step_npc_patrols(
         transform.rotation = transform.rotation.slerp(target_rot, turn_k);
         loco.moving = moved_xz > 0.005;
         loco.walking = patrol.walking;
+    }
+}
+
+fn actor_matches_name(candidate: &str, needle: &str) -> bool {
+    if candidate.is_empty() || needle.is_empty() {
+        return false;
+    }
+    candidate.eq_ignore_ascii_case(needle)
+        || candidate
+            .rsplit('.')
+            .next()
+            .is_some_and(|t| t.eq_ignore_ascii_case(needle))
+        || needle
+            .rsplit('.')
+            .next()
+            .is_some_and(|t| candidate.eq_ignore_ascii_case(t))
+}
+
+fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
+    let key = dest.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if key == "player" || key == "instigator" || key == "phase owner" {
+        return game
+            .world
+            .unit(viewer::PLAYER)
+            .map(|u| to_bevy(u.position).to_array());
+    }
+    if let Ok(markers) = crate::hydra_runner::markers().lock()
+        && let Some(m) = markers.get(&key)
+    {
+        return Some(m.at);
+    }
+    if let Some(npc) = game
+        .npcs
+        .iter()
+        .find(|n| actor_matches_name(&n.record, dest) || actor_matches_name(&n.name, dest))
+    {
+        return Some(to_bevy(npc.position).to_array());
+    }
+    if let Some(item) = game
+        .interactables
+        .iter()
+        .find(|i| actor_matches_name(&i.record, dest) || actor_matches_name(&i.name, dest))
+    {
+        return Some(item.position);
+    }
+    None
+}
+
+/// Drains Hydra [`crate::hydra_runner::MovementCommand`] and
+/// [`crate::hydra_runner::VisibilityCommand`] queues into live NPC patrols,
+/// actor transforms, and entity visibility.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn consume_hydra_movement_and_visibility(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    area_patrols: Option<Res<AreaNpcPatrols>>,
+    mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
+    mut skinned: Query<
+        (
+            Entity,
+            &viewer_bodies::SkinnedBody,
+            &mut Transform,
+            &mut Visibility,
+            Option<&Name>,
+        ),
+        Without<NpcPatrol>,
+    >,
+    mut named_entities: Query<
+        (&Name, &mut Visibility),
+        (Without<viewer_bodies::SkinnedBody>, Without<NpcPatrol>),
+    >,
+) {
+    use crate::hydra_runner::{MovementCommand, VisibilityCommand};
+
+    for cmd in crate::hydra_runner::take_movement_commands() {
+        let is_walk_to = matches!(&cmd, MovementCommand::WalkTo { .. });
+        match cmd {
+            MovementCommand::WalkTo { target, dest }
+            | MovementCommand::RunTo { target, dest } => {
+                let walking = is_walk_to;
+                let Some(dest_pos) = resolve_world_dest(&game, &dest) else {
+                    info!("hydra_move: unresolved destination '{dest}' for {target:?}");
+                    continue;
+                };
+                let needle = target.as_deref().unwrap_or("");
+                let mut applied = false;
+                for (_, mut patrol, tf) in &mut patrols {
+                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                        *patrol = NpcPatrol::single_destination(
+                            patrol.spawner_fqn.clone(),
+                            tf.translation.to_array(),
+                            dest_pos,
+                            walking,
+                        );
+                        applied = true;
+                    }
+                }
+                if !applied {
+                    for (entity, _body, tf, _, name) in &skinned {
+                        let label = name.map(|n| n.as_str()).unwrap_or("");
+                        let matches = needle.is_empty() || actor_matches_name(label, needle);
+                        if matches {
+                            commands.entity(entity).insert((
+                                NpcPatrol::single_destination(
+                                    label.to_string(),
+                                    tf.translation.to_array(),
+                                    dest_pos,
+                                    walking,
+                                ),
+                                viewer_bodies::NpcLocomotion::default(),
+                            ));
+                            applied = true;
+                        }
+                    }
+                }
+                if !applied {
+                    info!("hydra_move: no entity matched target '{needle}' for move to '{dest}'");
+                }
+            }
+            MovementCommand::SetFacing { target, facing } => {
+                if facing.trim().eq_ignore_ascii_case("current") {
+                    continue;
+                }
+                let Some(face_pos) = resolve_world_dest(&game, &facing) else {
+                    continue;
+                };
+                let needle = target.as_deref().unwrap_or("");
+                if needle.is_empty() || needle.eq_ignore_ascii_case("player") {
+                    if let Some(me) = game.world.unit(viewer::PLAYER) {
+                        let p = to_bevy(me.position);
+                        let dx = face_pos[0] - p.x;
+                        let dz = face_pos[2] - p.z;
+                        if dx * dx + dz * dz > 1e-4 {
+                            let yaw = dx.atan2(-dz).rem_euclid(std::f32::consts::TAU);
+                            game.facing = yaw;
+                            game.body_yaw = yaw;
+                        }
+                    }
+                } else {
+                    for (_, patrol, mut tf) in &mut patrols {
+                        if actor_matches_name(&patrol.spawner_fqn, needle) {
+                            let dx = face_pos[0] - tf.translation.x;
+                            let dz = face_pos[2] - tf.translation.z;
+                            if dx * dx + dz * dz > 1e-4 {
+                                tf.rotation = Quat::from_rotation_y(dx.atan2(dz));
+                            }
+                        }
+                    }
+                    for (_, _body, mut tf, _, name) in &mut skinned {
+                        if name.is_some_and(|n| actor_matches_name(n.as_str(), needle)) {
+                            let dx = face_pos[0] - tf.translation.x;
+                            let dz = face_pos[2] - tf.translation.z;
+                            if dx * dx + dz * dz > 1e-4 {
+                                tf.rotation = Quat::from_rotation_y(dx.atan2(dz));
+                            }
+                        }
+                    }
+                }
+            }
+            MovementCommand::UseWalkPath { target, path } => {
+                let Some(route) = area_patrols.as_deref().and_then(|ap| {
+                    ap.0.iter()
+                        .find(|r| actor_matches_name(&r.path_fqn, &path))
+                        .cloned()
+                }) else {
+                    info!("hydra_move: Use Walk Path '{path}' not found in current area");
+                    continue;
+                };
+                let needle = target.as_deref().unwrap_or("");
+                let mut applied = false;
+                for (_, mut patrol, tf) in &mut patrols {
+                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                        *patrol = NpcPatrol::from_route(&route, tf.translation.to_array());
+                        applied = true;
+                    }
+                }
+                if !applied {
+                    for (entity, _body, tf, _, name) in &skinned {
+                        if needle.is_empty()
+                            || name.is_some_and(|n| actor_matches_name(n.as_str(), needle))
+                        {
+                            commands.entity(entity).insert((
+                                NpcPatrol::from_route(&route, tf.translation.to_array()),
+                                viewer_bodies::NpcLocomotion::default(),
+                            ));
+                        }
+                    }
+                }
+            }
+            MovementCommand::PauseWalkPath { target } => {
+                let needle = target.as_deref().unwrap_or("");
+                for (_, mut patrol, _) in &mut patrols {
+                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                        patrol.paused = true;
+                    }
+                }
+            }
+            MovementCommand::ResumeWalkPath { target } => {
+                let needle = target.as_deref().unwrap_or("");
+                for (_, mut patrol, _) in &mut patrols {
+                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                        patrol.paused = false;
+                    }
+                }
+            }
+            MovementCommand::ClearWalkPath { target } => {
+                let needle = target.as_deref().unwrap_or("");
+                for (_, mut patrol, _) in &mut patrols {
+                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                        patrol.waypoints.clear();
+                        patrol.finished = true;
+                        patrol.paused = false;
+                        patrol.pending_depart_script = None;
+                    }
+                }
+            }
+            MovementCommand::UseMovePoint { target, point } => {
+                if let Some(dest_pos) = resolve_world_dest(&game, &point) {
+                    let needle = target.as_deref().unwrap_or("");
+                    for (_, mut patrol, tf) in &mut patrols {
+                        if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                            *patrol = NpcPatrol::single_destination(
+                                patrol.spawner_fqn.clone(),
+                                tf.translation.to_array(),
+                                dest_pos,
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for cmd in crate::hydra_runner::take_visibility_commands() {
+        match cmd {
+            VisibilityCommand::SetVisible { target, visible } => {
+                let vis = if visible {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                for npc in &mut game.npcs {
+                    if actor_matches_name(&npc.record, &target)
+                        || actor_matches_name(&npc.name, &target)
+                    {
+                        npc.phased_out = !visible;
+                    }
+                }
+                for (_, _body, _, mut v, name) in &mut skinned {
+                    if name.is_some_and(|n| actor_matches_name(n.as_str(), &target)) {
+                        *v = vis;
+                    }
+                }
+                for (name, mut v) in &mut named_entities {
+                    if actor_matches_name(name.as_str(), &target) {
+                        *v = vis;
+                    }
+                }
+            }
+            VisibilityCommand::SetDynPieceVisible {
+                target,
+                piece,
+                visible,
+            } => {
+                let vis = if visible {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                let mut matched = 0usize;
+                for (name, mut v) in &mut named_entities {
+                    let s = name.as_str();
+                    if actor_matches_name(s, &piece)
+                        || (actor_matches_name(s, &target)
+                            && s.to_ascii_lowercase()
+                                .contains(&piece.to_ascii_lowercase()))
+                    {
+                        *v = vis;
+                        matched += 1;
+                    }
+                }
+                info!(
+                    "hydra_vis: dyn piece {target}.{piece} visible={visible} ({matched} entity(ies))"
+                );
+            }
+        }
     }
 }
 
