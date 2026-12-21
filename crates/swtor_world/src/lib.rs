@@ -24,6 +24,7 @@ pub mod combat;
 pub mod combat_audio;
 pub mod companions;
 pub mod conditions;
+pub mod crafting;
 pub mod creator;
 pub mod cutscene;
 pub mod designer_catalog;
