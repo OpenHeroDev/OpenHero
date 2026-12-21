@@ -161,6 +161,8 @@ pub struct Game {
     /// the cap, or before the tables are read).
     pub player_xp: u32,
     pub player_xp_needed: u32,
+    pub player_rested_xp: u32,
+    pub player_is_resting: bool,
     /// The saved character whose level and experience these are, once read
     /// from their file: only then are they written back to it.
     pub progress_toon: Option<u32>,

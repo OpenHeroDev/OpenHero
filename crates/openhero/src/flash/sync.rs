@@ -87,6 +87,8 @@ pub(super) fn send(
         if overlay.player_level != level
             || overlay.player_xp != g.player_xp
             || overlay.player_xp_needed != g.player_xp_needed
+            || overlay.player_rested_xp != g.player_rested_xp
+            || overlay.player_is_resting != g.player_is_resting
         {
             if overlay.player_level != level {
                 overlay
@@ -104,9 +106,21 @@ pub(super) fn send(
             overlay
                 .thread
                 .invoke_function("setPlayerXp", vec![Value::Number(f64::from(g.player_xp))]);
+            overlay.thread.invoke_function(
+                "setPlayerRestXp",
+                vec![Value::Number(f64::from(g.player_rested_xp))],
+            );
+            if overlay.player_is_resting != g.player_is_resting {
+                overlay.thread.invoke_function(
+                    "setPlayerIsResting",
+                    vec![Value::Bool(g.player_is_resting)],
+                );
+            }
             overlay.player_level = level;
             overlay.player_xp = g.player_xp;
             overlay.player_xp_needed = g.player_xp_needed;
+            overlay.player_rested_xp = g.player_rested_xp;
+            overlay.player_is_resting = g.player_is_resting;
         }
     }
     if *feed == overlay.sent {
@@ -154,7 +168,14 @@ pub(super) fn send(
                 "setPlayerXpNeeded",
                 vec![Value::Number(f64::from(overlay.player_xp_needed))],
             );
-            thread.invoke_function("setPlayerRestXp", vec![Value::Number(0.0)]);
+            thread.invoke_function(
+                "setPlayerRestXp",
+                vec![Value::Number(f64::from(overlay.player_rested_xp))],
+            );
+            thread.invoke_function(
+                "setPlayerIsResting",
+                vec![Value::Bool(overlay.player_is_resting)],
+            );
         }
     }
     let target_id = |u: &Unit| {
