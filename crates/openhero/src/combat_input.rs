@@ -76,7 +76,7 @@ pub(crate) fn read_input(
     // takes every key: none of them is a keybind until Enter/Escape end it.
     #[cfg(feature = "flash_hud")]
     let (typing, charselect_active) = (
-        overlay.as_ref().is_some_and(|o| o.thread.text_focused()),
+        overlay.as_ref().is_some_and(|o| o.typing()),
         charselect::active(),
     );
     #[cfg(not(feature = "flash_hud"))]

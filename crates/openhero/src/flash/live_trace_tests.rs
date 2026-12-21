@@ -1566,3 +1566,248 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
         crate::story::set_flash_hud_active(prev_hud);
     }
 }
+
+/// Five real wardrobe looks, from the click in the window to the body the
+/// engine spawns: a chest in its own colours, one with a palette and a mixed
+/// colour, an item that looks different per class, a helmet shown and
+/// hidden, and a lightsaber over an equipped one.
+#[test]
+fn trace_live_wardrobe_looks_reach_the_body() {
+    use super::outfitter::{Outfits, Tint};
+    use super::wardrobe_ui::stamp_of;
+    use bevy::prelude::*;
+    use std::collections::{HashMap, HashSet};
+    use swtor_world::wardrobe::Style;
+
+    let Some(root) = tor_vfs::Install::find() else {
+        eprintln!("skipping live wardrobe trace: no SWTOR install found");
+        return;
+    };
+    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+    let styles = super::wardrobe::read_styles(&install);
+    let all = &styles.wardrobe.styles;
+    worn_look::install_filter();
+
+    let origin = inventory_ui::origin();
+    let class = worn_look::class_id(&install, &catalog, origin);
+    assert!(class.is_some(), "class.pc.{origin}");
+
+    let mut app = World::new();
+    let mut game = crate::config::new_game(false);
+    let mut meshes = Assets::<Mesh>::default();
+    let mut materials = Assets::<StandardMaterial>::default();
+    let mut images = Assets::<Image>::default();
+    let mut sets = HashMap::new();
+    let mut clip_names = None;
+    let mut library = viewer::materials::Library::with_budget(1 << 30);
+
+    let mut inventory = inventory_ui::PlayerInventory::default();
+    let starter = swtor_world::arsenal::starter_weapon_record(origin);
+    inventory.equipped[6] = Some(flash_hud::panels::ItemEntry {
+        id: 1,
+        name: "Training Lightsaber".into(),
+        equip_slot: Some(7),
+        ..Default::default()
+    });
+    inventory.item_records.insert(1, starter.to_string());
+
+    // Dresses the player in what `outfits` shows, through the player filters,
+    // and answers its look, its materials with their mean colours, and the
+    // weapons the log names.
+    type Dressed = (
+        fmt_swtor::appearance::Appearance,
+        HashMap<AssetId<StandardMaterial>, Option<[u32; 3]>>,
+        Vec<String>,
+    );
+    let mut dress = |what: &str,
+                     outfits: &Outfits,
+                     inventory: &inventory_ui::PlayerInventory|
+     -> Dressed {
+        worn_look::set_worn(worn_look::Worn {
+            key: inventory_ui::seed_key(),
+            parts: outfits.worn(inventory),
+            styled: outfits.styled(),
+            colours: outfits.shown_colours(),
+            hide_helmet: inventory.hide_helmet,
+        });
+        let name = viewer_bodies::DEFAULT_PLAYER_MODEL;
+        let look = viewer_bodies::player_appearance(&install, &catalog, name).unwrap();
+        let log = game.log.len();
+        let started = std::time::Instant::now();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let body = viewer_bodies::dress_player(
+            &mut Commands::new(&mut queue, &app),
+            &mut game,
+            &install,
+            &catalog,
+            &mut sets,
+            &mut clip_names,
+            &mut library,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+            name,
+        )
+        .unwrap_or_else(|| panic!("{what}: no body"));
+        let took = started.elapsed().as_millis();
+        queue.apply(&mut app);
+        let mut worn = HashMap::new();
+        let mut todo = vec![body];
+        while let Some(at) = todo.pop() {
+            if let Some(children) = app.get::<Children>(at) {
+                todo.extend(children.iter());
+            }
+            let Some(material) = app.get::<MeshMaterial3d<StandardMaterial>>(at) else {
+                continue;
+            };
+            assert!(app.get::<Mesh3d>(at).is_some_and(|m| meshes.contains(&m.0)));
+            let made = materials.get(&material.0).expect("the material exists");
+            let mean = made
+                .base_color_texture
+                .as_ref()
+                .and_then(|t| images.get(t)?.data.as_ref())
+                .map(|data| {
+                    let mut sum = [0u64; 3];
+                    for px in data.chunks_exact(4) {
+                        for c in 0..3 {
+                            sum[c] += u64::from(px[c]);
+                        }
+                    }
+                    sum.map(|s| (s / (data.len() as u64 / 4).max(1)) as u32)
+                });
+            worn.insert(material.0.id(), mean);
+        }
+        assert!(!worn.is_empty(), "{what}: nothing drawn");
+        let weapons = game.log[log..]
+            .iter()
+            .filter(|l| l.contains(" weapon "))
+            .cloned()
+            .collect();
+        println!("{what}: dressed in {took} ms, {} materials", worn.len());
+        (look, worn, weapons)
+    };
+    let changed = |a: &Dressed, b: &Dressed| -> Vec<Option<[u32; 3]>> {
+        let had: HashSet<_> = a.1.keys().collect();
+        b.1.iter().filter(|(id, _)| !had.contains(id)).map(|(_, mean)| *mean).collect()
+    };
+    let pick = |slot: usize, suits: &dyn Fn(&Style) -> bool| -> &Style {
+        all.iter()
+            .filter(|s| s.fits(slot) && s.source_for(class).is_some() && suits(s))
+            .nth(40)
+            .or_else(|| all.iter().find(|s| s.fits(slot) && s.source_for(class).is_some() && suits(s)))
+            .expect("a style of this kind")
+    };
+    let hues_of = |s: &Style| s.key.rsplit(':').next().unwrap_or("").to_string();
+
+    // 1. A chest piece with a colour scheme, in its own colours.
+    let mut outfits = Outfits::new(vec![0, 100], vec![10]);
+    let bare = dress("0 undersuit", &outfits, &inventory);
+    let chest = pick(6, &|s| hues_of(s).contains('.') && !hues_of(s).contains("4294967295"));
+    let source = chest.source_for(class).unwrap();
+    println!("1: {} {} {}", source.name, source.record, chest.key);
+    outfits.set_style(6, Some(stamp_of(source)), false);
+    let original = dress("1 chest as made", &outfits, &inventory);
+    let worn = original.0.slot("chest").expect("a chest");
+    let own = worn.hues.clone();
+    assert_eq!(hues_of(chest), format!("{}.{}", own[0], own[1]));
+    assert!(chest.key.starts_with(&format!("chest:{}:", worn.model)));
+    println!("   new materials {:?}", changed(&bare, &original));
+    // Taking it back undoes the look, and it costs nothing until kept.
+    assert_eq!(outfits.pending_cost(1), 10);
+
+    // 2. A palette hue and a mixed colour on its two halves.
+    let hue = styles.hues.iter().find(|h| h.rgb[1] > 150 && h.rgb[0] < 100).unwrap();
+    outfits.set_colours(|c| c.tints[6] = [Tint::Palette(hue.id), Tint::Custom([220, 20, 20])]);
+    let dyed = dress("2 chest dyed", &outfits, &inventory);
+    let worn = dyed.0.slot("chest").unwrap();
+    assert_eq!(
+        worn.hues,
+        vec![hue.id, swtor_world::appearance::custom_hue([220, 20, 20])]
+    );
+    let repainted = changed(&original, &dyed);
+    println!("2: {} {:?}, new materials {repainted:?}", hue.name, hue.rgb);
+    assert!(!repainted.is_empty(), "the chest is painted again");
+    assert_eq!(dyed.1.len(), original.1.len());
+    assert_eq!(outfits.pending_cost(1), 10);
+    // Back to its own colours: the same materials as before, none new.
+    outfits.set_colours(|c| c.tints[6] = [Tint::Original; 2]);
+    let again = dress("2 chest as made again", &outfits, &inventory);
+    assert!(changed(&original, &again).is_empty());
+
+    // 3. An item that looks different on another class.
+    let (at, mine) = all
+        .iter()
+        .find_map(|s| {
+            let source = s.source_for(class).filter(|f| !f.only.is_empty())?;
+            // Not the head or the chest: the other cases use those.
+            let slot = (1..6).find(|i| s.fits(*i))?;
+            styles
+                .wardrobe
+                .styles_of(&source.record)
+                .any(|o| o.key != s.key)
+                .then_some((slot, s))
+        })
+        .expect("an item with a look per class");
+    let source = mine.source_for(class).unwrap();
+    outfits.set_style(at, Some(stamp_of(source)), false);
+    let per_class = dress("3 per class", &outfits, &inventory);
+    let name = worn_look::APP_SLOTS[at];
+    let slot = per_class.0.slot(name).expect("the piece is worn");
+    println!("3: {} {} {}", source.name, source.record, mine.key);
+    assert!(mine.key.starts_with(&format!("{name}:{}:", slot.model)));
+
+    // 4. A helmet, shown and hidden.
+    let helmet = pick(0, &|_| true);
+    let source = helmet.source_for(class).unwrap();
+    println!("4: {} {} {}", source.name, source.record, helmet.key);
+    outfits.set_style(0, Some(stamp_of(source)), false);
+    let shown = dress("4 helmet", &outfits, &inventory);
+    assert!(shown.0.slot("face").is_some());
+    inventory.hide_helmet = true;
+    let hidden = dress("4 helmet hidden", &outfits, &inventory);
+    assert!(hidden.0.slot("face").is_none());
+    assert!(!changed(&hidden, &shown).is_empty());
+
+    // 5. A lightsaber's look over the equipped one.
+    let saber = pick(7, &|s| {
+        s.key.contains("saber")
+            && s.source_for(class).is_some_and(|f| f.record.contains("lightsaber"))
+    });
+    let source = saber.source_for(class).unwrap();
+    println!("5: {} {} {}", source.name, source.record, saber.key);
+    outfits.set_style(7, Some(stamp_of(source)), false);
+    let armed = dress("5 lightsaber", &outfits, &inventory);
+    println!("   before {:?}\n   after {:?}", hidden.2, armed.2);
+    assert_ne!(armed.2, hidden.2, "the weapon changed");
+    let spec = saber.key.rsplit(':').next().unwrap();
+    println!("   spec {spec}");
+    // Kept, saved and read again, it is the same look.
+    let mut credits = 1_000;
+    let before = outfits.shown_look();
+    assert_eq!(outfits.commit(&mut credits, 1), Some(40));
+    let text = super::outfitter::SavedGear::of(&inventory, &outfits).write();
+    let saved = super::outfitter::SavedGear::parse(&text).unwrap();
+    let mut back = Outfits::new(vec![0, 100], vec![10]);
+    saved.restore_outfits(&mut back);
+    assert_eq!(back.shown_look(), before);
+    assert!(text.contains(&format!("id {} ", source.record)) || {
+        println!("   {} has no id line", source.record);
+        catalog.id_by_name(&install, &source.record).is_some()
+    });
+
+    // The starter gear against the look it was made from.
+    for (slot, record) in inventory_ui::starter_records(origin) {
+        let fields = inventory_ui::item_fields(&install, &catalog, &record);
+        let piece = fields.and_then(|f| {
+            let id = fmt_swtor::gom::known::ItemRecord::from_fields(&f).appearance_for_class(class)?;
+            let (_, ipp) = catalog.fields_and_name_by_id(&install, id).ok()?;
+            swtor_world::appearance::item_appearance_slot(&install, &ipp)
+        });
+        println!(
+            "starter {slot} {record}: {:?}",
+            piece.map(|p| (p.model, p.material, p.attachments, p.hues))
+        );
+    }
+}

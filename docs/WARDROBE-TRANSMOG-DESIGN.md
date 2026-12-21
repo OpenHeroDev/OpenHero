@@ -1,4 +1,47 @@
-# Optional Revamped Wardrobe & Transmog System Design
+# Wardrobe & Transmog System
+
+## What is built
+
+The Wardrobe is a window of Bevy UI. The player opens it from "Wardrobe" in the menu bar's Character menu. It edits the same outfits as SWTOR's Outfitter tab, so both always show the same styles.
+
+**Styles.** `swtor_world::wardrobe` reads every wearable item of the install and merges the items that look the same into one style. An armor style is one slot, model, material, set of attachments and color scheme. A weapon style is one weapon appearance. An item that looks different per class gives one style for each look. The result is kept in the store and is read again only after a game update.
+
+**Collecting.** A style is collected when any character carries or wears an item with that look. The collection is shared by every character and is kept in `wardrobe.txt` in the settings folder. A style that is not collected can be previewed but not applied.
+
+**Colors.** Each of the seven armor pieces has a primary and a secondary color. Each half is one of the game's garment hues, a color mixed with the hue, saturation and brightness sliders, or the item's own color. "Match Chest" puts the chest's two colors on the other pieces. A piece's own colors go over the matched ones. Weapons keep their own colors.
+
+**Cost.** Each slot given a new style costs SWTOR's stamp price for the character's level. Colors and cleared slots are free.
+
+**Testing option.** "Unlock All Appearances" on the Testing options page makes every armor and weapon style usable. It is off by default and is saved in `gameplay.txt`. It adds nothing to the collection. The stamp price still applies. Outfits already applied keep their styles when it is turned off.
+
+**Item color schemes.** An item's own colors now come from the color scheme its appearance names. This also applies to ordinary equipped gear.
+
+### Saved outfit colors
+
+The character's gear file has two new kinds of line. Files without them still load.
+
+| Line | Meaning |
+| :--- | :--- |
+| `dye <outfit> <slot> <primary> <secondary>` | The colors of one outfit slot (1 to 9). Each color is `-` for the item's own, `h<hue id>` for a garment hue, or `c<rrggbb>` for a mixed color. |
+| `match_chest <outfit>` | The outfit's other pieces take the chest's colors. |
+
+### Differences from the sketch below
+
+- There is no `level` mode and no `OPENHERO_WARDROBE_MODE` setting. Styles are always collected, and the testing option replaces `unlocked`.
+- Outfits stay in the character's gear file, so there is no `outfits.txt`.
+- The window lives in the `openhero` crate beside the Outfitter, not in its own crate.
+- Colors are never locked.
+- The garment palette has 737 hues in the current install, not 142.
+
+### Still open
+
+- A new color is painted on the processor, so the game pauses for a moment the first time a color is used on a piece. Going back to a color already seen is quick.
+- The whole body is rebuilt on each change, not only the changed piece.
+- Shields, focuses, knives and scatterguns cannot be restyled, as in the Outfitter.
+
+---
+
+# Original design sketch
 
 Design plan for an optional, opt-in appearance/transmog system combining **WoW-style Appearance Collections** (visual unlocks decoupled from stat gear, saved outfit presets, free/unified browsing) with **WildStar Holo-Wardrobe-style direct dyeing** (picking primary and secondary dye colors directly per slot from SWTOR's dye palette without consumable dye modules).
 

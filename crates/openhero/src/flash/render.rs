@@ -757,6 +757,8 @@ impl Overlay {
             frame_dock: flash_hud::PrefsDockState::default(),
             frame_size: size,
             bevy_char_sheet_enabled: false,
+            wardrobe_open: false,
+            wardrobe_typing: false,
             last_options: None,
             last_options_hash: None,
             last_dialog: flash_hud::dialog::DialogState::default(),

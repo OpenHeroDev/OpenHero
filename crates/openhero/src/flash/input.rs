@@ -150,10 +150,10 @@ pub(super) fn pointer(
         && !game.menu.open
         && picker.is_none()
         && enemy_list.is_none()
-        && !overlay.thread.text_focused();
+        && !overlay.typing();
     // Keys a test script pressed while a field has the focus went to the
     // field, as typed ones do: none waits to run later.
-    if overlay.thread.text_focused()
+    if overlay.typing()
         && let Ok(mut k) = SCRIPTED_KEYS.lock()
     {
         k.clear();
@@ -311,7 +311,12 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_dock = in_menubar_dock || in_issue_dock || in_bevy_char_sheet;
+    let in_wardrobe = o.wardrobe_open
+        && super::wardrobe_ui::covers(
+            (x / f64::from(o.size.0.max(1))) as f32,
+            (y / f64::from(o.size.1.max(1))) as f32,
+        );
+    let in_dock = in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_wardrobe;
     if in_dock && !o.held {
         if o.cursor.take().is_some() {
             o.thread.mouse(flash_hud::Mouse::Leave);
@@ -435,6 +440,7 @@ pub(super) fn window_open(
         || o.ship_open
         || o.crew_skills_open
         || o.loot_open
+        || o.wardrobe_open
         || taxi.is_some()
         || elevator.is_some()
         || vendor.is_some_and(|v| v.open)
@@ -478,6 +484,8 @@ pub(super) fn escape(
     shut(&mut o.ship_open, "onChangedShipSheetEnabled");
     shut(&mut o.crew_skills_open, "onChangedGuiCrewSkillsEnabled");
     shut(&mut o.layout_editor_open, "asInvokeOnToggleEditMode");
+    // The wardrobe puts itself away once it sees this.
+    closed |= std::mem::take(&mut o.wardrobe_open);
     o.prefs_open = g.flash_prefs_open;
     if taxi.is_some() {
         crate::taxi::close();
@@ -531,7 +539,12 @@ pub(super) fn forward_keyboard(
     // record, is there from an area's load on and took the keys for good).
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
 ) {
-    if !overlay.shown || game.creating || game.menu.open || picker.is_some() || enemy_list.is_some()
+    if !overlay.shown
+        || overlay.wardrobe_typing
+        || game.creating
+        || game.menu.open
+        || picker.is_some()
+        || enemy_list.is_some()
     {
         events.clear();
         return;

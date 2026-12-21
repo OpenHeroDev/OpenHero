@@ -39,6 +39,8 @@ mod portraits;
 mod render;
 mod sync;
 pub(crate) mod vendor;
+mod wardrobe;
+mod wardrobe_ui;
 mod worn_look;
 
 use bevy::prelude::*;
@@ -390,6 +392,10 @@ pub(crate) struct Overlay {
     pub(super) frame_size: (u32, u32),
     /// Whether the optional native Bevy Character Sheet replacement is enabled.
     pub(crate) bevy_char_sheet_enabled: bool,
+    /// Whether the wardrobe window is open.
+    pub(crate) wardrobe_open: bool,
+    /// Whether one of the wardrobe's text boxes has the keys.
+    pub(super) wardrobe_typing: bool,
     /// Last OpenHero options snapshot pushed to `HudThread`.
     pub(super) last_options: Option<flash_hud::OpenHeroOptions>,
     /// Zero-alloc fingerprint of `build_options` inputs.
@@ -534,6 +540,11 @@ impl Overlay {
         self.panel_sync_follow_up = Some(now + std::time::Duration::from_millis(350));
     }
 
+    /// Whether a text field of the HUD or the wardrobe takes the keys.
+    pub(crate) fn typing(&self) -> bool {
+        self.wardrobe_typing || self.thread.text_focused()
+    }
+
     /// Open or close a HUD panel once its data has been sent, so the window's
     /// first drawn frame already holds the data instead of opening empty.
     pub(crate) fn open_panel(&mut self, event: &'static str, args: Vec<flash_hud::Value>) {
@@ -579,6 +590,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<vendor::VendorSession>()
             .init_resource::<mission_reward::PendingRewards>()
             .init_resource::<outfitter::Outfits>()
+            .init_resource::<wardrobe::Collection>()
+            .init_resource::<wardrobe_ui::WardrobeState>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
             .init_resource::<portraits::PortraitState>()
@@ -629,9 +642,15 @@ impl Plugin for FlashHudPlugin {
             // The Outfitter, and the body wearing the gear or the outfit.
             .add_systems(
                 Update,
-                (outfitter::sync, worn_look::redress)
+                (
+                    wardrobe::drive,
+                    wardrobe_ui::update,
+                    outfitter::sync,
+                    worn_look::redress,
+                )
                     .chain()
                     .after(panels_sync::sync_panels)
+                    .after(crate::read_input)
                     .in_set(FlashSet),
             )
             // Nameplates are placed with this frame's camera, once its

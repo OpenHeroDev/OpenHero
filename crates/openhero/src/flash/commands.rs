@@ -1515,6 +1515,16 @@ pub(super) fn drain_hud_commands(
                     "openhero_creator" => {
                         commands.insert_resource(crate::creator::CreatorRequest);
                     }
+                    "openhero_wardrobe" => {
+                        o.wardrobe_open = !o.wardrobe_open;
+                        // Both show the preview.
+                        if o.wardrobe_open && std::mem::take(&mut o.char_sheet_open) {
+                            o.open_panel(
+                                "onChangedCharacterSheetEnabled",
+                                vec![Value::Bool(false)],
+                            );
+                        }
+                    }
                     "openhero_spawner" => {
                         commands.insert_resource(crate::spawner::OpenRequest);
                     }

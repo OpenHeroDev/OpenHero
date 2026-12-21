@@ -166,7 +166,7 @@ const STAMP_COSTS: u64 = 0x4000_0042_4432_def0;
 
 /// One stamped appearance: the item record it came from, and how its icon
 /// shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Stamp {
     pub record: String,
     pub name: String,
@@ -187,11 +187,84 @@ impl Stamp {
 
 pub(crate) type Stamps = [Option<Stamp>; OUTFIT_SLOTS];
 
+/// The colour of one half (primary or secondary) of an armour piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum Tint {
+    /// The item's own.
+    #[default]
+    Original,
+    /// One of the game's garment hues, by its id.
+    Palette(u32),
+    /// A colour the player mixed (sRGB).
+    Custom([u8; 3]),
+}
+
+impl Tint {
+    /// The hue id the look carries it as; none for the item's own.
+    pub fn hue(self) -> Option<u32> {
+        match self {
+            Tint::Original => None,
+            Tint::Palette(id) => Some(id),
+            Tint::Custom(rgb) => Some(swtor_world::appearance::custom_hue(rgb)),
+        }
+    }
+
+    /// As the gear file holds it: `-`, `h<hue id>` or `c<rrggbb>`.
+    fn text(self) -> String {
+        match self {
+            Tint::Original => "-".into(),
+            Tint::Palette(id) => format!("h{id}"),
+            Tint::Custom([r, g, b]) => format!("c{r:02x}{g:02x}{b:02x}"),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        if text == "-" {
+            return Some(Tint::Original);
+        }
+        if let Some(id) = text.strip_prefix('h') {
+            return id.parse().ok().map(Tint::Palette);
+        }
+        let hex = text.strip_prefix('c').filter(|h| h.len() == 6)?;
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Some(Tint::Custom([r, g, b]))
+    }
+}
+
+/// An outfit's colours: each slot's primary and secondary (the weapons'
+/// stay as they are), and whether the other pieces take the chest's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Colours {
+    pub tints: [[Tint; 2]; OUTFIT_SLOTS],
+    pub match_chest: bool,
+}
+
+/// What an outfit shows: its stamps and its colours.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub(crate) struct OutfitLook {
+    pub stamps: Stamps,
+    pub colours: Colours,
+    /// The slots showing a style the player has not collected: it can be
+    /// looked at but not kept.
+    pub locked: [bool; OUTFIT_SLOTS],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Outfit {
     pub name: String,
     pub favorite: bool,
     pub stamps: Stamps,
+    pub colours: Colours,
+}
+
+impl Outfit {
+    fn look(&self) -> OutfitLook {
+        OutfitLook {
+            stamps: self.stamps.clone(),
+            colours: self.colours,
+            locked: [false; OUTFIT_SLOTS],
+        }
+    }
 }
 
 /// The character's outfits.
@@ -202,8 +275,8 @@ pub(crate) struct Outfits {
     pub unlocked: u32,
     /// The outfit worn over the gear; 0 shows the gear.
     pub active: u32,
-    /// The active outfit's stamps as changed and not yet committed.
-    pub pending: Option<Stamps>,
+    /// The active outfit's look as changed and not yet committed.
+    pub pending: Option<OutfitLook>,
     /// Credits to unlock outfit n+1 (`chrOutfitExpansionCostsPrototype`).
     pub expansion_costs: Vec<i64>,
     /// Credits per stamp at level n+1 (`chrOutfitCostsPrototype`).
@@ -261,8 +334,57 @@ impl Outfits {
     /// The stamps shown: the active outfit's, pending changes included;
     /// `None` while the gear shows.
     pub fn shown_stamps(&self) -> Option<Stamps> {
+        self.shown_look().map(|l| l.stamps)
+    }
+
+    /// The look shown: the active outfit's, pending changes included;
+    /// `None` while the gear shows.
+    pub fn shown_look(&self) -> Option<OutfitLook> {
         let outfit = self.outfit(self.active)?;
-        Some(self.pending.clone().unwrap_or_else(|| outfit.stamps.clone()))
+        Some(self.pending.clone().unwrap_or_else(|| outfit.look()))
+    }
+
+    /// The colours shown (the items' own while the gear shows).
+    pub fn shown_colours(&self) -> Colours {
+        self.shown_look().map(|l| l.colours).unwrap_or_default()
+    }
+
+    /// Whether a pending slot shows a style that is not collected.
+    pub fn pending_locked(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.locked.contains(&true))
+    }
+
+    /// The outfit the wardrobe changes: the one shown or, while the gear
+    /// shows, the first empty one (else the first), which is then shown.
+    fn look_to_change(&mut self) -> Option<OutfitLook> {
+        if self.active == 0 {
+            let empty = (1..=self.unlocked).find(|id| {
+                self.outfit(*id)
+                    .is_some_and(|o| o.look() == OutfitLook::default())
+            });
+            self.activate(empty.unwrap_or(1));
+        }
+        self.shown_look()
+    }
+
+    /// Shows a wardrobe style in outfit slot `at` (0-based), pending;
+    /// `None` clears the slot. `locked` marks a style not yet collected.
+    pub fn set_style(&mut self, at: usize, stamp: Option<Stamp>, locked: bool) {
+        let Some(mut look) = self.look_to_change().filter(|_| at < OUTFIT_SLOTS) else {
+            return;
+        };
+        look.locked[at] = locked && stamp.is_some();
+        look.stamps[at] = stamp;
+        self.set_pending(look);
+    }
+
+    /// Changes the active outfit's colours, pending.
+    pub fn set_colours(&mut self, change: impl FnOnce(&mut Colours)) {
+        let Some(mut look) = self.look_to_change() else {
+            return;
+        };
+        change(&mut look.colours);
+        self.set_pending(look);
     }
 
     /// Shows outfit `id` (0: the gear). Uncommitted changes are dropped, as
@@ -290,11 +412,12 @@ impl Outfits {
         if item.equip_slot != Some(*gear) {
             return false;
         }
-        let Some(mut stamps) = self.shown_stamps() else {
+        let Some(mut look) = self.shown_look() else {
             return false;
         };
-        stamps[at] = Some(Stamp::of(item, record));
-        self.set_pending(stamps);
+        look.stamps[at] = Some(Stamp::of(item, record));
+        look.locked[at] = false;
+        self.set_pending(look);
         true
     }
 
@@ -303,30 +426,39 @@ impl Outfits {
         let Some(at) = slot.checked_sub(1).map(|s| s as usize) else {
             return false;
         };
-        let Some(mut stamps) = self.shown_stamps() else {
+        let Some(mut look) = self.shown_look() else {
             return false;
         };
-        if at >= OUTFIT_SLOTS || stamps[at].is_none() {
+        if at >= OUTFIT_SLOTS || look.stamps[at].is_none() {
             return false;
         }
-        stamps[at] = None;
-        self.set_pending(stamps);
+        look.stamps[at] = None;
+        look.locked[at] = false;
+        self.set_pending(look);
         true
     }
 
-    fn set_pending(&mut self, stamps: Stamps) {
-        let saved = self.outfit(self.active).map(|o| &o.stamps);
-        self.pending = (saved != Some(&stamps)).then_some(stamps);
+    fn set_pending(&mut self, mut look: OutfitLook) {
+        let saved = self.outfit(self.active).map(Outfit::look);
+        // A style the outfit already keeps is no preview, collected or not.
+        if let Some(saved) = &saved {
+            for at in 0..OUTFIT_SLOTS {
+                look.locked[at] &= look.stamps[at] != saved.stamps[at];
+            }
+        }
+        self.pending = (saved.as_ref() != Some(&look)).then_some(look);
         self.hud_dirty = true;
     }
 
     /// Credits the pending changes cost: one stamp's price at `level` for
-    /// each slot given a new look (clearing a slot is free).
+    /// each slot given a new look (clearing a slot is free, and so are
+    /// colours).
     pub fn pending_cost(&self, level: u32) -> i64 {
         let (Some(pending), Some(saved)) = (&self.pending, self.outfit(self.active)) else {
             return 0;
         };
         let changed = pending
+            .stamps
             .iter()
             .zip(&saved.stamps)
             .filter(|(new, old)| new.is_some() && new != old)
@@ -341,9 +473,13 @@ impl Outfits {
     }
 
     /// Keeps the pending changes if `credits` cover them, and takes their
-    /// cost. Answers the credits spent, or `None` when they do not.
+    /// cost. Answers the credits spent, or `None` when they do not, or
+    /// when a pending style is not collected.
     pub fn commit(&mut self, credits: &mut i64, level: u32) -> Option<i64> {
         let pending = self.pending.clone()?;
+        if self.pending_locked() {
+            return None;
+        }
         let cost = self.pending_cost(level);
         if *credits < cost {
             return None;
@@ -353,7 +489,8 @@ impl Outfits {
         if id >= 1
             && let Some(outfit) = self.list.get_mut(id - 1)
         {
-            outfit.stamps = pending;
+            outfit.stamps = pending.stamps;
+            outfit.colours = pending.colours;
         }
         self.pending = None;
         self.hud_dirty = true;
@@ -404,10 +541,21 @@ impl Outfits {
         if self.outfit(id).is_none() {
             return;
         }
-        let stamps = self
-            .shown_stamps()
-            .unwrap_or_else(|| gear_stamps(inventory));
-        self.list[id as usize - 1].stamps = stamps;
+        let mut look = self.shown_look().unwrap_or_else(|| OutfitLook {
+            stamps: gear_stamps(inventory),
+            ..Default::default()
+        });
+        // A style only looked at is not copied: the kept one is.
+        if let Some(kept) = self.outfit(self.active) {
+            for at in 0..OUTFIT_SLOTS {
+                if look.locked[at] {
+                    look.stamps[at] = kept.stamps[at].clone();
+                }
+            }
+        }
+        let to = &mut self.list[id as usize - 1];
+        to.stamps = look.stamps;
+        to.colours = look.colours;
         if id == self.active {
             self.pending = None;
         }
@@ -514,6 +662,13 @@ impl Outfits {
         Outfits::default().weapon_states_for(inventory)
     }
 
+    /// The outfit slots that show a stamp ([`Self::worn`]).
+    pub fn styled(&self) -> [bool; OUTFIT_SLOTS] {
+        self.shown_stamps()
+            .map(|stamps| stamps.map(|s| s.is_some()))
+            .unwrap_or_default()
+    }
+
     /// What each outfit slot's body part shows: the stamp over the gear when
     /// an outfit is worn, else the equipped item. A stamp on a weapon slot
     /// shows only while a compatible weapon is equipped there.
@@ -554,15 +709,21 @@ pub(crate) use super::worn_look::Part as Shown;
 /// them in it): their saved gear and shown outfit, else a new character's
 /// starter gear.
 pub(crate) fn worn_from_saved(key: String, saved: Option<SavedGear>) -> super::worn_look::Worn {
-    let (equipped, hide_helmet, active, outfits) = match saved {
-        Some(s) => (s.equipped, s.hide_helmet, s.active, s.outfits),
+    let (equipped, hide_helmet, active, outfits, colours) = match saved {
+        Some(s) => (s.equipped, s.hide_helmet, s.active, s.outfits, s.colours),
         None => (
             inventory_ui::starter_records(inventory_ui::origin()),
             false,
             0,
             Vec::new(),
+            Vec::new(),
         ),
     };
+    let colours = colours
+        .into_iter()
+        .find(|(id, _)| *id == active && active != 0)
+        .map(|(_, c)| c)
+        .unwrap_or_default();
     let stamps = outfits
         .into_iter()
         .find(|o| o.0 == active && active != 0)
@@ -581,9 +742,12 @@ pub(crate) fn worn_from_saved(key: String, saved: Option<SavedGear>) -> super::w
             (None, None) => Shown::Empty,
         }
     });
+    let styled = std::array::from_fn(|at| stamps.iter().any(|(s, _)| *s as usize == at + 1));
     super::worn_look::Worn {
         key,
         parts,
+        styled,
+        colours,
         hide_helmet,
     }
 }
@@ -680,6 +844,8 @@ pub(crate) struct SavedGear {
     pub active: u32,
     /// (outfit id, favorite, name, stamps by slot 1..=9).
     pub outfits: Vec<(u32, bool, String, Vec<(u8, Stamp)>)>,
+    /// The colours of the outfits that have any, by outfit id.
+    pub colours: Vec<(u32, Colours)>,
     /// Item record ids by name (`id <name> <hex>`), for records the
     /// catalog does not index by name.
     pub ids: Vec<(String, u64)>,
@@ -710,8 +876,10 @@ impl SavedGear {
 
     /// Lines: `equip <slot> <record>`, `bag <slot> <record>`,
     /// `hide_helmet 0|1`, `outfits <unlocked> <active>`,
-    /// `outfit <id> <favorite 0|1> <name…>`, and
-    /// `stamp <outfit id> <slot> <quality> <record> <icon> <name…>`.
+    /// `outfit <id> <favorite 0|1> <name…>`,
+    /// `stamp <outfit id> <slot> <quality> <record> <icon> <name…>`,
+    /// `dye <outfit id> <slot> <primary> <secondary>` ([`Tint::text`]) and
+    /// `match_chest <outfit id>`.
     pub fn parse(text: &str) -> Option<Self> {
         let mut out = SavedGear::default();
         for line in text.lines().map(str::trim) {
@@ -781,6 +949,32 @@ impl SavedGear {
                             .push((id, false, String::new(), vec![(slot, stamp)])),
                     }
                 }
+                Some(kind @ ("dye" | "match_chest")) => {
+                    let Some(id) = words.next().and_then(|s| s.parse::<u32>().ok()) else {
+                        continue;
+                    };
+                    let at = match out.colours.iter().position(|c| c.0 == id) {
+                        Some(at) => at,
+                        None => {
+                            out.colours.push((id, Colours::default()));
+                            out.colours.len() - 1
+                        }
+                    };
+                    let colours = &mut out.colours[at].1;
+                    if kind == "match_chest" {
+                        colours.match_chest = true;
+                        continue;
+                    }
+                    let slot = words.next().and_then(|s| s.parse::<usize>().ok());
+                    let pair = [words.next(), words.next()].map(|w| w.and_then(Tint::parse));
+                    if let Some(tints) = slot
+                        .and_then(|s| s.checked_sub(1))
+                        .and_then(|at| colours.tints.get_mut(at))
+                        && let [Some(primary), Some(secondary)] = pair
+                    {
+                        *tints = [primary, secondary];
+                    }
+                }
                 _ => {}
             }
         }
@@ -810,6 +1004,23 @@ impl SavedGear {
                     "stamp {id} {slot} {} {} {icon} {}\n",
                     st.quality, st.record, st.name
                 );
+            }
+        }
+        for (id, colours) in &self.colours {
+            for (at, [primary, secondary]) in colours.tints.iter().enumerate() {
+                if [*primary, *secondary] != [Tint::Original; 2] {
+                    s += &format!(
+                        "dye {id} {} {} {}
+",
+                        at + 1,
+                        primary.text(),
+                        secondary.text()
+                    );
+                }
+            }
+            if colours.match_chest {
+                s += &format!("match_chest {id}
+");
             }
         }
         s
@@ -847,12 +1058,19 @@ impl SavedGear {
                     ((i + 1) as u32, o.favorite, o.name.clone(), stamps)
                 })
                 .collect(),
+            colours: outfits
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.colours != Colours::default())
+                .map(|(i, o)| ((i + 1) as u32, o.colours))
+                .collect(),
             ids: inventory_ui::known_item_ids(),
         }
     }
 
     /// The outfits part, onto `outfits`.
-    fn restore_outfits(&self, outfits: &mut Outfits) {
+    pub(super) fn restore_outfits(&self, outfits: &mut Outfits) {
         if let Some(unlocked) = self.unlocked {
             outfits.unlocked = unlocked.clamp(1, outfits.max());
         }
@@ -869,6 +1087,14 @@ impl SavedGear {
                 if let Some(s) = (*slot as usize).checked_sub(1).and_then(|i| o.stamps.get_mut(i)) {
                     *s = Some(st.clone());
                 }
+            }
+        }
+        for (id, colours) in &self.colours {
+            if let Some(o) = (*id as usize)
+                .checked_sub(1)
+                .and_then(|i| outfits.list.get_mut(i))
+            {
+                o.colours = *colours;
             }
         }
         outfits.active = if self.active <= outfits.unlocked {
@@ -919,6 +1145,7 @@ pub(super) fn sync(
     game: Res<crate::Game>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    mut collection: ResMut<super::wardrobe::Collection>,
     mut last_inventory: Local<Option<u64>>,
 ) {
     let key = inventory_ui::seed_key();
@@ -988,6 +1215,9 @@ pub(super) fn sync(
                                 taxis.set_credits(credits);
                                 credits_changed = true;
                             }
+                            None if outfits.pending_locked() => {
+                                info!("outfitter: a style shown is not collected")
+                            }
                             None if outfits.pending.is_some() => {
                                 info!("outfitter: not enough credits for the changes")
                             }
@@ -1042,12 +1272,18 @@ pub(super) fn sync(
     if *last_inventory != Some(signature) {
         *last_inventory = Some(signature);
         outfits.hud_dirty = true;
+        // Everything worn or carried has its look collected.
+        collection.collect(inventory.equipped.iter().chain(&inventory.bag).flatten().filter_map(
+            |item| inventory.item_records.get(&item.id).map(String::as_str),
+        ));
     }
 
     // The body wears the gear, or the outfit over it.
     super::worn_look::set_worn(super::worn_look::Worn {
         key: key.clone(),
         parts: outfits.worn(&inventory),
+        styled: outfits.styled(),
+        colours: outfits.shown_colours(),
         hide_helmet: inventory.hide_helmet,
     });
 
@@ -1207,6 +1443,58 @@ mod tests {
         assert!(o.stamp(8, &item(5, 7, "Saber"), Some("itm.saber")));
         assert_eq!(o.worn(&inv)[7], Shown::Empty);
         assert_eq!(Outfits::weapon_states(&inv), (WEAPON_NOT_EQUIPPED, WEAPON_NOT_EQUIPPED));
+    }
+
+    #[test]
+    fn colours_are_free_and_saved_with_the_outfit() {
+        let mut inv = inventory_with_chest();
+        inv.equipped[12] = None;
+        let mut o = Outfits::new(vec![0, 0, 100], vec![50]);
+        // The gear shows: the first empty outfit takes the change.
+        o.list[0].stamps[6] = Some(Stamp::of(&item(1, 13, "Robe"), "itm.robe"));
+        let red = Tint::Custom([0xc0, 0x10, 0x20]);
+        o.set_colours(|c| {
+            c.tints[6] = [Tint::Palette(1_000_696), red];
+            c.match_chest = true;
+        });
+        assert_eq!(o.active, 2);
+        assert_eq!(o.pending_cost(1), 0);
+        assert_eq!(o.shown_colours().tints[6][1], red);
+        assert_eq!(o.commit(&mut 0, 1), Some(0));
+        let saved = SavedGear::of(&inv, &o);
+        let text = saved.write();
+        assert!(text.contains("dye 2 7 h1000696 cc01020\n"), "{text}");
+        assert!(text.contains("match_chest 2\n"));
+        let back = SavedGear::parse(&text).unwrap();
+        assert_eq!(back, saved);
+        let mut fresh = Outfits::new(vec![0, 0, 100], vec![50]);
+        back.restore_outfits(&mut fresh);
+        assert_eq!(fresh.list[1].colours, o.list[1].colours);
+        assert_eq!(fresh.list[0].colours, Colours::default());
+        assert_eq!(
+            worn_from_saved("k".into(), Some(back)).colours,
+            o.list[1].colours
+        );
+        // A damaged colour is left as the item's own.
+        let odd = SavedGear::parse("dye 1 7 h1 cxyz\ndye 1 99 - -\n").unwrap();
+        assert_eq!(odd.colours[0].1, Colours::default());
+    }
+
+    #[test]
+    fn a_style_not_collected_shows_but_is_not_kept() {
+        let mut o = Outfits::new(vec![0, 0], vec![50]);
+        let robe = Stamp::of(&item(7, 13, "Robe"), "itm.robe");
+        o.set_style(6, Some(robe.clone()), true);
+        assert!(o.shown_stamps().unwrap()[6].is_some());
+        let mut credits = 1000;
+        assert_eq!(o.commit(&mut credits, 1), None);
+        assert_eq!(credits, 1000);
+        // Nor does copying the outfit keep it.
+        o.copy_current(2, &PlayerInventory::default());
+        assert!(o.list[1].stamps[6].is_none());
+        // Once collected it is kept, at one stamp's price.
+        o.set_style(6, Some(robe), false);
+        assert_eq!(o.commit(&mut credits, 1), Some(50));
     }
 
     #[test]

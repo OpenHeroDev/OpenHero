@@ -307,6 +307,11 @@ pub const ALL_MENU_ITEMS: &[MenuItemDef] = &[
         "Character Creator",
         MenubarCategory::Character,
     ),
+    custom(
+        "openhero_wardrobe",
+        "Wardrobe",
+        MenubarCategory::Character,
+    ),
     custom("openhero_spawner", "Spawn an Enemy", MenubarCategory::Debug),
     custom(
         "openhero_remove_enemies",

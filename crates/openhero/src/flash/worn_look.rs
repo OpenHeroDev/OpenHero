@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use bevy::prelude::*;
 use fmt_swtor::appearance::{Appearance, Slot};
 
-use super::outfitter::{OUTFIT_SLOTS, SavedGear};
+use super::outfitter::{Colours, OUTFIT_SLOTS, SavedGear};
 
 /// What a body part shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -38,6 +38,10 @@ pub(crate) const APP_SLOTS: [&str; 7] = ["face", "hand", "waist", "leg", "boot",
 pub(crate) struct Worn {
     pub key: String,
     pub parts: [Part; OUTFIT_SLOTS],
+    /// The parts that show an outfit's style, not the gear's own look.
+    pub styled: [bool; OUTFIT_SLOTS],
+    /// The outfit's colours over the items' own.
+    pub colours: Colours,
     pub hide_helmet: bool,
 }
 
@@ -128,12 +132,13 @@ fn filter(
     let class = class_id(install, catalog, origin);
     let looks: Vec<(&str, Look)> = APP_SLOTS
         .iter()
-        .zip(&worn.parts)
-        .map(|(slot, part)| {
+        .zip(worn.parts.iter().zip(worn.styled))
+        .map(|(slot, (part, styled))| {
             let look = match part {
                 Part::Keep => Look::Keep,
                 Part::Empty => Look::Bare,
                 Part::Item(record) => match item_look(install, catalog, record, class) {
+                    Some(Some(s)) if styled => Look::Style(s),
                     Some(Some(s)) => Look::Slot(s),
                     Some(None) => Look::Bare,
                     None => Look::Keep,
@@ -144,7 +149,13 @@ fn filter(
         .collect();
     let female = appearance.body_type.starts_with("bf");
     let undersuit = undersuit(install, catalog, female);
-    dress_in(appearance, &looks, &undersuit, worn.hide_helmet);
+    dress_in(
+        appearance,
+        &looks,
+        &undersuit,
+        &worn.colours,
+        worn.hide_helmet,
+    );
     if !select && let Ok(mut a) = APPLIED.lock() {
         *a = Some(worn);
     }
@@ -178,27 +189,34 @@ fn worn_of_saved(id: u32, saved: Option<SavedGear>) -> Option<Worn> {
 pub(crate) enum Look {
     Keep,
     Bare,
+    /// A worn item's piece.
     Slot(Slot),
+    /// A piece picked for its look, which shows just as it is made.
+    Style(Slot),
 }
 
 /// Puts `looks` in `appearance`'s gear slots. A piece whose model the look
-/// already wears keeps the look's own slot (its dyes); a bare slot takes
-/// the undersuit's piece, or nothing; a hidden helmet comes off.
+/// already wears keeps the look's own slot (its dyes), unless the piece is
+/// an outfit's style; a bare slot takes
+/// the undersuit's piece, or nothing. The outfit's colours go over the
+/// pieces worn, and a hidden helmet comes off.
 pub(crate) fn dress_in(
     appearance: &mut Appearance,
     looks: &[(&str, Look)],
     undersuit: &[Slot],
+    colours: &Colours,
     hide_helmet: bool,
 ) {
     for (name, look) in looks {
         let at = appearance.slots.iter().position(|s| s.slot == *name);
         match look {
             Look::Keep => {}
-            Look::Slot(piece) => {
-                if at.is_some_and(|i| {
+            Look::Slot(piece) | Look::Style(piece) => {
+                let same = at.is_some_and(|i| {
                     let s = &appearance.slots[i];
                     s.model == piece.model && s.material == piece.material
-                }) {
+                });
+                if same && matches!(look, Look::Slot(_)) {
                     continue;
                 }
                 if let Some(i) = at {
@@ -218,14 +236,57 @@ pub(crate) fn dress_in(
             }
         }
     }
+    dye(appearance, looks, colours);
     if hide_helmet {
         appearance.slots.retain(|s| s.slot != "face");
     }
 }
 
+/// Puts an outfit's colours on the pieces worn (not on the undersuit): the
+/// chest's on every other piece when they match it, then each piece's own.
+/// A half with no colour of its own stays as the item is made.
+fn dye(appearance: &mut Appearance, looks: &[(&str, Look)], colours: &Colours) {
+    use swtor_world::appearance::HUE_KEEP;
+    if *colours == Colours::default() {
+        return;
+    }
+    let bare = |name: &str| looks.iter().any(|(n, l)| *n == name && *l == Look::Bare);
+    let halves = |slot: &Slot| match slot.hues[..] {
+        [] => [HUE_KEEP; 2],
+        [both] => [both; 2],
+        [primary, secondary, ..] => [primary, secondary],
+    };
+    let tinted = |mut hues: [u32; 2], at: usize| {
+        for (hue, tint) in hues.iter_mut().zip(colours.tints[at]) {
+            *hue = tint.hue().unwrap_or(*hue);
+        }
+        hues
+    };
+    let chest = APP_SLOTS.iter().position(|s| *s == "chest").unwrap_or(6);
+    let chest_hues = appearance
+        .slot("chest")
+        .filter(|_| colours.match_chest && !bare("chest"))
+        .map(|s| tinted(halves(s), chest))
+        // A chest in its material's own colours has none to give.
+        .filter(|hues| *hues != [HUE_KEEP; 2]);
+    for (at, name) in APP_SLOTS.iter().enumerate() {
+        if bare(name) {
+            continue;
+        }
+        let Some(slot) = appearance.slots.iter_mut().find(|s| s.slot == *name) else {
+            continue;
+        };
+        let own = halves(slot);
+        let new = tinted(chest_hues.unwrap_or(own), at);
+        if new != own {
+            slot.hues = new.to_vec();
+        }
+    }
+}
+
 /// The class record (`class.pc.<origin>`) items pick their per-class look
 /// by.
-fn class_id(
+pub(super) fn class_id(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
     origin: &str,
@@ -466,6 +527,8 @@ mod tests {
         let mut worn = Worn {
             key: "k".into(),
             parts: std::array::from_fn(|_| Part::Empty),
+            styled: [false; OUTFIT_SLOTS],
+            colours: Colours::default(),
             hide_helmet: false,
         };
         let id = |record: &str| match record {
@@ -512,6 +575,7 @@ mod tests {
                 ("hand", Look::Keep),
             ],
             &undersuit,
+            &Colours::default(),
             false,
         );
         let get = |n: &str| a.slot(n).cloned();
@@ -520,8 +584,50 @@ mod tests {
         assert_eq!(get("leg").unwrap().model, 99);
         assert_eq!(get("face").unwrap().model, 40);
         assert_eq!(get("head").unwrap().model, 1);
-        dress_in(&mut a, &[], &undersuit, true);
+        // The same model picked as a style shows the style's own colours.
+        let style = [("chest", Look::Style(slot("chest", 10, vec![1, 2])))];
+        dress_in(&mut a, &style, &undersuit, &Colours::default(), false);
+        assert_eq!(a.slot("chest").unwrap().hues, vec![1, 2]);
+        dress_in(&mut a, &[], &undersuit, &Colours::default(), true);
         assert!(a.slot("face").is_none());
         assert!(a.slot("head").is_some());
+    }
+
+    #[test]
+    fn an_outfits_colours_go_over_the_pieces_worn() {
+        use super::super::outfitter::Tint;
+        use swtor_world::appearance::{HUE_KEEP, custom_hue};
+        let look = || Appearance {
+            body_type: "bfa".into(),
+            slots: vec![
+                slot("chest", 10, vec![5, 6]),
+                slot("hand", 11, vec![]),
+                slot("boot", 12, vec![7]),
+                slot("leg", 99, vec![]),
+            ],
+        };
+        let bare_legs = [("leg", Look::Bare)];
+        let undersuit = [slot("leg", 99, vec![])];
+        let mut colours = Colours::default();
+        // One half of the gloves, both of the boots: the rest stays.
+        colours.tints[1][1] = Tint::Custom([1, 2, 3]);
+        colours.tints[4][0] = Tint::Palette(40);
+        colours.tints[3] = [Tint::Palette(40); 2];
+        let mut a = look();
+        dress_in(&mut a, &bare_legs, &undersuit, &colours, false);
+        let hues = |a: &Appearance, n: &str| a.slot(n).unwrap().hues.clone();
+        assert_eq!(hues(&a, "chest"), vec![5, 6]);
+        assert_eq!(hues(&a, "hand"), vec![HUE_KEEP, custom_hue([1, 2, 3])]);
+        assert_eq!(hues(&a, "boot"), vec![40, 7]);
+        // The undersuit is not dyed.
+        assert!(hues(&a, "leg").is_empty());
+        // Matched to the chest, with a piece's own colour over it.
+        colours.match_chest = true;
+        colours.tints[6][0] = Tint::Palette(41);
+        let mut a = look();
+        dress_in(&mut a, &bare_legs, &undersuit, &colours, false);
+        assert_eq!(hues(&a, "chest"), vec![41, 6]);
+        assert_eq!(hues(&a, "hand"), vec![41, custom_hue([1, 2, 3])]);
+        assert_eq!(hues(&a, "boot"), vec![40, 6]);
     }
 }
