@@ -1649,7 +1649,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Fix Flash Resource Style Codes, Sub-Bars, and NPC Target Labels",
       "description": "Fix ENERGY_STYLE_* codes (1 Force, 2 Focus, 3 Rage, 4 Energy, 5 Heat, 6..9 Ammo) in hud_bridge::flash_feed, send target-specific resource styles, add stealth bar rate telemetry and Ammo/Heat sub-bars, and replace hardcoded NPC class/faction labels.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1695,7 +1695,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Wire Live Quickslot State, GetsAbility, Dynamic Procs, and Resolve Telemetry",
       "description": "Feed alacrity-scaled GCD, cooldownCharge, minRange, isInUse, LoS/facing usability, and dynamic proc highlights to quickslots and GetsAbility; emit onPlayerStaminaUpdate and onStaminaStatus Resolve telemetry.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1743,7 +1743,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Implement Focus Target, Party/Ops Frames, Castbars, and Refusal Banners",
       "description": "Wire Focus Target frame and castbar, Party/Operations group frames, target castbar pushback and uninterruptible borders, and route ability refusals to center-screen Flash error banner and error audio.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1791,7 +1791,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Implement Native Flytext, Combat Log UI, Death Window Gates, Outfitter, and Cursors",
       "description": "Route floating combat text to native Scaleform Flytext, wire in-game Chat Combat Log channel, enforce Death Window revive timers and Medical Probe lockouts, add Outfitter weapon-class checks, and implement hover/ground-AoE hardware cursors and state highlights.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -1847,7 +1847,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Integrate Defeat Ragdoll Physics Simulation",
       "description": "Connect crates/physics/src/ragdoll/ (SWTOR_PLAN) to defeated actors in viewer_bodies::driven and swtor_world::driver so defeats transition into active ragdoll physics instead of canned animations alone.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -1891,7 +1891,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Evaluate Runtime .mph Animation Blend Trees and Combat IK",
       "description": "Evaluate .mph animation state machine parameters in swtor_world::driver instead of static clipset playback, and add foot grounding IK, look-at head tracking, aim offsets, and combat facial expressions.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -1936,7 +1936,7 @@
       "subsystem": "ui_animation_audio",
       "title": "Wire Encounter Music, Live .acb Combat Barks, and Wwise RTPC/Occlusion",
       "description": "Wire encounter_music_for_cue into viewer_music, resolve live .acb combat vocal barks, remove the dual-sound cap and immediate queue truncation in armory.rs, and implement Wwise RTPC curves, state/surface switches, voice-stealing, and occlusion.",
-      "status": "not_started",
+      "status": "implemented",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -2866,7 +2866,7 @@
       "work_package_ids": [
         "WP-5.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AE-U01",
@@ -4290,7 +4290,7 @@
       "work_package_ids": [
         "WP-5.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "AC-D14",
@@ -4803,7 +4803,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D03",
@@ -5293,7 +5293,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M04",
@@ -6716,7 +6716,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D02",
@@ -6741,7 +6741,7 @@
       "work_package_ids": [
         "WP-5.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D03",
@@ -6764,7 +6764,7 @@
       "work_package_ids": [
         "WP-5.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D04",
@@ -6789,7 +6789,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D05",
@@ -6813,7 +6813,7 @@
       "work_package_ids": [
         "WP-5.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D06",
@@ -6838,7 +6838,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D07",
@@ -6861,7 +6861,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D08",
@@ -6885,7 +6885,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D09",
@@ -6910,7 +6910,7 @@
       "work_package_ids": [
         "WP-5.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D10",
@@ -6936,7 +6936,7 @@
       "work_package_ids": [
         "WP-5.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D11",
@@ -6962,7 +6962,7 @@
       "work_package_ids": [
         "WP-5.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D12",
@@ -6986,7 +6986,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-D13",
@@ -7010,7 +7010,7 @@
       "work_package_ids": [
         "WP-5.2"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M01",
@@ -7034,7 +7034,7 @@
       "work_package_ids": [
         "WP-5.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M03",
@@ -7059,7 +7059,7 @@
       "work_package_ids": [
         "WP-5.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M04",
@@ -7078,7 +7078,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M06",
@@ -7097,7 +7097,7 @@
       "work_package_ids": [
         "WP-5.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M07",
@@ -7120,7 +7120,7 @@
       "work_package_ids": [
         "WP-5.3"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M08",
@@ -7144,7 +7144,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M09",
@@ -7163,7 +7163,7 @@
       "work_package_ids": [
         "WP-5.1"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M10",
@@ -7186,7 +7186,7 @@
       "work_package_ids": [
         "WP-5.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M11",
@@ -7212,7 +7212,7 @@
       "work_package_ids": [
         "WP-5.5"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M12",
@@ -7238,7 +7238,7 @@
       "work_package_ids": [
         "WP-5.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M13",
@@ -7261,7 +7261,7 @@
       "work_package_ids": [
         "WP-5.6"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M14",
@@ -7287,7 +7287,7 @@
       "work_package_ids": [
         "WP-5.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M15",
@@ -7314,7 +7314,7 @@
       "work_package_ids": [
         "WP-5.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-M16",
@@ -7339,7 +7339,7 @@
       "work_package_ids": [
         "WP-5.7"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "UI-U01",
