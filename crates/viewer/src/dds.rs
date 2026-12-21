@@ -13,8 +13,10 @@ pub fn image(bytes: &[u8]) -> Result<Image, String> {
         && matches!(
             gpu.format,
             fmt_swtor::dds::GpuFormat::Bc1
+                | fmt_swtor::dds::GpuFormat::Bc2
                 | fmt_swtor::dds::GpuFormat::Bc3
                 | fmt_swtor::dds::GpuFormat::Bc5
+                | fmt_swtor::dds::GpuFormat::Bc7
         )
     {
         return Ok(compressed_image(&gpu, false));
@@ -33,16 +35,21 @@ pub fn image(bytes: &[u8]) -> Result<Image, String> {
     ))
 }
 
-/// Wraps a GPU-compressed (`BC1`/`BC3`/`BC5`) DDS mip chain directly as a Bevy
-/// [`Image`] with `RenderAssetUsages::RENDER_WORLD` so zero CPU decompression
-/// or duplicate CPU pixel storage occurs.
+/// Wraps a GPU-compressed (`BC1`/`BC2`/`BC3`/`BC4`/`BC5`/`BC7`) DDS mip chain
+/// directly as a Bevy [`Image`] with `RenderAssetUsages::RENDER_WORLD` so zero
+/// CPU decompression or duplicate CPU pixel storage occurs.
 pub fn compressed_image(tex: &fmt_swtor::dds::GpuTexture, linear: bool) -> Image {
     let format = match (tex.format, linear) {
         (fmt_swtor::dds::GpuFormat::Bc1, false) => TextureFormat::Bc1RgbaUnormSrgb,
         (fmt_swtor::dds::GpuFormat::Bc1, true) => TextureFormat::Bc1RgbaUnorm,
+        (fmt_swtor::dds::GpuFormat::Bc2, false) => TextureFormat::Bc2RgbaUnormSrgb,
+        (fmt_swtor::dds::GpuFormat::Bc2, true) => TextureFormat::Bc2RgbaUnorm,
         (fmt_swtor::dds::GpuFormat::Bc3, false) => TextureFormat::Bc3RgbaUnormSrgb,
         (fmt_swtor::dds::GpuFormat::Bc3, true) => TextureFormat::Bc3RgbaUnorm,
+        (fmt_swtor::dds::GpuFormat::Bc4, _) => TextureFormat::Bc4RUnorm,
         (fmt_swtor::dds::GpuFormat::Bc5, _) => TextureFormat::Bc5RgUnorm,
+        (fmt_swtor::dds::GpuFormat::Bc7, false) => TextureFormat::Bc7RgbaUnormSrgb,
+        (fmt_swtor::dds::GpuFormat::Bc7, true) => TextureFormat::Bc7RgbaUnorm,
     };
     let mut image = Image::new(
         Extent3d {

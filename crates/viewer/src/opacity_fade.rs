@@ -13,7 +13,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-pub type OpacityFadeMaterial = ExtendedMaterial<StandardMaterial, OpacityFadeMaterialExt>;
+use crate::bindless::Bindless;
+
+pub type OpacityFadeMaterial = ExtendedMaterial<StandardMaterial, Bindless<OpacityFadeMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct OpacityFadeUniform {
@@ -22,7 +24,8 @@ pub struct OpacityFadeUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, OpacityFadeUniform)]
+#[data(100, OpacityFadeUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct OpacityFadeMaterialExt {
     pub fade: Vec4,
 }
@@ -105,9 +108,9 @@ fn upgrade_fade_materials(
             b.fog_enabled = false;
             let h = fades.add(OpacityFadeMaterial {
                 base: b,
-                extension: OpacityFadeMaterialExt {
+                extension: Bindless(OpacityFadeMaterialExt {
                     fade: Vec4::from_array(fade.0),
-                },
+                }),
             });
             cache.0.insert(key, h.clone());
             h

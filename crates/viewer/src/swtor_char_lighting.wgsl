@@ -16,6 +16,7 @@
     shadow_sampling,
     shadows,
 }
+#import bevy_render::maths::orthonormalize
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -36,6 +37,29 @@ alias SwtorSampler = sampler;
 #endif
 
 const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
+
+const VOGEL_7: array<vec2<f32>, 7> = array<vec2<f32>, 7>(
+    vec2<f32>(0.2672612, 0.0000000),
+    vec2<f32>(-0.3413355, 0.3126912),
+    vec2<f32>(0.0522469, -0.5953261),
+    vec2<f32>(0.4302312, 0.5611605),
+    vec2<f32>(-0.7895272, -0.1396563),
+    vec2<f32>(0.7479091, -0.4757586),
+    vec2<f32>(-0.2501610, 0.9305863),
+);
+
+const VOGEL_3: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
+    vec2<f32>(0.4082483, 0.0000000),
+    vec2<f32>(-0.5213985, 0.4776438),
+    vec2<f32>(0.0798084, -0.9093756),
+);
+
+const VOGEL_4: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
+    vec2<f32>(0.3535534, 0.0000000),
+    vec2<f32>(-0.4515444, 0.4136516),
+    vec2<f32>(0.0691161, -0.7875424),
+    vec2<f32>(0.5691424, 0.7423455),
+);
 
 /// A character preview (the character sheet's 3D view, the portraits) lights
 /// its character with its own fixed rig instead of the area's: its key
@@ -68,6 +92,15 @@ fn swtor_specular_aa_max_power(N: vec3<f32>) -> f32 {
     let variance = dot(dndx, dndx) + dot(dndy, dndy);
     let kernel_roughness2 = min(variance * 0.25, 0.18);
     return max(1.0, 2.0 / max(kernel_roughness2, 1e-4) - 2.0);
+}
+
+var<private> swtor_local_max_spec_power: f32 = 1e6;
+
+/// Caches `swtor_specular_aa_max_power(N)` from uniform control flow so local
+/// light loops can cap specular exponent without calling `dpdx`/`dpdy` inside
+/// non-uniform branches.
+fn swtor_set_local_specular_aa(N: vec3<f32>) {
+    swtor_local_max_spec_power = swtor_specular_aa_max_power(N);
 }
 
 /// The preview rig's light ramp: a neutral studio falloff in place of the
@@ -164,13 +197,76 @@ struct GpuSwtorLocalLight {
     flags_meta: vec4<u32>,
 }
 
-// The lights in use come as a texture (`GpuSwtorLocalLights::texels`), which
+// The lights in use come as a texture (`GpuSwtorLocalLights`), which
 // many materials can share in one bind group: a light a column, a field a
-// row, and in row 9 how many lights are in use.
+// row (`0..8`), row `9` holds `(count, grid_origin_x, grid_origin_z, inv_cell_size)`,
+// and rows `10..17` hold a 32x32 XZ spatial light grid (`x = cz * 32 + cx`).
+
+/// Spatial light grid lookup result for one fragment position.
+/// `cell_idx >= 0`: grid cell index (`0..1023`), `count` in `0..62`.
+/// `cell_idx == -1`: outside active light bounds (`count == 0`).
+/// `cell_idx == -2`: cell overflow fallback (`0..count` linear indices).
+struct SwtorLightCell {
+    cell_idx: i32,
+    count: u32,
+}
 
 /// How many lights the light texture lists.
 fn swtor_light_count(lights: SwtorTexture) -> u32 {
     return u32(tex_load(lights, vec2<i32>(0, 9)).x);
+}
+
+/// Looks up the coarse 32x32 XZ spatial light cell covering `world_position`.
+fn swtor_light_cell(lights: SwtorTexture, world_position: vec3<f32>) -> SwtorLightCell {
+    let header = tex_load(lights, vec2<i32>(0, 9));
+    let total = u32(header.x);
+    if total == 0u {
+        return SwtorLightCell(-1, 0u);
+    }
+    let inv_cell = header.w;
+    if inv_cell <= 0.0 {
+        return SwtorLightCell(-2, total);
+    }
+    let cx = i32(floor((world_position.x - header.y) * inv_cell));
+    let cz = i32(floor((world_position.z - header.z) * inv_cell));
+    if cx < 0 || cx >= 32 || cz < 0 || cz >= 32 {
+        return SwtorLightCell(-1, 0u);
+    }
+    let cell_idx = cz * 32 + cx;
+    let cell_count_f = tex_load(lights, vec2<i32>(cell_idx, 10)).x;
+    if cell_count_f >= 65534.0 {
+        return SwtorLightCell(-2, total);
+    }
+    return SwtorLightCell(cell_idx, u32(cell_count_f));
+}
+
+/// Returns the `slot`-th light index in `cell` (`0 <= slot < cell.count`).
+fn swtor_light_cell_index(lights: SwtorTexture, cell: SwtorLightCell, slot: u32) -> u32 {
+    if cell.cell_idx < 0 {
+        return slot;
+    }
+    var pair_f: f32 = 0.0;
+    if slot < 6u {
+        let row0 = tex_load(lights, vec2<i32>(cell.cell_idx, 10));
+        let pair_idx = slot >> 1u;
+        pair_f = select(select(row0.y, row0.z, pair_idx == 1u), row0.w, pair_idx == 2u);
+    } else {
+        let rem = slot - 6u;
+        let row_y = 11 + i32(rem >> 3u);
+        let row = tex_load(lights, vec2<i32>(cell.cell_idx, row_y));
+        let pair_idx = (rem >> 1u) & 3u;
+        if pair_idx == 0u {
+            pair_f = row.x;
+        } else if pair_idx == 1u {
+            pair_f = row.y;
+        } else if pair_idx == 2u {
+            pair_f = row.z;
+        } else {
+            pair_f = row.w;
+        }
+    }
+    let packed = u32(pair_f);
+    return select(packed & 2047u, (packed >> 11u) & 2047u, (slot & 1u) != 0u);
 }
 
 /// [`swtor_local_light_reaches`] for light `index` of the light texture.
@@ -181,10 +277,30 @@ fn swtor_listed_light_reaches(lights: SwtorTexture, index: u32, world_position: 
     return swtor_local_light_reaches(light, world_position);
 }
 
+/// Fast pre-check combining the per-surface flag bit (row 8) with the
+/// bounding-sphere reach test (rows 0 and 7) before loading all 9 rows.
+fn swtor_listed_light_reaches_surface(
+    lights: SwtorTexture,
+    index: u32,
+    world_position: vec3<f32>,
+    surface_bit: u32,
+) -> bool {
+    let x = i32(index);
+    let flags_y = u32(tex_load(lights, vec2<i32>(x, 8)).y);
+    if (flags_y & surface_bit) == 0u {
+        return false;
+    }
+    var light: GpuSwtorLocalLight;
+    light.pos_range = tex_load(lights, vec2<i32>(x, 0));
+    light.extents_rear = tex_load(lights, vec2<i32>(x, 7));
+    return swtor_local_light_reaches(light, world_position);
+}
+
 /// Light `index` of the light texture.
 fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
     let x = i32(index);
     let flags = tex_load(lights, vec2<i32>(x, 8));
+    let shadow_idx = select(0xFFFFFFFFu, u32(flags.w), flags.w >= 0.0);
     return GpuSwtorLocalLight(
         tex_load(lights, vec2<i32>(x, 0)),
         tex_load(lights, vec2<i32>(x, 1)),
@@ -194,7 +310,7 @@ fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
         tex_load(lights, vec2<i32>(x, 5)),
         tex_load(lights, vec2<i32>(x, 6)),
         tex_load(lights, vec2<i32>(x, 7)),
-        vec4<u32>(u32(flags.x), u32(flags.y), u32(flags.z), bitcast<u32>(flags.w)),
+        vec4<u32>(u32(flags.x), u32(flags.y), u32(flags.z), shadow_idx),
     );
 }
 
@@ -605,17 +721,16 @@ fn swtor_sample_cascade_pcf7(
 
     let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
     let uv_texel = 1.0 / max(dims, vec2<f32>(1.0));
+    let res_scale = clamp(dims.x / 1024.0, 1.0, 1.5);
     let base_uv = light_local.xy;
     let depth = light_local.z;
-    let radius = uv_texel * (2.25 * dither_mult);
+    let radius = uv_texel * (2.25 * dither_mult * res_scale);
 
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < 7u; i = i + 1u) {
-        let theta = f32(i) * 2.39996323;
-        let r = sqrt((f32(i) + 0.5) * 0.14285714) * radius;
-        let d = vec2<f32>(cos(theta), sin(theta));
+        let d = VOGEL_7[i];
         let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x);
-        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * r, depth, array_index);
+        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * radius, depth, array_index);
     }
     return sum * 0.14285714;
 }
@@ -657,17 +772,16 @@ fn swtor_sample_cascade_pcf3(
 
     let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
     let uv_texel = 1.0 / max(dims, vec2<f32>(1.0));
+    let res_scale = clamp(dims.x / 1024.0, 1.0, 1.5);
     let base_uv = light_local.xy;
     let depth = light_local.z;
-    let radius = uv_texel * (1.75 * dither_mult);
+    let radius = uv_texel * (1.75 * dither_mult * res_scale);
 
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < 3u; i = i + 1u) {
-        let theta = f32(i) * 2.39996323;
-        let r = sqrt((f32(i) + 0.5) * 0.33333334) * radius;
-        let d = vec2<f32>(cos(theta), sin(theta));
+        let d = VOGEL_3[i];
         let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x);
-        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * r, depth, array_index);
+        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * radius, depth, array_index);
     }
     return sum * 0.33333334;
 }
@@ -768,7 +882,7 @@ fn swtor_fetch_directional_shadow_ex(
             lighting, disable_self_shadowing, shadow_id, quality_tier,
         );
         let next_idx = c_idx + 1u;
-        if next_idx < near_n && c_idx < 2u && quality_tier >= 1u {
+        if next_idx < near_n && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u)) {
             let this_far = (*primary).cascades[c_idx].far_bound;
             let next_near = (1.0 - (*primary).cascades_overlap_proportion) * this_far;
             if depth >= next_near {
@@ -806,11 +920,12 @@ fn swtor_contact_shadow(
     }
     let jitter = swtor_ign(frag_coord_xy);
     let max_ray_len = 0.25;
-    let step_len = max_ray_len / 6.0;
     let thickness = 0.12;
+    let clip_start = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
+    let clip_end = view_bindings::view.clip_from_world * vec4<f32>(world_pos + L * max_ray_len, 1.0);
     for (var i: u32 = 0u; i < 6u; i = i + 1u) {
-        let sample_world = world_pos + L * ((f32(i) + 0.25 + jitter * 0.5) * step_len);
-        let clip = view_bindings::view.clip_from_world * vec4<f32>(sample_world, 1.0);
+        let t = (f32(i) + 0.25 + jitter * 0.5) * (1.0 / 6.0);
+        let clip = mix(clip_start, clip_end, t);
         if clip.w <= 0.0 {
             continue;
         }
@@ -1046,43 +1161,65 @@ fn swtor_sample_local_ramp(
     return vec3<f32>(mix(0.10, 1.0, clamp(ndotl * 0.5 + 0.5, 0.0, 1.0)));
 }
 
-/// 4-tap IGN-rotated hardware PCF for indoor spot light shadows.
+/// 4-tap IGN-rotated hardware PCF for indoor spot light shadows, transforming
+/// `world_position` into spot shadow UV/depth once and applying rotated
+/// `VOGEL_4` offsets directly in shadow-map UV space.
 fn swtor_fetch_spot_shadow_pcf4(
     light_id: u32,
     world_position: vec4<f32>,
     world_normal: vec3<f32>,
     shadow_map_near_z: f32,
     frag_coord_xy: vec2<f32>,
-    to_light_dir: vec3<f32>,
+    _to_light_dir: vec3<f32>,
     dist: f32,
 ) -> f32 {
+    let light = &view_bindings::clustered_lights.data[light_id];
+    let surface_to_light = (*light).position_radius.xyz - world_position.xyz;
+
+    var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
+    spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
+    if ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+        spot_dir.y = -spot_dir.y;
+    }
+
+    let fwd = -spot_dir;
+    let distance_to_light = dot(fwd, surface_to_light);
+    let offset_position = -surface_to_light
+        + ((*light).shadow_depth_bias * normalize(surface_to_light))
+        + (world_normal * (*light).shadow_normal_bias) * distance_to_light;
+
+    let light_inv_rot = orthonormalize(fwd);
+    let projected_position = offset_position * light_inv_rot;
+    let neg_z = -projected_position.z;
+    if neg_z <= 1e-4 {
+        return 1.0;
+    }
+    let f_div_minus_z = 1.0 / ((*light).spot_light_tan_angle * neg_z);
+    let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
+    let base_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+    let depth = shadow_map_near_z / neg_z;
+    let array_index = i32(light_id) + view_bindings::lights.spot_light_shadowmap_offset;
+
     let angle = swtor_ign(frag_coord_xy) * 6.2831853;
     let rot = vec2<f32>(cos(angle), sin(angle));
-    let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(to_light_dir.y) > 0.99);
-    let T = normalize(cross(up_ref, to_light_dir));
-    let B = cross(to_light_dir, T);
-    let radius = clamp(dist * 0.0025, 0.004, 0.022);
+    let world_radius = clamp(dist * 0.0025, 0.004, 0.022);
+    let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let uv_texel = 1.0 / max(dims.x, 1.0);
+    let uv_radius = clamp(world_radius * 0.5 * abs(f_div_minus_z), uv_texel * 1.25, uv_texel * 4.5);
+
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        let theta = f32(i) * 2.39996323;
-        let r = sqrt((f32(i) + 0.5) * 0.25) * radius;
-        let d = vec2<f32>(cos(theta), sin(theta));
-        let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x) * r;
-        let jitter_pos = vec4<f32>(world_position.xyz + T * rd.x + B * rd.y, world_position.w);
-        sum = sum + shadows::fetch_spot_shadow(
-            light_id,
-            jitter_pos,
-            world_normal,
-            shadow_map_near_z,
-            frag_coord_xy,
-        );
+        let d = VOGEL_4[i];
+        let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x) * uv_radius;
+        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd, depth, array_index);
     }
     return sum * 0.25;
 }
 
 /// Fetches a hardware local shadow map from Bevy's clustered shadow casters
 /// matching `light` when `CASTS_SHADOWS` is enabled, honoring `ShadowAngle`
-/// and `ShadowDeadZone`.
+/// and `ShadowDeadZone`. Uses the packed Bevy light-index hint in
+/// `light.flags_meta.w` for O(1) lookup before falling back to cluster scan.
 fn swtor_fetch_local_shadow(
     in: PbrInput,
     view_z: f32,
@@ -1106,6 +1243,30 @@ fn swtor_fetch_local_shadow(
         let cos_limit = cos(shadow_angle);
         if dot(light.dir_cos_outer.xyz, -L) < cos_limit {
             return 1.0;
+        }
+    }
+
+    // O(1) direct lookup via packed Bevy clustered_lights index hint.
+    let hint_id = light.flags_meta.w;
+    let total_clustered = arrayLength(&view_bindings::clustered_lights.data);
+    if hint_id < total_clustered {
+        let cl = &view_bindings::clustered_lights.data[hint_id];
+        if ((*cl).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            let d = (*cl).position_radius.xyz - light.pos_range.xyz;
+            if dot(d, d) < 0.04 {
+                if light_type == SWTOR_LIGHT_TYPE_OMNI {
+                    return shadows::fetch_point_shadow(hint_id, in.world_position, in.world_normal, in.frag_coord.xy);
+                }
+                return swtor_fetch_spot_shadow_pcf4(
+                    hint_id,
+                    in.world_position,
+                    in.world_normal,
+                    (*cl).shadow_map_near_z,
+                    in.frag_coord.xy,
+                    L,
+                    dist,
+                );
+            }
         }
     }
 
@@ -1364,7 +1525,7 @@ fn swtor_uber_local_light(
         let spec_shadow = clamp(shadow_term * 2.0 + 0.3333, 0.0, 1.0);
         let R = reflect(-L, N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
-        let spec_power = gloss.a * spec_power_scale + 1.0;
+        let spec_power = min(gloss.a * spec_power_scale + 1.0, swtor_local_max_spec_power);
         let spec_term = pow(rdotv, spec_power);
         spec = eff_light * (spec_shadow * gloss.rgb) * spec_term;
     }
@@ -1481,7 +1642,8 @@ fn swtor_skin_local_light(
         let spec_shadow = clamp(shadow_raw * 2.0 + 0.333, 0.0, 1.0);
         let R = reflect(-L, N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
-        let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
+        let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);
+        let spec_term = pow(rdotv, spec_power);
         spec = (spec_shadow * gloss.rgb) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
     }
 
@@ -1595,7 +1757,8 @@ fn swtor_eval_hair_local_light_one(
         let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0);
         let R = reflect(-s.L, eff_N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
-        let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
+        let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);
+        let spec_term = pow(rdotv, spec_power);
         let phong_spec = (spec_shadow * gloss.rgb * hair_tint) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
         let aniso_w = select(0.0, palette_mask_b, has_dir_map);
         spec_total = mix(phong_spec, aniso_spec, aniso_w);
@@ -1681,7 +1844,8 @@ fn swtor_eval_garment_local_light_one(
         let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0);
         let R = reflect(-s.L, eff_N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
-        let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
+        let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);
+        let spec_term = pow(rdotv, spec_power);
         spec = (spec_shadow * gloss.rgb) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
     }
 

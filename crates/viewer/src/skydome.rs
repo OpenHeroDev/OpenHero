@@ -79,6 +79,23 @@ impl crate::upgrades::ForgetMaterials for UpgradedSkydomes {
     }
 }
 
+/// Active room skybox bloom parameters synced from the room's parsed
+/// `sky_bloom_cutoff` and `sky_bloom_intensity` by `viewer_lighting`.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct SkydomeBloomParams {
+    pub bloom_threshold: f32,
+    pub bloom_scale: f32,
+}
+
+impl Default for SkydomeBloomParams {
+    fn default() -> Self {
+        Self {
+            bloom_threshold: 0.65,
+            bloom_scale: 0.85,
+        }
+    }
+}
+
 pub struct SkydomePlugin;
 
 impl Plugin for SkydomePlugin {
@@ -86,8 +103,22 @@ impl Plugin for SkydomePlugin {
         embedded_asset!(app, "skydome.wgsl");
         app.add_plugins(MaterialPlugin::<SkydomeMaterial>::default())
             .init_resource::<UpgradedSkydomes>()
-            .add_systems(PostUpdate, upgrade_skydome_materials)
+            .init_resource::<SkydomeBloomParams>()
+            .add_systems(PostUpdate, (upgrade_skydome_materials, sync_skydome_bloom))
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedSkydomes>);
+    }
+}
+
+fn sync_skydome_bloom(
+    params: Res<SkydomeBloomParams>,
+    mut skydomes: ResMut<Assets<SkydomeMaterial>>,
+) {
+    if !params.is_changed() {
+        return;
+    }
+    for (_, mat) in skydomes.iter_mut() {
+        mat.extension.bloom_threshold = params.bloom_threshold;
+        mat.extension.bloom_scale = params.bloom_scale;
     }
 }
 
@@ -97,6 +128,7 @@ fn upgrade_skydome_materials(
     standard: Res<Assets<StandardMaterial>>,
     mut skydomes: ResMut<Assets<SkydomeMaterial>>,
     mut cache: ResMut<UpgradedSkydomes>,
+    bloom_params: Res<SkydomeBloomParams>,
 ) {
     for (entity, mat) in &query {
         let id = mat.0.id();
@@ -107,7 +139,10 @@ fn upgrade_skydome_materials(
             b.fog_enabled = false;
             let h = skydomes.add(SkydomeMaterial {
                 base: b,
-                extension: SkydomeMaterialExt::default(),
+                extension: SkydomeMaterialExt {
+                    bloom_threshold: bloom_params.bloom_threshold,
+                    bloom_scale: bloom_params.bloom_scale,
+                },
             });
             cache.0.insert(id, h.clone());
             h

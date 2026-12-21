@@ -86,28 +86,58 @@ impl ruffle_core::backend::ui::UiBackend for SwtorUiBackend {
         self.inner.set_mouse_cursor(cursor);
     }
     fn clipboard_content(&mut self) -> String {
-        if let Ok(out) = std::process::Command::new("wl-paste")
+        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
+        if let Ok(mut child) = std::process::Command::new("wl-paste")
             .arg("--no-newline")
-            .output()
-            && out.status.success()
-            && let Ok(text) = String::from_utf8(out.stdout)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            && let Some(mut stdout) = child.stdout.take()
         {
-            self.clipboard = text;
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+            let _ = std::thread::Builder::new()
+                .name("openhero-wl-paste".into())
+                .spawn(move || {
+                    use std::io::Read as _;
+                    let mut buf = Vec::new();
+                    if stdout.read_to_end(&mut buf).is_ok() {
+                        let _ = tx.send(buf);
+                    }
+                });
+            match rx.recv_timeout(PASTE_TIMEOUT) {
+                Ok(buf) => {
+                    if child.wait().is_ok_and(|status| status.success())
+                        && let Ok(text) = String::from_utf8(buf)
+                    {
+                        self.clipboard = text;
+                    }
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
         }
         self.clipboard.clone()
     }
     fn set_clipboard_content(&mut self, content: String) {
         self.clipboard = content.clone();
-        if let Ok(mut child) = std::process::Command::new("wl-copy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-        {
-            use std::io::Write as _;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(content.as_bytes());
-            }
-            let _ = child.wait();
-        }
+        let _ = std::thread::Builder::new()
+            .name("openhero-wl-copy".into())
+            .spawn(move || {
+                if let Ok(mut child) = std::process::Command::new("wl-copy")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    use std::io::Write as _;
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(content.as_bytes());
+                    }
+                    let _ = child.wait();
+                }
+            });
     }
     fn set_fullscreen(
         &mut self,

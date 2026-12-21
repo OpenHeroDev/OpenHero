@@ -397,7 +397,11 @@ mod tests {
             ),
             (
                 "bevy_pbr::view_transformations",
-                "#define_import_path bevy_pbr::view_transformations\nfn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> { return vec4<f32>(world_pos, 1.0); }\n",
+                "#define_import_path bevy_pbr::view_transformations\nfn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> { return vec4<f32>(world_pos, 1.0); }\nfn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -ndc_depth; }\n",
+            ),
+            (
+                "bevy_pbr::prepass_utils",
+                "#define_import_path bevy_pbr::prepass_utils\nfn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return 0.5; }\n",
             ),
             (
                 "bevy_pbr::pbr_types",
@@ -434,6 +438,7 @@ mod tests {
             &[
                 ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
                 ShaderDefVal::Bool("AFB_ADDITIVE".into(), true),
+                ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
         ] {
             if let Err(err) = cache.get(0, id, defs) {

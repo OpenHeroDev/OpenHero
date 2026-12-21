@@ -123,8 +123,42 @@ fn spawn_image_prefetch(
     Some(tx)
 }
 
+/// How many decoded `img://` pictures `GameData::images` retains before
+/// evicting the least recently used entry.
+const IMAGE_CACHE_LIMIT: usize = 512;
+
+#[derive(Default)]
+struct ImageCache {
+    entries: HashMap<String, (Option<Arc<Image>>, u64)>,
+    tick: u64,
+}
+
+impl ImageCache {
+    fn get(&mut self, key: &str) -> Option<Option<Arc<Image>>> {
+        let entry = self.entries.get_mut(key)?;
+        self.tick = self.tick.wrapping_add(1);
+        entry.1 = self.tick;
+        Some(entry.0.clone())
+    }
+
+    fn insert(&mut self, key: String, value: Option<Arc<Image>>) {
+        if self.entries.len() >= IMAGE_CACHE_LIMIT
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(key, (value, self.tick));
+    }
+}
+
 pub struct GameData {
-    install: Mutex<Arc<tor_vfs::Install>>,
+    install: Arc<tor_vfs::Install>,
     /// Pictures decoded ahead of the HUD asking for them, and the paths queued.
     prefetch: Arc<Mutex<PrefetchedImages>>,
     /// The prefetch worker's queue, made on the first request.
@@ -134,7 +168,7 @@ pub struct GameData {
     movies: Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>,
     strings: Mutex<HashMap<String, Option<HashMap<u32, String>>>>,
     /// Pictures served to `BitmapData.loadBitmap`, by their `img://` address.
-    images: Mutex<HashMap<String, Option<Arc<Image>>>>,
+    images: Mutex<ImageCache>,
     /// Live host-supplied render targets (`img://rtt_*`), keyed by lowercase
     /// base address (before `:w,h`).
     dynamic_images: Mutex<HashMap<String, Arc<Image>>>,
@@ -308,7 +342,7 @@ pub struct Image {
 impl GameData {
     pub fn new(install: tor_vfs::Install) -> Arc<Self> {
         Arc::new(Self {
-            install: Mutex::new(Arc::new(install)),
+            install: Arc::new(install),
             prefetch: Arc::default(),
             prefetch_tx: Mutex::default(),
             language: Mutex::new("en-us".into()),
@@ -341,8 +375,10 @@ impl GameData {
     }
 
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let install = self.install.lock().ok()?;
-        install.read(path)?.ok().map(|bytes| bytes.into_owned())
+        self.install
+            .read(path)?
+            .ok()
+            .map(|bytes| bytes.into_owned())
     }
 
     /// Read and decode `img://` pictures on a background thread ahead of the
@@ -358,10 +394,7 @@ impl GameData {
             return;
         };
         if tx.is_none() {
-            let Ok(install) = self.install.lock().map(|i| i.clone()) else {
-                return;
-            };
-            *tx = spawn_image_prefetch(install, self.prefetch.clone());
+            *tx = spawn_image_prefetch(self.install.clone(), self.prefetch.clone());
         }
         let Some(sender) = tx.as_ref() else { return };
         let Ok(mut state) = self.prefetch.lock() else {
@@ -502,6 +535,10 @@ impl GameData {
             pictures.clear();
             pictures.shrink_to_fit();
         }
+        if let Ok(mut movies) = self.movies.lock() {
+            movies.clear();
+            movies.shrink_to_fit();
+        }
     }
 
     /// Register or update a live host-rendered image for an `img://rtt_*`
@@ -541,7 +578,7 @@ impl GameData {
             return None;
         }
         if let Some(found) = self.images.lock().ok()?.get(address) {
-            return found.clone();
+            return found;
         }
         let made = self.load_image_parsed(&parsed);
         self.images
@@ -558,8 +595,9 @@ impl GameData {
             return vec![];
         };
         let mut out: Vec<_> = images
+            .entries
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_ref().map(|i| (i.width, i.height))))
+            .map(|(k, (v, _))| (k.clone(), v.as_ref().map(|i| (i.width, i.height))))
             .collect();
         out.sort();
         out
@@ -1055,9 +1093,9 @@ impl GameData {
         if let Some(fields) = self.read(COLOUR_BUCKET).and_then(|b| find(&b)) {
             return Some(fields);
         }
-        let install = self.install.lock().ok()?;
-        for h in install.sweep_order() {
-            if install
+        for h in self.install.sweep_order() {
+            if self
+                .install
                 .read_hash_prefix(h, 4)
                 .and_then(Result::ok)
                 .as_deref()
@@ -1065,7 +1103,7 @@ impl GameData {
             {
                 continue;
             }
-            if let Some(Ok(bytes)) = install.read_hash(h)
+            if let Some(Ok(bytes)) = self.install.read_hash(h)
                 && let Some(fields) = find(&bytes)
             {
                 return Some(fields);
@@ -1163,7 +1201,7 @@ impl GameData {
     }
 
     pub fn install_root(&self) -> Option<std::path::PathBuf> {
-        self.install.lock().ok().map(|i| i.root.clone())
+        Some(self.install.root.clone())
     }
 }
 

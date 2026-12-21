@@ -73,8 +73,22 @@ struct Kind {
 /// A chunk: tile index and chunk column and row.
 type ChunkKey = (usize, usize, usize);
 
-/// The built geometry of one chunk, one mesh and precomputed AABB per kind.
-struct ChunkMeshes(Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>);
+/// The built geometry of one chunk, its card LOD count, and one mesh +
+/// precomputed AABB per kind.
+struct ChunkMeshes {
+    cards: u8,
+    meshes: Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>,
+}
+
+/// Reusable scratch buffers and camera-movement gate for [`stream`].
+#[derive(Default)]
+pub(crate) struct StreamScratch {
+    last_eye: Option<Vec2>,
+    last_reach: f32,
+    done: Vec<(ChunkKey, ChunkMeshes)>,
+    gone: Vec<ChunkKey>,
+    wanted: Vec<(f32, ChunkKey)>,
+}
 
 /// The area's grass, and which chunks are drawn.
 #[derive(Resource)]
@@ -85,7 +99,8 @@ pub struct GrassField {
     centres: Vec<(ChunkKey, Vec2)>,
     /// Persistent lookup table for chunk centres (avoids per-frame rebuild).
     centres_map: HashMap<ChunkKey, Vec2>,
-    loaded: HashMap<ChunkKey, Vec<Entity>>,
+    /// Loaded chunks: `(cards_lod, spawned_entities)`.
+    loaded: HashMap<ChunkKey, (u8, Vec<Entity>)>,
     pending: HashMap<ChunkKey, Task<ChunkMeshes>>,
     /// Outdoor room lighting bound to every spawned grass chunk.
     ramp: viewer::uber::SwtorRoomHandle,
@@ -141,6 +156,13 @@ pub fn setup(
             reflectance: 0.05,
             ..default()
         });
+        // Register gentle wind sway parameters so grass meshes carrying
+        // `ATTRIBUTE_SWAY` animate in `vegetation_vertex.wgsl`.
+        viewer::vegetation::register_wind(
+            material.id(),
+            [1.0, 1.0, 1.6, 4.0],
+            [5.0, 1.0, 0.0, 0.0],
+        );
         kinds.push(Kind {
             detail,
             material,
@@ -201,16 +223,18 @@ pub fn stream(
     camera: Query<&Transform, With<viewer::MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     game: Res<crate::Game>,
+    mut scratch: Local<StreamScratch>,
 ) {
     let _slow = crate::SlowSystem::new("grass::stream");
     let Some(mut field) = field else { return };
     let graphics = game.menu.gameplay.graphics;
     let wanted_density = density(&graphics);
+    let mut density_changed = false;
     // A new density (or grass turned off) rebuilds every chunk: drop what
     // is drawn and what is being built.
     if (wanted_density - field.built_density).abs() > 0.001 {
         let field = &mut *field;
-        for (_, entities) in field.loaded.drain() {
+        for (_, (_, entities)) in field.loaded.drain() {
             for e in entities {
                 commands.entity(e).despawn();
             }
@@ -218,6 +242,8 @@ pub fn stream(
         field.pending.clear();
         field.empty.clear();
         field.built_density = wanted_density;
+        scratch.last_eye = None;
+        density_changed = true;
     }
     if wanted_density <= 0.0 {
         return;
@@ -225,26 +251,41 @@ pub fn stream(
     let Ok(cam) = camera.single() else { return };
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
     let reach = reach(&graphics);
+
+    // Gate the chunk scan on camera movement (>= 4 m / 16.0 sq dist), reach
+    // change, density change, or in-flight builds waiting to complete.
+    let moved = scratch
+        .last_eye
+        .is_none_or(|prev| prev.distance_squared(eye) >= 16.0);
+    let reach_changed = (reach - scratch.last_reach).abs() > 0.001;
+    let has_pending = !field.pending.is_empty();
+    if !moved && !reach_changed && !density_changed && !has_pending {
+        return;
+    }
+
     // A chunk is 32 m across: count its half-diagonal into the reach.
     let near = reach + 23.0;
     let far = near + 30.0;
 
     // Finished builds.
-    let done: Vec<(ChunkKey, ChunkMeshes)> = field
-        .pending
-        .iter_mut()
-        .filter_map(|(key, task)| block_on(poll_once(task)).map(|built| (*key, built)))
-        .collect();
+    scratch.done.clear();
+    for (key, task) in field.pending.iter_mut() {
+        if let Some(built) = block_on(poll_once(task)) {
+            scratch.done.push((*key, built));
+        }
+    }
     let fade_end = reach;
     let fade_start = (fade_end - 10.0).max(5.0);
     let grass_fade = viewer::vegetation::VegetationDistanceFade {
         start: fade_start,
         end: fade_end,
     };
-    for (key, built) in done {
+    let mut finished_any = false;
+    for (key, built) in scratch.done.drain(..) {
+        finished_any = true;
         field.pending.remove(&key);
         let mut entities = Vec::new();
-        for (kind, mesh, aabb) in built.0 {
+        for (kind, mesh, aabb) in built.meshes {
             let material = field.kinds[kind].material.clone();
             let mut ent = commands.spawn((
                 Mesh3d(meshes.add(mesh)),
@@ -263,25 +304,32 @@ pub fn stream(
         if entities.is_empty() {
             field.empty.insert(key);
         } else {
-            field.loaded.insert(key, entities);
+            field.loaded.insert(key, (built.cards, entities));
         }
     }
 
-    // Chunks left behind.
+    if !moved && !reach_changed && !density_changed && !finished_any {
+        return;
+    }
+    scratch.last_eye = Some(eye);
+    scratch.last_reach = reach;
+
+    // Chunks left behind, plus distant 2-card LOD chunks that are now close
+    // enough (within 45% of reach) to upgrade back to 3 crossed cards.
     let far_sq = far * far;
-    let gone: Vec<ChunkKey> = field
-        .loaded
-        .keys()
-        .filter(|k| {
-            field
-                .centres_map
-                .get(k)
-                .is_none_or(|c| c.distance_squared(eye) > far_sq)
-        })
-        .copied()
-        .collect();
-    for key in gone {
-        if let Some(entities) = field.loaded.remove(&key) {
+    let upgrade_sq = (reach * 0.45) * (reach * 0.45);
+    scratch.gone.clear();
+    for (k, (cards, _)) in &field.loaded {
+        let dist_sq = field
+            .centres_map
+            .get(k)
+            .map_or(f32::INFINITY, |c| c.distance_squared(eye));
+        if dist_sq > far_sq || (*cards < 3 && dist_sq < upgrade_sq) {
+            scratch.gone.push(*k);
+        }
+    }
+    for key in scratch.gone.drain(..) {
+        if let Some((_, entities)) = field.loaded.remove(&key) {
             for e in entities {
                 commands.entity(e).despawn();
             }
@@ -293,25 +341,30 @@ pub fn stream(
         return;
     }
     let near_sq = near * near;
-    let mut wanted: Vec<(f32, ChunkKey)> = field
-        .centres
-        .iter()
-        .filter(|(k, _)| {
-            !field.loaded.contains_key(k)
-                && !field.pending.contains_key(k)
-                && !field.empty.contains(k)
-        })
-        .map(|(k, c)| (c.distance_squared(eye), *k))
-        .filter(|(d, _)| *d <= near_sq)
-        .collect();
-    wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let lod_sq = (reach * 0.5) * (reach * 0.5);
+    scratch.wanted.clear();
+    for (k, c) in &field.centres {
+        if !field.loaded.contains_key(k)
+            && !field.pending.contains_key(k)
+            && !field.empty.contains(k)
+        {
+            let d = c.distance_squared(eye);
+            if d <= near_sq {
+                scratch.wanted.push((d, *k));
+            }
+        }
+    }
+    scratch.wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let room = (IN_FLIGHT - field.pending.len()).min(STARTS_PER_FRAME);
     let pool = AsyncComputeTaskPool::get();
-    for (_, key) in wanted.into_iter().take(room) {
+    for (dist_sq, key) in scratch.wanted.drain(..).take(room) {
         let tiles = field.tiles.clone();
         let kinds = field.kinds.clone();
+        // Distant grass card LOD: past 50% of reach, use 2 crossed cards
+        // instead of 3 to reduce alpha-test overdraw.
+        let cards: u8 = if dist_sq > lod_sq { 2 } else { 3 };
         let task = pool.spawn(async move {
-            build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density)
+            build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density, cards)
         });
         field.pending.insert(key, task);
     }
@@ -324,6 +377,7 @@ fn build_chunk(
     cx: usize,
     cy: usize,
     density: f32,
+    cards: u8,
 ) -> ChunkMeshes {
     let xs = cx * CHUNK_CELLS..(cx + 1) * CHUNK_CELLS;
     let ys = cy * CHUNK_CELLS..(cy + 1) * CHUNK_CELLS;
@@ -333,10 +387,10 @@ fn build_chunk(
         if blades.is_empty() {
             continue;
         }
-        let (mesh, aabb) = blade_mesh(&blades, kind);
+        let (mesh, aabb) = blade_mesh(&blades, kind, cards as usize);
         out.push((k, mesh, aabb));
     }
-    ChunkMeshes(out)
+    ChunkMeshes { cards, meshes: out }
 }
 
 /// Converts a display-space (sRGB) shade scalar to linear so Bevy's linear
@@ -351,15 +405,21 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-/// Three crossed cards a blade, standing on its foot.
-fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
-    const CARDS: usize = 3;
-    let n = blades.len() * CARDS * 4;
+/// Crossed cards (`cards` = 3 near, 2 distant) per blade, standing on its foot,
+/// with `ATTRIBUTE_SWAY` (0.0 at roots, 1.0 at tips) for wind sway.
+fn blade_mesh(
+    blades: &[Blade],
+    kind: &Kind,
+    cards: usize,
+) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
+    let cards = cards.clamp(1, 3);
+    let n = blades.len() * cards * 4;
     let mut positions = Vec::with_capacity(n);
     let mut normals = Vec::with_capacity(n);
     let mut uvs = Vec::with_capacity(n);
     let mut colours = Vec::with_capacity(n);
-    let mut indices = Vec::with_capacity(blades.len() * CARDS * 6);
+    let mut sways = Vec::with_capacity(n);
+    let mut indices = Vec::with_capacity(blades.len() * cards * 6);
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
     let (cols, rows) = (kind.detail.cells.0.max(1), kind.detail.cells.1.max(1));
@@ -381,8 +441,8 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
         // lighting sees the exact 0.75 root darkening factor.
         let shade = srgb_to_linear(shade_srgb);
         let root = srgb_to_linear(shade_srgb * 0.75);
-        for c in 0..CARDS {
-            let yaw = b.yaw + c as f32 * std::f32::consts::PI / CARDS as f32;
+        for c in 0..cards {
+            let yaw = b.yaw + c as f32 * std::f32::consts::PI / cards as f32;
             let side = Vec3::new(yaw.cos(), 0.0, yaw.sin()) * half;
             let up = Vec3::Y * b.height;
             let base = positions.len() as u32;
@@ -400,6 +460,7 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
                 [shade, shade, shade, 1.0],
                 [shade, shade, shade, 1.0],
             ]);
+            sways.extend([0.0f32, 0.0, 1.0, 1.0]);
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
@@ -416,6 +477,7 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+    mesh.insert_attribute(viewer::vegetation::ATTRIBUTE_SWAY, sways);
     if n <= u16::MAX as usize {
         let u16_indices: Vec<u16> = indices.into_iter().map(|i| i as u16).collect();
         mesh.insert_indices(bevy::mesh::Indices::U16(u16_indices));

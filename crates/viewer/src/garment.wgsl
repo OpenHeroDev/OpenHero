@@ -27,8 +27,12 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_char_lighting::{
-    swtor_light_count,
+    SWTOR_SURFACE_CHARACTER,
+    swtor_light_cell,
+    swtor_light_cell_index,
     swtor_listed_light,
+    swtor_listed_light_reaches_surface,
+    swtor_set_local_specular_aa,
     swtor_read_lighting,
     SWTOR_MIN_RETURN_COLOR,
     SwtorLightingUniform,
@@ -359,8 +363,15 @@ fn fragment(
     }
 
     let geom_N = normalize(pbr_input.world_normal);
-    let lamp_count = swtor_light_count(swtor_local_lights);
-    for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
+    swtor_set_local_specular_aa(N);
+    let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+    for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+        let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+        if !swtor_listed_light_reaches_surface(
+            swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+        ) {
+            continue;
+        }
         lit_srgb = lit_srgb + swtor_eval_garment_local_light_one(
             pbr_input, N, geom_N, V, diffuse_srgb, gloss, metallic, view_z,
             swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,

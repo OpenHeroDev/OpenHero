@@ -18,13 +18,29 @@
 // Its distance fog and alpha test are left out.
 
 #import bevy_pbr::{
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::FragmentOutput,
     pbr_functions::calculate_view,
     mesh_view_bindings::{globals, view},
     mesh_functions,
     view_transformations::position_world_to_clip,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#import bevy_pbr::{
+    prepass_utils::prepass_depth,
+    view_transformations::depth_ndc_to_view_z,
+}
+#endif
+#endif
+#import viewer::swtor_tex::tex_sample
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -50,6 +66,9 @@ struct Varyings {
     @location(2) uv0: vec2<f32>,
     @location(3) uv1: vec2<f32>,
     @location(4) uv2: vec2<f32>,
+#ifdef BINDLESS
+    @location(5) @interpolate(flat) instance_index: u32,
+#endif
 }
 
 // Each layer tiles on its own UV set, as the models are made: the diffuse
@@ -77,6 +96,9 @@ fn vertex(v: Vertex) -> Varyings {
 #ifdef AUV_UV2
     out.uv2 = v.uv2;
 #endif
+#ifdef BINDLESS
+    out.instance_index = v.instance_index;
+#endif
     return out;
 }
 
@@ -96,8 +118,23 @@ struct AnimatedUvUniform {
     particle_hue2: vec4<f32>,
 }
 
+#ifdef BINDLESS
+struct AnimatedUvIndices {
+    material: u32,
+    layer1_texture: u32,
+    layer1_sampler: u32,
+    layer2_texture: u32,
+    layer2_sampler: u32,
+    fresnel_texture: u32,
+    fresnel_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var<storage> auv_indices: array<AnimatedUvIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var<storage> auv_materials: array<AnimatedUvUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
-var<uniform> layers: AnimatedUvUniform;
+var<uniform> layers_uniform: AnimatedUvUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
 var layer1_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
@@ -110,6 +147,7 @@ var layer2_sampler: sampler;
 var fresnel_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var fresnel_sampler: sampler;
+#endif
 
 // How much the colour is weighted by its alpha when added.
 const ALPHA_WEIGHT: f32 = 1.0;
@@ -120,7 +158,7 @@ const ALPHA_WEIGHT: f32 = 1.0;
 // over three patches (ratios 1.12, 1.04, 0.79).
 const BLOOM_SHARE: f32 = 10.0;
 
-fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+fn eval_particle_hue(rgb: vec3<f32>, layers: AnimatedUvUniform) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
     let span0 = max(layers.particle_hue1.w - layers.particle_hue0.w, 0.0001);
     let span1 = max(layers.particle_hue2.w - layers.particle_hue1.w, 0.0001);
@@ -135,24 +173,41 @@ fn fragment(
     in: Varyings,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+#ifdef BINDLESS
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let pbr_bound = material_indices[slot];
+    let material = material_array[pbr_bound.material];
+    let base_color_texture = pbr_bound.base_color_texture;
+    let base_color_sampler = pbr_bound.base_color_sampler;
+    let bound = auv_indices[slot];
+    let layers = auv_materials[bound.material];
+    let layer1_texture = bound.layer1_texture;
+    let layer1_sampler = bound.layer1_sampler;
+    let layer2_texture = bound.layer2_texture;
+    let layer2_sampler = bound.layer2_sampler;
+    let fresnel_texture = bound.fresnel_texture;
+    let fresnel_sampler = bound.fresnel_sampler;
+#else
+    let layers = layers_uniform;
+#endif
     let t = globals.time;
     // The diffuse map is an sRGB image, decoded as it is sampled: back to
     // the stored values. Layer 1, layer 2, and fresnel upload linearly.
-    let d = textureSample(base_color_texture, base_color_sampler, in.uv0 + fract(layers.scroll01.xy * t));
+    let d = tex_sample(base_color_texture, base_color_sampler, in.uv0 + fract(layers.scroll01.xy * t));
 
     var d_rgb = pow(max(d.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     if layers.flags.y > 0.5 {
-        d_rgb = eval_particle_hue(d_rgb);
+        d_rgb = eval_particle_hue(d_rgb, layers);
     }
     let c = vec4<f32>(d_rgb, d.a) * layers.tint0;
     var rgb = c.rgb * layers.flat_colour.rgb * material.base_color.rgb;
     if abs(layers.tint1.x) > 0.0001 {
-        let one = textureSample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
+        let one = tex_sample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
         rgb = rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
     }
     var layer2_a = 1.0;
     if layers.flags.z > 0.5 {
-        let two = textureSample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
+        let two = tex_sample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
         if layers.flags.x > 0.5 {
             let l2 = two * layers.tint2;
             rgb = rgb * l2.rgb;
@@ -162,15 +217,30 @@ fn fragment(
         }
     }
 
-    let is_ortho = view.clip_from_view[3].w == 1.0;
-    let v = calculate_view(in.world_position, is_ortho);
-    let facing = dot(normalize(in.world_normal), v);
-    let ramp = textureSample(fresnel_texture, fresnel_sampler, vec2<f32>(facing * facing, 0.5)).r
-        * layers.scroll2.z;
+    var ramp = 0.0;
+    if layers.scroll2.z > 0.001 {
+        let is_ortho = view.clip_from_view[3].w == 1.0;
+        let v = calculate_view(in.world_position, is_ortho);
+        let facing = dot(normalize(in.world_normal), v);
+        ramp = tex_sample(fresnel_texture, fresnel_sampler, vec2<f32>(facing * facing, 0.5)).r
+            * layers.scroll2.z;
+    }
     let hue = mix(layers.hue0, layers.hue1, ramp);
 
     let colour = max(rgb * hue.rgb, vec3<f32>(0.0));
-    let alpha = clamp(c.a * hue.a * layer2_a * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);
+    var alpha = clamp(c.a * hue.a * layer2_a * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#ifndef AUV_OPAQUE
+    let scene_ndc = prepass_depth(in.position, 0u);
+    if scene_ndc > 0.00001 {
+        let scene_z = depth_ndc_to_view_z(scene_ndc);
+        let frag_z = depth_ndc_to_view_z(in.position.z);
+        alpha = alpha * clamp((frag_z - scene_z) / 0.35, 0.0, 1.0);
+    }
+#endif
+#endif
+#endif
     let weight = layers.bloom.x + layers.bloom.y * BLOOM_SHARE;
     let linear_col = pow(colour, vec3<f32>(2.2)) * weight;
 

@@ -68,7 +68,23 @@ pub(crate) fn main_ended(mut main: ResMut<MainTimes>) {
 /// The render schedule's CPU (ms) and views per frame, filled on the
 /// render thread, read on the main one.
 #[derive(Resource, Clone, Default)]
-pub(crate) struct RenderTimes(Arc<Mutex<RenderSamples>>);
+pub(crate) struct RenderTimes {
+    samples: Arc<Mutex<RenderSamples>>,
+    dump_requested: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RenderTimes {
+    pub(crate) fn set_dump_requested(&self, wanted: bool) {
+        self.dump_requested
+            .store(wanted, std::sync::atomic::Ordering::Release);
+    }
+
+    fn diagnostics_active(&self) -> bool {
+        self.dump_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+            || crate::diagnostics_enabled()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct RenderSamples {
@@ -96,13 +112,13 @@ pub(crate) struct RenderSamples {
 /// Before Bevy's `render_system`: the graph's encoding, the submit and
 /// the present start.
 pub(crate) fn graph_started(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock() {
+    if let Ok(mut samples) = render.samples.lock() {
         samples.graph_started = Some(Instant::now());
     }
 }
 
 pub(crate) fn graph_ended(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock()
+    if let Ok(mut samples) = render.samples.lock()
         && let Some(started) = samples.graph_started.take()
     {
         samples.graph = started.elapsed().as_secs_f32() * 1000.0;
@@ -110,7 +126,7 @@ pub(crate) fn graph_ended(render: Res<RenderTimes>) {
 }
 
 pub(crate) fn render_started(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock() {
+    if let Ok(mut samples) = render.samples.lock() {
         samples.started = Some(Instant::now());
     }
 }
@@ -152,29 +168,42 @@ pub(crate) fn render_views(
         binned_draws(opaque_prepass) + binned_draws(mask_prepass),
         transparent,
     ];
-    if let Ok(mut samples) = render.0.lock() {
+    let count_entities = render.diagnostics_active();
+    if let Ok(mut samples) = render.samples.lock() {
         samples.views = views.iter().count();
         samples.draws = draws;
-        samples.entities = entities.iter().count();
+        if count_entities {
+            samples.entities = entities.iter().count();
+        }
     }
 }
 
-/// Render frames between two counts of wgpu's objects (`gpu_objects`).
+/// Render frames between two counts of wgpu's objects (`gpu_objects`) when
+/// continuous diagnostics are enabled.
 const GPU_OBJECTS_EVERY: u32 = 30;
 
-/// wgpu's objects that the program still holds, counted every
-/// `GPU_OBJECTS_EVERY` render frames. A count that grows with every load or area change is a GPU object kept
-/// alive by something that should have let it go (issue 445).
+/// wgpu's objects that the program still holds, gated on an active dump or
+/// diagnostic flag so normal benchmark and console runs avoid periodic
+/// `generate_report()` stalls on the render thread.
 pub(crate) fn count_gpu_objects(
     render: Res<RenderTimes>,
     instance: Option<Res<bevy::render::renderer::RenderInstance>>,
 ) {
-    let Ok(mut samples) = render.0.lock() else {
+    let dump_now = render
+        .dump_requested
+        .load(std::sync::atomic::Ordering::Acquire);
+    let diag = crate::diagnostics_enabled();
+    if !dump_now && !diag {
+        return;
+    }
+    let Ok(mut samples) = render.samples.lock() else {
         return;
     };
-    samples.since_gpu_objects += 1;
-    if samples.gpu_objects.is_some() && samples.since_gpu_objects < GPU_OBJECTS_EVERY {
-        return;
+    if !dump_now {
+        samples.since_gpu_objects += 1;
+        if samples.gpu_objects.is_some() && samples.since_gpu_objects < GPU_OBJECTS_EVERY {
+            return;
+        }
     }
     samples.since_gpu_objects = 0;
     let Some(report) = instance.and_then(|instance| instance.0.generate_report()) else {
@@ -205,7 +234,7 @@ pub(crate) fn count_gpu_objects(
 }
 
 pub(crate) fn render_ended(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock()
+    if let Ok(mut samples) = render.samples.lock()
         && let Some(started) = samples.started.take()
     {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -255,7 +284,7 @@ pub(crate) fn census(world: &mut World) {
         .collect();
     let systems: usize = schedules.values().sum();
     let render = world.get_resource::<RenderTimes>().and_then(|render| {
-        let samples = render.0.lock().ok()?;
+        let samples = render.samples.lock().ok()?;
         Some((samples.entities, samples.gpu_objects.clone()))
     });
     let render_entities = render.as_ref().map(|(entities, _)| *entities);
@@ -342,7 +371,7 @@ pub(crate) fn publish(
         mask,
         prepass,
         transparent,
-    ] = match render.0.lock() {
+    ] = match render.samples.lock() {
         Ok(mut samples) => [
             spread(samples.times.drain(..).collect()),
             spread(samples.graph_times.drain(..).collect()),

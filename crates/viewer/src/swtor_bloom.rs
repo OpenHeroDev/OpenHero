@@ -451,6 +451,8 @@ fn draw_single_pass(
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
+                    // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
+                    // `LoadOp::Clear` still avoids reading prior tile memory.
                     load: LoadOp::Clear(Default::default()),
                     store: StoreOp::Store,
                 },

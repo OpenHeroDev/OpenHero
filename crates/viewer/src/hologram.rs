@@ -207,6 +207,13 @@ impl MaterialExtension for HologramMaterialExt {
 #[derive(Component, Default, Clone, Copy)]
 pub struct HologramActor;
 
+/// Marker placed on a [`HologramActor`] once all of its descendant meshes have
+/// been swapped to [`HologramMaterial`] and no character-shader upgrades are
+/// still pending. Skips per-frame descendant traversal unless a new `Mesh3d`
+/// is added.
+#[derive(Component)]
+struct HologramApplied;
+
 /// Original material handle, render layer, and shadow-caster state saved on a
 /// descendant mesh while its actor is in hologram mode.
 #[derive(Component)]
@@ -270,8 +277,13 @@ fn apply_hologram_mode(
     mut commands: Commands,
     // Every frame, not only when the marker arrives: a character's skin,
     // hair and eye materials are put on its meshes after it is dressed, and
-    // each one that lands on a hologram is swapped as it comes.
-    added: Query<Entity, With<HologramActor>>,
+    // each one that lands on a hologram is swapped as it comes. Settled
+    // actors carry `HologramApplied` and are skipped unless a new `Mesh3d`
+    // appears.
+    (added, added_meshes): (
+        Query<(Entity, Has<HologramApplied>), With<HologramActor>>,
+        Query<(), Added<Mesh3d>>,
+    ),
     children: Query<&Children>,
     meshes: Query<(
         Option<&MeshMaterial3d<StandardMaterial>>,
@@ -321,14 +333,20 @@ fn apply_hologram_mode(
     ),
 ) {
     waited.retain(|root, _| added.contains(*root));
-    for root in &added {
+    let any_new_mesh = !added_meshes.is_empty();
+    for (root, applied) in &added {
+        if applied && !any_new_mesh {
+            continue;
+        }
         // How many frames this hologram has waited for its upgrades; after
         // about a second a plain material is taken as it is.
         let frames = waited.entry(root).or_insert(0);
         *frames += 1;
         let patient = *frames < 60;
+        let mut any_pending = false;
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
             if patient && pending.contains(entity) {
+                any_pending = true;
                 continue;
             }
             let Ok((
@@ -493,6 +511,9 @@ fn apply_hologram_mode(
                 ec.insert(bevy::light::NotShadowCaster);
             }
         }
+        if !any_pending && !applied {
+            commands.entity(root).insert(HologramApplied);
+        }
     }
 }
 
@@ -503,6 +524,7 @@ fn restore_hologram_mode(
     saved_q: Query<&SavedFromHologram>,
 ) {
     for root in removed.read() {
+        commands.entity(root).try_remove::<HologramApplied>();
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
             let Ok(saved) = saved_q.get(entity) else {
                 continue;

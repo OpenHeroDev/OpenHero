@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{FlashHud, GpuFrame, SharedGpu, Stage, Value};
@@ -61,7 +61,7 @@ enum Command {
     Menubar(crate::menubar::MenubarConfig),
     Dialog(crate::dialog::DialogState),
     DialogSkip(bool),
-    Resize(u32, u32),
+    Resize(u32, u32, Option<f64>),
     /// The game wants a frame drawn for the frame it is about to show.
     Draw,
     Inspect(
@@ -103,7 +103,7 @@ pub struct HudThread {
     /// the nameplates' thread has dealt with (laid out, and drawn when they
     /// changed anything).
     nameplates_sent: AtomicU64,
-    nameplates_handled: Arc<AtomicU64>,
+    nameplates_handled: Arc<(Mutex<u64>, Condvar)>,
     np_commands: Sender<NpCommand>,
     np_handle: Option<std::thread::JoinHandle<()>>,
     /// When the last click, key or wheel turn went to the HUD, so the frame
@@ -196,6 +196,24 @@ impl HudThread {
         font_swf: Option<Vec<u8>>,
         shared_gpu: Option<SharedGpu>,
     ) -> Self {
+        Self::start_with_shared_gpu_and_scale(open, width, height, 1.0, font_swf, shared_gpu)
+    }
+
+    /// Start the HUD at physical dimensions `(width, height)` and DPI
+    /// `scale_factor`, optionally sharing the host's `wgpu` device.
+    pub fn start_with_shared_gpu_and_scale(
+        open: impl FnOnce() -> Result<tor_vfs::Install, String> + Send + 'static,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Self {
+        let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
         let (commands, receiver) = channel();
         let latest = Arc::new(Mutex::new(None));
         let latest_gpu = Arc::new(Mutex::new(None));
@@ -214,7 +232,7 @@ impl HudThread {
         // The nameplates' own thread: a camera's turn reaches the screen
         // in the same frame, whatever the rest of the HUD is busy with.
         let (np_commands, np_receiver) = channel();
-        let nameplates_handled = Arc::new(AtomicU64::new(0));
+        let nameplates_handled = Arc::new((Mutex::new(0u64), Condvar::new()));
         let nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
         let np_handle = {
@@ -232,6 +250,7 @@ impl HudThread {
                         np_receiver,
                         width,
                         height,
+                        scale_factor,
                         fonts,
                         gpu,
                         np_slot,
@@ -281,10 +300,21 @@ impl HudThread {
                 let np_fonts = font_swf.clone();
                 let np_gpu = shared_gpu.clone();
                 let hud = open().and_then(|install| match shared_gpu {
-                    Some(gpu) => {
-                        FlashHud::new_with_shared_gpu(install, width, height, font_swf, gpu)
-                    }
-                    None => FlashHud::new_with_fonts(install, width, height, font_swf),
+                    Some(gpu) => FlashHud::new_with_shared_gpu_and_scale(
+                        install,
+                        width,
+                        height,
+                        scale_factor,
+                        font_swf,
+                        gpu,
+                    ),
+                    None => FlashHud::new_with_fonts_and_scale(
+                        install,
+                        width,
+                        height,
+                        scale_factor,
+                        font_swf,
+                    ),
                 });
                 match hud {
                     Ok(hud) => {
@@ -295,6 +325,7 @@ impl HudThread {
                             hud,
                             width,
                             height,
+                            scale_factor,
                             np_fonts,
                             np_gpu,
                             receiver,
@@ -454,10 +485,14 @@ impl HudThread {
     /// nameplate places sent so far (no wait when it already has).
     fn wait_nameplates_handled(&self, limit: Duration) {
         let wanted = self.nameplates_sent.load(Ordering::Relaxed);
-        let start = Instant::now();
-        while self.nameplates_handled.load(Ordering::Acquire) < wanted && start.elapsed() < limit {
-            std::thread::sleep(Duration::from_micros(200));
+        let (lock, cvar) = &*self.nameplates_handled;
+        let Ok(guard) = lock.lock() else {
+            return;
+        };
+        if *guard >= wanted {
+            return;
         }
+        let _ = cvar.wait_timeout_while(guard, limit, |handled| *handled < wanted);
     }
 
     /// Take the newest GPU-resident nameplate frame, if any.
@@ -728,8 +763,19 @@ impl HudThread {
     }
 
     pub fn resize(&self, width: u32, height: u32) {
-        let _ = self.np_commands.send(NpCommand::Resize(width, height));
-        let _ = self.commands.send(Command::Resize(width, height));
+        let _ = self
+            .np_commands
+            .send(NpCommand::Resize(width, height, None));
+        let _ = self.commands.send(Command::Resize(width, height, None));
+    }
+
+    pub fn resize_with_scale(&self, width: u32, height: u32, scale_factor: f64) {
+        let _ = self
+            .np_commands
+            .send(NpCommand::Resize(width, height, Some(scale_factor)));
+        let _ = self
+            .commands
+            .send(Command::Resize(width, height, Some(scale_factor)));
     }
 
     /// The newest frame, if one was drawn since the last call.
@@ -778,7 +824,7 @@ enum NpCommand {
     /// with it (and made again after a change of root movie).
     Game(Arc<crate::game::GameData>),
     Entries(Vec<crate::nameplates::NameplateEntry>),
-    Resize(u32, u32),
+    Resize(u32, u32, Option<f64>),
     Stop,
 }
 
@@ -789,11 +835,12 @@ fn run_nameplates(
     commands: Receiver<NpCommand>,
     mut width: u32,
     mut height: u32,
+    mut scale_factor: f64,
     fonts: Option<Vec<u8>>,
     gpu: Option<SharedGpu>,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
-    handled: Arc<AtomicU64>,
+    handled: Arc<(Mutex<u64>, Condvar)>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
 ) {
     let mut game: Option<Arc<crate::game::GameData>> = None;
@@ -824,10 +871,16 @@ fn run_nameplates(
                     entries = Some(e);
                     received += 1;
                 }
-                NpCommand::Resize(w, h) => {
+                NpCommand::Resize(w, h, sf) => {
                     (width, height) = (w, h);
+                    if let Some(sf) = sf
+                        && sf.is_finite()
+                        && sf > 0.0
+                    {
+                        scale_factor = sf;
+                    }
                     if let Some(np) = movie.as_mut() {
-                        np.resize(w, h);
+                        np.resize_with_scale(w, h, scale_factor);
                     }
                 }
                 NpCommand::Stop => return,
@@ -838,10 +891,11 @@ fn run_nameplates(
             && !failed
             && !entries.is_empty()
         {
-            match crate::nameplates::NameplateMovie::new(
+            match crate::nameplates::NameplateMovie::new_with_scale_factor(
                 g.clone(),
                 width,
                 height,
+                scale_factor,
                 fonts.as_deref(),
                 gpu.clone(),
             ) {
@@ -871,7 +925,7 @@ fn run_nameplates(
                         .and_then(|t| t.clone())
                         .filter(|t| t.width == width && t.height == height);
                     let drawn = match &target {
-                        Some(target) => np.render_to_gpu_into(&target.view).map(|(w, h)| {
+                        Some(target) => np.render_to_gpu_into_target(target).map(|(w, h)| {
                             (w, h, target.texture.clone(), target.view.clone(), true)
                         }),
                         None => np
@@ -910,7 +964,15 @@ fn run_nameplates(
         }
         // After the frame is in its slot, so a host that sees the count
         // finds the frame.
-        handled.store(received, Ordering::Release);
+        {
+            let (lock, cvar) = &*handled;
+            if let Ok(mut guard) = lock.lock()
+                && *guard != received
+            {
+                *guard = received;
+                cvar.notify_all();
+            }
+        }
     }
 }
 
@@ -935,6 +997,7 @@ fn run(
     mut hud: FlashHud,
     mut width: u32,
     mut height: u32,
+    mut scale_factor: f64,
     np_fonts: Option<Vec<u8>>,
     np_gpu: Option<SharedGpu>,
     commands: Receiver<Command>,
@@ -976,7 +1039,7 @@ fn run(
         let mut any_command = false;
         let mut draw_requested = false;
         let mut pointer_moved = false;
-        let mut pending_resize: Option<(u32, u32)> = None;
+        let mut pending_resize: Option<(u32, u32, Option<f64>)> = None;
         // Pictures sent since the last pass, the newest per address: a
         // preview streaming a picture every frame is taken in once per pass
         // and only redraws the HUD, without running the movie a step.
@@ -1146,10 +1209,10 @@ fn run(
                     hud.invoke("onConvoSkip", vec![Value::Bool(down)]);
                     discrete_event = true;
                 }
-                Ok(Command::Resize(w, h)) => {
+                Ok(Command::Resize(w, h, sf)) => {
                     // Coalesce rapid resize bursts so we only reallocate render
                     // targets once for the final dimensions.
-                    pending_resize = Some((w, h));
+                    pending_resize = Some((w, h, sf));
                 }
                 Ok(Command::Inspect(filter, tx)) => {
                     let items = hud.inspect_ui(filter.as_deref());
@@ -1169,9 +1232,10 @@ fn run(
                 }
                 Ok(Command::ChangeRoot(root)) => {
                     crate::use_root(root);
-                    match FlashHud::reopen_root(
+                    match FlashHud::reopen_root_with_scale(
                         width,
                         height,
+                        scale_factor,
                         np_fonts.clone(),
                         np_gpu.clone(),
                         root,
@@ -1198,13 +1262,17 @@ fn run(
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if let Some((w, h)) = pending_resize
-            && (w != width || h != height)
-        {
-            width = w;
-            height = h;
-            hud.resize(w, h);
-            discrete_event = true;
+        if let Some((w, h, sf)) = pending_resize {
+            let next_sf = sf
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(scale_factor);
+            if w != width || h != height || (next_sf - scale_factor).abs() >= 1e-4 {
+                width = w;
+                height = h;
+                scale_factor = next_sf;
+                hud.resize_with_scale(w, h, scale_factor);
+                discrete_event = true;
+            }
         }
         for (addr, img) in images {
             hud.set_dynamic_image(&addr, img);
@@ -1238,7 +1306,10 @@ fn run(
             hud.tick(dt);
             // `OPENHERO_HUD_PROBE=path|name;…`: each named ActionScript
             // value, logged once a second (debugging the movie's state).
-            if let Ok(spec) = std::env::var("OPENHERO_HUD_PROBE")
+            static HUD_PROBE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            if let Some(spec) = HUD_PROBE
+                .get_or_init(|| std::env::var("OPENHERO_HUD_PROBE").ok())
+                .as_deref()
                 && probe_at.elapsed() >= Duration::from_secs(1)
             {
                 probe_at = Instant::now();
@@ -1284,14 +1355,12 @@ fn run(
             ticks += 1;
         }
 
-        // A live picture (the 3D preview) changes every frame the game
-        // draws, so the HUD draws every frame asked for while one shows.
-        let live: Vec<crate::live_image::LiveImage> = if hud.uses_shared_gpu() {
-            live_slot.lock().map(|l| l.clone()).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let active_render = !live.is_empty()
+        // A live picture (the 3D preview) is published by the render world on
+        // each frame it draws. Consume the slot only when drawing so
+        // `LiveBlitter` does not redraw an unchanged preview frame.
+        let has_live = hud.uses_shared_gpu()
+            && live_slot.lock().is_ok_and(|l| !l.is_empty());
+        let active_render = has_live
             || last_activity.elapsed() < Duration::from_millis(500)
             || hud.game().has_active_timers()
             || dialog_state.active
@@ -1306,8 +1375,14 @@ fn run(
         };
         if hud.stage() == Stage::Ready && render_due {
             let started = Instant::now();
-            if !live.is_empty() {
-                hud.draw_live_images(&live);
+            if hud.uses_shared_gpu() {
+                let live = live_slot
+                    .lock()
+                    .map(|mut l| std::mem::take(&mut *l))
+                    .unwrap_or_default();
+                if !live.is_empty() {
+                    hud.draw_live_images(&live);
+                }
             }
             if hud.uses_shared_gpu() {
                 // The host publishes its HUD image once it exists; a frame is
@@ -1315,7 +1390,7 @@ fn run(
                 // copy. Until then the blit ping-pongs and the host copies.
                 let target = draw_target.lock().ok().and_then(|t| t.clone());
                 let drawn = match &target {
-                    Some(target) => hud.render_to_gpu_into(&target.view).map(|(width, height)| {
+                    Some(target) => hud.render_to_gpu_into_target(target).map(|(width, height)| {
                         (
                             width,
                             height,

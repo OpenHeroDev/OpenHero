@@ -170,14 +170,64 @@ pub fn picture(jpeg: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 /// Decodes a JPEG frame into a caller-owned reusable RGBA buffer, avoiding a
 /// fresh ~8 MB allocation per frame at 1080p.
 pub fn picture_into(jpeg: &[u8], dst: &mut Vec<u8>) -> Result<(u32, u32), String> {
-    let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
-        .map_err(|error| error.to_string())?
-        .to_rgba8();
-    let (w, h) = (image.width(), image.height());
-    let raw = image.as_raw();
-    dst.clear();
-    dst.extend_from_slice(raw);
-    Ok((w, h))
+    use image::ImageDecoder as _;
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg))
+        .map_err(|error| error.to_string())?;
+    let (w, h) = decoder.dimensions();
+    let color = decoder.color_type();
+    let total = decoder.total_bytes() as usize;
+    let rgba_len = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "JPEG dimensions overflow".to_string())?;
+    match color {
+        image::ColorType::Rgb8 | image::ColorType::L8 | image::ColorType::Rgba8 => {
+            SCRATCH.with(|cell| -> Result<(), String> {
+                let mut scratch = cell.borrow_mut();
+                scratch.resize(total, 0);
+                decoder
+                    .read_image(&mut scratch)
+                    .map_err(|error| error.to_string())?;
+                dst.resize(rgba_len, 255);
+                match color {
+                    image::ColorType::Rgb8 => {
+                        for (src, px) in scratch.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+                            px[0] = src[0];
+                            px[1] = src[1];
+                            px[2] = src[2];
+                            px[3] = 255;
+                        }
+                    }
+                    image::ColorType::L8 => {
+                        for (&g, px) in scratch.iter().zip(dst.chunks_exact_mut(4)) {
+                            px[0] = g;
+                            px[1] = g;
+                            px[2] = g;
+                            px[3] = 255;
+                        }
+                    }
+                    image::ColorType::Rgba8 => {
+                        dst.copy_from_slice(&scratch);
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            })?;
+            Ok((w, h))
+        }
+        _ => {
+            let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+                .map_err(|error| error.to_string())?
+                .to_rgba8();
+            let raw = image.as_raw();
+            dst.clear();
+            dst.extend_from_slice(raw);
+            Ok((image.width(), image.height()))
+        }
+    }
 }
 
 /// Streams decoded RGBA frames directly from `ffmpeg` on a background thread

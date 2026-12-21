@@ -69,7 +69,25 @@ pub struct MusicPlayer {
     pub cue_restart: bool,
     pub resume_zone: bool,
     pub cache: std::collections::HashMap<u32, Handle<AudioSource>>,
+    cache_order: std::collections::VecDeque<u32>,
     pending_decode: Option<bevy::tasks::Task<PendingMusicResult>>,
+}
+
+impl MusicPlayer {
+    fn insert_cache(&mut self, source_id: u32, handle: Handle<AudioSource>) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.cache.entry(source_id) {
+            e.insert(handle);
+            return;
+        }
+        while self.cache.len() >= 16 {
+            let Some(oldest) = self.cache_order.pop_front() else {
+                break;
+            };
+            self.cache.remove(&oldest);
+        }
+        self.cache.insert(source_id, handle);
+        self.cache_order.push_back(source_id);
+    }
 }
 
 /// Whether a cue names a state that holds until another replaces it (a
@@ -141,10 +159,7 @@ pub fn step_music(
                         let handle = sources.add(AudioSource {
                             bytes: bytes.into(),
                         });
-                        if music.cache.len() >= 16 {
-                            music.cache.clear();
-                        }
-                        music.cache.insert(source_id, handle.clone());
+                        music.insert_cache(source_id, handle.clone());
                         if let Some(prev) = music.active.take()
                             && let Ok((_, mut tp, _)) = tracks.get_mut(prev)
                         {
@@ -178,10 +193,7 @@ pub fn step_music(
                         let handle = sources.add(AudioSource {
                             bytes: bytes.into(),
                         });
-                        if music.cache.len() >= 16 {
-                            music.cache.clear();
-                        }
-                        music.cache.insert(src_id, handle.clone());
+                        music.insert_cache(src_id, handle.clone());
                         music.zone_index = idx;
                         if let Some(prev) = music.active.take()
                             && let Ok((_, mut tp, _)) = tracks.get_mut(prev)

@@ -257,7 +257,8 @@ pub fn occlusion_on(value: Option<&str>) -> bool {
 
 /// The same, as the run's environment has it: `OPENHERO_OCCLUSION`.
 pub fn occlusion_enabled() -> bool {
-    occlusion_on(std::env::var("OPENHERO_OCCLUSION").ok().as_deref())
+    static VAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| occlusion_on(std::env::var("OPENHERO_OCCLUSION").ok().as_deref()))
 }
 
 /// Default maximum draw distance in metres for placed area props.
@@ -299,10 +300,16 @@ pub fn set_draw_distance_setting(metres: f32) {
 /// Draw distance in metres: `OPENHERO_DRAW_DISTANCE` when it is set,
 /// otherwise the Graphics page's View Distance.
 pub fn draw_distance() -> f32 {
-    match std::env::var("OPENHERO_DRAW_DISTANCE").ok() {
-        Some(v) if !v.trim().is_empty() => draw_distance_from(Some(&v)),
-        _ => f32::from_bits(DRAW_DISTANCE_SETTING.load(std::sync::atomic::Ordering::Relaxed)),
+    static ENV: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    if let Some(dist) = *ENV.get_or_init(|| {
+        std::env::var("OPENHERO_DRAW_DISTANCE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| draw_distance_from(Some(&v)))
+    }) {
+        return dist;
     }
+    f32::from_bits(DRAW_DISTANCE_SETTING.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The Graphics page's Texture Anisotropy cap (1 to 16).
@@ -347,7 +354,7 @@ pub fn prop_budget_override() -> Option<usize> {
 
 /// Maximum visible props per frame from `OPENHERO_PROP_BUDGET`.
 pub fn prop_budget() -> usize {
-    prop_budget_from(std::env::var("OPENHERO_PROP_BUDGET").ok().as_deref())
+    prop_budget_override().unwrap_or(DEFAULT_PROP_BUDGET)
 }
 
 /// Parses `OPENHERO_DECODE_BUDGET`; `"0"` or `"off"` disables the per-frame cap.
@@ -357,7 +364,8 @@ pub fn decode_budget_from(value: Option<&str>) -> usize {
 
 /// Maximum deferred prop materials decoded per frame from `OPENHERO_DECODE_BUDGET`.
 pub fn decode_budget() -> usize {
-    decode_budget_from(std::env::var("OPENHERO_DECODE_BUDGET").ok().as_deref())
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| decode_budget_from(std::env::var("OPENHERO_DECODE_BUDGET").ok().as_deref()))
 }
 
 /// What the occlusion pass has cost this run, for its log line: what the

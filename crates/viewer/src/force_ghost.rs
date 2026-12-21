@@ -882,15 +882,17 @@ fn sync_force_ghost_capture_camera(
     }
 
     if active {
-        commands.entity(main_ent).insert(ForceGhostPostComposite {
-            overlay: target.image.clone(),
-            active: true,
-            hue: settings.hue,
-            blend_control: settings.blend_control,
-            transparency: settings.transparency,
-            gaussian_sigma: settings.gaussian_sigma,
-            sample_count: settings.gaussian_kernel_sample_count,
-        });
+        if !has_comp || settings.is_changed() {
+            commands.entity(main_ent).insert(ForceGhostPostComposite {
+                overlay: target.image.clone(),
+                active: true,
+                hue: settings.hue,
+                blend_control: settings.blend_control,
+                transparency: settings.transparency,
+                gaussian_sigma: settings.gaussian_sigma,
+                sample_count: settings.gaussian_kernel_sample_count,
+            });
+        }
     } else if has_comp {
         commands.entity(main_ent).remove::<ForceGhostPostComposite>();
     }
@@ -1072,7 +1074,10 @@ struct ForceGhostPostCache {
     comp_next: usize,
 }
 
-fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, [Vec4; 4]) {
+/// Precomputes normalized Gaussian center weight and bilinear-paired
+/// `(weight, offset)` taps packed two pairs per `Vec4` (`x = w_a, y = off_a,
+/// z = w_b, w = off_b`), halving texture fetches per pass with identical output.
+fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, usize, [Vec4; 4]) {
     let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
     let mut raw = [0.0f32; 17];
     raw[0] = 1.0;
@@ -1085,11 +1090,35 @@ fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, [Vec4; 4]) {
     }
     let inv_sum = 1.0 / w_sum.max(0.0001);
     let w0 = raw[0] * inv_sum;
-    let mut weights = [Vec4::ZERO; 4];
-    for i in 1..=radius {
-        weights[(i - 1) / 4][(i - 1) % 4] = raw[i] * inv_sum;
+    let mut pairs = [Vec4::ZERO; 4];
+    let mut pair_count = 0usize;
+    let mut i = 1usize;
+    while i <= radius {
+        let wa = raw[i] * inv_sum;
+        let (w_pair, off_pair) = if i + 1 <= radius {
+            let wb = raw[i + 1] * inv_sum;
+            let wt = wa + wb;
+            let off = if wt > 1e-7 {
+                (i as f32 * wa + (i + 1) as f32 * wb) / wt
+            } else {
+                i as f32
+            };
+            (wt, off)
+        } else {
+            (wa, i as f32)
+        };
+        let slot = pair_count / 2;
+        if pair_count % 2 == 0 {
+            pairs[slot].x = w_pair;
+            pairs[slot].y = off_pair;
+        } else {
+            pairs[slot].z = w_pair;
+            pairs[slot].w = off_pair;
+        }
+        pair_count += 1;
+        i += 2;
     }
-    (w0, weights)
+    (w0, pair_count, pairs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1150,7 +1179,7 @@ fn apply_force_ghost_composite(
 
     let sigma = comp.gaussian_sigma.max(0.25);
     let radius = comp.sample_count.clamp(1, 16) as usize;
-    let (w0, weights) = precompute_gaussian_weights(sigma, radius);
+    let (w0, pair_count, weights) = precompute_gaussian_weights(sigma, radius);
     // The blur draws at half resolution, but each tap still steps one
     // full-resolution pixel. `gaussian_sigma` and the tap count are authored
     // in screen pixels, so this keeps the blur the same size on screen as a
@@ -1162,11 +1191,11 @@ fn apply_force_ghost_composite(
     cache.comp_uniforms.clear();
 
     let off_h = cache.blur_uniforms.push(&ForceGhostBlurUniform {
-        step_and_center: Vec4::new(inv_full_w, 0.0, radius as f32, w0),
+        step_and_center: Vec4::new(inv_full_w, 0.0, pair_count as f32, w0),
         weights,
     });
     let off_v = cache.blur_uniforms.push(&ForceGhostBlurUniform {
-        step_and_center: Vec4::new(0.0, inv_full_h, radius as f32, w0),
+        step_and_center: Vec4::new(0.0, inv_full_h, pair_count as f32, w0),
         weights,
     });
     let off_c = cache.comp_uniforms.push(&ForceGhostCompositeUniform {
@@ -1218,6 +1247,8 @@ fn apply_force_ghost_composite(
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
+                    // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
+                    // `LoadOp::Clear` still avoids reading prior tile memory.
                     load: LoadOp::Clear(Default::default()),
                     store: StoreOp::Store,
                 },
@@ -1253,6 +1284,8 @@ fn apply_force_ghost_composite(
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
+                    // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
+                    // `LoadOp::Clear` still avoids reading prior tile memory.
                     load: LoadOp::Clear(Default::default()),
                     store: StoreOp::Store,
                 },

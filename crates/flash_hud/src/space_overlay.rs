@@ -125,6 +125,14 @@ impl LogBackend for SpaceOverlayLog {
     }
 }
 
+fn sanitize_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
 /// One hosted space combat overlay movie (`bwaui_space_overlay` or
 /// `bwaui_space_overlay_foreground`).
 pub struct SpaceOverlayMovie {
@@ -134,6 +142,7 @@ pub struct SpaceOverlayMovie {
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     width: u32,
     height: u32,
+    scale_factor: f64,
     custom_functions_ready: bool,
 }
 
@@ -148,12 +157,27 @@ impl SpaceOverlayMovie {
         font_swf: Option<&[u8]>,
         shared_gpu: Option<SharedGpu>,
     ) -> Result<Self, String> {
+        Self::new_with_scale_factor(game, foreground, width, height, 1.0, font_swf, shared_gpu)
+    }
+
+    /// Load either space combat overlay movie at physical dimensions
+    /// `(width, height)` and DPI `scale_factor`.
+    pub fn new_with_scale_factor(
+        game: Arc<GameData>,
+        foreground: bool,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<&[u8]>,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Result<Self, String> {
         let movie_path = if foreground {
             SPACE_OVERLAY_FOREGROUND_PATH
         } else {
             SPACE_OVERLAY_PATH
         };
         let (width, height) = (width.max(1), height.max(1));
+        let scale_factor = sanitize_scale_factor(scale_factor);
         let (descriptors, target, gpu_blitter) = if let Some(gpu) = shared_gpu {
             let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
             let descriptors = Arc::new(Descriptors::new(
@@ -215,7 +239,7 @@ impl SpaceOverlayMovie {
                 trace: trace_enabled,
             }))
             .with_movie(movie)
-            .with_viewport_dimensions(width, height, 1.0)
+            .with_viewport_dimensions(width, height, scale_factor)
             .with_scale_mode(StageScaleMode::NoScale, true)
             .with_align(StageAlign::TOP | StageAlign::LEFT, true)
             .with_autoplay(true)
@@ -246,6 +270,7 @@ impl SpaceOverlayMovie {
             gpu_blitter,
             width,
             height,
+            scale_factor,
             custom_functions_ready,
         })
     }
@@ -274,18 +299,32 @@ impl SpaceOverlayMovie {
         self.executor.run();
     }
 
+    pub fn scale_factor(&self) -> f64 {
+        self.scale_factor
+    }
+
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        self.resize_with_scale(self.width, self.height, scale_factor);
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_with_scale(width, height, self.scale_factor);
+    }
+
+    pub fn resize_with_scale(&mut self, width: u32, height: u32, scale_factor: f64) {
         let (w, h) = (width.max(1), height.max(1));
-        if (w, h) == (self.width, self.height) {
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        if (w, h) == (self.width, self.height) && (scale_factor - self.scale_factor).abs() < 1e-4 {
             return;
         }
         self.width = w;
         self.height = h;
+        self.scale_factor = scale_factor;
         if let Ok(mut player) = self.player.lock() {
             player.set_viewport_dimensions(ViewportDimensions {
                 width: w,
                 height: h,
-                scale_factor: 1.0,
+                scale_factor,
             });
         }
     }

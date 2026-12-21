@@ -5,11 +5,40 @@ use std::sync::{Arc, Mutex};
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{
+    AsBindGroup, BlendState, Extent3d, RenderPipelineDescriptor, TextureDimension, TextureFormat,
+    TextureUsages, TextureViewDescriptor,
+};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
+use bevy::shader::ShaderRef;
 use bevy::window::PrimaryWindow;
 use flash_hud::HudThread;
+
+/// Premultiplied UI material for shared-GPU Ruffle HUD and nameplate overlays.
+/// Composites Ruffle's premultiplied `Rgba8UnormSrgb` output with
+/// `(One, OneMinusSrcAlpha)` so additive glow lines stay bright without
+/// dimming the 3D scene and no un-premultiply render pass is needed.
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(super) struct PremultipliedHudMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub(super) texture: Handle<Image>,
+}
+
+impl UiMaterial for PremultipliedHudMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://openhero/flash/premultiplied_hud.wgsl".into()
+    }
+
+    fn specialize(descriptor: &mut RenderPipelineDescriptor, _key: UiMaterialKey<Self>) {
+        if let Some(fragment) = descriptor.fragment.as_mut()
+            && let Some(Some(target)) = fragment.targets.first_mut()
+        {
+            target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        }
+    }
+}
 
 use super::maps::{MINIMAP_SIZE, MINIMAP_ZOOM_DEFAULT, SMALLMAP_SIZE, WORLDMAP_SIZE};
 use super::{Feed, Overlay, SavedProfiles, bevy_char_sheet, menubar_ui};
@@ -318,16 +347,25 @@ pub(super) fn apply_game_ui_font(
     }
 }
 
-pub(super) fn window_size(windows: &Query<&Window, With<PrimaryWindow>>) -> (u32, u32) {
+pub(super) fn window_size_and_scale(
+    windows: &Query<&Window, With<PrimaryWindow>>,
+) -> ((u32, u32), f64) {
     windows
         .single()
-        .map(|w| (w.physical_width().max(1), w.physical_height().max(1)))
-        .unwrap_or((1920, 1080))
+        .map(|w| {
+            (
+                (w.physical_width().max(1), w.physical_height().max(1)),
+                f64::from(w.scale_factor()),
+            )
+        })
+        .unwrap_or(((1920, 1080), 1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn start(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut game: ResMut<crate::Game>,
     mut font_swf: ResMut<FontLibrarySwf>,
@@ -335,16 +373,17 @@ pub(super) fn start(
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
     game.flash_hud = true;
-    let size = window_size(&windows);
+    let (size, scale_factor) = window_size_and_scale(&windows);
     let shared = shared_gpu.0.take();
     let using_shared_gpu = shared.is_some();
-    let thread = HudThread::start_with_shared_gpu(
+    let thread = HudThread::start_with_shared_gpu_and_scale(
         || {
             let root = tor_vfs::Install::find().ok_or("no SWTOR install found")?;
             tor_vfs::Install::open(&root).map_err(|e| e.to_string())
         },
         size.0,
         size.1,
+        scale_factor,
         font_swf.0.take(),
         shared,
     );
@@ -365,44 +404,94 @@ pub(super) fn start(
         guard.nameplates_draw_target = Some(thread.nameplates_draw_target_slot());
         guard.live_slot = Some(thread.live_image_slot());
     }
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            ..default()
-        },
-        ImageNode::new(nameplates_image.clone()),
-        // Behind floating combat text (-2) and the main Flash HUD (-1) so
-        // damage numbers and HUD windows stay on top of floating nameplates.
-        GlobalZIndex(-3),
-        Visibility::Hidden,
-        NameplateOverlayNode,
-    ));
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            ..default()
-        },
-        ImageNode::new(image.clone()),
-        // Behind the viewer's own panels, which stay on top.
-        GlobalZIndex(-1),
-        Visibility::Hidden,
-        OverlayNode,
-    ));
+    let (hud_material, nameplates_material) = if using_shared_gpu {
+        let np_mat = hud_materials.add(PremultipliedHudMaterial {
+            texture: nameplates_image.clone(),
+        });
+        let hud_mat = hud_materials.add(PremultipliedHudMaterial {
+            texture: image.clone(),
+        });
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            MaterialNode(np_mat.clone()),
+            // Behind floating combat text (-2) and the main Flash HUD (-1) so
+            // damage numbers and HUD windows stay on top of floating nameplates.
+            GlobalZIndex(-3),
+            Visibility::Hidden,
+            NameplateOverlayNode,
+        ));
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            MaterialNode(hud_mat.clone()),
+            // Behind the viewer's own panels, which stay on top.
+            GlobalZIndex(-1),
+            Visibility::Hidden,
+            OverlayNode,
+        ));
+        (Some(hud_mat), Some(np_mat))
+    } else {
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            ImageNode::new(nameplates_image.clone()),
+            // Behind floating combat text (-2) and the main Flash HUD (-1) so
+            // damage numbers and HUD windows stay on top of floating nameplates.
+            GlobalZIndex(-3),
+            Visibility::Hidden,
+            NameplateOverlayNode,
+        ));
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            ImageNode::new(image.clone()),
+            // Behind the viewer's own panels, which stay on top.
+            GlobalZIndex(-1),
+            Visibility::Hidden,
+            OverlayNode,
+        ));
+        (None, None)
+    };
     let saved = tor_vfs::Install::find()
         .map(|root| flash_hud::game::discover_profiles(&root))
         .unwrap_or_default();
     commands.insert_resource(SavedProfiles(saved.0));
     menubar_ui::setup_dock(&mut commands);
     bevy_char_sheet::setup_dock(&mut commands);
-    commands.insert_resource(Overlay::fresh(thread, image, nameplates_image, size));
+    commands.insert_resource(Overlay::fresh(
+        thread,
+        image,
+        nameplates_image,
+        hud_material,
+        nameplates_material,
+        size,
+        scale_factor,
+    ));
 }
 
 /// Below this alpha (of 255) a HUD pixel counts as see-through, so a click
@@ -411,7 +500,8 @@ pub(super) const SOLID_ALPHA: u8 = 16;
 
 /// An empty HUD image. `keep_pixels` says whether the CPU copy is needed: on
 /// the shared GPU path nothing reads it back, so dropping it releases 33 MB
-/// for every full-window image at 4K.
+/// for every full-window image at 4K, and storing it as `Rgba8Unorm` with an
+/// `Rgba8UnormSrgb` view allows direct `copy_texture_to_texture` from Ruffle.
 pub(super) fn blank(width: u32, height: u32, keep_pixels: bool) -> Image {
     let usage = if keep_pixels {
         RenderAssetUsages::default()
@@ -426,12 +516,26 @@ pub(super) fn blank(width: u32, height: u32, keep_pixels: bool) -> Image {
         },
         TextureDimension::D2,
         vec![0; (width * height * 4) as usize],
-        TextureFormat::Rgba8UnormSrgb,
+        if keep_pixels {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
         usage,
     );
-    // The HUD image is also the blit's target, so the HUD thread draws into
+    if !keep_pixels {
+        image.texture_descriptor.view_formats = &[
+            TextureFormat::Rgba8Unorm,
+            TextureFormat::Rgba8UnormSrgb,
+        ];
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            format: Some(TextureFormat::Rgba8UnormSrgb),
+            ..default()
+        });
+    }
+    // The HUD image is also the blit's target, so the HUD thread copies into
     // it directly instead of into a texture that is copied here.
-    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
     image
 }
 
@@ -440,16 +544,20 @@ pub(super) fn resize(
     windows: Query<&Window, With<PrimaryWindow>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
-    let size = window_size(&windows);
-    if size != overlay.size {
+    let (size, scale_factor) = window_size_and_scale(&windows);
+    let changed = size != overlay.size || (scale_factor - overlay.scale_factor).abs() >= 1e-4;
+    if changed {
         let now = std::time::Instant::now();
         match overlay.pending_resize {
-            Some((pending, since)) if pending == size => {
+            Some((pending, pending_sf, since))
+                if pending == size && (pending_sf - scale_factor).abs() < 1e-4 =>
+            {
                 // Wait 120 ms for windowed -> fullscreen transitions to settle
                 // before reallocating Ruffle and nameplate GPU render targets.
                 if now.duration_since(since) >= std::time::Duration::from_millis(120) {
                     overlay.pending_resize = None;
                     overlay.size = size;
+                    overlay.scale_factor = scale_factor;
                     if let Ok(mut guard) = gpu_bridge.state.lock() {
                         guard.pending_frame = None;
                         guard.pending_nameplates_frame = None;
@@ -464,11 +572,13 @@ pub(super) fn resize(
                             *target = None;
                         }
                     }
-                    overlay.thread.resize(size.0, size.1);
+                    overlay
+                        .thread
+                        .resize_with_scale(size.0, size.1, scale_factor);
                 }
             }
             _ => {
-                overlay.pending_resize = Some((size, now));
+                overlay.pending_resize = Some((size, scale_factor, now));
             }
         }
     } else {
@@ -483,6 +593,7 @@ pub(super) fn resize(
 pub(super) fn show_nameplates(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
+    mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
     const WAIT: std::time::Duration = std::time::Duration::from_millis(6);
@@ -496,6 +607,9 @@ pub(super) fn show_nameplates(
                 .is_some_and(|i| i.width() == w && i.height() == h);
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
+                if let Some(mat) = overlay.nameplates_material.as_ref() {
+                    let _ = hud_materials.get_mut(mat);
+                }
             }
             if !np_frame.in_image
                 && let Ok(mut guard) = gpu_bridge.state.lock()
@@ -516,6 +630,7 @@ pub(super) fn show_nameplates(
 pub(super) fn show(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
+    mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
     // Ask for the frame this game frame will show, so a draw started by a
@@ -564,6 +679,9 @@ pub(super) fn show(
             // one.
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
+                if let Some(mat) = overlay.hud_material.as_ref() {
+                    let _ = hud_materials.get_mut(mat);
+                }
             }
             pending = Some(frame);
             if !overlay.shown {
@@ -612,13 +730,19 @@ impl Overlay {
         thread: HudThread,
         image: Handle<Image>,
         nameplates_image: Handle<Image>,
+        hud_material: Option<Handle<PremultipliedHudMaterial>>,
+        nameplates_material: Option<Handle<PremultipliedHudMaterial>>,
         size: (u32, u32),
+        scale_factor: f64,
     ) -> Self {
         Overlay {
             thread,
             image,
             nameplates_image,
+            hud_material,
+            nameplates_material,
             size,
+            scale_factor,
             pending_resize: None,
             sent: Feed::default(),
             nameplates: Vec::new(),
@@ -749,13 +873,24 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         thread,
         image,
         nameplates_image,
+        hud_material,
+        nameplates_material,
         size,
+        scale_factor,
         ..
     } = old;
     thread.change_root(root);
     if let Some(game) = world.get_resource::<crate::Game>() {
         prime(&thread, game, size);
     }
-    world.insert_resource(Overlay::fresh(thread, image, nameplates_image, size));
+    world.insert_resource(Overlay::fresh(
+        thread,
+        image,
+        nameplates_image,
+        hud_material,
+        nameplates_material,
+        size,
+        scale_factor,
+    ));
     eprintln!("flash hud: now {root}");
 }

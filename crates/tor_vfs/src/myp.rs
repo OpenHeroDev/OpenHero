@@ -232,6 +232,32 @@ pub fn open(bytes: &[u8]) -> Result<(Header, Vec<Entry>), Error> {
     Ok((header, out))
 }
 
+thread_local! {
+    static INFLATER: std::cell::RefCell<Box<miniz_oxide::inflate::core::DecompressorOxide>> =
+        std::cell::RefCell::new(Box::new(miniz_oxide::inflate::core::DecompressorOxide::new()));
+}
+
+fn inflate_zlib_into(raw: &[u8], out: &mut [u8], prefix_only: bool) -> Result<usize, Error> {
+    use miniz_oxide::inflate::{
+        TINFLStatus,
+        core::{decompress, inflate_flags::*},
+    };
+    INFLATER.with(|cell| {
+        let mut d = cell.borrow_mut();
+        d.init();
+        let mut flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+        if prefix_only {
+            flags |= TINFL_FLAG_HAS_MORE_INPUT;
+        }
+        let (status, _, written) = decompress(&mut d, raw, out, 0, flags);
+        match status {
+            TINFLStatus::Done => Ok(written),
+            TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput if prefix_only => Ok(written),
+            other => Err(Error::Inflate(format!("{other:?}"))),
+        }
+    })
+}
+
 /// One entry's contents, straight from the archive bytes (a memory map).
 /// A stored entry is borrowed: no copy, nothing decompressed, nothing
 /// written to disk. A zlib entry is inflated in memory, that entry alone.
@@ -241,8 +267,10 @@ pub fn read<'a>(bytes: &'a [u8], e: &Entry) -> Result<Cow<'a, [u8]>, Error> {
         Compression::Stored => Cow::Borrowed(raw),
         _ => Cow::Owned(match sniff(raw) {
             Some(Codec::Zlib) => {
-                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, e.size as usize)
-                    .map_err(|err| Error::Inflate(format!("{err:?}")))?
+                let mut out = vec![0u8; e.size as usize];
+                let written = inflate_zlib_into(raw, &mut out, false)?;
+                out.truncate(written);
+                out
             }
             Some(Codec::Zstd) => zstd(raw, e.size as usize, usize::MAX)?,
             None => return Err(Error::Unsupported(e.compression.code())),
@@ -279,24 +307,11 @@ pub fn read_prefix<'a>(bytes: &'a [u8], e: &Entry, n: usize) -> Result<Cow<'a, [
         _ if sniff(raw) == Some(Codec::Zstd) => Ok(Cow::Owned(zstd(raw, e.size as usize, n)?)),
         _ if sniff(raw).is_none() => Err(Error::Unsupported(e.compression.code())),
         _ => {
-            use miniz_oxide::inflate::{
-                TINFLStatus,
-                core::{DecompressorOxide, decompress, inflate_flags::*},
-            };
             let want = n.min(e.size as usize);
             let mut out = vec![0u8; want];
-            let mut d = DecompressorOxide::new();
-            let flags = TINFL_FLAG_PARSE_ZLIB_HEADER
-                | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
-                | TINFL_FLAG_HAS_MORE_INPUT;
-            let (status, _, written) = decompress(&mut d, raw, &mut out, 0, flags);
-            match status {
-                TINFLStatus::Done | TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput => {
-                    out.truncate(written);
-                    Ok(Cow::Owned(out))
-                }
-                other => Err(Error::Inflate(format!("{other:?}"))),
-            }
+            let written = inflate_zlib_into(raw, &mut out, true)?;
+            out.truncate(written);
+            Ok(Cow::Owned(out))
         }
     }
 }

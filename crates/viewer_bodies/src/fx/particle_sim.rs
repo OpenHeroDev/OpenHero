@@ -1321,6 +1321,9 @@ pub struct FxParticleSystem {
     /// A stopped emitter makes no new particles. It is removed once its
     /// particles are gone.
     pub(super) stopped: bool,
+    /// Last visibility state pushed to the entity, so `Visibility` is only
+    /// inserted on transitions.
+    was_visible: bool,
 }
 
 impl FxParticleSystem {
@@ -1340,6 +1343,7 @@ struct TrailDraw {
     entity: Entity,
     mesh: Handle<Mesh>,
     vert_count: usize,
+    was_visible: bool,
 }
 
 /// Marks a nested effect started by a particle system. When the system is
@@ -1545,6 +1549,7 @@ fn spawn_from_template(
             entity,
             mesh: t_mesh,
             vert_count: 0,
+            was_visible: false,
         }
     });
     let mut ent = commands.spawn((
@@ -1580,6 +1585,7 @@ fn spawn_from_template(
         live: std::collections::HashMap::new(),
         trail,
         stopped: false,
+        was_visible: false,
     });
     ent.id()
 }
@@ -1682,6 +1688,7 @@ pub(super) fn spawn_particle_system(
             entity,
             mesh,
             vert_count: 0,
+            was_visible: false,
         }
     });
     let mut ent = commands.spawn((
@@ -1728,6 +1735,7 @@ pub(super) fn spawn_particle_system(
         live: std::collections::HashMap::new(),
         trail,
         stopped: false,
+        was_visible: false,
     });
     let ent = ent.id();
     if log {
@@ -1885,7 +1893,14 @@ pub fn step_particle_systems(
     mut commands: Commands,
     time: Res<Time>,
     walk: Option<Res<viewer::state::Walk>>,
-    cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
+    cameras: Query<
+        (
+            &GlobalTransform,
+            Option<&bevy::camera::primitives::Frustum>,
+            Has<viewer::MainCamera>,
+        ),
+        With<Camera3d>,
+    >,
     nodes: Query<&GlobalTransform, Without<FxParticleSystem>>,
     mut systems: Query<(Entity, &mut FxParticleSystem)>,
     mut model_roots: Query<(&mut Transform, &mut Visibility), (With<FxModelParticleRoot>, Without<FxParticleSystem>)>,
@@ -1895,24 +1910,29 @@ pub fn step_particle_systems(
     mut soft_materials: Option<ResMut<Assets<super::SoftParticleMaterial>>>,
     mut scratch: Local<Ribbon>,
     mut model_scratch: Local<Vec<ModelDraw>>,
+    mut orphan_scratch: Local<Vec<Entity>>,
 ) {
     let dt = time.delta_secs();
     let clock = time.elapsed_secs_f64();
-    let (cam_pos, cam_rot) = super::view_camera(cameras.iter())
-        .map(|c| {
+    let cam_entry = cameras
+        .iter()
+        .find(|(_, _, main)| *main)
+        .or_else(|| cameras.iter().next());
+    let has_camera = cam_entry.is_some();
+    let cam_frustum = cam_entry.and_then(|(_, f, _)| f);
+    let (cam_pos, cam_rot) = cam_entry
+        .map(|(c, _, _)| {
             let (_, r, t) = c.to_scale_rotation_translation();
             (t, r)
         })
         .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
-    let orphan_children: Vec<Entity> = systems
-        .iter()
-        .filter_map(|(child_ent, s)| {
-            s.parent_system
-                .filter(|parent_ent| !systems.contains(*parent_ent))
-                .map(|_| child_ent)
-        })
-        .collect();
-    for child_ent in orphan_children {
+    orphan_scratch.clear();
+    orphan_scratch.extend(systems.iter().filter_map(|(child_ent, s)| {
+        s.parent_system
+            .filter(|parent_ent| !systems.contains(*parent_ent))
+            .map(|_| child_ent)
+    }));
+    for &child_ent in orphan_scratch.iter() {
         if let Ok((_, mut child_sys)) = systems.get_mut(child_ent) {
             child_sys.stopped = true;
         }
@@ -2137,16 +2157,51 @@ pub fn step_particle_systems(
             commands.entity(entity).try_despawn();
             continue;
         }
+        let can_cull_draw = has_camera
+            && !sys.sim.emitter().link_to_camera
+            && sys.effect.is_none()
+            && sys.child_emitter.is_none()
+            && sys.emit_at_death.is_none();
+        let draw_culled = if can_cull_draw {
+            let pos_m = frame.pos * FX_TO_METRES;
+            let max_dist_m = if sys.sim.particle().max_distance_from_camera > 0.0 {
+                sys.sim.particle().max_distance_from_camera * FX_TO_METRES + 12.0
+            } else {
+                140.0
+            };
+            let beyond_range = pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m;
+            let off_screen = !beyond_range
+                && cam_frustum.is_some_and(|f| {
+                    !f.intersects_sphere(
+                        &bevy::camera::primitives::Sphere {
+                            center: pos_m.into(),
+                            radius: 18.0,
+                        },
+                        true,
+                    )
+                });
+            beyond_range || off_screen
+        } else {
+            false
+        };
         if let Some(t) = &mut sys.trail {
-            sys.sim.draw_trails(clock, &mut scratch);
-            upload_ribbon(
-                &mut commands,
-                &mut meshes,
-                t.entity,
-                &t.mesh,
-                &mut t.vert_count,
-                &scratch,
-            );
+            if draw_culled {
+                if t.was_visible {
+                    commands.entity(t.entity).try_insert(Visibility::Hidden);
+                    t.was_visible = false;
+                }
+            } else {
+                sys.sim.draw_trails(clock, &mut scratch);
+                upload_ribbon(
+                    &mut commands,
+                    &mut meshes,
+                    t.entity,
+                    &t.mesh,
+                    &mut t.vert_count,
+                    &mut t.was_visible,
+                    &scratch,
+                );
+            }
         }
         if sys.model.is_some() {
             sys.sim.models(clock, frame, cam_pos, &mut model_scratch);
@@ -2181,6 +2236,13 @@ pub fn step_particle_systems(
         if sys.effect.is_some() || sys.child_emitter.is_some() {
             continue;
         }
+        if draw_culled {
+            if sys.was_visible {
+                commands.entity(entity).try_insert(Visibility::Hidden);
+                sys.was_visible = false;
+            }
+            continue;
+        }
         sys.sim
             .draw(dt, clock, frame, cam_pos, cam_rot, &mut scratch);
         upload_ribbon(
@@ -2189,6 +2251,7 @@ pub fn step_particle_systems(
             entity,
             &sys.mesh,
             &mut sys.vert_count,
+            &mut sys.was_visible,
             &scratch,
         );
     }
@@ -2222,17 +2285,24 @@ fn upload_ribbon(
     entity: Entity,
     handle: &Handle<Mesh>,
     vert_count: &mut usize,
+    was_visible: &mut bool,
     ribbon: &Ribbon,
 ) {
     if ribbon.indices.is_empty() {
-        commands.entity(entity).try_insert(Visibility::Hidden);
+        if *was_visible {
+            commands.entity(entity).try_insert(Visibility::Hidden);
+            *was_visible = false;
+        }
         *vert_count = 0;
         return;
     }
     *vert_count = ribbon.positions.len();
     if let Some(mut mesh) = meshes.get_mut(handle) {
         super::lightning::update_ribbon_mesh(&mut mesh, ribbon);
-        commands.entity(entity).try_insert(Visibility::Visible);
+        if !*was_visible {
+            commands.entity(entity).try_insert(Visibility::Visible);
+            *was_visible = true;
+        }
     }
 }
 
@@ -2899,6 +2969,7 @@ mod tests {
             .spawn((Mesh3d(handle.clone()), Visibility::Hidden))
             .id();
         let mut vert_count = 0usize;
+        let mut was_visible = false;
 
         let mut state: SystemState<(Commands, ResMut<Assets<Mesh>>)> = SystemState::new(&mut world);
         for count in [0usize, 32, 16, 64] {
@@ -2911,6 +2982,7 @@ mod tests {
                     ent,
                     &handle,
                     &mut vert_count,
+                    &mut was_visible,
                     &ribbon,
                 );
             }
@@ -3003,6 +3075,7 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    was_visible: false,
                 },
             ))
             .id();
@@ -3490,6 +3563,7 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    was_visible: false,
                 },
             ))
             .id();
@@ -3615,6 +3689,7 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    was_visible: false,
                 },
             ))
             .id();

@@ -654,6 +654,8 @@ pub struct RampSyncState {
     /// The running cloud scroll of each scheme with scrolling clouds, by
     /// lower-case room name. The area-wide scheme uses the empty name.
     clouds: std::collections::HashMap<String, swtor_world::lighting::CloudScroll>,
+    /// Pre-indexed `lowercase_room_name -> zone_idx` rebuilt on area load.
+    room_zone_index: std::collections::HashMap<String, usize>,
     /// What each room's lighting buffer was last given, so a room whose
     /// clouds do not scroll is not sent to the GPU again every frame.
     room_written: std::collections::HashMap<
@@ -664,6 +666,43 @@ pub struct RampSyncState {
     last_final_written: Option<viewer::uber::SwtorLightingUniform>,
     last_shadow_tier: Option<u32>,
     stepped: std::collections::HashSet<String>,
+}
+
+/// Writes the 18 `Vec4` fields (288 bytes) of `u` directly into `image.data`
+/// in-place, avoiding a per-update `Vec<u8>` allocation.
+fn write_lighting_uniform_in_place(u: &viewer::uber::SwtorLightingUniform, image: &mut Image) {
+    let data = image.data.get_or_insert_with(|| vec![0u8; 18 * 16]);
+    if data.len() != 18 * 16 {
+        data.resize(18 * 16, 0);
+    }
+    let texels = [
+        u.room_params,
+        u.diffuse_tint,
+        u.room_light,
+        u.flags_and_sky_boost,
+        u.fog_near_min,
+        u.fog_far_max,
+        u.fog_sky,
+        u.fog_distances,
+        u.css_key_dir,
+        u.css_key_color,
+        u.css_ambient_dir,
+        u.css_ambient_color,
+        u.char_light_dir,
+        u.shadow_override,
+        u.cloud_offset,
+        u.cloud_params,
+        u.cloud_flags,
+        u.bloom_params,
+    ];
+    for (i, v) in texels.iter().enumerate() {
+        let off = i * 16;
+        let a = v.to_array();
+        data[off..off + 4].copy_from_slice(&a[0].to_le_bytes());
+        data[off + 4..off + 8].copy_from_slice(&a[1].to_le_bytes());
+        data[off + 8..off + 12].copy_from_slice(&a[2].to_le_bytes());
+        data[off + 12..off + 16].copy_from_slice(&a[3].to_le_bytes());
+    }
 }
 
 fn shadow_quality_row3_byte(tier: u32) -> u8 {
@@ -699,14 +738,14 @@ pub fn sync_swtor_ramp(
     let in_studio = studio.as_deref().is_some_and(|s| s.active);
     let active_zone = transition.as_deref().and_then(|t| t.active_zone);
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
+    let ramps_changed = room_ramps.as_ref().is_some_and(|r| r.is_changed());
     let tier = shadow_tier.as_deref().map_or(1, |t| t.0.min(2));
     let tier_changed = sync_state.last_shadow_tier != Some(tier);
-    // Every per-room ramp image carries the shadow quality tier in row 3,
-    // texel 6, blue. It is checked on every run, not only on the run where
-    // the tier or the room ramps change, because a change that arrives while
-    // this system returns early would otherwise be missed and the room would
-    // stay at Medium. Reading the byte does not mark the image as changed.
-    if let Some(ramps) = room_ramps.as_deref() {
+    // Sync the shadow quality tier byte in row 3, texel 6, blue of every
+    // per-room ramp image only when the tier, room ramps, or area changes.
+    if (tier_changed || ramps_changed || area_changed)
+        && let Some(ramps) = room_ramps.as_deref()
+    {
         let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
         let byte = shadow_quality_row3_byte(tier);
         let handles = ramps
@@ -730,6 +769,7 @@ pub fn sync_swtor_ramp(
     }
     if !in_studio && area_lighting.is_none() {
         sync_state.last_state = None;
+        sync_state.room_zone_index.clear();
         sync_state.settled = true;
         return;
     }
@@ -753,9 +793,21 @@ pub fn sync_swtor_ramp(
     // frame it is seen, as the game does when a scheme becomes active.
     if area_changed || area_lighting.is_none() {
         sync_state.clouds.clear();
+        sync_state.room_zone_index.clear();
         sync_state.room_written.clear();
         sync_state.last_outdoor_written = None;
         sync_state.last_final_written = None;
+    }
+    if sync_state.room_zone_index.is_empty()
+        && let Some(al) = area_lighting.as_deref()
+    {
+        sync_state.room_zone_index.reserve(al.zones.len());
+        for (idx, z) in al.zones.iter().enumerate() {
+            sync_state
+                .room_zone_index
+                .entry(z.zone.room.to_ascii_lowercase())
+                .or_insert(idx);
+        }
     }
     let mut any_scrolling = false;
     if let Some(al) = area_lighting.as_deref() {
@@ -882,7 +934,6 @@ pub fn sync_swtor_ramp(
         active_room_light_dir,
     );
 
-    let ramps_changed = room_ramps.as_ref().is_some_and(|r| r.is_changed());
     let cine_changed = sync_state.last_cine_params != Some(cine_params);
     if sync_state.target_pixels.is_empty()
         || (sync_state.settled && !cine_changed && !any_scrolling && !tier_changed && !ramps_changed)
@@ -905,12 +956,10 @@ pub fn sync_swtor_ramp(
                 let mut u = *base_u;
                 u.set_shadow_quality_tier(tier);
                 if let Some(al) = area_lighting.as_deref()
-                    && let Some(zone) = al
-                        .zones
-                        .iter()
-                        .find(|z| z.zone.room.eq_ignore_ascii_case(room_key))
+                    && let Some(&zone_idx) = sync_state.room_zone_index.get(room_key)
+                    && let Some(zone) = al.zones.get(zone_idx)
                 {
-                    let scroll = sync_state.clouds.get(&zone.zone.room.to_ascii_lowercase());
+                    let scroll = sync_state.clouds.get(room_key);
                     u.apply_cloud(cloud_params_for(&zone.zone.lighting.scrolling, scroll));
                 }
                 if cine_params.enabled {
@@ -920,7 +969,7 @@ pub fn sync_swtor_ramp(
                 if sync_state.room_written.get(&id) != Some(&u)
                     && let Some(mut image) = images.get_mut(id)
                 {
-                    image.data = Some(u.image_bytes());
+                    write_lighting_uniform_in_place(&u, &mut image);
                     sync_state.room_written.insert(id, u);
                 }
             }
@@ -937,7 +986,7 @@ pub fn sync_swtor_ramp(
         if sync_state.last_outdoor_written != Some(u)
             && let Some(mut image) = images.get_mut(&ramps.outdoor.lighting)
         {
-            image.data = Some(u.image_bytes());
+            write_lighting_uniform_in_place(&u, &mut image);
             sync_state.last_outdoor_written = Some(u);
         }
     }
@@ -955,7 +1004,13 @@ pub fn sync_swtor_ramp(
             sync_state.target_pixels[idx] = shadow_quality_row3_byte(tier);
         }
         if let Some(mut image) = images.get_mut(&ramp_tex.handle) {
-            image.data = Some(sync_state.target_pixels.clone());
+            if let Some(dst) = image.data.as_mut()
+                && dst.len() == sync_state.target_pixels.len()
+            {
+                dst.copy_from_slice(&sync_state.target_pixels);
+            } else {
+                image.data = Some(sync_state.target_pixels.clone());
+            }
         }
         sync_state.settled = true;
     }
@@ -966,7 +1021,7 @@ pub fn sync_swtor_ramp(
     if sync_state.last_final_written != Some(final_u)
         && let Some(mut image) = images.get_mut(&ramp_tex.lighting)
     {
-        image.data = Some(final_u.image_bytes());
+        write_lighting_uniform_in_place(&final_u, &mut image);
         sync_state.last_final_written = Some(final_u);
     }
 }
@@ -1579,8 +1634,23 @@ pub const DEFAULT_MAX_ACTIVE_LAMPS: usize = 96;
 /// `DEFAULT_MAX_ACTIVE_LAMPS` (prioritizing lamps in the player's current room
 /// so lamps behind bulkheads in other rooms do not bleed through walls), and
 /// smoothly fades lamp intensity in and out instead of popping visibility.
+#[derive(Default)]
+pub struct LampShadowState {
+    candidates: Vec<(f32, f32, f32, bool, Entity)>,
+    active_fades: std::collections::HashMap<Entity, f32>,
+    casters: std::collections::HashSet<Entity>,
+    last_state: Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>,
+    cached_room_lower: (Option<String>, Option<String>),
+    cached_outdoor_rooms: std::collections::HashSet<String>,
+    cached_reachable_rooms: std::collections::HashSet<String>,
+    spot_lamps_scratch: std::collections::HashSet<Entity>,
+    spot_candidates_scratch: Vec<SpotShadowCandidate>,
+    last_lumens_scale: f32,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn shadow_near_lamps(
+    mut commands: Commands,
     time: Res<Time>,
     focus: Res<LightFocus>,
     limit: Option<Res<LampShadowLimit>>,
@@ -1595,25 +1665,34 @@ pub fn shadow_near_lamps(
             Option<&mut PointLight>,
             &mut Visibility,
             &mut RoomLamp,
+            Option<&viewer::swtor_lights::SwtorLocalLightSource>,
         ),
         (With<RoomLamp>, Without<FxAreaLamp>),
     >,
     mut fx_lamps: Query<
         (
             &GlobalTransform,
-            &mut PointLight,
+            Option<&mut PointLight>,
             &mut Visibility,
             &mut FxAreaLamp,
+            Option<&viewer::swtor_lights::SwtorLocalLightSource>,
         ),
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
-    mut candidates: Local<Vec<(f32, f32, f32, bool, Entity)>>,
-    mut active_fades: Local<std::collections::HashMap<Entity, f32>>,
-    mut casters: Local<std::collections::HashSet<Entity>>,
-    mut last_state: Local<Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>>,
-    mut cached_room_lower: Local<(Option<String>, Option<String>)>,
-    mut last_lumens_scale: Local<f32>,
+    mut state: Local<LampShadowState>,
 ) {
+    let LampShadowState {
+        candidates,
+        active_fades,
+        casters,
+        last_state,
+        cached_room_lower,
+        cached_outdoor_rooms,
+        cached_reachable_rooms,
+        spot_lamps_scratch,
+        spot_candidates_scratch,
+        last_lumens_scale,
+    } = &mut *state;
     let cam_entry = camera.single().ok();
     let cam_tf = cam_entry.map(|(tf, _)| tf);
     let cam_proj = cam_entry.and_then(|(_, c)| c.map(|cam| cam.clip_from_view()));
@@ -1628,15 +1707,6 @@ pub fn shadow_near_lamps(
         .map(|tf| tf.forward().as_vec3())
         .unwrap_or(Vec3::NEG_Z);
     let cam_pos = cam_tf.map(|tf| tf.translation()).unwrap_or(eye);
-    let proj = cam_proj
-        .filter(|m| m.to_cols_array().iter().any(|&v| v != 0.0))
-        .unwrap_or_else(|| {
-            Mat4::perspective_infinite_reverse_rh(60_f32.to_radians(), 16.0 / 9.0, 0.1)
-        });
-    let view = cam_tf
-        .map(|tf| tf.to_matrix().inverse())
-        .unwrap_or(Mat4::IDENTITY);
-    let view_proj = (proj * view).to_cols_array_2d();
     let active_zone = transition.as_ref().and_then(|t| t.active_zone);
     let active_room = active_zone
         .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
@@ -1648,6 +1718,17 @@ pub fn shadow_near_lamps(
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
     if area_lighting.is_none() {
         *last_state = None;
+        cached_outdoor_rooms.clear();
+        cached_reachable_rooms.clear();
+    } else if area_changed || cached_outdoor_rooms.is_empty() {
+        cached_outdoor_rooms.clear();
+        if let Some(al) = area_lighting.as_deref() {
+            for z in &al.zones {
+                if z.zone.lighting.outdoor {
+                    cached_outdoor_rooms.insert(z.zone.room.to_ascii_lowercase());
+                }
+            }
+        }
     }
     let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
@@ -1661,58 +1742,59 @@ pub fn shadow_near_lamps(
             },
         );
 
+    if cached_room_lower.0.as_deref() != active_room {
+        cached_room_lower.0 = active_room.map(str::to_string);
+        cached_room_lower.1 = active_room.map(str::to_ascii_lowercase);
+    }
+    let active_room_lower = cached_room_lower.1.as_deref();
+    let has_portals = area_lighting
+        .as_deref()
+        .is_some_and(|al| !al.portals.is_empty() || !al.portal_quads.is_empty());
+
     if needs_reselect {
         *last_state = Some((eye, forward, active_zone, lamp_count, count, reach_bits));
+
+        let proj = cam_proj
+            .filter(|m| m.to_cols_array().iter().any(|&v| v != 0.0))
+            .unwrap_or_else(|| {
+                Mat4::perspective_infinite_reverse_rh(60_f32.to_radians(), 16.0 / 9.0, 0.1)
+            });
+        let view = cam_tf
+            .map(|tf| tf.to_matrix().inverse())
+            .unwrap_or(Mat4::IDENTITY);
+        let view_proj = (proj * view).to_cols_array_2d();
 
         let active_reach = lamp_active_reach();
         active_fades.clear();
         casters.clear();
         candidates.clear();
+        cached_reachable_rooms.clear();
 
         const ACTIVE_HYSTERESIS_M: f32 = 4.0;
-        // Lamps in rooms with no portal connection (when an area has no portal
-        // data at all) fade out beyond short doorway reach. When an area has
-        // `\engine\portal.p` doorways, the active room and all portal-connected
-        // rooms share full active reach so visible adjoining rooms are already
-        // lit before you walk into them, while non-connected rooms stay off.
         const UNLINKED_ROOM_FADE_START_M: f32 = 3.5;
         const UNLINKED_ROOM_MAX_REACH_M: f32 = 7.5;
 
-        let active_room_lower = active_room.map(str::to_ascii_lowercase);
-        let has_portals = area_lighting
-            .as_deref()
-            .is_some_and(|al| !al.portals.is_empty() || !al.portal_quads.is_empty());
-        // Collect every room visible from the camera through `\engine\portal.p`
-        // doorways at arbitrary portal depth, or fall back to portal-graph
-        // adjacency when no portal quads are loaded.
-        let mut reachable_rooms: std::collections::HashSet<String> = Default::default();
-        if let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower.as_deref()) {
+        if let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower) {
             if !al.portal_quads.is_empty() {
-                let outdoor_rooms: std::collections::HashSet<String> = al
-                    .zones
-                    .iter()
-                    .filter(|z| z.zone.lighting.outdoor)
-                    .map(|z| z.zone.room.to_ascii_lowercase())
-                    .collect();
                 let active_is_outdoor_fallback = active == "area"
                     && active_zone
                         .and_then(|idx| al.zones.get(idx))
                         .is_some_and(|z| z.zone.lighting.outdoor);
-                reachable_rooms = swtor_world::lighting::visible_rooms_through_portals(
+                *cached_reachable_rooms = swtor_world::lighting::visible_rooms_through_portals(
                     active,
                     active_is_outdoor_fallback,
-                    &outdoor_rooms,
+                    &cached_outdoor_rooms,
                     cam_pos.to_array(),
                     view_proj,
                     &al.portal_quads,
                 );
             } else if !al.portals.is_empty() {
                 let mut queue = std::collections::VecDeque::from([active.to_string()]);
-                reachable_rooms.insert(active.to_string());
+                cached_reachable_rooms.insert(active.to_string());
                 while let Some(r) = queue.pop_front() {
                     if let Some(neighbors) = al.portals.get(&r) {
                         for n in neighbors {
-                            if reachable_rooms.insert(n.clone()) {
+                            if cached_reachable_rooms.insert(n.clone()) {
                                 queue.push_back(n.clone());
                             }
                         }
@@ -1721,10 +1803,10 @@ pub fn shadow_near_lamps(
             }
         }
 
-        for (entity, transform, spot, point, _, lamp) in &lights {
-            let light_range = spot
-                .as_ref()
+        for (entity, transform, spot, point, _, lamp, src) in &lights {
+            let light_range = src
                 .map(|s| s.range)
+                .or_else(|| spot.as_ref().map(|s| s.range))
                 .or_else(|| point.as_ref().map(|p| p.range))
                 .unwrap_or(12.0);
             let was_shadow = spot
@@ -1734,13 +1816,8 @@ pub fn shadow_near_lamps(
                 .unwrap_or(false);
             let delta = transform.translation() - eye;
             let d = delta.length();
-            let same_room = active_room_lower
-                .as_deref()
-                .is_none_or(|room| lamp.room == room);
-            let portal_adjacent = !same_room && reachable_rooms.contains(&lamp.room);
-            // When the area has explicit `\engine\portal.p` doorways, rooms
-            // with no portal link to the active room are behind solid walls
-            // and should not bleed light into the active room.
+            let same_room = active_room_lower.is_none_or(|room| lamp.room == room);
+            let portal_adjacent = !same_room && cached_reachable_rooms.contains(&lamp.room);
             if !same_room && !portal_adjacent && (has_portals || lamp.restrict_to_room) {
                 continue;
             }
@@ -1788,46 +1865,74 @@ pub fn shadow_near_lamps(
             active_fades.insert(entity, dist_fade);
         }
         if count > 0 && reach > 0.0 {
-            // SWTOR gives a light node no cube shadows (it refuses the
-            // `CubeShadows` property on lights), so only spot lamps, each one
-            // shadow map, take the shadowed slots; a point lamp lights
-            // without one.
-            let spot_lamps: std::collections::HashSet<Entity> = lights
-                .iter()
-                .filter(|(_, _, spot, _, _, lamp)| spot.is_some() && lamp.casts_shadows)
-                .map(|(entity, ..)| entity)
-                .collect();
-            let spot_candidates: Vec<SpotShadowCandidate> = candidates
-                .iter()
-                .filter(|&&(_, d, _, _, entity)| d <= reach && spot_lamps.contains(&entity))
-                .map(|&(active_score, d, _, was_caster, entity)| SpotShadowCandidate {
-                    entity,
-                    distance: d,
-                    active_score,
-                    was_caster,
-                    is_spot: true,
-                    casts_shadows: true,
-                })
-                .collect();
-            casters.extend(select_spot_shadow_casters(&spot_candidates, count, reach));
+            spot_lamps_scratch.clear();
+            for (entity, _, spot, _, _, lamp, src) in &lights {
+                let is_spot = spot.is_some()
+                    || src.is_some_and(|s| {
+                        s.light_type != viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
+                    });
+                if is_spot && lamp.casts_shadows {
+                    spot_lamps_scratch.insert(entity);
+                }
+            }
+            spot_candidates_scratch.clear();
+            for &(active_score, d, _, was_caster, entity) in candidates.iter() {
+                if d <= reach && spot_lamps_scratch.contains(&entity) {
+                    spot_candidates_scratch.push(SpotShadowCandidate {
+                        entity,
+                        distance: d,
+                        active_score,
+                        was_caster,
+                        is_spot: true,
+                        casts_shadows: true,
+                    });
+                }
+            }
+            casters.extend(select_spot_shadow_casters(&spot_candidates_scratch, count, reach));
         }
 
-        for (entity, _, spot, point, _, mut lamp) in &mut lights {
+        let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
+        for (entity, _, spot, point, _, mut lamp, src) in &mut lights {
             let target = active_fades.get(&entity).copied().unwrap_or(0.0);
             lamp.target_fade = target;
             if initial_pass {
                 lamp.fade = target;
             }
             let wanted_shadow = target > 0.01 && lamp.casts_shadows && casters.contains(&entity);
-            if let Some(mut light) = spot
-                && light.shadow_maps_enabled != wanted_shadow
-            {
-                light.shadow_maps_enabled = wanted_shadow;
-            }
-            if let Some(mut light) = point
-                && light.shadow_maps_enabled != wanted_shadow
-            {
-                light.shadow_maps_enabled = wanted_shadow;
+            if wanted_shadow {
+                if let Some(mut light) = spot {
+                    if !light.shadow_maps_enabled {
+                        light.shadow_maps_enabled = true;
+                    }
+                } else if let Some(src) = src
+                    && src.light_type != viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
+                {
+                    commands.entity(entity).insert(SpotLight {
+                        color: Color::srgb(src.color[0], src.color[1], src.color[2]),
+                        intensity: lumens_scale * lamp.strength * lamp.fade,
+                        range: src.range,
+                        inner_angle: src.inner_angle,
+                        outer_angle: src.outer_angle,
+                        radius: 0.15,
+                        shadow_maps_enabled: true,
+                        shadow_depth_bias: src.shadow_depth_bias,
+                        shadow_normal_bias: 0.8,
+                        ..default()
+                    });
+                }
+            } else {
+                if let Some(mut light) = spot {
+                    if src.is_some() {
+                        commands.entity(entity).remove::<SpotLight>();
+                    } else if light.shadow_maps_enabled {
+                        light.shadow_maps_enabled = false;
+                    }
+                }
+                if let Some(mut light) = point
+                    && light.shadow_maps_enabled
+                {
+                    light.shadow_maps_enabled = false;
+                }
             }
         }
     }
@@ -1841,7 +1946,7 @@ pub fn shadow_near_lamps(
     let lumens_changed = (*last_lumens_scale - lumens_scale).abs() > 1e-3;
     *last_lumens_scale = lumens_scale;
 
-    for (_, _, spot, point, mut visibility, mut lamp) in &mut lights {
+    for (_, _, spot, point, mut visibility, mut lamp, _) in &mut lights {
         let fading = (lamp.fade - lamp.target_fade).abs() > 0.002;
         if !initial_pass && !fading && lamp.fade == lamp.target_fade && !lumens_changed {
             continue;
@@ -1878,47 +1983,19 @@ pub fn shadow_near_lamps(
     }
 
     // Smoothly fade area `_fxLightList` point lights by room/portal visibility.
-    if cached_room_lower.0.as_deref() != active_room {
-        cached_room_lower.0 = active_room.map(str::to_string);
-        cached_room_lower.1 = active_room.map(str::to_ascii_lowercase);
+    if fx_lamps.is_empty() {
+        return;
     }
-    let active_room_lower = cached_room_lower.1.as_deref();
-    let has_portals = area_lighting
-        .as_deref()
-        .is_some_and(|al| !al.portals.is_empty() || !al.portal_quads.is_empty());
-    let fx_visible_rooms: std::collections::HashSet<String> =
-        if let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower) {
-            if !al.portal_quads.is_empty() {
-                let outdoor_rooms: std::collections::HashSet<String> = al
-                    .zones
-                    .iter()
-                    .filter(|z| z.zone.lighting.outdoor)
-                    .map(|z| z.zone.room.to_ascii_lowercase())
-                    .collect();
-                let active_is_outdoor_fallback = active == "area"
-                    && active_zone
-                        .and_then(|idx| al.zones.get(idx))
-                        .is_some_and(|z| z.zone.lighting.outdoor);
-                swtor_world::lighting::visible_rooms_through_portals(
-                    active,
-                    active_is_outdoor_fallback,
-                    &outdoor_rooms,
-                    cam_pos.to_array(),
-                    view_proj,
-                    &al.portal_quads,
-                )
-            } else {
-                al.portals.get(active).cloned().unwrap_or_default()
-            }
-        } else {
-            Default::default()
-        };
-    for (tf, mut light, mut visibility, mut fx) in &mut fx_lamps {
+    for (tf, point, mut visibility, mut fx, src) in &mut fx_lamps {
+        let range = src
+            .map(|s| s.range)
+            .or_else(|| point.as_ref().map(|p| p.range))
+            .unwrap_or(12.0);
         let d = tf.translation().distance(eye);
         let same_room = active_room_lower.is_none_or(|room| fx.room == room);
-        let portal_adjacent = !same_room && fx_visible_rooms.contains(&fx.room);
+        let portal_adjacent = !same_room && cached_reachable_rooms.contains(&fx.room);
         let in_scope = same_room || portal_adjacent || (!has_portals && d <= 12.0);
-        let target = if in_scope && d <= light.range + 35.0 {
+        let target = if in_scope && d <= range + 35.0 {
             1.0
         } else {
             0.0
@@ -1937,13 +2014,15 @@ pub fn shadow_near_lamps(
         if *visibility != wanted_vis {
             *visibility = wanted_vis;
         }
-        let wanted_intensity = if visible {
-            fx.base_intensity * fx.fade
-        } else {
-            0.0
-        };
-        if (light.intensity - wanted_intensity).abs() > 1.0 {
-            light.intensity = wanted_intensity;
+        if let Some(mut light) = point {
+            let wanted_intensity = if visible {
+                fx.base_intensity * fx.fade
+            } else {
+                0.0
+            };
+            if (light.intensity - wanted_intensity).abs() > 1.0 {
+                light.intensity = wanted_intensity;
+            }
         }
     }
 }
@@ -1965,12 +2044,15 @@ fn lamp_listed(flags: u32, range: f32, from_camera: Option<f32>) -> bool {
 /// Uploads every active SWTOR-native local light (`SwtorLocalLightSource` and
 /// `FxAreaLamp`) into `SwtorLocalLightsResource.lights` (`@binding(125)`) with
 /// direct SWTOR color, intensity, range, `Projected` basis, gobo/falloff/ramp
-/// atlas coords, `ShadowAngle`, `ShadowDeadZone`, and per-light flags.
+/// atlas coords, `ShadowAngle`, `ShadowDeadZone`, per-light flags, packed Bevy
+/// shadow-light index hint, and the 32x32 XZ spatial light grid.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_swtor_local_lights(
     studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
     mut images: ResMut<Assets<Image>>,
     mut sources: Query<(
+        Entity,
         &GlobalTransform,
         Option<&RoomLamp>,
         Option<&FxAreaLamp>,
@@ -1978,9 +2060,14 @@ pub fn sync_swtor_local_lights(
         Option<&PointLight>,
         &mut viewer::swtor_lights::SwtorLocalLightSource,
     )>,
+    point_lights: Query<(), With<PointLight>>,
+    spot_lights: Query<Entity, With<SpotLight>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     mut warned_overflow: Local<bool>,
+    mut gpu_lights: Local<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>,
+    mut spot_order: Local<Vec<Entity>>,
     mut last_uploaded: Local<Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>>,
+    mut prev_count: Local<usize>,
 ) {
     if studio.as_deref().is_some_and(|s| s.active) {
         if last_uploaded.as_ref().is_some_and(|v| !v.is_empty())
@@ -1988,8 +2075,9 @@ pub fn sync_swtor_local_lights(
             && let Some(mut image) = images.get_mut(&res.lights)
         {
             *last_uploaded = Some(Vec::new());
-            let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(Vec::new());
-            image.data = Some(list.image_bytes());
+            let data = image.data.get_or_insert_with(Vec::new);
+            viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(&[], *prev_count, data);
+            *prev_count = 0;
         }
         return;
     }
@@ -1999,16 +2087,24 @@ pub fn sync_swtor_local_lights(
     let intensity_scale = lamp_light();
     let height = local_res.falloff_ramp_height.max(1);
     let cam_pos = camera.single().ok().map(|tf| tf.translation());
-    let mut gpu_lights = Vec::new();
 
-    for (tf, room_lamp, fx_lamp, spot, point, mut src) in &mut sources {
-        let fade = if let Some(rl) = room_lamp {
+    let n_point_lights = point_lights.iter().len() as u32;
+    spot_order.clear();
+    spot_order.extend(spot_lights.iter());
+    spot_order.sort_unstable();
+
+    gpu_lights.clear();
+    for (entity, tf, room_lamp, fx_lamp, spot, point, mut src) in &mut sources {
+        let raw_fade = if let Some(rl) = room_lamp {
             rl.fade
         } else if let Some(fx) = fx_lamp {
             fx.fade
         } else {
             src.fade
         };
+        // Quantize fade deltas to 1/255 so tiny asymptotic tail changes do not
+        // trigger a full texture upload every frame.
+        let fade = (raw_fade.clamp(0.0, 1.0) * 255.0).round() * (1.0 / 255.0);
         if (src.fade - fade).abs() > 1e-6 {
             src.fade = fade;
         }
@@ -2018,7 +2114,21 @@ pub fn sync_swtor_local_lights(
         }
         let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled)
             || point.is_some_and(|p| p.shadow_maps_enabled);
-        gpu_lights.push(src.to_gpu(pos, intensity_scale, active_shadow, height));
+        let shadow_index = if active_shadow && spot.is_some() {
+            spot_order
+                .binary_search(&entity)
+                .ok()
+                .map(|rank| n_point_lights + rank as u32)
+        } else {
+            None
+        };
+        gpu_lights.push(src.to_gpu_with_shadow_index(
+            pos,
+            intensity_scale,
+            active_shadow,
+            height,
+            shadow_index,
+        ));
     }
 
     // The list has a fixed size, so past that size only the lights nearest
@@ -2040,12 +2150,23 @@ pub fn sync_swtor_local_lights(
             );
         }
     }
-    if last_uploaded.as_ref() != Some(&gpu_lights)
+    if last_uploaded.as_deref() != Some(gpu_lights.as_slice())
         && let Some(mut image) = images.get_mut(&local_res.lights)
     {
-        *last_uploaded = Some(gpu_lights.clone());
-        let list = viewer::swtor_lights::GpuSwtorLocalLights::padded(gpu_lights);
-        image.data = Some(list.image_bytes());
+        match last_uploaded.as_mut() {
+            Some(prev) => {
+                prev.clear();
+                prev.extend_from_slice(&gpu_lights);
+            }
+            None => *last_uploaded = Some(gpu_lights.clone()),
+        }
+        let data = image.data.get_or_insert_with(Vec::new);
+        viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(
+            &gpu_lights,
+            *prev_count,
+            data,
+        );
+        *prev_count = gpu_lights.len();
     }
 }
 
@@ -2061,6 +2182,7 @@ pub fn update_room_lighting(
     tune: Res<Tuned<Lighting>>,
     area_lighting: Option<ResMut<AreaLighting>>,
     transition: Option<ResMut<RoomTransition>>,
+    mut skydome_bloom: Option<ResMut<viewer::skydome::SkydomeBloomParams>>,
     mut clear_color: ResMut<ClearColor>,
     mut camera: Query<
         (
@@ -2076,6 +2198,10 @@ pub fn update_room_lighting(
     mut last_env: Local<Option<(AssetId<Image>, u32)>>,
     mut was_studio: Local<bool>,
     mut outdoor_reach_cache: Local<std::collections::HashMap<String, bool>>,
+    mut cached_room_sets: Local<(
+        std::collections::HashSet<String>,
+        std::collections::HashSet<String>,
+    )>,
     mut last_focus: Local<Option<Vec3>>,
 ) {
     if let Some(studio) = studio.as_deref()
@@ -2168,13 +2294,28 @@ pub fn update_room_lighting(
     let (Some(mut area_lighting), Some(mut transition)) = (area_lighting, transition) else {
         *last_env = None;
         outdoor_reach_cache.clear();
+        cached_room_sets.0.clear();
+        cached_room_sets.1.clear();
         return;
     };
     if area_lighting.is_added() || transition.is_added() {
         *last_env = None;
     }
-    if area_lighting.is_added() || area_lighting.is_changed() {
+    if area_lighting.is_added()
+        || area_lighting.is_changed()
+        || (cached_room_sets.0.is_empty() && cached_room_sets.1.is_empty())
+    {
         outdoor_reach_cache.clear();
+        cached_room_sets.0.clear();
+        cached_room_sets.1.clear();
+        for z in &area_lighting.zones {
+            let key = z.zone.room.to_ascii_lowercase();
+            if z.zone.lighting.outdoor {
+                cached_room_sets.0.insert(key);
+            } else {
+                cached_room_sets.1.insert(key);
+            }
+        }
     }
     if area_lighting.zones.is_empty() {
         return;
@@ -2216,18 +2357,7 @@ pub fn update_room_lighting(
         && let Some(cur_zone) = area_lighting.zones.get(cur_idx)
         && prev.distance(pos) <= 20.0
     {
-        let outdoor_rooms: std::collections::HashSet<String> = area_lighting
-            .zones
-            .iter()
-            .filter(|z| z.zone.lighting.outdoor)
-            .map(|z| z.zone.room.to_ascii_lowercase())
-            .collect();
-        let known_indoor_rooms: std::collections::HashSet<String> = area_lighting
-            .zones
-            .iter()
-            .filter(|z| !z.zone.lighting.outdoor)
-            .map(|z| z.zone.room.to_ascii_lowercase())
-            .collect();
+        let (outdoor_rooms, known_indoor_rooms) = (&cached_room_sets.0, &cached_room_sets.1);
         let cur_lower = cur_zone.zone.room.to_ascii_lowercase();
         let cur_is_outdoor_fallback = cur_lower == "area" && cur_zone.zone.lighting.outdoor;
         if prev.distance_squared(pos) > 1e-6
@@ -2235,8 +2365,8 @@ pub fn update_room_lighting(
                 &area_lighting.portal_quads,
                 &cur_lower,
                 cur_is_outdoor_fallback,
-                &outdoor_rooms,
-                &known_indoor_rooms,
+                outdoor_rooms,
+                known_indoor_rooms,
                 prev.to_array(),
                 pos.to_array(),
             )
@@ -2314,6 +2444,16 @@ pub fn update_room_lighting(
             .skyscene_room
             .as_deref()
             .map(str::to_ascii_lowercase);
+        if let Some(ref mut sky_bloom) = skydome_bloom {
+            let next_threshold = target.zone.lighting.sky_bloom_cutoff;
+            let next_scale = target.zone.lighting.sky_bloom_intensity;
+            if (sky_bloom.bloom_threshold - next_threshold).abs() > 1e-4
+                || (sky_bloom.bloom_scale - next_scale).abs() > 1e-4
+            {
+                sky_bloom.bloom_threshold = next_threshold;
+                sky_bloom.bloom_scale = next_scale;
+            }
+        }
         if let Some((env, mean)) = &target.environment {
             let intensity = tune.environment_light
                 * environment_share(&target.zone.lighting)

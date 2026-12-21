@@ -42,6 +42,11 @@ pub struct StagesPlugin;
 
 impl Plugin for StagesPlugin {
     fn build(&self, app: &mut App) {
+        // Window -> Loading -> Input -> Cutscene -> World must remain sequential
+        // because each stage feeds the next. After World, Lighting, Hud, and
+        // Animation -> Audio operate on disjoint resources/components and can
+        // run in parallel across Bevy's worker threads (Audio stays after
+        // Animation so lip_sync never races animate_skinned_bodies).
         app.configure_sets(
             Update,
             (
@@ -50,12 +55,16 @@ impl Plugin for StagesPlugin {
                 Stage::Input,
                 Stage::Cutscene,
                 Stage::World,
-                Stage::Lighting,
-                Stage::Hud,
-                Stage::Animation,
-                Stage::Audio,
             )
                 .chain(),
+        )
+        .configure_sets(
+            Update,
+            (
+                Stage::Lighting.after(Stage::World),
+                Stage::Hud.after(Stage::World),
+                (Stage::Animation, Stage::Audio).chain().after(Stage::World),
+            ),
         )
         // The input stage can ask the program to quit, and so can Bevy's
         // Ctrl+C handler. Both only send the exit message, so their order

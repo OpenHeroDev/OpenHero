@@ -33,10 +33,22 @@
     swtor_sample_ramp,
     swtor_read_room_params,
     swtor_read_diffuse_tint,
-    swtor_evaluate_local_lights,
+    swtor_specular_aa_max_power,
     swtor_primary_dir_light_index,
     swtor_apply_fog,
 }
+#import viewer::swtor_char_lighting::{
+    SWTOR_SURFACE_GRANNY,
+    swtor_eval_uber_local_light_one,
+    swtor_light_cell,
+    swtor_light_cell_index,
+    swtor_listed_light,
+    swtor_listed_light_reaches_surface,
+    swtor_set_local_specular_aa,
+}
+#endif
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
 #endif
 
 struct GlassMaterialUniform {
@@ -46,12 +58,35 @@ struct GlassMaterialUniform {
     _pad1: f32,
 }
 
+#ifdef BINDLESS
+struct GlassMaterialIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    local_lights: u32,
+    gobo_atlas: u32,
+    falloff_ramp: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var<storage> glass_indices: array<GlassMaterialIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var<storage> glass_materials: array<GlassMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
-var<uniform> glass_ext: GlassMaterialUniform;
+var<uniform> glass_material: GlassMaterialUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var ramp_sampler: sampler;
+#ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var swtor_gobo_atlas_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
+#endif
 
 @fragment
 fn fragment(
@@ -65,6 +100,18 @@ fn fragment(
     return deferred_output(vertex_output, pbr_input);
 #else
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let bound = glass_indices[slot];
+    let glass_ext = glass_materials[bound.material];
+    let ramp_texture = bound.ramp_texture;
+    let ramp_sampler = bound.ramp_sampler;
+    let swtor_local_lights = bound.local_lights;
+    let swtor_gobo_atlas_texture = bound.gobo_atlas;
+    let swtor_falloff_ramp_texture = bound.falloff_ramp;
+#else
+    let glass_ext = glass_material;
+#endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
@@ -112,10 +159,12 @@ fn fragment(
     let shadow_term = shadow_vis * term;
     let base_light = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, shadow_term) * key_col;
 
-    // Phong specular (`gloss.a * 63 + 1`).
+    // Phong specular (`gloss.a * 63 + 1`) with Kaplanyan/Toksvig specular AA.
+    let max_spec_power = swtor_specular_aa_max_power(N);
     let R = reflect(-L, N);
     let rdotv = clamp(dot(R, V), 0.0, 1.0);
-    let spec_term = pow(rdotv, gloss.a * 63.0 + 1.0);
+    let spec_power = min(gloss.a * 63.0 + 1.0, max_spec_power);
+    let spec_term = pow(rdotv, spec_power);
     let spec = base_light * gloss.rgb * spec_term;
 
     // Fresnel grazing reflection (`Glass#firstPass`).
@@ -137,10 +186,23 @@ fn fragment(
     let refl_total = mix(env_refl * base_light, env_refl, shadow_term);
     var lit_srgb = diffuse_srgb * base_light * 0.45 + spec + refl_total + sky_refl;
 
-    lit_srgb = lit_srgb + swtor_evaluate_local_lights(
-        pbr_input, N, V, diffuse_srgb, gloss, view_z,
-        63.0, 1e6, false, false, ramp_texture, ramp_sampler,
-    );
+    let geom_N = normalize(pbr_input.world_normal);
+    swtor_set_local_specular_aa(N);
+    let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+    for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+        let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+        if !swtor_listed_light_reaches_surface(
+            swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_GRANNY,
+        ) {
+            continue;
+        }
+        lit_srgb = lit_srgb + swtor_eval_uber_local_light_one(
+            pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
+            63.0, false, SWTOR_SURFACE_GRANNY,
+            swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+            swtor_falloff_ramp_texture, ramp_sampler,
+        );
+    }
 
     // Exact `Glass#firstPass` dynamic alpha.
     let refl_luma = clamp(dot(refl_total, vec3<f32>(0.3, 0.6, 0.1)), 0.0, 1.0);

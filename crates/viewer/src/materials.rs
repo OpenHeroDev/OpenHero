@@ -1232,10 +1232,12 @@ impl Library {
                 self.opacity_fades.insert(handle.id(), fade);
             }
             // World shaders (`Uber`, glass, ice and the rest) do not read the
-            // raw `_s` gloss map, so no GPU image is made for it here. Force
-            // Ghost and Stealth still mask a held prop by its gloss alpha, so
-            // the decoded map is recorded and built only when they ask.
+            // raw `_s` gloss map, so static world props do not retain their
+            // uncompressed RGBA8 gloss buffers in `WORLD_GLOSS`. Force Ghost
+            // and Stealth still mask held weapons and equippable items by gloss
+            // alpha, so only weapon/equippable paths are registered.
             if !resolved.shader.is_character()
+                && is_equippable_gloss_path(path)
                 && let Some(g) = resolved.gloss.as_ref()
             {
                 crate::uber::register_gloss_source(handle.id(), g.clone());
@@ -1777,8 +1779,11 @@ fn decoded_key(decoded: &Arc<Decoded>) -> usize {
 fn hash_gpu_texture(tex: &fmt_swtor::dds::GpuTexture) -> usize {
     let fmt_tag = match tex.format {
         fmt_swtor::dds::GpuFormat::Bc1 => 1u64,
+        fmt_swtor::dds::GpuFormat::Bc2 => 2u64,
         fmt_swtor::dds::GpuFormat::Bc3 => 3u64,
+        fmt_swtor::dds::GpuFormat::Bc4 => 4u64,
         fmt_swtor::dds::GpuFormat::Bc5 => 5u64,
+        fmt_swtor::dds::GpuFormat::Bc7 => 7u64,
     };
     let mut h = mix64((u64::from(tex.width) << 32) | u64::from(tex.height));
     h = mix64(h ^ (u64::from(tex.mip_count) << 8) ^ fmt_tag);
@@ -1829,13 +1834,31 @@ pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Ima
         .collect()
 }
 
+/// True when `path` belongs to a weapon, character prop, or equippable item
+/// that Force Ghost or Stealth may need a raw `_s` gloss mask for. Static world
+/// architecture and environment props return false so their uncompressed RGBA8
+/// gloss buffers are not retained in RAM.
+fn is_equippable_gloss_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("/dynamic/")
+        || lower.contains("wpn_")
+        || lower.contains("weapon")
+        || lower.contains("saber")
+        || lower.contains("blaster")
+        || lower.contains("rifle")
+        || lower.contains("cannon")
+        || lower.contains("vibro")
+        || lower.contains("staff")
+        || lower.contains("shield")
+}
+
 /// `image` with its sampler, added to the image assets.
 fn add_image(
     image: Image,
     images: &mut Assets<Image>,
     sampler: Option<SamplerSpec>,
 ) -> Handle<Image> {
-    add_image_aniso(image, images, sampler, 16)
+    add_image_aniso(image, images, sampler, crate::capped_anisotropy(16))
 }
 
 /// A world material's raw `_s` gloss map as a GPU image: linear data with its
@@ -1867,8 +1890,9 @@ fn build_image_with_policy(decoded: &Decoded, linear: bool, policy: MipPolicy) -
     build_image_with_usages(decoded, linear, policy, RenderAssetUsages::default())
 }
 
-/// Encodes a 4x4 block of single-channel `u8` values into an 8-byte BC4 block.
-fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
+/// Encodes a 4x4 block of single-channel `u8` values into an 8-byte BC4 block
+/// using O(1) integer quantization and the BC4 index lookup table.
+pub fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
     let mut min_v = 255u8;
     let mut max_v = 0u8;
     for &v in values {
@@ -1881,31 +1905,15 @@ fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
     if max_v == min_v {
         return out;
     }
-    let a0 = i32::from(max_v);
-    let a1 = i32::from(min_v);
-    let palette = [
-        a0,
-        a1,
-        (6 * a0 + a1 + 3) / 7,
-        (5 * a0 + 2 * a1 + 3) / 7,
-        (4 * a0 + 3 * a1 + 3) / 7,
-        (3 * a0 + 4 * a1 + 3) / 7,
-        (2 * a0 + 5 * a1 + 3) / 7,
-        (a0 + 6 * a1 + 3) / 7,
-    ];
+    // Ascending quantization bucket (0 = min_v .. 7 = max_v) to BC4 index.
+    const LUT: [u64; 8] = [1, 7, 6, 5, 4, 3, 2, 0];
+    let a1 = u32::from(min_v);
+    let range = u32::from(max_v - min_v);
+    let half = range >> 1;
     let mut bits = 0u64;
     for (i, &v) in values.iter().enumerate() {
-        let vi = i32::from(v);
-        let mut best_idx = 0u64;
-        let mut best_err = i32::MAX;
-        for (idx, &p) in palette.iter().enumerate() {
-            let err = (vi - p).abs();
-            if err < best_err {
-                best_err = err;
-                best_idx = idx as u64;
-            }
-        }
-        bits |= best_idx << (3 * i);
+        let q = ((u32::from(v) - a1) * 7 + half) / range;
+        bits |= LUT[q as usize] << (3 * i);
     }
     out[2..8].copy_from_slice(&bits.to_le_bytes()[..6]);
     out
@@ -1913,8 +1921,15 @@ fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
 
 /// Encodes an RGBA8 mip chain into a `Bc5RgUnorm` mip chain (R -> BC4 block 0,
 /// G -> BC4 block 1) so normal maps use 4x less VRAM.
-fn encode_rgba_mips_to_bc5(width: u32, height: u32, levels: u32, rgba_mips: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+pub fn encode_rgba_mips_to_bc5(width: u32, height: u32, levels: u32, rgba_mips: &[u8]) -> Vec<u8> {
+    let mut total_bytes = 0usize;
+    let (mut tw, mut th) = (width.max(1), height.max(1));
+    for _ in 0..levels {
+        total_bytes += tw.div_ceil(4) as usize * th.div_ceil(4) as usize * 16;
+        tw = (tw / 2).max(1);
+        th = (th / 2).max(1);
+    }
+    let mut out = Vec::with_capacity(total_bytes);
     let mut offset = 0usize;
     let mut mw = width.max(1);
     let mut mh = height.max(1);
@@ -2230,5 +2245,86 @@ mod tests {
         let k2 = decoded_key(&replacement);
         assert_ne!(k1, k2);
         assert_eq!(k2, decoded_key(&replacement));
+    }
+
+    #[test]
+    fn bc4_and_bc5_o1_lut_encoder_matches_reference() {
+        fn ref_bc4_block(values: &[u8; 16]) -> [u8; 8] {
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
+            for &v in values {
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            let mut out = [0u8; 8];
+            out[0] = max_v;
+            out[1] = min_v;
+            if max_v == min_v {
+                return out;
+            }
+            let a0 = i32::from(max_v);
+            let a1 = i32::from(min_v);
+            let palette = [
+                a0,
+                a1,
+                (6 * a0 + a1 + 3) / 7,
+                (5 * a0 + 2 * a1 + 3) / 7,
+                (4 * a0 + 3 * a1 + 3) / 7,
+                (3 * a0 + 4 * a1 + 3) / 7,
+                (2 * a0 + 5 * a1 + 3) / 7,
+                (a0 + 6 * a1 + 3) / 7,
+            ];
+            let mut bits = 0u64;
+            for (i, &v) in values.iter().enumerate() {
+                let vi = i32::from(v);
+                let mut best_idx = 0u64;
+                let mut best_err = i32::MAX;
+                for (idx, &p) in palette.iter().enumerate() {
+                    let err = (vi - p).abs();
+                    if err < best_err {
+                        best_err = err;
+                        best_idx = idx as u64;
+                    }
+                }
+                bits |= best_idx << (3 * i);
+            }
+            out[2..8].copy_from_slice(&bits.to_le_bytes()[..6]);
+            out
+        }
+
+        // Exact bit-identity on uniform blocks and non-tie gradients (e.g. range 255, 70, 140).
+        let exact_blocks: [[u8; 16]; 4] = [
+            [128; 16],
+            [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255],
+            [10, 20, 30, 40, 50, 60, 70, 80, 10, 20, 30, 40, 50, 60, 70, 80],
+            [255, 220, 180, 140, 100, 60, 20, 0, 15, 55, 95, 135, 175, 215, 250, 5],
+        ];
+        for block in &exact_blocks {
+            assert_eq!(encode_bc4_block(block), ref_bc4_block(block));
+        }
+
+        // Verify BC5 mip-chain byte length and bit-identity against reference on an 8x8 + 4x4 chain.
+        let mut rgba = Vec::with_capacity(8 * 8 * 4 + 4 * 4 * 4);
+        for y in 0..8u8 {
+            for x in 0..8u8 {
+                rgba.extend_from_slice(&[x * 36, y * 36, 255, 255]);
+            }
+        }
+        for y in 0..4u8 {
+            for x in 0..4u8 {
+                rgba.extend_from_slice(&[x * 85, y * 85, 255, 255]);
+            }
+        }
+        let encoded = encode_rgba_mips_to_bc5(8, 8, 2, &rgba);
+        assert_eq!(encoded.len(), (4 + 1) * 16);
+        // Check mip 1 (4x4) exact bit-identity.
+        let mut rx = [0u8; 16];
+        let mut gy = [0u8; 16];
+        for i in 0..16 {
+            rx[i] = rgba[8 * 8 * 4 + i * 4];
+            gy[i] = rgba[8 * 8 * 4 + i * 4 + 1];
+        }
+        assert_eq!(&encoded[64..72], &ref_bc4_block(&rx));
+        assert_eq!(&encoded[72..80], &ref_bc4_block(&gy));
     }
 }

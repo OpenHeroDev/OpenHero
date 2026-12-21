@@ -335,14 +335,18 @@ pub(crate) fn cycle_for_testing(
     mut exit: MessageWriter<AppExit>,
     mut state: Local<(f32, usize)>,
 ) {
-    let Ok(spec) = std::env::var("OPENHERO_AREA_CYCLE") else {
+    static SPEC: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(spec) = SPEC
+        .get_or_init(|| std::env::var("OPENHERO_AREA_CYCLE").ok())
+        .as_deref()
+    else {
         return;
     };
     if loading.0.is_some() || loading.1.is_some() || loading.2.is_some() || area.is_none() {
         state.0 = time.elapsed_secs();
         return;
     }
-    let (list, every) = spec.split_once(';').unwrap_or((spec.as_str(), "8"));
+    let (list, every) = spec.split_once(';').unwrap_or((spec, "8"));
     let areas: Vec<String> = list
         .split(',')
         .map(|a| a.trim().to_string())
@@ -352,10 +356,13 @@ pub(crate) fn cycle_for_testing(
     if areas.is_empty() || time.elapsed_secs() - state.0 < every {
         return;
     }
-    let times: usize = std::env::var("OPENHERO_AREA_CYCLE_TIMES")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(usize::MAX);
+    static TIMES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let times = *TIMES.get_or_init(|| {
+        std::env::var("OPENHERO_AREA_CYCLE_TIMES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(usize::MAX)
+    });
     if state.1 >= times {
         eprintln!("area cycle: {} changes done", state.1);
         exit.write(AppExit::Success);

@@ -361,6 +361,7 @@ impl Brain {
 pub(crate) struct AggroGrid {
     pub(crate) cell_size: i32,
     pub(crate) max_ai_step: i32,
+    pub(crate) has_stealthed: bool,
     heads: std::collections::HashMap<(i32, i32), u32>,
     next: Vec<u32>,
 }
@@ -371,10 +372,15 @@ impl AggroGrid {
         let mut has_friendly_brain = false;
         let mut has_hostile_brain = false;
         let mut max_step = 0i32;
+        let mut has_stealthed = false;
         for u in units {
-            if let Some(b) = &u.brain
-                && u.alive()
-            {
+            if !u.alive() {
+                continue;
+            }
+            if u.stealthed {
+                has_stealthed = true;
+            }
+            if let Some(b) = &u.brain {
                 max_aggro = max_aggro.max(b.aggro);
                 max_step = max_step.max(u.speed);
                 if let Some(p) = &b.patrol {
@@ -387,6 +393,7 @@ impl AggroGrid {
                 }
             }
         }
+        self.has_stealthed = has_stealthed;
         if max_aggro <= 0 {
             self.cell_size = 0;
             self.max_ai_step = 0;
@@ -657,7 +664,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         // stealthed foe it half noticed ([inferred]: the game's suspicion
         // threshold is in its data, but what a suspicious enemy does is
         // decided on its server).
-        if !was_engaged && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
+        if !was_engaged && let Some(at) = suspicion(w, idx, grid, detect_due, aggro_sq, &leashed) {
             if let Some(f) = facing_toward(position, at) {
                 w.units[idx].facing_deg = f;
             }
@@ -1282,22 +1289,88 @@ fn step_toward(
 fn suspicion(
     w: &mut World,
     idx: usize,
+    grid: Option<&AggroGrid>,
     due: bool,
     aggro_sq: i64,
     leashed: &dyn Fn([i32; 3]) -> bool,
 ) -> Option<[i32; 3]> {
     let me = &w.units[idx];
     let before = me.brain.as_ref().and_then(|b| b.suspect);
+    if grid.is_some_and(|g| !g.has_stealthed) {
+        if before.is_some()
+            && let Some(b) = &mut w.units[idx].brain
+        {
+            b.suspect = None;
+        }
+        return None;
+    }
     let suspect = if due {
-        w.units
-            .iter()
-            .filter(|u| {
-                u.alive() && u.stealthed && me.alignment.opposes(u.alignment) && leashed(u.position)
-            })
-            .map(|u| (dist2(u.position, me.position), u))
-            .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
-            .min_by_key(|&(d, u)| (d, u.id))
-            .map(|(_, u)| u.id)
+        if let Some(grid) = grid
+            && grid.cell_size > 0
+        {
+            let cell_size = grid.cell_size;
+            let search_dist = isqrt(aggro_sq) + i64::from(grid.max_ai_step);
+            let r_cells = ((search_dist + i64::from(cell_size) - 1) / i64::from(cell_size)) as i32;
+            let side = i64::from(r_cells) * 2 + 1;
+            if side * side <= (w.units.len() as i64).max(64) {
+                let cx = me.position[0].div_euclid(cell_size);
+                let cy = me.position[1].div_euclid(cell_size);
+                let mut best: Option<(i64, EntityId)> = None;
+                for dy in -r_cells..=r_cells {
+                    for dx in -r_cells..=r_cells {
+                        let mut cur = grid
+                            .heads
+                            .get(&(cx + dx, cy + dy))
+                            .copied()
+                            .unwrap_or(u32::MAX);
+                        while cur != u32::MAX {
+                            let u = &w.units[cur as usize];
+                            if u.alive()
+                                && u.stealthed
+                                && me.alignment.opposes(u.alignment)
+                                && leashed(u.position)
+                            {
+                                let d = dist2(u.position, me.position);
+                                if d <= aggro_sq
+                                    && w.suspects(me, u, d)
+                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid))
+                                {
+                                    best = Some((d, u.id));
+                                }
+                            }
+                            cur = grid.next[cur as usize];
+                        }
+                    }
+                }
+                best.map(|(_, id)| id)
+            } else {
+                w.units
+                    .iter()
+                    .filter(|u| {
+                        u.alive()
+                            && u.stealthed
+                            && me.alignment.opposes(u.alignment)
+                            && leashed(u.position)
+                    })
+                    .map(|u| (dist2(u.position, me.position), u))
+                    .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
+                    .min_by_key(|&(d, u)| (d, u.id))
+                    .map(|(_, u)| u.id)
+            }
+        } else {
+            w.units
+                .iter()
+                .filter(|u| {
+                    u.alive()
+                        && u.stealthed
+                        && me.alignment.opposes(u.alignment)
+                        && leashed(u.position)
+                })
+                .map(|u| (dist2(u.position, me.position), u))
+                .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
+                .min_by_key(|&(d, u)| (d, u.id))
+                .map(|(_, u)| u.id)
+        }
     } else {
         before.filter(|&s| w.unit(s).is_some_and(|u| u.alive() && u.stealthed))
     };

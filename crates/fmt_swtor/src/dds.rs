@@ -54,18 +54,24 @@ impl Decoded {
 pub enum GpuFormat {
     /// DXT1 / BC1 (8 bytes per 4x4 block).
     Bc1,
+    /// DXT3 / BC2 (16 bytes per 4x4 block).
+    Bc2,
     /// DXT5 / BC3 (16 bytes per 4x4 block).
     Bc3,
+    /// ATI1 / BC4 (8 bytes per 4x4 block).
+    Bc4,
     /// ATI2 / BC5 (16 bytes per 4x4 block).
     Bc5,
+    /// BC7 (16 bytes per 4x4 block).
+    Bc7,
 }
 
 impl GpuFormat {
     #[inline]
     pub fn block_bytes(self) -> usize {
         match self {
-            GpuFormat::Bc1 => 8,
-            GpuFormat::Bc3 | GpuFormat::Bc5 => 16,
+            GpuFormat::Bc1 | GpuFormat::Bc4 => 8,
+            GpuFormat::Bc2 | GpuFormat::Bc3 | GpuFormat::Bc5 | GpuFormat::Bc7 => 16,
         }
     }
 
@@ -87,8 +93,9 @@ pub struct GpuTexture {
     pub data: Vec<u8>,
 }
 
-/// Reads a block-compressed `.dds` file (`BC1`/`DXT1`, `BC3`/`DXT5`, or
-/// `BC5`/`ATI2`) as a raw GPU mip chain without CPU decompression.
+/// Reads a block-compressed `.dds` file (`BC1`/`DXT1`, `BC2`/`DXT3`,
+/// `BC3`/`DXT5`, `BC4`/`ATI1`, `BC5`/`ATI2`, or `BC7`) as a raw GPU mip chain
+/// without CPU decompression.
 ///
 /// When `max_side` is `Some(cap)`, leading mip levels larger than `cap` are
 /// skipped in O(1) as long as the resulting base level remains a valid 4x4
@@ -99,12 +106,17 @@ pub fn read_gpu(bytes: &[u8], max_side: Option<u32>) -> Result<GpuTexture, Strin
     let layout = Layout::read(bytes)?;
     let format = match layout.format {
         Format::FourCC(f) if f == *b"DXT1" => GpuFormat::Bc1,
+        Format::FourCC(f) if f == *b"DXT3" => GpuFormat::Bc2,
         Format::FourCC(f) if f == *b"DXT5" => GpuFormat::Bc3,
+        Format::FourCC(f) if f == *b"ATI1" || f == *b"BC4U" => GpuFormat::Bc4,
         Format::FourCC(f) if f == *b"ATI2" || f == *b"BC5U" => GpuFormat::Bc5,
         Format::Dxgi(71 | 72) => GpuFormat::Bc1,
+        Format::Dxgi(74 | 75) => GpuFormat::Bc2,
         Format::Dxgi(77 | 78) => GpuFormat::Bc3,
+        Format::Dxgi(80) => GpuFormat::Bc4,
         Format::Dxgi(83 | 84) => GpuFormat::Bc5,
-        _ => return Err("DDS is not BC1/BC3/BC5".into()),
+        Format::Dxgi(98 | 99) => GpuFormat::Bc7,
+        _ => return Err("DDS is not BC1/BC2/BC3/BC4/BC5/BC7".into()),
     };
     if width < 4 || height < 4 || !width.is_multiple_of(4) || !height.is_multiple_of(4) {
         return Err(format!(
@@ -1625,6 +1637,63 @@ mod tests {
         assert_eq!((capped.width, capped.height, capped.mip_count), (8, 8, 2));
         assert_eq!(capped.data.len(), 32 + 8);
         assert_eq!(capped.data[0], 0x22);
+    }
+
+    #[test]
+    fn read_gpu_supports_bc2_bc4_and_bc7_headers() {
+        // BC2 (DXT3 FourCC): 16 bytes per 4x4 block, 2 mips (8x8 = 64B, 4x4 = 16B).
+        let mut bc2 = header(8, 8, b"DXT3", 0, [0; 4]);
+        bc2[28..32].copy_from_slice(&2u32.to_le_bytes());
+        bc2.extend(vec![0xA1u8; 64]);
+        bc2.extend(vec![0xA2u8; 16]);
+        let g2 = read_gpu(&bc2, None).expect("BC2 DXT3");
+        assert_eq!(g2.format, GpuFormat::Bc2);
+        assert_eq!((g2.width, g2.height, g2.mip_count), (8, 8, 2));
+        assert_eq!(g2.data.len(), 80);
+        let g2_cap = read_gpu(&bc2, Some(4)).expect("BC2 capped");
+        assert_eq!((g2_cap.width, g2_cap.height, g2_cap.mip_count), (4, 4, 1));
+        assert_eq!(g2_cap.data[0], 0xA2);
+
+        // BC2 via DXGI 74 (BC2_UNORM) and 75 (BC2_UNORM_SRGB).
+        for dxgi in [74u32, 75u32] {
+            let mut f = dx10_header(4, 4, dxgi);
+            f.extend(vec![0x22u8; 16]);
+            let g = read_gpu(&f, None).expect("BC2 DXGI");
+            assert_eq!(g.format, GpuFormat::Bc2);
+            assert_eq!(g.data.len(), 16);
+        }
+
+        // BC4 via ATI1, BC4U FourCC and DXGI 80 (BC4_UNORM): 8 bytes per 4x4 block.
+        for fourcc in [b"ATI1", b"BC4U"] {
+            let mut f = header(8, 8, fourcc, 0, [0; 4]);
+            f[28..32].copy_from_slice(&2u32.to_le_bytes());
+            f.extend(vec![0xB1u8; 32]);
+            f.extend(vec![0xB2u8; 8]);
+            let g = read_gpu(&f, None).expect("BC4 FourCC");
+            assert_eq!(g.format, GpuFormat::Bc4);
+            assert_eq!((g.width, g.height, g.mip_count), (8, 8, 2));
+            assert_eq!(g.data.len(), 40);
+            let gc = read_gpu(&f, Some(4)).expect("BC4 capped");
+            assert_eq!(gc.data[0], 0xB2);
+        }
+        let mut bc4_dxgi = dx10_header(4, 4, 80);
+        bc4_dxgi.extend(vec![0x44u8; 8]);
+        assert_eq!(read_gpu(&bc4_dxgi, None).unwrap().format, GpuFormat::Bc4);
+
+        // BC7 via DXGI 98 (BC7_UNORM) and 99 (BC7_UNORM_SRGB): 16 bytes per 4x4 block.
+        for dxgi in [98u32, 99u32] {
+            let mut f = dx10_header(8, 8, dxgi);
+            f[28..32].copy_from_slice(&2u32.to_le_bytes());
+            f.extend(vec![0x71u8; 64]);
+            f.extend(vec![0x72u8; 16]);
+            let g = read_gpu(&f, None).expect("BC7 DXGI");
+            assert_eq!(g.format, GpuFormat::Bc7);
+            assert_eq!((g.width, g.height, g.mip_count), (8, 8, 2));
+            assert_eq!(g.data.len(), 80);
+            let gc = read_gpu(&f, Some(4)).expect("BC7 capped");
+            assert_eq!((gc.width, gc.height, gc.mip_count), (4, 4, 1));
+            assert_eq!(gc.data[0], 0x72);
+        }
     }
 
     fn dx10_header(width: u32, height: u32, dxgi_format: u32) -> Vec<u8> {

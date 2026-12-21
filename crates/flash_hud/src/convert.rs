@@ -190,16 +190,58 @@ fn crop(source: Option<&Picture>, cut: &Cut, declared_w: u16, declared_h: u16) -
             rgba,
         };
     };
-    let sx = source.width as f32 / f32::from(declared_w.max(1));
-    let sy = source.height as f32 / f32::from(declared_h.max(1));
-    for y in 0..height {
-        let py = ((f32::from(cut.y0) + y as f32 + 0.5) * sy) as u32;
-        let py = py.min(source.height.saturating_sub(1));
-        for x in 0..width {
-            let px = ((f32::from(cut.x0) + x as f32 + 0.5) * sx) as u32;
-            let px = px.min(source.width.saturating_sub(1));
+    let declared_w = u32::from(declared_w.max(1));
+    let declared_h = u32::from(declared_h.max(1));
+    let max_x = source.width.saturating_sub(1);
+    let max_y = source.height.saturating_sub(1);
+    if source.width == declared_w && source.height == declared_h {
+        for y in 0..height {
+            let py = (u32::from(cut.y0) + y).min(max_y);
+            for x in 0..width {
+                let px = (u32::from(cut.x0) + x).min(max_x);
+                let at = ((py * source.width + px) * 4) as usize;
+                rgba.extend_from_slice(source.rgba.get(at..at + 4).unwrap_or(&[0, 0, 0, 0]));
+            }
+        }
+    } else {
+        let sx = source.width as f32 / declared_w as f32;
+        let sy = source.height as f32 / declared_h as f32;
+        let sample = |px: u32, py: u32| -> [u8; 4] {
             let at = ((py * source.width + px) * 4) as usize;
-            rgba.extend_from_slice(source.rgba.get(at..at + 4).unwrap_or(&[0, 0, 0, 0]));
+            source
+                .rgba
+                .get(at..at + 4)
+                .and_then(|s| s.try_into().ok())
+                .unwrap_or([0, 0, 0, 0])
+        };
+        for y in 0..height {
+            let fy = ((f32::from(cut.y0) + y as f32 + 0.5) * sy - 0.5).clamp(0.0, max_y as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(max_y);
+            let wy = fy - y0 as f32;
+            let wy0 = 1.0 - wy;
+            for x in 0..width {
+                let fx = ((f32::from(cut.x0) + x as f32 + 0.5) * sx - 0.5).clamp(0.0, max_x as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(max_x);
+                let wx = fx - x0 as f32;
+                let wx0 = 1.0 - wx;
+                let p00 = sample(x0, y0);
+                let p10 = sample(x1, y0);
+                let p01 = sample(x0, y1);
+                let p11 = sample(x1, y1);
+                let w00 = wx0 * wy0;
+                let w10 = wx * wy0;
+                let w01 = wx0 * wy;
+                let w11 = wx * wy;
+                for c in 0..4 {
+                    let v = f32::from(p00[c]) * w00
+                        + f32::from(p10[c]) * w10
+                        + f32::from(p01[c]) * w01
+                        + f32::from(p11[c]) * w11;
+                    rgba.push(v.round().clamp(0.0, 255.0) as u8);
+                }
+            }
         }
     }
     Picture {
@@ -337,5 +379,26 @@ mod tests {
         let (_, report) = convert(&movie(), |_| None).unwrap();
         assert_eq!(report.missing, vec!["a.dds".to_string()]);
         assert_eq!(report.cuts, 1);
+    }
+
+    #[test]
+    fn mismatched_atlas_size_uses_bilinear_interpolation() {
+        // 2x1 source with [0, 0, 0, 255] and [200, 100, 50, 255], declared as 1x1.
+        let source = Picture {
+            width: 2,
+            height: 1,
+            rgba: vec![0, 0, 0, 255, 200, 100, 50, 255],
+        };
+        let cut = Cut {
+            character: 1,
+            image: 1,
+            x0: 0,
+            y0: 0,
+            x1: 1,
+            y1: 1,
+        };
+        let out = crop(Some(&source), &cut, 1, 1);
+        assert_eq!((out.width, out.height), (1, 1));
+        assert_eq!(out.rgba, vec![100, 50, 25, 255]);
     }
 }

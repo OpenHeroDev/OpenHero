@@ -128,8 +128,9 @@ fn tag_text(tag: [u8; 4]) -> String {
 /// One chunk of a bank or a sound: its tag, and where its bytes are in the
 /// file.
 /// A Wwise Vorbis `.wem` as standard Ogg Vorbis, checked as it is made.
-/// Tries the standard codebooks, then aoTuV's, and keeps the first output
-/// that validates.
+/// Tries aoTuV's codebooks first (SWTOR's predominant encoding), then the
+/// standard codebooks, and keeps the first output whose Vorbis headers and
+/// initial audio packets validate (`ww2ogg::validate` checks up to 10 packets).
 ///
 /// The check also refuses a sound where more than a tenth of the samples
 /// in a packet sit at full scale. Loud impact sounds (lightsaber hits) are
@@ -140,12 +141,17 @@ pub fn to_ogg(wem: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut last = String::from("no codebooks to try");
     let mut clipped: Option<Vec<u8>> = None;
+    let mut out = Vec::with_capacity(wem.len());
+    // `ww2ogg 0.1.0`'s `CodebookLibrary` is neither `Clone` nor borrowable by
+    // `WwiseRiffVorbis::new`, so each attempt builds it from the embedded
+    // static bytes. Trying aoTuV first avoids a second conversion on almost
+    // every SWTOR `.wem`.
     for books_fn in [
-        CodebookLibrary::default_codebooks,
         CodebookLibrary::aotuv_codebooks,
+        CodebookLibrary::default_codebooks,
     ] {
         let books = books_fn().map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(wem.len());
+        out.clear();
         let made = WwiseRiffVorbis::new(std::io::Cursor::new(wem), books)
             .and_then(|mut c| c.generate_ogg(&mut out));
         match made.and_then(|_| ww2ogg::validate(&out)) {
@@ -153,7 +159,7 @@ pub fn to_ogg(wem: &[u8]) -> Result<Vec<u8>, String> {
             Err(e) => {
                 last = e.to_string();
                 if last.contains("invalid samples") && clipped.is_none() {
-                    clipped = Some(out);
+                    clipped = Some(std::mem::take(&mut out));
                 }
             }
         }

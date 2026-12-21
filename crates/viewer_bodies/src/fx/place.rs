@@ -952,6 +952,10 @@ mod tests {
             snap_cloth_only: false,
             cloth_skipped_secs: 0.0,
             scratch: Default::default(),
+            posed_once: false,
+            shadow_culled: false,
+            last_reported_weapon: None,
+            last_aabb: None,
         }
     }
 

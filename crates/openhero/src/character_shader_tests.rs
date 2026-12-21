@@ -64,6 +64,7 @@ struct Lights {
     directional_lights: array<DirectionalLight, 4>,
     ambient_color: vec4<f32>,
     n_directional_lights: u32,
+    spot_light_shadowmap_offset: i32,
 }
 
 struct ClusterLight {
@@ -71,11 +72,14 @@ struct ClusterLight {
     color_inverse_square_range: vec4<f32>,
     light_custom_data: vec4<f32>,
     flags: u32,
+    shadow_depth_bias: f32,
+    shadow_normal_bias: f32,
+    spot_light_tan_angle: f32,
     shadow_map_near_z: f32,
 }
 
 struct ClusteredLights {
-    data: array<ClusterLight, 16>,
+    data: array<ClusterLight>,
 }
 
 struct View {
@@ -328,6 +332,19 @@ struct Mesh {
 "#,
         ),
         (
+            "bevy_render::maths",
+            r#"
+#define_import_path bevy_render::maths
+fn orthonormalize(z_basis: vec3<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        z_basis,
+    );
+}
+"#,
+        ),
+        (
             "bevy_pbr::view_transformations",
             r#"
 #define_import_path bevy_pbr::view_transformations
@@ -411,6 +428,7 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         "viewer/uber_hueable.wgsl",
         "viewer/vegetation.wgsl",
         "viewer/terrain_splat.wgsl",
+        "viewer/glass.wgsl",
     ];
 
     let shaders: &[(&str, &str, u128)] = &[

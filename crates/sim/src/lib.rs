@@ -923,6 +923,10 @@ pub struct Unit {
     /// Whether an Adrenal has been used during the current combat encounter
     /// (once-per-fight lockout).
     pub adrenal_used_in_combat: bool,
+    /// True when at least one aura in `World::auras` targets this unit.
+    /// Updated in `apply_aura`, `expire_auras`, and `scrub_unit_combat_state`
+    /// so aura queries skip linear scans for unaffected units.
+    pub has_active_auras: bool,
 }
 
 impl Unit {
@@ -996,6 +1000,7 @@ impl Unit {
             medpac_used_in_combat: false,
             adrenal_cooldown_until: 0,
             adrenal_used_in_combat: false,
+            has_active_auras: false,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -2288,7 +2293,9 @@ impl World {
                 aura: a.def.id,
             });
         }
+        let still_has_auras = self.auras.iter().any(|a| a.target == who);
         if let Some(u) = self.unit_mut(who) {
+            u.has_active_auras = still_has_auras;
             u.target = None;
             u.taunted_by = None;
             u.caster.activating = None;

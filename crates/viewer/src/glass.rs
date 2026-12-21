@@ -13,9 +13,11 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
+use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
-pub type GlassMaterial = ExtendedMaterial<StandardMaterial, GlassMaterialExt>;
+pub type GlassMaterial = ExtendedMaterial<StandardMaterial, Bindless<GlassMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct GlassMaterialUniform {
@@ -26,13 +28,20 @@ pub struct GlassMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, GlassMaterialUniform)]
+#[data(100, GlassMaterialUniform, binding_array(107))]
+#[bindless(index_table(range(100..106), binding(106)))]
 pub struct GlassMaterialExt {
     pub glass_opacity_scale: f32,
     pub reflection_intensity: f32,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
+    #[texture(103, filterable = false)]
+    pub local_lights: Handle<Image>,
+    #[texture(104)]
+    pub gobo_atlas_texture: Handle<Image>,
+    #[texture(105)]
+    pub falloff_ramp_texture: Handle<Image>,
 }
 
 impl From<&GlassMaterialExt> for GlassMaterialUniform {
@@ -102,6 +111,7 @@ fn upgrade_glass_materials(
     mut glasses: ResMut<Assets<GlassMaterial>>,
     mut cache: ResMut<UpgradedGlass>,
     ramp: Res<SwtorRampTexture>,
+    local_lights: Res<SwtorLocalLightsResource>,
 ) {
     for (entity, mat, room_light) in &query {
         let id = mat.0.id();
@@ -118,11 +128,14 @@ fn upgrade_glass_materials(
             }
             let h = glasses.add(GlassMaterial {
                 base: b,
-                extension: GlassMaterialExt {
+                extension: Bindless(GlassMaterialExt {
                     glass_opacity_scale: 0.45,
                     reflection_intensity: 1.0,
                     ramp_texture: ramp_handle,
-                },
+                    local_lights: local_lights.lights.clone(),
+                    gobo_atlas_texture: local_lights.gobo_atlas.clone(),
+                    falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                }),
             });
             cache.0.insert(key, h.clone());
             h

@@ -149,12 +149,23 @@ fn place(
         });
         match aimed {
             Some((point, radius_cm)) => {
-                at.translation = Vec3::from(point) + Vec3::Y * (LIFT + 0.01);
-                at.rotation = Quat::IDENTITY;
-                at.scale = Vec3::splat((radius_cm as f32 / 100.0) * 2.0);
-                *visible = Visibility::Visible;
+                let want = Transform {
+                    translation: Vec3::from(point) + Vec3::Y * (LIFT + 0.01),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::splat((radius_cm as f32 / 100.0) * 2.0),
+                };
+                if *at != want {
+                    *at = want;
+                }
+                if *visible != Visibility::Visible {
+                    *visible = Visibility::Visible;
+                }
             }
-            None => *visible = Visibility::Hidden,
+            None => {
+                if *visible != Visibility::Hidden {
+                    *visible = Visibility::Hidden;
+                }
+            }
         }
     }
     // Red rings under enemy ground-targeted casts and channels.
@@ -188,12 +199,23 @@ fn place(
     for (mut at, mut visible) in &mut telegraphs {
         match active.next() {
             Some((point, radius_cm)) => {
-                at.translation = Vec3::from(point) + Vec3::Y * (LIFT - 0.01);
-                at.rotation = Quat::IDENTITY;
-                at.scale = Vec3::splat((radius_cm as f32 / 100.0) * 2.0);
-                *visible = Visibility::Visible;
+                let want = Transform {
+                    translation: Vec3::from(point) + Vec3::Y * (LIFT - 0.01),
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::splat((radius_cm as f32 / 100.0) * 2.0),
+                };
+                if *at != want {
+                    *at = want;
+                }
+                if *visible != Visibility::Visible {
+                    *visible = Visibility::Visible;
+                }
             }
-            None => *visible = Visibility::Hidden,
+            None => {
+                if *visible != Visibility::Hidden {
+                    *visible = Visibility::Hidden;
+                }
+            }
         }
     }
     let Ok((ring_entity, mut at, mut visible)) = ring.single_mut() else {
@@ -254,7 +276,9 @@ fn place(
             }),
     };
     let Some((target, root, hostile)) = found else {
-        *visible = Visibility::Hidden;
+        if *visible != Visibility::Hidden {
+            *visible = Visibility::Hidden;
+        }
         shown.on = None;
         return;
     };
@@ -277,10 +301,17 @@ fn place(
         .unwrap_or(Vec3::Z);
     let swing = (age / BREATHE).rem_euclid(2.0);
     let breathe = 0.9 + 0.1 * if swing < 1.0 { swing } else { 2.0 - swing };
-    at.translation = here + Vec3::Y * LIFT;
-    at.rotation = Quat::from_rotation_y(toward.x.atan2(toward.z));
-    at.scale = Vec3::splat(breathe);
-    *visible = Visibility::Visible;
+    let want_transform = Transform {
+        translation: here + Vec3::Y * LIFT,
+        rotation: Quat::from_rotation_y(toward.x.atan2(toward.z)),
+        scale: Vec3::splat(breathe),
+    };
+    if *at != want_transform {
+        *at = want_transform;
+    }
+    if *visible != Visibility::Visible {
+        *visible = Visibility::Visible;
+    }
     let strength = (age / FADE_IN).clamp(0.0, 1.0);
     let colour = (if hostile { ENEMY } else { FRIEND }) * strength;
     let want: Color = colour.into();

@@ -112,6 +112,7 @@ type DlssBundle = (
 pub(crate) fn sync_upscaler(
     mut commands: Commands,
     game: Res<Game>,
+    added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<
         (
             Entity,
@@ -123,6 +124,9 @@ pub(crate) fn sync_upscaler(
         With<MainCamera>,
     >,
 ) {
+    if !game.is_changed() && added_cameras.is_empty() {
+        return;
+    }
     let g = game.menu.gameplay.graphics;
     let upscaler = effective_upscaler(g, viewer::fsr::dlss_available());
     let sharpness = g.upscale_sharpness();
@@ -234,8 +238,12 @@ pub(crate) fn sync_graphics(
     game: Res<Game>,
     mut post: ResMut<PostProcessSettings>,
     mut colorblind: ResMut<ColorblindSettings>,
+    added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<(Entity, Option<&Smaa>), With<MainCamera>>,
 ) {
+    if !game.is_changed() && added_cameras.is_empty() {
+        return;
+    }
     let g = game.menu.gameplay.graphics;
 
     viewer::set_draw_distance_setting(g.view_distance_metres());
@@ -301,11 +309,15 @@ pub(crate) struct ShadowsForcedOff;
 pub(crate) fn force_shadows_off(
     mut commands: Commands,
     game: Res<Game>,
+    forced_off: Query<(), With<ShadowsForcedOff>>,
     mut directional: Query<(Entity, &mut DirectionalLight, Has<ShadowsForcedOff>)>,
     mut spots: Query<(Entity, &mut SpotLight, Has<ShadowsForcedOff>)>,
     mut points: Query<(Entity, &mut PointLight, Has<ShadowsForcedOff>)>,
 ) {
     let off = !game.menu.gameplay.graphics.shadows;
+    if !off && forced_off.is_empty() {
+        return;
+    }
     let handle = |commands: &mut Commands, e: Entity, enabled: &mut bool, marked: bool| {
         if off && *enabled {
             *enabled = false;

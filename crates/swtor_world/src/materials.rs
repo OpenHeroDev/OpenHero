@@ -1317,7 +1317,7 @@ impl Library {
         let diffuse_gpu = if self.prefer_gpu_textures && !needs_cpu_diffuse {
             material
                 .diffuse()
-                .and_then(|d| self.raw_gpu(files, &mat::full_path(d), None))
+                .and_then(|d| self.raw_gpu(files, &mat::full_path(d), Some(max_side)))
         } else {
             None
         };

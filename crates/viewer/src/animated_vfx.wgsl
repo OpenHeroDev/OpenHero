@@ -9,6 +9,14 @@
     mesh_functions,
     view_transformations::position_world_to_clip,
 }
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#import bevy_pbr::{
+    prepass_utils::prepass_depth,
+    view_transformations::depth_ndc_to_view_z,
+}
+#endif
+#endif
 
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
@@ -154,6 +162,10 @@ fn animate_uv(base_uv: vec2<f32>, pan: vec4<f32>, rot: vec4<f32>, tile: vec2<f32
 }
 
 fn apply_hsla(rgb_in: vec3<f32>, a_in: f32, hsla: vec4<f32>, alpha_invert: f32) -> vec4<f32> {
+    let a = clamp(mix(a_in, 1.0 - a_in, alpha_invert) * hsla.w, 0.0, 1.0);
+    if abs(hsla.x) < 1e-4 && abs(hsla.y - 1.0) < 1e-4 {
+        return vec4<f32>(rgb_in * hsla.z, a);
+    }
     let luma = dot(rgb_in, vec3<f32>(0.299, 0.587, 0.114));
     let sat = mix(vec3<f32>(luma), rgb_in, hsla.y);
     let angle = fract(hsla.x + 0.5) * TAU - PI;
@@ -163,7 +175,6 @@ fn apply_hsla(rgb_in: vec3<f32>, a_in: f32, hsla: vec4<f32>, alpha_invert: f32) 
     let row = vec3<f32>(c + k, s * 0.57735 + k, -s * 0.57735 + k);
     let hrot = vec3<f32>(dot(sat, row), dot(sat.yzx, row), dot(sat.zxy, row));
     let rgb = hrot * hsla.z;
-    let a = clamp(mix(a_in, 1.0 - a_in, alpha_invert) * hsla.w, 0.0, 1.0);
     return vec4<f32>(rgb, a);
 }
 
@@ -289,6 +300,18 @@ fn fragment(in: Varyings) -> FragmentOutput {
     }
 
     alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a * material.base_color.a, 0.0, 1.0);
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#ifndef AVFX_OPAQUE
+    let scene_ndc = prepass_depth(in.position, 0u);
+    if scene_ndc > 0.00001 {
+        let scene_z = depth_ndc_to_view_z(scene_ndc);
+        let frag_z = depth_ndc_to_view_z(in.position.z);
+        alpha = alpha * clamp((frag_z - scene_z) / 0.35, 0.0, 1.0);
+    }
+#endif
+#endif
+#endif
     let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
     let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
 

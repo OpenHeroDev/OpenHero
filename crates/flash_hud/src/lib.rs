@@ -255,6 +255,14 @@ fn panel_label(event: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+fn sanitize_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
 pub struct FlashHud {
     player: Arc<Mutex<Player>>,
     executor: NullExecutor,
@@ -270,6 +278,7 @@ pub struct FlashHud {
     live_blitter: Option<live_image::LiveBlitter>,
     width: u32,
     height: u32,
+    scale_factor: f64,
     /// Until when panel-window reveal and stretched-text fixups keep running
     /// after entering `Stage::Ready`, opening a panel, or resizing.
     panel_fixup_until: Option<Instant>,
@@ -320,6 +329,7 @@ impl FlashHud {
             Some(install),
             width,
             height,
+            1.0,
             font_swf,
             None,
             front_end::chosen_root(),
@@ -336,7 +346,7 @@ impl FlashHud {
         font_swf: Option<Vec<u8>>,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(Some(install), width, height, font_swf, None, root)
+        Self::new_internal(Some(install), width, height, 1.0, font_swf, None, root)
     }
 
     /// [`FlashHud::new_root`] on the host's shared `wgpu` device.
@@ -348,7 +358,7 @@ impl FlashHud {
         gpu: SharedGpu,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(Some(install), width, height, font_swf, Some(gpu), root)
+        Self::new_internal(Some(install), width, height, 1.0, font_swf, Some(gpu), root)
     }
 
     /// Another root movie in a process that has started one already (the
@@ -361,7 +371,20 @@ impl FlashHud {
         gpu: Option<SharedGpu>,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(None, width, height, font_swf, gpu, root)
+        Self::reopen_root_with_scale(width, height, 1.0, font_swf, gpu, root)
+    }
+
+    /// [`FlashHud::reopen_root`] at physical dimensions `(width, height)` and
+    /// DPI `scale_factor`.
+    pub fn reopen_root_with_scale(
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+        gpu: Option<SharedGpu>,
+        root: &str,
+    ) -> Result<Self, String> {
+        Self::new_internal(None, width, height, scale_factor, font_swf, gpu, root)
     }
 
     /// Start the HUD on a host-provided shared `wgpu` device so rendered
@@ -373,12 +396,46 @@ impl FlashHud {
         font_swf: Option<Vec<u8>>,
         gpu: SharedGpu,
     ) -> Result<Self, String> {
+        Self::new_with_shared_gpu_and_scale(install, width, height, 1.0, font_swf, gpu)
+    }
+
+    /// Start the HUD on a host-provided shared `wgpu` device at physical
+    /// dimensions `(width, height)` and DPI `scale_factor`.
+    pub fn new_with_shared_gpu_and_scale(
+        install: tor_vfs::Install,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+        gpu: SharedGpu,
+    ) -> Result<Self, String> {
         Self::new_internal(
             Some(install),
             width,
             height,
+            scale_factor,
             font_swf,
             Some(gpu),
+            front_end::chosen_root(),
+        )
+    }
+
+    /// Start the HUD on its own GPU device at physical dimensions
+    /// `(width, height)` and DPI `scale_factor`.
+    pub fn new_with_fonts_and_scale(
+        install: tor_vfs::Install,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        Self::new_internal(
+            Some(install),
+            width,
+            height,
+            scale_factor,
+            font_swf,
+            None,
             front_end::chosen_root(),
         )
     }
@@ -387,6 +444,7 @@ impl FlashHud {
         install: Option<tor_vfs::Install>,
         width: u32,
         height: u32,
+        scale_factor: f64,
         font_swf: Option<Vec<u8>>,
         shared_gpu: Option<SharedGpu>,
         root_name: &str,
@@ -408,6 +466,7 @@ impl FlashHud {
         front_end::scaleform_switches(root_name);
 
         let (width, height) = (width.max(1), height.max(1));
+        let scale_factor = sanitize_scale_factor(scale_factor);
         let (descriptors, target, gpu_blitter, live_blitter) = if let Some(gpu) = shared_gpu {
             let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
             let live = live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone());
@@ -485,7 +544,7 @@ impl FlashHud {
                 trace: trace_enabled,
             }))
             .with_movie(movie)
-            .with_viewport_dimensions(width, height, 1.0)
+            .with_viewport_dimensions(width, height, scale_factor)
             .with_quality(hud_quality())
             .with_scale_mode(StageScaleMode::NoScale, true)
             .with_align(StageAlign::TOP | StageAlign::LEFT, true)
@@ -522,6 +581,7 @@ impl FlashHud {
             live_blitter,
             width,
             height,
+            scale_factor,
             awaiting_dragger: None,
             held_mouse: VecDeque::new(),
             left_press: None,
@@ -1331,7 +1391,7 @@ impl FlashHud {
     /// addresses, on the GPU, and asks for the stage to be drawn with them.
     /// Answers how many bitmaps were written.
     pub fn draw_live_images(&mut self, live: &[live_image::LiveImage]) -> usize {
-        let Some(blitter) = self.live_blitter.as_ref() else {
+        let Some(blitter) = self.live_blitter.as_mut() else {
             return 0;
         };
         let Ok(mut player) = self.player.lock() else {
@@ -1746,20 +1806,40 @@ impl FlashHud {
             .unwrap_or(Duration::from_millis(16))
     }
 
+    /// Current DPI scale factor passed to Ruffle for vector tessellation.
+    pub fn scale_factor(&self) -> f64 {
+        self.scale_factor
+    }
+
+    /// Update the DPI scale factor without changing physical dimensions.
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        self.resize_with_scale(self.width, self.height, scale_factor);
+    }
+
     /// Change the size the HUD lays itself out for.
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_with_scale(width, height, self.scale_factor);
+    }
+
+    /// Change the physical pixel dimensions and DPI `scale_factor` the HUD
+    /// tessellates and lays itself out for.
+    pub fn resize_with_scale(&mut self, width: u32, height: u32, scale_factor: f64) {
         let (width, height) = (width.max(1), height.max(1));
-        if (width, height) == (self.width, self.height) {
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        if (width, height) == (self.width, self.height)
+            && (scale_factor - self.scale_factor).abs() < 1e-4
+        {
             return;
         }
         self.width = width;
         self.height = height;
+        self.scale_factor = scale_factor;
         self.start_panel_fixup();
         if let Ok(mut player) = self.player.lock() {
             player.set_viewport_dimensions(ViewportDimensions {
                 width,
                 height,
-                scale_factor: 1.0,
+                scale_factor,
             });
         }
     }
@@ -1790,9 +1870,12 @@ impl FlashHud {
     }
 
     /// Whether this draw also repairs stretched panel text. The repair walks
-    /// the whole display tree, so it runs every fourth draw; `advance` already
-    /// covers the frames right after a panel opens or the window resizes.
+    /// the whole display tree, so it runs every fourth draw only while a
+    /// panel fixup window is active (`self.panel_fixup_until.is_some()`).
     fn take_fixup_slot(&mut self) -> bool {
+        if self.panel_fixup_until.is_none() {
+            return false;
+        }
         if self.fixup_draws == 0 {
             self.fixup_draws = 3;
             true
@@ -1824,6 +1907,39 @@ impl FlashHud {
         let (texture, view) = blitter.blit(&target.texture, w, h);
         log_panel_drawn(&mut self.panel_open_at);
         Some((w, h, texture, view))
+    }
+
+    /// Draw the HUD straight into `target`, the host's own HUD image, and
+    /// answer the size drawn. When `target.texture` is `Rgba8Unorm`, copies
+    /// Ruffle's premultiplied output directly without a fullscreen render pass.
+    /// Returns `None` when Ruffle's stage has not changed since the last draw.
+    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+        let fix_up = self.take_fixup_slot();
+        let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = self.player.lock().ok()?;
+        if !player.needs_render() {
+            return None;
+        }
+        if fix_up {
+            player.mutate_with_update_context(ruffle_core::external::fix_stretched_edit_texts);
+        }
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        let source = renderer.target();
+        let (w, h) = (source.size.width, source.size.height);
+        let texture = source.texture.clone();
+        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && target.width == w
+            && target.height == h
+        {
+            blitter.copy_into(&texture, &target.texture, w, h);
+        } else {
+            blitter.blit_into(&texture, &target.view);
+        }
+        log_panel_drawn(&mut self.panel_open_at);
+        Some((w, h))
     }
 
     /// Draw the HUD straight into `target`, the host's own HUD image, and

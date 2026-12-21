@@ -74,9 +74,12 @@ pub const STATUS_UNCOLLECTED: u32 = 3;
 /// Whether every collection item counts as collected. One switch for
 /// testing: on unless `OPENHERO_COLLECTIONS_UNLOCKED=0`.
 pub fn unlock_all() -> bool {
-    std::env::var("OPENHERO_COLLECTIONS_UNLOCKED")
-        .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no"))
-        .unwrap_or(true)
+    static UNLOCK_ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNLOCK_ALL.get_or_init(|| {
+        std::env::var("OPENHERO_COLLECTIONS_UNLOCKED")
+            .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no"))
+            .unwrap_or(true)
+    })
 }
 
 /// How a category's node shows in the tree.

@@ -88,8 +88,170 @@ pub struct GpuSwtorLocalLights {
 /// size change would keep the lights of that moment for good.
 pub const MAX_LOCAL_LIGHTS: usize = 1024;
 
-/// Rows of the light list's image: a light's nine fields and the count.
-const LIGHT_TEXEL_ROWS: usize = 10;
+/// Rows of the light list's image:
+/// - rows `0..9`: 9 `Vec4` fields per light (`x = 0..1023`)
+/// - row `9`: `(0, 9) = (count, grid_origin_x, grid_origin_z, inv_cell_size)`
+/// - rows `10..18`: 32x32 XZ spatial light grid (`x = cz * 32 + cx`), up to 62 light indices per cell
+///   packed two 11-bit indices per `f32` (`a | (b << 11)`).
+pub const LIGHT_GRID_DIM: usize = 32;
+pub const LIGHT_GRID_FIRST_ROW: usize = 10;
+pub const LIGHT_GRID_ROWS: usize = 8;
+pub const LIGHT_GRID_MAX_PER_CELL: usize = 62;
+const LIGHT_TEXEL_ROWS: usize = LIGHT_GRID_FIRST_ROW + LIGHT_GRID_ROWS;
+const LIGHT_GRID_OVERFLOW: f32 = 65535.0;
+
+#[inline]
+fn write_vec4_bytes(bytes: &mut [u8], texel_idx: usize, v: Vec4) {
+    let off = texel_idx * 16;
+    let a = v.to_array();
+    bytes[off..off + 4].copy_from_slice(&a[0].to_le_bytes());
+    bytes[off + 4..off + 8].copy_from_slice(&a[1].to_le_bytes());
+    bytes[off + 8..off + 12].copy_from_slice(&a[2].to_le_bytes());
+    bytes[off + 12..off + 16].copy_from_slice(&a[3].to_le_bytes());
+}
+
+#[inline]
+fn light_rows(light: &GpuSwtorLocalLight) -> [Vec4; 9] {
+    let shadow_hint = if light.meta.w == u32::MAX {
+        -1.0
+    } else {
+        light.meta.w as f32
+    };
+    [
+        light.pos_range,
+        light.color_intensity,
+        light.dir_cos_outer,
+        light.proj_right_cos_inner,
+        light.proj_up_tan_outer,
+        light.gobo_uv_rect,
+        light.map_and_shadow,
+        light.extents_rear,
+        Vec4::new(
+            light.meta.x as f32,
+            light.meta.y as f32,
+            light.meta.z as f32,
+            shadow_hint,
+        ),
+    ]
+}
+
+fn write_spatial_grid(lights: &[GpuSwtorLocalLight], bytes: &mut [u8]) {
+    let count = lights.len().min(MAX_LOCAL_LIGHTS);
+    let cell_total = LIGHT_GRID_DIM * LIGHT_GRID_DIM;
+    if count == 0 {
+        write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS, Vec4::ZERO);
+        for cell in 0..cell_total {
+            write_vec4_bytes(bytes, LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell, Vec4::ZERO);
+        }
+        return;
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    let mut reaches = [0.0f32; MAX_LOCAL_LIGHTS];
+    for (i, l) in lights.iter().take(count).enumerate() {
+        let r = (l.extents_rear.truncate().length() * 2.0).max(l.pos_range.w);
+        reaches[i] = r;
+        let px = l.pos_range.x;
+        let pz = l.pos_range.z;
+        min_x = min_x.min(px - r);
+        max_x = max_x.max(px + r);
+        min_z = min_z.min(pz - r);
+        max_z = max_z.max(pz + r);
+    }
+    min_x -= 0.5;
+    min_z -= 0.5;
+    max_x += 0.5;
+    max_z += 0.5;
+
+    let span = (max_x - min_x).max(max_z - min_z).max(1.0);
+    let cell_size = (span / LIGHT_GRID_DIM as f32).max(2.0);
+    let inv_cell_size = 1.0 / cell_size;
+
+    write_vec4_bytes(
+        bytes,
+        9 * MAX_LOCAL_LIGHTS,
+        Vec4::new(count as f32, min_x, min_z, inv_cell_size),
+    );
+
+    let mut cell_counts = [0u16; LIGHT_GRID_DIM * LIGHT_GRID_DIM];
+    let mut cell_lists = vec![0u16; cell_total * LIGHT_GRID_MAX_PER_CELL];
+
+    for (li, l) in lights.iter().take(count).enumerate() {
+        let r = reaches[li];
+        let x0 = (((l.pos_range.x - r - min_x) * inv_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
+        let x1 = (((l.pos_range.x + r - min_x) * inv_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
+        let z0 = (((l.pos_range.z - r - min_z) * inv_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
+        let z1 = (((l.pos_range.z + r - min_z) * inv_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
+        let li_u16 = li as u16;
+        for cz in z0..=z1 {
+            let row_base = cz * LIGHT_GRID_DIM;
+            for cx in x0..=x1 {
+                let cell = row_base + cx;
+                let c = cell_counts[cell] as usize;
+                if c < LIGHT_GRID_MAX_PER_CELL {
+                    cell_lists[cell * LIGHT_GRID_MAX_PER_CELL + c] = li_u16;
+                    cell_counts[cell] = (c + 1) as u16;
+                } else {
+                    cell_counts[cell] = u16::MAX;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn pack_pair(list: &[u16], len: usize, idx: usize) -> f32 {
+        let a = if idx < len { list[idx] as u32 } else { 0 };
+        let b = if idx + 1 < len { list[idx + 1] as u32 } else { 0 };
+        (a | (b << 11)) as f32
+    }
+
+    for cell in 0..cell_total {
+        let raw_c = cell_counts[cell];
+        if raw_c == u16::MAX {
+            write_vec4_bytes(
+                bytes,
+                LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell,
+                Vec4::new(LIGHT_GRID_OVERFLOW, 0.0, 0.0, 0.0),
+            );
+            continue;
+        }
+        let len = raw_c as usize;
+        let list = &cell_lists[cell * LIGHT_GRID_MAX_PER_CELL..][..LIGHT_GRID_MAX_PER_CELL];
+        write_vec4_bytes(
+            bytes,
+            LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell,
+            Vec4::new(
+                len as f32,
+                pack_pair(list, len, 0),
+                pack_pair(list, len, 2),
+                pack_pair(list, len, 4),
+            ),
+        );
+        if len > 6 {
+            let extra_rows = (len - 6).div_ceil(8).min(LIGHT_GRID_ROWS - 1);
+            for r in 0..extra_rows {
+                let base = 6 + r * 8;
+                write_vec4_bytes(
+                    bytes,
+                    (LIGHT_GRID_FIRST_ROW + 1 + r) * MAX_LOCAL_LIGHTS + cell,
+                    Vec4::new(
+                        pack_pair(list, len, base),
+                        pack_pair(list, len, base + 2),
+                        pack_pair(list, len, base + 4),
+                        pack_pair(list, len, base + 6),
+                    ),
+                );
+            }
+        }
+    }
+}
 
 impl GpuSwtorLocalLights {
     /// Builds the full-size light list from the lights in use. The entries
@@ -108,44 +270,56 @@ impl GpuSwtorLocalLights {
         }
     }
 
-    /// The list as texels for the shaders: a light a column, its fields in
-    /// rows 0 to 7, its type, flags and ramp height as numbers and its shadow
-    /// bias in row 8, and the count in row 9.
-    fn texels(&self) -> Vec<Vec4> {
-        let mut texels = vec![Vec4::ZERO; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS];
-        for (x, light) in self.lights.iter().take(MAX_LOCAL_LIGHTS).enumerate() {
-            let rows = [
-                light.pos_range,
-                light.color_intensity,
-                light.dir_cos_outer,
-                light.proj_right_cos_inner,
-                light.proj_up_tan_outer,
-                light.gobo_uv_rect,
-                light.map_and_shadow,
-                light.extents_rear,
-                Vec4::new(
-                    light.meta.x as f32,
-                    light.meta.y as f32,
-                    light.meta.z as f32,
-                    f32::from_bits(light.meta.w),
-                ),
-            ];
+    /// Writes active light columns `0..lights.len()` (zeroing `lights.len()..prev_count`),
+    /// row 9 metadata, and the 32x32 XZ spatial light grid directly into `bytes`
+    /// in-place, avoiding per-frame 160+ KB temporary allocations.
+    pub fn write_into_bytes(
+        lights: &[GpuSwtorLocalLight],
+        prev_count: usize,
+        bytes: &mut Vec<u8>,
+    ) {
+        let total_bytes = MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16;
+        if bytes.len() != total_bytes {
+            bytes.resize(total_bytes, 0);
+        }
+        let count = lights.len().min(MAX_LOCAL_LIGHTS);
+        for (x, light) in lights.iter().take(count).enumerate() {
+            let rows = light_rows(light);
             for (y, row) in rows.into_iter().enumerate() {
-                texels[y * MAX_LOCAL_LIGHTS + x] = row;
+                write_vec4_bytes(bytes, y * MAX_LOCAL_LIGHTS + x, row);
             }
         }
-        texels[(LIGHT_TEXEL_ROWS - 1) * MAX_LOCAL_LIGHTS].x = self.count as f32;
-        texels
+        let clear_end = prev_count.min(MAX_LOCAL_LIGHTS);
+        for x in count..clear_end {
+            for y in 0..9 {
+                write_vec4_bytes(bytes, y * MAX_LOCAL_LIGHTS + x, Vec4::ZERO);
+            }
+        }
+        write_spatial_grid(&lights[..count], bytes);
     }
 
     /// New contents for the image [`Self::empty_image`] makes.
     pub fn image_bytes(&self) -> Vec<u8> {
-        crate::bindless::number_bytes(&self.texels())
+        let mut bytes = vec![0u8; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16];
+        let count = (self.count as usize).min(self.lights.len()).min(MAX_LOCAL_LIGHTS);
+        Self::write_into_bytes(&self.lights[..count], 0, &mut bytes);
+        bytes
     }
 
     /// The full-size light list with no lights in use.
     pub fn empty_image() -> Image {
-        crate::bindless::number_image(MAX_LOCAL_LIGHTS, &Self::padded(Vec::new()).texels())
+        let bytes = vec![0u8; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16];
+        Image::new(
+            Extent3d {
+                width: MAX_LOCAL_LIGHTS as u32,
+                height: LIGHT_TEXEL_ROWS as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            bytes,
+            TextureFormat::Rgba32Float,
+            RenderAssetUsages::default(),
+        )
     }
 }
 
@@ -264,6 +438,25 @@ impl SwtorLocalLightSource {
         (dir, right, up)
     }
 
+    /// Converts this source light into its GPU record at world position `pos`,
+    /// optionally packing the matched Bevy shadow-light index hint into `meta.w`.
+    pub fn to_gpu_with_shadow_index(
+        &self,
+        pos: Vec3,
+        intensity_scale: f32,
+        active_shadow: bool,
+        falloff_ramp_height: u32,
+        shadow_index: Option<u32>,
+    ) -> GpuSwtorLocalLight {
+        let mut gpu = self.to_gpu(pos, intensity_scale, active_shadow, falloff_ramp_height);
+        gpu.meta.w = if active_shadow {
+            shadow_index.unwrap_or(u32::MAX)
+        } else {
+            u32::MAX
+        };
+        gpu
+    }
+
     /// Converts this source light into its GPU record at world position `pos`.
     pub fn to_gpu(
         &self,
@@ -314,7 +507,7 @@ impl SwtorLocalLightSource {
                 self.light_type,
                 flags,
                 falloff_ramp_height.max(1),
-                self.shadow_depth_bias.to_bits(),
+                u32::MAX,
             ),
         }
     }

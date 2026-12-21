@@ -30,6 +30,8 @@ impl Plugin for TalkPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AreaStages>()
             .init_resource::<CutsceneState>()
+            .init_resource::<CutscenePreloadState>()
+            .init_resource::<viewer_bodies::PreloadedFaceLines>()
             .init_resource::<VoiceDecodeState>()
             .add_systems(Update, (film, scene_shakes).chain().in_set(Stage::Cutscene))
             .add_systems(
@@ -37,6 +39,50 @@ impl Plugin for TalkPlugin {
                 speak.in_set(Stage::Audio).before(MusicSet).before(lip_sync),
             )
             .configure_sets(Update, MusicSet.after(lip_sync));
+    }
+}
+
+struct PreloadedDirector {
+    conversation: String,
+    director: swtor_world::cutscene::Director,
+    holo_stage: Option<(String, fmt_swtor::stg::Stage)>,
+    holo_body: String,
+    holo_want: String,
+    elapsed_ms: f64,
+}
+
+struct PreloadedAssets {
+    conversation: String,
+    #[allow(clippy::type_complexity)]
+    gestures: Vec<(
+        (String, String),
+        Option<(std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>)>,
+    )>,
+    face_lines: Vec<(
+        (String, i64, String, bool),
+        Result<swtor_world::face::SpokenLine, String>,
+    )>,
+    missing_fxa: Vec<String>,
+}
+
+/// Async preload state for the active conversation: loads `Director` and
+/// one-node-ahead gesture clips, FaceFX lines, and reachable cast records on
+/// `AsyncComputeTaskPool` so conversation opens and node transitions do not
+/// hitch the main thread.
+#[derive(Resource, Default)]
+pub struct CutscenePreloadState {
+    conversation: String,
+    last_node: Option<i64>,
+    pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
+    pending_assets: Option<bevy::tasks::Task<PreloadedAssets>>,
+}
+
+impl CutscenePreloadState {
+    fn clear(&mut self) {
+        self.conversation.clear();
+        self.last_node = None;
+        self.pending_director = None;
+        self.pending_assets = None;
     }
 }
 
@@ -985,8 +1031,12 @@ pub fn film(
         Option<Res<viewer::AreaPropSpawners>>,
         ResMut<viewer_bodies::fx::FxSoundQueue>,
     ),
-    mut cutscene: ResMut<CutsceneState>,
-    mut gestures: ResMut<GestureCache>,
+    (mut cutscene, mut gestures, mut preload, mut face_preload): (
+        ResMut<CutsceneState>,
+        ResMut<GestureCache>,
+        ResMut<CutscenePreloadState>,
+        ResMut<viewer_bodies::PreloadedFaceLines>,
+    ),
     mut music: ResMut<MusicPlayer>,
     area: Option<Res<AreaMaterials>>,
     aliases: Option<Res<SpeakerAliases>>,
@@ -1019,7 +1069,30 @@ pub fn film(
         if cutscene.active {
             restore_cutscene(&mut commands, g, &mut cutscene, &mut music, &mut actors);
         }
+        preload.clear();
+        face_preload.lines.clear();
         return;
+    }
+    // Drain completed background gesture/FaceFX preload tasks.
+    if let Some(mut task) = preload.pending_assets.take() {
+        if let Some(done) =
+            bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
+        {
+            let cur_name = g.talk.as_ref().map(|t| t.name.as_str()).unwrap_or("");
+            if done.conversation == cur_name {
+                for (key, clip) in done.gestures {
+                    gestures.clips.entry(key).or_insert(clip);
+                }
+                for (key, line) in done.face_lines {
+                    face_preload.lines.entry(key).or_insert(line);
+                }
+            }
+            for bt in done.missing_fxa {
+                face_preload.missing_fxa.insert(bt);
+            }
+        } else {
+            preload.pending_assets = Some(task);
+        }
     }
     // Check if a new conversation opened (or replaced a previous one).
     let talk_name = g.talk.as_ref().map(|t| t.name.clone()).unwrap_or_default();
@@ -1027,6 +1100,9 @@ pub fn film(
         if cutscene.active {
             restore_cutscene(&mut commands, g, &mut cutscene, &mut music, &mut actors);
         }
+        preload.clear();
+        face_preload.lines.clear();
+        preload.conversation = talk_name.clone();
         cutscene.active = true;
         cutscene.conversation = talk_name.clone();
         // Weapons are holstered in a conversation until the scene draws one.
@@ -1337,20 +1413,66 @@ pub fn film(
                 .iter()
                 .filter_map(|n| n.speaker)
                 .find_map(|id| t.speaker_fqns.get(&id).cloned());
+            // When `SharedCatalog` is present, load `Director` (and any personal
+            // holocall stage) asynchronously on `AsyncComputeTaskPool` to avoid
+            // main-thread hitches when a conversation opens.
+            if let Some(cat) = shared_catalog.as_deref()
+                && preload.pending_director.is_none()
+            {
+                let cat_arc = std::sync::Arc::clone(&cat.0);
+                let install_arc = std::sync::Arc::clone(&area.install);
+                let conv = t.walk.conversation.clone();
+                let placed = placed_stages.to_vec();
+                let conv_name = t.name.clone();
+                let holo_body = if holocall {
+                    actors
+                        .iter()
+                        .find(|(_, _, sim, _, vis)| {
+                            sim.is_some_and(|b| b.0 == PLAYER)
+                                && !matches!(**vis, Visibility::Hidden)
+                        })
+                        .map(|(_, b, _, _, _)| b.body_type.clone())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let holo_want = if holocall {
+                    swtor_world::cutscene::personal_holo_stage(&holo_body)
+                } else {
+                    String::new()
+                };
+                let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let started = std::time::Instant::now();
+                    let director = swtor_world::cutscene::Director::load(
+                        &cat_arc,
+                        &install_arc,
+                        &conv,
+                        &placed,
+                        player_pose,
+                        npc_pose,
+                        primary_fqn,
+                    );
+                    let holo_stage = if !holo_want.is_empty() {
+                        cat_arc.stage(&install_arc, &holo_want)
+                    } else {
+                        None
+                    };
+                    PreloadedDirector {
+                        conversation: conv_name,
+                        director,
+                        holo_stage,
+                        holo_body,
+                        holo_want,
+                        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    }
+                });
+                preload.pending_director = Some(task);
+                return;
+            }
             let director_started = std::time::Instant::now();
             let director = if let Some(b) = builder.as_deref() {
                 swtor_world::cutscene::Director::load(
                     &b.catalog,
-                    &area.install,
-                    &t.walk.conversation,
-                    placed_stages,
-                    player_pose,
-                    npc_pose,
-                    primary_fqn,
-                )
-            } else if let Some(cat) = shared_catalog.as_deref() {
-                swtor_world::cutscene::Director::load(
-                    &cat.0,
                     &area.install,
                     &t.walk.conversation,
                     placed_stages,
@@ -1501,6 +1623,322 @@ pub fn film(
             }
             director.park_idle_props();
             t.director = Some(director);
+        }
+    }
+
+    // Complete an asynchronously loaded `Director` if one is in flight.
+    if let Some(mut task) = preload.pending_director.take() {
+        if let Some(done) =
+            bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
+        {
+            if let (Some(t), Some(area)) = (&mut g.talk, area.as_deref())
+                && done.conversation == t.name
+                && t.director.is_none()
+            {
+                if done.elapsed_ms > 20.0 {
+                    info!(
+                        "perf: cutscene director for {} read async in {:.0} ms",
+                        t.name, done.elapsed_ms
+                    );
+                }
+                let mut director = done.director;
+                let primary_npc = cutscene.primary_npc;
+                let msg = format!(
+                    "cutscene {}: {} stage(s) ready, primary NPC {}",
+                    t.name,
+                    director.stages.len(),
+                    primary_npc
+                        .and_then(|e| actors.get(e).ok())
+                        .and_then(|(_, b, _, _, _)| b.spawner.clone())
+                        .unwrap_or_else(|| "none".into())
+                );
+                println!("{msg}");
+                g.log.push(msg);
+                if g.holocall.is_some() {
+                    let caller = g
+                        .holocall_caller
+                        .clone()
+                        .map(swtor_world::cutscene::ActorTarget::CastNpc)
+                        .unwrap_or(swtor_world::cutscene::ActorTarget::PrimaryNpc);
+                    match done.holo_stage {
+                        Some((name, stage)) => {
+                            director.stage_personal_holocall(&name, stage, caller);
+                            g.log.push(format!(
+                                "cutscene holocall: on {name} ({})",
+                                done.holo_body
+                            ));
+                        }
+                        None if !done.holo_want.is_empty() => {
+                            warn!("holocall: no personal holocom stage {}", done.holo_want);
+                        }
+                        None => {}
+                    }
+                }
+                g.overlay_preload = director.overlays_used(&t.walk.conversation);
+                if let Some(props) = props.as_deref() {
+                    for (_, fqn) in &t.walk.conversation.cast {
+                        if !fqn.starts_with("plc.") {
+                            continue;
+                        }
+                        let short = fqn.rsplit('.').next().unwrap_or(fqn);
+                        let tail = |s: &str| {
+                            let s = s.to_ascii_lowercase();
+                            s.split_once('.').map_or(s.clone(), |(_, t)| t.to_string())
+                        };
+                        let record = tail(fqn);
+                        let same =
+                            |p: &&swtor_world::cutscene::PlacedStage| tail(&p.fqn) == record;
+                        let exact = props.0.iter().any(|p| same(&p));
+                        let matching = props.0.iter().filter(|p| {
+                            if exact {
+                                same(p)
+                            } else {
+                                p.fqn
+                                    .rsplit('.')
+                                    .next()
+                                    .unwrap_or(&p.fqn)
+                                    .eq_ignore_ascii_case(short)
+                            }
+                        });
+                        for p in matching {
+                            let f = p.rotation.rotate(fmt_swtor::math::V3::new(0.0, 0.0, -1.0));
+                            let len = (f.x * f.x + f.z * f.z).sqrt().max(1e-5);
+                            let anchor = swtor_world::cutscene::ActorPose {
+                                position: p.position,
+                                facing: [f.x / len, 0.0, f.z / len],
+                            };
+                            director
+                                .prop_anchors
+                                .entry(fqn.clone())
+                                .or_default()
+                                .push(anchor);
+                        }
+                    }
+                }
+                for (_, fqn) in &t.walk.conversation.cast {
+                    if !fqn.starts_with("plc.") {
+                        continue;
+                    }
+                    let read = |catalog: &viewer::talk::PrototypeCatalog| {
+                        swtor_world::placeables::rig_state_shows(
+                            &swtor_world::catalog::InstallSource {
+                                catalog,
+                                install: &area.install,
+                            },
+                            fqn,
+                        )
+                    };
+                    let states = if let Some(b) = builder.as_deref() {
+                        read(&b.catalog)
+                    } else if let Some(cat) = shared_catalog.as_deref() {
+                        read(&cat.0)
+                    } else {
+                        read(&viewer::talk::PrototypeCatalog::new(&area.install))
+                    };
+                    if !states.is_empty() {
+                        director.prop_states.insert(fqn.clone(), states);
+                    }
+                }
+                director.park_idle_props();
+                t.director = Some(director);
+            }
+        } else {
+            preload.pending_director = Some(task);
+            return;
+        }
+    }
+
+    // Preload one node ahead on `AsyncComputeTaskPool`: upcoming gesture clips,
+    // FaceFX lines, and reachable cast catalog records.
+    if let (Some(t), Some(area)) = (g.talk.as_ref(), area.as_deref())
+        && preload.last_node != t.walk.at
+        && preload.pending_assets.is_none()
+    {
+        preload.last_node = t.walk.at;
+        let mut node_ids: Vec<i64> = Vec::new();
+        if let Some(cur) = t.walk.at {
+            node_ids.push(cur);
+            if let Some(node) = t.walk.conversation.node(cur) {
+                for &nxt in &node.next {
+                    if !node_ids.contains(&nxt) {
+                        node_ids.push(nxt);
+                    }
+                }
+            }
+        }
+        // Snapshot active cast (folder, skeleton, body_type) for off-thread decode.
+        let mut cast_rigs: Vec<(String, std::sync::Arc<fmt_swtor::gr2::Model>, String)> =
+            Vec::new();
+        let mut player_bt: Option<(String, bool)> = None;
+        let mut npc_bts: Vec<String> = Vec::new();
+        for (entity, body, sim, _, vis) in actors.iter() {
+            if matches!(*vis, Visibility::Hidden) {
+                continue;
+            }
+            let is_player = sim.is_some_and(|b| b.0 == PLAYER);
+            let is_cast = is_player
+                || cutscene.primary_npc == Some(entity)
+                || cutscene.saved_npcs.contains_key(&entity)
+                || cutscene.spawned_cast.iter().any(|(_, e)| *e == entity);
+            if !is_cast {
+                continue;
+            }
+            if is_player {
+                let female = if body.body_type.starts_with("bf") {
+                    true
+                } else if body.body_type.starts_with("bm") {
+                    false
+                } else {
+                    t.female
+                };
+                player_bt = Some((body.body_type.clone(), female));
+            } else if !npc_bts.contains(&body.body_type) {
+                npc_bts.push(body.body_type.clone());
+            }
+            if !cast_rigs.iter().any(|(f, _, _)| f == &body.set.folder) {
+                cast_rigs.push((
+                    body.set.folder.clone(),
+                    body.set.skeleton.clone(),
+                    body.body_type.clone(),
+                ));
+            }
+        }
+        // Collect upcoming gesture/posture action names not yet cached.
+        let mut gesture_jobs: Vec<(String, std::sync::Arc<fmt_swtor::gr2::Model>, String)> =
+            Vec::new();
+        let mut action_names: Vec<String> = vec![DIALOGUE_IDLE.to_string()];
+        for &nid in &node_ids {
+            if let Some(node) = t.walk.conversation.node(nid) {
+                for tl in &node.timelines {
+                    for kf in &tl.keyframes {
+                        for act in &kf.actions {
+                            if act.ignored() {
+                                continue;
+                            }
+                            if (act.kind.eq_ignore_ascii_case("Play Animation")
+                                || act.kind.eq_ignore_ascii_case("Queue Animation")
+                                || act.kind.eq_ignore_ascii_case("Set Posture"))
+                                && !act.arg.trim().is_empty()
+                                && !action_names
+                                    .iter()
+                                    .any(|a| a.eq_ignore_ascii_case(&act.arg))
+                            {
+                                action_names.push(act.arg.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (folder, skel, _) in &cast_rigs {
+            for action in &action_names {
+                let key = (folder.clone(), action.trim().to_ascii_lowercase());
+                if !gestures.clips.contains_key(&key) {
+                    gesture_jobs.push((folder.clone(), skel.clone(), action.clone()));
+                }
+            }
+        }
+        // Collect upcoming FaceFX line jobs not yet preloaded or known missing `.fxa`.
+        let mut face_jobs: Vec<(String, i64, String, String, bool)> = Vec::new();
+        for &nid in &node_ids {
+            let Some(node) = t.walk.conversation.node(nid) else {
+                continue;
+            };
+            if node.line.is_none() {
+                continue;
+            }
+            let (conv, line_node) = match t.generic.get(&nid) {
+                Some(&said) => (fmt_swtor::cnv::GENERIC_LINES.to_string(), said),
+                None => (t.name.clone(), nid),
+            };
+            if node.speaker.is_none() {
+                if let Some((bt, female)) = &player_bt
+                    && !face_preload.missing_fxa.contains(bt)
+                    && !face_preload
+                        .lines
+                        .contains_key(&(conv.clone(), line_node, bt.clone(), *female))
+                {
+                    face_jobs.push((conv, line_node, bt.clone(), t.class.clone(), *female));
+                }
+            } else {
+                for bt in &npc_bts {
+                    if !face_preload.missing_fxa.contains(bt)
+                        && !face_preload
+                            .lines
+                            .contains_key(&(conv.clone(), line_node, bt.clone(), false))
+                    {
+                        face_jobs.push((
+                            conv.clone(),
+                            line_node,
+                            bt.clone(),
+                            t.class.clone(),
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        let reach_fqns: Vec<String> = reachable_cast(
+            &t.walk.conversation,
+            node_ids,
+            &t.speaker_fqns,
+        )
+        .into_iter()
+        .collect();
+        if !gesture_jobs.is_empty() || !face_jobs.is_empty() || !reach_fqns.is_empty() {
+            let install_arc = std::sync::Arc::clone(&area.install);
+            let cat_arc = shared_catalog.as_deref().map(|c| std::sync::Arc::clone(&c.0));
+            let conv_name = t.name.clone();
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                if let Some(cat) = cat_arc.as_deref() {
+                    for fqn in &reach_fqns {
+                        if fqn.starts_with("npc.") {
+                            let _ = cat.fields_by_name(&install_arc, fqn);
+                        }
+                    }
+                }
+                let mut decoded_gestures = Vec::with_capacity(gesture_jobs.len());
+                for (folder, skel, action) in gesture_jobs {
+                    let clip = viewer_bodies::decode_gesture_clip_off_thread(
+                        &install_arc,
+                        &folder,
+                        &skel,
+                        &action,
+                    );
+                    let key = (folder, action.trim().to_ascii_lowercase());
+                    decoded_gestures.push((key, clip));
+                }
+                let mut missing_fxa = Vec::new();
+                let mut decoded_faces = Vec::with_capacity(face_jobs.len());
+                for (conv, line_node, bt, class, female) in face_jobs {
+                    if missing_fxa.contains(&bt) {
+                        continue;
+                    }
+                    if install_arc
+                        .read(&fmt_swtor::facefx::actor_path(&bt))
+                        .is_none()
+                    {
+                        missing_fxa.push(bt);
+                        continue;
+                    }
+                    let res = swtor_world::face::spoken_line_for(
+                        &install_arc,
+                        &conv,
+                        line_node,
+                        &bt,
+                        &class,
+                        female,
+                    );
+                    decoded_faces.push(((conv, line_node, bt, female), res));
+                }
+                PreloadedAssets {
+                    conversation: conv_name,
+                    gestures: decoded_gestures,
+                    face_lines: decoded_faces,
+                    missing_fxa,
+                }
+            });
+            preload.pending_assets = Some(task);
         }
     }
 

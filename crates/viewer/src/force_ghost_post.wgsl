@@ -14,9 +14,10 @@
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
 struct ForceGhostBlurUniform {
-    /// `.xy` = texel step direction `(1/w, 0)` or `(0, 1/h)`, `.z` = `radius`, `.w` = center weight `w0`.
+    /// `.xy` = texel step direction `(1/w, 0)` or `(0, 1/h)`, `.z` = `pair_count` (`1..=8`), `.w` = center weight `w0`.
     step_and_center: vec4<f32>,
-    /// Precomputed normalized Gaussian weights for offsets `1..=16`.
+    /// Precomputed bilinear-paired Gaussian `(weight, offset)` pairs, two per `vec4`
+    /// (`x = w_a, y = off_a, z = w_b, w = off_b`).
     weights: array<vec4<f32>, 4>,
 }
 
@@ -35,16 +36,17 @@ struct ForceGhostCompositeUniform {
 
 fn eval_separable_gaussian(uv: vec2<f32>) -> vec4<f32> {
     let step_uv = blur_params.step_and_center.xy;
-    let radius = i32(clamp(blur_params.step_and_center.z, 1.0, 16.0));
+    let pair_count = i32(clamp(blur_params.step_and_center.z, 1.0, 8.0));
     var acc = textureSample(src_tex, linear_sampler, uv) * blur_params.step_and_center.w;
 
-    for (var i: i32 = 1; i <= 16; i = i + 1) {
-        if i > radius {
+    for (var p: i32 = 0; p < 8; p = p + 1) {
+        if p >= pair_count {
             break;
         }
-        let idx = i - 1;
-        let w = blur_params.weights[idx / 4][idx % 4];
-        let off = step_uv * f32(i);
+        let packed = blur_params.weights[p / 2];
+        let w = select(packed.x, packed.z, (p & 1) != 0);
+        let tap_off = select(packed.y, packed.w, (p & 1) != 0);
+        let off = step_uv * tap_off;
         acc = acc + (
             textureSample(src_tex, linear_sampler, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)))
             + textureSample(src_tex, linear_sampler, clamp(uv - off, vec2<f32>(0.0), vec2<f32>(1.0)))

@@ -44,7 +44,9 @@ pub fn step_fx(
         if tm.age < tm.delay {
             continue;
         }
-        *vis = Visibility::Visible;
+        if *vis != Visibility::Visible {
+            *vis = Visibility::Visible;
+        }
         let elapsed = tm.age - tm.delay;
         if tm.stopping {
             tm.stop_age += dt;
@@ -259,14 +261,19 @@ pub fn step_fx(
             curve_lumens.max(0.0)
         };
         let mult = mult.clamp(0.0, 2.0);
+        let next_intensity = base_lumens * mult;
         let rgba = l.color_curve.sample_at(elapsed, l.duration);
         let color = Color::srgb(rgba[0], rgba[1], rgba[2]);
-        if let Some(mut p) = point {
-            p.intensity = base_lumens * mult;
+        if let Some(mut p) = point
+            && ((p.intensity - next_intensity).abs() > 1e-3 || p.color != color)
+        {
+            p.intensity = next_intensity;
             p.color = color;
         }
-        if let Some(mut s) = spot {
-            s.intensity = base_lumens * mult;
+        if let Some(mut s) = spot
+            && ((s.intensity - next_intensity).abs() > 1e-3 || s.color != color)
+        {
+            s.intensity = next_intensity;
             s.color = color;
         }
     }
@@ -285,8 +292,9 @@ pub fn step_fx(
             &mut meshes,
             &mut ribbon,
         ) && let Ok((_, _, Some(mut pl), _)) = lights.get_mut(light_ent)
+            && range_m > pl.range
         {
-            pl.range = pl.range.max(range_m);
+            pl.range = range_m;
         }
     }
 }

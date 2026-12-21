@@ -452,6 +452,18 @@ fn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> 
 fn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(world_pos, 1.0);
 }
+fn depth_ndc_to_view_z(ndc_depth: f32) -> f32 {
+    return -ndc_depth;
+}
+"#,
+            ),
+            (
+                "bevy_pbr::prepass_utils",
+                r#"
+#define_import_path bevy_pbr::prepass_utils
+fn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 {
+    return 0.5;
+}
 "#,
             ),
             (
@@ -605,6 +617,7 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
             &[
                 ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
                 ShaderDefVal::Bool("AVFX_ADDITIVE".into(), true),
+                ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
         ] {
             if let Err(err) = cache.get(0, vfx_id, defs) {

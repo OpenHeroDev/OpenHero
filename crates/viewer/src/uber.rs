@@ -898,11 +898,10 @@ enum WorldGloss {
     Built(Handle<Image>),
 }
 
-/// Raw `_s` gloss maps of world materials, by the `StandardMaterial` they
-/// belong to. [`crate::materials::Library`] records the decoded map when it
-/// builds a material. The world shaders do not read it, so no GPU image is
-/// made until [`world_gloss`] is called. Force Ghost and Stealth call it for
-/// the props and weapons a character holds.
+/// Raw `_s` gloss maps of held weapons and equippable items, by the
+/// `StandardMaterial` they belong to. Static world props are not registered
+/// here so their uncompressed RGBA8 gloss buffers are not retained in RAM.
+/// Force Ghost and Stealth call [`world_gloss`] for held props and weapons.
 static WORLD_GLOSS: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, WorldGloss>>> =
     LazyLock::new(Default::default);
 

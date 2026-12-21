@@ -92,12 +92,18 @@ pub fn apply(
         }
     }
 
+    let defeat_visible = model.defeat.is_some() && !model.hide_combat;
+    let talk_visible = talk.is_some();
+    let menu_visible = model.menu.is_some();
+    let picker_visible = model.picker.is_some();
+    let creator_visible = model.creator.is_some();
+
     for (part, mut t) in text.iter_mut() {
         let value = match part.0 {
-            Kind::PlayerHpText => format!("You   {}", model.hp_text),
-            Kind::PlayerResText => model.resource_text.clone(),
-            Kind::PlayerBuffs => model.player_buffs.clone(),
-            Kind::TargetName => model.target.as_ref().map_or_else(
+            Kind::PlayerHpText if combat => format!("You   {}", model.hp_text),
+            Kind::PlayerResText if combat => model.resource_text.clone(),
+            Kind::PlayerBuffs if combat => model.player_buffs.clone(),
+            Kind::TargetName if combat => model.target.as_ref().map_or_else(
                 || "No target".to_string(),
                 |t| {
                     format!(
@@ -114,79 +120,83 @@ pub fn apply(
                     )
                 },
             ),
-            Kind::TargetHpText => model
+            Kind::TargetHpText if combat => model
                 .target
                 .as_ref()
                 .map_or_else(String::new, |t| format!("{}   {}", t.hp_text, t.distance)),
-            Kind::TargetCastText => model
+            Kind::TargetCastText if combat => model
                 .target
                 .as_ref()
                 .and_then(|t| t.cast.as_ref())
                 .map_or_else(String::new, |c| format!("{}   {}", c.name, c.left)),
-            Kind::TargetDebuffs => model
+            Kind::TargetDebuffs if combat => model
                 .target
                 .as_ref()
                 .map_or_else(String::new, |t| t.debuffs.clone()),
-            Kind::CastText => model
+            Kind::CastText if combat => model
                 .cast
                 .as_ref()
                 .map_or_else(String::new, |c| format!("{}   {}", c.name, c.left)),
-            Kind::SlotKey(i) => model
+            Kind::SlotKey(i) if combat => model
                 .slots
                 .get(i)
                 .map_or_else(String::new, |s| s.key.clone()),
-            Kind::SlotName(i) => model
+            Kind::SlotName(i) if combat => model
                 .slots
                 .get(i)
                 .map_or_else(String::new, |s| s.name.clone()),
-            Kind::SlotCool(i) => model
+            Kind::SlotCool(i) if combat => model
                 .slots
                 .get(i)
                 .and_then(|s| s.cooldown)
                 .map_or_else(String::new, |(left, _)| seconds(left)),
-            Kind::SlotCost(i) => model
+            Kind::SlotCost(i) if combat => model
                 .slots
                 .get(i)
                 .filter(|s| s.cost > 0)
                 .map_or_else(String::new, |s| s.cost.to_string()),
-            Kind::StatusText => model.status.join("\n"),
-            Kind::HelpText => model.help.clone(),
-            Kind::InteractPrompt => model.interact.clone().unwrap_or_default(),
-            Kind::ThreatText => model.threats.join("\n"),
-            Kind::LogText => model.log.join("\n"),
-            Kind::TalkSpeaker => model
+            Kind::StatusText if combat => model.status.join("\n"),
+            Kind::HelpText if combat => model.help.clone(),
+            Kind::InteractPrompt if combat && model.interact.is_some() => {
+                model.interact.clone().unwrap_or_default()
+            }
+            Kind::ThreatText if combat && !model.threats.is_empty() => model.threats.join("\n"),
+            Kind::LogText if combat && !model.log.is_empty() => model.log.join("\n"),
+            Kind::TalkSpeaker if talk_visible => model
                 .talk
                 .as_ref()
                 .map_or_else(String::new, |t| t.speaker.clone()),
-            Kind::TalkLine => model
+            Kind::TalkLine if talk_visible => model
                 .talk
                 .as_ref()
                 .map_or_else(String::new, |t| t.line.clone()),
-            Kind::TalkOption(i) => model
+            Kind::TalkOption(i) if wheel && i < wheel_choices => model
                 .talk
                 .as_ref()
                 .and_then(|t| t.choices.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            Kind::TalkNumber(i) => format!("{}", i + 1),
-            Kind::TalkOptions => model.talk.as_ref().map_or_else(String::new, |t| {
-                t.choices
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{}. {c}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }),
-            Kind::TalkHint => model
+            Kind::TalkNumber(i) if wheel && i < wheel_choices => format!("{}", i + 1),
+            Kind::TalkOptions if talk_visible && wheel_choices > WHEEL_CHOICES => {
+                model.talk.as_ref().map_or_else(String::new, |t| {
+                    t.choices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| format!("{}. {c}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            }
+            Kind::TalkHint if talk_visible => model
                 .talk
                 .as_ref()
                 .map_or_else(String::new, |t| t.hint.clone()),
-            Kind::MenuRow(i) => model
+            Kind::MenuRow(i) if menu_visible => model
                 .menu
                 .as_ref()
                 .and_then(|m| m.rows.get(i))
                 .map_or_else(String::new, |row| unmark(row)),
-            Kind::MenuPage => {
+            Kind::MenuPage if menu_visible => {
                 let total = menu_rows.len().saturating_sub(1);
                 if total <= MENU_PAGE {
                     String::new()
@@ -196,47 +206,47 @@ pub fn apply(
                     format!("rows {first} to {last} of {total}")
                 }
             }
-            Kind::PickerTitle => model
+            Kind::PickerTitle if picker_visible => model
                 .picker
                 .as_ref()
                 .map_or_else(String::new, |p| p.title.clone()),
-            Kind::PickerRow(i) => model
+            Kind::PickerRow(i) if picker_visible => model
                 .picker
                 .as_ref()
                 .and_then(|p| p.rows.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            Kind::PickerHint => model
+            Kind::PickerHint if picker_visible => model
                 .picker
                 .as_ref()
                 .map_or_else(String::new, |p| p.hint.clone()),
-            Kind::CreatorTitle => model
+            Kind::CreatorTitle if creator_visible => model
                 .creator
                 .as_ref()
                 .map_or_else(String::new, |c| c.title.clone()),
-            Kind::CreatorRow(i) => model
+            Kind::CreatorRow(i) if creator_visible => model
                 .creator
                 .as_ref()
                 .and_then(|c| c.rows.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            Kind::CreatorNote => model
+            Kind::CreatorNote if creator_visible => model
                 .creator
                 .as_ref()
                 .map_or_else(String::new, |c| c.note.clone()),
-            Kind::CreatorHint => model
+            Kind::CreatorHint if creator_visible => model
                 .creator
                 .as_ref()
                 .map_or_else(String::new, |c| c.hint.clone()),
-            Kind::DefeatTitle => model
+            Kind::DefeatTitle if defeat_visible => model
                 .defeat
                 .as_ref()
                 .map_or_else(String::new, |d| d.title.clone()),
-            Kind::DefeatLine => model
+            Kind::DefeatLine if defeat_visible => model
                 .defeat
                 .as_ref()
                 .map_or_else(String::new, |d| d.line.clone()),
-            Kind::DefeatHint => model
+            Kind::DefeatHint if defeat_visible => model
                 .defeat
                 .as_ref()
                 .map_or_else(String::new, |d| d.hint.clone()),

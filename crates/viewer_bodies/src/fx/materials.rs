@@ -1271,36 +1271,53 @@ pub fn step_decal_shells(
             fade *= fo.sample_at(shell.age, shell.duration).clamp(0.0, 2.0);
         }
         let c = shell.color0.sample_at(shell.age, shell.duration);
-        if let Some(mut mat) = decal_materials.get_mut(&shell.material) {
+        let next_uv = (shell.u_scroll != 0.0
+            || shell.v_scroll != 0.0
+            || shell.u_tile != 1.0
+            || shell.v_tile != 1.0)
+            .then(|| {
+                bevy::math::Affine2::from_scale_angle_translation(
+                    Vec2::new(shell.u_tile, shell.v_tile),
+                    0.0,
+                    Vec2::new(shell.u_scroll * shell.age, shell.v_scroll * shell.age),
+                )
+            });
+        let next_l1_uv = (shell.has_layer1
+            && (shell.l1_u_scroll != 0.0
+                || shell.l1_v_scroll != 0.0
+                || shell.l1_u_tile != 1.0
+                || shell.l1_v_tile != 1.0))
+            .then(|| {
+                Vec4::new(
+                    shell.l1_u_tile,
+                    shell.l1_v_tile,
+                    shell.l1_u_scroll * shell.age,
+                    shell.l1_v_scroll * shell.age,
+                )
+            });
+        let needs_update = decal_materials.get(&shell.material).is_some_and(|mat| {
+            let next_color = if mat.extension.is_additive != 0 {
+                let f = (c[3] * fade).clamp(0.0, 2.0);
+                Color::srgba(c[0] * f, c[1] * f, c[2] * f, 1.0)
+            } else {
+                Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0))
+            };
+            mat.base.base_color != next_color
+                || next_uv.is_some_and(|uv| mat.base.uv_transform != uv)
+                || next_l1_uv.is_some_and(|uv| mat.extension.layer1_uv_scale_offset != uv)
+        });
+        if needs_update && let Some(mut mat) = decal_materials.get_mut(&shell.material) {
             if mat.extension.is_additive != 0 {
                 let f = (c[3] * fade).clamp(0.0, 2.0);
                 mat.base.base_color = Color::srgba(c[0] * f, c[1] * f, c[2] * f, 1.0);
             } else {
                 mat.base.base_color = Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0));
             }
-            if shell.u_scroll != 0.0
-                || shell.v_scroll != 0.0
-                || shell.u_tile != 1.0
-                || shell.v_tile != 1.0
-            {
-                mat.base.uv_transform = bevy::math::Affine2::from_scale_angle_translation(
-                    Vec2::new(shell.u_tile, shell.v_tile),
-                    0.0,
-                    Vec2::new(shell.u_scroll * shell.age, shell.v_scroll * shell.age),
-                );
+            if let Some(uv) = next_uv {
+                mat.base.uv_transform = uv;
             }
-            if shell.has_layer1
-                && (shell.l1_u_scroll != 0.0
-                    || shell.l1_v_scroll != 0.0
-                    || shell.l1_u_tile != 1.0
-                    || shell.l1_v_tile != 1.0)
-            {
-                mat.extension.layer1_uv_scale_offset = Vec4::new(
-                    shell.l1_u_tile,
-                    shell.l1_v_tile,
-                    shell.l1_u_scroll * shell.age,
-                    shell.l1_v_scroll * shell.age,
-                );
+            if let Some(uv) = next_l1_uv {
+                mat.extension.layer1_uv_scale_offset = uv;
             }
         }
     }
@@ -1409,7 +1426,20 @@ pub fn step_projector_fresnel(
                         .inverse(),
                 )
             });
-        if let Some(mut mat) = decal_materials.get_mut(&f.material) {
+        let needs_update = decal_materials.get(&f.material).is_some_and(|mat| {
+            let ext = &mat.extension;
+            (ext.fresnel_edge - edge0).abs() > 1e-4
+                || (ext.fresnel_facing - face0).abs() > 1e-4
+                || (ext.intensity - int0).abs() > 1e-4
+                || ext.angle0 != a0
+                || (ext.fresnel1.x - edge1).abs() > 1e-4
+                || (ext.fresnel1.y - face1).abs() > 1e-4
+                || (ext.layer1_intensity - int1).abs() > 1e-4
+                || ext.angle1 != a1
+                || col1.is_some_and(|c1| ext.layer1_color != c1)
+                || live_world_to_proj.is_some_and(|w2p| ext.world_to_proj != w2p)
+        });
+        if needs_update && let Some(mut mat) = decal_materials.get_mut(&f.material) {
             mat.extension.fresnel_edge = edge0;
             mat.extension.fresnel_facing = face0;
             mat.extension.intensity = int0;

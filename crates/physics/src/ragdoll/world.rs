@@ -716,6 +716,15 @@ impl World {
 
     /// Runs the world on by `seconds`, in fixed steps.
     pub fn step(&mut self, seconds: f32) {
+        let any_awake = self
+            .ragdolls
+            .iter()
+            .flatten()
+            .any(|ragdoll| !asleep(&self.physics.bodies, ragdoll));
+        if !any_awake {
+            self.behind = 0.0;
+            return;
+        }
         self.behind = (self.behind + seconds.max(0.0)).min(STEP * MAX_STEPS as f32);
         while self.behind >= STEP {
             self.behind -= STEP;

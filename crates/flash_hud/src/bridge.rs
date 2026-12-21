@@ -118,8 +118,13 @@ pub const FORWARDED: &[&str] = &[
 
 impl Bridge {
     pub(crate) fn answer(&mut self, name: &str, args: &[Value]) -> Value {
-        let count = self.calls.entry(name.to_string()).or_default();
-        *count += 1;
+        let count = if let Some(c) = self.calls.get_mut(name) {
+            *c += 1;
+            *c
+        } else {
+            self.calls.insert(name.to_string(), 1);
+            1
+        };
         if matches!(
             name,
             "cmdDragIconBegin" | "cmdDragIconBeginWithAdditionalID" | "cmdDragCrewSkillBegin"
@@ -136,11 +141,17 @@ impl Bridge {
         // `OPENHERO_FLASH_CALLS=<text>`: each HUD call whose name holds the
         // text, with its arguments and the answer, the first few times it
         // comes (an empty text logs every call).
-        let traced = *count <= 3
-            && std::env::var("OPENHERO_FLASH_CALLS").is_ok_and(|want| {
-                name.to_ascii_lowercase()
-                    .contains(&want.to_ascii_lowercase())
-            });
+        static FLASH_CALLS_FILTER: std::sync::OnceLock<Option<String>> =
+            std::sync::OnceLock::new();
+        let traced = count <= 3
+            && FLASH_CALLS_FILTER
+                .get_or_init(|| {
+                    std::env::var("OPENHERO_FLASH_CALLS")
+                        .ok()
+                        .map(|s| s.to_ascii_lowercase())
+                })
+                .as_deref()
+                .is_some_and(|want| name.to_ascii_lowercase().contains(want));
         let answer = self.answer_call(name, args);
         if traced {
             eprintln!("flash call: {name} {args:?} -> {answer:?}");

@@ -852,8 +852,15 @@ pub mod resolve_bar {
 }
 
 impl World {
+    fn unit_has_auras(&self, who: EntityId) -> bool {
+        self.unit(who).is_none_or(|u| u.has_active_auras)
+    }
+
     /// The sum of a stat over every aura on `who`, per mille.
     pub fn aura_stat(&self, who: EntityId, stat: Stat) -> i32 {
+        if !self.unit_has_auras(who) {
+            return 0;
+        }
         self.auras
             .iter()
             .filter(|a| a.target == who && a.ends > self.now)
@@ -869,6 +876,9 @@ impl World {
 
     /// Whether an aura holds `who` in place.
     pub fn rooted(&self, who: EntityId) -> bool {
+        if !self.unit_has_auras(who) {
+            return false;
+        }
         self.auras
             .iter()
             .any(|a| a.target == who && a.def.root && a.ends > self.now)
@@ -876,6 +886,9 @@ impl World {
 
     /// Whether an aura silences `who`.
     pub fn silenced(&self, who: EntityId) -> bool {
+        if !self.unit_has_auras(who) {
+            return false;
+        }
         self.auras
             .iter()
             .any(|a| a.target == who && a.def.silence && a.ends > self.now)
@@ -883,6 +896,9 @@ impl World {
 
     /// The strongest slow an aura puts on `who`, in percent of its speed.
     pub fn aura_slow(&self, who: EntityId) -> Option<u32> {
+        if !self.unit_has_auras(who) {
+            return None;
+        }
         self.auras
             .iter()
             .filter(|a| a.target == who && a.ends > self.now)
@@ -892,7 +908,12 @@ impl World {
 
     /// The auras running on `who`.
     pub fn auras_on(&self, who: EntityId) -> impl Iterator<Item = &Aura> {
-        self.auras
+        let slice: &[Aura] = if self.unit_has_auras(who) {
+            &self.auras
+        } else {
+            &[]
+        };
+        slice
             .iter()
             .filter(move |a| a.target == who && a.ends > self.now)
     }
@@ -1105,6 +1126,9 @@ impl World {
                 1
             }
         };
+        if let Some(u) = self.unit_mut(on) {
+            u.has_active_auras = true;
+        }
         self.events.push(Event::AuraApplied {
             who: on,
             by,
@@ -1571,6 +1595,10 @@ impl World {
             }
         });
         for a in ended {
+            let still_has = self.auras.iter().any(|x| x.target == a.target);
+            if let Some(u) = self.unit_mut(a.target) {
+                u.has_active_auras = still_has;
+            }
             if a.health_added != 0
                 && let Some(u) = self.unit_mut(a.target)
             {
@@ -1862,5 +1890,64 @@ impl World {
             });
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod has_active_auras_tests {
+    use super::*;
+    use crate::{Unit, World};
+    use play::{AbilityId, EntityId};
+
+    #[test]
+    fn has_active_auras_flag_matches_linear_scan_across_lifecycle() {
+        let mut w = World::default();
+        let a = EntityId(1);
+        let b = EntityId(2);
+        w.units = vec![
+            Unit::new(a, 10_000, [0, 0, 0], false),
+            Unit::new(b, 10_000, [100, 0, 0], true),
+        ];
+
+        assert!(!w.unit(a).unwrap().has_active_auras);
+        assert!(!w.unit(b).unwrap().has_active_auras);
+        assert_eq!(w.aura_stat(a, Stat::Alacrity), 0);
+        assert!(!w.rooted(a));
+        assert!(!w.silenced(a));
+        assert_eq!(w.aura_slow(a), None);
+        assert_eq!(w.auras_on(a).count(), 0);
+
+        let mut def = AuraDef::new(AbilityId(42), 1_000);
+        def.stats = vec![(Stat::Alacrity, 150)];
+        def.root = true;
+        def.silence = true;
+        def.slow = Some(50);
+        w.apply_aura(b, a, &def);
+
+        assert!(w.unit(a).unwrap().has_active_auras);
+        assert!(!w.unit(b).unwrap().has_active_auras);
+        assert_eq!(w.aura_stat(a, Stat::Alacrity), 150);
+        assert!(w.rooted(a));
+        assert!(w.silenced(a));
+        assert_eq!(w.aura_slow(a), Some(50));
+        assert_eq!(w.auras_on(a).count(), 1);
+        assert_eq!(w.aura_stat(b, Stat::Alacrity), 0);
+
+        // Expire the aura and verify the flag clears and queries match.
+        w.now += 1_500;
+        w.expire_now();
+        assert!(!w.unit(a).unwrap().has_active_auras);
+        assert_eq!(w.aura_stat(a, Stat::Alacrity), 0);
+        assert!(!w.rooted(a));
+        assert!(!w.silenced(a));
+        assert_eq!(w.aura_slow(a), None);
+        assert_eq!(w.auras_on(a).count(), 0);
+
+        // Re-apply and scrub combat state; flag must clear again.
+        w.apply_aura(b, a, &def);
+        assert!(w.unit(a).unwrap().has_active_auras);
+        w.scrub_unit_combat_state(a, true);
+        assert!(!w.unit(a).unwrap().has_active_auras);
+        assert_eq!(w.auras_on(a).count(), 0);
     }
 }

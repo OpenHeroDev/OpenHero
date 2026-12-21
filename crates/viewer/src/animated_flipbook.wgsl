@@ -8,6 +8,14 @@
     mesh_functions,
     view_transformations::position_world_to_clip,
 }
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#import bevy_pbr::{
+    prepass_utils::prepass_depth,
+    view_transformations::depth_ndc_to_view_z,
+}
+#endif
+#endif
 
 const BLOOM_SHARE: f32 = 10.0;
 
@@ -159,11 +167,23 @@ fn fragment(in: Varyings) -> FragmentOutput {
     }
 
     rgb = rgb * fb.flat_colour.rgb * fb.tint_color.rgb * material.base_color.rgb;
-    let alpha = clamp(
+    var alpha = clamp(
         min(sampled.a * fb.tint_color.a, fb.bloom.z) * fb.flat_colour.a * material.base_color.a,
         0.0,
         1.0,
     );
+#ifdef DEPTH_PREPASS
+#ifndef PREPASS_PIPELINE
+#ifndef AFB_OPAQUE
+    let scene_ndc = prepass_depth(in.position, 0u);
+    if scene_ndc > 0.00001 {
+        let scene_z = depth_ndc_to_view_z(scene_ndc);
+        let frag_z = depth_ndc_to_view_z(in.position.z);
+        alpha = alpha * clamp((frag_z - scene_z) / 0.35, 0.0, 1.0);
+    }
+#endif
+#endif
+#endif
 
     let weight = fb.bloom.x + fb.bloom.y * BLOOM_SHARE;
     let linear_col = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;

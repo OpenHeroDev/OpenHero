@@ -1198,18 +1198,94 @@ pub(crate) fn load_terrain_image(
     terrain_image(install, path, srgb, unpack_normal).map(|img| images.add(img))
 }
 
-/// A terrain texture read, decoded and mipmapped, ready for `Assets`: the
-/// part of `load_terrain_image` a worker can do.
+/// Loads an alpha-cutout terrain/grass sprite sheet using CPU coverage-preserving
+/// mipmaps (`viewer::mips::chain(..., true)`) so grass cards do not thin out at
+/// a distance.
+pub(crate) fn load_terrain_cutout_image(
+    install: &tor_vfs::Install,
+    path: &str,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    terrain_image_inner(install, path, true, false, true).map(|img| images.add(img))
+}
+
+/// A terrain texture read, decoded/compressed and mipmapped, ready for
+/// `Assets`: the part of `load_terrain_image` a worker can do.
 pub(crate) fn terrain_image(
     install: &tor_vfs::Install,
     path: &str,
     srgb: bool,
     unpack_normal: bool,
 ) -> Option<Image> {
+    terrain_image_inner(install, path, srgb, unpack_normal, false)
+}
+
+fn terrain_image_inner(
+    install: &tor_vfs::Install,
+    path: &str,
+    srgb: bool,
+    unpack_normal: bool,
+    cutout_mips: bool,
+) -> Option<Image> {
     let bytes = install.read(path)?.ok()?;
+    let sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+        address_mode_u: bevy::image::ImageAddressMode::Repeat,
+        address_mode_v: bevy::image::ImageAddressMode::Repeat,
+        mag_filter: bevy::image::ImageFilterMode::Linear,
+        min_filter: bevy::image::ImageFilterMode::Linear,
+        mipmap_filter: bevy::image::ImageFilterMode::Linear,
+        anisotropy_clamp: viewer::capped_anisotropy(16),
+        ..default()
+    });
+    // Upload non-cutout diffuse maps and raw DXT5nm normal maps directly as
+    // GPU-compressed mip chains without CPU decompression.
+    if !unpack_normal
+        && !cutout_mips
+        && let Ok(gpu) = fmt_swtor::dds::read_gpu(&bytes, Some(512))
+    {
+        let mut img = viewer::dds::compressed_image(&gpu, !srgb);
+        img.sampler = sampler;
+        return Some(img);
+    }
     let mut decoded = fmt_swtor::dds::read_capped(&bytes, 512).ok()?;
     if unpack_normal {
         decoded = fmt_swtor::dds::unpacked_normal(&decoded);
+        let (data, levels) =
+            viewer::mips::chain_normal(decoded.width, decoded.height, &decoded.rgba);
+        let (final_data, format) = if decoded.width >= 4
+            && decoded.height >= 4
+            && decoded.width.is_multiple_of(4)
+            && decoded.height.is_multiple_of(4)
+        {
+            (
+                viewer::materials::encode_rgba_mips_to_bc5(
+                    decoded.width,
+                    decoded.height,
+                    levels,
+                    &data,
+                ),
+                bevy::render::render_resource::TextureFormat::Bc5RgUnorm,
+            )
+        } else {
+            (
+                data,
+                bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+            )
+        };
+        let mut img = Image::new(
+            bevy::render::render_resource::Extent3d {
+                width: decoded.width,
+                height: decoded.height,
+                depth_or_array_layers: 1,
+            },
+            bevy::render::render_resource::TextureDimension::D2,
+            final_data,
+            format,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+        img.texture_descriptor.mip_level_count = levels;
+        img.sampler = sampler;
+        return Some(img);
     }
     let format = if srgb {
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb
@@ -1231,15 +1307,7 @@ pub(crate) fn terrain_image(
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = levels;
-    img.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
-        address_mode_u: bevy::image::ImageAddressMode::Repeat,
-        address_mode_v: bevy::image::ImageAddressMode::Repeat,
-        mag_filter: bevy::image::ImageFilterMode::Linear,
-        min_filter: bevy::image::ImageFilterMode::Linear,
-        mipmap_filter: bevy::image::ImageFilterMode::Linear,
-        anisotropy_clamp: viewer::capped_anisotropy(8),
-        ..default()
-    });
+    img.sampler = sampler;
     Some(img)
 }
 
@@ -1382,14 +1450,18 @@ pub(crate) fn finish_terrain_material(
     )
 }
 
-/// An area's terrain layers on the GPU: every palette material's diffuse in
-/// one array, and where each palette id sits in it with its tiling.
+/// An area's terrain layers on the GPU: every palette material's diffuse,
+/// gloss, and normal map in GPU-compressed texture arrays, and where each
+/// palette id sits with its tiling.
 pub(crate) struct TerrainLayers {
     pub(crate) array: Handle<Image>,
-    /// Each layer's gloss map, in the same order as `array`. A layer whose
-    /// material names no gloss map, or whose gloss map does not decode, is
-    /// black there, which gives it no specular highlight.
+    /// Each layer's gloss map, in the same order as `array`.
     pub(crate) gloss_array: Handle<Image>,
+    /// Each layer's normal map (`RotationMap1`), in the same order as `array`.
+    pub(crate) normal_array: Handle<Image>,
+    /// Bitmask packed into `TerrainSplatUniform.weights_size.w`:
+    /// bit 0 = has gloss, bit 1 = has normal, bit 2 = normal is raw DXT5nm BC3.
+    pub(crate) flags: u32,
     /// Palette id -> (array layer, repeats per metre).
     pub(crate) slot: std::collections::HashMap<u8, (i32, f32)>,
 }
@@ -1397,9 +1469,9 @@ pub(crate) struct TerrainLayers {
 /// The side every terrain layer texture is drawn at.
 pub(crate) const TERRAIN_LAYER_SIDE: u32 = 512;
 
-/// Reads an area's terrain palette (`area.dat` section 4) and decodes each
-/// material's diffuse into one mipmapped texture array. `None` when the
-/// area has no palette or none of its textures decode.
+/// Reads an area's terrain palette (`area.dat` section 4) and packs each
+/// material's diffuse, gloss, and normal maps into mipmapped texture arrays.
+/// `None` when the area has no palette or none of its textures decode.
 pub(crate) fn build_terrain_layers(
     install: &tor_vfs::Install,
     area_id: &str,
@@ -1408,11 +1480,13 @@ pub(crate) fn build_terrain_layers(
     terrain_layer_pixels(install, area_id).map(|p| finish_terrain_layers(p, images))
 }
 
-/// An area's terrain layers decoded into their two texture arrays, ready
+/// An area's terrain layers decoded/compressed into their texture arrays, ready
 /// for `Assets`: the part of `build_terrain_layers` a worker can do.
 pub(crate) struct TerrainLayerPixels {
     array: Image,
     gloss_array: Image,
+    normal_array: Image,
+    flags: u32,
     slot: std::collections::HashMap<u8, (i32, f32)>,
 }
 
@@ -1424,8 +1498,103 @@ pub(crate) fn finish_terrain_layers(
     TerrainLayers {
         array: images.add(pixels.array),
         gloss_array: images.add(pixels.gloss_array),
+        normal_array: images.add(pixels.normal_array),
+        flags: pixels.flags,
         slot: pixels.slot,
     }
+}
+
+/// Total byte size of `mip_count` compressed mip levels starting at `side x side`.
+fn bc_chain_bytes(format: fmt_swtor::dds::GpuFormat, side: u32, mip_count: u32) -> usize {
+    let mut total = 0usize;
+    let mut s = side.max(1);
+    for _ in 0..mip_count {
+        total += format.level_bytes(s, s);
+        s = (s / 2).max(1);
+    }
+    total
+}
+
+/// Builds a uniform flat DXT5nm BC3 mip chain (alpha = 128, green = 128 ->
+/// tangent normal (0, 0, 1)) for terrain layers that lack a normal map.
+fn flat_dxt5nm_bc3_chain(side: u32, mip_count: u32) -> Vec<u8> {
+    // Alpha block: endpoints 128, 128, all 3-bit indices 0.
+    // Color block: RGB565 0x0400 (r=0, g=32/63 ≈ 128, b=0), all 2-bit indices 0.
+    const FLAT_BLOCK: [u8; 16] = [
+        128, 128, 0, 0, 0, 0, 0, 0, 0x00, 0x04, 0x00, 0x04, 0, 0, 0, 0,
+    ];
+    let total = bc_chain_bytes(fmt_swtor::dds::GpuFormat::Bc3, side, mip_count);
+    let mut out = Vec::with_capacity(total);
+    for _ in 0..(total / 16) {
+        out.extend_from_slice(&FLAT_BLOCK);
+    }
+    out
+}
+
+/// Tries to pack a list of optional `GpuTexture` layers into a single
+/// GPU-compressed `D2Array` when every present layer shares one `Bc1`/`Bc3`
+/// format and exact `side x side` dimensions.
+fn try_pack_compressed_array(
+    side: u32,
+    srgb: bool,
+    layers: &[Option<fmt_swtor::dds::GpuTexture>],
+    allow_bc1: bool,
+    missing_fill: impl Fn(fmt_swtor::dds::GpuFormat, u32, u32) -> Vec<u8>,
+) -> Option<(Image, fmt_swtor::dds::GpuFormat)> {
+    use bevy::render::render_resource::TextureFormat;
+    use fmt_swtor::dds::GpuFormat;
+    let mut common_fmt: Option<GpuFormat> = None;
+    let mut min_mips = u32::MAX;
+    for layer in layers.iter().flatten() {
+        if layer.width != side || layer.height != side {
+            return None;
+        }
+        let ok_fmt = match layer.format {
+            GpuFormat::Bc1 => allow_bc1,
+            GpuFormat::Bc3 => true,
+            _ => false,
+        };
+        if !ok_fmt {
+            return None;
+        }
+        if let Some(prev) = common_fmt {
+            if prev != layer.format {
+                return None;
+            }
+        } else {
+            common_fmt = Some(layer.format);
+        }
+        min_mips = min_mips.min(layer.mip_count);
+    }
+    let fmt = common_fmt?;
+    if min_mips == 0 || min_mips == u32::MAX {
+        return None;
+    }
+    let slice_bytes = bc_chain_bytes(fmt, side, min_mips);
+    let mut slices = Vec::with_capacity(layers.len());
+    let mut fill_cache: Option<Vec<u8>> = None;
+    for layer in layers {
+        if let Some(tex) = layer {
+            if tex.data.len() < slice_bytes {
+                return None;
+            }
+            slices.push(tex.data[..slice_bytes].to_vec());
+        } else {
+            let fill = fill_cache.get_or_insert_with(|| missing_fill(fmt, side, min_mips));
+            slices.push(fill.clone());
+        }
+    }
+    let tex_format = match (fmt, srgb) {
+        (GpuFormat::Bc1, true) => TextureFormat::Bc1RgbaUnormSrgb,
+        (GpuFormat::Bc1, false) => TextureFormat::Bc1RgbaUnorm,
+        (GpuFormat::Bc3, true) => TextureFormat::Bc3RgbaUnormSrgb,
+        (GpuFormat::Bc3, false) => TextureFormat::Bc3RgbaUnorm,
+        _ => return None,
+    };
+    Some((
+        viewer::terrain_splat::compressed_layer_array(side, min_mips, tex_format, &slices),
+        fmt,
+    ))
 }
 
 pub(crate) fn terrain_layer_pixels(
@@ -1434,9 +1603,14 @@ pub(crate) fn terrain_layer_pixels(
 ) -> Option<TerrainLayerPixels> {
     let palette = swtor_world::terrain::area_terrain_materials(install, area_id);
     let side = TERRAIN_LAYER_SIDE;
-    let mut layers: Vec<Vec<u8>> = Vec::new();
-    let mut raw_gloss: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut diffuse_bytes: Vec<std::borrow::Cow<'_, [u8]>> = Vec::new();
+    let mut diffuse_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
+    let mut gloss_bytes: Vec<Option<std::borrow::Cow<'_, [u8]>>> = Vec::new();
+    let mut gloss_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
+    let mut normal_bytes: Vec<Option<std::borrow::Cow<'_, [u8]>>> = Vec::new();
+    let mut normal_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
     let mut any_gloss = false;
+    let mut any_normal = false;
     let mut by_path: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
     let mut slot = std::collections::HashMap::new();
     for m in &palette {
@@ -1447,20 +1621,39 @@ pub(crate) fn terrain_layer_pixels(
             let Some(Ok(bytes)) = install.read(path) else {
                 continue;
             };
-            let Ok(d) = fmt_swtor::dds::read_capped(&bytes, side) else {
+            let d_gpu = fmt_swtor::dds::read_gpu(&bytes, Some(side)).ok();
+            // Validate that at least either GPU or CPU decode succeeds.
+            if d_gpu.is_none() && fmt_swtor::dds::size(&bytes).is_err() {
                 continue;
-            };
-            layers.push(resample_layer(&d, side));
-            let gloss = m
+            }
+            diffuse_gpu.push(d_gpu);
+            diffuse_bytes.push(bytes);
+
+            let g_raw = m
                 .gloss
                 .as_ref()
                 .and_then(|g| install.read(g))
-                .and_then(Result::ok)
-                .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
-                .map(|g| resample_layer(&g, side));
-            any_gloss |= gloss.is_some();
-            raw_gloss.push(gloss);
-            let i = (layers.len() - 1) as i32;
+                .and_then(Result::ok);
+            let g_gpu = g_raw
+                .as_deref()
+                .and_then(|b| fmt_swtor::dds::read_gpu(b, Some(side)).ok());
+            any_gloss |= g_raw.is_some();
+            gloss_gpu.push(g_gpu);
+            gloss_bytes.push(g_raw);
+
+            let n_raw = m
+                .normal
+                .as_ref()
+                .and_then(|n| install.read(n))
+                .and_then(Result::ok);
+            let n_gpu = n_raw
+                .as_deref()
+                .and_then(|b| fmt_swtor::dds::read_gpu(b, Some(side)).ok());
+            any_normal |= n_raw.is_some();
+            normal_gpu.push(n_gpu);
+            normal_bytes.push(n_raw);
+
+            let i = (diffuse_bytes.len() - 1) as i32;
             by_path.insert(path.clone(), i);
             i
         };
@@ -1471,43 +1664,176 @@ pub(crate) fn terrain_layer_pixels(
             slot.insert(id, (index, scale));
         }
     }
-    if layers.is_empty() {
+    if diffuse_bytes.is_empty() {
         return None;
     }
+    let layer_count = diffuse_bytes.len();
     info!(
-        "terrain: {} palette entries, {} layer textures",
+        "terrain: {} palette entries, {} layer textures (gloss={}, normal={})",
         palette.len(),
-        layers.len()
+        layer_count,
+        any_gloss,
+        any_normal,
     );
-    let array = viewer::terrain_splat::layer_array(side, &layers, true);
-    // Gloss maps hold data, not colour, so they are read without the sRGB curve.
-    let gloss_array = if any_gloss {
-        let gloss_layers: Vec<Vec<u8>> = raw_gloss
-            .into_iter()
-            .map(|g| g.unwrap_or_else(|| vec![0u8; (side * side * 4) as usize]))
-            .collect();
-        viewer::terrain_splat::layer_array(side, &gloss_layers, false)
+
+    // Pack diffuse directly as GPU-compressed BC1/BC3 D2Array when all layers
+    // match; fall back to CPU bilinear/box resampling only on mismatch.
+    let array = if let Some((img, _)) =
+        try_pack_compressed_array(side, true, &diffuse_gpu, true, |fmt, s, mips| {
+            vec![0u8; bc_chain_bytes(fmt, s, mips)]
+        })
+        && diffuse_gpu.iter().all(Option::is_some)
+    {
+        img
     } else {
-        viewer::terrain_splat::empty_layer_array(layers.len() as u32, false)
+        let mut rgba_layers = Vec::with_capacity(layer_count);
+        for bytes in &diffuse_bytes {
+            let rgba = fmt_swtor::dds::read_capped(bytes, side)
+                .map(|d| resample_layer(&d, side))
+                .unwrap_or_else(|_| vec![128u8; (side * side * 4) as usize]);
+            rgba_layers.push(rgba);
+        }
+        viewer::terrain_splat::layer_array(side, &rgba_layers, true)
     };
+
+    let mut flags = 0u32;
+    // Gloss maps hold linear data (not sRGB). Pack as BC1/BC3 D2Array when
+    // possible; fall back to CPU RGBA8 only on format/size mismatch.
+    let gloss_array = if any_gloss {
+        flags |= 1;
+        if let Some((img, _)) =
+            try_pack_compressed_array(side, false, &gloss_gpu, true, |fmt, s, mips| {
+                vec![0u8; bc_chain_bytes(fmt, s, mips)]
+            })
+        {
+            img
+        } else {
+            let gloss_layers: Vec<Vec<u8>> = gloss_bytes
+                .iter()
+                .map(|raw| {
+                    raw.as_deref()
+                        .and_then(|b| fmt_swtor::dds::read_capped(b, side).ok())
+                        .map(|g| resample_layer(&g, side))
+                        .unwrap_or_else(|| vec![0u8; (side * side * 4) as usize])
+                })
+                .collect();
+            viewer::terrain_splat::layer_array(side, &gloss_layers, false)
+        }
+    } else {
+        viewer::terrain_splat::empty_layer_array(layer_count as u32, false)
+    };
+
+    // Normal maps (`RotationMap1`): pack natively as BC3 (DXT5nm) D2Array when
+    // every present layer is 512x512 BC3, otherwise unpack + bilinear/box
+    // resample + renormalized normal mipmaps into BC5RgUnorm D2Array.
+    let normal_array = if any_normal {
+        flags |= 2;
+        if let Some((img, _)) =
+            try_pack_compressed_array(side, false, &normal_gpu, false, |_, s, mips| {
+                flat_dxt5nm_bc3_chain(s, mips)
+            })
+        {
+            flags |= 4; // normal_is_dxt5nm
+            img
+        } else {
+            let flat = [128u8, 128, 255, 255].repeat((side * side) as usize);
+            let normal_layers: Vec<Vec<u8>> = normal_bytes
+                .iter()
+                .map(|raw| {
+                    raw.as_deref()
+                        .and_then(|b| fmt_swtor::dds::read_capped(b, side).ok())
+                        .map(|n| {
+                            let unpacked = fmt_swtor::dds::unpacked_normal(&n);
+                            resample_layer(&unpacked, side)
+                        })
+                        .unwrap_or_else(|| flat.clone())
+                })
+                .collect();
+            viewer::terrain_splat::bc5_normal_layer_array(side, &normal_layers)
+        }
+    } else {
+        viewer::terrain_splat::empty_layer_array(layer_count as u32, false)
+    };
+
     Some(TerrainLayerPixels {
         array,
         gloss_array,
+        normal_array,
+        flags,
         slot,
     })
 }
 
-/// Resamples a decoded texture to `side` by `side` texels (nearest), so
-/// every layer of a terrain array is the same size.
+/// Resamples a decoded texture to `side` by `side` texels using box filtering
+/// when downsampling and wrapping bilinear interpolation otherwise, so every
+/// layer of a terrain array is the same size without nearest-neighbor aliasing.
 fn resample_layer(d: &fmt_swtor::dds::Decoded, side: u32) -> Vec<u8> {
-    let mut rgba = vec![0u8; (side * side * 4) as usize];
-    for y in 0..side {
-        for x in 0..side {
-            let sx = (x * d.width / side).min(d.width - 1);
-            let sy = (y * d.height / side).min(d.height - 1);
-            let s = ((sy * d.width + sx) * 4) as usize;
-            let o = ((y * side + x) * 4) as usize;
-            rgba[o..o + 4].copy_from_slice(&d.rgba[s..s + 4]);
+    if d.width == side && d.height == side {
+        return d.rgba.clone();
+    }
+    let sw = d.width.max(1) as usize;
+    let sh = d.height.max(1) as usize;
+    let dw = side.max(1) as usize;
+    let mut rgba = vec![0u8; dw * dw * 4];
+    if sw > dw && sh > dw {
+        // Box filter over each destination texel's source footprint.
+        for y in 0..dw {
+            let y0 = y * sh / dw;
+            let y1 = ((y + 1) * sh / dw).max(y0 + 1).min(sh);
+            for x in 0..dw {
+                let x0 = x * sw / dw;
+                let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let s = (sy * sw + sx) * 4;
+                        for c in 0..4 {
+                            sum[c] += u32::from(d.rgba[s + c]);
+                        }
+                        count += 1;
+                    }
+                }
+                let o = (y * dw + x) * 4;
+                let half = count / 2;
+                for c in 0..4 {
+                    rgba[o + c] = ((sum[c] + half) / count) as u8;
+                }
+            }
+        }
+        return rgba;
+    }
+    // Wrapping bilinear interpolation (terrain layers tile seamlessly).
+    let scale_x = sw as f32 / dw as f32;
+    let scale_y = sh as f32 / dw as f32;
+    for y in 0..dw {
+        let fy = (y as f32 + 0.5) * scale_y - 0.5;
+        let y0 = fy.floor();
+        let ty = fy - y0;
+        let sy0 = (y0 as isize).rem_euclid(sh as isize) as usize;
+        let sy1 = (sy0 + 1) % sh;
+        for x in 0..dw {
+            let fx = (x as f32 + 0.5) * scale_x - 0.5;
+            let x0 = fx.floor();
+            let tx = fx - x0;
+            let sx0 = (x0 as isize).rem_euclid(sw as isize) as usize;
+            let sx1 = (sx0 + 1) % sw;
+            let p00 = (sy0 * sw + sx0) * 4;
+            let p10 = (sy0 * sw + sx1) * 4;
+            let p01 = (sy1 * sw + sx0) * 4;
+            let p11 = (sy1 * sw + sx1) * 4;
+            let w00 = (1.0 - tx) * (1.0 - ty);
+            let w10 = tx * (1.0 - ty);
+            let w01 = (1.0 - tx) * ty;
+            let w11 = tx * ty;
+            let o = (y * dw + x) * 4;
+            for c in 0..4 {
+                let v = f32::from(d.rgba[p00 + c]) * w00
+                    + f32::from(d.rgba[p10 + c]) * w10
+                    + f32::from(d.rgba[p01 + c]) * w01
+                    + f32::from(d.rgba[p11 + c]) * w11;
+                rgba[o + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
     rgba
@@ -1621,7 +1947,7 @@ pub(crate) fn terrain_splat_material(
             f.weight_width() as f32,
             f.weight_depth() as f32,
             slots as f32,
-            0.0,
+            layers.flags as f32,
         ),
     };
     for k in 0..slots {
@@ -1638,9 +1964,10 @@ pub(crate) fn terrain_splat_material(
         extension: viewer::bindless::Bindless(TerrainSplatExt {
             uniform,
             layers: layers.array.clone(),
-            gloss_layers: layers.gloss_array.clone(),
             weights,
             ramp_texture: room_handle.ramp,
+            gloss_layers: layers.gloss_array.clone(),
+            normal_layers: layers.normal_array.clone(),
             local_lights: global_ramp.local_lights.clone(),
             gobo_atlas_texture: global_ramp.gobo_atlas.clone(),
             falloff_ramp_texture: global_ramp.falloff_ramp_atlas.clone(),
@@ -4329,7 +4656,7 @@ fn spawn_area_ground(
                 room_ramps.outdoor.clone(),
                 materials,
                 images,
-                |path, images| load_terrain_image(&install, path, true, false, images),
+                |path, images| load_terrain_cutout_image(&install, path, images),
                 &grass_graphics,
             )
         {
@@ -7911,8 +8238,8 @@ mod m4_tests {
                 assert!(
                     app.world()
                         .get::<bevy::camera::visibility::DynamicSkinnedMeshBounds>(piece)
-                        .is_some(),
-                    "piece missing DynamicSkinnedMeshBounds"
+                        .is_none(),
+                    "piece should not carry per-piece DynamicSkinnedMeshBounds (shared SkinnedBody Aabb is used)"
                 );
             }
         }

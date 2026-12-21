@@ -55,19 +55,24 @@ impl StagedUploads {
 /// `OPENHERO_UPLOAD_STAGING=0` hands everything to the renderer at once, as
 /// before.
 fn enabled() -> bool {
-    !viewer::run_env::var("OPENHERO_UPLOAD_STAGING").is_ok_and(|v| v.trim() == "0")
+    static VAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| {
+        !viewer::run_env::var("OPENHERO_UPLOAD_STAGING").is_ok_and(|v| v.trim() == "0")
+    })
 }
 
 /// Mesh bytes handed back a frame (`OPENHERO_UPLOAD_MB`, default 24 MB).
 fn byte_budget() -> usize {
-    megabytes("OPENHERO_UPLOAD_MB", 24)
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| megabytes("OPENHERO_UPLOAD_MB", 24))
 }
 
 /// Image bytes handed back a frame (`OPENHERO_UPLOAD_IMAGE_MB`, default
 /// 8 MB): an image costs the render world more a byte than a mesh (24 MB of
 /// them took 170 ms in one frame).
 fn image_budget() -> usize {
-    megabytes("OPENHERO_UPLOAD_IMAGE_MB", 8)
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| megabytes("OPENHERO_UPLOAD_IMAGE_MB", 8))
 }
 
 fn megabytes(var: &str, default: usize) -> usize {
@@ -83,11 +88,14 @@ fn megabytes(var: &str, default: usize) -> usize {
 /// Meshes handed back a frame (`OPENHERO_UPLOAD_MESHES`, default 300): the
 /// render world's mesh allocation costs per mesh as well as per byte.
 fn mesh_budget() -> usize {
-    viewer::run_env::var("OPENHERO_UPLOAD_MESHES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(300)
-        .max(1)
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| {
+        viewer::run_env::var("OPENHERO_UPLOAD_MESHES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(300)
+            .max(1)
+    })
 }
 
 fn mesh_bytes(mesh: &Mesh) -> usize {

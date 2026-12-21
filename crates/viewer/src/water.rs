@@ -7,6 +7,8 @@
 //! room's environment map, the sun glint and the shallow-to-deep colour.
 //! `docs/WATER-SPEC.md` describes the math.
 
+use std::collections::HashMap;
+
 use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -17,6 +19,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 use swtor_world::water::WaterShading;
 
+use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterMaterialExt>;
@@ -105,6 +108,9 @@ pub struct WaterMaterialExt {
     #[texture(107)]
     #[sampler(108)]
     pub depth_map: Handle<Image>,
+    /// Unified SWTOR local-light list for `SWTOR_LIGHT_FLAG_DO_WATER` specular.
+    #[texture(109, filterable = false)]
+    pub local_lights: Handle<Image>,
 }
 
 impl From<&WaterMaterialExt> for WaterMaterialUniform {
@@ -150,14 +156,58 @@ struct WaterDefaults {
     white_depth: Handle<Image>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct WaterCacheKey {
+    base: AssetId<StandardMaterial>,
+    ramp: AssetId<Image>,
+    rot1: AssetId<Image>,
+    rot2: AssetId<Image>,
+    depth: AssetId<Image>,
+    uniform_bits: [u32; 40],
+}
+
+fn water_uniform_bits(u: &WaterMaterialUniform) -> [u32; 40] {
+    let mut out = [0u32; 40];
+    let vecs = [
+        u.shallow_color,
+        u.deep_color,
+        u.gloss_color,
+        u.nm_turn,
+        u.nm_velocity,
+        u.params,
+        u.params2,
+        u.params3,
+        u.alpha1,
+        u.alpha2,
+    ];
+    for (vi, v) in vecs.iter().enumerate() {
+        let a = v.to_array();
+        for ci in 0..4 {
+            out[vi * 4 + ci] = a[ci].to_bits();
+        }
+    }
+    out
+}
+
+#[derive(Resource, Default)]
+struct UpgradedWater(HashMap<WaterCacheKey, Handle<WaterMaterial>>);
+
+impl crate::upgrades::ForgetMaterials for UpgradedWater {
+    fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
+        self.0.retain(|k, _| !gone.contains(&k.base));
+    }
+}
+
 pub struct WaterPlugin;
 
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "water.wgsl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+            .init_resource::<UpgradedWater>()
             .add_systems(Startup, make_water_defaults)
-            .add_systems(PostUpdate, upgrade_water_materials);
+            .add_systems(PostUpdate, upgrade_water_materials)
+            .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedWater>);
     }
 }
 
@@ -232,33 +282,54 @@ fn upgrade_water_materials(
     >,
     standard: Res<Assets<StandardMaterial>>,
     mut waters: ResMut<Assets<WaterMaterial>>,
+    mut cache: ResMut<UpgradedWater>,
     ramp: Res<SwtorRampTexture>,
+    local_lights: Res<SwtorLocalLightsResource>,
     defaults: Option<Res<WaterDefaults>>,
 ) {
     let Some(defaults) = defaults else {
         return;
     };
     for (entity, mat, water, room_light) in &query {
-        let Some(base) = standard.get(mat.0.id()) else {
-            continue;
-        };
+        let id = mat.0.id();
         let ramp_handle = room_light
             .map(|r| r.0.ramp.clone())
             .unwrap_or_else(|| ramp.handle.clone());
         let [map_1, map_2] = water.rotation_maps.clone();
-        let handle = waters.add(WaterMaterial {
-            base: base.clone(),
-            extension: WaterMaterialExt {
-                uniform: WaterMaterialUniform::from_shading(&water.shading),
-                ramp_texture: ramp_handle,
-                rotation_map_1: map_1.unwrap_or_else(|| defaults.flat_normal.clone()),
-                rotation_map_2: map_2.unwrap_or_else(|| defaults.flat_normal.clone()),
-                depth_map: water
-                    .depth_map
-                    .clone()
-                    .unwrap_or_else(|| defaults.white_depth.clone()),
-            },
-        });
+        let rot1 = map_1.unwrap_or_else(|| defaults.flat_normal.clone());
+        let rot2 = map_2.unwrap_or_else(|| defaults.flat_normal.clone());
+        let depth = water
+            .depth_map
+            .clone()
+            .unwrap_or_else(|| defaults.white_depth.clone());
+        let uniform = WaterMaterialUniform::from_shading(&water.shading);
+        let key = WaterCacheKey {
+            base: id,
+            ramp: ramp_handle.id(),
+            rot1: rot1.id(),
+            rot2: rot2.id(),
+            depth: depth.id(),
+            uniform_bits: water_uniform_bits(&uniform),
+        };
+        let handle = if let Some(cached) = cache.0.get(&key) {
+            cached.clone()
+        } else if let Some(base) = standard.get(id) {
+            let h = waters.add(WaterMaterial {
+                base: base.clone(),
+                extension: WaterMaterialExt {
+                    uniform,
+                    ramp_texture: ramp_handle,
+                    rotation_map_1: rot1,
+                    rotation_map_2: rot2,
+                    depth_map: depth,
+                    local_lights: local_lights.lights.clone(),
+                },
+            });
+            cache.0.insert(key, h.clone());
+            h
+        } else {
+            continue;
+        };
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()

@@ -1208,6 +1208,7 @@ fn weapon_assets_with_model(
     // `OPENHERO_WEAPON_TURN` / `OPENHERO_GUN_TURN` ("x y z" degrees, applied
     // in that order) give melee and ranged weapons a turn, for checking a
     // grip against the game.
+    let shader = library.character_shader(&material);
     let turn = weapon_turn_for_slot(slot);
     let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(model)
         .into_iter()
@@ -1218,7 +1219,7 @@ fn weapon_assets_with_model(
             used_bones: Vec::new(),
             material: material.clone(),
             is_eye: false,
-            shader: None,
+            shader: shader.clone(),
             transform: Transform::from_rotation(turn),
         })
         .collect();
@@ -2220,6 +2221,10 @@ fn attach_outfit_inner(
         snap_cloth_only: false,
         cloth_skipped_secs: 0.0,
         scratch: viewer::model::PoseScratch::default(),
+        posed_once: false,
+        shadow_culled: false,
+        last_reported_weapon: None,
+        last_aabb: None,
     });
 }
 
@@ -3161,6 +3166,7 @@ pub fn dress_area_npc_prepared(
                         })
                         .clone()
                 });
+            let shader = library.character_shader(&material);
             let mut pieces = Vec::with_capacity(prep_part.pieces.len());
             for piece in prep_part.pieces {
                 if let PreparedPiece::Weapon {
@@ -3176,7 +3182,7 @@ pub fn dress_area_npc_prepared(
                         used_bones: Vec::new(),
                         material: material.clone(),
                         is_eye: false,
-                        shader: None,
+                        shader: shader.clone(),
                         transform,
                     });
                 }
@@ -5047,6 +5053,15 @@ pub struct SkinnedBody {
     pub snap_cloth_only: bool,
     /// Reusable per-body pose evaluation scratch buffers.
     pub scratch: viewer::model::PoseScratch,
+    /// True once this body has been posed at least once so off-screen frustum
+    /// culling can take over without a capped global `HashSet`.
+    pub posed_once: bool,
+    /// Hysteresis state for distant NPC shadow-caster culling (52 m / 58 m).
+    pub shadow_culled: bool,
+    /// Last weapon reported to `driven::set_body_weapon` for this body.
+    pub last_reported_weapon: Option<swtor_world::clipset::Weapon>,
+    /// Last shared `Aabb` written to this body's skinned pieces.
+    pub last_aabb: Option<bevy::camera::primitives::Aabb>,
 }
 
 impl SkinnedBody {
@@ -5117,17 +5132,15 @@ pub fn bind_skins(
             added
         };
         for piece in &body.pieces {
-            // The culling box is worked out each frame from where the joints
-            // are, not left where the piece was placed: a body a clip moves
-            // (a cutscene's actor walking to a mark, a close-up of one who
-            // turned) was culled while in plain view.
-            commands.entity(*piece).insert((
+            // One shared `Aabb` per `SkinnedBody` is computed in
+            // `animate_skinned_bodies` from posed joint transforms instead of
+            // attaching `DynamicSkinnedMeshBounds` to every individual armor piece.
+            commands.entity(*piece).insert(
                 bevy::mesh::skinning::SkinnedMesh {
                     inverse_bindposes: handle.clone(),
                     joints: body.joints.clone(),
                 },
-                bevy::camera::visibility::DynamicSkinnedMeshBounds,
-            ));
+            );
         }
     }
 }
@@ -5162,9 +5175,22 @@ pub struct FaceLine {
 #[derive(Resource, Default)]
 pub struct SpeakerAliases(pub std::collections::HashMap<String, String>);
 
+/// FaceFX lines decoded asynchronously on `AsyncComputeTaskPool` ahead of
+/// upcoming conversation nodes, plus a persistent cache of body types that
+/// have no `.fxa` actor (droids, creatures).
+#[derive(Resource, Default)]
+pub struct PreloadedFaceLines {
+    pub lines: std::collections::HashMap<
+        (String, i64, String, bool),
+        Result<swtor_world::face::SpokenLine, String>,
+    >,
+    pub missing_fxa: std::collections::HashSet<String>,
+}
+
 /// Starts each conversation line's FaceFX face on the speaking body (either
 /// the NPC or the player's own dressed head) as the line is reached. Silent
 /// cinematic beats and droids without a FaceFX actor are skipped quietly.
+#[allow(clippy::too_many_arguments)]
 pub fn lip_sync(
     mut commands: Commands,
     mut game: ResMut<Game>,
@@ -5172,6 +5198,8 @@ pub fn lip_sync(
     area: Option<Res<AreaMaterials>>,
     aliases: Option<Res<SpeakerAliases>>,
     cutscene: Res<CutsceneState>,
+    mut preloaded: Option<ResMut<PreloadedFaceLines>>,
+    mut missing_fxa: Local<std::collections::HashSet<String>>,
     bodies: Query<(Entity, &SkinnedBody, Option<&Body>, &Visibility)>,
 ) {
     let g = &mut *game;
@@ -5273,12 +5301,12 @@ pub fn lip_sync(
         let label = body.spawner.clone().unwrap_or_else(|| "npc".to_string());
         (entity, body.body_type.clone(), label, false)
     };
-    // Droids and creatures without a FaceFX actor cannot lip-sync; skip
-    // quietly instead of logging a missing `.fxa` on every line.
-    if area
-        .install
-        .read(&fmt_swtor::facefx::actor_path(&body_type))
-        .is_none()
+    // Droids and creatures without a FaceFX actor cannot lip-sync; cache
+    // missing `.fxa` body types so we do not re-query `.tor` archives on every line.
+    if missing_fxa.contains(&body_type)
+        || preloaded
+            .as_ref()
+            .is_some_and(|p| p.missing_fxa.contains(&body_type))
     {
         return;
     }
@@ -5287,14 +5315,31 @@ pub fn lip_sync(
         Some(&said) => (fmt_swtor::cnv::GENERIC_LINES, said),
         None => (t.name.as_str(), node_id),
     };
-    match swtor_world::face::spoken_line_for(
-        &area.install,
-        conversation,
-        line_node,
-        &body_type,
-        &t.class,
-        female,
-    ) {
+    let key = (conversation.to_string(), line_node, body_type.clone(), female);
+    let result = if let Some(hit) = preloaded.as_mut().and_then(|p| p.lines.remove(&key)) {
+        hit
+    } else {
+        if area
+            .install
+            .read(&fmt_swtor::facefx::actor_path(&body_type))
+            .is_none()
+        {
+            missing_fxa.insert(body_type.clone());
+            if let Some(p) = preloaded.as_mut() {
+                p.missing_fxa.insert(body_type);
+            }
+            return;
+        }
+        swtor_world::face::spoken_line_for(
+            &area.install,
+            conversation,
+            line_node,
+            &body_type,
+            &t.class,
+            female,
+        )
+    };
+    match result {
         Ok(line) => {
             let said = format!("face: {label} says node {node_id} ({:.1} s)", line.length());
             println!("{said}");
@@ -5639,13 +5684,22 @@ pub fn finish_local_pose(
         local,
         ..Default::default()
     };
-    finish_local_pose_into(&compiled, skeleton, &mut scratch, aim, look_at, face_keys);
+    finish_local_pose_into(
+        &compiled,
+        skeleton,
+        &mut scratch,
+        aim,
+        look_at,
+        face_keys,
+        true,
+    );
     (scratch.places, scratch.world)
 }
 
 /// Applies FaceFX lip-sync keys, forward kinematics, spine aim, and head
 /// look-at in place using `scratch`, writing results into `scratch.places` and
-/// `scratch.world` with zero heap allocations once `scratch` is warmed.
+/// (when `needs_world` is true) `scratch.world` with zero heap allocations once
+/// `scratch` is warmed.
 pub fn finish_local_pose_into(
     compiled: &viewer::model::CompiledSkeleton,
     skeleton: &fmt_swtor::gr2::Model,
@@ -5653,6 +5707,7 @@ pub fn finish_local_pose_into(
     aim: f32,
     look_at: Option<(f32, f32)>,
     face_keys: Option<(&[fmt_swtor::facefx::SkeletonKey], f32)>,
+    needs_world: bool,
 ) {
     if let Some((keys, weight)) = face_keys {
         viewer::model::apply_face_local_weighted_into(compiled, &mut scratch.local, keys, weight);
@@ -5668,10 +5723,15 @@ pub fn finish_local_pose_into(
         head_look_transforms_compiled(compiled, &mut scratch.places, yaw, pitch);
         turned = true;
     }
-    if turned {
+    if turned && needs_world {
         viewer::blend::world_from_transforms_into(&scratch.places, &mut scratch.world);
     }
 }
+
+/// Marker inserted by [`attach_drivers`] on bodies that have no humanoid or
+/// creature combat clip set, so `attach_drivers` does not re-check them every frame.
+#[derive(Component)]
+pub struct NoDriver;
 
 /// Gives each humanoid, creature or droid body that fights (it carries a sim
 /// id) its animation driver. `OPENHERO_DRIVER=0` turns the driver off.
@@ -5679,7 +5739,10 @@ pub fn attach_drivers(
     mut commands: Commands,
     area: Option<Res<AreaMaterials>>,
     mut bank: ResMut<driven::ClipBank>,
-    bodies: Query<(Entity, &SkinnedBody, &Body), Without<driven::Driven>>,
+    bodies: Query<
+        (Entity, &SkinnedBody, &Body),
+        (Without<driven::Driven>, Without<NoDriver>),
+    >,
 ) {
     let Some(area) = area else {
         return;
@@ -5710,6 +5773,7 @@ pub fn attach_drivers(
                 &bank.folder_clips(&area.install, &body.set.folder),
             );
         if !humanoid && !creature {
+            commands.entity(entity).insert(NoDriver);
             continue;
         }
         let weapon = if creature {
@@ -5718,6 +5782,7 @@ pub fn attach_drivers(
             body.weapon.unwrap_or(swtor_world::clipset::Weapon::Unarmed)
         };
         let mut driver = driven::Driven::new(&mut bank, &area.install, &body.set, weapon, sim.0.0);
+        driven::set_body_weapon(sim.0, driver.driver.weapon);
         // `OPENHERO_SHOT_COMBAT=1` starts the player with the weapon drawn,
         // for stills of the combat stance with no foe about.
         static SHOT_COMBAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5797,11 +5862,12 @@ pub fn animate_skinned_bodies(
         Option<&mut driven::Driven>,
         Option<&NpcLocomotion>,
     )>,
-    piece_info: Query<
+    mut piece_info: Query<
         (
             Option<&ViewVisibility>,
             Has<bevy::light::NotShadowCaster>,
             Has<viewer::eye::EyeMesh>,
+            Option<&mut bevy::camera::primitives::Aabb>,
         ),
         Without<SkinnedBody>,
     >,
@@ -5815,22 +5881,22 @@ pub fn animate_skinned_bodies(
     (
         mut stats,
         mut actor_positions,
+        mut sim_entities,
         mut posed,
         mut posed_pool,
         mut shared_scratch,
         mut cloth_matrices,
         mut throttle_accum,
-        mut posed_once,
         mut pending,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
+        Local<std::collections::HashMap<EntityId, Entity>>,
         Local<Vec<PosedBody>>,
         Local<Vec<(Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>)>>,
         Local<viewer::model::PoseScratch>,
         Local<Vec<fmt_swtor::gr2::Mat4>>,
         Local<std::collections::HashMap<Entity, f32>>,
-        Local<std::collections::HashSet<Entity>>,
         Local<driven::Pending>,
     ),
 ) {
@@ -5855,14 +5921,18 @@ pub fn animate_skinned_bodies(
     clock.phase += time.delta_secs();
     // Snapshot visible actor world transforms once per frame for head look-at.
     actor_positions.clear();
+    sim_entities.clear();
     let mut player_entity: Option<Entity> = None;
     for (entity, _, sim, visibility, transform, _, _, _) in bodies.iter() {
         if matches!(*visibility, Visibility::Hidden) {
             continue;
         }
         actor_positions.insert(entity, transform.translation);
-        if sim.is_some_and(|b| b.0 == PLAYER) {
-            player_entity = Some(entity);
+        if let Some(b) = sim {
+            sim_entities.insert(b.0, entity);
+            if b.0 == PLAYER {
+                player_entity = Some(entity);
+            }
         }
     }
     let keys = face.as_deref().and_then(|face| {
@@ -5905,11 +5975,19 @@ pub fn animate_skinned_bodies(
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
         let dist_sq = player_pos.map(|origin| transform.translation.distance_squared(origin));
-        // Toggle NotShadowCaster on distant NPC pieces (> 55 m from player).
+        // Toggle NotShadowCaster on distant NPC pieces with a 52 m / 58 m
+        // hysteresis band to prevent shadow popping and archetype churn.
         if !player && let Some(d2) = dist_sq {
-            let far_shadow = !in_cutscene && d2 > 55.0 * 55.0;
+            if in_cutscene {
+                body.shadow_culled = false;
+            } else if !body.shadow_culled && d2 > 58.0 * 58.0 {
+                body.shadow_culled = true;
+            } else if body.shadow_culled && d2 < 52.0 * 52.0 {
+                body.shadow_culled = false;
+            }
+            let far_shadow = body.shadow_culled;
             for &piece in &body.pieces {
-                if let Ok((_, has_no_shadow, is_eye)) = piece_info.get(piece) {
+                if let Ok((_, has_no_shadow, is_eye, _)) = piece_info.get(piece) {
                     if is_eye {
                         continue;
                     }
@@ -5959,17 +6037,15 @@ pub fn animate_skinned_bodies(
                     && d.overlay.is_none()
             })
             && matches!((dist_sq, anim_dist_sq), (Some(d2), Some(limit_sq)) if d2 > limit_sq);
-        if posed_once.len() > 256 {
-            posed_once.clear();
-        }
-        let first_pose = posed_once.insert(entity);
+        let first_pose = !body.posed_once;
+        body.posed_once = true;
         let on_screen = if player || in_cutscene || speaker == Some(entity) || first_pose {
             true
         } else {
             let mut has_view_vis = false;
             let mut any_visible = false;
             for &piece in &body.pieces {
-                if let Ok((Some(vv), _, _)) = piece_info.get(piece) {
+                if let Ok((Some(vv), _, _, _)) = piece_info.get(piece) {
                     has_view_vis = true;
                     if vv.get() {
                         any_visible = true;
@@ -6035,7 +6111,7 @@ pub fn animate_skinned_bodies(
             0.0
         };
         body.aim += (aim - body.aim) * (1.0 - (-dt / 0.12).exp());
-        // Step cutscene head look-at toward the active target (or neutral).
+        // Step cutscene or gameplay head look-at toward the active target (or neutral).
         let look_entity = match body.look_at_target {
             Some(explicit) => explicit,
             None if in_cutscene => {
@@ -6047,6 +6123,17 @@ pub fn animate_skinned_bodies(
                     None
                 }
             }
+            None if player => game
+                .world
+                .unit(PLAYER)
+                .and_then(|u| u.target)
+                .and_then(|tid| sim_entities.get(&tid).copied())
+                .filter(|&target_ent| {
+                    target_ent != entity
+                        && actor_positions
+                            .get(&target_ent)
+                            .is_some_and(|p| p.distance_squared(transform.translation) <= 25.0 * 25.0)
+                }),
             None => None,
         };
         let (want_yaw, want_pitch) = look_entity
@@ -6097,8 +6184,11 @@ pub fn animate_skinned_bodies(
             d.activating = id
                 .and_then(|i| game.world.unit(i))
                 .is_some_and(|u| u.caster.activating.is_some());
-            if let Some(i) = id {
+            if let Some(i) = id
+                && body.last_reported_weapon != Some(d.driver.weapon)
+            {
                 driven::set_body_weapon(i, d.driver.weapon);
+                body.last_reported_weapon = Some(d.driver.weapon);
             }
             d.target_bearing = id
                 .and_then(|i| game.world.unit(i))
@@ -6400,7 +6490,8 @@ pub fn animate_skinned_bodies(
             // total elapsed `clock.phase` by a changing `length`.
             body.phase = (body.phase + dt / length) % 1.0;
         } else {
-            body.phase = (clock.phase / length) % 1.0;
+            let bucket_offset = (entity.index_u32() % 8) as f32 * 0.125;
+            body.phase = ((clock.phase / length) + bucket_offset) % 1.0;
         }
         // Step any active cutscene posture, outgoing crossfade, and gesture,
         // on the cutscene timeline's own clock.
@@ -6426,7 +6517,9 @@ pub fn animate_skinned_bodies(
             .filter(|_| speaks)
             .map(|(k, w)| (k.as_slice(), *w));
         let body = &mut *body;
-        let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving;
+        let needs_world = !body.cloth.is_empty();
+        let driving_active = driving && driven.as_deref().is_some_and(|d| d.has_active_layers());
+        let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving_active;
         if use_body_scratch {
             pose_blended_local_into(&set, &weights, body.phase, &mut body.scratch);
             // Every cutscene weight changes at a steady rate. It is eased
@@ -6576,7 +6669,7 @@ pub fn animate_skinned_bodies(
                     );
                 }
             }
-            if driving && let (Some(d), Some(install)) = (driven.as_deref_mut(), install) {
+            if driving_active && let (Some(d), Some(install)) = (driven.as_deref_mut(), install) {
                 d.apply(&mut body.scratch.local, &mut bank, install, &set);
             }
             // `OPENHERO_POSE_LOG=1` logs, for each conversation body,
@@ -6624,6 +6717,7 @@ pub fn animate_skinned_bodies(
                 body.aim,
                 look,
                 face_keys,
+                needs_world,
             );
             // An action can turn the actor a few degrees from its mark,
             // or nudge it a centimetre or two. Every joint is placed in
@@ -6638,10 +6732,12 @@ pub fn animate_skinned_bodies(
                     place.translation = spin * place.translation + shift;
                     place.rotation = spin * place.rotation;
                 }
-                viewer::blend::world_from_transforms_into(
-                    &body.scratch.places,
-                    &mut body.scratch.world,
-                );
+                if needs_world {
+                    viewer::blend::world_from_transforms_into(
+                        &body.scratch.places,
+                        &mut body.scratch.world,
+                    );
+                }
             }
             stats.own += 1;
         } else {
@@ -6650,11 +6746,12 @@ pub fn animate_skinned_bodies(
         let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) = if use_body_scratch {
             (&body.scratch.places, &body.scratch.world)
         } else {
+            let phase_quant = (body.phase * 60.0).round() as u32;
             let key = (
                 std::sync::Arc::as_ptr(&set) as usize,
                 speaks,
                 weights.map(f32::to_bits),
-                body.phase.to_bits(),
+                phase_quant,
                 body.aim.to_bits(),
             );
             let at = match posed
@@ -6663,6 +6760,10 @@ pub fn animate_skinned_bodies(
             {
                 Some(at) => {
                     stats.reused += 1;
+                    if needs_world && posed[at].6.is_empty() {
+                        let entry = &mut posed[at];
+                        viewer::blend::world_from_transforms_into(&entry.5, &mut entry.6);
+                    }
                     at
                 }
                 None => {
@@ -6675,12 +6776,15 @@ pub fn animate_skinned_bodies(
                         body.aim,
                         None,
                         face_keys,
+                        needs_world,
                     );
                     let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
                     places.clear();
                     places.extend_from_slice(&shared_scratch.places);
                     world.clear();
-                    world.extend_from_slice(&shared_scratch.world);
+                    if needs_world {
+                        world.extend_from_slice(&shared_scratch.world);
+                    }
                     posed.push((key.0, key.1, key.2, key.3, key.4, places, world));
                     posed.len() - 1
                 }
@@ -6689,12 +6793,39 @@ pub fn animate_skinned_bodies(
         };
         stats.pose_us += t_pose.elapsed().as_secs_f64() * 1e6;
         let t_write = std::time::Instant::now();
+        let mut min_p = Vec3::splat(f32::INFINITY);
+        let mut max_p = Vec3::splat(f32::NEG_INFINITY);
         for &(idx, joint) in &body.active_joints {
-            if let Some(place) = places_ref.get(idx)
-                && let Ok(mut transform) = transforms.get_mut(joint)
-                && !transform_approx_eq(&transform, place)
-            {
-                *transform = *place;
+            if let Some(place) = places_ref.get(idx) {
+                min_p = min_p.min(place.translation);
+                max_p = max_p.max(place.translation);
+                if let Ok(mut transform) = transforms.get_mut(joint)
+                    && !transform_approx_eq(&transform, place)
+                {
+                    *transform = *place;
+                }
+            }
+        }
+        if min_p.is_finite() && max_p.is_finite() {
+            let pad = Vec3::splat(0.45);
+            let next_aabb = bevy::camera::primitives::Aabb::from_min_max(min_p - pad, max_p + pad);
+            let aabb_changed = first_pose
+                || body.last_aabb.is_none_or(|prev| {
+                    (Vec3::from(prev.center) - Vec3::from(next_aabb.center)).length_squared()
+                        > 0.05 * 0.05
+                        || (Vec3::from(prev.half_extents) - Vec3::from(next_aabb.half_extents))
+                            .length_squared()
+                            > 0.05 * 0.05
+                });
+            if aabb_changed {
+                body.last_aabb = Some(next_aabb);
+                for &piece in &body.pieces {
+                    if let Ok((_, _, _, Some(mut aabb))) = piece_info.get_mut(piece) {
+                        *aabb = next_aabb;
+                    } else {
+                        commands.entity(piece).try_insert(next_aabb);
+                    }
+                }
             }
         }
         stats.joints += body.active_joints.len();
@@ -7582,12 +7713,10 @@ pub fn shows_a_block(joint: &str) -> bool {
         ))
 }
 
-/// Loads (and caches) a cutscene gesture `.jba` clip for a body's animation
-/// folder (`bfnnew`, `bmnnew`, `protocol`, ...).
-pub fn load_gesture_clip(
-    cache: &mut GestureCache,
+/// Decodes a cutscene gesture `.jba` clip without touching `GestureCache`, so
+/// background workers on `AsyncComputeTaskPool` can preload upcoming clips.
+pub fn decode_gesture_clip_off_thread(
     install: &tor_vfs::Install,
-    clip_names: &mut Option<String>,
     folder: &str,
     skeleton: &fmt_swtor::gr2::Model,
     action: &str,
@@ -7595,22 +7724,10 @@ pub fn load_gesture_clip(
     if folder.is_empty() || action.trim().is_empty() {
         return None;
     }
-    let key = (folder.to_string(), action.trim().to_ascii_lowercase());
-    if let Some(hit) = cache.clips.get(&key) {
-        return hit.clone();
-    }
-    // The run's one clip list ([`cached_clip_names`]): a caller with no list
-    // of its own (the dialogue idle's, every conversation) walked the archive
-    // index for one, ~0.7 s on the frame a scene opened.
-    let _ = clip_names;
     let names_list = cached_clip_names(install);
     let names_lower = cached_clip_names_lower(install);
 
     let candidates = swtor_world::cutscene::gesture_clip_candidates(action);
-    let mut loaded = None;
-    // The folder's own clip library holds clips the lists leave out, such
-    // as the dialogue idle `dl_idle`. Only an exact name is taken from it,
-    // so one gesture never stands in for another.
     let library = swtor_world::clips::body_folder(install, folder);
     let library_names = library
         .as_deref()
@@ -7656,10 +7773,31 @@ pub fn load_gesture_clip(
         }
         swap_placeable_rest(install, library.as_deref(), &mut clip, skeleton, &bone_map);
         if bone_map.iter().any(Option::is_some) {
-            loaded = Some((std::sync::Arc::new(clip), bone_map));
-            break;
+            return Some((std::sync::Arc::new(clip), bone_map));
         }
     }
+    None
+}
+
+/// Loads (and caches) a cutscene gesture `.jba` clip for a body's animation
+/// folder (`bfnnew`, `bmnnew`, `protocol`, ...).
+pub fn load_gesture_clip(
+    cache: &mut GestureCache,
+    install: &tor_vfs::Install,
+    clip_names: &mut Option<String>,
+    folder: &str,
+    skeleton: &fmt_swtor::gr2::Model,
+    action: &str,
+) -> Option<(std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>)> {
+    let _ = clip_names;
+    if folder.is_empty() || action.trim().is_empty() {
+        return None;
+    }
+    let key = (folder.to_string(), action.trim().to_ascii_lowercase());
+    if let Some(hit) = cache.clips.get(&key) {
+        return hit.clone();
+    }
+    let loaded = decode_gesture_clip_off_thread(install, folder, skeleton, action);
     cache.clips.insert(key, loaded.clone());
     loaded
 }
@@ -8648,6 +8786,7 @@ mod m3_tests {
             aim,
             look_at,
             Some((&face_keys, 0.75)),
+            true,
         );
         assert_eq!(scratch.places.len(), ref_places.len());
         for (a, b) in scratch.places.iter().zip(&ref_places) {
@@ -8750,6 +8889,7 @@ mod m3_tests {
             aim,
             look_at,
             Some((&face_keys, 0.75)),
+            true,
         );
 
         #[cfg(unix)]
@@ -8766,6 +8906,7 @@ mod m3_tests {
                     aim,
                     look_at,
                     Some((&face_keys, 0.75)),
+                    true,
                 );
             }
             let (allocs, reallocs) = scope.counts();
@@ -8807,11 +8948,27 @@ mod m3_tests {
             );
 
             pose_blended_local_into(&set, &weights, 0.0, &mut scratch);
-            finish_local_pose_into(&set.compiled, &set.skeleton, &mut scratch, 0.0, None, None);
+            finish_local_pose_into(
+                &set.compiled,
+                &set.skeleton,
+                &mut scratch,
+                0.0,
+                None,
+                None,
+                false,
+            );
             let places_a = scratch.places.clone();
 
             pose_blended_local_into(&set, &weights, 0.5, &mut scratch);
-            finish_local_pose_into(&set.compiled, &set.skeleton, &mut scratch, 0.0, None, None);
+            finish_local_pose_into(
+                &set.compiled,
+                &set.skeleton,
+                &mut scratch,
+                0.0,
+                None,
+                None,
+                false,
+            );
             let places_b = &scratch.places;
 
             let mut max_rot_deg = 0.0f32;
@@ -9424,6 +9581,10 @@ mod m1_tests {
                 snap_cloth_only: false,
                 cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
+                posed_once: false,
+                shadow_culled: false,
+                last_reported_weapon: None,
+                last_aabb: None,
             });
             piece
         };
@@ -9828,8 +9989,8 @@ mod m1_tests {
             assert!(
                 world_prep
                     .get::<bevy::camera::visibility::DynamicSkinnedMeshBounds>(ep)
-                    .is_some(),
-                "piece {idx} missing DynamicSkinnedMeshBounds"
+                    .is_none(),
+                "piece {idx} should use shared SkinnedBody Aabb rather than DynamicSkinnedMeshBounds"
             );
         }
         // Check that player head's Chest/RightCollar weights were remapped to Neck1 (6).
@@ -10976,6 +11137,10 @@ mod m1_tests {
                 snap_cloth_only: false,
                 cloth_skipped_secs: 0.0,
                 scratch: Default::default(),
+                posed_once: false,
+                shadow_culled: false,
+                last_reported_weapon: None,
+                last_aabb: None,
             });
             piece
         };
@@ -11334,5 +11499,130 @@ mod m1_tests {
 
         // Non-driven + DrawnForShow: holster_weapons owns it.
         assert!(holster_owns_body(false, false));
+    }
+
+    #[test]
+    fn off_screen_frustum_culling_stays_active_above_256_bodies() {
+        let skel = make_test_skeleton();
+        let set = make_test_animation_set(skel);
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<ClipClock>();
+        world.init_resource::<driven::ClipBank>();
+        world.init_resource::<driven::Asks>();
+        world.init_resource::<driven::PlayerLocked>();
+        world.init_resource::<Walk>();
+        world.init_resource::<driven::Bolts>();
+        world.init_resource::<driven::CombatSoundQueue>();
+
+        const COUNT: usize = 300;
+        let mut roots = Vec::with_capacity(COUNT);
+        let mut sample_joints = Vec::with_capacity(COUNT);
+        for _ in 0..COUNT {
+            let piece = world
+                .spawn((
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ViewVisibility::HIDDEN,
+                ))
+                .id();
+            let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
+                .map(|_| {
+                    world
+                        .spawn((
+                            Transform::IDENTITY,
+                            Visibility::Inherited,
+                            GlobalTransform::IDENTITY,
+                        ))
+                        .id()
+                })
+                .collect();
+            let root = world
+                .spawn((
+                    Transform::IDENTITY,
+                    GlobalTransform::IDENTITY,
+                    Visibility::Visible,
+                    SkinnedBody {
+                        set: set.clone(),
+                        joints: joints.clone(),
+                        active_joints: joints.iter().copied().enumerate().collect(),
+                        helper_joint: None,
+                        pieces: vec![piece],
+                        speaks: false,
+                        body_type: "bmn".into(),
+                        spawner: None,
+                        weights: idle_weights(),
+                        phase: 0.0,
+                        aim: 0.0,
+                        cutscene_anim: Default::default(),
+                        weapon: None,
+                        weapon_color: None,
+                        muzzle: None,
+                        next_offhand_muzzle: false,
+                        weapon_attachments: vec![],
+                        weapon_homes: vec![],
+                        stowed: false,
+                        stow_wait: 0.0,
+                        melee_pieces: vec![],
+                        ranged_pieces: vec![],
+                        weapon_drawn: false,
+                        placement: Transform::IDENTITY,
+                        head_pieces: vec![],
+                        helmet_pieces: vec![],
+                        helmet_hidden: false,
+                        look_at_target: None,
+                        look_at_yaw: 0.0,
+                        look_at_pitch: 0.0,
+                        inverse_bind: set.base_inverse_binds.clone(),
+                        cloth: vec![],
+                        snap_cloth_only: false,
+                        cloth_skipped_secs: 0.0,
+                        scratch: Default::default(),
+                        posed_once: false,
+                        shadow_culled: false,
+                        last_reported_weapon: None,
+                        last_aabb: None,
+                    },
+                ))
+                .id();
+            roots.push(root);
+            sample_joints.push(joints[0]);
+        }
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate_skinned_bodies);
+
+        // Frame 1: every body gets its initial pose (`posed_once` flips true).
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.016));
+        schedule.run(&mut world);
+        assert!(
+            roots
+                .iter()
+                .all(|&r| world.get::<SkinnedBody>(r).unwrap().posed_once),
+            "every body must mark posed_once on its first frame"
+        );
+
+        // Sentinel-mark every joint transform; Frame 2 must keep all 300 hidden
+        // bodies culled instead of resetting posed_once past 256 bodies.
+        let sentinel = Vec3::new(123.0, 456.0, 789.0);
+        for &j in &sample_joints {
+            world.get_mut::<Transform>(j).unwrap().translation = sentinel;
+        }
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.016));
+        schedule.run(&mut world);
+        let reposed = sample_joints
+            .iter()
+            .filter(|&&j| world.get::<Transform>(j).unwrap().translation != sentinel)
+            .count();
+        assert_eq!(
+            reposed, 0,
+            "off-screen bodies above 256 must remain culled on subsequent frames"
+        );
     }
 }

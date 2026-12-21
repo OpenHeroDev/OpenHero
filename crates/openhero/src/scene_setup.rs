@@ -123,9 +123,13 @@ pub(crate) fn directional_shadow_cascades_for(
     let first_far = (max_dist * 0.065).clamp(6.0, 10.0).min(max_dist * 0.4);
     // Bevy packs up to 4 cascades in `DirectionalLight.cascades`, so
     // `OPENHERO_SHADOW_CASCADES` is clamped to 1..=4 to avoid silent truncation.
-    let cascades = std::env::var("OPENHERO_SHADOW_CASCADES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
+    static ENV_CASCADES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let cascades = ENV_CASCADES
+        .get_or_init(|| {
+            std::env::var("OPENHERO_SHADOW_CASCADES")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
         .unwrap_or(default_cascades)
         .clamp(1, 4);
     bevy::light::CascadeShadowConfigBuilder {
@@ -168,8 +172,7 @@ pub(crate) fn sync_shadow_settings(
     let tier = game.menu.gameplay.shadow_quality.min(2) as u32;
     let point_size = match tier {
         0 => 512,
-        1 => 1024,
-        _ => 2048,
+        _ => 1024,
     };
     let graphics = game.menu.gameplay.graphics;
     let map_size = graphics.shadow_map_size();
@@ -195,8 +198,9 @@ pub(crate) fn sync_shadow_settings(
         qt.0 = tier;
     }
 
-    let force_disable_prepass =
-        std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0");
+    static FORCE_DISABLE_PREPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let force_disable_prepass = *FORCE_DISABLE_PREPASS
+        .get_or_init(|| std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0"));
     // DLSS reads the depth prepass, so it stays on while DLSS runs even at
     // the lowest shadow quality.
     let need_prepass =
@@ -525,43 +529,15 @@ pub(crate) fn setup(
                 fade: 0.0,
                 target_fade: 0.0,
             };
-            if lamp.light_type == swtor_world::lighting::LightType::Omni {
-                commands.spawn((
-                    PointLight {
-                        color: Color::srgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]),
-                        intensity: 0.0,
-                        range: lamp.range,
-                        radius: 0.15,
-                        shadow_maps_enabled: false,
-                        shadow_depth_bias: depth_bias,
-                        shadow_normal_bias: 0.8,
-                        ..default()
-                    },
-                    Transform::from_translation(pos),
-                    Visibility::Hidden,
-                    room_lamp,
-                    swtor_source,
-                ));
+            // Bevy `SpotLight` components are attached dynamically by
+            // `viewer_lighting::shadow_near_lamps` only to active shadow-casting
+            // lamps, avoiding unnecessary Bevy light clustering for non-shadow lamps.
+            let transform = if lamp.light_type == swtor_world::lighting::LightType::Omni {
+                Transform::from_translation(pos)
             } else {
-                commands.spawn((
-                    SpotLight {
-                        color: Color::srgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]),
-                        intensity: 0.0,
-                        range: lamp.range,
-                        inner_angle,
-                        outer_angle,
-                        radius: 0.15,
-                        shadow_maps_enabled: false,
-                        shadow_depth_bias: depth_bias,
-                        shadow_normal_bias: 0.8,
-                        ..default()
-                    },
-                    Transform::from_translation(pos).with_rotation(turn),
-                    Visibility::Hidden,
-                    room_lamp,
-                    swtor_source,
-                ));
-            }
+                Transform::from_translation(pos).with_rotation(turn)
+            };
+            commands.spawn((transform, Visibility::Hidden, room_lamp, swtor_source));
         }
         // Spawn dynamic `_fxLightList` point lights declared by area
         // `\engine\fxplaceable.fxp` nodes (torches, braziers, holo consoles).
@@ -599,14 +575,6 @@ pub(crate) fn setup(
                 target_fade: 0.0,
             };
             commands.spawn((
-                PointLight {
-                    color: Color::srgb(fx_light.colour[0], fx_light.colour[1], fx_light.colour[2]),
-                    intensity: 0.0,
-                    range: fx_light.range,
-                    radius: 0.2,
-                    shadow_maps_enabled: false,
-                    ..default()
-                },
                 Transform::from_translation(Vec3::from(fx_light.position)),
                 Visibility::Hidden,
                 viewer_lighting::FxAreaLamp {

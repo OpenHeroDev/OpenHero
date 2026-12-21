@@ -160,12 +160,25 @@ pub struct ArenaRequests(pub Vec<Vec<String>>);
 /// How long `wait <state>` and `module` wait.
 const STATE_LIMIT: Duration = Duration::from_secs(120);
 
-/// The render world's pipeline counts, published every frame.
+/// The render world's pipeline counts, published only when a screenshot,
+/// film, dump, or diagnostic flag asks for them.
 #[derive(Resource, Clone, Default)]
 struct Pipelines {
     waiting: Arc<AtomicUsize>,
     failed: Arc<AtomicUsize>,
     total: Arc<AtomicUsize>,
+    /// True when the render world should scan `PipelineCache` on this frame.
+    want_scan: Arc<AtomicBool>,
+}
+
+/// Whether verbose per-frame console diagnostics (`OPENHERO_CONSOLE_DIAGNOSTICS=1`)
+/// are requested even when no dump is imminent.
+pub(crate) fn diagnostics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("OPENHERO_CONSOLE_DIAGNOSTICS")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+    })
 }
 
 pub struct ConsolePlugin {
@@ -250,6 +263,9 @@ impl Plugin for ConsolePlugin {
 }
 
 fn count_pipelines(cache: Res<PipelineCache>, pipelines: Res<Pipelines>) {
+    if !pipelines.want_scan.load(Ordering::Acquire) && !diagnostics_enabled() {
+        return;
+    }
     let mut total = 0usize;
     let mut failed = 0usize;
     let mut waiting = 0usize;
@@ -360,9 +376,26 @@ fn screenshot(target: &CaptureTarget) -> Screenshot {
 
 /// After the queue ran: a dump starts next frame when nothing is active
 /// and a dump is next.
-fn dump_due(queue: Res<Queue>, mut due: ResMut<DumpDue>, mut facts: ResMut<DumpFacts>) {
+fn dump_due(
+    queue: Res<Queue>,
+    mut due: ResMut<DumpDue>,
+    mut facts: ResMut<DumpFacts>,
+    pipelines: Res<Pipelines>,
+    render: Res<vitals::RenderTimes>,
+) {
     due.0 = queue.active.is_none() && matches!(queue.pending.front(), Some(Command::Dump(_)));
     facts.1 = due.0;
+    let need_pipelines = due.0
+        || matches!(
+            queue.active.as_ref().map(|a| &a.command),
+            Some(Command::Screenshot(_) | Command::Film(..))
+        )
+        || matches!(
+            queue.pending.front(),
+            Some(Command::Screenshot(_) | Command::Film(..))
+        );
+    pipelines.want_scan.store(need_pipelines, Ordering::Release);
+    render.set_dump_requested(due.0);
 }
 
 #[allow(clippy::too_many_arguments)]

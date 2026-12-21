@@ -27,6 +27,9 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let uv = uv_rect.xy + in.uv * uv_rect.zw;
     let texel = 1.0 / vec2<f32>(textureDimensions(mask));
     let here = textureSample(mask, mask_sampler, uv).a;
+    if here >= 0.999 {
+        discard;
+    }
     var near = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
         let o = OFFSETS[i] * texel;

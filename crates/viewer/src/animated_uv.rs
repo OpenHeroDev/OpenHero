@@ -31,13 +31,15 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
+use crate::bindless::Bindless;
+
 /// A model's third UV set, where it has its own: an effect's second layer
 /// tiles on it (a fog box's runs upside down to its first).
 pub const ATTRIBUTE_UV_2: MeshVertexAttribute =
     MeshVertexAttribute::new("Vertex_Uv_2", 0x5357_7202, VertexFormat::Float32x2);
 
 /// A `StandardMaterial` (its diffuse, blend and sides) with the layers.
-pub type AnimatedUvMaterial = ExtendedMaterial<StandardMaterial, AnimatedUvExt>;
+pub type AnimatedUvMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedUvExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct AnimatedUvUniform {
@@ -78,7 +80,8 @@ impl From<&AnimatedUvExt> for AnimatedUvKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AnimatedUvKey)]
-#[uniform(100, AnimatedUvUniform)]
+#[data(100, AnimatedUvUniform, binding_array(108))]
+#[bindless(index_table(range(100..107), binding(107)))]
 pub struct AnimatedUvExt {
     pub uniform: AnimatedUvUniform,
     #[texture(101)]
@@ -297,7 +300,7 @@ fn upgrade_animated_uv(
             };
             let handle = layered_materials.add(AnimatedUvMaterial {
                 base: base.clone(),
-                extension: layers.ext,
+                extension: Bindless(layers.ext),
             });
             cache.0.insert(id, handle.clone());
             handle
@@ -372,7 +375,11 @@ mod tests {
             ),
             (
                 "bevy_pbr::view_transformations",
-                "#define_import_path bevy_pbr::view_transformations\nfn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> { return vec4<f32>(world_pos, 1.0); }\n",
+                "#define_import_path bevy_pbr::view_transformations\nfn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> { return vec4<f32>(world_pos, 1.0); }\nfn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -ndc_depth; }\n",
+            ),
+            (
+                "bevy_pbr::prepass_utils",
+                "#define_import_path bevy_pbr::prepass_utils\nfn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return 0.5; }\n",
             ),
             (
                 "bevy_pbr::pbr_types",
@@ -389,6 +396,14 @@ mod tests {
             (
                 "bevy_pbr::pbr_bindings",
                 "#define_import_path bevy_pbr::pbr_bindings\n#import bevy_pbr::pbr_types::StandardMaterial\n@group(2) @binding(0) var<uniform> material: StandardMaterial;\n@group(2) @binding(1) var base_color_texture: texture_2d<f32>;\n@group(2) @binding(2) var base_color_sampler: sampler;\n",
+            ),
+            (
+                "bevy_pbr::mesh_bindings",
+                "#define_import_path bevy_pbr::mesh_bindings\nstruct Mesh { material_and_lightmap_bind_group_slot: u32, }\n@group(1) @binding(0) var<storage> mesh: array<Mesh>;\n",
+            ),
+            (
+                "viewer::swtor_tex",
+                "#define_import_path viewer::swtor_tex\nfn tex_sample(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>) -> vec4<f32> { return textureSample(tex, samp, uv); }\n",
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {
@@ -412,6 +427,7 @@ mod tests {
             &[
                 ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
                 ShaderDefVal::Bool("AUV_ADDITIVE".into(), true),
+                ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
         ] {
             if let Err(err) = cache.get(0, id, defs) {

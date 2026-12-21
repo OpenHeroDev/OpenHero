@@ -8,7 +8,7 @@
 //! encoded bytes through an `Rgba8Unorm` view (the host makes the texture
 //! with that view format), covers every texel that is not the clear colour
 //! (alpha 1, as the copy-back path did) and writes premultiplied bytes into
-//! the movie's `Rgba8Unorm` bitmap, scaled nearest if the sizes differ.
+//! the movie's `Rgba8Unorm` bitmap with bilinear filtering.
 
 use ruffle_render_wgpu::wgpu;
 
@@ -42,12 +42,12 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> Out {
 
 @group(0) @binding(0)
 var src_tex: texture_2d<f32>;
+@group(0) @binding(1)
+var src_sampler: sampler;
 
 @fragment
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(textureDimensions(src_tex));
-    let at = min(vec2<i32>(in.uv * vec2<f32>(size)), size - vec2<i32>(1));
-    let c = textureLoad(src_tex, at, 0);
+    let c = textureSample(src_tex, src_sampler, in.uv);
     // Any texel that is not the clear colour (black) is the character.
     let covered = any(c.rgb > vec3<f32>(0.0));
     return select(vec4<f32>(0.0), vec4<f32>(c.rgb, 1.0), covered);
@@ -59,7 +59,10 @@ pub struct LiveBlitter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
+    cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    cached_targets: Vec<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl LiveBlitter {
@@ -68,18 +71,35 @@ impl LiveBlitter {
             label: Some("flash_hud_live_image_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("flash_hud_live_image_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("flash_hud_live_image_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("flash_hud_live_image_layout"),
@@ -115,42 +135,72 @@ impl LiveBlitter {
             device,
             queue,
             layout,
+            sampler,
             pipeline,
+            cached_src: None,
+            cached_targets: Vec::new(),
         }
     }
 
     /// Draws `src` into every texture of `targets` (the movie's bitmaps for
-    /// one address), in one submission.
-    pub fn draw(&self, src: &wgpu::Texture, targets: &[wgpu::Texture]) {
+    /// one address), in one submission, reusing cached views and bind groups.
+    pub fn draw(&mut self, src: &wgpu::Texture, targets: &[wgpu::Texture]) {
         if targets.is_empty() {
             return;
         }
-        let src_view = src.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(wgpu::TextureFormat::Rgba8Unorm),
-            ..Default::default()
-        });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("flash_hud_live_image_bg"),
-            layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&src_view),
-            }],
-        });
+        let needs_src_rebuild = self
+            .cached_src
+            .as_ref()
+            .is_none_or(|(tex, _, _)| tex != src);
+        if needs_src_rebuild {
+            let src_view = src.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
+            });
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("flash_hud_live_image_bg"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            self.cached_src = Some((src.clone(), src_view, bind_group));
+        }
+
+        // Prune target views for textures that are no longer active.
+        self.cached_targets
+            .retain(|(tex, _)| targets.iter().any(|t| t == tex));
+        for target in targets {
+            if !self.cached_targets.iter().any(|(tex, _)| tex == target) {
+                let view = target.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                    ..Default::default()
+                });
+                self.cached_targets.push((target.clone(), view));
+            }
+        }
+
+        let (_, _, bind_group) = self.cached_src.as_ref().expect("cached_src populated");
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("flash_hud_live_image_encoder"),
             });
         for target in targets {
-            let view = target.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(wgpu::TextureFormat::Rgba8Unorm),
-                ..Default::default()
-            });
+            let Some((_, view)) = self.cached_targets.iter().find(|(tex, _)| tex == target) else {
+                continue;
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("flash_hud_live_image_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -164,7 +214,7 @@ impl LiveBlitter {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));

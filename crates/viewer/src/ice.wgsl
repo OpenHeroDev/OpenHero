@@ -22,10 +22,25 @@
 #else
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings as view_bindings,
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
-#import viewer::swtor_lighting::apply_swtor_uber_lighting
+#import viewer::swtor_lighting::{
+    apply_swtor_uber_lighting_with_lamps,
+    swtor_extract_gloss,
+    swtor_is_fully_fogged,
+    swtor_linear_to_srgb,
+}
+#import viewer::swtor_char_lighting::{
+    SWTOR_SURFACE_GRANNY,
+    swtor_eval_uber_local_light_one,
+    swtor_light_cell,
+    swtor_light_cell_index,
+    swtor_listed_light,
+    swtor_listed_light_reaches_surface,
+    swtor_set_local_specular_aa,
+}
 #endif
 
 struct IceMaterialUniform {
@@ -41,6 +56,14 @@ var<uniform> ice_ext: IceMaterialUniform;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var ramp_sampler: sampler;
+#ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var swtor_gobo_atlas_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
 
 fn cotangent_frame(N: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
     let dp1 = dpdx(p);
@@ -96,13 +119,45 @@ fn fragment(
     }
 #endif
 
-    // `Ice#firstPass` uses ramp + Phong + rim + sky reflection without the contrast gamma curve.
-    out.color = apply_swtor_uber_lighting(
+    // `Ice#firstPass` uses ramp + Phong + rim + sky reflection without the contrast gamma curve,
+    // plus unified SWTOR local lights via the spatial light grid.
+    let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+    let gloss = swtor_extract_gloss(pbr_input);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), pbr_input.world_position);
+    let N_lit = normalize(pbr_input.N);
+    let geom_N = normalize(pbr_input.world_normal);
+    let V_lit = normalize(pbr_input.V);
+    swtor_set_local_specular_aa(N_lit);
+    var lamps = vec3<f32>(0.0);
+    if !swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture) {
+        let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+            if !swtor_listed_light_reaches_surface(
+                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_GRANNY,
+            ) {
+                continue;
+            }
+            lamps = lamps + swtor_eval_uber_local_light_one(
+                pbr_input, N_lit, geom_N, V_lit, diffuse_srgb, gloss, view_z,
+                63.0, false, SWTOR_SURFACE_GRANNY,
+                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+                swtor_falloff_ramp_texture, ramp_sampler,
+            );
+        }
+    }
+    out.color = apply_swtor_uber_lighting_with_lamps(
         pbr_input,
         ramp_texture,
         ramp_sampler,
         63.0,
         false,
+        lamps,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

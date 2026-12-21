@@ -2,7 +2,7 @@
 //! hosted in Ruffle alongside `ui_hud.gfx`.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -153,6 +153,30 @@ impl LogBackend for NameplateLog {
     }
 }
 
+/// Quantized snapshot of one nameplate's last synced state, used to skip
+/// redundant `sync_nameplate` calls and GPU redraws when nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedNameplate {
+    screen_x_half_px: i32,
+    screen_y_half_px: i32,
+    scale_tenths: i32,
+    depth_order: i32,
+    in_range: bool,
+    name: String,
+    title: String,
+    health_milli: i32,
+    hostility: u8,
+    selected: bool,
+}
+
+fn sanitize_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
 /// Hosted `bwaui_nameplates.gfx` Scaleform movie.
 pub struct NameplateMovie {
     player: Arc<Mutex<Player>>,
@@ -161,8 +185,14 @@ pub struct NameplateMovie {
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     config: NameplateConfig,
     active_ids: HashSet<u64>,
+    cached: HashMap<u64, CachedNameplate>,
+    scratch_next_ids: HashSet<u64>,
+    scratch_removed: Vec<u64>,
+    scratch_order: Vec<usize>,
+    scratch_changed: Vec<(usize, f64, f64, f64, i32, bool, u8)>,
     width: u32,
     height: u32,
+    scale_factor: f64,
     loaded_signaled: bool,
     dirty: bool,
 }
@@ -177,7 +207,21 @@ impl NameplateMovie {
         font_swf: Option<&[u8]>,
         shared_gpu: Option<SharedGpu>,
     ) -> Result<Self, String> {
+        Self::new_with_scale_factor(game, width, height, 1.0, font_swf, shared_gpu)
+    }
+
+    /// Load `bwaui_nameplates.gfx` at physical dimensions `(width, height)`
+    /// and DPI `scale_factor` so Ruffle tessellates vector text natively.
+    pub fn new_with_scale_factor(
+        game: Arc<GameData>,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<&[u8]>,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Result<Self, String> {
         let (width, height) = (width.max(1), height.max(1));
+        let scale_factor = sanitize_scale_factor(scale_factor);
         let (descriptors, target, gpu_blitter) = if let Some(gpu) = shared_gpu {
             let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
             let descriptors = Arc::new(Descriptors::new(
@@ -236,7 +280,7 @@ impl NameplateMovie {
                 trace: trace_enabled,
             }))
             .with_movie(movie)
-            .with_viewport_dimensions(width, height, 1.0)
+            .with_viewport_dimensions(width, height, scale_factor)
             .with_scale_mode(StageScaleMode::NoScale, true)
             .with_align(StageAlign::TOP | StageAlign::LEFT, true)
             .with_autoplay(true)
@@ -263,8 +307,14 @@ impl NameplateMovie {
             gpu_blitter,
             config,
             active_ids: HashSet::new(),
+            cached: HashMap::new(),
+            scratch_next_ids: HashSet::new(),
+            scratch_removed: Vec::new(),
+            scratch_order: Vec::new(),
+            scratch_changed: Vec::new(),
             width,
             height,
+            scale_factor,
             loaded_signaled,
             dirty: true,
         })
@@ -281,8 +331,20 @@ impl NameplateMovie {
     }
 
     pub fn set_config(&mut self, config: NameplateConfig) {
+        if self.config == config {
+            return;
+        }
         self.config = config;
+        self.cached.clear();
         self.dirty = true;
+    }
+
+    pub fn scale_factor(&self) -> f64 {
+        self.scale_factor
+    }
+
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        self.resize_with_scale(self.width, self.height, scale_factor);
     }
 
     pub fn has_active(&self) -> bool {
@@ -306,68 +368,148 @@ impl NameplateMovie {
                     self.loaded_signaled = true;
                 }
             }
+            if player.needs_render() {
+                self.dirty = true;
+            }
         }
         self.executor.run();
     }
 
     /// Reconcile the movie's active nameplates against `entries`, sorting
     /// back-to-front by camera distance using `NameplateDepth` as base depth.
+    /// Diffs against cached previous state (with screen coordinates quantized
+    /// to 0.5 px) so unchanged entries skip `sync_nameplate` and redraws.
     pub fn sync(&mut self, entries: &[NameplateEntry]) {
-        if entries.is_empty() && !self.active_ids.is_empty() {
-            self.clear();
+        if entries.is_empty() {
+            if !self.active_ids.is_empty() {
+                self.clear();
+            }
             return;
         }
-        let next_ids: HashSet<u64> = entries.iter().map(|e| e.id).collect();
-        let removed: Vec<u64> = self
-            .active_ids
-            .iter()
-            .copied()
-            .filter(|id| !next_ids.contains(id))
-            .collect();
-        let mut sorted: Vec<&NameplateEntry> = entries.iter().collect();
-        sorted.sort_by(|a, b| {
-            b.distance
-                .partial_cmp(&a.distance)
+        self.scratch_next_ids.clear();
+        self.scratch_next_ids
+            .extend(entries.iter().map(|entry| entry.id));
+
+        self.scratch_removed.clear();
+        self.scratch_removed.extend(
+            self.active_ids
+                .iter()
+                .copied()
+                .filter(|id| !self.scratch_next_ids.contains(id)),
+        );
+
+        self.scratch_order.clear();
+        self.scratch_order.extend(0..entries.len());
+        self.scratch_order.sort_by(|&a, &b| {
+            entries[b]
+                .distance
+                .partial_cmp(&entries[a].distance)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| entries[a].id.cmp(&entries[b].id))
         });
+
         let base_depth = self.config.depth.max(1.0) as i32;
         let screen_scale = self.bridge.borrow().screen_scale;
         let config = self.config;
-        if let Ok(mut player) = self.player.lock() {
-            player.mutate_with_update_context(|ctx| {
-                for id in &removed {
-                    ruffle_core::external::destroy_nameplate(ctx, *id);
-                }
-                for (rank, entry) in sorted.iter().enumerate() {
-                    let scale_pct = config.scale_percent(entry.distance, screen_scale);
-                    let in_range = entry.visible
-                        && entry.distance >= 0.0
-                        && entry.distance <= config.maximum_distance;
-                    let depth_order = base_depth.saturating_add(rank as i32);
-                    ruffle_core::external::sync_nameplate(
-                        ctx,
-                        entry.id,
-                        f64::from(entry.screen_x),
-                        f64::from(entry.screen_y),
-                        scale_pct,
+        let inv_scale = (1.0 / self.scale_factor) as f32;
+
+        self.scratch_changed.clear();
+        for (rank, &idx) in self.scratch_order.iter().enumerate() {
+            let entry = &entries[idx];
+            let scale_pct = config.scale_percent(entry.distance, screen_scale);
+            let in_range = entry.visible
+                && entry.distance >= 0.0
+                && entry.distance <= config.maximum_distance;
+            let depth_order = base_depth.saturating_add(rank as i32);
+            let hostility = match (entry.hostile, entry.neutral) {
+                (true, false) => 2,
+                (true, true) => 1,
+                _ => 0,
+            };
+            let stage_x = entry.screen_x * inv_scale;
+            let stage_y = entry.screen_y * inv_scale;
+            let screen_x_half_px = (stage_x * 2.0).round() as i32;
+            let screen_y_half_px = (stage_y * 2.0).round() as i32;
+            let scale_tenths = (scale_pct * 10.0).round() as i32;
+            let health_milli = (entry.health_ratio * 1000.0).round() as i32;
+
+            let unchanged = self.cached.get(&entry.id).is_some_and(|prev| {
+                prev.screen_x_half_px == screen_x_half_px
+                    && prev.screen_y_half_px == screen_y_half_px
+                    && prev.scale_tenths == scale_tenths
+                    && prev.depth_order == depth_order
+                    && prev.in_range == in_range
+                    && prev.health_milli == health_milli
+                    && prev.hostility == hostility
+                    && prev.selected == entry.selected
+                    && prev.name == entry.name
+                    && prev.title == entry.title
+            });
+            if !unchanged {
+                self.cached.insert(
+                    entry.id,
+                    CachedNameplate {
+                        screen_x_half_px,
+                        screen_y_half_px,
+                        scale_tenths,
                         depth_order,
                         in_range,
-                        &entry.name,
-                        &entry.title,
-                        f64::from(entry.health_ratio),
-                        match (entry.hostile, entry.neutral) {
-                            (true, false) => 2,
-                            (true, true) => 1,
-                            _ => 0,
-                        },
-                        entry.selected,
-                    );
-                }
-            });
+                        name: entry.name.clone(),
+                        title: entry.title.clone(),
+                        health_milli,
+                        hostility,
+                        selected: entry.selected,
+                    },
+                );
+                self.scratch_changed.push((
+                    idx,
+                    f64::from(screen_x_half_px) * 0.5,
+                    f64::from(screen_y_half_px) * 0.5,
+                    scale_pct,
+                    depth_order,
+                    in_range,
+                    hostility,
+                ));
+            }
         }
-        self.active_ids = next_ids;
-        self.dirty = !entries.is_empty() || !removed.is_empty();
+
+        for id in &self.scratch_removed {
+            self.cached.remove(id);
+        }
+        std::mem::swap(&mut self.active_ids, &mut self.scratch_next_ids);
+
+        let had_changes = !self.scratch_removed.is_empty() || !self.scratch_changed.is_empty();
+        if let Ok(mut player) = self.player.lock() {
+            if had_changes {
+                let removed = &self.scratch_removed;
+                let changed = &self.scratch_changed;
+                player.mutate_with_update_context(|ctx| {
+                    for id in removed {
+                        ruffle_core::external::destroy_nameplate(ctx, *id);
+                    }
+                    for &(idx, qx, qy, scale_pct, depth_order, in_range, hostility) in changed {
+                        let entry = &entries[idx];
+                        ruffle_core::external::sync_nameplate(
+                            ctx,
+                            entry.id,
+                            qx,
+                            qy,
+                            scale_pct,
+                            depth_order,
+                            in_range,
+                            &entry.name,
+                            &entry.title,
+                            f64::from(entry.health_ratio),
+                            hostility,
+                            entry.selected,
+                        );
+                    }
+                });
+                self.dirty = true;
+            } else if player.needs_render() {
+                self.dirty = true;
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -386,21 +528,32 @@ impl NameplateMovie {
             });
         }
         self.active_ids.clear();
+        self.cached.clear();
         self.dirty = true;
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_with_scale(width, height, self.scale_factor);
+    }
+
+    pub fn resize_with_scale(&mut self, width: u32, height: u32, scale_factor: f64) {
         let (w, h) = (width.max(1), height.max(1));
-        if (w, h) == (self.width, self.height) {
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        if (w, h) == (self.width, self.height) && (scale_factor - self.scale_factor).abs() < 1e-4 {
             return;
         }
+        let scale_changed = (scale_factor - self.scale_factor).abs() >= 1e-4;
         self.width = w;
         self.height = h;
+        self.scale_factor = scale_factor;
+        if scale_changed {
+            self.cached.clear();
+        }
         if let Ok(mut player) = self.player.lock() {
             player.set_viewport_dimensions(ViewportDimensions {
                 width: w,
                 height: h,
-                scale_factor: 1.0,
+                scale_factor,
             });
         }
         self.dirty = true;
@@ -418,6 +571,27 @@ impl NameplateMovie {
         let (tex, view) = blitter.blit(&target.texture, w, h);
         self.dirty = false;
         Some((w, h, tex, view))
+    }
+
+    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+        let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = self.player.lock().ok()?;
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        let target_src = renderer.target();
+        let (w, h) = (target_src.size.width, target_src.size.height);
+        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && target.width == w
+            && target.height == h
+        {
+            blitter.copy_into(&target_src.texture, &target.texture, w, h);
+        } else {
+            blitter.blit_into(&target_src.texture, &target.view);
+        }
+        self.dirty = false;
+        Some((w, h))
     }
 
     pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {

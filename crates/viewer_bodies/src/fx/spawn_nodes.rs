@@ -394,7 +394,7 @@ pub(super) fn spawn_model_node(
                     let ext = build_anim_uv_ext(layers, slot.hue_stops, cache, install, images);
                     let handle = uv_assets.add(viewer::animated_uv::AnimatedUvMaterial {
                         base: std_mat,
-                        extension: ext,
+                        extension: viewer::bindless::Bindless(ext),
                     });
                     return Some((BuiltSlotMaterial::AnimUv(handle), is_opaque, additive));
                 }

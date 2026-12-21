@@ -1,7 +1,7 @@
 // SWTOR terrain painting: a tile's up to 16 layers, each one of its area's
 // terrain materials, blended by the weights the tile stores per point.
 
-#import viewer::swtor_tex::{tex_array_grad, tex_array_sample}
+#import viewer::swtor_tex::{tex_array_grad, tex_array_sample, tex_load}
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -20,13 +20,15 @@
 }
 #import viewer::swtor_lighting::{
     apply_swtor_uber_lighting_with_lamps,
+    swtor_eval_fog,
     swtor_extract_gloss,
     swtor_linear_to_srgb,
 }
 #import viewer::swtor_char_lighting::{
-    swtor_light_count,
+    swtor_light_cell,
+    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_reaches,
+    swtor_listed_light_reaches_surface,
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
 }
@@ -51,10 +53,10 @@ struct MaterialIndices {
     weight_sampler: u32,
     ramp_texture: u32,
     ramp_sampler: u32,
-    unused_107: u32,
-    unused_108: u32,
-    unused_109: u32,
-    unused_110: u32,
+    gloss_texture: u32,
+    gloss_sampler: u32,
+    normal_texture: u32,
+    normal_sampler: u32,
     unused_111: u32,
     unused_112: u32,
     unused_113: u32,
@@ -84,6 +86,10 @@ var<private> weight_texture: u32;
 var<private> weight_sampler: u32;
 var<private> ramp_texture: u32;
 var<private> ramp_sampler: u32;
+var<private> gloss_texture: u32;
+var<private> gloss_sampler: u32;
+var<private> normal_texture: u32;
+var<private> normal_sampler: u32;
 var<private> swtor_local_lights: u32;
 var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
@@ -99,6 +105,10 @@ fn bind_material(instance_index: u32) {
     weight_sampler = bound.weight_sampler;
     ramp_texture = bound.ramp_texture;
     ramp_sampler = bound.ramp_sampler;
+    gloss_texture = bound.gloss_texture;
+    gloss_sampler = bound.gloss_sampler;
+    normal_texture = bound.normal_texture;
+    normal_sampler = bound.normal_sampler;
     swtor_local_lights = bound.swtor_local_lights;
     swtor_gobo_atlas_texture = bound.swtor_gobo_atlas_texture;
     swtor_falloff_ramp_texture = bound.swtor_falloff_ramp_texture;
@@ -118,6 +128,14 @@ var weight_sampler: sampler;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var ramp_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var gloss_texture: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var gloss_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var normal_texture: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var normal_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
 var swtor_local_lights: texture_2d<f32>;
@@ -153,9 +171,19 @@ fn fragment(
     let world_xz = vertex_output.world_position.xz;
     let dpdx_xz = dpdx(world_xz);
     let dpdy_xz = dpdy(world_xz);
+    let cam_dist = length(view_bindings::view.world_position - vertex_output.world_position.xyz);
+    let flags = u32(splat.weights_size.w + 0.5);
+    let has_gloss = (flags & 1u) != 0u;
+    let has_normal = (flags & 2u) != 0u;
+    let normal_dxt5nm = (flags & 4u) != 0u;
+    let near_detail = cam_dist < 100.0;
 
     var albedo = vec3<f32>(0.0);
     var total = 0.0;
+    var gloss_accum = vec4<f32>(0.0);
+    var gloss_total = 0.0;
+    var normal_xy_accum = vec2<f32>(0.0);
+    var normal_total = 0.0;
     for (var g = 0; g < 4; g = g + 1) {
         if g * 4 >= slots {
             break;
@@ -170,9 +198,35 @@ fn fragment(
                 continue;
             }
             let s = sc[c];
-            let colour = tex_array_grad(layer_texture, layer_sampler, world_xz * s, layer, dpdx_xz * s, dpdy_xz * s).rgb;
-            albedo = albedo + colour * weight;
-            total = total + weight;
+            let uv_layer = world_xz * s;
+            let dx_layer = dpdx_xz * s;
+            let dy_layer = dpdy_xz * s;
+            let colour = tex_array_grad(layer_texture, layer_sampler, uv_layer, layer, dx_layer, dy_layer).rgb;
+            // Height-biased splat transitions via diffuse luma: bright/raised
+            // features (cobblestones, rocks) break cleanly through grass/sand
+            // at transition boundaries without disturbing single-layer zones.
+            let luma = dot(colour, vec3<f32>(0.299, 0.587, 0.114));
+            let h_weight = max(weight + (luma - 0.5) * 0.28 * weight * (1.0 - weight), 0.0001);
+            albedo = albedo + colour * h_weight;
+            total = total + h_weight;
+
+            if near_detail && weight > 0.05 {
+                if has_gloss {
+                    let gs = tex_array_grad(gloss_texture, gloss_sampler, uv_layer, layer, dx_layer, dy_layer);
+                    gloss_accum = gloss_accum + gs * h_weight;
+                    gloss_total = gloss_total + h_weight;
+                }
+                if has_normal {
+                    let ns = tex_array_grad(normal_texture, normal_sampler, uv_layer, layer, dx_layer, dy_layer);
+                    let nxy = select(
+                        vec2<f32>(ns.r * 2.0 - 1.0, ns.g * 2.0 - 1.0),
+                        vec2<f32>(ns.a * 2.0 - 1.0, -(ns.g * 2.0 - 1.0)),
+                        normal_dxt5nm,
+                    );
+                    normal_xy_accum = normal_xy_accum + nxy * h_weight;
+                    normal_total = normal_total + h_weight;
+                }
+            }
         }
     }
     if total > 0.001 {
@@ -180,35 +234,89 @@ fn fragment(
     } else {
         albedo = pbr_input.material.base_color.rgb;
     }
+    // Subtle procedural world-XZ macro variation past 40 m to break up distant
+    // ground tiling at zero extra texture fetches.
+    let macro_fade = smoothstep(40.0, 120.0, cam_dist);
+    if macro_fade > 0.001 {
+        let p = world_xz * 0.037;
+        let macro_wave = sin(p.x) * cos(p.y) * 0.5 + sin(p.x * 0.43 + p.y * 0.61) * 0.5;
+        albedo = albedo * (1.0 + macro_wave * 0.07 * macro_fade);
+    }
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
+
+    let detail_fade = 1.0 - smoothstep(85.0, 100.0, cam_dist);
+    if gloss_total > 0.001 && detail_fade > 0.001 {
+        let g_avg = gloss_accum / gloss_total;
+        let g_spec = dot(g_avg.rgb, vec3<f32>(0.299, 0.587, 0.114));
+        let g_exp = select(g_spec, g_avg.a, g_avg.a < 0.995);
+        let target_rough = clamp(1.0 - g_exp * 0.85, 0.15, 1.0);
+        pbr_input.material.perceptual_roughness = mix(
+            pbr_input.material.perceptual_roughness,
+            target_rough,
+            detail_fade,
+        );
+    }
+#ifdef VERTEX_TANGENTS
+    if normal_total > 0.001 && detail_fade > 0.001 {
+        let nxy = (normal_xy_accum / normal_total) * detail_fade;
+        let nz = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
+        let vn = normalize(pbr_input.world_normal);
+        let t = normalize(vertex_output.world_tangent.xyz);
+        let b = vertex_output.world_tangent.w * cross(vn, t);
+        pbr_input.N = normalize(t * nxy.x + b * nxy.y + vn * nz);
+    }
+#endif
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
     } else {
+        // Skip the local-light loop on fully fogged distant terrain pixels.
+        var fully_fogged = false;
+        let t6 = tex_load(ramp_texture, vec2<i32>(6, 3));
+        if t6.y >= 0.5 {
+            let t4 = tex_load(ramp_texture, vec2<i32>(4, 3));
+            if t4.w >= 0.999 {
+                let t2 = tex_load(ramp_texture, vec2<i32>(2, 3));
+                let t3 = tex_load(ramp_texture, vec2<i32>(3, 3));
+                let t5 = tex_load(ramp_texture, vec2<i32>(5, 3));
+                fully_fogged = swtor_eval_fog(pbr_input.world_position.xyz, t2, t3, t4, t5, t6).w >= 0.999;
+            }
+        }
+
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.
-        let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-        let gloss = swtor_extract_gloss(pbr_input);
-        let view_z = dot(vec4<f32>(
-            view_bindings::view.view_from_world[0].z,
-            view_bindings::view.view_from_world[1].z,
-            view_bindings::view.view_from_world[2].z,
-            view_bindings::view.view_from_world[3].z,
-        ), pbr_input.world_position);
         var lamps = vec3<f32>(0.0);
-        let lamp_count = swtor_light_count(swtor_local_lights);
-        for (var li: u32 = 0u; li < lamp_count; li = li + 1u) {
-            if !swtor_listed_light_reaches(swtor_local_lights, li, pbr_input.world_position.xyz) {
-                continue;
+        if !fully_fogged {
+            let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+            let gloss = swtor_extract_gloss(pbr_input);
+            let view_z = dot(vec4<f32>(
+                view_bindings::view.view_from_world[0].z,
+                view_bindings::view.view_from_world[1].z,
+                view_bindings::view.view_from_world[2].z,
+                view_bindings::view.view_from_world[3].z,
+            ), pbr_input.world_position);
+            let N = normalize(pbr_input.N);
+            let WN = normalize(pbr_input.world_normal);
+            let V = normalize(pbr_input.V);
+            let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+            for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+                let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+                if !swtor_listed_light_reaches_surface(
+                    swtor_local_lights,
+                    li,
+                    pbr_input.world_position.xyz,
+                    SWTOR_SURFACE_HEIGHTMAP,
+                ) {
+                    continue;
+                }
+                lamps = lamps + swtor_eval_uber_local_light_one(
+                    pbr_input, N, WN, V, diffuse_srgb, gloss, view_z,
+                    63.0, true, SWTOR_SURFACE_HEIGHTMAP,
+                    swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+                    swtor_falloff_ramp_texture, ramp_sampler,
+                );
             }
-            lamps = lamps + swtor_eval_uber_local_light_one(
-                pbr_input, normalize(pbr_input.N), normalize(pbr_input.world_normal),
-                normalize(pbr_input.V), diffuse_srgb, gloss, view_z,
-                63.0, true, SWTOR_SURFACE_HEIGHTMAP,
-                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
-                swtor_falloff_ramp_texture, ramp_sampler,
-            );
         }
         out.color = apply_swtor_uber_lighting_with_lamps(
             pbr_input,

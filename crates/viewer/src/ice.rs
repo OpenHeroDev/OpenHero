@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 pub type IceMaterial = ExtendedMaterial<StandardMaterial, IceMaterialExt>;
@@ -32,6 +33,12 @@ pub struct IceMaterialExt {
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
+    #[texture(103, filterable = false)]
+    pub local_lights: Handle<Image>,
+    #[texture(104)]
+    pub gobo_atlas_texture: Handle<Image>,
+    #[texture(105)]
+    pub falloff_ramp_texture: Handle<Image>,
 }
 
 impl From<&IceMaterialExt> for IceMaterialUniform {
@@ -93,6 +100,7 @@ fn upgrade_ice_materials(
     mut ices: ResMut<Assets<IceMaterial>>,
     mut cache: ResMut<UpgradedIce>,
     ramp: Res<SwtorRampTexture>,
+    local_lights: Res<SwtorLocalLightsResource>,
 ) {
     for (entity, mat, room_light) in &query {
         let id = mat.0.id();
@@ -109,6 +117,9 @@ fn upgrade_ice_materials(
                     parallax_depth: 25.0 * 0.00195312,
                     mip_lod: 3.0,
                     ramp_texture: ramp_handle,
+                    local_lights: local_lights.lights.clone(),
+                    gobo_atlas_texture: local_lights.gobo_atlas.clone(),
+                    falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
                 },
             });
             cache.0.insert(key, h.clone());

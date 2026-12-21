@@ -129,15 +129,23 @@ impl MiniTiles {
             columns: 0,
             rows: 0,
         };
-        // The numbers have two digits. A column with no tile past the last
-        // one found ends the search, as the grid has no gaps that wide.
+        // The numbers have two digits. A column or row with no tile past the
+        // last one found ends the search, as the grid has no gaps that wide.
+        use std::fmt::Write as _;
+        let mut scratch = String::with_capacity(tiles.stem.len() + 16);
         for x in 0..100u32 {
             let mut any = false;
+            let mut col_rows = 0u32;
             for z in 0..100u32 {
-                if install.locate(&tiles.path(x, z)).is_some() {
+                scratch.clear();
+                let _ = write!(scratch, "{}_{x:02}_{z:02}_r.dds", tiles.stem);
+                if install.locate(&scratch).is_some() {
                     any = true;
                     tiles.columns = tiles.columns.max(x + 1);
                     tiles.rows = tiles.rows.max(z + 1);
+                    col_rows = z + 1;
+                } else if z >= col_rows.max(tiles.rows) + 2 {
+                    break;
                 }
             }
             if !any && x >= tiles.columns + 2 {

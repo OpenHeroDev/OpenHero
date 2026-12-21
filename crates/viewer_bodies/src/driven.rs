@@ -82,6 +82,14 @@ pub struct ClipBank {
     folders: HashMap<String, Arc<BTreeSet<String>>>,
     clips: HashMap<String, HashMap<String, Option<Arc<Loaded>>>>,
     paths: HashMap<String, HashMap<String, String>>,
+    /// Shared movement animation sets per `(folder, stance)` so NPCs sharing a
+    /// skeleton folder and stance reuse the same `Arc<AnimationSet>`.
+    stance_sets: HashMap<String, HashMap<Stance, Option<Arc<AnimationSet>>>>,
+    /// Cached combat/death clip lengths per `(folder, stance, weapon)` so
+    /// combat hits do not rebuild the lookup table every time.
+    #[allow(clippy::type_complexity)]
+    combat_lengths:
+        HashMap<String, HashMap<(Stance, Weapon), Arc<HashMap<String, Option<f32>>>>>,
 }
 
 impl ClipBank {
@@ -135,6 +143,64 @@ impl ClipBank {
             .entry(folder.to_string())
             .or_default()
             .insert(name.to_string(), Some(Arc::new(loaded)));
+    }
+
+    fn cached_combat_lengths(
+        &mut self,
+        install: &tor_vfs::Install,
+        folder: &str,
+        skeleton: &fmt_swtor::gr2::Model,
+        sets: &Sets,
+        cur_stance: Stance,
+        weapon: Weapon,
+    ) -> Arc<HashMap<String, Option<f32>>> {
+        if let Some(hit) = self
+            .combat_lengths
+            .get(folder)
+            .and_then(|m| m.get(&(cur_stance, weapon)))
+        {
+            return hit.clone();
+        }
+        let mut map = HashMap::new();
+        for role in [
+            Role::Draw,
+            Role::Sheathe,
+            Role::Hurt,
+            Role::HurtCrit,
+            Role::Knockdown,
+            Role::GetUpFromBack,
+            Role::GetUpFromFront,
+        ] {
+            if let Some(n) = sets.clip(cur_stance, role)
+                && !map.contains_key(n)
+            {
+                let len = self.length(install, folder, skeleton, n);
+                map.insert(n.to_string(), len);
+            }
+            if let Some(n) = sets.clip(Stance::Combat(weapon), role)
+                && !map.contains_key(n)
+            {
+                let len = self.length(install, folder, skeleton, n);
+                map.insert(n.to_string(), len);
+            }
+        }
+        for name in sets
+            .deaths
+            .iter()
+            .chain(sets.death_pose_back.iter())
+            .chain(sets.death_pose_front.iter())
+        {
+            if !map.contains_key(name.as_str()) {
+                let len = self.length(install, folder, skeleton, name);
+                map.insert(name.clone(), len);
+            }
+        }
+        let arc = Arc::new(map);
+        self.combat_lengths
+            .entry(folder.to_string())
+            .or_default()
+            .insert((cur_stance, weapon), arc.clone());
+        arc
     }
 
     pub fn clip(
@@ -1329,9 +1395,6 @@ pub(crate) fn driver_log_enabled() -> bool {
 pub struct Driven {
     pub driver: Driver,
     sets: Arc<Sets>,
-    /// The movement set for each stance used so far. The plain stance uses
-    /// the body's own set.
-    stance_sets: HashMap<Stance, Option<Arc<AnimationSet>>>,
     /// Pre-resolved locomotion/turn/sheathe clip lengths per stance so
     /// `Driven::step` does zero allocations and zero `Model` clones per frame.
     role_lengths: HashMap<Stance, HashMap<String, Option<f32>>>,
@@ -1479,7 +1542,6 @@ impl Driven {
         Driven {
             driver: Driver::new(weapon, seed),
             sets: Arc::new(sets),
-            stance_sets: HashMap::new(),
             role_lengths: HashMap::new(),
             stance: Stance::Normal,
             fade: None,
@@ -1518,7 +1580,6 @@ impl Driven {
         Driven {
             driver: Driver::new(weapon, seed),
             sets: Arc::new(Sets::from_clips(&BTreeSet::new(), weapon)),
-            stance_sets: HashMap::new(),
             role_lengths: HashMap::new(),
             stance: Stance::Normal,
             fade: None,
@@ -1578,6 +1639,20 @@ impl Driven {
         }
     }
 
+    /// Whether any driver layer (stance fade, overlay, turn, full-body, or
+    /// upper-body) is currently active on this body. When false, idle bodies
+    /// can share the global posed cache instead of posing into per-body scratch.
+    pub fn has_active_layers(&self) -> bool {
+        self.fade.is_some()
+            || self.overlay.is_some()
+            || self.pose.as_ref().is_some_and(|p| {
+                p.turn.is_some()
+                    || p.full_prev.is_some()
+                    || p.full.is_some()
+                    || p.upper.is_some()
+            })
+    }
+
     /// Hands the driver one ask from the fight.
     pub fn ask(
         &mut self,
@@ -1586,9 +1661,12 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) {
-        let folder = set.folder.clone();
-        let skeleton = set.skeleton.clone();
-        let present = bank.folder_clips(install, &folder);
+        if matches!(ask, Ask::Fight) && matches!(self.driver.stance(), Stance::Combat(_)) {
+            return;
+        }
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
+        let present = bank.folder_clips(install, folder);
         // A creature or droid has no upper body to split off, so its
         // attacks play on its whole body.
         let creature = self.sets.creature;
@@ -1599,151 +1677,149 @@ impl Driven {
             self.fire = None;
             self.ability_clip = None;
         }
-        let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
         let mut extra_clips: Vec<String> = Vec::new();
-        let request = match ask {
-            Ask::Fight => Request::EnterCombat,
-            Ask::Holster => Request::ToggleWeapon,
-            Ask::Stop => Request::StopAction,
-            Ask::Die => Request::Die {
-                on_back: self.seed.is_multiple_of(2),
-                clip: None,
-            },
-            Ask::Stun { kind, duration } => {
-                let (s, l, e) = swtor_world::clipset::incap_clips(kind);
-                extra_clips.extend([s.to_string(), l.to_string(), e.to_string()]);
-                Request::Stun {
-                    start: s.to_string(),
-                    loop_clip: l.to_string(),
-                    end: e.to_string(),
-                    duration,
+        let request = {
+            let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
+            match ask {
+                Ask::Fight => Request::EnterCombat,
+                Ask::Holster => Request::ToggleWeapon,
+                Ask::Stop => Request::StopAction,
+                Ask::Die => Request::Die {
+                    on_back: self.seed.is_multiple_of(2),
+                    clip: None,
+                },
+                Ask::Stun { kind, duration } => {
+                    let (s, l, e) = swtor_world::clipset::incap_clips(kind);
+                    extra_clips.extend([s.to_string(), l.to_string(), e.to_string()]);
+                    Request::Stun {
+                        start: s.to_string(),
+                        loop_clip: l.to_string(),
+                        end: e.to_string(),
+                        duration,
+                    }
                 }
-            }
-            Ask::EndStun => Request::EndStun,
-            Ask::KnockDown { on_back } => Request::KnockDown { on_back },
-            Ask::Stagger => Request::Stagger,
-            Ask::SetCover(on) => Request::SetCover(on),
-            Ask::SetStealth(on) => Request::SetStealth(on),
-            Ask::Ability(id) | Ask::Use(id) => {
-                // The ability's own clip comes from its appearance scripts:
-                // the runner has already sent this use's caster animations.
-                // The first one that fits the body's weapon plays, and the
-                // rest of this use's step-one animations are dropped.
-                let mine: Vec<ScriptAction> = {
-                    let (mine, rest) = std::mem::take(&mut self.script_actions)
-                        .into_iter()
-                        .partition(|a: &ScriptAction| a.ability == id);
-                    self.script_actions = rest;
-                    mine
-                };
-                // A new ability ends any flurry still playing.
-                self.flurry = None;
-                self.flurry_started = false;
-                self.ability_action = None;
-                let picked = mine
-                    .iter()
-                    .find_map(|a| {
-                        pick_clip(&a.choices, self.driver.weapon, &mut lengths)
-                            .map(|p| (p, a.action.clone()))
-                    })
-                    .or_else(|| {
-                        mine.iter().find_map(|a| {
-                            self.network_choice(&a.action, None, install, set, &mut lengths)
+                Ask::EndStun => Request::EndStun,
+                Ask::KnockDown { on_back } => Request::KnockDown { on_back },
+                Ask::Stagger => Request::Stagger,
+                Ask::SetCover(on) => Request::SetCover(on),
+                Ask::SetStealth(on) => Request::SetStealth(on),
+                Ask::Ability(id) | Ask::Use(id) => {
+                    // The ability's own clip comes from its appearance scripts:
+                    // the runner has already sent this use's caster animations.
+                    // The first one that fits the body's weapon plays, and the
+                    // rest of this use's step-one animations are dropped.
+                    let mine: Vec<ScriptAction> = {
+                        let (mine, rest) = std::mem::take(&mut self.script_actions)
+                            .into_iter()
+                            .partition(|a: &ScriptAction| a.ability == id);
+                        self.script_actions = rest;
+                        mine
+                    };
+                    // A new ability ends any flurry still playing.
+                    self.flurry = None;
+                    self.flurry_started = false;
+                    self.ability_action = None;
+                    let picked = mine
+                        .iter()
+                        .find_map(|a| {
+                            pick_clip(&a.choices, self.driver.weapon, &mut lengths)
                                 .map(|p| (p, a.action.clone()))
                         })
-                    })
-                    .map(|(p, action)| {
-                        self.ability_action = Some((id, action));
-                        p
-                    });
-                // Legacy: an action that names a state of the animation
-                // network, such as the NPC flurry's `Attack`, has no clip
-                // OpenHero can read yet, so it plays the weapon's stock
-                // attack instead.
-                let stock = arena_role(id)
-                    .or_else(|| {
-                        mine.iter()
-                            .flat_map(|a| a.choices.iter())
-                            .find_map(|c| network_attack(&c.clip))
-                            .map(|role| (role, false))
-                    })
-                    .or_else(|| {
-                        creature_attack_fallback(
-                            ask,
-                            id,
-                            creature,
-                            &mine,
-                            &self.offensive_abilities,
-                        )
-                        .then_some((Role::Attack, true))
-                    });
-                match (picked, stock) {
-                    (Some((choice, length)), _) => {
-                        let (name, length) = vary(
-                            choice.clip.clone(),
-                            length,
-                            &present,
-                            &mut lengths,
-                            &mut self.seed,
-                            &mut self.last_variant,
-                        );
-                        chosen = Some(name.clone());
-                        let clip = script_clip(&choice, name, length, creature, self.activating);
-                        if matches!(ask, Ask::Use(_)) {
-                            Request::Use(clip)
-                        } else {
-                            Request::Action(clip)
-                        }
-                    }
-                    (None, Some(role)) => {
-                        match self.arena_clip(role, creature, &present, &mut lengths) {
-                            Some((name, clip)) => {
-                                chosen = Some(name);
+                        .or_else(|| {
+                            mine.iter().find_map(|a| {
+                                self.network_choice(&a.action, None, install, set, &mut lengths)
+                                    .map(|p| (p, a.action.clone()))
+                            })
+                        })
+                        .map(|(p, action)| {
+                            self.ability_action = Some((id, action));
+                            p
+                        });
+                    // Legacy: an action that names a state of the animation
+                    // network, such as the NPC flurry's `Attack`, has no clip
+                    // OpenHero can read yet, so it plays the weapon's stock
+                    // attack instead.
+                    let stock = arena_role(id)
+                        .or_else(|| {
+                            mine.iter()
+                                .flat_map(|a| a.choices.iter())
+                                .find_map(|c| network_attack(&c.clip))
+                                .map(|role| (role, false))
+                        })
+                        .or_else(|| {
+                            creature_attack_fallback(
+                                ask,
+                                id,
+                                creature,
+                                &mine,
+                                &self.offensive_abilities,
+                            )
+                            .then_some((Role::Attack, true))
+                        });
+                    match (picked, stock) {
+                        (Some((choice, length)), _) => {
+                            let (name, length) = vary(
+                                choice.clip.clone(),
+                                length,
+                                &present,
+                                &mut lengths,
+                                &mut self.seed,
+                                &mut self.last_variant,
+                            );
+                            chosen = Some(name.clone());
+                            let clip =
+                                script_clip(&choice, name, length, creature, self.activating);
+                            if matches!(ask, Ask::Use(_)) {
+                                Request::Use(clip)
+                            } else {
                                 Request::Action(clip)
                             }
-                            None => return,
                         }
-                    }
-                    (None, None) => {
-                        if driver_log_enabled() {
-                            eprintln!(
-                                "driver #{}: no script clip of ability {} fits a {:?} body",
-                                self.id, id.0, self.driver.weapon
-                            );
+                        (None, Some(role)) => {
+                            match self.arena_clip(role, creature, &present, &mut lengths) {
+                                Some((name, clip)) => {
+                                    chosen = Some(name);
+                                    Request::Action(clip)
+                                }
+                                None => return,
+                            }
                         }
-                        return;
+                        (None, None) => {
+                            if driver_log_enabled() {
+                                eprintln!(
+                                    "driver #{}: no script clip of ability {} fits a {:?} body",
+                                    self.id, id.0, self.driver.weapon
+                                );
+                            }
+                            return;
+                        }
                     }
                 }
             }
         };
-        // The driver asks for lengths through a shared reference.
-        let cache: std::cell::RefCell<HashMap<String, Option<f32>>> = Default::default();
-        let mut wanted: Vec<String> = Vec::new();
-        for role in [
-            Role::Draw,
-            Role::Sheathe,
-            Role::Hurt,
-            Role::HurtCrit,
-            Role::Knockdown,
-            Role::GetUpFromBack,
-            Role::GetUpFromFront,
-        ] {
-            if let Some(n) = self.sets.clip(self.driver.stance(), role) {
-                wanted.push(n.to_string());
-            }
-            if let Some(n) = self.sets.clip(Stance::Combat(self.driver.weapon), role) {
-                wanted.push(n.to_string());
+        // Reuse cached combat/death clip lengths per (folder, stance, weapon).
+        let cached = bank.cached_combat_lengths(
+            install,
+            folder,
+            skeleton,
+            &self.sets,
+            self.driver.stance(),
+            self.driver.weapon,
+        );
+        let mut extra_map: HashMap<String, Option<f32>> = HashMap::new();
+        for name in extra_clips {
+            if !cached.contains_key(name.as_str()) {
+                let length = bank.length(install, folder, skeleton, &name);
+                extra_map.insert(name, length);
             }
         }
-        wanted.extend(self.sets.deaths.iter().cloned());
-        wanted.extend(self.sets.death_pose_back.iter().cloned());
-        wanted.extend(self.sets.death_pose_front.iter().cloned());
-        wanted.extend(extra_clips);
-        for name in wanted {
-            let length = lengths(&name);
-            cache.borrow_mut().insert(name, length);
-        }
-        let known = |name: &str| cache.borrow().get(name).copied().flatten();
+        let known = |name: &str| {
+            cached
+                .get(name)
+                .copied()
+                .flatten()
+                .or_else(|| extra_map.get(name).copied().flatten())
+        };
         if self.id == viewer::PLAYER.0 && matches!(ask, Ask::Ability(_) | Ask::Use(_)) {
             self.overlay = None;
         }
@@ -1760,7 +1836,7 @@ impl Driven {
         }
         if let Some(name) = chosen {
             self.ability_clip = Some(name.clone());
-            let loaded = bank.clip(install, &folder, &skeleton, &name);
+            let loaded = bank.clip(install, folder, skeleton, &name);
             self.strike = loaded.as_ref().and_then(|loaded| loaded.strike);
             self.fire = loaded.as_ref().and_then(|loaded| loaded.fire);
         }
@@ -1819,12 +1895,12 @@ impl Driven {
         if actions.is_empty() || self.driver.dead() {
             return;
         }
-        let folder = set.folder.clone();
-        let skeleton = set.skeleton.clone();
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
         let creature = self.sets.creature;
         let weapon = self.driver.weapon;
         let picked = actions.iter().find_map(|a| {
-            let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
+            let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
             pick_clip(&a.choices, weapon, &mut lengths)
                 .or_else(|| self.network_choice(&a.action, None, install, set, &mut lengths))
                 .map(|(c, l)| (a.ability, c, l))
@@ -1842,7 +1918,7 @@ impl Driven {
         let clip = script_clip(&choice, name.clone(), length, creature, self.activating);
         // The draw clip's length, for a body that is not yet in combat.
         let bank = std::cell::RefCell::new(bank);
-        let known = |n: &str| bank.borrow_mut().length(install, &folder, &skeleton, n);
+        let known = |n: &str| bank.borrow_mut().length(install, folder, skeleton, n);
         if self.id == viewer::PLAYER.0 {
             self.overlay = None;
         }
@@ -1952,9 +2028,9 @@ impl Driven {
         let Some((_, action)) = self.ability_action.clone() else {
             return;
         };
-        let folder = set.folder.clone();
-        let skeleton = set.skeleton.clone();
-        let mut lengths = |name: &str| bank.length(install, &folder, &skeleton, name);
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
+        let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
         let Some((choice, length)) =
             self.network_choice(&action, Some(chain), install, set, &mut lengths)
         else {
@@ -1963,7 +2039,7 @@ impl Driven {
         let name = choice.clip.clone();
         let clip = script_clip(&choice, name.clone(), length, self.sets.creature, self.activating);
         let bank = std::cell::RefCell::new(bank);
-        let known = |n: &str| bank.borrow_mut().length(install, &folder, &skeleton, n);
+        let known = |n: &str| bank.borrow_mut().length(install, folder, skeleton, n);
         if self.id == viewer::PLAYER.0 {
             self.overlay = None;
         }
@@ -1972,7 +2048,7 @@ impl Driven {
             eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
         }
         self.ability_clip = Some(name.clone());
-        let loaded = bank.borrow_mut().clip(install, &folder, &skeleton, &name);
+        let loaded = bank.borrow_mut().clip(install, folder, skeleton, &name);
         self.strike = loaded.as_ref().and_then(|l| l.strike);
         self.fire = loaded.as_ref().and_then(|l| l.fire);
     }
@@ -2092,9 +2168,9 @@ impl Driven {
                 return None;
             }
         };
-        let folder = set.folder.clone();
-        let skeleton = set.skeleton.clone();
-        let length = bank.length(install, &folder, &skeleton, &resolved.clip)?;
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
+        let length = bank.length(install, folder, skeleton, &resolved.clip)?;
         let entry = &resolved.action;
         let overlay_layer = table
             .symbolics
@@ -2185,7 +2261,17 @@ impl Driven {
                 }
             }
             let t = if ended { f32::INFINITY } else { play.time };
-            *prev_slot = Some((play.clip.clone(), t));
+            match prev_slot {
+                Some((prev_clip, prev_time)) => {
+                    if prev_clip != &play.clip {
+                        prev_clip.clone_from(&play.clip);
+                    }
+                    *prev_time = t;
+                }
+                None => {
+                    *prev_slot = Some((play.clip.clone(), t));
+                }
+            }
         };
         check(pose.full.as_ref(), &mut self.prev_full_event);
         check(pose.upper.as_ref(), &mut self.prev_upper_event);
@@ -2302,18 +2388,22 @@ impl Driven {
             return base.clone();
         }
         let stance = self.stance;
-        if !self.stance_sets.contains_key(&stance) {
-            let built = build_set(bank, install, base, &self.sets, stance).map(Arc::new);
-            if built.is_none() {
-                eprintln!("driver: no movement clips for {stance:?}; the plain set is used");
-            }
-            self.stance_sets.insert(stance, built);
+        if let Some(hit) = bank
+            .stance_sets
+            .get(&base.folder)
+            .and_then(|m| m.get(&stance))
+        {
+            return hit.clone().unwrap_or_else(|| base.clone());
         }
-        self.stance_sets
-            .get(&stance)
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| base.clone())
+        let built = build_set(bank, install, base, &self.sets, stance).map(Arc::new);
+        if built.is_none() {
+            eprintln!("driver: no movement clips for {stance:?}; the plain set is used");
+        }
+        bank.stance_sets
+            .entry(base.folder.clone())
+            .or_default()
+            .insert(stance, built.clone());
+        built.unwrap_or_else(|| base.clone())
     }
 
     /// Lays the driver's layers over `local`, the body's movement pose.
@@ -2376,9 +2466,11 @@ impl Driven {
                 viewer::blend::blend_local_masked(local, scratch, w, self.upper_mask.as_deref());
             }
         }
-        match &mut self.last {
-            Some(buf) => buf.clone_from(local),
-            None => self.last = Some(local.clone()),
+        if self.has_active_layers() || self.last.is_none() {
+            match &mut self.last {
+                Some(buf) => buf.clone_from(local),
+                None => self.last = Some(local.clone()),
+            }
         }
     }
 }

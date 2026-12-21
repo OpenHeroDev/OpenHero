@@ -42,10 +42,6 @@ pub struct TerrainSplatExt {
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     pub layers: Handle<Image>,
-    /// Each layer's raw gloss map, in the same order as `layers`.
-    #[texture(107, dimension = "2d_array")]
-    #[sampler(108)]
-    pub gloss_layers: Handle<Image>,
     /// This tile's weights: array layer g holds slots 4g..4g+3 in RGBA.
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
@@ -54,6 +50,14 @@ pub struct TerrainSplatExt {
     #[texture(105)]
     #[sampler(106)]
     pub ramp_texture: Handle<Image>,
+    /// Each layer's gloss map, in the same order as `layers`.
+    #[texture(107, dimension = "2d_array")]
+    #[sampler(108)]
+    pub gloss_layers: Handle<Image>,
+    /// Each layer's normal map (`RotationMap1`), in the same order as `layers`.
+    #[texture(109, dimension = "2d_array")]
+    #[sampler(110)]
+    pub normal_layers: Handle<Image>,
     #[texture(125, filterable = false)]
     pub local_lights: Handle<Image>,
     #[texture(126)]
@@ -123,10 +127,69 @@ pub fn empty_layer_array(layer_count: u32, srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: crate::capped_anisotropy(8),
+        anisotropy_clamp: crate::capped_anisotropy(16),
         ..default()
     });
     image
+}
+
+/// A GPU-compressed (`BC1`/`BC3`/`BC5`) 2D array image packed directly from
+/// pre-sliced mip chains (`layers[i]` holds `mip_count` contiguous levels
+/// starting at `side` x `side`).
+pub fn compressed_layer_array(
+    side: u32,
+    mip_count: u32,
+    format: bevy::render::render_resource::TextureFormat,
+    layers: &[Vec<u8>],
+) -> Image {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension};
+    let total: usize = layers.iter().map(Vec::len).sum();
+    let mut data = Vec::with_capacity(total);
+    for layer in layers {
+        data.extend_from_slice(layer);
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: layers.len().max(1) as u32,
+        },
+        TextureDimension::D2,
+        data,
+        format,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = mip_count.max(1);
+    image.texture_view_descriptor = Some(array_view());
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: crate::capped_anisotropy(16),
+        ..default()
+    });
+    image
+}
+
+/// A `Bc5RgUnorm` 2D array image built from unpacked tangent-space RGBA8 normal
+/// maps (`side` x `side` each) using renormalized normal mipmaps
+/// (`crate::mips::chain_normal`) and the O(1) LUT BC5 encoder.
+pub fn bc5_normal_layer_array(side: u32, layers: &[Vec<u8>]) -> Image {
+    use bevy::render::render_resource::TextureFormat;
+    let mut levels = 1u32;
+    let mut encoded = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let (chain, lvls) = crate::mips::chain_normal(side, side, layer);
+        levels = lvls;
+        encoded.push(crate::materials::encode_rgba_mips_to_bc5(
+            side, side, lvls, &chain,
+        ));
+    }
+    compressed_layer_array(side, levels, TextureFormat::Bc5RgUnorm, &encoded)
 }
 
 /// An RGBA8 2D array image with a full mip chain, built on the CPU (box
@@ -138,7 +201,8 @@ pub fn layer_array(side: u32, layers: &[Vec<u8>], srgb: bool) -> Image {
         Extent3d, TextureDataOrder, TextureDimension, TextureFormat,
     };
     let levels = 32 - side.leading_zeros();
-    let mut data = Vec::new();
+    let per_layer_bytes = (side as usize * side as usize * 4) * 4 / 3 + 64;
+    let mut data = Vec::with_capacity(layers.len() * per_layer_bytes);
     for layer in layers {
         let mut level = layer.clone();
         let mut s = side as usize;
@@ -189,7 +253,7 @@ pub fn layer_array(side: u32, layers: &[Vec<u8>], srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: crate::capped_anisotropy(8),
+        anisotropy_clamp: crate::capped_anisotropy(16),
         ..default()
     });
     image

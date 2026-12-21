@@ -175,6 +175,10 @@ pub struct SoundBanks {
     /// Sounds whose own loop property makes them repeat.
     sound_repeats: HashMap<SoundRef, Repeat>,
     nodes: HashMap<u32, Node>,
+    /// Optional shared install reused when loaded via [`SoundBanks::load_from_install`].
+    install: Option<std::sync::Arc<tor_vfs::Install>>,
+    /// Media bank id to its entry hash inside `install`.
+    media_hashes: HashMap<u32, u64>,
     media: Vec<memmap2::Mmap>,
     /// Media bank id to its archive (an index into `media`) and entry, and
     /// that bank's sound ids to where their bytes are, read when first
@@ -194,24 +198,158 @@ pub struct SoundBanks {
 const MAX_CACHED_MEDIA_BANKS: usize = 16;
 
 impl SoundBanks {
+    /// Reads every logic bank's events and the media banks' list directly
+    /// from an already-opened [`tor_vfs::Install`], avoiding cold `.tor`
+    /// archive remapping and scanning both logic and media headers in parallel.
+    pub fn load_from_install(install: std::sync::Arc<tor_vfs::Install>) -> Result<Self, String> {
+        let mut out = SoundBanks {
+            install: Some(install.clone()),
+            ..SoundBanks::default()
+        };
+        let mut logic_hashes = Vec::new();
+        let mut media_hashes = Vec::new();
+        let mut any_media_archive = false;
+        for (i, archive) in install.archives.iter().enumerate() {
+            if is_media_bank_archive(&archive.name) {
+                any_media_archive = true;
+                let _ = i;
+            }
+        }
+        if !any_media_archive {
+            return Err("no media bank archive could be opened".into());
+        }
+        for (&hash, loc) in install.iter() {
+            let name = &install.archives[loc.archive].name;
+            let is_logic = is_logic_bank_archive(name);
+            let is_media = is_media_bank_archive(name);
+            if is_logic {
+                logic_hashes.push(hash);
+            }
+            if is_media {
+                media_hashes.push(hash);
+            }
+        }
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().min(8))
+            .unwrap_or(4);
+        let prio = tor_vfs::priority::Inherit::here();
+        if !logic_hashes.is_empty() {
+            let chunk_size = logic_hashes.len().div_ceil(workers).max(1);
+            let parts: Vec<SoundBanks> = std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for chunk in logic_hashes.chunks(chunk_size) {
+                    let install = &install;
+                    handles.push(s.spawn(move || {
+                        tor_vfs::priority::inherit(prio);
+                        let mut local = SoundBanks::default();
+                        for &hash in chunk {
+                            let Ok(head) = install
+                                .read_hash_prefix(hash, 4)
+                                .unwrap_or_else(|| Err(tor_vfs::myp::Error::Unsupported(0)))
+                            else {
+                                continue;
+                            };
+                            if head.as_ref() != b"BKHD" {
+                                continue;
+                            }
+                            if let Some(Ok(data)) = install.read_hash(hash) {
+                                local.add_logic_bank(&data);
+                            }
+                        }
+                        local
+                    }));
+                }
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for part in parts {
+                out.merge_logic(part);
+            }
+        }
+        if !media_hashes.is_empty() {
+            let chunk_size = media_hashes.len().div_ceil(workers).max(1);
+            let parts: Vec<Vec<(u32, u64)>> = std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for chunk in media_hashes.chunks(chunk_size) {
+                    let install = &install;
+                    handles.push(s.spawn(move || {
+                        tor_vfs::priority::inherit(prio);
+                        let mut local = Vec::new();
+                        for &hash in chunk {
+                            if let Some(Ok(head)) = install.read_hash_prefix(hash, 16)
+                                && head.len() >= 16
+                                && &head[0..4] == b"BKHD"
+                            {
+                                let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
+                                local.push((id, hash));
+                            }
+                        }
+                        local
+                    }));
+                }
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for part in parts {
+                for (id, hash) in part {
+                    out.media_hashes.entry(id).or_insert(hash);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn merge_logic(&mut self, part: SoundBanks) {
+        for (id, list) in part.events {
+            self.events.entry(id).or_default().extend(list);
+        }
+        for (id, list) in part.plays {
+            self.plays.entry(id).or_default().extend(list);
+        }
+        for (id, list) in part.stops {
+            self.stops.entry(id).or_default().extend(list);
+        }
+        for (id, r) in part.repeats {
+            self.repeats.entry(id).or_insert(r);
+        }
+        for (id, r) in part.sound_repeats {
+            self.sound_repeats.entry(id).or_insert(r);
+        }
+        self.nodes.extend(part.nodes);
+    }
+
     /// Reads every logic bank's events and the media banks' list.
     pub fn load(install_root: &Path) -> Result<Self, String> {
         let assets = install_root.join("Assets");
         let mut out = SoundBanks::default();
         let logic_archives = discover_archives(&assets, is_logic_bank_archive, &LOGIC_ARCHIVES);
+        let media_archives = discover_archives(&assets, is_media_bank_archive, &MEDIA_ARCHIVES);
+        let logic_set: std::collections::HashSet<&str> =
+            logic_archives.iter().map(String::as_str).collect();
+        let mut all_archives: Vec<String> = media_archives;
         for name in &logic_archives {
-            let path = assets.join(name);
+            if !all_archives.iter().any(|m| m == name) {
+                all_archives.push(name.clone());
+            }
+        }
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().min(8))
+            .unwrap_or(4);
+        let prio = tor_vfs::priority::Inherit::here();
+        for name in &all_archives {
+            let path: PathBuf = assets.join(name);
             let Ok(bytes) = tor_vfs::myp::map(&path) else {
                 continue;
             };
-            let entries = tor_vfs::myp::entries(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get().min(8))
-                .unwrap_or(4);
+            let entries = match tor_vfs::myp::entries(&bytes) {
+                Ok(entries) => entries,
+                Err(e) if logic_set.contains(name.as_str()) => return Err(format!("{name}: {e}")),
+                Err(_) => continue,
+            };
+            let is_logic = logic_set.contains(name.as_str());
+            let is_media = is_media_bank_archive(name) || MEDIA_ARCHIVES.contains(&name.as_str());
+            let at = out.media.len();
             let chunk_size = entries.len().div_ceil(workers).max(1);
-            let prio = tor_vfs::priority::Inherit::here();
             #[allow(clippy::type_complexity)]
-            let parts: Vec<SoundBanks> =
+            let parts: Vec<(SoundBanks, Vec<(u32, tor_vfs::myp::Entry)>)> =
                 std::thread::scope(|s| {
                     let mut handles = Vec::new();
                     for chunk in entries.chunks(chunk_size) {
@@ -219,61 +357,49 @@ impl SoundBanks {
                         handles.push(s.spawn(move || {
                             tor_vfs::priority::inherit(prio);
                             let mut local = SoundBanks::default();
+                            let mut media_ids = Vec::new();
                             for e in chunk {
-                                if !is_bank(bytes, e) {
-                                    continue;
-                                }
-                                if let Ok(data) = tor_vfs::myp::read(bytes, e) {
-                                    local.add_logic_bank(&data);
+                                if is_media {
+                                    let Ok(head) = tor_vfs::myp::read_prefix(bytes, e, 16) else {
+                                        continue;
+                                    };
+                                    if head.len() < 16 || &head[0..4] != b"BKHD" {
+                                        continue;
+                                    }
+                                    let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
+                                    media_ids.push((id, e.clone()));
+                                    if is_logic
+                                        && let Ok(data) = tor_vfs::myp::read(bytes, e)
+                                    {
+                                        local.add_logic_bank(&data);
+                                    }
+                                } else if is_logic {
+                                    if !is_bank(bytes, e) {
+                                        continue;
+                                    }
+                                    if let Ok(data) = tor_vfs::myp::read(bytes, e) {
+                                        local.add_logic_bank(&data);
+                                    }
                                 }
                             }
-                            local
+                            (local, media_ids)
                         }));
                     }
                     handles.into_iter().filter_map(|h| h.join().ok()).collect()
                 });
-            for part in parts {
-                for (id, list) in part.events {
-                    out.events.entry(id).or_default().extend(list);
+            for (part, media_ids) in parts {
+                if is_logic {
+                    out.merge_logic(part);
                 }
-                for (id, list) in part.plays {
-                    out.plays.entry(id).or_default().extend(list);
-                }
-                for (id, list) in part.stops {
-                    out.stops.entry(id).or_default().extend(list);
-                }
-                for (id, r) in part.repeats {
-                    out.repeats.entry(id).or_insert(r);
-                }
-                for (id, r) in part.sound_repeats {
-                    out.sound_repeats.entry(id).or_insert(r);
-                }
-                out.nodes.extend(part.nodes);
-            }
-        }
-        let media_archives = discover_archives(&assets, is_media_bank_archive, &MEDIA_ARCHIVES);
-        for name in &media_archives {
-            let path: PathBuf = assets.join(name);
-            let Ok(media) = tor_vfs::myp::map(&path) else {
-                continue;
-            };
-            let Ok(entries) = tor_vfs::myp::entries(&media) else {
-                continue;
-            };
-            let at = out.media.len();
-            for e in entries {
-                if !is_bank(&media, &e) {
-                    continue;
-                }
-                // The bank id is the second word of the header chunk.
-                if let Ok(head) = tor_vfs::myp::read_prefix(&media, &e, 16)
-                    && head.len() >= 16
-                {
-                    let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
-                    out.media_entries.entry(id).or_insert((at, e));
+                if is_media {
+                    for (id, e) in media_ids {
+                        out.media_entries.entry(id).or_insert((at, e));
+                    }
                 }
             }
-            out.media.push(media);
+            if is_media {
+                out.media.push(bytes);
+            }
         }
         if out.media.is_empty() {
             return Err("no media bank archive could be opened".into());
@@ -546,11 +672,21 @@ impl SoundBanks {
                 return Ok(Some(cached.clone()));
             }
         }
-        let Some((at, entry)) = self.media_entries.get(&bank_id) else {
-            return Ok(None);
+        let raw: std::borrow::Cow<'_, [u8]> = if let Some(install) = &self.install {
+            let Some(&hash) = self.media_hashes.get(&bank_id) else {
+                return Ok(None);
+            };
+            let Some(res) = install.read_hash(hash) else {
+                return Ok(None);
+            };
+            res.map_err(|e| e.to_string())?
+        } else {
+            let Some((at, entry)) = self.media_entries.get(&bank_id) else {
+                return Ok(None);
+            };
+            let media = &self.media[*at];
+            tor_vfs::myp::read(media, entry).map_err(|e| e.to_string())?
         };
-        let media = &self.media[*at];
-        let raw = tor_vfs::myp::read(media, entry).map_err(|e| e.to_string())?;
         let arc: std::sync::Arc<[u8]> = raw.into();
         let mut guard = self.media_bytes.lock().map_err(|e| e.to_string())?;
         if !guard.1.contains_key(&bank_id) {

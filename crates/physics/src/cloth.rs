@@ -385,6 +385,8 @@ pub struct ClothSim {
     scratch_forces: Vec<Vec3>,
     /// Reusable interpolated animated pose buffer.
     scratch_pose: Vec<PoseTransform>,
+    /// Deduplicated bone indices referenced by cloth particles or colliders.
+    active_bones: Vec<usize>,
     /// Reusable write-back target direction per particle.
     scratch_writeback_dir: Vec<Option<(Vec3, Vec3)>>,
 }
@@ -394,13 +396,25 @@ impl ClothSim {
     pub fn new(def: ClothDef) -> Self {
         let n = def.particles.len();
         let angle_constraints = def.angle_constraints.clone();
-        let colliders = def
+        let colliders: Vec<RuntimeCollider> = def
             .colliders
             .iter()
             .take(MAX_COLLIDERS)
             .copied()
             .map(RuntimeCollider::new)
             .collect();
+        let mut active_bones = Vec::with_capacity(n + colliders.len() * 2);
+        for p in &def.particles {
+            active_bones.push(p.bone_idx);
+        }
+        for c in &colliders {
+            active_bones.push(c.def.bone1_idx);
+            if let Some(b2) = c.def.bone2_idx {
+                active_bones.push(b2);
+            }
+        }
+        active_bones.sort_unstable();
+        active_bones.dedup();
         Self {
             def,
             pos: vec![Vec3::ZERO; n],
@@ -416,6 +430,7 @@ impl ClothSim {
             prev_anim_pose: Vec::new(),
             scratch_forces: vec![Vec3::ZERO; n],
             scratch_pose: Vec::new(),
+            active_bones,
             scratch_writeback_dir: vec![None; n],
         }
     }
@@ -582,12 +597,14 @@ impl ClothSim {
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let sub_world = self.prev_world.lerp(world, t);
-            for (dst, (a, b)) in self
-                .scratch_pose
-                .iter_mut()
-                .zip(self.prev_anim_pose.iter().zip(anim_pose.iter()))
-            {
-                *dst = a.lerp(*b, t);
+            for &bone_idx in &self.active_bones {
+                if let (Some(dst), Some(a), Some(b)) = (
+                    self.scratch_pose.get_mut(bone_idx),
+                    self.prev_anim_pose.get(bone_idx),
+                    anim_pose.get(bone_idx),
+                ) {
+                    *dst = a.lerp(*b, t);
+                }
             }
 
             // Stage 1: Update colliders.

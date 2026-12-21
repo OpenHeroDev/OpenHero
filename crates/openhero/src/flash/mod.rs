@@ -292,9 +292,12 @@ pub(crate) struct Overlay {
     pub(crate) thread: HudThread,
     pub(super) image: Handle<Image>,
     pub(super) nameplates_image: Handle<Image>,
+    pub(super) hud_material: Option<Handle<render::PremultipliedHudMaterial>>,
+    pub(super) nameplates_material: Option<Handle<render::PremultipliedHudMaterial>>,
     pub(crate) size: (u32, u32),
-    /// Debounced pending window resize `(new_size, last_changed_at)`.
-    pub(super) pending_resize: Option<((u32, u32), std::time::Instant)>,
+    pub(super) scale_factor: f64,
+    /// Debounced pending window resize `(new_size, new_scale_factor, last_changed_at)`.
+    pub(super) pending_resize: Option<((u32, u32), f64, std::time::Instant)>,
     pub(super) sent: Feed,
     /// The nameplates last sent, rewritten in place each frame, so a list that
     /// has not changed on screen is neither sent nor drawn again.
@@ -501,7 +504,9 @@ impl Plugin for FlashHudPlugin {
         }
         crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
-        app.init_resource::<Feed>()
+        bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
+        app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
+            .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
             .init_resource::<vendor::VendorSession>()
             .init_resource::<mission_reward::PendingRewards>()

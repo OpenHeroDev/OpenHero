@@ -29,15 +29,18 @@
 #import viewer::swtor_lighting::{
     apply_swtor_uber_lighting_with_lamps,
     swtor_extract_gloss,
+    swtor_is_fully_fogged,
     swtor_linear_to_srgb,
     swtor_srgb_to_linear,
 }
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_GRANNY,
     swtor_eval_uber_local_light_one,
-    swtor_light_count,
+    swtor_light_cell,
+    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_reaches,
+    swtor_listed_light_reaches_surface,
+    swtor_set_local_specular_aa,
 }
 #import bevy_pbr::mesh_view_bindings as view_bindings
 #import viewer::swtor_tex::tex_sample
@@ -191,18 +194,27 @@ fn fragment(
             view_bindings::view.view_from_world[3].z,
         ), pbr_input.world_position);
         var lamps = vec3<f32>(0.0);
-        let light_count = swtor_light_count(swtor_local_lights);
-        for (var li: u32 = 0u; li < light_count; li = li + 1u) {
-            if !swtor_listed_light_reaches(swtor_local_lights, li, pbr_input.world_position.xyz) {
-                continue;
+        let N = normalize(pbr_input.N);
+        let geom_N = normalize(pbr_input.world_normal);
+        let V = normalize(pbr_input.V);
+        swtor_set_local_specular_aa(N);
+        let fully_fogged = swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture);
+        if !fully_fogged {
+            let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+            for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+                let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+                if !swtor_listed_light_reaches_surface(
+                    swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_GRANNY,
+                ) {
+                    continue;
+                }
+                lamps = lamps + swtor_eval_uber_local_light_one(
+                    pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
+                    uber_ext.spec_power_scale, uber_ext.apply_contrast_gamma != 0u, SWTOR_SURFACE_GRANNY,
+                    swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+                    swtor_falloff_ramp_texture, ramp_sampler,
+                );
             }
-            lamps = lamps + swtor_eval_uber_local_light_one(
-                pbr_input, normalize(pbr_input.N), normalize(pbr_input.world_normal),
-                normalize(pbr_input.V), diffuse_srgb, gloss, view_z,
-                uber_ext.spec_power_scale, uber_ext.apply_contrast_gamma != 0u, SWTOR_SURFACE_GRANNY,
-                swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
-                swtor_falloff_ramp_texture, ramp_sampler,
-            );
         }
         out.color = apply_swtor_uber_lighting_with_lamps(
             pbr_input,
