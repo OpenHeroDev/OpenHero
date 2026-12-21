@@ -74,17 +74,41 @@ impl Loaded {
     }
 }
 
-/// Clips by animation folder and name, loaded the first time they are asked
-/// for. A clip that could not be loaded is remembered as `None`, so it is
-/// not read again every frame.
+/// Stable 64-bit identity for a skeleton's bone hierarchy and rest pose.
+fn skeleton_key(skeleton: &fmt_swtor::gr2::Model) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, &(skeleton.skeleton.len() as u64).to_le_bytes());
+    for bone in &skeleton.skeleton {
+        mix(&mut h, bone.name.as_bytes());
+        mix(&mut h, &[0xff]);
+        let parent = bone.parent.unwrap_or(u32::MAX);
+        mix(&mut h, &parent.to_le_bytes());
+        for col in &bone.local {
+            for &v in col {
+                mix(&mut h, &v.to_bits().to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
+/// Clips by animation folder, skeleton identity, and name, loaded the first
+/// time they are asked for. A clip that could not be loaded is remembered as
+/// `None`, so it is not read again every frame.
 #[derive(Resource, Default)]
 pub struct ClipBank {
     folders: HashMap<String, Arc<BTreeSet<String>>>,
-    clips: HashMap<String, HashMap<String, Option<Arc<Loaded>>>>,
+    clips: HashMap<String, HashMap<u64, HashMap<String, Option<Arc<Loaded>>>>>,
     paths: HashMap<String, HashMap<String, String>>,
-    /// Shared movement animation sets per `(folder, stance)` so NPCs sharing a
-    /// skeleton folder and stance reuse the same `Arc<AnimationSet>`.
-    stance_sets: HashMap<String, HashMap<Stance, Option<Arc<AnimationSet>>>>,
+    /// Shared movement animation sets per `(folder, skeleton_key, stance)` so
+    /// NPCs sharing both skeleton and folder reuse the same `Arc<AnimationSet>`.
+    stance_sets: HashMap<String, HashMap<u64, HashMap<Stance, Option<Arc<AnimationSet>>>>>,
     /// Cached combat/death clip lengths per `(folder, stance, weapon)` so
     /// combat hits do not rebuild the lookup table every time.
     #[allow(clippy::type_complexity)]
@@ -136,11 +160,19 @@ impl ClipBank {
         clips
     }
 
-    /// One clip of `folder`, by bare name, matched to `skeleton`.
+    /// One clip of `(folder, skeleton)`, by bare name, matched to `skeleton`.
     #[cfg(test)]
-    pub(crate) fn insert_test_clip(&mut self, folder: &str, name: &str, loaded: Loaded) {
+    pub(crate) fn insert_test_clip(
+        &mut self,
+        folder: &str,
+        skeleton: &fmt_swtor::gr2::Model,
+        name: &str,
+        loaded: Loaded,
+    ) {
         self.clips
             .entry(folder.to_string())
+            .or_default()
+            .entry(skeleton_key(skeleton))
             .or_default()
             .insert(name.to_string(), Some(Arc::new(loaded)));
     }
@@ -210,7 +242,13 @@ impl ClipBank {
         skeleton: &fmt_swtor::gr2::Model,
         name: &str,
     ) -> Option<Arc<Loaded>> {
-        if let Some(hit) = self.clips.get(folder).and_then(|m| m.get(name)) {
+        let skel_key = skeleton_key(skeleton);
+        if let Some(hit) = self
+            .clips
+            .get(folder)
+            .and_then(|by_skel| by_skel.get(&skel_key))
+            .and_then(|m| m.get(name))
+        {
             return hit.clone();
         }
         let started = std::time::Instant::now();
@@ -272,6 +310,8 @@ impl ClipBank {
         }
         self.clips
             .entry(folder.to_string())
+            .or_default()
+            .entry(skel_key)
             .or_default()
             .insert(name.to_string(), loaded.clone());
         loaded
@@ -2424,9 +2464,11 @@ impl Driven {
             return base.clone();
         }
         let stance = self.stance;
+        let skel_key = skeleton_key(&base.skeleton);
         if let Some(hit) = bank
             .stance_sets
             .get(&base.folder)
+            .and_then(|by_skel| by_skel.get(&skel_key))
             .and_then(|m| m.get(&stance))
         {
             return hit.clone().unwrap_or_else(|| base.clone());
@@ -2437,6 +2479,8 @@ impl Driven {
         }
         bank.stance_sets
             .entry(base.folder.clone())
+            .or_default()
+            .entry(skel_key)
             .or_default()
             .insert(stance, built.clone());
         built.unwrap_or_else(|| base.clone())

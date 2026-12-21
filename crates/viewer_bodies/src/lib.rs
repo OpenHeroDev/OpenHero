@@ -9142,6 +9142,7 @@ mod m3_tests {
         let mut bank = driven::ClipBank::default();
         bank.insert_test_clip(
             &set.folder,
+            &set.skeleton,
             "attack",
             driven::Loaded {
                 clip: (*attack_clip).clone(),
@@ -9153,6 +9154,7 @@ mod m3_tests {
         );
         bank.insert_test_clip(
             &set.folder,
+            &set.skeleton,
             "wave",
             driven::Loaded {
                 clip: (*upper_clip).clone(),
@@ -12434,6 +12436,100 @@ mod m1_tests {
             drv.has_active_layers(),
             "idle fighter with facial expression must activate driven pose path"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn two_skeletons_with_same_folder_keep_own_stance_sets_and_clips() {
+        use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
+        use swtor_world::clipset::Weapon;
+        use swtor_world::driver::Motion;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openhero_oh13_skel_key_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
+
+        let mk_bone = |name: &str, parent: Option<u32>, pos: [f32; 3]| Bone {
+            name: name.to_string(),
+            parent,
+            local: bevy::math::Mat4::from_translation(Vec3::from_array(pos) * 10.0)
+                .to_cols_array_2d(),
+            inverse_bind: bevy::math::Mat4::IDENTITY.to_cols_array_2d(),
+        };
+        let skel_a = make_test_skeleton();
+        let skel_b = Model {
+            kind: Kind::Skeleton,
+            meshes: Vec::new(),
+            skeleton: vec![
+                mk_bone("Pelvis", None, [0.0, 1.0, 0.0]),
+                mk_bone("Spine", Some(0), [0.0, 0.3, 0.0]),
+                mk_bone("Chest", Some(1), [0.0, 0.3, 0.0]),
+                mk_bone("Head", Some(2), [0.0, 0.25, 0.0]),
+            ],
+            attachments: Vec::new(),
+            materials: Vec::new(),
+            bounds: Bounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
+
+        let mut set_a = (*make_test_animation_set(skel_a.clone())).clone();
+        set_a.folder = "humanoid/bmnnew".to_string();
+        let set_a = std::sync::Arc::new(set_a);
+
+        let mut set_b = (*make_test_animation_set(skel_b.clone())).clone();
+        set_b.folder = "humanoid/bmnnew".to_string();
+        let set_b = std::sync::Arc::new(set_b);
+
+        let mut bank = driven::ClipBank::default();
+        bank.insert_test_clip(
+            "humanoid/bmnnew",
+            &skel_a,
+            "cb_idle_1",
+            driven::Loaded {
+                clip: (*set_a.idle).clone(),
+                bones: vec![Some(0)],
+                strike: None,
+                fire: None,
+                events: vec![],
+            },
+        );
+        bank.insert_test_clip(
+            "humanoid/bmnnew",
+            &skel_b,
+            "cb_idle_1",
+            driven::Loaded {
+                clip: (*set_b.idle).clone(),
+                bones: vec![Some(0), Some(1)],
+                strike: None,
+                fire: None,
+                events: vec![],
+            },
+        );
+
+        let hit_a = bank
+            .clip(&install, "humanoid/bmnnew", &skel_a, "cb_idle_1")
+            .expect("clip for skeleton A");
+        let hit_b = bank
+            .clip(&install, "humanoid/bmnnew", &skel_b, "cb_idle_1")
+            .expect("clip for skeleton B");
+        assert_eq!(hit_a.bones.len(), 1);
+        assert_eq!(hit_b.bones.len(), 2);
+
+        let mut drv_a = driven::Driven::new_for_test(&set_a, Weapon::Saber, 1);
+        let mut drv_b = driven::Driven::new_for_test(&set_b, Weapon::Saber, 2);
+        drv_a.ask(driven::Ask::Fight, &mut bank, &install, &set_a);
+        drv_b.ask(driven::Ask::Fight, &mut bank, &install, &set_b);
+
+        let out_a = drv_a.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set_a);
+        let out_b = drv_b.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set_b);
+        assert_eq!(out_a.skeleton.skeleton.len(), skel_a.skeleton.len());
+        assert_eq!(out_b.skeleton.skeleton.len(), skel_b.skeleton.len());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
