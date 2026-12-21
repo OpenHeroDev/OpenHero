@@ -50,7 +50,7 @@ pub(super) struct OverlayNode;
 pub(super) struct NameplateOverlayNode;
 
 #[derive(Resource, Default)]
-pub(super) struct GameUiFont(pub(super) Option<Handle<Font>>);
+pub(crate) struct GameUiFont(pub(crate) Option<Handle<Font>>);
 
 /// SWTOREuro Bold, the face SWTOR's headers and combat numbers use.
 #[derive(Resource, Default)]

@@ -220,6 +220,17 @@ impl Taxis {
         self.money_shown = false;
         save_credits(self);
     }
+
+    /// Returns a sorted list of discovered taxi record names.
+    pub(crate) fn discovered_names(&self) -> Vec<String> {
+        self.discovered.iter().cloned().collect()
+    }
+
+    /// Replaces the discovered taxi set after loading a save slot.
+    pub(crate) fn reload_discovered(&mut self, names: Vec<String>) {
+        self.discovered = names.into_iter().collect();
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 fn save_credits(taxis: &Taxis) {

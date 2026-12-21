@@ -43,6 +43,7 @@ pub(super) fn pointer(
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
+    save_menu: Option<Res<crate::save_menu::SaveMenuState>>,
 ) {
     let opts_hash =
         options_fingerprint(&game, overlay.bevy_char_sheet_enabled, &cmd_ctx.display);
@@ -311,7 +312,10 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_dock = in_menubar_dock || in_issue_dock || in_bevy_char_sheet;
+    let in_save_menu = save_menu
+        .as_deref()
+        .is_some_and(|s| s.pointer_over(x as f32, y as f32));
+    let in_dock = in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_save_menu;
     if in_dock && !o.held {
         if o.cursor.take().is_some() {
             o.thread.mouse(flash_hud::Mouse::Leave);
@@ -455,8 +459,15 @@ pub(super) fn escape(
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
     mut vendor: Option<ResMut<super::vendor::VendorSession>>,
     mut pending_rewards: Option<ResMut<super::mission_reward::PendingRewards>>,
+    mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
 ) {
     if !std::mem::take(&mut game.escape) {
+        return;
+    }
+    if save_menu
+        .as_deref_mut()
+        .is_some_and(|s| s.close_modal())
+    {
         return;
     }
     let o = &mut *overlay;

@@ -144,6 +144,7 @@ mod map_givers;
 mod object_scripts;
 mod perf;
 mod pop;
+mod save_menu;
 mod scene_setup;
 mod sit;
 mod stall_probe;
@@ -767,12 +768,15 @@ fn main() {
         .add_systems(Update, ccs::scene_tint)
         .init_resource::<taxi::Taxis>()
         .init_resource::<travel::QuickTravel>()
+        .init_resource::<save_menu::SaveMenuState>()
+        .add_systems(Startup, save_menu::setup_ui)
         .add_systems(
             Update,
             (travel::track, travel::run_channel)
                 .chain()
                 .after(flash::FlashSet),
         )
+        .add_systems(Update, save_menu::update_ui.after(flash::FlashSet))
         .add_systems(
             Update,
             (taxi::track, taxi::open, taxi::choose)

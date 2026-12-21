@@ -722,6 +722,262 @@ pub fn save_discovered_taxis(
     atomic_write_str(&path, &out)
 }
 
+/// Per-character files copied into and restored from a manual save slot.
+const SLOT_CHAR_FILES: [&str; 9] = [
+    "character.txt",
+    "character.look",
+    "quests.txt",
+    "gear.txt",
+    "outfits.txt",
+    "travel.txt",
+    "crafting.txt",
+    "mail.txt",
+    "companions.txt",
+];
+
+/// Metadata stored in `saves/<char_id>/slots/<slot_id>/slot.txt`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveSlotMeta {
+    /// Sanitized folder id under `saves/<char_id>/slots/`.
+    pub slot_id: String,
+    /// Human-readable label shown in the Save/Load modal.
+    pub label: String,
+    /// Unix timestamp in seconds when the slot was written.
+    pub saved_at: u64,
+    /// Active area identifier (`id` or path).
+    pub area_id: String,
+    /// Display name of the active area.
+    pub area_name: String,
+    /// Player world position `(x, y, z)` in metres.
+    pub pos: [f32; 3],
+    /// Player facing yaw in radians.
+    pub yaw: f32,
+    /// Character level when saved.
+    pub level: u32,
+    /// Character XP when saved.
+    pub xp: u32,
+    /// Character credit balance when saved.
+    pub credits: i64,
+}
+
+impl SaveSlotMeta {
+    /// Serializes this metadata record to `slot.txt` format (`schema_version = 1`).
+    pub fn to_text(&self) -> String {
+        format!(
+            "schema_version = {SCHEMA_VERSION}\n\
+             slot_id = {}\n\
+             label = {}\n\
+             saved_at = {}\n\
+             area_id = {}\n\
+             area_name = {}\n\
+             pos = {:.4} {:.4} {:.4}\n\
+             yaw = {:.6}\n\
+             level = {}\n\
+             xp = {}\n\
+             credits = {}\n",
+            sanitize_slot_id(&self.slot_id),
+            self.label.replace(['\r', '\n'], " "),
+            self.saved_at,
+            self.area_id.replace(['\r', '\n'], " "),
+            self.area_name.replace(['\r', '\n'], " "),
+            self.pos[0],
+            self.pos[1],
+            self.pos[2],
+            self.yaw,
+            self.level,
+            self.xp,
+            self.credits,
+        )
+    }
+
+    /// Parses a `slot.txt` file, checking `schema_version = 1`.
+    pub fn from_text(text: &str) -> Result<Self, SaveError> {
+        let mut slot_id = String::new();
+        let mut label = String::new();
+        let mut saved_at = 0u64;
+        let mut area_id = String::new();
+        let mut area_name = String::new();
+        let mut pos = [0.0f32; 3];
+        let mut yaw = 0.0f32;
+        let mut level = 1u32;
+        let mut xp = 0u32;
+        let mut credits = 0i64;
+        let mut seen_version = false;
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = split_kv(line);
+            match key {
+                "schema_version" => {
+                    parse_schema_version(value)?;
+                    seen_version = true;
+                }
+                "slot_id" => slot_id = sanitize_slot_id(value),
+                "label" => label = value.to_string(),
+                "saved_at" => saved_at = value.parse().unwrap_or(0),
+                "area_id" => area_id = value.to_string(),
+                "area_name" => area_name = value.to_string(),
+                "pos" => {
+                    let mut parts = value.split_whitespace();
+                    let x = parts.next().and_then(|s| s.parse::<f32>().ok());
+                    let y = parts.next().and_then(|s| s.parse::<f32>().ok());
+                    let z = parts.next().and_then(|s| s.parse::<f32>().ok());
+                    if let (Some(x), Some(y), Some(z)) = (x, y, z) {
+                        pos = [x, y, z];
+                    }
+                }
+                "yaw" => yaw = value.parse().unwrap_or(0.0),
+                "level" => level = value.parse().unwrap_or(1).max(1),
+                "xp" => xp = value.parse().unwrap_or(0),
+                "credits" => credits = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+
+        if !seen_version {
+            return Err(SaveError::Malformed("missing schema_version in slot.txt".into()));
+        }
+        if slot_id.is_empty() {
+            return Err(SaveError::Malformed("missing slot_id in slot.txt".into()));
+        }
+
+        Ok(Self {
+            slot_id,
+            label,
+            saved_at,
+            area_id,
+            area_name,
+            pos,
+            yaw,
+            level,
+            xp,
+            credits,
+        })
+    }
+}
+
+/// Sanitizes a manual save slot id to `[A-Za-z0-9_-]`, preventing path traversal.
+pub fn sanitize_slot_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "slot".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Returns `saves/<char_id>/slots/` under `settings_dir`.
+pub fn slots_dir(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("slots")
+}
+
+/// Returns `saves/<char_id>/slots/<slot_id>/` under `settings_dir`.
+pub fn slot_dir(settings_dir: &Path, char_id: &str, slot_id: &str) -> PathBuf {
+    slots_dir(settings_dir, char_id).join(sanitize_slot_id(slot_id))
+}
+
+/// Returns `saves/<char_id>/slots/<slot_id>/slot.txt` under `settings_dir`.
+pub fn slot_meta_path(settings_dir: &Path, char_id: &str, slot_id: &str) -> PathBuf {
+    slot_dir(settings_dir, char_id, slot_id).join("slot.txt")
+}
+
+/// Lists all valid manual save slots for `char_id`, sorted newest-first by
+/// `saved_at` and then `slot_id`.
+pub fn list_save_slots(settings_dir: &Path, char_id: &str) -> Vec<SaveSlotMeta> {
+    let dir = slots_dir(settings_dir, char_id);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let meta_path = path.join("slot.txt");
+        if let Ok(text) = std::fs::read_to_string(&meta_path)
+            && let Ok(meta) = SaveSlotMeta::from_text(&text)
+        {
+            out.push(meta);
+        }
+    }
+    out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then_with(|| b.slot_id.cmp(&a.slot_id)));
+    out
+}
+
+/// Snapshots all existing per-character save files into `saves/<char_id>/slots/<slot_id>/`
+/// and writes `slot.txt` atomically.
+pub fn create_save_slot(
+    settings_dir: &Path,
+    char_id: &str,
+    meta: &SaveSlotMeta,
+) -> std::io::Result<SaveSlotMeta> {
+    let safe_id = sanitize_slot_id(&meta.slot_id);
+    let mut stored = meta.clone();
+    stored.slot_id = safe_id.clone();
+
+    let src_dir = char_dir(settings_dir, char_id);
+    let dst_dir = slot_dir(settings_dir, char_id, &safe_id);
+    std::fs::create_dir_all(&dst_dir)?;
+
+    for file_name in SLOT_CHAR_FILES {
+        let src = src_dir.join(file_name);
+        if src.is_file() {
+            atomic_copy(&src, &dst_dir.join(file_name))?;
+        }
+    }
+    atomic_write_str(&slot_meta_path(settings_dir, char_id, &safe_id), &stored.to_text())?;
+    Ok(stored)
+}
+
+/// Restores all saved character files from `saves/<char_id>/slots/<slot_id>/`
+/// back into `saves/<char_id>/`, keeping the slot intact so it can be loaded again.
+pub fn restore_save_slot(
+    settings_dir: &Path,
+    char_id: &str,
+    slot_id: &str,
+) -> std::io::Result<SaveSlotMeta> {
+    let safe_id = sanitize_slot_id(slot_id);
+    let meta_path = slot_meta_path(settings_dir, char_id, &safe_id);
+    let meta_text = std::fs::read_to_string(&meta_path)?;
+    let meta = SaveSlotMeta::from_text(&meta_text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+    let src_dir = slot_dir(settings_dir, char_id, &safe_id);
+    let dst_dir = char_dir(settings_dir, char_id);
+    std::fs::create_dir_all(&dst_dir)?;
+
+    for file_name in SLOT_CHAR_FILES {
+        let src = src_dir.join(file_name);
+        if src.is_file() {
+            atomic_copy(&src, &dst_dir.join(file_name))?;
+        }
+    }
+    Ok(meta)
+}
+
+/// Deletes `saves/<char_id>/slots/<slot_id>/` if it exists.
+pub fn delete_save_slot(settings_dir: &Path, char_id: &str, slot_id: &str) -> std::io::Result<()> {
+    let dir = slot_dir(settings_dir, char_id, slot_id);
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 /// Summary of what [`migrate_legacy_saves`] copied on startup.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -1359,6 +1615,81 @@ mod tests {
             alt_before
         );
         assert!(load_quests_text(&dir, "2").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_slots_create_list_overwrite_restore_and_delete() {
+        let dir = temp_dir("save_slots");
+        let mut profile = SaveProfile::new("7", "jedi_knight", "Aryn");
+        profile.level = 4;
+        profile.xp = 350;
+        profile.credits = 12_500;
+        profile.save(&dir).expect("save profile");
+        save_quests_text(&dir, "7", "1001 1\n").expect("save quests");
+        save_discovered_taxis(&dir, "7", &["tax.tython.temple".to_string()]).expect("save taxis");
+
+        let slot1 = SaveSlotMeta {
+            slot_id: "../escape/slot_one!".into(),
+            label: "Save 1 — Tython".into(),
+            saved_at: 1_700_000_100,
+            area_id: "4611686019869492753".into(),
+            area_name: "Tython".into(),
+            pos: [-587.4, -69.0, -1272.8],
+            yaw: 1.25,
+            level: 4,
+            xp: 350,
+            credits: 12_500,
+        };
+        let created1 = create_save_slot(&dir, "7", &slot1).expect("create slot 1");
+        assert_eq!(created1.slot_id, "escape_slot_one");
+
+        // Advance active character state and create a newer second slot.
+        profile.level = 5;
+        profile.credits = 900;
+        profile.save(&dir).expect("update profile");
+        save_quests_text(&dir, "7", "1001 9\n").expect("update quests");
+
+        let slot2 = SaveSlotMeta {
+            slot_id: "slot_two".into(),
+            label: "Save 2 — Coruscant".into(),
+            saved_at: 1_700_000_200,
+            area_id: "coruscant".into(),
+            area_name: "Coruscant".into(),
+            pos: [10.0, 2.0, -30.0],
+            yaw: 0.5,
+            level: 5,
+            xp: 0,
+            credits: 900,
+        };
+        create_save_slot(&dir, "7", &slot2).expect("create slot 2");
+
+        let listed = list_save_slots(&dir, "7");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].slot_id, "slot_two");
+        assert_eq!(listed[1].slot_id, "escape_slot_one");
+
+        // Restore slot 1 and verify active save files revert while slot 1 stays intact.
+        let restored = restore_save_slot(&dir, "7", "escape_slot_one").expect("restore slot 1");
+        assert_eq!(restored.area_name, "Tython");
+        assert_eq!(restored.pos, [-587.4, -69.0, -1272.8]);
+
+        let active_after = SaveProfile::load(&dir, "7").expect("load active");
+        assert_eq!(active_after.level, 4);
+        assert_eq!(active_after.credits, 12_500);
+        assert_eq!(load_quests_text(&dir, "7").as_deref(), Some("1001 1\n"));
+        assert!(slot_meta_path(&dir, "7", "escape_slot_one").is_file());
+
+        // Overwrite slot 2 and delete slot 1.
+        let mut slot2_overwrite = slot2.clone();
+        slot2_overwrite.label = "Save 2 — Updated".into();
+        create_save_slot(&dir, "7", &slot2_overwrite).expect("overwrite slot 2");
+        delete_save_slot(&dir, "7", "escape_slot_one").expect("delete slot 1");
+
+        let listed_after = list_save_slots(&dir, "7");
+        assert_eq!(listed_after.len(), 1);
+        assert_eq!(listed_after[0].label, "Save 2 — Updated");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
