@@ -69,5 +69,6 @@ pub mod story;
 pub mod talk;
 pub mod taxi;
 pub mod terrain;
+pub mod travel;
 pub mod ui;
 pub mod water;

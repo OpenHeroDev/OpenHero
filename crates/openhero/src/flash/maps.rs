@@ -683,3 +683,66 @@ mod tests {
         );
     }
 }
+
+/// Builds the flat stride-7 array returned by `getsQuickTravelMapNoteData()`
+/// (`BindPointIcon.parseMapNote`):
+/// `[label, variableId, noteId, noteServerId, isLocked, cost, canTravel]`.
+#[allow(dead_code)]
+pub(crate) fn build_quick_travel_map_note_data(
+    points: &[swtor_world::travel::BindPoint],
+    state: &swtor_world::travel::TravelState,
+    now_secs: u64,
+    forbidden: bool,
+) -> Vec<flash_hud::Value> {
+    use flash_hud::Value;
+    let ready = !forbidden && state.cooldown_remaining(now_secs) == 0;
+    let mut out = Vec::with_capacity(points.len() * 7);
+    for bp in points {
+        let discovered = state.is_discovered(&bp.record);
+        let variable_id = if discovered { bp.id as f64 } else { 0.0 };
+        out.push(Value::String(bp.name.clone()));
+        out.push(Value::Number(variable_id));
+        out.push(Value::Number(bp.id as f64));
+        out.push(Value::Number(bp.id as f64));
+        out.push(Value::Bool(!discovered));
+        out.push(Value::Number(0.0));
+        out.push(Value::Bool(discovered && ready));
+    }
+    out
+}
+
+/// Pushes `getsQuickTravelMapNoteData` and per-bindpoint `getsMapNoteData:<id>`
+/// answers into `flash_hud`.
+#[allow(dead_code)]
+pub(crate) fn push_quick_travel_answers(
+    points: &[swtor_world::travel::BindPoint],
+    state: &swtor_world::travel::TravelState,
+    now_secs: u64,
+    forbidden: bool,
+) {
+    use flash_hud::Value;
+    let flat = build_quick_travel_map_note_data(points, state, now_secs, forbidden);
+    let ready = !forbidden && state.cooldown_remaining(now_secs) == 0;
+    let mut batch: Vec<(String, Value)> = Vec::with_capacity(points.len() + 1);
+    batch.push((
+        "getsQuickTravelMapNoteData".to_string(),
+        Value::List(flat),
+    ));
+    for bp in points {
+        let discovered = state.is_discovered(&bp.record);
+        let variable_id = if discovered { bp.id as f64 } else { 0.0 };
+        batch.push((
+            format!("getsMapNoteData:{}", bp.id),
+            Value::List(vec![
+                Value::String(bp.name.clone()),
+                Value::Number(variable_id),
+                Value::Number(bp.id as f64),
+                Value::Number(bp.id as f64),
+                Value::Bool(!discovered),
+                Value::Number(0.0),
+                Value::Bool(discovered && ready),
+            ]),
+        ));
+    }
+    flash_hud::set_answers_batch(batch);
+}

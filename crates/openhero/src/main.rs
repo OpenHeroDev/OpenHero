@@ -151,6 +151,7 @@ mod target_ring;
 mod window_brand;
 #[cfg(feature = "flash_hud")]
 mod taxi;
+mod travel;
 mod ui_sound;
 mod uploads;
 
@@ -765,6 +766,13 @@ fn main() {
         .add_systems(Update, ccs::crawl)
         .add_systems(Update, ccs::scene_tint)
         .init_resource::<taxi::Taxis>()
+        .init_resource::<travel::QuickTravel>()
+        .add_systems(
+            Update,
+            (travel::track, travel::run_channel)
+                .chain()
+                .after(flash::FlashSet),
+        )
         .add_systems(
             Update,
             (taxi::track, taxi::open, taxi::choose)

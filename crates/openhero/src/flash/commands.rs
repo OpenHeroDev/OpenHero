@@ -1469,6 +1469,17 @@ pub(super) fn drain_hud_commands(
             // The taxi window: a terminal clicked, and the window closed.
             ("cmdTakeTaxiRoute", Some(n)) if n >= 1.0 => crate::taxi::pick(n as u32),
             ("hideTaxiMap", _) => crate::taxi::close(),
+            // Quick Travel: bind point selected from QuickTravelWindow / QuickTravelList.
+            ("cmdSelectQuickTravelLocation", _) => {
+                let id = match args.get(2).or_else(|| args.get(1)) {
+                    Some(Value::Number(n)) if *n > 0.0 => Some(*n as u64),
+                    Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+                    _ => None,
+                };
+                if let Some(bind_id) = id {
+                    crate::travel::select(bind_id);
+                }
+            }
             // The elevator window: a floor clicked (its number, from 1),
             // and the window closed.
             ("cmdElevatorGoToFloor", Some(n)) if n >= 1.0 => crate::elevators::pick(n as u32),
