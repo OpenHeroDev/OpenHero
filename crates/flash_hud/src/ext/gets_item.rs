@@ -165,10 +165,26 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             _ => Value::List(Vec::new()),
         },
         "getsEquipSlots" => match item.as_ref().and_then(|it| it.equip_slot) {
+            Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2) => Value::List(vec![
+                Value::Number(f64::from(EQUIP_SLOT_IMPLANT_1)),
+                Value::Number(f64::from(EQUIP_SLOT_IMPLANT_2)),
+            ]),
+            Some(EQUIP_SLOT_RELIC_1 | EQUIP_SLOT_RELIC_2) => Value::List(vec![
+                Value::Number(f64::from(EQUIP_SLOT_RELIC_1)),
+                Value::Number(f64::from(EQUIP_SLOT_RELIC_2)),
+            ]),
             Some(slot) => Value::List(vec![Value::Number(f64::from(slot))]),
             None => Value::List(Vec::new()),
         },
         "getsItemSlotPossiblePositions" => match item.as_ref().and_then(|it| it.equip_slot) {
+            Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2) => Value::List(vec![
+                Value::Number(f64::from(EQUIP_SLOT_IMPLANT_1)),
+                Value::Number(f64::from(EQUIP_SLOT_IMPLANT_2)),
+            ]),
+            Some(EQUIP_SLOT_RELIC_1 | EQUIP_SLOT_RELIC_2) => Value::List(vec![
+                Value::Number(f64::from(EQUIP_SLOT_RELIC_1)),
+                Value::Number(f64::from(EQUIP_SLOT_RELIC_2)),
+            ]),
             Some(slot) => Value::List(vec![Value::Number(f64::from(slot))]),
             None => Value::List(Vec::new()),
         },
@@ -177,7 +193,27 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
                 .unwrap_or_else(|| default_armor_type(item.as_ref())),
         ),
         "getsItemDescription" => Value::String(match item {
-            Some(it) if it.is_consumable => "Restores 35% of maximum health on use.".to_string(),
+            Some(it) if it.is_consumable => {
+                let lower = it.name.to_ascii_lowercase();
+                if lower.contains("stim") {
+                    "Increases stats for 8 hours. Persists through defeat.".to_string()
+                } else if lower.contains("adrenal") {
+                    "Increases combat stats for 15 seconds. Shares a 3-minute cooldown with other Adrenals (once per fight).".to_string()
+                } else if lower.contains("reusable") {
+                    "Reusable. Restores health scaled to level (90s cooldown, once per fight).".to_string()
+                } else {
+                    "Restores health scaled to level (90s cooldown, once per fight).".to_string()
+                }
+            }
+            Some(it) if it.equip_slot == Some(EQUIP_SLOT_TACTICAL) => {
+                format!("Tactical (Item Rating {})", it.item_rating)
+            }
+            Some(it) if matches!(it.equip_slot, Some(EQUIP_SLOT_RELIC_1 | EQUIP_SLOT_RELIC_2)) => {
+                format!("Relic (Item Rating {})", it.item_rating)
+            }
+            Some(it) if matches!(it.equip_slot, Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2)) => {
+                format!("Implant (Item Rating {})", it.item_rating)
+            }
             Some(it) if it.equip_slot.is_some() => {
                 format!("Item Rating {}", it.item_rating)
             }
