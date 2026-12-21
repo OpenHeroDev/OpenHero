@@ -34,7 +34,23 @@ The design rules are in [`docs/DESIGN.md`](docs/DESIGN.md). Sources and checks a
 
 In progress. The archive reader, character select for up to 50 characters (preserving each character's last-worn gear), character creator, input, cameras, targeting, rotation helper, and deterministic combat simulation are in place. All 8 base classes and 16 advanced classes are playable with talents, passives, procs, reactions, dispels, charges, Guard, reflect, resolve, floating combat text, per-character XP and levels, and loot drops. Combat plays rewritten `.fxspec` and `.prt` particle, lightning, projector, and lightsaber visual effects driven by a live appearance script runner. Players wear real equipped gear on their body with bare skin and garment cut-outs, manage a 50-slot inventory bag, claim items from Collections, configure Outfitter appearances, earn per-character credits, and loot enemies through SWTOR's loot window and destroy prompt.
 
-Mission progression supports step hand-offs, spawner and object phasing, map and world markers, interact abilities, trigger volumes, hologram calls, and mission item drops. Conversations play on stage cameras with voice, lip sync, full-body holograms, cutscene overlays, and crossfading gestures, while area music plays from the install's own sound banks. Runtime area switching works through area doors, elevator panels, area exits, and taxis with speeder rides. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat materials, billboard grass, water bodies, heightfield collision, 8 shadow cascades, shadow quality presets, NPC patrol paths, and Fleet civilian crowds, backed by completed `RW-01` through `RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, and zero-copy Flash HUD rendering). The game's own Flash HUD runs over the view by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it), with GPU-rendered 3D portraits, ability bars, tooltips, the Character Sheet, Outfitter, Collections, Inventory, Loot Window, Mission Log, World Map, Interface Layout Editor, Taxi Window, Elevator Panels, and floating nameplates (`bwaui_nameplates.gfx`). A model, an area, or a clip from your install can still be shown on its own.
+Mission progression supports step hand-offs, spawner and object phasing, map and world markers, interact abilities, trigger volumes, hologram calls, and mission item drops. Conversations play on stage cameras with voice, lip sync, full-body holograms, cutscene overlays, and crossfading gestures, while area music plays from the install's own sound banks. Runtime area switching works through area doors, elevator panels, area exits, and taxis with speeder rides. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat materials, billboard grass, water bodies, heightfield collision, up to 4 shadow cascades, shadow quality presets, NPC patrol paths, and Fleet civilian crowds, backed by completed `RW-01` through `RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, and zero-copy Flash HUD rendering). The game's own Flash HUD runs over the view by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it), with GPU-rendered 3D portraits, ability bars, tooltips, the Character Sheet, Outfitter, Collections, Inventory, Loot Window, Mission Log, World Map, Interface Layout Editor, Taxi Window, Elevator Panels, and floating nameplates (`bwaui_nameplates.gfx`). A model, an area, or a clip from your install can still be shown on its own.
+
+### Added between 18 and 21 December 2026
+
+These changes are on `main`. The combat work follows the plan in [`docs/combat-parity-plan/README.md`](docs/combat-parity-plan/README.md). Of that plan's 40 work packages, 32 are implemented, 3 are in progress and 5 are blocked. Of its 229 findings, 172 are resolved. No package has been compared with combat in the live game yet, and the Phase 5 work (the combat interface, ragdolls, animation blending and combat audio) has not been checked on screen.
+
+- **Class resources.** Force, Rage, Focus, Energy, Heat and Energy Cells are now separate resources. Heat builds up and cools down, and the Trooper's pool shows as 12 cells.
+- **Combat styles and loadouts.** A character can take a second combat style from either faction, as long as both styles use the Force or both use tech. A character can also save several loadouts. Ability Tree utility choices are saved and change the player's abilities.
+- **Consumables and special gear.** Stims, adrenals, medpacs, relics, tactical items and legendary implants work in combat.
+- **Enemy behaviour.** Enemies notice players by distance, facing and level, and they call nearby allies into a fight. They switch targets at 110% threat in melee range and 130% beyond it. Enemy healers heal their allies, and an enemy that returns to its post cannot be damaged on the way. Encounters can arrive in waves.
+- **Loot and experience.** Corpses disappear after a time, and looting one corpse also gathers the loot from corpses nearby. The rules for Need, Greed, Pass and Master Looter rolls, shared group experience and rested experience are built, but there is no multiplayer yet.
+- **Combat animation.** OpenHero now reads the game's animation networks to choose clips. Parries, deflections, dodges and glancing hits play when the attacker's script asks for them. Basic attacks land as several blows, and each blow has its own swing. Defeated characters fall as ragdolls.
+- **Combat interface.** The HUD shows Resolve bars, focus target and party frames, live cooldown and charge timers, combat log chat, and a red message that explains why an ability was refused.
+- **Combat audio.** Fights have their own music, enemies call out during combat, and walls muffle sounds.
+- **Graphics settings.** The game's Preferences window now changes OpenHero's graphics settings, and it offers FSR 1.0 and DLSS upscaling ([Graphics settings](#graphics-settings)).
+- **Mission scripts.** The runner for the game's Hydra scripts now covers their triggers, conditions and commands. [`docs/HYDRA-PARITY-SPEC.md`](docs/HYDRA-PARITY-SPEC.md) lists each one, along with the ones that depend on game modes OpenHero does not have.
+- **Performance.** Local lights are looked up through a grid, more texture formats stay compressed on the graphics card, and NPC textures are freed from system memory once the NPCs are dressed.
 
 ### Data coverage
 
@@ -81,20 +97,20 @@ Together the fifteen slices come to 62%.
 
 | # | Milestone | Progress | Where it stands |
 |---|---|---|---|
-| 1 | **Walk the Republic ship** | `███████████████████░` 98% | The ship loads from your install and you can walk it with every prop in its own material, skybox rooms, 8 shadow cascades, PolyType material collision, interior culling, and portal-scoped lamps without wall bleed. Area doors and mission-state spawner phasing are in place, and outdoor `.hms` terrain draws with `.emt` splats and heightfield collision. Still to do: dynamic `planet_vfx` and galaxy map effects. |
+| 1 | **Walk the Republic ship** | `███████████████████░` 98% | The ship loads from your install and you can walk it with every prop in its own material, skybox rooms, up to 4 shadow cascades, PolyType material collision, interior culling, and portal-scoped lamps without wall bleed. Area doors and mission-state spawner phasing are in place, and outdoor `.hms` terrain draws with `.emt` splats and heightfield collision. Still to do: dynamic `planet_vfx` and galaxy map effects. |
 | 2 | **Meet the ship's droid** | `████████████████████` 100% | C2-N2's introduction plays with the game's own stage cameras, dialogue wheel, full voice lines heard to their end, lip sync, full-body hologram callers, cutscene overlays, exact actor names, a single cutscene clock, late cast joining mid-animation, holocall wheel, and `--demo-ship`. Consecutive gestures crossfade, the head follows whoever speaks, camera pans ease across a room, letterbox framing works, and the player's lightsaber stays extinguished in conversations. |
 | 3 | **The player character** | `████████████████████` 100% | Character select supports up to 50 characters, preserves last-worn gear, and cleans up all files on deletion. The character creator supports NPC heads on every body type, skin, hair, and eye colours, Twi'lek lekku matching face hue, scars, cybernetics, and face attachments. Characters wear bare skin on garments and undergarments, hold equipped weapons everywhere, move with blended body-type clips and smooth jump crossfades, and simulate hair and skirt cloth. |
 | 4 | **One fight on the Esseles** | `██████████████████░░` 90% | A fight resolves with real abilities, rewritten `.fxspec` and `.prt` particle, lightning, projector, and lightsaber visual effects, and a live appearance script runner driving script sounds, animations, and lifetimes. Combat includes buffs, debuffs, auras, resolve, procs, reactions, dispels, charges, Guard, reflect, talents, passives, floating combat text, and projectile travel, with area enemies wired to `Brain::swtor` and `aggro_group` packs. Still to do: verify a live encounter inside the Esseles flashpoint itself. |
 | 5 | **The interface** | `███████████████████░` 97% | The game's own Flash HUD runs by default in Ruffle with zero-copy GPU rendering (`RW-03`), 9-slice Scaleform clips, GPU-rendered Character Sheet previews drawn only while open, ability bars with 72 quickbar slots, token-formatted tooltips, buff and debuff trays, cast bars, Target of Target, combat chat, Outfitter, Collections, Inventory with a 50-slot bag counter, SWTOR's loot window and Mission Items tab, destroy prompt, Mission Log, 1024px area maps, Interface Layout Editor, Taxi Window, Elevator Panels, focused text-field input capture, and floating nameplates (`bwaui_nameplates.gfx`). Still to do: companion, Codex, and Achievement panel data as those systems come online, plus remaining visual verification. |
-| 6 | **One fight that ends** | `███████████░░░░░░░░░` 55% | Enemies fight with their own record's abilities, level, toughness rank, health tables, and 5% avoidance/resistance rolls, alongside full combat effect mechanics. Defeat plays the death panel countdown and returns the player to the area entrance with full health, and defeated enemies drop mission items, credits, junk, and gear from the install's items through single-item looting. Still to do: server-side enemy accuracy and critical chance, and settling the standard-damage key against a live tooltip. |
-| 7 | **A mission that advances** | `████████████████░░░░` 80% | Missions read titles, levels, flags, branches, steps, and tasks, advancing through step hand-offs with mission-state spawner and object phasing, map and world markers, go-to-location and taxi tasks, hologram talks crediting used statues, interact abilities with use times and animations, trigger volumes playing conversations, quest hooks and variables, live mission tracker updates, and mission items dropping into the Mission Items tab. Still to do: full mission reward selection UI, remaining Hydra script actions, and end-to-end verification across full planet story chains. |
-| 8 | **Gear and the character sheet** | `███████████████░░░░░` 75% | Players wear real equipped gear on their body with bare skin and cut-outs, equip items by dragging or right-clicking from the 50-slot bag, unequip slots, configure Outfitter appearances, claim items from Collections into the bag, inspect item tooltips, confirm item destruction, and track per-character credits. The Character Sheet shows derived stat blocks and a GPU character preview, and character select remembers last-worn gear. Still to do: vendors (buying and selling), armour ratings from item records, and live tooltip stat verification. |
-| 9 | **The class's own abilities** | `████████████████░░░░` 80% | All 8 classes and 16 advanced classes are playable with per-character XP and levels, talents and passives, procs with proc glow, dispels, charges, Guard, reflect, projectile travel, and whole effect records. A live appearance script runner drives ability animations, sounds, and lifetimes alongside rebuilt combat visual effects. Still to do: ability trainers, remaining class-specific buffs and heals, and verification across all 16 advanced classes. |
-| 10 | **Two areas and the way between them** | `█████████████░░░░░░░` 65% | Runtime area switching works through area doors, elevator panels, area exits, and the front end, alongside mission-state spawner phasing and per-character persistent saves (look, gear, credits, XP, level, and quests). Still to do: full round-trip verification between areas and identifying the elevator floor-name string table. |
+| 6 | **One fight that ends** | `███████████░░░░░░░░░` 55% | Enemies fight with their own record's abilities, level, toughness rank, health tables, and 5% avoidance/resistance rolls, alongside full combat effect mechanics. Defeat plays the death panel countdown and returns the player to the area entrance with full health, and defeated enemies drop mission items, credits, junk, and gear from the install's items through single-item looting. Defeated enemies fall as ragdolls, and the death window enforces its return timer and Medical Probe limits. Still to do: server-side enemy accuracy and critical chance, and settling the standard-damage key against a live tooltip. |
+| 7 | **A mission that advances** | `████████████████░░░░` 80% | Missions read titles, levels, flags, branches, steps, and tasks, advancing through step hand-offs with mission-state spawner and object phasing, map and world markers, go-to-location and taxi tasks, hologram talks crediting used statues, interact abilities with use times and animations, trigger volumes playing conversations, quest hooks and variables, live mission tracker updates, and mission items dropping into the Mission Items tab. Mission rewards are chosen in the game's own reward window, and the Hydra script runner covers the game's triggers, conditions and commands. Still to do: end-to-end verification across full planet story chains. |
+| 8 | **Gear and the character sheet** | `███████████████░░░░░` 75% | Players wear real equipped gear on their body with bare skin and cut-outs, equip items by dragging or right-clicking from the 50-slot bag, unequip slots, configure Outfitter appearances, claim items from Collections into the bag, inspect item tooltips, confirm item destruction, and track per-character credits. The Character Sheet shows derived stat blocks and a GPU character preview, and character select remembers last-worn gear. Vendors buy and sell, items carry armour ratings, and stims, adrenals, medpacs, relics, tactical items and legendary implants work. Still to do: live tooltip stat verification. |
+| 9 | **The class's own abilities** | `████████████████░░░░` 80% | All 8 classes and 16 advanced classes are playable with per-character XP and levels, talents and passives, procs with proc glow, dispels, charges, Guard, reflect, projectile travel, and whole effect records. A live appearance script runner drives ability animations, sounds, and lifetimes alongside rebuilt combat visual effects. Each class spends its own resource, and characters can use a second combat style, Ability Tree choices and saved loadouts. Still to do: ability trainers, the open parts of stealth, cover and class resources, and verification across all 16 advanced classes. |
+| 10 | **Two areas and the way between them** | `█████████████░░░░░░░` 65% | Runtime area switching works through area doors, elevator panels, area exits, and the front end, alongside mission-state spawner phasing and per-character persistent saves (look, gear, credits, XP, level, and quests). Elevator panels show their floor names. Still to do: full round-trip verification between areas. |
 | 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started as an end-to-end flashpoint playthrough, though most underlying combat, mission, phasing, and transition systems are now built. |
-| 12 | **The starting planet** | `██████████████░░░░░░` 70% | Outdoor areas such as Tython draw `.hms` terrain with 3-layer `.emt` splats, heightfield collision, 8 shadow cascades, shadow quality presets, and vegetation lighting. Taxis (taxi droids, taxi window, fares, discovery, and speeder rides with rider lean and pitch), NPC patrol paths, ambient wandering, Fleet civilian crowds, and all `RW-01`–`RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, staged uploads) are in place. Still to do: full starting-planet class mission chain playthroughs and outdoor encounter/budget verification. |
+| 12 | **The starting planet** | `██████████████░░░░░░` 70% | Outdoor areas such as Tython draw `.hms` terrain with 3-layer `.emt` splats, heightfield collision, up to 4 shadow cascades, shadow quality presets, and vegetation lighting. Taxis (taxi droids, taxi window, fares, discovery, and speeder rides with rider lean and pitch), NPC patrol paths, ambient wandering, Fleet civilian crowds, and all `RW-01`–`RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, staged uploads) are in place. Still to do: full starting-planet class mission chain playthroughs and outdoor encounter/budget verification. |
 | 13 | **The content pipeline** | `██░░░░░░░░░░░░░░░░░░` 10% | `tor check`, `tor probe`, `tor quest --check`, and the full compiled-script reader (`fmt_swtor::scpt`) are built. Still to do: per-planet coverage reports and automated patch-to-patch diffs. |
-| 14 | **Companions and groups** | `███░░░░░░░░░░░░░░░░░` 15% | Companion records are read from the client's roster tables, each wears its dressed base look, and role and weapon-set kits are documented in [`docs/COMPANIONS.md`](docs/COMPANIONS.md). Still to do: follower AI, companion combat, companion gear, and party/group play. |
+| 14 | **Companions and groups** | `███░░░░░░░░░░░░░░░░░` 15% | Companion records are read from the client's roster tables, each wears its dressed base look, and role and weapon-set kits are documented in [`docs/COMPANIONS.md`](docs/COMPANIONS.md). The rules for group loot and group experience are built. Still to do: follower AI, companion combat, companion gear, and playing in a group with other people. |
 | 15 | **The rest of the game** | `░░░░░░░░░░░░░░░░░░░░` 0% | Not started. |
 
 The focus is moving from core engine systems into full end-to-end gameplay chains. All 8 base classes and 16 advanced classes are playable with talents, procs, Guard, reflect, per-character XP and levels, loot drops, and rewritten particle, lightning, projector, and lightsaber visual effects driven by a live appearance script runner. Players can create and manage up to 50 characters, equip real gear on their body, use Outfitter and Collections, advance multi-step missions with spawner phasing and interactable objects, and travel across areas using doors, elevator panels, area exits, and taxis. In Slice 5, the Flash HUD runs with zero-copy GPU rendering (`RW-03`), GPU-rendered character sheet previews, 72 quickbar slots, Outfitter, Collections, the loot window, taxi and elevator interfaces, and floating nameplates. Across the engine, all ten major performance rewrites (`RW-01` through `RW-10`) are complete, adding GPU-compressed textures, worker NPC skinning, cached occlusion, and staged uploads for large zones such as Carrick Station and Tython.
@@ -118,7 +134,9 @@ run the viewer from its folder:
 ./openhero
 ```
 
-The program opens on the area picker ([Choosing a map](#choosing-a-map)).
+The program opens on character select, where you create a character or enter
+the game with one. To load any other area, use the area picker
+([Choosing a map](#choosing-a-map)).
 It finds SWTOR by itself in the usual Windows folders and in every Steam
 library the user has added, on any drive. When it cannot find the game, it
 opens a setup screen that asks for the game's folder and remembers the
@@ -178,11 +196,9 @@ probe` runs that on the demo's two clips and writes each to its own JSON.
 Bazzite and other immutable distributions need nothing installed: the
 build uses only the system's graphics, sound and input libraries.
 
-A practice arena: you (blue) and six enemies (red) that come back five
-seconds after they fall. Everything goes through the real input, targeting
-and combat code. Pick "Practice arena" at the top of the area list, or start
-the viewer with `--arena`, to play in it. The self-playing tour (`--demo`)
-and console scripts (`--cmds`) start in it as well.
+The practice arena is a small test room with you (blue) and six enemies (red)
+that come back five seconds after they fall. The self-playing tour (`--demo`)
+uses it. OpenHero also falls back to it when an area cannot be loaded.
 
 It starts in SWTOR's own style: classic camera, tab targeting, abilities on
 the bars, no block or dodge.
@@ -194,9 +210,9 @@ with four example loadouts shown in the table below:
 | Loadout | Fights as | Weapon | Basic attack | Interrupt | Resource |
 |---|---|---|---|---|---|
 | Jedi Knight | Guardian | lightsaber | Strike | Force Kick | Focus, built by attacks |
-| Trooper | Vanguard | blaster rifle | Hammer Shot | Riot Strike | energy |
+| Trooper | Vanguard | blaster rifle | Hammer Shot | Riot Strike | Energy Cells |
 | Sith Warrior | Juggernaut | lightsaber | Assault | Disruption | Rage, built by attacks |
-| Bounty Hunter | Powertech | blaster pistol | Rapid Shots | Quell | heat, played as energy |
+| Bounty Hunter | Powertech | blaster pistol | Rapid Shots | Quell | Heat, built by abilities |
 
 Each loadout names only its class, its advanced class and its weapon. The
 packages come from the install's names: `apc.<class>.base`,
@@ -206,13 +222,15 @@ the other way round. The bar holds up to 11 attacks with the interrupt after
 them. Switch loadouts in Options under Loadout; the bar, the resource and
 the weapon change at once.
 
-**The Trooper's energy.** The Trooper spends energy cells where the Jedi
-Knight builds Focus. Each ability's cost is the one its own record carries
-(`ablEnergyCost`), and the sim refuses an ability the pool cannot pay for.
-The pool holds 100 points and comes back faster the more it holds. With the
-practice settings it returns 5 points a second at 60% or more, 3 a second at
-20% or more, and 2 a second below that. The two steps and the three rates
-are settings in `data/combat/practice.txt`.
+**Energy, Energy Cells and Heat.** Each ability's cost is the one its own
+record carries, and the sim refuses an ability the pool cannot pay for.
+Energy and Energy Cells hold 100 points and come back faster the more is
+left. With the practice settings the pool returns 5 points a second at 60 or
+more, 3 at 40 or more, 2 at 20 or more, and 1 below that. Heat works the
+other way round. It starts at 0, each ability adds its cost, and an ability
+that would take it past 100 is refused. Heat cools at the same four rates,
+and it cools fastest when it is low. The steps and rates are settings in
+`data/combat/practice.txt`.
 
 **Enemies choose by priority and chance.** An enemy reads its ability
 package, and the package gives each ability a priority and a chance to be
@@ -239,13 +257,11 @@ the ability that has one.
 
 **Each ability plays its own animation.** An ability's effect records name
 the scripts (`epp.…`) it runs, and a script names the actions its caster
-performs. The humanoid action table turns an action into a clip where it has
-one. The rest name a state in an animation network, which is not read yet, so
-the action's own name is offered as a clip name and usually matches
-(`cb_saber_hilt_strike`). A state named SaberSpecial<N>Attack<M> needs no
-line, because it plays `cb_saber_sp<N>_attack_right_<M>`.
-`data/combat/action_clips.txt` names the clips for the rifle actions and the
-other states the rule does not cover. A body plays the first candidate its
+performs. The humanoid action table turns an action into a clip or into a
+state in one of the game's animation networks. OpenHero walks that network
+with the character's current inputs, such as its weapon and the side its
+target stands on, to find the clip. The rules are in
+[`docs/MORPHEME-NETWORK-GRAPH.md`](docs/MORPHEME-NETWORK-GRAPH.md). A body plays the first candidate its
 own animation folder holds that fits the weapon it is holding, so a saber
 clip never plays on a rifle. `tor plays <ability>` lists an ability's actions
 and what each one asks for, and `tor clips --list <text>` searches the clip
@@ -255,11 +271,12 @@ An ability whose clip comes in parts plays them in a row. For a channel,
 the middle part repeats for as long as the channel lasts, and a channel
 that breaks early skips straight to its end part. Saber Throw plays
 its start, loop and end clips, and Blade Barrage its start, middle and end.
-A basic swing or shot picks one of its numbered variants at random each
-time, and never the one it played last. The game holds 8 basic saber
-swings (`cb_saber_attack_right_1` to `_8`) and 3 rifle shots
-(`cb_rifle_fire_1` to `_3`). Special moves such as
-`cb_saber_sp2_attack_right_12` are each their own move and do not vary.
+
+A basic attack lands its damage as several blows. Strike, Assault and both
+Saber Strikes land three, and Hammer Shot and Rapid Shots land seven. Each
+blow of a lightsaber attack plays the next swing in the game's order. The
+"Random basic attack swings" option plays them in a random order instead, and
+it is off by default.
 
 Defensive cooldowns work. An ability whose effects raise defence or cut
 damage taken puts a guard on its user for the effect's duration. The
@@ -317,9 +334,8 @@ target. These effect actions are played:
 | 33, regenerate health | a rest: 7% of maximum health a second, out of combat only |
 | 36, to caster | pulls the target to the user (Harpoon) |
 
-The taunt (action 11) changes nothing while the player fights alone. The
-purge in Resolute and Tenacity is not played, because the removal action
-(13) does not say which effects it removes. Up to 3 self-only abilities go
+A taunt holds an enemy on its user for 6 seconds, unless its own record gives
+another length. Up to 3 self-only abilities go
 on the bar, the rest first.
 
 **Enemy spawner.** An area now starts with no enemies. Options (Esc) has a
@@ -358,7 +374,12 @@ in the middle of the map.
 | Move | W and S move, A and D turn, Q and E strafe | left stick |
 | Look | right mouse (A and D strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
-| Walk (toggle) | Z | |
+| Walk (toggle) | / | |
+| Draw or put away the weapon | Z | |
+| Sit | X | |
+| Take cover | C | |
+| Target yourself | F1 | |
+| Swap the focus target and the target | Alt+F | |
 | Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
 | One-button rotation | R | D-pad up |
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
@@ -379,21 +400,18 @@ miss), a held attack, block and stagger, and dodge.
 | Abilities | 1-6 | A, B, X, Y (hold left trigger: blast, kick) |
 | Block (hold) | Q or right mouse | left bumper |
 | Lock target | | right stick click |
-| Action camera on/off | V (Alt frees the cursor) | View / Select |
+| Action camera on/off | V | View / Select |
+| Free the mouse cursor | B (toggle) or Alt | |
 | Dodge | Shift | right bumper |
 | Run (toggle) | right Shift | left stick click |
 
-SWTOR has no humanoid side-step animation. OpenHero builds side steps from
-the forward walk and run: the pelvis is yawed a quarter turn so the walk's
-leg swing crosses the body, the chest stays forward, and the root sways 12
-centimetres each way.
-
-Movement is blended rather than switched. The direction blends the forward,
-backward and side clips, so a diagonal is half forward and half sideways.
-The walk toggle blends each run clip into its walk clip. Every clip is
-sampled at the same fraction of its own length, which keeps the feet in step
-while the lengths differ, and a change of direction or speed eases over 0.18
-seconds.
+Movement blends the game's own forward, backward and idle clips. In the
+classic camera the body turns toward the way it moves, as in SWTOR, so a
+strafe runs sideways. In the action camera the chest stays facing forward
+while the legs turn. A change of direction sweeps the body round at 700
+degrees a second, so switching from a left strafe to a right strafe passes
+through the front. `strafe_body_turn` and `body_turn_rate` in
+`data/tuning/movement.txt` change this.
 
 The keys steer the way SWTOR's do. The player runs by default. In the
 classic camera, W and S move the character along the way it faces, not the
@@ -441,8 +459,8 @@ placeholders until records are read for them.
 Both devices work at once; the on-screen help follows whichever you touched
 last.
 
-**Options** (Esc, or Menu on the pad): combat style, the loadout (Jedi
-Knight, Trooper, Sith Warrior or Bounty Hunter), Prop Detail (Low 3,000,
+**Options** (Esc, or Menu on the pad): combat style, the loadout (any of the
+8 classes) and its discipline, Prop Detail (Low 3,000,
 Medium 6,000, High 10,000, or Ultra), hair and cloth physics on or off, the test player model to
 wear, a test area that restarts the viewer inside the bounty hunter's ship,
 mouse sensitivity, stick look speed and dead zone, invert look, how
@@ -457,14 +475,36 @@ without `XDG_DATA_HOME`).
 
 ![Options screen](docs/images/viewer-options.png)
 
+### Graphics settings
+
+The Graphics page of the game's own Preferences window changes OpenHero's
+graphics. It covers the quality preset, window mode, resolution, vertical
+sync, frame rate, gamma, anti-aliasing, texture anisotropy, shadows, bloom,
+view distance, ground clutter, grass and the colour-blind filter. Every
+option applies at once except Texture Anisotropy, which applies to textures
+loaded after the change. The distances and amounts behind each choice are
+OpenHero's own, because the game's numbers are not known.
+
+The same page has three options that SWTOR does not have:
+
+- **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
+  DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
+  run DLSS uses FSR 1.0 instead.
+- **Upscaling Quality** sets the share of the window's width and height that
+  the 3D world is drawn at. Native is 100%, Quality is 67%, Balanced is 59%,
+  Performance is 50% and Ultra Performance is 33%. The interface is always
+  drawn at full resolution.
+- **Upscaling Sharpness** sets the sharpening after upscaling, from 0 to 1.
+
 ### Choosing a map
 
-Run the viewer with no area named and it opens on a list of the areas in your
-install, over a plain dark background. Nothing is built behind the list. The
-practice arena is the list's first entry:
+The area picker is a list of the areas in your install. Open it with
+"Map Picker" in the Debug group of the game's menu bar, or from the Preferences
+window. The program
+also opens on it when character select is turned off:
 
 ```bash
-./openhero
+OPENHERO_CHARSELECT=0 ./openhero
 ```
 
 The cursor starts on the first row. The arrow keys, PageUp, PageDown, Home and
@@ -482,8 +522,6 @@ Typing part of an area's name narrows the list to the areas whose name holds
 it, ignoring case. Backspace erases a letter, and Esc clears the whole filter
 rather than quitting while one is set. The heading counts what the filter
 leaves, so "3 of 267 maps match" says how far the list has been cut down.
-The practice arena is not one of the install's maps, so the heading leaves it
-out of the count.
 
 The list is `data/areas.txt`, one `id<TAB>name` line per area. The archives
 keep their file names hashed and the install ships no hash dictionary, so the
@@ -525,6 +563,11 @@ OPENHERO_GAME_DIR="/path/to/the/game" cargo run -p cli -- ls .stb --names hashes
 
 The toolchain is pinned by `rust-toolchain.toml` (1.98.1 with rustfmt and
 clippy); rustup installs it on the first build.
+
+On Linux the viewer also needs NVIDIA's DLSS SDK 310.5.3 to build.
+`scripts/fetch-dlss-sdk.sh` downloads it to `../SDKs/DLSS-310.5.3` beside the
+checkout, where `.cargo/config.toml` looks for it, and copies the DLSS library
+beside the built program. The Windows build leaves DLSS out.
 
 While working on the viewer, `scripts/viewer-quick.sh` builds it in the
 kjk-dev container with incremental compilation turned on for the program's
@@ -677,7 +720,8 @@ be changed while the viewer runs. There are five files:
 - `lighting.txt` holds how bright the room lights, lamps, cubemaps, bloom and
   the practice arena are, and how fast lights ease between rooms.
 - `movement.txt` holds classic/action movement rates, sprint/backpedal ratios,
-  jump speed and gravity, and camera zoom/follow tuning.
+  how the body turns while strafing, jump speed and gravity, camera
+  zoom/follow tuning, and the ability queue and auto-target settings.
 - `animation.txt` holds the timings of cutscene gestures and how far the
   player's chest turns to aim.
 - `talk.txt` holds how long a line without voice-over stays up and how near
@@ -731,12 +775,13 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_DEMO=1` | The same as `--demo`. |
 | `OPENHERO_DEMO_SHIP=1` | The same as `--demo-ship`. |
 | `OPENHERO_PRESET` | The preset file to read, instead of the named demo's own. `tor probe` reads it too. |
-| `OPENHERO_AREA` | An area id to assemble from the install. Without it the viewer opens on the area picker ([Choosing a map](#choosing-a-map)). |
+| `OPENHERO_AREA` | An area id to assemble from the install. Without it the viewer opens on character select. |
+| `OPENHERO_CHARSELECT` | Set it to `0` to skip character select and open on the area picker ([Choosing a map](#choosing-a-map)). |
 | `OPENHERO_FLASH_HUD` | Enabled by default. The game's own HUD program runs over the view in place of the viewer's combat panels, with its movies and texture sheets read from the install. Set `OPENHERO_FLASH_HUD=0` to disable it. |
 | `OPENHERO_CNV` | A conversation to start. `OPENHERO_CNV_TEXT=1` shows its lines' text and speakers, and `OPENHERO_QUEST_STEP=<n>` puts the saved quests at step n first. |
 | `OPENHERO_CLASS` | The class an NPC's records are read for (a Jedi Knight by default). |
 | `OPENHERO_APPEARANCE` | An `npc.…` or `npp.…` record whose look the stand-in beside the mannequin wears. |
-| `OPENHERO_LOADOUT` | `jedi_knight` or `trooper`: the loadout to start with, in place of the saved one. |
+| `OPENHERO_LOADOUT` | The loadout to start with, in place of the saved one: `jedi_knight`, `trooper`, `sith_warrior`, `bounty_hunter`, `jedi_consular`, `smuggler`, `sith_inquisitor` or `agent`. |
 | `OPENHERO_PRACTICE_FOES` | Set it to `1` to bring back the old practice foes when an area loads. |
 | `OPENHERO_SPAWN` | Words of an enemy record: a test run places the first enemy whose record holds them all, 120 frames after start. `OPENHERO_SPAWN_EVERY=<frames>` places another every so many frames. |
 | `OPENHERO_FOES` | Set it to `0` to load an area without the practice foes. |
@@ -758,7 +803,10 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_GRASS_DENSITY`, `OPENHERO_GRASS_DISTANCE` | Override terrain billboard grass density and streaming radius. |
 | `OPENHERO_SPAWN_AT`, `OPENHERO_SPAWN_TURN`, `OPENHERO_TAXI` | Start at `x,y,z[,yaw]` (metres), an initial heading in degrees, or an area's taxi point. |
 | `OPENHERO_NPC_STREAM_ALL`, `OPENHERO_NPC_STREAM_RADIUS`, `OPENHERO_SYNC_MATERIALS` | Opt-in NPC look streaming controls and synchronous material decode fallback. |
-| `OPENHERO_CHAR_SHARPEN`, `OPENHERO_CHAR_UPSCALE` | Control character texture sharpening and upscaling. |
+| `OPENHERO_DRAW_DISTANCE` | How far away placed props are drawn, in metres, in place of the View Distance setting. |
+| `OPENHERO_SHADOW_CASCADES` | The number of sun shadow cascades, from 1 to 4, in place of the saved setting. |
+| `OPENHERO_COLLECTIONS_UNLOCKED` | Every Collections item counts as collected by default. Set it to `0` to turn that off. |
+| `OPENHERO_CONTROL_SOCKET` | A socket path that lets `scripts/openhero-ctl.py` inspect and control the running program. |
 | `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
 | `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |
 
