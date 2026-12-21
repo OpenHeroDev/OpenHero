@@ -68,6 +68,10 @@ pub struct AuraTick {
     /// The share of the damage a tick deals that the aura's source heals
     /// for, per mille (the action's `HealthStealPercentage`).
     pub lifesteal: i32,
+    /// The share of the wearer's maximum health a healing tick restores,
+    /// per mille (`Heal` with `AmountPercent`: Force Barrier heals 1% a
+    /// tick). 0 for a flat heal or a damage tick.
+    pub max_health_share: i32,
 }
 
 /// `tag.abl.debuff.bleed` (FNV-1a 64-bit, upper case), carried by bleed
@@ -1431,6 +1435,12 @@ impl World {
         stacks: u32,
     ) {
         let mut amount = t.amount * i64::from(stacks.max(1));
+        if t.max_health_share > 0 {
+            let max_hp = self.unit(on).map_or(0, |u| u.max_hp);
+            amount = amount.saturating_add(
+                (max_hp.saturating_mul(i64::from(t.max_health_share)) / 1_000).max(0),
+            );
+        }
         let stat = if t.heal {
             MetaStat::Healing
         } else {

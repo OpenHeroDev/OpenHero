@@ -428,8 +428,9 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
         heal: false,
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
-        can_crit: false,
-lifesteal: 0,
+                can_crit: false,
+        lifesteal: 0,
+        max_health_share: 0,
     });
     let mut w = world(vec![strike("t.cut", 0, vec![on_target(bleed)])]);
     use_(&mut w, ME, "t.cut");
@@ -444,6 +445,34 @@ lifesteal: 0,
 }
 
 #[test]
+fn a_tick_heals_a_share_of_maximum_health() {
+    let mut regen = AuraDef::new(ability("t.barrier"), 3_000);
+    regen.tick = Some(AuraTick {
+        every: 1_000,
+        amount: 0,
+        heal: true,
+        attack: Attack::Force,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+        lifesteal: 0,
+        max_health_share: 10,
+    });
+    let mut apply = AbilityDef::instant(ability("t.apply"), 0, 2_000);
+    apply.on_gcd = false;
+    apply.auras = vec![on_self(regen)];
+    let mut w = world(vec![apply]);
+    w.unit_mut(ME).unwrap().hp = 50_000;
+    use_(&mut w, ME, "t.apply");
+    let events = run(&mut w, 1_100);
+    let healed = events.iter().find_map(|e| match e {
+        Event::Healed { amount, .. } => Some(*amount),
+        _ => None,
+    });
+    assert_eq!(healed, Some(1_000));
+    assert_eq!(hp(&w, ME), 51_000);
+}
+
+#[test]
 fn a_hot_tick_can_critical() {
     let mut regen = AuraDef::new(ability("t.regen"), 3_000);
     regen.tick = Some(AuraTick {
@@ -452,8 +481,9 @@ fn a_hot_tick_can_critical() {
         heal: true,
         attack: Attack::Force,
         damage_type: DamageType::Internal,
-        can_crit: true,
-lifesteal: 0,
+                can_crit: true,
+        lifesteal: 0,
+        max_health_share: 0,
     });
     let mut apply = AbilityDef::instant(ability("t.apply"), 0, 2_000);
     apply.on_gcd = false;
@@ -520,8 +550,9 @@ fn runtime_target_condition_recheck() {
         heal: false,
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
-        can_crit: false,
-lifesteal: 0,
+                can_crit: false,
+        lifesteal: 0,
+        max_health_share: 0,
     });
     bleed.runtime = vec![Check::InRange {
         min_cm: None,
@@ -774,8 +805,9 @@ fn a_timer_reaction_runs_only_when_the_aura_runs_its_time() {
             heal: false,
             attack: Attack::Tech,
             damage_type: DamageType::Elemental,
-            can_crit: false,
-lifesteal: 0,
+                        can_crit: false,
+            lifesteal: 0,
+            max_health_share: 0,
         })],
     )];
     let mut w = world(vec![strike("t.plant", 0, vec![on_target(bomb)])]);
@@ -1663,8 +1695,9 @@ fn a_dot_reads_its_abilitys_talents_at_each_tick() {
         heal: false,
         attack: Attack::Tech,
         damage_type: DamageType::Elemental,
-        can_crit: false,
-lifesteal: 0,
+                can_crit: false,
+        lifesteal: 0,
+        max_health_share: 0,
     });
     let mut w = world(vec![strike("t.cut", 0, vec![on_target(bleed)])]);
     use_(&mut w, ME, "t.cut");
@@ -1775,6 +1808,7 @@ fn lifesteal_heals_the_attacker_for_its_share_with_talent_bonuses() {
         damage_type: DamageType::Internal,
         can_crit: false,
         lifesteal: 500,
+        max_health_share: 0,
     });
     let mut w2 = world(vec![strike("t.apply", 0, vec![on_target(dot)])]);
     w2.units[0].hp = 50_000;

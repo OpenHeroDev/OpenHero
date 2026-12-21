@@ -1385,6 +1385,27 @@ pub(super) fn sync_panels(
             );
             overlay.last_discipline = Some(pick);
         }
+        // The Ability Tree window's answers: the discipline's utility rows,
+        // and the choice picked at each unlock tier.
+        let tree_key = (
+            game.menu.gameplay.utilities,
+            game.menu.gameplay.loadout,
+            game.menu.gameplay.discipline,
+        );
+        if overlay.last_ability_tree != Some(tree_key)
+            && let Some(answers) = super::discipline::ability_tree_answers(
+                &inst.0,
+                &cat.0,
+                pick.0,
+                pick.1,
+                &game.menu.gameplay.utilities,
+            )
+        {
+            for (key, value) in answers {
+                flash_hud::set_answer(&key, value);
+            }
+            overlay.last_ability_tree = Some(tree_key);
+        }
     }
 
     if game.world.unit(viewer::PLAYER).is_some() {

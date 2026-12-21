@@ -38,7 +38,7 @@
     "divergences_in_scope": 110,
     "missing_features_in_scope": 73,
     "open_uncertainties_in_scope": 46,
-    "blocked_by_ssd2": 57
+    "blocked_by_ssd2": 56
   },
   "phases": [
     {
@@ -1175,7 +1175,7 @@
       "subsystem": "classes_and_resources",
       "title": "Implement Ability Tree Selection State and Discipline Naming Fixes",
       "description": "Implement Ability Tree choice state and AS2 handlers, replace hardcoded static class/discipline lists with ClassRoster, and fix Shadow tank discipline naming and Sage/Sorcerer option mismatches.",
-      "status": "not_started",
+      "status": "in_progress",
       "priority": "P1_high",
       "requires_ssd2": false,
       "depends_on": [
@@ -1199,7 +1199,9 @@
         "crates/input/src/options.rs",
         "crates/openhero/src/flash/discipline.rs",
         "crates/openhero/src/flash/commands.rs",
-        "crates/flash_hud/src/ext/gets_character.rs"
+        "crates/flash_hud/src/ext/gets_character.rs",
+        "crates/openhero/src/armory.rs",
+        "crates/swtor_world/src/arsenal.rs"
       ],
       "symbols": [
         "ClassRoster",
@@ -2497,10 +2499,10 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 151,
       "swtor_rule": "The game's cover effect (`abl.state.take_cover`) gives +20% ranged defense only to players with Hold Position (Agent or Smuggler), 5% less damage taken with Deployed Shields or Riot Screen, energy regeneration with Sniper's Nest or Foxhole, and full pushback resistance and an immunity (Unshakable) through talent effects. Enemies get a 20% cover defense stat instead. `effIgnoresCover` is set on 4 records, all environment hazards. Directional cover arcs are not in the data",
-      "openhero_behavior": "In progress in WP-2.7. A player kit builds the cover aura from the cover record with its own abilities, and taking cover puts it on. `effIgnoresCover` removes the cover bonus and the leap and pull block. Interrupts now honour immunity from the game data: an aura immune to the interrupt lockout's tag (Unshakable, Polarity Shift) or carrying the uninterruptible tag that the interrupter's root record refuses stops the interrupt. Still missing: what puts Unshakable and the full pushback resistance on a unit in cover. Both hang on an effect tag that no player ability, talent or state record carries, so the server applies them. Directional cover is not in the data and is not modelled.",
+      "openhero_behavior": "Resolved in WP-2.7 (2026-12-20). A player kit builds the cover aura from the cover record with its own abilities, and taking cover puts it on. `effIgnoresCover` removes the cover bonus and the leap and pull block. Interrupts honour immunity from the game data: an aura immune to the interrupt lockout's tag (Unshakable, Polarity Shift) or carrying the uninterruptible tag that the interrupter's root record refuses stops the interrupt. The cover aura now also carries the full pushback resistance and Unshakable (tag `6782094336916327973`, immunity to the interrupt lockout tag `1958973194241254685` and its own tag `6180055464194443893`): the data shows the server applies these in cover through the cover tag `986331398374585558`, and leaving cover removes Unshakable by tag. An inference, not checked in game. Directional cover is not in the data and is not modelled.",
       "impact": "Covered units get interrupted and `effIgnoresCover` has no effect",
       "verified_swtor_rule": false,
-      "requires_ssd2": true,
+      "requires_ssd2": false,
       "crates": [
         "sim"
       ],
@@ -2512,7 +2514,7 @@
       "work_package_ids": [
         "WP-2.7"
       ],
-      "status": "in_progress"
+      "status": "resolved"
     },
     {
       "id": "AE-D12",
@@ -5026,7 +5028,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 226,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 226.",
-      "openhero_behavior": "`input::options::DISCIPLINES` (`crates/input/src/options.rs:370-375`) labels Shadow's tank discipline as `\"Combat\"` (`name: \"Combat\"`, `key: \"combat\"`) instead of `\"Kinetic Combat\"`, colliding with Sentinel's `\"Combat\"` discipline display name.",
+      "openhero_behavior": "Resolved 2026-12-20. `input::options::DISCIPLINES` now shows Shadow's tank discipline as `Kinetic Combat` with its install key `combat` (`dis.shadow.combat` exists in the install). A test checks the name.",
       "impact": "Divergence in classes and resources.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -5039,7 +5041,7 @@
       "work_package_ids": [
         "WP-3.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-D13",
@@ -5214,7 +5216,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 240,
       "swtor_rule": "SWTOR rule documented in COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 240.",
-      "openhero_behavior": "**Options `DISCIPLINES` mismatches AS2 `CombatStyles` naming for Sage (`force_wizard`) vs `dis.*` prefix lookups.** `discipline::record_key` (`crates/openhero/src/flash/discipline.rs:112-117`) maps `\"sage\"` to `\"force_wizard\"` for `class.pc.advanced.*`, while `combat_styles` (`crates/openhero/src/flash/discipline.rs:199`) queries `dis.{key}.` directly without consulting `ClassRecord` mirror/requirement links.",
+      "openhero_behavior": "Verified against the mounted install on 2026-12-20 and closed with no code change. The install's `dis.*` records are named `dis.sage.*`, `dis.sorcerer.*`, `dis.shadow.*` and `dis.operative.*`, so the `dis.{key}.` prefix in `combat_styles` matches the discipline records, while `class.pc.advanced.force_wizard` is the Sage's combat style record (`record_key` handles that name). The audit was written while SSD2 was unmounted.",
       "impact": "Divergence in classes and resources.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -5227,7 +5229,7 @@
       "work_package_ids": [
         "WP-3.4"
       ],
-      "status": "open"
+      "status": "resolved"
     },
     {
       "id": "CR-M01",
@@ -5324,7 +5326,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-CLASSES-AND-RESOURCES.md",
       "source_line": 255,
       "swtor_rule": "`crates/flash_hud/src/ext/gets_general.rs:78-82` falls back to default stubs for `getsDisciplineAbandonCost`, `getsDisciplineModifyStatus`, and `getsDisciplineWindowInfo`, and `crates/flash_hud/src/ext/gets_general.rs:403-457` falls back to default stubs for `getsDisciplineChoices`, `getsDisciplineProgressionTreeInfo`, `getsDisciplineTreeLevels`, `getsDisciplineUtilityInfo`, and `getsPlayerLoadoutDisciplineUtilities`. `crates/openhero/src/flash/commands.rs` does not handle `cmdsSetDisciplineChoice`, `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities`, `cmdSendDisciplineUtilityInfo`, `cmdRequestAbandonDiscipline`, or `cmdRequestAbandonDisciplineInTheField`.",
-      "openhero_behavior": "Missing in OpenHero (COMBAT-AUDIT-CLASSES-AND-RESOURCES.md line 255).",
+      "openhero_behavior": "Implemented 2026-12-20, not yet viewed in the movie. Each utility pick at an unlock tier is stored in the play settings (`Gameplay.utilities`, saved as the `utilities` line of `gameplay.txt`) and sent to `player_kit_with_utilities`, which keeps only the chosen utility per tier once the tier's level is reached (the game's default choice when none is picked). The host handles `cmdsSetDisciplineChoice`, `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities` and `cmdSendDisciplineUtilityInfo`, resolves `cmdSelectDiscipline`/`cmdCommitDiscipline` by discipline record id, and answers `getsDisciplineChoices`, `getsDisciplineUtilityInfo`, `getsDisciplineProgressionTreeInfo` and `getsDisciplineTreeLevels` from the install's `dis.*` records. Still missing: `getsDisciplineAbandonCost`, `getsDisciplineModifyStatus`, `getsDisciplineWindowInfo`, `getsPlayerLoadoutDisciplineUtilities`, and the abandon commands, which need the window's argument shapes traced.",
       "impact": "Missing feature in classes and resources.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
@@ -5339,7 +5341,7 @@
       "work_package_ids": [
         "WP-3.4"
       ],
-      "status": "open"
+      "status": "in_progress"
     },
     {
       "id": "CR-M06",

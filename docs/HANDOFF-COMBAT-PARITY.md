@@ -1,6 +1,7 @@
 # Handoff: combat parity, Phase 2
 
-This note records where the combat parity work stood on 18 December 2026.
+This note records where the combat parity work stood on 18 December 2026,
+with a later section for the work done on 20 December 2026.
 WP-2.8 was finished on `main` that day, and more of WP-2.7 and WP-2.9 was
 done there.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
@@ -782,6 +783,85 @@ Still open in WP-3.1:
   are FNV-1a 64-bit of the upper-case tag name, checked against
   `tag.abl.debuff.trauma` in the records. A level 75 census of all 1823
   `apc.*` packages showed no unplayed modifiers.
+
+## 20 December 2026: WP-3.4, WP-2.7 and WP-2.9 on main
+
+All of this is uncommitted on `main`. `cargo test --release -p input`
+(32 tests), `cargo test --release -p sim --lib` (184 tests) and
+`cargo test --release -p swtor_world --lib` (579 tests, 11 ignored)
+passed, as did the two new ignored install tests against SSD2.
+`scripts/viewer-quick.sh` builds `openhero`. Nothing here was viewed in
+the movie or tried in game.
+
+### WP-3.4: Ability Tree and discipline names
+
+- `CR-D12` is resolved. Shadow's tank discipline is named Kinetic
+  Combat in `input::options::DISCIPLINES`. Its key stays `combat`,
+  which matches the install's `dis.shadow.combat`.
+- `CR-D20` is resolved with no code change. The installed records are
+  named `dis.sage.*`, `dis.sorcerer.*`, `dis.shadow.*` and
+  `dis.operative.*`, so the `dis.{key}.` lookup matches them. The Sage
+  name `force_wizard` is for `class.pc.advanced.*` only.
+- `CR-M05` is partly done. Each of the 8 utility unlock tiers has a
+  chosen slot in `Gameplay.utilities: [u8; 8]`. The value 255
+  (`UTILITY_DEFAULT`) is the game's default pick. The choices are
+  saved in `gameplay.txt` as `utilities d,d,...` and reset when the
+  loadout or discipline changes. `player_kit_with_utilities` keeps one
+  ability or talent for each tier from the discipline's utility data,
+  gated by the tier's level. `player_kit` keeps every utility when it
+  is given no choices, for older callers. The armory cache key now
+  includes the advanced class and the utility choices.
+- The host now handles `cmdsSetDisciplineChoice`,
+  `cmdCommitDisciplineUtilities`, `cmdResetDisciplineUtilities` and
+  `cmdSendDisciplineUtilityInfo`. `cmdSelectDiscipline` and
+  `cmdCommitDiscipline` look up the discipline by its record id, and
+  `openhero_loadout` and `openhero_discipline` reset the choices. The
+  host answers the getters with these keys,
+  `name:<discipline record id>`: `getsDisciplineChoices` (5 values per
+  choice: level, selected asset, choice 1..3), `getsDisciplineUtilityInfo`
+  and `getsDisciplineProgressionTreeInfo` (2 values per entry: id,
+  level), and `getsDisciplineTreeLevels`. The last getter's shape was
+  inferred from `ui_hud.dis` and is the least certain. The answers are
+  refreshed when the discipline window changes its discipline, its
+  choices or the character's level. Verified in the install:
+  `dis.assassin.darkness` has 8 tiers at levels 23, 27, 39, 43, 51,
+  64, 68 and 73; each tier has three bits (the default is the first
+  bit, `some(3)`), and the assets mix `abl.*` and `tal.*` passives.
+- `CR-D11` stays open. The static lists in `input::options`
+  (`LOADOUTS`, `DISCIPLINES`, `CLASS_KITS`) and
+  `panel_data::build_discipline_entries` still stand. The new probe
+  `crates/cli/examples/discipline_utility_probe.rs` lists a
+  discipline's utility tiers from an install.
+- Not done in `CR-M05`: `getsDisciplineAbandonCost`,
+  `getsDisciplineModifyStatus`, `getsDisciplineWindowInfo`,
+  `getsPlayerLoadoutDisciplineUtilities`, and the abandon commands.
+
+### WP-2.7: cover immunity
+
+- `AE-D11` is resolved by inference. `cover_aura` now adds pushback
+  resistance 1000 and Unshakable: the tags `6782094336916327973` and
+  `6180055464194443893`, and immunity to the interrupt lockout tag
+  `1958973194241254685`. The install's `abl.state.take_cover` shows
+  that the pushback call hangs on the server cover tag
+  `986331398374585558`, and Unshakable is removed by its own tag when
+  the player leaves cover. The test
+  `cover_aura_grants_unshakable_and_pushback_resistance` checks the
+  resulting aura. This was not checked in game.
+- `AE-M06` stays open: natural cover points, roll-to-cover and the
+  cover-point properties are not modelled.
+
+### WP-2.9: Force Barrier tick heal
+
+- `AuraTick` has a new field, `max_health_share` (per mille of the
+  wearer's maximum health). An `ACTION_HEAL` over-time heal reads it
+  from the action's `AmountPercent`, so Force Barrier's sub-effect 4
+  heals 1% of maximum health each second. A sim test,
+  `a_tick_heals_a_share_of_maximum_health`, covers the tick.
+- Still open in `AC-M09` and WP-2.9: the Guard look records (`/24/4`
+  and `/24/6`), the tether visuals, and the Enduring Bastion charge
+  schedule (+1 charge on OnTick TickNumber 2, 4 and 6, and the charge
+  transfer on removal). Those need per-aura tick counters and a
+  `TickNumber` reaction condition.
 
 ## Building from a worktree
 

@@ -699,12 +699,63 @@ pub(super) fn drain_hud_commands(
                 inventory.dirty = true;
             }
             ("cmdSelectDiscipline" | "cmdCommitDiscipline", Some(n)) => {
-                let idx = (n as usize).saturating_sub(1);
-                if idx < input::options::DISCIPLINES[game.menu.gameplay.loadout].len() {
+                // The Combat Styles tab passes the discipline's record id;
+                // an older caller passes its place in the list from 1.
+                let by_id = (n >= 1.0)
+                    .then(|| {
+                        let (inst, cat) = (ctx.install.as_deref()?, ctx.catalog.as_deref()?);
+                        super::discipline::discipline_index_by_id(
+                            &inst.0,
+                            &cat.0,
+                            game.menu.gameplay.loadout,
+                            n as u64,
+                        )
+                    })
+                    .flatten();
+                let idx = by_id.unwrap_or_else(|| (n as usize).saturating_sub(1));
+                if idx < input::options::DISCIPLINES[game.menu.gameplay.loadout].len()
+                    && game.menu.gameplay.discipline != idx
+                {
                     game.menu.gameplay.discipline = idx;
+                    game.menu.gameplay.reset_utilities();
                     commands.insert_resource(crate::LoadoutRequest);
                 }
             }
+            // The Ability Tree: one utility choice picked at an unlock tier.
+            // The movie passes the chosen ability's id and its level.
+            ("cmdsSetDisciplineChoice", Some(asset)) => {
+                let level = args.get(1).and_then(|v| match v {
+                    Value::Number(n) => Some(*n as i64),
+                    Value::String(s) => s.parse::<i64>().ok(),
+                    _ => None,
+                });
+                if let (Some(level), Some(inst), Some(cat)) =
+                    (level, ctx.install.as_deref(), ctx.catalog.as_deref())
+                {
+                    let chosen = game.menu.gameplay.chosen();
+                    if let Some((tier, slot)) = super::discipline::choice_slot(
+                        &inst.0,
+                        &cat.0,
+                        chosen.advanced,
+                        chosen.key,
+                        asset.max(0.0) as u64,
+                        level,
+                    ) {
+                        game.menu.gameplay.set_utility_slot(tier, slot);
+                        commands.insert_resource(crate::LoadoutRequest);
+                    }
+                }
+            }
+            ("cmdCommitDisciplineUtilities", _) => {
+                commands.insert_resource(crate::LoadoutRequest);
+            }
+            ("cmdResetDisciplineUtilities", _) => {
+                game.menu.gameplay.reset_utilities();
+                commands.insert_resource(crate::LoadoutRequest);
+            }
+            // The window's answer for a combat style is read with its own
+            // getter, which the host sets from the play settings.
+            ("cmdSendDisciplineUtilityInfo", _) => {}
             ("cmdSendChat", _) => {
                 if let Some(Value::String(msg)) = args.first()
                     && !msg.trim().is_empty()
@@ -857,6 +908,7 @@ pub(super) fn drain_hud_commands(
                         {
                             game.menu.gameplay.loadout = idx;
                             game.menu.gameplay.discipline = 0;
+                            game.menu.gameplay.reset_utilities();
                             commands.insert_resource(crate::LoadoutRequest);
                         }
                     }
@@ -869,6 +921,7 @@ pub(super) fn drain_hud_commands(
                                 {
                                     game.menu.gameplay.loadout = li;
                                     game.menu.gameplay.discipline = di;
+                                    game.menu.gameplay.reset_utilities();
                                     commands.insert_resource(crate::LoadoutRequest);
                                     break 'found;
                                 }

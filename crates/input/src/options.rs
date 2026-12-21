@@ -377,7 +377,7 @@ pub const DISCIPLINES: [&[Discipline]; 8] = [
             advanced: "shadow",
             advanced_name: "Shadow",
             key: "combat",
-            name: "Combat",
+            name: "Kinetic Combat",
         },
         Discipline {
             advanced: "shadow",
@@ -576,12 +576,19 @@ pub const SHADOW_DISTANCE_MIN: u32 = 40;
 pub const SHADOW_DISTANCE_MAX: u32 = 260;
 pub const DEFAULT_SHADOW_DISTANCE: u32 = 140;
 
+/// The Ability Tree utility slot that keeps the game's default choice.
+pub const UTILITY_DEFAULT: u8 = 255;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
     pub loadout: usize,
     /// Index into the chosen loadout's [`DISCIPLINES`] list.
     pub discipline: usize,
+    /// The Ability Tree's chosen utility per unlock tier, in unlock-level
+    /// order: `0` to `2` picks that choice of the three the discipline
+    /// offers, and [`UTILITY_DEFAULT`] keeps the game's default choice.
+    pub utilities: [u8; 8],
     /// Hair, skirts and robes move with physics when this is on.
     pub cloth_physics: bool,
     /// Simulated population density index into [`SIM_POP`] (`0` = Off).
@@ -621,6 +628,7 @@ impl Default for Gameplay {
         Self {
             loadout: 0,
             discipline: 0,
+            utilities: [UTILITY_DEFAULT; 8],
             cloth_physics: true,
             sim_pop: 0,
             prop_detail: DEFAULT_PROP_DETAIL,
@@ -694,6 +702,44 @@ impl Gameplay {
     pub fn chosen(self) -> Discipline {
         let list = DISCIPLINES[self.loadout.min(DISCIPLINES.len() - 1)];
         list[self.discipline.min(list.len() - 1)]
+    }
+
+    /// Clears the Ability Tree's utility choices back to the game's defaults.
+    pub fn reset_utilities(&mut self) {
+        self.utilities = [UTILITY_DEFAULT; 8];
+    }
+
+    /// The utility choices as `gameplay.txt` writes them: a slot number or
+    /// `d` for the game's default, for each of the eight tiers.
+    fn utilities_text(self) -> String {
+        self.utilities
+            .iter()
+            .map(|s| {
+                if *s < 3 {
+                    s.to_string()
+                } else {
+                    "d".to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The utility choice picked at unlock tier `tier`, or `None` for the
+    /// game's default.
+    pub fn utility_slot(&self, tier: usize) -> Option<u8> {
+        self.utilities
+            .get(tier)
+            .copied()
+            .filter(|s| *s < 3)
+            .map(|s| s)
+    }
+
+    /// Picks utility choice `slot` (`0` to `2`) at unlock tier `tier`.
+    pub fn set_utility_slot(&mut self, tier: usize, slot: u8) {
+        if let Some(u) = self.utilities.get_mut(tier) {
+            *u = slot.min(2);
+        }
     }
 
     /// The chosen discipline's settings name, such as `defense`.
@@ -771,9 +817,10 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\n",
             self.loadout_key(),
             self.discipline_key(),
+            self.utilities_text(),
             u8::from(self.cloth_physics),
             self.sim_pop_key(),
             self.prop_detail_key(),
@@ -816,6 +863,18 @@ impl Gameplay {
                     }
                 }
                 "discipline" => discipline = Some(value.to_string()),
+                "utilities" => {
+                    for (tier, word) in value.split(',').enumerate().take(8) {
+                        out.utilities[tier] = match word {
+                            "d" | "default" | "" => UTILITY_DEFAULT,
+                            other => other
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|s| *s < 3)
+                                .unwrap_or(UTILITY_DEFAULT),
+                        };
+                    }
+                }
                 "cloth_physics" => out.cloth_physics = value == "1" || value == "true",
                 "sim_pop" => {
                     out.sim_pop = match value.to_ascii_lowercase().as_str() {
@@ -1167,6 +1226,7 @@ impl Menu {
                     .rem_euclid(n as isize) as usize;
                 let disciplines = DISCIPLINES[self.gameplay.loadout].len();
                 self.gameplay.discipline = self.gameplay.discipline.min(disciplines - 1);
+                self.gameplay.reset_utilities();
                 self.dirty = true;
                 self.note = format!(
                     "Loadout: {}. The player gets this class's weapon and abilities.",
@@ -1178,6 +1238,7 @@ impl Menu {
                 let n = DISCIPLINES[self.gameplay.loadout].len();
                 self.gameplay.discipline = (self.gameplay.discipline as isize + sign as isize)
                     .rem_euclid(n as isize) as usize;
+                self.gameplay.reset_utilities();
                 self.dirty = true;
                 self.note = format!(
                     "Discipline: {}. Its abilities and its advanced class's abilities make up the bar.",
@@ -1804,6 +1865,22 @@ mod tests {
         assert_eq!(menu.gameplay.discipline_name(), "Focus");
         assert_eq!(menu.gameplay.discipline_label(), "Focus (Guardian)");
         assert_eq!(menu.gameplay.advanced_key(), "guardian");
+        // Shadow's tank discipline is Kinetic Combat, not Combat.
+        let shadow = disciplines_of("jedi_consular")
+            .iter()
+            .find(|d| d.advanced == "shadow" && d.key == "combat")
+            .copied()
+            .expect("shadow tank");
+        assert_eq!(shadow.name, "Kinetic Combat");
+
+        // The Ability Tree's utility choices survive a save and load.
+        let mut g = Gameplay::default();
+        g.set_utility_slot(4, 1);
+        let loaded = Gameplay::from_text(&g.to_text());
+        assert_eq!(loaded.utility_slot(4), Some(1));
+        assert_eq!(loaded.utility_slot(0), None);
+        assert_eq!(loaded.utilities, g.utilities);
+
         // The second advanced class's disciplines follow the first's.
         for _ in 0..4 {
             menu.nav(Nav::Right, &mut p);

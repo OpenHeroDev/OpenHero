@@ -26,6 +26,12 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
+A session on 2026-12-20 worked on three packages without marking any of them `implemented`, because each still has an open part:
+
+- WP-3.4: the Shadow tank discipline is now named Kinetic Combat (`CR-D12` resolved). `CR-D20` was checked against the mounted install and resolved with no code change: the discipline records are `dis.sage.*`, `dis.sorcerer.*` and so on. The Ability Tree utility choices are now stored in the play settings and filter the player kit, and four host commands and four getters are wired (`CR-M05` `in_progress`). The static class and discipline lists in `input::options` and `panel_data` remain (`CR-D11` open), so the package stays `in_progress`.
+- WP-2.7: the cover aura now carries the full pushback resistance and Unshakable (`AE-D11` resolved by inference from the data). Natural environment cover points remain open (`AE-M06`).
+- WP-2.9: Force Barrier's tick heal now heals a share of maximum health from the action's `AmountPercent`. The Guard look records, tether visuals (`AC-M09`) and the Enduring Bastion charge schedule remain open.
+
 This section was last updated on 2026-12-18. At that point, 19 of the 40 work packages had been started:
 
 - 16 work packages are `implemented` (all of phase 1, and WP-2.1, WP-2.2, WP-2.3, WP-2.4, WP-2.5, WP-2.6, WP-2.8, WP-3.2 and WP-3.3).

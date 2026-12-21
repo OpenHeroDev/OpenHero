@@ -743,8 +743,27 @@ pub fn player_kit(
     discipline: Option<&str>,
     level: u8,
 ) -> Kit {
+    player_kit_with_utilities(source, tables, keys, kit, discipline, level, None)
+}
+
+/// [`player_kit`], with the Ability Tree's utility choices. `utility_slots`
+/// holds the chosen slot (`0` to `2`) at each of the discipline's eight
+/// unlock tiers, in unlock-level order; `255` (or a missing slot) keeps the
+/// game's default choice, and `None` keeps every utility in the package.
+pub fn player_kit_with_utilities(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    kit: ClassKit,
+    discipline: Option<&str>,
+    level: u8,
+    utility_slots: Option<&[u8; 8]>,
+) -> Kit {
     let mut out = Kit::default();
     let mut packages = vec![];
+    let discipline_id = discipline.and_then(|key| {
+        source.id_by_name(&crate::conditions::discipline_record(kit.advanced, key))
+    });
     for name in [kit.base(), kit.package()] {
         match source.fields_by_name(&name) {
             Ok(fields) => packages.push(fields),
@@ -766,6 +785,47 @@ pub fn player_kit(
     if packages.is_empty() {
         return out;
     }
+    // The Ability Tree's utility choices: the assets of every choice the
+    // discipline offers, and the ones picked. A utility the player has not
+    // reached the level for is left out even when picked. An unreadable
+    // discipline record keeps every utility.
+    let utility_filter: Option<(std::collections::BTreeSet<u64>, std::collections::BTreeSet<u64>)> =
+        utility_slots.and_then(|slots| {
+            let fields = source.fields_by_id(discipline_id?).ok()?;
+            let rec = fmt_swtor::gom::known::DisciplineRecord::from_fields(&fields);
+            let mut offered = std::collections::BTreeSet::new();
+            for bits in rec.unlock_level_to_utility_choices.values() {
+                for bit in bits {
+                    if let Some(asset) = rec.utility_bit_to_unlocked_asset.get(bit) {
+                        offered.insert(*asset);
+                    }
+                }
+            }
+            if offered.is_empty() {
+                return Some((offered, std::collections::BTreeSet::new()));
+            }
+            let mut picked = std::collections::BTreeSet::new();
+            for (tier, (unlock, bits)) in rec.unlock_level_to_utility_choices.iter().enumerate() {
+                if bits.is_empty() {
+                    continue;
+                }
+                let slot = usize::from(slots.get(tier).copied().unwrap_or(255));
+                let bit = if slot < bits.len() {
+                    bits[slot]
+                } else {
+                    rec.unlock_level_to_default_utility_bit
+                        .get(unlock)
+                        .copied()
+                        .unwrap_or(bits[0])
+                };
+                if *unlock <= i64::from(level)
+                    && let Some(asset) = rec.utility_bit_to_unlocked_asset.get(&bit)
+                {
+                    picked.insert(*asset);
+                }
+            }
+            Some((offered, picked))
+        });
     let weapon = player_weapon(source, tables, kit, level);
     out.weapon = weapon;
     let caster = Caster {
@@ -778,11 +838,19 @@ pub fn player_kit(
         weapon,
     };
     let (mut read, unread) = loadout::read_packages(source, &packages);
+    if let Some((offered, picked)) = &utility_filter {
+        read.retain(|(_, e)| !offered.contains(&e.id) || picked.contains(&e.id));
+    }
     // The talents its packages hand over at its level (a discipline's
     // passives, class traits).
     let talents: Vec<loadout::Talent> = loadout::talents(source, &packages)
         .into_iter()
         .filter(|t| t.level <= i64::from(level))
+        .filter(|t| {
+            utility_filter
+                .as_ref()
+                .is_none_or(|(offered, picked)| !offered.contains(&t.id) || picked.contains(&t.id))
+        })
         .collect();
     // What the character has at its level, passives and talents too: the
     // effect records' `HasAbility` conditions switch effects on by it. Its
@@ -795,9 +863,6 @@ pub fn player_kit(
         .map(|(_, e)| e.id)
         .chain(talents.iter().map(|t| t.id))
         .collect();
-    let discipline_id = discipline.and_then(|key| {
-        source.id_by_name(&crate::conditions::discipline_record(kit.advanced, key))
-    });
     known_set.extend(discipline_id);
     let conditionals: std::collections::BTreeSet<u64> = read
         .iter()
@@ -1691,6 +1756,59 @@ mod tests {
             display_name("abl.npc.ability.rifle.rifle_shot"),
             "Rifle Shot"
         );
+    }
+
+    /// The Ability Tree's utility choices pick which utility abilities and
+    /// talents the kit holds, and a choice above the character's level is
+    /// not granted.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn utility_choices_pick_the_granted_utilities() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("install");
+        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = crate::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let (tables, _) = crate::combat::Tables::read(&source);
+        let keys = Keys::default();
+        let kit = advanced_kit("agent", "operative");
+        let has = |k: &Kit, name: &str| {
+            k.abilities.iter().any(|(_, n)| n == name)
+                || k.talents.iter().any(|(n, _)| n == name)
+                || k.passive_sources.iter().any(|n| n == name)
+        };
+        let all = player_kit(&source, &tables, &keys, kit, Some("concealment"), 75);
+        assert!(has(&all, "abl.agent.skill.utility.infiltrator"));
+        assert!(has(&all, "abl.agent.skill.utility.advanced_cloaking"));
+        // Unlock tier 5 (level 51): choice 1 is Authentic Infiltrator
+        // (`infiltrator`), choice 2 is Advanced Cloaking.
+        let mut slots = [255u8; 8];
+        slots[4] = 1;
+        let picked = player_kit_with_utilities(
+            &source,
+            &tables,
+            &keys,
+            kit,
+            Some("concealment"),
+            75,
+            Some(&slots),
+        );
+        assert!(!has(&picked, "abl.agent.skill.utility.infiltrator"));
+        assert!(has(&picked, "abl.agent.skill.utility.advanced_cloaking"));
+        let low = player_kit_with_utilities(
+            &source,
+            &tables,
+            &keys,
+            kit,
+            Some("concealment"),
+            40,
+            Some(&slots),
+        );
+        assert!(!has(&low, "abl.agent.skill.utility.advanced_cloaking"));
     }
 
     #[test]

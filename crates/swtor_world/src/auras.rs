@@ -1334,6 +1334,7 @@ impl Build<'_> {
                                 damage_type: tick_damage_type(action, attack, self.caster),
                                 can_crit: true,
                                 lifesteal: per_mille(action.damage.health_steal),
+                                max_health_share: 0,
                             }),
                         ));
                     }
@@ -1637,6 +1638,7 @@ impl Build<'_> {
                                 damage_type: tick_damage_type(action, attack, caster),
                                 can_crit: true,
                                 lifesteal: per_mille(action.damage.health_steal),
+                                max_health_share: 0,
                             });
                         }
                     }
@@ -1644,7 +1646,12 @@ impl Build<'_> {
                         let d = action.damage;
                         let share = (d.standard_health_min + d.standard_health_max) / 2.0;
                         let amount = (share * standard_healing * 100.0).round() as i64;
-                        if amount > 0 {
+                        // `AmountPercent` heals a share of the wearer's
+                        // maximum health (Force Barrier: 1% a tick).
+                        let max_health_share = per_mille(
+                            action.float(effect::P_HEALTH_PERCENT).unwrap_or(0.0),
+                        );
+                        if amount > 0 || max_health_share > 0 {
                             def.tick = Some(AuraTick {
                                 every: r.tick_ms.unwrap_or(1_000).max(100) as u64,
                                 amount,
@@ -1653,6 +1660,7 @@ impl Build<'_> {
                                 damage_type: DamageType::Internal,
                                 can_crit: true,
                                 lifesteal: 0,
+                                max_health_share,
                             });
                         }
                     }
@@ -2153,8 +2161,48 @@ pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
             def.stats.push((stat, per_mille(amount)));
         }
     }
+    // The server puts two more things on a player in cover that no player
+    // ability, talent or state record applies: the full pushback resistance
+    // the cover record gives while the wearer carries the server's cover tag
+    // (`986331398374585558`), and Unshakable (`take_cover/49/8`), the effect
+    // the record's pushback sub-effect calls through that tag. Leaving cover
+    // removes Unshakable by its tag (`6180055464194443893`), so both live on
+    // the cover aura and come off with it.
+    if !def.stats.iter().any(|(s, _)| *s == sim::aura::Stat::PushbackResist) {
+        def.stats.push((sim::aura::Stat::PushbackResist, 1_000));
+    }
+    if let Some((_, _, unshakable)) = records.iter().find(|(_, _, r)| {
+        r.subs.iter().any(|s| {
+            s.actions.iter().any(|x| {
+                x.kind == effect::ACTION_GRANT_IMMUNITY && x.tags.contains(&INTERRUPT_LOCKOUT_TAG)
+            })
+        })
+    }) {
+        for t in &unshakable.tags {
+            if !def.tags.contains(t) {
+                def.tags.push(*t);
+            }
+        }
+        for s in &unshakable.subs {
+            for x in &s.actions {
+                if x.kind != effect::ACTION_GRANT_IMMUNITY {
+                    continue;
+                }
+                for t in &x.tags {
+                    if !def.immune_tags.contains(t) {
+                        def.immune_tags.push(*t);
+                    }
+                }
+            }
+        }
+    }
     Some(def)
 }
+
+/// The tag every class interrupt's lockout record carries (Distraction,
+/// Quell, Force Kick, Mind Snap, Disruption in the install): an aura that
+/// grants immunity to it stops those interrupts (Unshakable, Force Barrier).
+const INTERRUPT_LOCKOUT_TAG: i64 = 1_958_973_194_241_254_685;
 
 /// What a character's talents change in its abilities' numbers, as one
 /// permanent hidden aura: costs (`STAT_abl_cost_*`) and cooldowns
@@ -3304,6 +3352,46 @@ mod tests {
         // Not channeling: the same record is not picked up.
         a.numbers.channeling_seconds = None;
         assert!(plan(&a).auras.is_empty());
+    }
+
+    /// The server grants pushback immunity and Unshakable while a player is
+    /// in cover, so the cover aura carries both.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn cover_aura_grants_unshakable_and_pushback_resistance() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("install");
+        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = crate::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        use crate::catalog::PrototypeSource;
+        let fields = source
+            .fields_by_name("abl.state.take_cover")
+            .expect("take_cover record");
+        let mut cover = Ability::from_record("abl.state.take_cover", &fields).with_effects(&source);
+        cover.known_abilities = std::sync::Arc::new(std::collections::BTreeSet::new());
+        let aura = cover_aura(&cover).expect("cover aura");
+        assert!(
+            aura.stats
+                .iter()
+                .any(|(s, v)| *s == sim::aura::Stat::PushbackResist && *v == 1_000),
+            "stats: {:?}",
+            aura.stats
+        );
+        assert!(
+            aura.immune_tags.contains(&1_958_973_194_241_254_685),
+            "immune tags: {:?}",
+            aura.immune_tags
+        );
+        assert!(
+            aura.tags.contains(&6_782_094_336_916_327_973),
+            "tags: {:?}",
+            aura.tags
+        );
     }
 
     /// Guard's out-of-range record: the ward aura holds its redirect and

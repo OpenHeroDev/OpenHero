@@ -203,7 +203,7 @@ pub(crate) struct Armory {
     /// player only ever has one bar.
     pub(crate) player: std::sync::Mutex<
         std::collections::HashMap<
-            (&'static str, String, u8),
+            (&'static str, &'static str, String, u8, [u8; 8]),
             std::sync::Arc<swtor_world::arsenal::Kit>,
         >,
     >,
@@ -323,8 +323,17 @@ impl Armory {
         class: swtor_world::arsenal::ClassKit,
         discipline: &str,
         level: u8,
+        utilities: Option<[u8; 8]>,
     ) -> Option<std::sync::Arc<swtor_world::arsenal::Kit>> {
-        let key = (class.class, discipline.to_string(), level);
+        // `255` in every tier marks the callers that keep every utility, so
+        // they share one cache entry rather than colliding with a picked set.
+        let key = (
+            class.class,
+            class.advanced,
+            discipline.to_string(),
+            level,
+            utilities.unwrap_or([255; 8]),
+        );
         if let Ok(kits) = self.player.lock()
             && let Some(kit) = kits.get(&key)
         {
@@ -334,13 +343,14 @@ impl Armory {
             catalog: &self.catalog,
             install,
         };
-        let kit = std::sync::Arc::new(swtor_world::arsenal::player_kit(
+        let kit = std::sync::Arc::new(swtor_world::arsenal::player_kit_with_utilities(
             &source,
             &self.tables,
             &self.keys,
             class,
             Some(discipline),
             level,
+            utilities.as_ref(),
         ));
         register_aura_texts(install, &kit.aura_texts);
         let refs: Vec<_> = kit.name_refs.to_vec();
@@ -1468,6 +1478,7 @@ pub(crate) fn prepare_arm(
     loadout: usize,
     discipline: String,
     player_level: Option<u8>,
+    utilities: [u8; 8],
 ) -> ArmPrep {
     let started = std::time::Instant::now();
     let mut log: Vec<String> = Vec::new();
@@ -1624,7 +1635,7 @@ pub(crate) fn prepare_arm(
     // loading screen says the level: read there, it was 0.7-1 s of the
     // loading screen's frame.
     let level = player_level.unwrap_or(armory.practice.level);
-    let armed = armory.player_kit(&install, class, &discipline, level);
+    let armed = armory.player_kit(&install, class, &discipline, level, Some(utilities));
     marks.mark("player kit");
 
     // Each ability's sounds, from its effect scripts. Reading the sound files
@@ -1717,10 +1728,11 @@ pub(crate) fn start_arm_build(
     let (install, catalog) = (install.0.clone(), catalog.0.clone());
     let loadout = game.menu.gameplay.loadout;
     let discipline = game.menu.gameplay.discipline_key().to_string();
+    let utilities = game.menu.gameplay.utilities;
     let level = game.player_level;
     info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
     commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
-        async move { prepare_arm(install, catalog, loadout, discipline, Some(level)) },
+        async move { prepare_arm(install, catalog, loadout, discipline, Some(level), utilities) },
     )));
 }
 
@@ -1777,7 +1789,8 @@ pub(crate) fn arm(
                 build_or_shared_catalog(&mut commands, shared_catalog.as_deref(), &install);
             let loadout = game.menu.gameplay.loadout;
             let discipline = game.menu.gameplay.discipline_key().to_string();
-            prepare_arm(install, catalog, loadout, discipline, None)
+            let utilities = game.menu.gameplay.utilities;
+            prepare_arm(install, catalog, loadout, discipline, None, utilities)
         }
     };
     let ArmPrep {
@@ -4232,7 +4245,8 @@ pub(crate) fn arm_player(
     // In an area or story the character fights at their own level; the
     // practice arena keeps its own.
     let level = level.unwrap_or(armory.practice.level);
-    let Some(kit) = armory.player_kit(install, class, discipline, level) else {
+    let utilities = g.menu.gameplay.utilities;
+    let Some(kit) = armory.player_kit(install, class, discipline, level, Some(utilities)) else {
         g.log
             .push(format!("loadout: no kit for {} {discipline}", class.class));
         return;
@@ -4512,7 +4526,13 @@ pub(crate) fn swap_loadout(
             input::options::LOADOUTS[index.min(input::options::LOADOUTS.len() - 1)].0,
             discipline,
         );
-        if let Some(kit) = armory.player_kit(install, class, discipline, game.stats_level.max(1)) {
+        if let Some(kit) = armory.player_kit(
+            install,
+            class,
+            discipline,
+            game.stats_level.max(1),
+            Some(game.menu.gameplay.utilities),
+        ) {
             let source = swtor_world::catalog::InstallSource {
                 catalog: &armory.catalog,
                 install,
@@ -5232,7 +5252,7 @@ mod script_selection_tests {
         let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
             &install,
         ));
-        let prep = prepare_arm(install.clone(), catalog.clone(), 0, String::new(), Some(10));
+        let prep = prepare_arm(install.clone(), catalog.clone(), 0, String::new(), Some(10), [255; 8]);
         let armory = &prep.armory;
         // The practice foes, built from their real records.
         let mut foes: Vec<_> = armory.foes.iter().collect();

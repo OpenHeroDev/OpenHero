@@ -344,6 +344,9 @@ pub(crate) struct Overlay {
     /// The discipline (`dis.<advanced>.<key>`) last given as
     /// `getsActiveDisciplineInfo`.
     pub(super) last_discipline: Option<(&'static str, &'static str)>,
+    /// The utility choices, loadout and discipline last given as the
+    /// Ability Tree's four answers.
+    pub(super) last_ability_tree: Option<([u8; 8], usize, usize)>,
     /// Active icon drag state `(source_id, source_target_enum)` for quickslot swaps.
     pub(super) drag_source: Option<(u32, u32)>,
     /// Where the left button went down on the HUD, and a drag let go over

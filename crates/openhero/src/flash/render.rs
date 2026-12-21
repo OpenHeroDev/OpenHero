@@ -645,6 +645,7 @@ impl Overlay {
             last_name_answer: None,
             last_alignment: None,
             last_discipline: None,
+            last_ability_tree: None,
             drag_source: None,
             press_at: None,
             drag_begun_at: None,

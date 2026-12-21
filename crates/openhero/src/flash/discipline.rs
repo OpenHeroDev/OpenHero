@@ -229,6 +229,130 @@ pub(super) fn combat_styles(
     })
 }
 
+/// The Ability Tree's answers for the discipline the character plays as:
+/// `getsDisciplineChoices` (per unlock tier: its level, the chosen choice's
+/// asset, then the three offered assets), `getsDisciplineUtilityInfo` (each
+/// offered utility's asset and unlock level) and
+/// `getsDisciplineProgressionTreeInfo` (each ability the discipline's own
+/// package teaches and its level). Each answer is keyed by the discipline's
+/// record id, which the movie passes to the getter. `None` while the
+/// install is still being read.
+pub(super) fn ability_tree_answers(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    advanced: &str,
+    key: &str,
+    slots: &[u8; 8],
+) -> Option<Vec<(String, Value)>> {
+    let data = data(install, catalog)?;
+    let fqn = swtor_world::conditions::discipline_record(advanced, key);
+    let d = data.roster.disciplines.iter().find(|d| d.fqn == fqn)?;
+    let id = d.id;
+    let asset = |bit: i64| -> f64 {
+        d.utility_bit_to_unlocked_asset
+            .get(&bit)
+            .copied()
+            .unwrap_or(0) as f64
+    };
+    let mut out = Vec::new();
+    let mut choices = Vec::new();
+    for (tier, (level, bits)) in d.unlock_level_to_utility_choices.iter().enumerate() {
+        let slot = usize::from(slots.get(tier).copied().unwrap_or(u8::MAX));
+        let chosen = if slot < bits.len() {
+            bits[slot]
+        } else {
+            d.unlock_level_to_default_utility_bit
+                .get(level)
+                .copied()
+                .unwrap_or_else(|| bits.first().copied().unwrap_or(0))
+        };
+        choices.push(Value::Number(*level as f64));
+        choices.push(Value::Number(asset(chosen)));
+        for i in 0..3 {
+            let bit = bits.get(i).copied().unwrap_or(0);
+            choices.push(Value::Number(asset(bit)));
+        }
+    }
+    out.push((format!("getsDisciplineChoices:{id}"), Value::List(choices)));
+    let mut utility = Vec::new();
+    for (level, bits) in &d.unlock_level_to_utility_choices {
+        for bit in bits {
+            if let Some(a) = d.utility_bit_to_unlocked_asset.get(bit) {
+                utility.push(Value::Number(*a as f64));
+                utility.push(Value::Number(*level as f64));
+            }
+        }
+    }
+    out.push((
+        format!("getsDisciplineUtilityInfo:{id}"),
+        Value::List(utility),
+    ));
+    let mut progression = Vec::new();
+    for package in &d.ability_package_ids {
+        let Ok((_, fields)) = catalog.fields_and_name_by_id(install, *package) else {
+            continue;
+        };
+        for e in swtor_world::loadout::entries(&fields) {
+            if let Some(level) = e.level {
+                progression.push(Value::Number(e.id as f64));
+                progression.push(Value::Number(level as f64));
+            }
+        }
+    }
+    out.push((
+        format!("getsDisciplineProgressionTreeInfo:{id}"),
+        Value::List(progression),
+    ));
+    out.push((
+        format!("getsDisciplineTreeLevels:{id}"),
+        Value::List(vec![Value::String(d.display_name.clone())]),
+    ));
+    Some(out)
+}
+
+/// The Ability Tree's unlock tier and choice slot that grant `asset` at
+/// `level`, for the discipline `advanced`/`key`. `None` when the install is
+/// not read yet, the discipline has no such choice, or the asset is not one
+/// of that tier's three.
+pub(super) fn choice_slot(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    advanced: &str,
+    key: &str,
+    asset: u64,
+    level: i64,
+) -> Option<(usize, u8)> {
+    let data = data(install, catalog)?;
+    let fqn = swtor_world::conditions::discipline_record(advanced, key);
+    let d = data.roster.disciplines.iter().find(|d| d.fqn == fqn)?;
+    let (tier, (_, bits)) = d
+        .unlock_level_to_utility_choices
+        .iter()
+        .enumerate()
+        .find(|(_, (l, _))| **l == level)?;
+    let slot = bits.iter().position(|bit| {
+        d.utility_bit_to_unlocked_asset.get(bit).copied() == Some(asset)
+    })?;
+    (slot < 3).then_some((tier, slot as u8))
+}
+
+/// The options list's place of the discipline with record id `id`, among
+/// `loadout`'s six choices. `None` while the install is still being read or
+/// when no choice matches.
+pub(super) fn discipline_index_by_id(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    loadout: usize,
+    id: u64,
+) -> Option<usize> {
+    let data = data(install, catalog)?;
+    let d = data.roster.disciplines.iter().find(|d| d.id == id)?;
+    let class = input::options::LOADOUTS.get(loadout)?.0;
+    input::options::disciplines_of(class)
+        .iter()
+        .position(|o| swtor_world::conditions::discipline_record(o.advanced, o.key) == d.fqn)
+}
+
 /// The Loadouts tab's slots (its list shows ten), and how many of them a
 /// character has open before any are bought or earned.
 const LOADOUT_SLOTS: usize = 10;
