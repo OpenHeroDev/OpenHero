@@ -580,6 +580,7 @@ fn main() {
             stream_area_npcs,
             pop::update_sim_pop,
             pop::step_crowd_ambient.after(step_npc_patrols),
+            pop::step_pop_combat.after(step_npc_patrols),
             assign_npc_room_lighting,
             track_npc_rooms.after(assign_npc_room_lighting),
             armory::wake_mission_targets,
