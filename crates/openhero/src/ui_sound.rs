@@ -135,10 +135,14 @@ pub(crate) struct UiSounds {
 }
 
 /// Starts reading the sound banks on a worker.
-pub(crate) fn start_ui_banks(mut commands: Commands) {
+pub(crate) fn start_ui_banks(
+    mut commands: Commands,
+    shared: Option<Res<viewer::SharedInstall>>,
+) {
+    let install = crate::armory::open_or_shared_install(&mut commands, shared.as_deref());
     let task = AsyncComputeTaskPool::get().spawn(async move {
-        let root = tor_vfs::Install::find().ok_or("no game install found")?;
-        SoundBanks::load(&root)
+        let install = install.ok_or_else(|| "no game install found".to_string())?;
+        SoundBanks::load_from_install(install)
     });
     commands.insert_resource(UiBanksLoad(task));
 }

@@ -663,7 +663,9 @@ pub(crate) fn start_sounds_build(
         let started = std::time::Instant::now();
         let banks = match shared_banks {
             Some(banks) => banks,
-            None => std::sync::Arc::new(swtor_world::sfx::SoundBanks::load(&install.root)?),
+            None => std::sync::Arc::new(swtor_world::sfx::SoundBanks::load_from_install(
+                install.clone(),
+            )?),
         };
         let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,

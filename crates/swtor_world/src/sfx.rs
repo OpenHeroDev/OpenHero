@@ -206,27 +206,31 @@ impl SoundBanks {
             install: Some(install.clone()),
             ..SoundBanks::default()
         };
-        let mut logic_hashes = Vec::new();
-        let mut media_hashes = Vec::new();
-        let mut any_media_archive = false;
-        for (i, archive) in install.archives.iter().enumerate() {
-            if is_media_bank_archive(&archive.name) {
-                any_media_archive = true;
-                let _ = i;
-            }
-        }
-        if !any_media_archive {
+        let archive_flags: Vec<(bool, bool)> = install
+            .archives
+            .iter()
+            .map(|a| (is_logic_bank_archive(&a.name), is_media_bank_archive(&a.name)))
+            .collect();
+        if !archive_flags.iter().any(|&(_, is_media)| is_media) {
             return Err("no media bank archive could be opened".into());
         }
-        for (&hash, loc) in install.iter() {
-            let name = &install.archives[loc.archive].name;
-            let is_logic = is_logic_bank_archive(name);
-            let is_media = is_media_bank_archive(name);
-            if is_logic {
-                logic_hashes.push(hash);
-            }
-            if is_media {
-                media_hashes.push(hash);
+        let bank_map: HashMap<u64, (bool, bool)> = install
+            .iter()
+            .filter_map(|(&hash, loc)| {
+                let flags = archive_flags[loc.archive];
+                (flags.0 || flags.1).then_some((hash, flags))
+            })
+            .collect();
+        let mut logic_hashes = Vec::new();
+        let mut media_hashes = Vec::new();
+        for hash in install.sweep_order() {
+            if let Some(&(is_logic, is_media)) = bank_map.get(&hash) {
+                if is_logic {
+                    logic_hashes.push(hash);
+                }
+                if is_media {
+                    media_hashes.push(hash);
+                }
             }
         }
         let workers = std::thread::available_parallelism()
@@ -313,7 +317,9 @@ impl SoundBanks {
         for (id, r) in part.sound_repeats {
             self.sound_repeats.entry(id).or_insert(r);
         }
-        self.nodes.extend(part.nodes);
+        for (id, node) in part.nodes {
+            self.nodes.entry(id).or_insert(node);
+        }
     }
 
     /// Reads every logic bank's events and the media banks' list.
@@ -339,11 +345,12 @@ impl SoundBanks {
             let Ok(bytes) = tor_vfs::myp::map(&path) else {
                 continue;
             };
-            let entries = match tor_vfs::myp::entries(&bytes) {
+            let mut entries = match tor_vfs::myp::entries(&bytes) {
                 Ok(entries) => entries,
                 Err(e) if logic_set.contains(name.as_str()) => return Err(format!("{name}: {e}")),
                 Err(_) => continue,
             };
+            entries.sort_unstable_by_key(|e| (e.offset, e.hash));
             let is_logic = logic_set.contains(name.as_str());
             let is_media = is_media_bank_archive(name) || MEDIA_ARCHIVES.contains(&name.as_str());
             let at = out.media.len();
@@ -1072,5 +1079,40 @@ mod tests {
 
         let flat = banks.event("Play_test_cycle");
         assert_eq!(flat, vec![vec![leaf_b], vec![leaf_a]]);
+    }
+
+    #[test]
+    fn load_from_install_matches_load_on_real_install() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("open install"));
+        let from_install =
+            SoundBanks::load_from_install(install.clone()).expect("load_from_install");
+        let from_disk = SoundBanks::load(&root).expect("load");
+
+        assert_eq!(from_install.events.len(), from_disk.events.len());
+        assert_eq!(from_install.plays.len(), from_disk.plays.len());
+        assert_eq!(from_install.stops.len(), from_disk.stops.len());
+        assert_eq!(from_install.repeats, from_disk.repeats);
+        assert_eq!(from_install.sound_repeats, from_disk.sound_repeats);
+        assert_eq!(from_install.nodes.len(), from_disk.nodes.len());
+        for (id, node) in &from_disk.nodes {
+            assert_eq!(from_install.nodes.get(id), Some(node), "node {id} differs");
+        }
+        assert_eq!(from_install.media_hashes.len(), from_disk.media_entries.len());
+        for (&id, &hash) in &from_install.media_hashes {
+            let bytes_install = install
+                .read_hash_prefix(hash, 16)
+                .and_then(Result::ok)
+                .expect("read media bank from install");
+            let (at, entry) = from_disk
+                .media_entries
+                .get(&id)
+                .expect("media bank in disk load");
+            let bytes_disk = tor_vfs::myp::read_prefix(&from_disk.media[*at], entry, 16)
+                .expect("read media bank from disk");
+            assert_eq!(bytes_install.as_ref(), bytes_disk.as_ref(), "media bank {id} differs");
+        }
     }
 }
