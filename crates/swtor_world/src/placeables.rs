@@ -121,6 +121,106 @@ pub struct PlaceableInfo {
     pub elevator_package: Option<i64>,
 }
 
+impl PlaceableInfo {
+    /// Returns the gathering crew skill when this placeable is a world
+    /// gathering node (`plc.gathering.*`, Scavenging, Archaeology,
+    /// Bioanalysis, or Slicing).
+    pub fn gathering_skill(&self) -> Option<crate::crafting::CrewSkill> {
+        gathering_skill_of(&self.record, self.use_ability.as_deref())
+    }
+}
+
+/// Identifies the gathering [`crate::crafting::CrewSkill`] for a placeable
+/// record and optional interact ability.
+pub fn gathering_skill_of(
+    record_name: &str,
+    use_ability: Option<&str>,
+) -> Option<crate::crafting::CrewSkill> {
+    let lower = record_name.to_ascii_lowercase();
+    if is_door_record(&lower)
+        || lower.contains("vendor")
+        || lower.contains("trainer")
+        || lower.contains("merchant")
+    {
+        return None;
+    }
+    let ability_lower = use_ability.map(str::to_ascii_lowercase).unwrap_or_default();
+    let is_gathering_prefix = lower.starts_with("plc.gathering.")
+        || lower.contains(".gathering.")
+        || ability_lower.contains(".gathering.");
+
+    let matches_skill = |needle: &str| {
+        lower.contains(needle) || ability_lower.contains(needle)
+    };
+
+    if matches_skill("scavenging") || (is_gathering_prefix && matches_skill("scavenge")) {
+        Some(crate::crafting::CrewSkill::Scavenging)
+    } else if matches_skill("archaeology")
+        || matches_skill("archeology")
+        || (is_gathering_prefix && matches_skill("crystal"))
+    {
+        Some(crate::crafting::CrewSkill::Archaeology)
+    } else if matches_skill("bioanalysis") || (is_gathering_prefix && matches_skill("bio")) {
+        Some(crate::crafting::CrewSkill::Bioanalysis)
+    } else if matches_skill("slicing") || (is_gathering_prefix && matches_skill("slice")) {
+        Some(crate::crafting::CrewSkill::Slicing)
+    } else {
+        None
+    }
+}
+
+/// Selects `count` grade-matched crafting material items from `items` for
+/// `skill` and `grade` (`1..=11`) using a deterministic `seed`.
+pub fn harvest_materials_for_grade<'a>(
+    items: &'a crate::item_catalog::ItemCatalog,
+    skill: crate::crafting::CrewSkill,
+    grade: u8,
+    count: u32,
+    seed: u64,
+) -> Vec<&'a crate::item_catalog::ItemCatalogEntry> {
+    let (min_lvl, max_lvl) = crate::crafting::item_level_range_for_grade(grade);
+    let skill_tag = skill.as_str();
+    let mut matched = Vec::new();
+    let mut fallback = Vec::new();
+
+    for entry in &items.entries {
+        if entry.category != Some(crate::item_catalog::ItemCategory::CraftingMat) {
+            continue;
+        }
+        if entry.level < min_lvl || entry.level > max_lvl {
+            continue;
+        }
+        fallback.push(entry);
+        if entry.fqn.to_ascii_lowercase().contains(skill_tag) {
+            matched.push(entry);
+        }
+    }
+
+    let pool = if !matched.is_empty() {
+        matched
+    } else {
+        fallback
+    };
+    if pool.is_empty() || count == 0 {
+        return Vec::new();
+    }
+
+    let mut state = if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed };
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let idx = (state as usize) % pool.len();
+        out.push(pool[idx]);
+    }
+    out
+}
+
+/// Default harvest channel duration in milliseconds for gathering nodes
+/// whose `plc.` ability has no explicit casting time.
+pub const DEFAULT_GATHER_CHANNEL_MS: u64 = 2_000;
+
 /// Returns true when a placeable record name refers to a door, gate, or airlock.
 pub fn is_door_record(record_name: &str) -> bool {
     let lower = record_name.to_ascii_lowercase();
@@ -225,6 +325,8 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
                 })
             })
         });
+        let gathering_skill = gathering_skill_of(rec_name, use_ability.as_deref());
+        let use_ms = use_ms.or_else(|| gathering_skill.map(|_| DEFAULT_GATHER_CHANNEL_MS));
         let elevator_package = crate::elevators::package_of(fields);
         if has_interact_ability
             || has_loot_ability
@@ -234,6 +336,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
             || is_barrier
             || category.is_some()
             || elevator_package.is_some()
+            || gathering_skill.is_some()
         {
             out.push(PlaceableInfo {
                 record: rec_name.clone(),
@@ -1343,5 +1446,72 @@ mod tests {
             ),
             Some(false)
         );
+    }
+
+    #[test]
+    fn gathering_nodes_tag_all_four_skills_and_roll_grade_materials() {
+        use crate::crafting::CrewSkill;
+        use crate::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory, level_band};
+
+        assert_eq!(
+            gathering_skill_of("plc.gathering.scavenging.grade_1_desh", None),
+            Some(CrewSkill::Scavenging)
+        );
+        assert_eq!(
+            gathering_skill_of("plc.gathering.archaeology.crystal_node", None),
+            Some(CrewSkill::Archaeology)
+        );
+        assert_eq!(
+            gathering_skill_of("plc.gathering.bioanalysis.plant_01", None),
+            Some(CrewSkill::Bioanalysis)
+        );
+        assert_eq!(
+            gathering_skill_of("plc.gathering.slicing.security_safe", None),
+            Some(CrewSkill::Slicing)
+        );
+        assert_eq!(gathering_skill_of("plc.vendor.scavenging_supplies", None), None);
+        assert_eq!(gathering_skill_of("plc.door.slicing_vault", None), None);
+
+        let mut catalog = ItemCatalog::default();
+        catalog.insert_entry(ItemCatalogEntry {
+            id: 5001,
+            fqn: "itm.craft.scavenging.desh".into(),
+            level: 6,
+            quality: 2,
+            binding_rule: 0,
+            value: 10,
+            slot_types: Vec::new(),
+            armor_spec: None,
+            weapon_spec: None,
+            appearance_spec: None,
+            icon: String::new(),
+            category: Some(ItemCategory::CraftingMat),
+            level_band: level_band(6),
+            world_drop_eligible: true,
+        });
+        catalog.insert_entry(ItemCatalogEntry {
+            id: 5002,
+            fqn: "itm.craft.scavenging.durasteel".into(),
+            level: 36,
+            quality: 2,
+            binding_rule: 0,
+            value: 50,
+            slot_types: Vec::new(),
+            armor_spec: None,
+            weapon_spec: None,
+            appearance_spec: None,
+            icon: String::new(),
+            category: Some(ItemCategory::CraftingMat),
+            level_band: level_band(36),
+            world_drop_eligible: true,
+        });
+
+        let rolled = harvest_materials_for_grade(&catalog, CrewSkill::Scavenging, 1, 4, 12345);
+        assert_eq!(rolled.len(), 4);
+        assert!(rolled.iter().all(|e| e.id == 5001));
+
+        let rolled_g5 = harvest_materials_for_grade(&catalog, CrewSkill::Scavenging, 5, 3, 99);
+        assert_eq!(rolled_g5.len(), 3);
+        assert!(rolled_g5.iter().all(|e| e.id == 5002));
     }
 }

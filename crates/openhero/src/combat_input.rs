@@ -3458,13 +3458,13 @@ pub(crate) fn step(
     mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
     mut fx_look_stops: ResMut<viewer_bodies::fx::FxLookStops>,
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
-    locked: Res<driven::PlayerLocked>,
-    mut index: ResMut<QuestIndex>,
-    (shared_install, shared_catalog, armory, #[cfg(feature = "flash_hud")] mut inventory): (
+    (locked, mut index): (Res<driven::PlayerLocked>, ResMut<QuestIndex>),
+    #[cfg(feature = "flash_hud")]
+    mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
+    (shared_install, shared_catalog, armory): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
         Option<Res<crate::armory::Armory>>,
-        #[cfg(feature = "flash_hud")] Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
     ),
     area_play: Option<Res<AreaPlay>>,
     (
@@ -3805,8 +3805,8 @@ pub(crate) fn step(
                 settings_dir.as_deref(),
                 &char_id,
                 &item_catalog,
-                shared_install.as_deref().map(|s| &s.0),
-                shared_catalog.as_deref().map(|c| &c.0),
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
                 #[cfg(feature = "flash_hud")]
                 inventory.as_deref_mut(),
             );
