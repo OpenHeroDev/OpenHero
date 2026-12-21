@@ -68,6 +68,38 @@ pub struct Recolour<'a> {
     pub mask: &'a Decoded,
 }
 
+/// Runs `paint` on every row of a picture (its number from the top, and its
+/// texels), on several threads for a picture large enough to be worth it. A
+/// row must not depend on another.
+fn paint_rows(rgba: &mut [u8], width: u32, paint: impl Fn(u32, &mut [u8]) + Sync) {
+    let row_bytes = width as usize * 4;
+    let rows = rgba.len() / row_bytes;
+    let workers = if rgba.len() < 256 * 256 * 4 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8)
+    };
+    let rows_each = rows.div_ceil(workers).max(1);
+    let run = |first: usize, block: &mut [u8]| {
+        for (r, row) in block.chunks_exact_mut(row_bytes).enumerate() {
+            paint((first + r) as u32, row);
+        }
+    };
+    if workers == 1 {
+        return run(0, rgba);
+    }
+    let prio = tor_vfs::priority::Inherit::here();
+    std::thread::scope(|scope| {
+        for (part, block) in rgba.chunks_mut(rows_each * row_bytes).enumerate() {
+            let run = &run;
+            scope.spawn(move || {
+                tor_vfs::priority::inherit(prio);
+                run(part * rows_each, block);
+            });
+        }
+    });
+}
+
 /// `diffuse` with its paletted pixels recoloured. Pixels the mask leaves at
 /// zero keep their colour, and so does everything when there is no palette
 /// map to take a colour from.
@@ -82,16 +114,15 @@ pub fn recolour(diffuse: &Decoded, recolour: &Recolour) -> Decoded {
     // the uploader regenerates mips from the recoloured pixels rather than
     // sampling stale un-recoloured lower mips at distance.
     out.mips.clear();
-    for y in 0..height {
+    paint_rows(&mut out.rgba[..texels * 4], width, |y, row| {
         let across = (y as f32 + 0.5) / height as f32;
-        for x in 0..width {
+        for (x, texel) in row.chunks_exact_mut(4).enumerate() {
             let along = (x as f32 + 0.5) / width as f32;
-            let at = ((y * width + x) * 4) as usize;
             let mask = sample_bilinear(recolour.mask, along, across);
-            let pixel = [diffuse.rgba[at], diffuse.rgba[at + 1], diffuse.rgba[at + 2]];
-            out.rgba[at..at + 3].copy_from_slice(&shifted(pixel, mask, along, across, recolour));
+            let pixel = [texel[0], texel[1], texel[2]];
+            texel[..3].copy_from_slice(&shifted(pixel, mask, along, across, recolour));
         }
-    }
+    });
     out
 }
 
@@ -137,11 +168,10 @@ pub fn recolour_gloss(gloss: &Decoded, recolour: &Recolour, garment_bands: bool)
     }
     // Discard source DDS mip levels so lower mips match the tinted gloss map.
     out.mips.clear();
-    for y in 0..height {
+    paint_rows(&mut out.rgba[..texels * 4], width, |y, row| {
         let across = (y as f32 + 0.5) / height as f32;
-        for x in 0..width {
+        for (x, texel) in row.chunks_exact_mut(4).enumerate() {
             let along = (x as f32 + 0.5) / width as f32;
-            let at = ((y * width + x) * 4) as usize;
             let mask = sample_bilinear(recolour.mask, along, across);
             let sum = mask[0] + mask[1];
             let amount = sum.clamp(0.0, 1.0);
@@ -154,10 +184,10 @@ pub fn recolour_gloss(gloss: &Decoded, recolour: &Recolour, garment_bands: bool)
             let metal_spec = lerp3(p1.metallic_specular, p2.metallic_specular, t);
 
             let orig = [
-                f32::from(gloss.rgba[at]) / 255.0,
-                f32::from(gloss.rgba[at + 1]) / 255.0,
-                f32::from(gloss.rgba[at + 2]) / 255.0,
-                f32::from(gloss.rgba[at + 3]) / 255.0,
+                f32::from(texel[0]) / 255.0,
+                f32::from(texel[1]) / 255.0,
+                f32::from(texel[2]) / 255.0,
+                f32::from(texel[3]) / 255.0,
             ];
             let gloss_r = orig[0];
 
@@ -208,12 +238,12 @@ pub fn recolour_gloss(gloss: &Decoded, recolour: &Recolour, garment_bands: bool)
                 (lerp3([orig[0], orig[1], orig[2]], tinted, amount), orig[3])
             };
 
-            out.rgba[at] = (new_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-            out.rgba[at + 1] = (new_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-            out.rgba[at + 2] = (new_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-            out.rgba[at + 3] = (new_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            texel[0] = (new_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            texel[1] = (new_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+            texel[2] = (new_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+            texel[3] = (new_a.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
-    }
+    });
     out
 }
 
@@ -249,12 +279,12 @@ pub fn garment_metallic_roughness(
     }
     let pixels = gloss.rgba.as_chunks::<4>().0;
     let has_alpha_gloss = pixels.iter().any(|p| p[3] < 255);
-    let mut rgba = Vec::with_capacity(gloss.rgba.len());
-    for y in 0..height {
+    let mut rgba = vec![0; texels * 4];
+    paint_rows(&mut rgba, width, |y, row| {
         let across = (y as f32 + 0.5) / height as f32;
-        for x in 0..width {
+        for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let along = (x as f32 + 0.5) / width as f32;
-            let p = pixels[(y * width + x) as usize];
+            let p = pixels[y as usize * width as usize + x];
             let gloss_val = if has_alpha_gloss {
                 f32::from(p[3]) / 255.0
             } else {
@@ -264,14 +294,14 @@ pub fn garment_metallic_roughness(
             let roughness = (1.0 - gloss_val * 0.85).clamp(0.15, 1.0);
             let m_tex = sample_bilinear(mask, along, across);
             let metallic = garment_metallic(m_tex, palettes).clamp(0.0, 1.0);
-            rgba.extend_from_slice(&[
+            *texel = [
                 p[0],
                 (roughness * 255.0).round() as u8,
                 (metallic * 255.0).round() as u8,
                 255,
-            ]);
+            ];
         }
-    }
+    });
     Decoded {
         width,
         height,
@@ -1495,6 +1525,24 @@ mod tests {
         };
         let rgb_dark = hue_pixel([1.0, RED_HUE as f32 / 255.0, 0.0, 0.0], &dark);
         assert!(rgb_dark[0] < 0.0, "expected unclamped L < 0.0: {rgb_dark:?}");
+    }
+
+    #[test]
+    fn rows_painted_on_several_threads_are_each_painted_once() {
+        let (width, height) = (300u32, 301u32);
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        paint_rows(&mut rgba, width, |y, row| {
+            assert_eq!(row.len(), width as usize * 4);
+            for texel in row.chunks_exact_mut(4) {
+                texel[0] += 1;
+                texel[1] = y as u8;
+                texel[2] = (y >> 8) as u8;
+            }
+        });
+        for (i, texel) in rgba.chunks_exact(4).enumerate() {
+            let y = i as u32 / width;
+            assert_eq!(texel, [1, y as u8, (y >> 8) as u8, 0]);
+        }
     }
 
     #[test]
