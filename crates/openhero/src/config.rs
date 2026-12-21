@@ -513,6 +513,29 @@ pub(crate) fn save_gameplay(g: &mut Game) {
     }
 }
 
+/// Returns whether the opt-in Require Class Trainer option is enabled.
+/// Defaults to `false` (auto-grant abilities on level-up).
+pub(crate) fn require_class_trainer() -> bool {
+    if let Ok(v) = std::env::var("OPENHERO_REQUIRE_TRAINER") {
+        return v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    input::settings_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("require_trainer.txt")).ok())
+        .is_some_and(|s| matches!(s.trim(), "1" | "true"))
+}
+
+/// Persists the opt-in Require Class Trainer option toggle.
+pub(crate) fn set_require_class_trainer(enabled: bool) {
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("require_trainer.txt"),
+        if enabled { "1\n" } else { "0\n" },
+    );
+}
+
 /// Switches between SWTOR's own combat and the opt-in action style: the
 /// sim's rules, the camera and the controls together.
 pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {

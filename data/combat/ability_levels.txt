@@ -1,0 +1,68 @@
+# Fallback ability unlock levels (1 through 80) for abilities whose apc.*
+# package entry does not carry ablAbilityDataRequiredLevel.
+#
+# Format:
+#   default_level <1..=80>
+#   prefix <record_prefix> <1..=80>
+#   ability <exact_record_name> <1..=80>
+
+default_level 1
+
+# Starter attacks and class basics (level 1)
+prefix abl.jedi_knight.strike 1
+prefix abl.jedi_knight.slash 1
+prefix abl.sith_warrior.assault 1
+prefix abl.sith_warrior.vicious_slash 1
+prefix abl.jedi_consular.saber_strike 1
+prefix abl.jedi_consular.telekinetic_throw 1
+prefix abl.sith_inquisitor.saber_strike 1
+prefix abl.sith_inquisitor.force_lightning 1
+prefix abl.trooper.hammer_shot 1
+prefix abl.bounty_hunter.rapid_shots 1
+prefix abl.smuggler.flurry_of_bolts 1
+prefix abl.agent.rifle_shot 1
+
+# Core rotation (levels 2 to 15)
+prefix abl.jedi_knight.force_leap 2
+prefix abl.sith_warrior.force_charge 2
+prefix abl.trooper.ion_pulse 4
+prefix abl.bounty_hunter.rocket_punch 4
+prefix abl.smuggler.charged_burst 4
+prefix abl.agent.snipe 4
+prefix abl.jedi_consular.project 6
+prefix abl.sith_inquisitor.shock 6
+prefix abl.jedi_knight.blade_storm 10
+prefix abl.sith_warrior.force_scream 10
+prefix abl.trooper.stockstrike 10
+prefix abl.bounty_hunter.rail_shot 10
+prefix abl.smuggler.quickdraw 12
+prefix abl.agent.takedown 12
+
+# Defensives, interrupts, and crowd control (levels 16 to 35)
+prefix abl.generic.interrupt 18
+prefix abl.jedi_knight.force_kick 18
+prefix abl.sith_warrior.disruption 18
+prefix abl.jedi_consular.mind_snap 18
+prefix abl.sith_inquisitor.jolt 18
+prefix abl.trooper.riot_strike 18
+prefix abl.bounty_hunter.quell 18
+prefix abl.smuggler.distraction 18
+prefix abl.agent.distraction 18
+prefix abl.jedi_knight.saber_ward 22
+prefix abl.sith_warrior.saber_ward 22
+prefix abl.jedi_consular.force_barrier 28
+prefix abl.sith_inquisitor.force_barrier 28
+prefix abl.trooper.reactive_shield 24
+prefix abl.bounty_hunter.energy_shield 24
+
+# Advanced and discipline capstones (levels 36 to 80)
+prefix abl.jedi_knight.dispatch 42
+prefix abl.sith_warrior.vicious_throw 42
+prefix abl.jedi_consular.turbulence 50
+prefix abl.sith_inquisitor.thundering_blast 50
+prefix abl.trooper.demolition_round 58
+prefix abl.bounty_hunter.heatseeker_missiles 58
+prefix abl.smuggler.dirty_fighting 68
+prefix abl.agent.lethality 68
+prefix abl.generic.capstone 75
+prefix abl.legacy.unity 80
