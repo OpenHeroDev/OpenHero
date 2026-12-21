@@ -103,6 +103,30 @@ fn area_ids(
     })
 }
 
+/// Human-readable area names keyed by area id for shuttle stop menus.
+fn area_names(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> &'static HashMap<String, String> {
+    static NAMES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut map: HashMap<String, String> = swtor_world::arealist::discover_from_gom(install, catalog)
+            .into_iter()
+            .map(|a| {
+                let label = a.label();
+                (a.id, label)
+            })
+            .collect();
+        if let Ok(listed) = swtor_world::arealist::listed(&swtor_world::arealist::path()) {
+            for a in listed {
+                let label = a.label();
+                map.entry(a.id).or_insert(label);
+            }
+        }
+        map
+    })
+}
+
 /// A travel action's argument as a trip: `<area id>`, `<area id>;<path>`
 /// or an area's internal name. `None` when the area can't be told.
 fn parse_trip(arg: &str, name_to_id: &dyn Fn(&str) -> Option<String>) -> Option<Trip> {
@@ -249,6 +273,115 @@ fn is_esseles_hint(record: &str, script_name: &str) -> bool {
             || lower.contains("flashpoint")
             || lower.contains("rep_transition")
     })
+}
+
+/// One valid shuttle or exit stop resolved from a script event.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShuttleStop {
+    pub event_name: String,
+    pub label: String,
+    pub trip: Trip,
+    pub actions: Vec<hydra::Action>,
+}
+
+/// Whether `actions` contains any pre-trip action (fade, sound, conversation,
+/// wait, quest update) beyond the travel action itself.
+pub(crate) fn has_pre_trip_actions(actions: &[hydra::Action]) -> bool {
+    actions
+        .iter()
+        .filter(|a| !a.ignored)
+        .any(|a| !is_travel(&a.name))
+}
+
+fn select_group_for_event<'a>(
+    event: &'a hydra::Event,
+    test: &mut dyn FnMut(&hydra::Condition) -> Option<bool>,
+) -> Option<&'a hydra::Group> {
+    let mut fallback: Option<&hydra::Group> = None;
+    for group in &event.groups {
+        match group.eval_three_valued(&mut *test) {
+            Some(true) => return Some(group),
+            None if fallback.is_none() => fallback = Some(group),
+            Some(false) | None => {}
+        }
+    }
+    fallback
+}
+
+/// Collects every valid destination outside `here` offered by `script`'s use
+/// events (`On Use` first, then `On Custom:Floor*`), preserving order and
+/// deduplicating identical `(area, path)` targets.
+fn resolve_script_destinations(
+    script: &Script,
+    record: &str,
+    here: &str,
+    exists: &dyn Fn(&str) -> bool,
+    path_in_esseles: &dyn Fn(&str) -> bool,
+    test: &mut dyn FnMut(&hydra::Condition) -> Option<bool>,
+    name_to_id: &dyn Fn(&str) -> Option<String>,
+    id_to_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ShuttleStop> {
+    let on_use = script.events.iter().filter(|e| e.name == "On Use");
+    let others = script
+        .events
+        .iter()
+        .filter(|e| e.name != "On Use" && is_use_event(&e.name));
+    let lobby_exists = exists(ESSELES_LOBBY);
+    let esseles_exists = exists(ESSELES);
+    let esseles_hint = is_esseles_hint(record, &script.name);
+    let mut stops = Vec::new();
+    let mut seen: Vec<(String, Option<String>)> = Vec::new();
+
+    for event in on_use.chain(others) {
+        let Some(group) = select_group_for_event(event, &mut *test) else {
+            continue;
+        };
+        let mut chosen_trip: Option<Trip> = None;
+        for action in group.actions.iter().filter(|a| !a.ignored && is_travel(&a.name)) {
+            let Some(raw_trip) = parse_trip(&action.arg, name_to_id) else {
+                continue;
+            };
+            if !esseles_hint && raw_trip.area != here && exists(&raw_trip.area) {
+                chosen_trip = Some(raw_trip);
+                break;
+            }
+            let remapped = apply_esseles_fallback(
+                raw_trip,
+                lobby_exists,
+                esseles_exists,
+                path_in_esseles,
+            );
+            if remapped.area != here && exists(&remapped.area) {
+                chosen_trip = Some(remapped);
+                break;
+            }
+        }
+        let Some(trip) = chosen_trip else {
+            continue;
+        };
+        let key = (trip.area.clone(), trip.path.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let label = id_to_name(&trip.area).unwrap_or_else(|| trip.area.clone());
+        let actions = if !group.action_blocks.is_empty() {
+            group
+                .action_blocks
+                .iter()
+                .flat_map(|b| b.actions.iter().cloned())
+                .collect()
+        } else {
+            group.actions.clone()
+        };
+        stops.push(ShuttleStop {
+            event_name: event.name.clone(),
+            label,
+            trip,
+            actions,
+        });
+    }
+    stops
 }
 
 fn resolve_script_destination(
@@ -469,13 +602,35 @@ fn player_class() -> Option<String> {
     viewer::run_env::var("OPENHERO_CLASS").ok()
 }
 
-/// The area a trip goes to and where in it the player arrives, or why it
-/// goes nowhere.
-fn destination(
-    world: &World,
-    exit: &Exit,
-    here: &str,
-) -> Result<(String, Option<swtor_world::areas::TaxiPoint>), &'static str> {
+/// Resolves a class- and faction-aware arrival point from `area.dat` (and
+/// `data/travel/arrivals.txt`) when no explicit path was named.
+fn class_arrival_point(
+    install: &tor_vfs::Install,
+    area_id: &str,
+    class: Option<&str>,
+) -> Option<swtor_world::areas::TaxiPoint> {
+    let bytes = install
+        .read(&format!(
+            "{}/area.dat",
+            swtor_world::areas::area_folder(area_id)
+        ))?
+        .ok()?;
+    let area = fmt_swtor::area::read_area(&bytes).ok()?;
+    swtor_world::areas::resolve_arrival_point(&area, area_id, class, None)
+}
+
+enum ResolvedExit {
+    Direct {
+        dest: String,
+        spawn: Option<swtor_world::areas::TaxiPoint>,
+    },
+    Stops(Vec<ShuttleStop>),
+}
+
+/// Resolves what using `exit` in `here` does for the current player, evaluating
+/// full non-quest Hydra conditions (`Is Class`, `Is On Planet`, `Is Phase Owner`,
+/// quest variables, and nested conditionals).
+fn resolve_exit(world: &World, exit: &Exit, here: &str) -> Result<ResolvedExit, &'static str> {
     let (Some(install), Some(catalog)) = (
         world.get_resource::<viewer::SharedInstall>(),
         world.get_resource::<viewer::SharedCatalog>(),
@@ -485,15 +640,19 @@ fn destination(
     let (install, catalog) = (&*install.0, &*catalog.0);
     match &exit.leads {
         Leads::Script(script) => {
-            let log = world
-                .get_resource::<crate::Game>()
-                .map(|g| g.world.quests.clone())
-                .unwrap_or_default();
-            let republic = crate::elevators::player_is_republic();
+            let actor_ctx = crate::hydra_runner::ActorContext {
+                self_actor: Some(exit.record.clone()),
+                object_self: Some(exit.record.clone()),
+                instigator: Some("player".to_string()),
+                phase_owner: Some("player".to_string()),
+                ..Default::default()
+            };
+            let eval_ctx = crate::hydra_runner::EvalContext::from_world(world, actor_ctx);
             let mut test =
-                |c: &hydra::Condition| crate::hydra_runner::test_for_player(script, c, &log, republic);
+                |c: &hydra::Condition| crate::hydra_runner::test_condition_with_ctx(script, c, &eval_ctx);
             let name_to_id = |name: &str| area_ids(install, catalog).get(name).cloned();
-            let trip = resolve_script_destination(
+            let id_to_name = |id: &str| area_names(install, catalog).get(id).cloned();
+            let stops = resolve_script_destinations(
                 script,
                 &exit.record,
                 here,
@@ -501,20 +660,23 @@ fn destination(
                 &|p| path_point(install, ESSELES, p).is_some(),
                 &mut test,
                 &name_to_id,
-            )
-            .ok_or("its script leads nowhere for this character now")?;
-            let spawn = trip
-                .path
-                .as_deref()
-                .and_then(|p| path_point(install, &trip.area, p));
-            Ok((trip.area, spawn))
+                &id_to_name,
+            );
+            if stops.is_empty() {
+                return Err("its script leads nowhere for this character now");
+            }
+            Ok(ResolvedExit::Stops(stops))
         }
         Leads::Ship => {
             #[cfg(feature = "flash_hud")]
             {
                 let class = player_class().ok_or("no character is being played")?;
                 let ship = crate::charselect::class_info(&class).ship;
-                Ok((ship.to_string(), None))
+                let spawn = class_arrival_point(install, ship, Some(&class));
+                Ok(ResolvedExit::Direct {
+                    dest: ship.to_string(),
+                    spawn,
+                })
             }
             #[cfg(not(feature = "flash_hud"))]
             {
@@ -525,41 +687,282 @@ fn destination(
             if let Some((area, at)) = BOARDED_FROM.lock().ok().and_then(|b| b.clone())
                 && area != here
             {
-                return Ok((area, point_at(at, "where the player boarded")));
+                return Ok(ResolvedExit::Direct {
+                    dest: area,
+                    spawn: point_at(at, "where the player boarded"),
+                });
             }
-            let republic = player_class()
-                .map(|c| {
-                    #[cfg(feature = "flash_hud")]
-                    {
-                        crate::charselect::class_info(&c).republic
-                    }
-                    #[cfg(not(feature = "flash_hud"))]
-                    {
-                        matches!(
-                            c.as_str(),
-                            "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
-                        )
-                    }
-                })
-                .ok_or("no character is being played")?;
+            let class = player_class().ok_or("no character is being played")?;
+            let republic = {
+                #[cfg(feature = "flash_hud")]
+                {
+                    crate::charselect::class_info(&class).republic
+                }
+                #[cfg(not(feature = "flash_hud"))]
+                {
+                    matches!(
+                        class.as_str(),
+                        "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
+                    )
+                }
+            };
             let fleet = if republic { REPUBLIC_FLEET } else { IMPERIAL_FLEET };
-            Ok((fleet.to_string(), None))
+            let spawn = class_arrival_point(install, fleet, Some(&class));
+            Ok(ResolvedExit::Direct {
+                dest: fleet.to_string(),
+                spawn,
+            })
+        }
+    }
+}
+
+#[derive(Resource)]
+struct ShuttlePicker {
+    area: String,
+    exit_record: String,
+    stops: Vec<ShuttleStop>,
+    root_entity: Entity,
+}
+
+#[derive(Component)]
+struct ShuttleStopButton(usize);
+
+#[derive(Component)]
+struct ShuttleCancelButton;
+
+fn close_shuttle_picker(world: &mut World) {
+    if let Some(picker) = world.remove_resource::<ShuttlePicker>()
+        && let Ok(entity) = world.get_entity_mut(picker.root_entity)
+    {
+        entity.despawn();
+    }
+}
+
+fn open_shuttle_picker(world: &mut World, area: &str, exit_record: &str, stops: Vec<ShuttleStop>) {
+    close_shuttle_picker(world);
+    let root = world
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Percent(25.0),
+                left: Val::Percent(35.0),
+                width: Val::Percent(30.0),
+                padding: UiRect::all(Val::Px(16.0)),
+                row_gap: Val::Px(8.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.08, 0.14, 0.94)),
+            BorderColor::all(Color::srgb(0.28, 0.62, 0.85)),
+            GlobalZIndex(6),
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Text::new("Select Shuttle Destination"),
+                TextFont {
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.95, 0.84, 0.42)),
+            ));
+            for (idx, stop) in stops.iter().enumerate() {
+                parent
+                    .spawn((
+                        Button,
+                        Node {
+                            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.10, 0.18, 0.28, 0.95)),
+                        BorderColor::all(Color::srgb(0.25, 0.50, 0.72)),
+                        ShuttleStopButton(idx),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Text::new(format!("{}. {}", idx + 1, stop.label)),
+                            TextFont {
+                                font_size: FontSize::Px(16.0),
+                                ..default()
+                            },
+                            TextColor(Color::WHITE),
+                        ));
+                    });
+            }
+            parent
+                .spawn((
+                    Button,
+                    Node {
+                        padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+                        margin: UiRect::top(Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.20, 0.10, 0.10, 0.92)),
+                    BorderColor::all(Color::srgb(0.65, 0.30, 0.30)),
+                    ShuttleCancelButton,
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Text::new("Cancel (Esc)"),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.92, 0.82, 0.82)),
+                    ));
+                });
+        })
+        .id();
+    world.insert_resource(ShuttlePicker {
+        area: area.to_string(),
+        exit_record: exit_record.to_string(),
+        stops,
+        root_entity: root,
+    });
+}
+
+fn execute_stop(world: &mut World, exit_record: &str, here: &str, stop: ShuttleStop) {
+    if has_pre_trip_actions(&stop.actions) {
+        let actor_ctx = crate::hydra_runner::ActorContext {
+            self_actor: Some(exit_record.to_string()),
+            object_self: Some(exit_record.to_string()),
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            ..Default::default()
+        };
+        info!(
+            "area exit: running {} pre-trip actions for {} -> {}",
+            stop.actions.len(),
+            exit_record,
+            stop.trip.area
+        );
+        crate::hydra_runner::enqueue_actions_with_ctx(
+            &stop.label,
+            stop.actions,
+            here,
+            true,
+            Some(exit_record.to_string()),
+            actor_ctx,
+        );
+        return;
+    }
+    let class = player_class();
+    let spawn = world
+        .get_resource::<viewer::SharedInstall>()
+        .and_then(|install| {
+            stop.trip
+                .path
+                .as_deref()
+                .and_then(|p| path_point(&install.0, &stop.trip.area, p))
+                .or_else(|| class_arrival_point(&install.0, &stop.trip.area, class.as_deref()))
+        });
+    info!(
+        "area exit: {} from {here} to {}, arriving at {}",
+        exit_record,
+        stop.trip.area,
+        spawn.as_ref().map_or_else(
+            || "the area's arrival point".to_string(),
+            |p| format!("{} {:?}", p.name, p.position)
+        )
+    );
+    crate::area_switch::switch_area(
+        world,
+        crate::area_stream::AreaChoice {
+            id: stop.trip.area,
+            spawn,
+        },
+        None,
+    );
+}
+
+fn poll_shuttle_picker(world: &mut World, here: &str) {
+    let Some(picker_area) = world
+        .get_resource::<ShuttlePicker>()
+        .map(|p| p.area.clone())
+    else {
+        return;
+    };
+    if picker_area != here {
+        close_shuttle_picker(world);
+        return;
+    }
+    let mut picked: Option<usize> = None;
+    let mut cancelled = false;
+    if let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() {
+        if keys.just_pressed(KeyCode::Escape) {
+            cancelled = true;
+        } else {
+            let digits = [
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+                KeyCode::Digit4,
+                KeyCode::Digit5,
+                KeyCode::Digit6,
+                KeyCode::Digit7,
+                KeyCode::Digit8,
+                KeyCode::Digit9,
+            ];
+            for (idx, key) in digits.iter().enumerate() {
+                if keys.just_pressed(*key) {
+                    picked = Some(idx);
+                    break;
+                }
+            }
+        }
+    }
+    if !cancelled && picked.is_none() {
+        let mut stop_q = world.query::<(&ShuttleStopButton, &Interaction)>();
+        for (btn, interaction) in stop_q.iter(world) {
+            if *interaction == Interaction::Pressed {
+                picked = Some(btn.0);
+                break;
+            }
+        }
+    }
+    if !cancelled && picked.is_none() {
+        let mut cancel_q = world.query_filtered::<&Interaction, With<ShuttleCancelButton>>();
+        for interaction in cancel_q.iter(world) {
+            if *interaction == Interaction::Pressed {
+                cancelled = true;
+                break;
+            }
+        }
+    }
+    if cancelled {
+        close_shuttle_picker(world);
+        return;
+    }
+    if let Some(idx) = picked {
+        let chosen = world
+            .get_resource::<ShuttlePicker>()
+            .and_then(|p| p.stops.get(idx).cloned().map(|s| (p.exit_record.clone(), s)));
+        if let Some((record, stop)) = chosen {
+            close_shuttle_picker(world);
+            execute_stop(world, &record, here, stop);
         }
     }
 }
 
 /// Starts the trip the player asked for, if any: works out where it
-/// leads, remembers where they boarded their ship, then loads the
-/// destination area through the loading screen.
+/// leads, remembers where they boarded their ship, runs pre-trip script
+/// actions or opens the shuttle stop picker when multiple destinations are
+/// available, then loads the destination area through the loading screen.
 pub(crate) fn travel_when_asked(world: &mut World) {
     if let Some(trip) = SCRIPTED_TRIP.lock().ok().and_then(|mut t| t.take()) {
-        let spawn = match (
-            world.get_resource::<viewer::SharedInstall>(),
-            trip.path.as_deref(),
-        ) {
-            (Some(install), Some(path)) => path_point(&install.0, &trip.area, path),
-            _ => None,
-        };
+        close_shuttle_picker(world);
+        let class = player_class();
+        let spawn = world
+            .get_resource::<viewer::SharedInstall>()
+            .and_then(|install| {
+                trip.path
+                    .as_deref()
+                    .and_then(|p| path_point(&install.0, &trip.area, p))
+                    .or_else(|| class_arrival_point(&install.0, &trip.area, class.as_deref()))
+            });
         info!(
             "area exit: a script travels to {}, arriving at {}",
             trip.area,
@@ -577,13 +980,18 @@ pub(crate) fn travel_when_asked(world: &mut World) {
         );
         return;
     }
+    if let Some(here) = world.get_resource::<viewer::AreaPlay>().map(|a| a.id.clone()) {
+        poll_shuttle_picker(world, &here);
+    } else {
+        close_shuttle_picker(world);
+    }
     let Some((exit, from)) = ASKED.lock().ok().and_then(|mut a| a.take()) else {
         return;
     };
     let Some(here) = world.get_resource::<viewer::AreaPlay>().map(|a| a.id.clone()) else {
         return;
     };
-    let (dest, spawn) = match destination(world, &exit, &here) {
+    let resolved = match resolve_exit(world, &exit, &here) {
         Ok(found) => found,
         Err(why) => {
             info!("area exit: {} leads nowhere: {why}", exit.record);
@@ -593,24 +1001,35 @@ pub(crate) fn travel_when_asked(world: &mut World) {
             return;
         }
     };
-    if exit.leads == Leads::Ship {
-        if let Ok(mut boarded) = BOARDED_FROM.lock() {
-            *boarded = Some((here.clone(), from));
+    match resolved {
+        ResolvedExit::Stops(mut stops) => {
+            if stops.len() > 1 {
+                open_shuttle_picker(world, &here, &exit.record, stops);
+            } else if let Some(stop) = stops.pop() {
+                execute_stop(world, &exit.record, &here, stop);
+            }
+        }
+        ResolvedExit::Direct { dest, spawn } => {
+            if exit.leads == Leads::Ship
+                && let Ok(mut boarded) = BOARDED_FROM.lock()
+            {
+                *boarded = Some((here.clone(), from));
+            }
+            info!(
+                "area exit: {} from {here} to {dest}, arriving at {}",
+                exit.record,
+                spawn.as_ref().map_or_else(
+                    || "the area's arrival point".to_string(),
+                    |p| format!("{} {:?}", p.name, p.position)
+                )
+            );
+            crate::area_switch::switch_area(
+                world,
+                crate::area_stream::AreaChoice { id: dest, spawn },
+                None,
+            );
         }
     }
-    info!(
-        "area exit: {} from {here} to {dest}, arriving at {}",
-        exit.record,
-        spawn.as_ref().map_or_else(
-            || "the area's arrival point".to_string(),
-            |p| format!("{} {:?}", p.name, p.position)
-        )
-    );
-    crate::area_switch::switch_area(
-        world,
-        crate::area_stream::AreaChoice { id: dest, spawn },
-        None,
-    );
 }
 
 #[cfg(test)]
@@ -993,5 +1412,172 @@ mod tests {
             crate::area_exits::class_of_record(l.split_whitespace().nth(2).unwrap_or(""))
                 .is_none_or(|owner| owner == class)
         }));
+    }
+
+    #[test]
+    fn multi_stop_shuttle_collects_all_valid_destinations_outside_current_area() {
+        let here = "100";
+        let tython = "200";
+        let coruscant = "300";
+        let missing = "400";
+        let script = Script {
+            name: "hyd.shuttle.multi".into(),
+            events: vec![
+                Event {
+                    name: "On Custom:Floor_1".into(),
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", here)],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Event {
+                    name: "On Custom:Floor_2".into(),
+                    groups: vec![Group {
+                        actions: vec![
+                            Action {
+                                name: "Fade to Black".into(),
+                                arg: "0.5".into(),
+                                ..Default::default()
+                            },
+                            travel("Travel To", tython),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Event {
+                    name: "On Custom:Floor_3".into(),
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", missing)],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Event {
+                    name: "On Custom:Floor_4".into(),
+                    groups: vec![Group {
+                        actions: vec![travel("Travel to via Path", &format!("{coruscant};arrival_dock"))],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                // Duplicate of Floor_2 should be deduplicated.
+                Event {
+                    name: "On Custom:Floor_5".into(),
+                    groups: vec![Group {
+                        actions: vec![travel("Travel To", tython)],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let exists = |id: &str| matches!(id, "100" | "200" | "300");
+        let id_to_name = |id: &str| match id {
+            "200" => Some("Tython".into()),
+            "300" => Some("Coruscant".into()),
+            _ => None,
+        };
+        let mut always = |_: &Condition| Some(true);
+        let stops = resolve_script_destinations(
+            &script,
+            "plc.shuttle.multi",
+            here,
+            &exists,
+            &|_| false,
+            &mut always,
+            &|_| None,
+            &id_to_name,
+        );
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[0].label, "Tython");
+        assert_eq!(stops[0].trip.area, tython);
+        assert!(has_pre_trip_actions(&stops[0].actions));
+        assert_eq!(stops[1].label, "Coruscant");
+        assert_eq!(stops[1].trip.area, coruscant);
+        assert_eq!(stops[1].trip.path.as_deref(), Some("arrival_dock"));
+        assert!(!has_pre_trip_actions(&stops[1].actions));
+    }
+
+    #[test]
+    fn non_quest_conditions_gate_exit_scripts_accurately() {
+        let cond = |op: &str, value: &str| Condition {
+            subject: None,
+            op: op.into(),
+            value: value.into(),
+            negated: false,
+            ..Default::default()
+        };
+        let script = Script {
+            name: "hyd.exit.gated".into(),
+            events: vec![
+                Event {
+                    name: "On Custom:Floor_1".into(),
+                    groups: vec![Group {
+                        conditions: vec![cond("Is Class", "trooper")],
+                        actions: vec![travel("Travel To", "200")],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Event {
+                    name: "On Custom:Floor_2".into(),
+                    groups: vec![Group {
+                        conditions: vec![
+                            cond("Is Class", "jedi_knight"),
+                            cond("Is On Planet", "tython"),
+                            cond("Is Phase Owner", "true"),
+                        ],
+                        actions: vec![travel("Travel To", "300")],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut ctx = crate::hydra_runner::EvalContext {
+            class: Some("jedi_knight".into()),
+            area_id: "4611686019869492753".into(),
+            area_name: "tython".into(),
+            actor_ctx: crate::hydra_runner::ActorContext {
+                instigator: Some("player".into()),
+                phase_owner: Some("player".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let exists = |id: &str| matches!(id, "200" | "300");
+        {
+            let mut test = |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
+            let stops = resolve_script_destinations(
+                &script,
+                "plc.exit.gated",
+                "100",
+                &exists,
+                &|_| false,
+                &mut test,
+                &|_| None,
+                &|_| None,
+            );
+            assert_eq!(stops.len(), 1);
+            assert_eq!(stops[0].trip.area, "300");
+        }
+        // Changing planet or phase ownership blocks Floor_2.
+        ctx.area_name = "coruscant".into();
+        let mut test = |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
+        let stops = resolve_script_destinations(
+            &script,
+            "plc.exit.gated",
+            "100",
+            &exists,
+            &|_| false,
+            &mut test,
+            &|_| None,
+            &|_| None,
+        );
+        assert!(stops.is_empty());
     }
 }

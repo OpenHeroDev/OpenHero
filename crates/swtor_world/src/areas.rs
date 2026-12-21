@@ -740,14 +740,289 @@ pub fn area_play_report(area: &Area) -> String {
     area_play_report_for_class(area, None)
 }
 
-/// Same as [`area_play_report`], preferring a class-specific arrival path
-/// (such as `Arrival_Bounty_Hunter`) when `class` is provided.
+/// Fallback arrival entry loaded from `data/travel/arrivals.txt`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrivalFallback {
+    pub area_id: String,
+    pub filter: String,
+    pub path_or_label: String,
+    pub position: Option<[f32; 3]>,
+    pub yaw_deg: f32,
+}
+
+/// Parses `data/travel/arrivals.txt` rows.
+///
+/// Format: `area_id\tclass_or_faction\tpath_or_label[\tx\ty\tz[\tyaw_deg]]`
+pub fn parse_arrivals_table(text: &str) -> Vec<ArrivalFallback> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        if cols.len() < 3 || cols[0].is_empty() || cols[2].is_empty() {
+            continue;
+        }
+        let position = if cols.len() >= 6 {
+            match (
+                cols[3].parse::<f32>(),
+                cols[4].parse::<f32>(),
+                cols[5].parse::<f32>(),
+            ) {
+                (Ok(x), Ok(y), Ok(z)) => Some([x, y, z]),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let yaw_deg = cols
+            .get(6)
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.0);
+        out.push(ArrivalFallback {
+            area_id: cols[0].to_string(),
+            filter: cols[1].to_ascii_lowercase(),
+            path_or_label: cols[2].to_string(),
+            position,
+            yaw_deg,
+        });
+    }
+    out
+}
+
+/// Loads `data/travel/arrivals.txt` once, preferring the workspace file on disk
+/// and falling back to the embedded copy.
+pub fn load_arrivals_table() -> &'static [ArrivalFallback] {
+    static TABLE: std::sync::OnceLock<Vec<ArrivalFallback>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let text = std::fs::read_to_string("data/travel/arrivals.txt")
+            .unwrap_or_else(|_| include_str!("../../../data/travel/arrivals.txt").to_string());
+        parse_arrivals_table(&text)
+    })
+}
+
+/// Returns `"republic"` or `"empire"` for any of the eight player classes
+/// (supporting both canonical names and folder aliases).
+pub fn class_faction(class: &str) -> Option<&'static str> {
+    match class.trim().to_ascii_lowercase().replace(' ', "_").as_str() {
+        "jedi_knight" | "jedi_consular" | "jedi_wizard" | "trooper" | "smuggler" => {
+            Some("republic")
+        }
+        "sith_warrior"
+        | "sith_inquisitor"
+        | "sith_sorcerer"
+        | "bounty_hunter"
+        | "imperial_agent"
+        | "agent"
+        | "spy" => Some("empire"),
+        _ => None,
+    }
+}
+
+/// Arrival path suffix aliases for each of the eight player classes.
+pub fn class_arrival_aliases(class: &str) -> Vec<String> {
+    let normalized = class.trim().to_ascii_lowercase().replace(' ', "_");
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![normalized.clone()];
+    match normalized.as_str() {
+        "jedi_consular" => out.push("jedi_wizard".into()),
+        "jedi_wizard" => out.push("jedi_consular".into()),
+        "sith_inquisitor" => out.push("sith_sorcerer".into()),
+        "sith_sorcerer" => out.push("sith_inquisitor".into()),
+        "imperial_agent" => {
+            out.push("agent".into());
+            out.push("spy".into());
+        }
+        "agent" => {
+            out.push("imperial_agent".into());
+            out.push("spy".into());
+        }
+        "spy" => {
+            out.push("imperial_agent".into());
+            out.push("agent".into());
+        }
+        _ => {}
+    }
+    out
+}
+
+fn match_arrival_suffix<'a>(area: &'a Area, aliases: &[String]) -> Option<&'a area::Path> {
+    if aliases.is_empty() {
+        return None;
+    }
+    area.paths.iter().find(|p| {
+        if p.points.is_empty() {
+            return false;
+        }
+        let lower = p.name.to_ascii_lowercase();
+        let Some(suffix) = lower.strip_prefix("arrival_") else {
+            return false;
+        };
+        aliases
+            .iter()
+            .any(|alias| suffix == *alias || suffix.starts_with(&format!("{alias}_")))
+    })
+}
+
+fn faction_arrival_aliases(faction: &str) -> Vec<String> {
+    match faction {
+        "republic" => vec!["republic".into(), "rep".into()],
+        "empire" => vec!["empire".into(), "imperial".into(), "emp".into()],
+        _ => Vec::new(),
+    }
+}
+
+/// Resolves the arrival path on `area` using class- and faction-aware matching:
+/// `arrival_<class>`, then `arrival_republic` / `arrival_empire`, then exact
+/// `arrival`, and finally the first `arrival_*` path.
+pub fn resolve_arrival_path<'a>(area: &'a Area, class: Option<&str>) -> Option<&'a area::Path> {
+    if let Some(c) = class {
+        let class_aliases = class_arrival_aliases(c);
+        if let Some(found) = match_arrival_suffix(area, &class_aliases) {
+            return Some(found);
+        }
+        if let Some(faction) = class_faction(c) {
+            let faction_aliases = faction_arrival_aliases(faction);
+            if let Some(found) = match_arrival_suffix(area, &faction_aliases) {
+                return Some(found);
+            }
+        }
+    }
+    area.paths
+        .iter()
+        .find(|p| !p.points.is_empty() && p.name.eq_ignore_ascii_case("arrival"))
+        .or_else(|| area.arrival())
+}
+
+fn path_to_taxi_point(path: &area::Path) -> Option<TaxiPoint> {
+    let first = path.points.first()?;
+    Some(TaxiPoint {
+        name: path.name.clone(),
+        position: first.position,
+        rotation: first.rotation.map(f32::to_degrees),
+    })
+}
+
+fn settle_with_collision(
+    mut point: TaxiPoint,
+    collision: Option<&crate::collision::Collision>,
+    body: Option<&crate::collision::Body>,
+) -> TaxiPoint {
+    if let Some(col) = collision {
+        let default_body = crate::collision::Body::default();
+        let b = body.unwrap_or(&default_body);
+        let pos = fmt_swtor::math::V3::new(point.position[0], point.position[1], point.position[2]);
+        let settled = col.spawn_feet(b, pos);
+        point.position = [settled.x, settled.y, settled.z];
+    }
+    point
+}
+
+/// Resolves an area's arrival point for `class`, checking:
+/// 1. `arrival_<class>`
+/// 2. `arrival_republic` / `arrival_empire`
+/// 3. exact `arrival`
+/// 4. `data/travel/arrivals.txt` (`table`)
+/// 5. first `arrival_*` path in `area.dat`
+/// and settling the position onto the floor via `Collision::spawn_feet` when
+/// `collision` is provided.
+pub fn resolve_arrival_point_with_table(
+    area: &Area,
+    area_id: &str,
+    class: Option<&str>,
+    table: &[ArrivalFallback],
+    collision: Option<&crate::collision::Collision>,
+    body: Option<&crate::collision::Body>,
+) -> Option<TaxiPoint> {
+    let primary = if let Some(c) = class {
+        let class_aliases = class_arrival_aliases(c);
+        match_arrival_suffix(area, &class_aliases)
+            .or_else(|| {
+                class_faction(c)
+                    .and_then(|f| match_arrival_suffix(area, &faction_arrival_aliases(f)))
+            })
+            .or_else(|| {
+                area.paths
+                    .iter()
+                    .find(|p| !p.points.is_empty() && p.name.eq_ignore_ascii_case("arrival"))
+            })
+    } else {
+        area.paths
+            .iter()
+            .find(|p| !p.points.is_empty() && p.name.eq_ignore_ascii_case("arrival"))
+    };
+
+    if let Some(pt) = primary.and_then(path_to_taxi_point) {
+        return Some(settle_with_collision(pt, collision, body));
+    }
+
+    // Check `data/travel/arrivals.txt` before falling back to an unrelated
+    // first `arrival_*` path.
+    let aliases = class.map(class_arrival_aliases).unwrap_or_default();
+    let faction = class.and_then(class_faction);
+    let find_entry = |filter_match: &dyn Fn(&str) -> bool| {
+        table
+            .iter()
+            .find(|e| e.area_id == area_id && filter_match(&e.filter))
+    };
+    let entry = find_entry(&|f| aliases.iter().any(|a| a == f))
+        .or_else(|| faction.and_then(|fac| find_entry(&|f| f == fac)))
+        .or_else(|| find_entry(&|f| f == "*"));
+    if let Some(entry) = entry {
+        if let Some(path) = area
+            .paths
+            .iter()
+            .find(|p| !p.points.is_empty() && p.name.eq_ignore_ascii_case(&entry.path_or_label))
+            && let Some(pt) = path_to_taxi_point(path)
+        {
+            return Some(settle_with_collision(pt, collision, body));
+        }
+        if let Some(pos) = entry.position {
+            let pt = TaxiPoint {
+                name: entry.path_or_label.clone(),
+                position: pos,
+                rotation: [0.0, entry.yaw_deg, 0.0],
+            };
+            return Some(settle_with_collision(pt, collision, body));
+        }
+    }
+
+    if let Some(pt) = area.arrival().and_then(path_to_taxi_point) {
+        return Some(settle_with_collision(pt, collision, body));
+    }
+
+    collision.map(|col| {
+        let default_body = crate::collision::Body::default();
+        let b = body.unwrap_or(&default_body);
+        let settled = col.spawn_feet(b, fmt_swtor::math::V3::ZERO);
+        TaxiPoint {
+            name: "spawn_feet".to_string(),
+            position: [settled.x, settled.y, settled.z],
+            rotation: [0.0; 3],
+        }
+    })
+}
+
+/// Convenience wrapper over [`resolve_arrival_point_with_table`] using
+/// `data/travel/arrivals.txt`.
+pub fn resolve_arrival_point(
+    area: &Area,
+    area_id: &str,
+    class: Option<&str>,
+    collision: Option<&crate::collision::Collision>,
+) -> Option<TaxiPoint> {
+    resolve_arrival_point_with_table(area, area_id, class, load_arrivals_table(), collision, None)
+}
+
+/// Same as [`area_play_report`], preferring a class-specific or faction-specific
+/// arrival path (such as `Arrival_Bounty_Hunter` or `Arrival_Republic`) when
+/// `class` is provided.
 pub fn area_play_report_for_class(area: &Area, class: Option<&str>) -> String {
     let rooms = area.rooms.join(", ");
-    let arrival = match class {
-        Some(c) => area.arrival_for_class(c),
-        None => area.arrival(),
-    };
+    let arrival = resolve_arrival_path(area, class);
     match arrival.and_then(|p| p.points.first().map(|point| (p, point))) {
         Some((path, point)) => {
             let [x, y, z] = point.position;
@@ -1040,5 +1315,153 @@ mod tests {
         let arrival = area.arrival().expect("arrival set");
         assert_eq!(arrival.points.len(), 1);
         assert!((arrival.points[0].position[1] - (-7.97 + TAXI_SPAWN_LIFT)).abs() < 1e-4);
+    }
+
+    fn test_path(name: &str, pos: [f32; 3]) -> area::Path {
+        area::Path {
+            id: 1,
+            name: name.to_string(),
+            fqn: String::new(),
+            color: [1.0; 4],
+            circular: false,
+            smooth: false,
+            points: vec![area::PathPoint {
+                id: 1,
+                position: pos,
+                rotation: [0.0; 3],
+                properties: String::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn resolves_class_specific_arrival_across_all_eight_classes() {
+        let classes = [
+            ("jedi_knight", "Arrival_Jedi_Knight"),
+            ("jedi_consular", "Arrival_Jedi_Wizard"),
+            ("trooper", "Arrival_Trooper"),
+            ("smuggler", "Arrival_Smuggler"),
+            ("sith_warrior", "Arrival_Sith_Warrior"),
+            ("sith_inquisitor", "Arrival_Sith_Sorcerer"),
+            ("bounty_hunter", "Arrival_Bounty_Hunter"),
+            ("imperial_agent", "Arrival_Spy"),
+        ];
+        let area = Area {
+            rooms: vec!["hangar".into()],
+            assets: vec![],
+            paths: classes
+                .iter()
+                .enumerate()
+                .map(|(i, (_, path_name))| test_path(path_name, [i as f32, 0.0, 0.0]))
+                .collect(),
+            name: "spaceport".into(),
+            id: 100,
+        };
+        for (class, expected_path) in classes {
+            let resolved = resolve_arrival_path(&area, Some(class)).expect("class arrival");
+            assert_eq!(resolved.name, expected_path, "class {class}");
+        }
+        // Folder aliases also resolve to their class paths.
+        assert_eq!(
+            resolve_arrival_path(&area, Some("jedi_wizard"))
+                .unwrap()
+                .name,
+            "Arrival_Jedi_Wizard"
+        );
+        assert_eq!(
+            resolve_arrival_path(&area, Some("sith_sorcerer"))
+                .unwrap()
+                .name,
+            "Arrival_Sith_Sorcerer"
+        );
+        assert_eq!(
+            resolve_arrival_path(&area, Some("spy")).unwrap().name,
+            "Arrival_Spy"
+        );
+    }
+
+    #[test]
+    fn resolves_faction_and_arrivals_table_and_spawn_feet_fallbacks() {
+        let faction_area = Area {
+            rooms: vec!["dock".into()],
+            assets: vec![],
+            paths: vec![
+                test_path("Arrival_Empire", [10.0, 0.0, 0.0]),
+                test_path("Arrival_Republic", [20.0, 0.0, 0.0]),
+                test_path("arrival", [0.0, 0.0, 0.0]),
+            ],
+            name: "shared_station".into(),
+            id: 200,
+        };
+        assert_eq!(
+            resolve_arrival_path(&faction_area, Some("trooper"))
+                .unwrap()
+                .name,
+            "Arrival_Republic"
+        );
+        assert_eq!(
+            resolve_arrival_path(&faction_area, Some("bounty_hunter"))
+                .unwrap()
+                .name,
+            "Arrival_Empire"
+        );
+        assert_eq!(
+            resolve_arrival_path(&faction_area, None).unwrap().name,
+            "arrival"
+        );
+
+        let table = parse_arrivals_table(
+            "# comment\n4611686019047870293\trepublic\tSenate Plaza\t12.5\t3.0\t-4.5\t90.0\n",
+        );
+        let empty_area = Area {
+            rooms: vec!["main".into()],
+            assets: vec![],
+            paths: vec![],
+            name: "coruscant".into(),
+            id: 300,
+        };
+        let from_table = resolve_arrival_point_with_table(
+            &empty_area,
+            "4611686019047870293",
+            Some("smuggler"),
+            &table,
+            None,
+            None,
+        )
+        .expect("table fallback");
+        assert_eq!(from_table.name, "Senate Plaza");
+        assert_eq!(from_table.position, [12.5, 3.0, -4.5]);
+        assert_eq!(from_table.rotation, [0.0, 90.0, 0.0]);
+
+        // Collision::spawn_feet lifts an underground arrival point onto the floor.
+        let floor = crate::collision::Collision::from_triangles(vec![
+            crate::collision::Triangle::new(
+                fmt_swtor::math::V3::new(-5.0, 2.0, -5.0),
+                fmt_swtor::math::V3::new(5.0, 2.0, -5.0),
+                fmt_swtor::math::V3::new(5.0, 2.0, 5.0),
+            ),
+            crate::collision::Triangle::new(
+                fmt_swtor::math::V3::new(-5.0, 2.0, -5.0),
+                fmt_swtor::math::V3::new(5.0, 2.0, 5.0),
+                fmt_swtor::math::V3::new(-5.0, 2.0, 5.0),
+            ),
+        ]);
+        let under_floor_area = Area {
+            rooms: vec!["main".into()],
+            assets: vec![],
+            paths: vec![test_path("arrival", [0.0, -2.0, 0.0])],
+            name: "test_floor".into(),
+            id: 400,
+        };
+        let settled = resolve_arrival_point_with_table(
+            &under_floor_area,
+            "400",
+            Some("jedi_knight"),
+            &[],
+            Some(&floor),
+            None,
+        )
+        .expect("settled arrival");
+        assert!((settled.position[1] - 2.0).abs() < 0.25, "{settled:?}");
     }
 }
