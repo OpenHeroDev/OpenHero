@@ -1,7 +1,7 @@
 //! The ragdolls' world: their bodies and joints, the level's faces near
 //! them, and the drives that pull them toward their targets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
@@ -56,6 +56,28 @@ const ANGULAR_DAMPING: f32 = 0.6;
 const ROUNDEST: f32 = 0.25;
 /// A level face's `user_data`: no ragdoll's.
 const LEVEL: u128 = u128::MAX;
+/// A ground patch's `user_data` tag (bit 126 set, bit 127 clear).
+const GROUND_PATCH_TAG: u128 = 1 << 126;
+/// An unowned ground patch's `user_data` (collides with every ragdoll).
+const GROUND_PATCH_UNOWNED: u128 = GROUND_PATCH_TAG | (1 << 125);
+
+#[inline]
+fn is_ground_patch(user_data: u128) -> bool {
+    (user_data >> 126) == 1
+}
+
+#[inline]
+fn is_owned_ground_patch(user_data: u128) -> bool {
+    is_ground_patch(user_data) && user_data != GROUND_PATCH_UNOWNED
+}
+
+#[inline]
+fn patch_user_data(owner: Option<Id>) -> u128 {
+    match owner {
+        Some(id) => GROUND_PATCH_TAG | (id.0 as u128),
+        None => GROUND_PATCH_UNOWNED,
+    }
+}
 /// A ragdoll let go (no hold) none of whose bodies moves farther than this (metres,
 /// radians) in `SETTLE` seconds is put to sleep: it has come to rest. By
 /// place, not speed: a joint at its limit and the floor push against each
@@ -250,6 +272,8 @@ pub struct World {
     faces: BTreeSet<u32>,
     /// Handles of the level `TriMesh` colliders stored in `physics.colliders`.
     level_colliders: Vec<ColliderHandle>,
+    /// Ground patch colliders keyed by their patch key so they can be removed.
+    ground_patches: BTreeMap<u32, ColliderHandle>,
     /// Time not stepped yet (s).
     behind: f32,
     scratch: WorldScratch,
@@ -268,6 +292,18 @@ impl PhysicsHooks for Touching<'_> {
     fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
         let data = |handle| context.colliders.get(handle).map_or(LEVEL, |c| c.user_data);
         let (a, b) = (data(context.collider1), data(context.collider2));
+        if is_ground_patch(a) || is_ground_patch(b) {
+            let (patch, other) = if is_ground_patch(a) { (a, b) } else { (b, a) };
+            if other == LEVEL || is_ground_patch(other) {
+                return None;
+            }
+            if patch == GROUND_PATCH_UNOWNED {
+                return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+            }
+            let owner_slot = (patch & ((1u128 << 64) - 1)) as usize;
+            let ragdoll_slot = (other >> 8) as usize;
+            return (owner_slot == ragdoll_slot).then_some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        }
         if a == LEVEL || b == LEVEL || a >> 8 != b >> 8 {
             return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
         }
@@ -328,6 +364,7 @@ impl World {
             ragdolls: Vec::new(),
             faces: BTreeSet::new(),
             level_colliders: Vec::new(),
+            ground_patches: BTreeMap::new(),
             behind: 0.0,
             scratch: WorldScratch::default(),
         }
@@ -604,13 +641,57 @@ impl World {
     /// brush key `key`. Used as a local floor probe beneath a defeated actor
     /// when full level collision meshes are not loaded.
     pub fn add_ground_patch(&mut self, key: u32, center_xy: [f32; 2], z: f32, half_extent: f32) {
+        self.add_ground_patch_for(key, center_xy, z, half_extent, None);
+    }
+
+    /// Adds a flat horizontal ground patch owned by `owner` (when `Some(id)`,
+    /// only that ragdoll collides with it).
+    pub fn add_ground_patch_for(
+        &mut self,
+        key: u32,
+        center_xy: [f32; 2],
+        z: f32,
+        half_extent: f32,
+        owner: Option<Id>,
+    ) {
+        if self.faces.contains(&key) {
+            return;
+        }
         let h = half_extent.max(0.5);
         let [cx, cy] = center_xy;
         let a = Vec3::new(cx - h, cy - h, z);
         let b = Vec3::new(cx + h, cy - h, z);
         let c = Vec3::new(cx + h, cy + h, z);
         let d = Vec3::new(cx - h, cy + h, z);
-        self.add_faces([(key, [a, b, c]), (key, [a, c, d])]);
+        let vertices = [a, b, c, d].map(vector).to_vec();
+        let indices = vec![[0, 1, 2], [0, 2, 3]];
+        let flags = TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED;
+        if let Ok(mesh) = ColliderBuilder::trimesh_with_flags(vertices, indices, flags) {
+            let mesh = mesh
+                .friction(FRICTION)
+                .restitution(BOUNCE)
+                .user_data(patch_user_data(owner))
+                .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+            let handle = self.physics.insert_collider(mesh, None);
+            self.faces.insert(key);
+            self.level_colliders.push(handle);
+            self.ground_patches.insert(key, handle);
+        }
+    }
+
+    /// Removes a ground patch previously added under `key`, removing its
+    /// collider, `level_colliders` entry, and `faces` entry.
+    pub fn remove_ground_patch(&mut self, key: u32) {
+        self.faces.remove(&key);
+        if let Some(handle) = self.ground_patches.remove(&key) {
+            self.level_colliders.retain(|&h| h != handle);
+            self.physics.remove_collider(handle);
+        }
+    }
+
+    /// Total number of colliders currently registered in the physics world.
+    pub fn collider_count(&self) -> usize {
+        self.physics.colliders.len()
     }
 
     /// Applies a clamped fatal-strike impulse (`impulse`, N·s, world space) at
@@ -912,6 +993,9 @@ fn visit_crossings(
         let Some(collider) = colliders.get(handle) else {
             continue;
         };
+        if is_owned_ground_patch(collider.user_data) {
+            continue;
+        }
         let Some(trimesh) = collider.shape().as_trimesh() else {
             continue;
         };
@@ -2077,6 +2161,84 @@ mod tests {
             (allocs_asleep, reallocs_asleep, bytes_asleep),
             (0, 0, 0),
             "expected zero heap allocations in resting World::step wrappers, got allocs={allocs_asleep}, reallocs={reallocs_asleep}, bytes={bytes_asleep}"
+        );
+    }
+
+    #[test]
+    fn ground_patch_cleanup_returns_collider_count_to_start() {
+        let template = multi_limb_template();
+        let places: Vec<Frame> = template.parts.iter().map(|part| part.rest).collect();
+        let mut world = World::new();
+        let start_colliders = world.collider_count();
+        let start_level = world.level_colliders.len();
+        let start_faces = world.faces.len();
+
+        for i in 1..=100u32 {
+            let id = world.spawn(template.clone(), &places, Vec3::ZERO, false);
+            world.add_ground_patch_for(i, [0.0, 0.0], 0.0, 8.0, Some(id));
+            world.step(1.0 / 60.0);
+            world.remove(id);
+            world.remove_ground_patch(i);
+        }
+
+        assert_eq!(
+            world.collider_count(),
+            start_colliders,
+            "collider count must return to start after 100 spawns and removals"
+        );
+        assert_eq!(world.level_colliders.len(), start_level);
+        assert_eq!(world.faces.len(), start_faces);
+    }
+
+    #[test]
+    fn removed_and_owned_patches_do_not_hold_up_second_ragdoll() {
+        let template = multi_limb_template();
+        let mut world = World::new();
+        // Real level floor at z = 0.0.
+        world.add_faces(quad_up(-10.0, 10.0, -10.0, 10.0, 0.0).map(|f| (9000, f)));
+
+        // Spawn first ragdoll with an owned patch 1 m above the floor, then remove both.
+        let high_places: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|part| Frame::new(part.rest.translation + Vec3::Z * 1.2, part.rest.rotation))
+            .collect();
+        let id1 = world.spawn(template.clone(), &high_places, Vec3::ZERO, false);
+        world.add_ground_patch_for(1, [0.0, 0.0], 1.0, 8.0, Some(id1));
+        world.step(1.0 / 60.0);
+        world.remove(id1);
+        world.remove_ground_patch(1);
+
+        // Spawn second ragdoll above z = 1.0; it must fall past z = 1.0 onto the z = 0.0 floor.
+        let id2 = world.spawn(template.clone(), &high_places, Vec3::ZERO, false);
+        world.add_ground_patch_for(2, [0.0, 0.0], 0.0, 8.0, Some(id2));
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let z2 = world.places(id2).unwrap()[0].translation.z;
+        assert!(
+            z2 < 0.7,
+            "second ragdoll should fall past the removed 1.0 m patch to the floor (z={z2})"
+        );
+
+        // Also verify an active owned patch at z = 1.0 does not hold up another ragdoll
+        // spawned nearby (offset in X so it does not land on ragdoll 3's body, yet still
+        // inside ragdoll 3's 8 m half-extent patch).
+        let id3 = world.spawn(template.clone(), &high_places, Vec3::ZERO, false);
+        world.add_ground_patch_for(3, [0.0, 0.0], 1.0, 8.0, Some(id3));
+        let offset_places: Vec<Frame> = high_places
+            .iter()
+            .map(|p| Frame::new(p.translation + Vec3::X * 3.0, p.rotation))
+            .collect();
+        let id4 = world.spawn(template, &offset_places, Vec3::ZERO, false);
+        world.add_ground_patch_for(4, [3.0, 0.0], 0.0, 8.0, Some(id4));
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let z4 = world.places(id4).unwrap()[0].translation.z;
+        assert!(
+            z4 < 0.7,
+            "ragdoll 4 must not stand on ragdoll 3's owned 1.0 m patch (z={z4})"
         );
     }
 }

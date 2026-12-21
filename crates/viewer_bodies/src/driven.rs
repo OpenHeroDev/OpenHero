@@ -2687,6 +2687,7 @@ pub fn ragdoll_to_bevy_frame(f: swtor_world::driver::ragdoll::Frame) -> Transfor
 
 struct ActiveRagdoll {
     id: swtor_world::driver::ragdoll::Id,
+    ground_key: u32,
     template: Arc<swtor_world::driver::ragdoll::Template>,
     /// Owning ragdoll part index for each skeleton bone, or `None` if above root.
     bone_owner: Vec<Option<usize>>,
@@ -2725,10 +2726,37 @@ impl DefeatRagdolls {
         }
     }
 
-    /// Removes an active ragdoll (on revive or despawn).
+    /// Removes an active ragdoll (on revive or despawn) and its ground patch.
     pub fn remove(&mut self, who: EntityId) {
         if let Some(active) = self.active.remove(&who) {
             self.world.remove(active.id);
+            self.world.remove_ground_patch(active.ground_key);
+        }
+    }
+
+    /// Removes any active ragdoll whose unit is not in `live`.
+    pub fn retain_units(&mut self, live: &std::collections::HashSet<EntityId>) {
+        if self.active.is_empty() {
+            return;
+        }
+        let world = &mut self.world;
+        self.active.retain(|who, active| {
+            if live.contains(who) {
+                true
+            } else {
+                world.remove(active.id);
+                world.remove_ground_patch(active.ground_key);
+                false
+            }
+        });
+    }
+
+    /// Clears every active ragdoll and its ground patch (e.g. on area change),
+    /// keeping cached templates.
+    pub fn clear(&mut self) {
+        for (_, active) in self.active.drain() {
+            self.world.remove(active.id);
+            self.world.remove_ground_patch(active.ground_key);
         }
     }
 
@@ -2804,12 +2832,6 @@ impl DefeatRagdolls {
             return Some(existing.id);
         }
         let template = self.template_for_skeleton(cache_key, compiled, skeleton, humanoid)?;
-        // Add a local ground probe patch beneath the defeated actor.
-        self.next_ground_key = self.next_ground_key.wrapping_add(1).max(1);
-        let floor_phys = bevy_to_ragdoll_vec(body_transform.translation);
-        self.world
-            .add_ground_patch(self.next_ground_key, [floor_phys.x, floor_phys.y], floor_phys.z, 8.0);
-
         let body_mat = body_transform.to_matrix();
         let start_places: Vec<swtor_world::driver::ragdoll::Frame> = template
             .parts
@@ -2826,6 +2848,17 @@ impl DefeatRagdolls {
             &start_places,
             bevy_to_ragdoll_vec(velocity_bevy),
             false,
+        );
+        // Add a local ground probe patch beneath the defeated actor, owned by this ragdoll.
+        self.next_ground_key = self.next_ground_key.wrapping_add(1).max(1);
+        let ground_key = self.next_ground_key;
+        let floor_phys = bevy_to_ragdoll_vec(body_transform.translation);
+        self.world.add_ground_patch_for(
+            ground_key,
+            [floor_phys.x, floor_phys.y],
+            floor_phys.z,
+            8.0,
+            Some(id),
         );
         let impulse_world = body_transform.rotation * fatal_impulse_local;
         // Chest is part 2 in SWTOR_PLAN; apply_fatal_impulse falls back to root part 0.
@@ -2869,6 +2902,7 @@ impl DefeatRagdolls {
             who,
             ActiveRagdoll {
                 id,
+                ground_key,
                 template,
                 bone_owner,
                 bone_rest_on_part,

@@ -6029,7 +6029,7 @@ pub fn animate_skinned_bodies(
         Without<SkinnedBody>,
     >,
     mut transforms: Query<&mut Transform, Without<SkinnedBody>>,
-    area: Option<Res<AreaMaterials>>,
+    (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut bank: ResMut<driven::ClipBank>,
     mut asks: ResMut<driven::Asks>,
     mut ragdolls: ResMut<driven::DefeatRagdolls>,
@@ -6046,6 +6046,8 @@ pub fn animate_skinned_bodies(
         mut cloth_matrices,
         mut throttle_accum,
         mut pending,
+        mut live_bodies,
+        mut last_area_id,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -6056,6 +6058,8 @@ pub fn animate_skinned_bodies(
         Local<Vec<fmt_swtor::gr2::Mat4>>,
         Local<std::collections::HashMap<Entity, f32>>,
         Local<driven::Pending>,
+        Local<std::collections::HashSet<EntityId>>,
+        Local<Option<String>>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -6073,6 +6077,20 @@ pub fn animate_skinned_bodies(
     // The hits the script runner found land as flurries.
     let flurry_hits = driven::take_flurry_hits();
     driven::set_flurry_random(game.menu.gameplay.random_flurry);
+    let current_area = area_play.as_ref().map(|a| a.id.as_str());
+    if current_area != last_area_id.as_deref() {
+        ragdolls.clear();
+        *last_area_id = current_area.map(str::to_string);
+    }
+    if ragdolls.count() > 0 {
+        live_bodies.clear();
+        for (_, _, sim, _, _, _, _, _) in bodies.iter() {
+            if let Some(b) = sim {
+                live_bodies.insert(b.0);
+            }
+        }
+        ragdolls.retain_units(&live_bodies);
+    }
     if bodies.is_empty() {
         return;
     }
@@ -12006,5 +12024,165 @@ mod m1_tests {
         );
         assert!(pain[5].rotation.angle_between(base_places[5].rotation) > 0.1);
         assert!(pain[6].rotation.angle_between(base_places[6].rotation) > 0.1);
+    }
+
+    #[test]
+    fn despawned_body_leaves_no_active_ragdoll() {
+        use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
+        let mk = |name: &str, parent: Option<u32>, pos: [f32; 3]| Bone {
+            name: name.to_string(),
+            parent,
+            local: bevy::math::Mat4::from_translation(Vec3::from_array(pos) * 10.0)
+                .to_cols_array_2d(),
+            inverse_bind: bevy::math::Mat4::IDENTITY.to_cols_array_2d(),
+        };
+        let skel = Model {
+            kind: Kind::Skeleton,
+            meshes: Vec::new(),
+            skeleton: vec![
+                mk("Pelvis", None, [0.0, 0.95, 0.0]),
+                mk("LowerBack", Some(0), [0.0, 0.17, 0.0]),
+                mk("Chest", Some(1), [0.0, 0.26, 0.0]),
+                mk("Neck", Some(2), [0.0, 0.16, 0.0]),
+                mk("Head", Some(3), [0.0, 0.12, 0.0]),
+                mk("LeftShoulder", Some(2), [0.20, 0.06, 0.0]),
+                mk("LeftElbow", Some(5), [0.26, -0.04, 0.0]),
+                mk("LeftHand", Some(6), [0.24, -0.02, 0.0]),
+                mk("RightShoulder", Some(2), [-0.20, 0.06, 0.0]),
+                mk("RightElbow", Some(8), [-0.26, -0.04, 0.0]),
+                mk("RightHand", Some(9), [-0.24, -0.02, 0.0]),
+                mk("LeftHip", Some(0), [0.11, -0.05, 0.0]),
+                mk("LeftKnee", Some(11), [0.0, -0.42, 0.02]),
+                mk("LeftAnkle", Some(12), [0.0, -0.40, -0.02]),
+                mk("RightHip", Some(0), [-0.11, -0.05, 0.0]),
+                mk("RightKnee", Some(14), [0.0, -0.42, 0.02]),
+                mk("RightAnkle", Some(15), [0.0, -0.40, -0.02]),
+            ],
+            attachments: Vec::new(),
+            materials: Vec::new(),
+            bounds: Bounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
+        let set = make_test_animation_set(skel);
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<ClipClock>();
+        world.init_resource::<driven::ClipBank>();
+        world.init_resource::<driven::Asks>();
+        world.init_resource::<driven::PlayerLocked>();
+        world.init_resource::<Walk>();
+        world.init_resource::<driven::Bolts>();
+        world.init_resource::<driven::CombatSoundQueue>();
+        world.init_resource::<driven::DefeatRagdolls>();
+
+        let who = EntityId(77);
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(
+            &set.skeleton,
+            &set.compiled.rest_local,
+            &mut world_mats,
+        );
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+        world
+            .resource_mut::<driven::DefeatRagdolls>()
+            .spawn_for_defeat(
+                who,
+                "test_skel",
+                &set.compiled,
+                &set.skeleton,
+                true,
+                Transform::IDENTITY,
+                &places,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            )
+            .expect("ragdoll must spawn");
+        assert_eq!(world.resource::<driven::DefeatRagdolls>().count(), 1);
+
+        let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
+            .map(|_| {
+                world
+                    .spawn((
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        GlobalTransform::IDENTITY,
+                    ))
+                    .id()
+            })
+            .collect();
+        let body_entity = world
+            .spawn((
+                Transform::IDENTITY,
+                GlobalTransform::IDENTITY,
+                Visibility::Visible,
+                Body(who),
+                SkinnedBody {
+                    set: set.clone(),
+                    joints: joints.clone(),
+                    active_joints: joints.iter().copied().enumerate().collect(),
+                    helper_joint: None,
+                    pieces: vec![],
+                    speaks: false,
+                    body_type: "bmn".into(),
+                    spawner: None,
+                    weights: idle_weights(),
+                    phase: 0.0,
+                    aim: 0.0,
+                    cutscene_anim: Default::default(),
+                    weapon: None,
+                    weapon_color: None,
+                    muzzle: None,
+                    next_offhand_muzzle: false,
+                    weapon_attachments: vec![],
+                    weapon_homes: vec![],
+                    stowed: false,
+                    stow_wait: 0.0,
+                    melee_pieces: vec![],
+                    ranged_pieces: vec![],
+                    weapon_drawn: false,
+                    placement: Transform::IDENTITY,
+                    head_pieces: vec![],
+                    helmet_pieces: vec![],
+                    helmet_hidden: false,
+                    look_at_target: None,
+                    look_at_yaw: 0.0,
+                    look_at_pitch: 0.0,
+                    inverse_bind: set.base_inverse_binds.clone(),
+                    cloth: vec![],
+                    snap_cloth_only: false,
+                    cloth_skipped_secs: 0.0,
+                    scratch: Default::default(),
+                    posed_once: false,
+                    shadow_culled: false,
+                    last_reported_weapon: None,
+                    last_aabb: None,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate_skinned_bodies);
+
+        // With the body entity present, the ragdoll remains active.
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.016));
+        schedule.run(&mut world);
+        assert!(world.resource::<driven::DefeatRagdolls>().is_active(who));
+        assert_eq!(world.resource::<driven::DefeatRagdolls>().count(), 1);
+
+        // Despawn the body entity; the next frame prunes the orphaned ragdoll.
+        world.despawn(body_entity);
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.016));
+        schedule.run(&mut world);
+        assert!(!world.resource::<driven::DefeatRagdolls>().is_active(who));
+        assert_eq!(world.resource::<driven::DefeatRagdolls>().count(), 0);
     }
 }
