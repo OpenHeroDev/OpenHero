@@ -288,6 +288,7 @@ pub struct CharacterSheetInfo {
     pub hide_helmet: bool,
     pub unify_colors: bool,
     pub dark_side_corruption: bool,
+    pub has_armor_proficiency: bool,
 }
 
 /// What a hit with a weapon does: its damage range and kind, as the item's
