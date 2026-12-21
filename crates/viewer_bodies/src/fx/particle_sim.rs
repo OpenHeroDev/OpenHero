@@ -292,6 +292,7 @@ impl EmitterSim {
         let step = dt.max(self.emitter().update_rate);
         if self.started && step > self.acc {
             self.update_trails(clock, frame, &[]);
+            self.step_billboard_visuals(dt, clock);
             return;
         }
         let mut c = clock - f64::from(self.acc);
@@ -337,6 +338,7 @@ impl EmitterSim {
         self.update_trails(clock, frame, &gone);
         self.died.extend(gone);
         self.died_positions.extend(deaths);
+        self.step_billboard_visuals(dt, clock);
     }
 
     /// Makes, moves, detaches and expires the particles' trails. The client
@@ -1033,26 +1035,17 @@ impl EmitterSim {
         self.seed = seed;
     }
 
-    /// Writes every live particle's quad into `out`, in world metres.
-    pub fn draw(
-        &mut self,
-        dt: f32,
-        clock: f64,
-        frame: Frame,
-        cam_pos: Vec3,
-        cam_rot: Quat,
-        out: &mut Ribbon,
-    ) {
-        out.clear();
+    /// Advances billboard visual state (flipbook animation and cached size,
+    /// scale, and pivot) in the always-running simulation step so culling
+    /// never freezes animation or leaves particle sizes unpopulated.
+    fn step_billboard_visuals(&mut self, dt: f32, clock: f64) {
+        if self.kind != ParticleKind::Billboard {
+            return;
+        }
         let tree = self.tree.clone();
         let p = tree.child.as_ref().map_or(&tree.spec, |c| &c.spec);
-        let link = tree.spec.link_children;
-        let cam = cam_pos / FX_TO_METRES;
-        let cam_right = cam_rot * Vec3::X;
-        let cam_up = cam_rot * Vec3::Y;
         let clk = clock as f32;
         let mut seed = self.seed;
-        // Single-axis or dual-axis constant scales can be cached on first draw.
         let x_const = p.x_scale_2d.as_ref().is_none_or(|x| x.is_value());
         let y_const = p.y_scale_2d.as_ref().is_none_or(|y| y.is_value());
         let scale_pair = if x_const && y_const {
@@ -1069,19 +1062,14 @@ impl EmitterSim {
         } else {
             None
         };
+        let u_const = p.u_pivot.as_ref().is_none_or(|s| s.is_value());
+        let v_const = p.v_pivot.as_ref().is_none_or(|s| s.is_value());
         let frames = p.row_size * p.column_size;
         let animate = p.animation_speed > 0.0 && frames > 1;
         let mut next_frames: Vec<(usize, u32)> = Vec::new();
         for (idx, part) in self.parts.iter_mut().enumerate() {
             let age = (clock - part.birth) as f32;
-            let world = if link {
-                frame.pos + frame.rot * part.pos
-            } else {
-                part.pos
-            };
-            let d = (world - cam).length();
-            // Size.
-            let size = if p.resize_each_update || part.size.is_none() {
+            if p.resize_each_update || part.size.is_none() {
                 let s = p
                     .size_2d
                     .as_ref()
@@ -1094,12 +1082,11 @@ impl EmitterSim {
                     s
                 };
                 part.size = Some(s);
-                s
-            } else {
-                part.size.unwrap_or(0.0)
-            };
-            let (xs, ys) = if let Some(pair) = scale_pair {
-                pair
+            }
+            if let Some(pair) = scale_pair {
+                if part.scale_2d.is_none() {
+                    part.scale_2d = Some(pair);
+                }
             } else if p.scale_each_update || part.scale_2d.is_none() {
                 let pair = (
                     p.x_scale_2d
@@ -1110,10 +1097,65 @@ impl EmitterSim {
                         .map_or(1.0, |y| y.read_ranged(age, 0.0, part.life, &mut seed, clk)),
                 );
                 part.scale_2d = Some(pair);
-                pair
+            }
+            if part.pivot.is_none() || !u_const || !v_const {
+                let u = p
+                    .u_pivot
+                    .as_ref()
+                    .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+                let v = p
+                    .v_pivot
+                    .as_ref()
+                    .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
+                part.pivot = Some((u, v));
+            }
+            if animate {
+                part.frame_timer += dt;
+                while part.frame_timer > p.animation_speed {
+                    next_frames.push((idx, part.next_frame));
+                    part.frame = part.next_frame;
+                    part.frame_timer -= p.animation_speed;
+                }
+                part.frame_blend = (part.frame_timer / p.animation_speed).clamp(0.0, 1.0);
+            }
+        }
+        self.seed = seed;
+        for (idx, cur) in next_frames {
+            let nf = self.next_frame_of(cur);
+            if let Some(part) = self.parts.get_mut(idx) {
+                part.next_frame = nf;
+            }
+        }
+    }
+
+    /// Writes every live particle's quad into `out`, in world metres.
+    pub fn draw(
+        &self,
+        _dt: f32,
+        clock: f64,
+        frame: Frame,
+        cam_pos: Vec3,
+        cam_rot: Quat,
+        out: &mut Ribbon,
+    ) {
+        out.clear();
+        let p = self.particle();
+        let link = self.tree.spec.link_children;
+        let cam = cam_pos / FX_TO_METRES;
+        let cam_right = cam_rot * Vec3::X;
+        let cam_up = cam_rot * Vec3::Y;
+        let scale_pair = self.scale_cache;
+        for part in &self.parts {
+            let age = (clock - part.birth) as f32;
+            let world = if link {
+                frame.pos + frame.rot * part.pos
             } else {
-                part.scale_2d.unwrap_or((1.0, 1.0))
+                part.pos
             };
+            let d = (world - cam).length();
+            // Size.
+            let size = part.size.unwrap_or(0.0);
+            let (xs, ys) = scale_pair.unwrap_or_else(|| part.scale_2d.unwrap_or((1.0, 1.0)));
             let ds = distance_scale(p, d);
             let w = size * xs * ds * frame.scale.x;
             let h = size * ys * ds * frame.scale.y;
@@ -1147,35 +1189,7 @@ impl EmitterSim {
                     ((c * 255.0 + 0.5) as u32) as f32 / 255.0
                 }
             });
-            // Flipbook.
-            if animate {
-                part.frame_timer += dt;
-                while part.frame_timer > p.animation_speed {
-                    next_frames.push((idx, part.next_frame));
-                    part.frame = part.next_frame;
-                    part.frame_timer -= p.animation_speed;
-                }
-                part.frame_blend = (part.frame_timer / p.animation_speed).clamp(0.0, 1.0);
-            }
-            let (pu, pv) = match part.pivot {
-                Some(pp) => pp,
-                None => {
-                    let u = p
-                        .u_pivot
-                        .as_ref()
-                        .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
-                    let v = p
-                        .v_pivot
-                        .as_ref()
-                        .map_or(0.0, |s| s.read_ranged(age, 0.0, part.life, &mut seed, clk));
-                    if p.u_pivot.as_ref().is_none_or(|s| s.is_value())
-                        && p.v_pivot.as_ref().is_none_or(|s| s.is_value())
-                    {
-                        part.pivot = Some((u, v));
-                    }
-                    (u, v)
-                }
-            };
+            let (pu, pv) = part.pivot.unwrap_or((0.0, 0.0));
             // Facing.
             let (mut r, mut u) = match p.orientation {
                 Orientation::Xyz => (cam_right, cam_up),
@@ -1246,14 +1260,67 @@ impl EmitterSim {
             out.indices
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        self.seed = seed;
-        for (idx, cur) in next_frames {
-            let nf = self.next_frame_of(cur);
-            if let Some(part) = self.parts.get_mut(idx) {
-                part.next_frame = nf;
-            }
+    }
+}
+
+/// Builds a bounding sphere in world metres around all live particles (including
+/// their rendered quad size) and any trail ribbon vertices.
+fn culling_bounds(
+    sim: &EmitterSim,
+    frame: Frame,
+    cam_pos: Vec3,
+    trail_positions: Option<&[[f32; 3]]>,
+) -> Option<bevy::camera::primitives::Sphere> {
+    let mut min_m = Vec3::splat(f32::INFINITY);
+    let mut max_m = Vec3::splat(f32::NEG_INFINITY);
+    let mut any = false;
+    let link = sim.emitter().link_children;
+    let p = sim.particle();
+    let cam_fx = cam_pos / FX_TO_METRES;
+    let is_billboard = sim.kind == ParticleKind::Billboard;
+    for part in &sim.parts {
+        let world_fx = if link {
+            frame.pos + frame.rot * part.pos
+        } else {
+            part.pos
+        };
+        let world_m = world_fx * FX_TO_METRES;
+        let r_m = if is_billboard {
+            let d_fx = (world_fx - cam_fx).length();
+            let ds = distance_scale(p, d_fx);
+            let size = part.size.unwrap_or(0.0);
+            let (xs, ys) = sim
+                .scale_cache
+                .unwrap_or_else(|| part.scale_2d.unwrap_or((1.0, 1.0)));
+            let (pu, pv) = part.pivot.unwrap_or((0.0, 0.0));
+            let hx = size * xs.abs() * ds * frame.scale.x.abs() * (1.0 + pu.abs());
+            let hy = size * ys.abs() * ds * frame.scale.y.abs() * (1.0 + pv.abs());
+            hx.hypot(hy) * FX_TO_METRES
+        } else {
+            FX_TO_METRES
+        };
+        let ext = Vec3::splat(r_m);
+        min_m = min_m.min(world_m - ext);
+        max_m = max_m.max(world_m + ext);
+        any = true;
+    }
+    if let Some(pts) = trail_positions {
+        for &pt in pts {
+            let pt_m = Vec3::from_array(pt);
+            min_m = min_m.min(pt_m);
+            max_m = max_m.max(pt_m);
+            any = true;
         }
     }
+    if !any {
+        return None;
+    }
+    let center = (min_m + max_m) * 0.5;
+    let radius = (max_m - center).length().max(0.01);
+    Some(bevy::camera::primitives::Sphere {
+        center: center.into(),
+        radius,
+    })
 }
 
 /// Prebuilt template for `EmitAtDeathSpec` or `DoChildEmitter` sub-emitters.
@@ -2162,28 +2229,31 @@ pub fn step_particle_systems(
             && sys.effect.is_none()
             && sys.child_emitter.is_none()
             && sys.emit_at_death.is_none();
-        let draw_culled = if can_cull_draw {
-            let pos_m = frame.pos * FX_TO_METRES;
-            let max_dist_m = if sys.sim.particle().max_distance_from_camera > 0.0 {
-                sys.sim.particle().max_distance_from_camera * FX_TO_METRES + 12.0
-            } else {
-                140.0
+        let pos_m = frame.pos * FX_TO_METRES;
+        let authored_max = sys.sim.particle().max_distance_from_camera;
+        let beyond_range = can_cull_draw
+            && authored_max > 0.0
+            && {
+                let max_dist_m = authored_max * FX_TO_METRES + 12.0;
+                pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m
             };
-            let beyond_range = pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m;
-            let off_screen = !beyond_range
-                && cam_frustum.is_some_and(|f| {
-                    !f.intersects_sphere(
-                        &bevy::camera::primitives::Sphere {
-                            center: pos_m.into(),
-                            radius: 18.0,
-                        },
-                        true,
-                    )
-                });
-            beyond_range || off_screen
-        } else {
-            false
-        };
+        let mut built_trails = false;
+        if !beyond_range && sys.trail.is_some() {
+            sys.sim.draw_trails(clock, &mut scratch);
+            built_trails = true;
+        }
+        let off_screen = can_cull_draw
+            && !beyond_range
+            && cam_frustum.is_some_and(|f| {
+                let trail_pts = if built_trails {
+                    Some(scratch.positions.as_slice())
+                } else {
+                    None
+                };
+                culling_bounds(&sys.sim, frame, cam_pos, trail_pts)
+                    .is_none_or(|sphere| !f.intersects_sphere(&sphere, true))
+            });
+        let draw_culled = can_cull_draw && (beyond_range || off_screen);
         if let Some(t) = &mut sys.trail {
             if draw_culled {
                 if t.was_visible {
@@ -2191,7 +2261,9 @@ pub fn step_particle_systems(
                     t.was_visible = false;
                 }
             } else {
-                sys.sim.draw_trails(clock, &mut scratch);
+                if !built_trails {
+                    sys.sim.draw_trails(clock, &mut scratch);
+                }
                 upload_ribbon(
                     &mut commands,
                     &mut meshes,
@@ -3725,6 +3797,217 @@ mod tests {
         assert!(
             world.get_entity(cnode).is_err(),
             "DoChildEmitter cnode {cnode:?} leaked after direct parent despawn"
+        );
+    }
+
+    fn spawn_culling_test_world(
+        emitter_pos_m: Vec3,
+        emitter_kv: &[(&str, &str)],
+        particle_kv: &[(&str, &str)],
+        with_trail: bool,
+    ) -> (World, Schedule, Entity, Option<Entity>) {
+        use bevy::camera::Projection;
+
+        let mut world = World::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(0.05));
+        world.insert_resource(time);
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+
+        let proj = Projection::Perspective(PerspectiveProjection {
+            far: 500.0,
+            ..default()
+        });
+        let cam_gt = GlobalTransform::IDENTITY;
+        let frustum = proj.compute_frustum(&cam_gt);
+        world.spawn((Camera3d::default(), cam_gt, frustum, viewer::MainCamera));
+
+        let node_ent = world
+            .spawn((
+                Transform::from_translation(emitter_pos_m),
+                GlobalTransform::from_translation(emitter_pos_m),
+            ))
+            .id();
+
+        let t = tree(emitter_kv, particle_kv);
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let sys_mesh = meshes.add(crate::fx::lightning::empty_ribbon_mesh());
+        let trail_ent = if with_trail {
+            let trail_mesh = meshes.add(crate::fx::lightning::empty_ribbon_mesh());
+            Some((
+                world
+                    .spawn((
+                        Mesh3d(trail_mesh.clone()),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ))
+                    .id(),
+                trail_mesh,
+            ))
+        } else {
+            None
+        };
+
+        let trail_draw = trail_ent.as_ref().map(|(e, m)| TrailDraw {
+            entity: *e,
+            mesh: m.clone(),
+            vert_count: 0,
+            was_visible: false,
+        });
+        let trail_id = trail_ent.as_ref().map(|(e, _)| *e);
+
+        let sys_ent = world
+            .spawn((
+                Mesh3d(sys_mesh.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                FxParticleSystem {
+                    sim: EmitterSim::new(t, f64::NAN, 1, 1.0, [1.0; 4]),
+                    node: node_ent,
+                    mesh: sys_mesh,
+                    vert_count: 0,
+                    model: None,
+                    effect: None,
+                    billboard_material: None,
+                    chase_target: None,
+                    one_shot: false,
+                    despawn_node_on_finish: false,
+                    parent_system: None,
+                    emit_at_death: None,
+                    child_emitter: None,
+                    child_emitters_live: std::collections::HashMap::new(),
+                    live: std::collections::HashMap::new(),
+                    trail: trail_draw,
+                    stopped: false,
+                    was_visible: false,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+        (world, schedule, sys_ent, trail_id)
+    }
+
+    #[test]
+    fn trail_with_offscreen_emitter_stays_visible_when_points_are_in_frustum() {
+        // Emitter is 100 m to the left (outside the camera frustum at z = -50 m),
+        // while its particle + trail travel right at 300 m/s into x = 0..50 m.
+        let (mut world, mut schedule, _sys_ent, trail_id) = spawn_culling_test_world(
+            Vec3::new(-100.0, 0.0, -50.0),
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "0.5"),
+                ("Trajectory", "(30,0,0)"),
+                ("DoTrail", "true"),
+                ("TrailDecay", "2.0"),
+                ("TrailAddRate", "0"),
+                ("TrailVertex1", "(0,0.2,0)"),
+                ("TrailVertex2", "(0,-0.2,0)"),
+            ],
+            true,
+        );
+        for _ in 0..8 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+        let trail_ent = trail_id.expect("trail entity");
+        assert_eq!(
+            world.get::<Visibility>(trail_ent).copied(),
+            Some(Visibility::Visible),
+            "trail with points inside the frustum must remain visible even when its emitter is off screen"
+        );
+    }
+
+    #[test]
+    fn effect_at_200m_with_no_authored_limit_is_not_culled() {
+        let (mut world, mut schedule, sys_ent, _) = spawn_culling_test_world(
+            Vec3::new(0.0, 0.0, -200.0),
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "1.0"),
+            ],
+            false,
+        );
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
+        assert!(sys.was_visible, "effect at 200 m with no authored limit must be visible");
+        assert!(sys.vert_count > 0, "effect at 200 m must emit billboard vertices");
+        assert_eq!(
+            world.get::<Visibility>(sys_ent).copied(),
+            Some(Visibility::Visible)
+        );
+    }
+
+    #[test]
+    fn effect_with_authored_limit_is_culled_beyond_range() {
+        // MaxDistanceFromCamera = 5.0 fx units (50 m -> cull threshold 62 m).
+        let (mut world, mut schedule, sys_ent, _) = spawn_culling_test_world(
+            Vec3::new(0.0, 0.0, -80.0),
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "1.0"),
+                ("MaxDistanceFromCamera", "5.0"),
+            ],
+            false,
+        );
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
+        assert!(
+            !sys.was_visible,
+            "effect beyond authored MaxDistanceFromCamera must be culled"
+        );
+        assert_eq!(
+            world.get::<Visibility>(sys_ent).copied(),
+            Some(Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn flipbook_advances_while_offscreen_culled() {
+        let (mut world, mut schedule, sys_ent, _) = spawn_culling_test_world(
+            Vec3::new(-100.0, 0.0, -10.0),
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "0.5"),
+                ("RowSize", "2"),
+                ("ColumnSize", "2"),
+                ("AnimationSpeed", "0.1"),
+                ("FrameMoveDirection", "1"),
+            ],
+            false,
+        );
+        for _ in 0..4 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+        let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
+        assert!(!sys.was_visible, "offscreen emitter should be culled from drawing");
+        assert!(
+            sys.sim.parts[0].frame > 0,
+            "flipbook frame must still advance in update while draw is culled (frame={})",
+            sys.sim.parts[0].frame
         );
     }
 }
