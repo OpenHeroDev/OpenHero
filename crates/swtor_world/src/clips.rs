@@ -527,6 +527,20 @@ pub fn library(install: &Install, folder: &str) -> Option<std::sync::Arc<fmt_swt
     read
 }
 
+/// Evaluates a runtime `.mph` blend-tree state in `folder`'s animation network
+/// library using the supplied control-parameter lookup and random-switch picker.
+pub fn evaluate_state_blend_tree(
+    install: &Install,
+    folder: &str,
+    state: &str,
+    inputs: &dyn Fn(&str) -> Option<f32>,
+    pick: &mut dyn FnMut(&[f32]) -> usize,
+) -> Option<fmt_swtor::mph::BlendTreeEval> {
+    library(install, folder)?
+        .evaluate_blend_tree(state, inputs, pick)
+        .ok()
+}
+
 /// The `AnimNetworkPrefix` a character spec gives each animation folder, for
 /// folders that keep no `anim_library.mph` (most animated placeables).
 static NETWORK_PREFIXES: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =

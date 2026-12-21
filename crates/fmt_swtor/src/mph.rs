@@ -124,6 +124,38 @@ pub struct Clip {
     pub events: Vec<ClipEvent>,
 }
 
+/// One clip contribution produced by evaluating an `.mph` blend tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeightedClip {
+    /// Clip record name without `.jba`.
+    pub clip: String,
+    /// Normalized blend weight in `[0.0, 1.0]`.
+    pub weight: f32,
+    /// True when this clip comes from an additive blend layer (`0x6b`).
+    pub additive: bool,
+}
+
+/// Result of evaluating a runtime `.mph` animation blend tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendTreeEval {
+    /// Active base and additive clip contributions sorted by descending weight.
+    pub clips: Vec<WeightedClip>,
+    /// Playback speed multiplier derived from locomotion/speed control parameters.
+    pub speed_scale: f32,
+}
+
+impl BlendTreeEval {
+    /// Returns the highest-weight non-additive clip, if any.
+    pub fn primary(&self) -> Option<&WeightedClip> {
+        self.clips.iter().find(|c| !c.additive)
+    }
+
+    /// Returns all additive layer clips.
+    pub fn additives(&self) -> impl Iterator<Item = &WeightedClip> {
+        self.clips.iter().filter(|c| c.additive)
+    }
+}
+
 /// A whole network.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Network {
@@ -230,6 +262,285 @@ impl Network {
             .into_iter()
             .filter_map(|r| self.records.get(r as usize).cloned())
             .collect()
+    }
+
+    /// Evaluates the `.mph` blend-tree graph from `state`, producing continuous
+    /// blend weights for `Blend2`, `Value`, `Switch`, `StateMachine`, and
+    /// `Additive` nodes instead of collapsing to a single clip.
+    pub fn evaluate_blend_tree(
+        &self,
+        state: &str,
+        inputs: &dyn Fn(&str) -> Option<f32>,
+        pick: &mut dyn FnMut(&[f32]) -> usize,
+    ) -> Result<BlendTreeEval, crate::mph_graph::WalkError> {
+        use crate::mph_graph::WalkError;
+        let graph = self
+            .graph
+            .as_ref()
+            .ok_or_else(|| WalkError::NoState(state.to_string()))?;
+        let start = graph
+            .node(state)
+            .ok_or_else(|| WalkError::NoState(state.to_string()))?;
+        self.evaluate_node_blend_tree(start, inputs, pick)
+    }
+
+    /// Evaluates the `.mph` blend-tree graph starting from node `start`.
+    pub fn evaluate_node_blend_tree(
+        &self,
+        start: u32,
+        inputs: &dyn Fn(&str) -> Option<f32>,
+        pick: &mut dyn FnMut(&[f32]) -> usize,
+    ) -> Result<BlendTreeEval, crate::mph_graph::WalkError> {
+        use crate::mph_graph::{Node, WalkError};
+        let graph = self.graph.as_ref().ok_or(WalkError::Broken(start))?;
+
+        fn eval_node(
+            net: &Network,
+            graph: &crate::mph_graph::Graph,
+            id: u32,
+            weight: f32,
+            additive: bool,
+            depth: u32,
+            inputs: &dyn Fn(&str) -> Option<f32>,
+            pick: &mut dyn FnMut(&[f32]) -> usize,
+            out: &mut Vec<WeightedClip>,
+        ) -> Result<(), WalkError> {
+            if weight <= 1e-4 {
+                return Ok(());
+            }
+            if depth > 64 {
+                return Err(WalkError::Broken(id));
+            }
+            let node = graph.nodes.get(id as usize).ok_or(WalkError::Broken(id))?;
+            match node {
+                Node::Clip { record } => {
+                    let clip = net
+                        .records
+                        .get(*record as usize)
+                        .cloned()
+                        .ok_or(WalkError::Broken(*record))?;
+                    if let Some(existing) = out
+                        .iter_mut()
+                        .find(|c| c.additive == additive && c.clip.eq_ignore_ascii_case(&clip))
+                    {
+                        existing.weight += weight;
+                    } else {
+                        out.push(WeightedClip {
+                            clip,
+                            weight,
+                            additive,
+                        });
+                    }
+                    Ok(())
+                }
+                Node::StateMachine { default, children } => {
+                    let child = *children
+                        .get(*default)
+                        .or(children.first())
+                        .ok_or(WalkError::Broken(id))?;
+                    eval_node(net, graph, child, weight, additive, depth + 1, inputs, pick, out)
+                }
+                Node::Switch {
+                    input,
+                    children,
+                    weights,
+                } => {
+                    if children.is_empty() {
+                        return Err(WalkError::Broken(id));
+                    }
+                    let index = match input {
+                        Some(inp) => {
+                            let v = graph.value(*inp, inputs).ok_or(WalkError::Broken(*inp))?;
+                            (v.round() as i64 - 1).clamp(0, children.len() as i64 - 1) as usize
+                        }
+                        None => {
+                            let w: Vec<f32> = (0..children.len())
+                                .map(|k| weights.get(k).copied().unwrap_or(1.0))
+                                .collect();
+                            pick(&w).min(children.len() - 1)
+                        }
+                    };
+                    eval_node(
+                        net,
+                        graph,
+                        children[index],
+                        weight,
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    )
+                }
+                Node::Value { input, children } => {
+                    if children.is_empty() {
+                        return Err(WalkError::Broken(id));
+                    }
+                    let v = graph.value(*input, inputs).ok_or(WalkError::Broken(*input))?;
+                    let mut sorted = children.clone();
+                    sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    if sorted.len() == 1 || v <= sorted[0].1 {
+                        return eval_node(
+                            net,
+                            graph,
+                            sorted[0].0,
+                            weight,
+                            additive,
+                            depth + 1,
+                            inputs,
+                            pick,
+                            out,
+                        );
+                    }
+                    let last = sorted.len() - 1;
+                    if v >= sorted[last].1 {
+                        return eval_node(
+                            net,
+                            graph,
+                            sorted[last].0,
+                            weight,
+                            additive,
+                            depth + 1,
+                            inputs,
+                            pick,
+                            out,
+                        );
+                    }
+                    for pair in sorted.windows(2) {
+                        let (c0, v0) = pair[0];
+                        let (c1, v1) = pair[1];
+                        if v >= v0 && v <= v1 {
+                            let span = (v1 - v0).max(1e-5);
+                            let t = ((v - v0) / span).clamp(0.0, 1.0);
+                            eval_node(
+                                net,
+                                graph,
+                                c0,
+                                weight * (1.0 - t),
+                                additive,
+                                depth + 1,
+                                inputs,
+                                pick,
+                                out,
+                            )?;
+                            eval_node(
+                                net,
+                                graph,
+                                c1,
+                                weight * t,
+                                additive,
+                                depth + 1,
+                                inputs,
+                                pick,
+                                out,
+                            )?;
+                            return Ok(());
+                        }
+                    }
+                    eval_node(
+                        net,
+                        graph,
+                        sorted[0].0,
+                        weight,
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    )
+                }
+                Node::Blend2 { a, b, weight: w_id } => {
+                    let w = graph.value(*w_id, inputs).unwrap_or(0.0).clamp(0.0, 1.0);
+                    eval_node(
+                        net,
+                        graph,
+                        *a,
+                        weight * (1.0 - w),
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    )?;
+                    eval_node(
+                        net,
+                        graph,
+                        *b,
+                        weight * w,
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    )
+                }
+                Node::Additive { layer, base } => {
+                    let base_ok = eval_node(
+                        net,
+                        graph,
+                        *base,
+                        weight,
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    );
+                    let layer_weight = inputs("HitFlinch")
+                        .or_else(|| inputs("AdditiveWeight"))
+                        .unwrap_or(1.0)
+                        .clamp(0.0, 1.0);
+                    let layer_ok = if layer_weight > 1e-4 {
+                        eval_node(
+                            net,
+                            graph,
+                            *layer,
+                            weight * layer_weight,
+                            true,
+                            depth + 1,
+                            inputs,
+                            pick,
+                            out,
+                        )
+                    } else {
+                        Ok(())
+                    };
+                    if base_ok.is_ok() || layer_ok.is_ok() {
+                        Ok(())
+                    } else {
+                        base_ok
+                    }
+                }
+                Node::Control { .. } | Node::Operator { .. } => Err(WalkError::Broken(id)),
+                Node::Other(kind) => Err(WalkError::Unread { node: id, kind: *kind }),
+            }
+        }
+
+        let mut clips = Vec::new();
+        eval_node(self, graph, start, 1.0, false, 0, inputs, pick, &mut clips)?;
+        let base_sum: f32 = clips
+            .iter()
+            .filter(|c| !c.additive)
+            .map(|c| c.weight)
+            .sum();
+        if base_sum > 1e-5 {
+            for c in clips.iter_mut().filter(|c| !c.additive) {
+                c.weight /= base_sum;
+            }
+        }
+        clips.sort_by(|a, b| {
+            a.additive
+                .cmp(&b.additive)
+                .then_with(|| b.weight.total_cmp(&a.weight))
+        });
+
+        let speed_scale = ["MoveSpeed", "Speed", "LocomotionSpeed", "PlaybackSpeed"]
+            .iter()
+            .find_map(|name| inputs(name))
+            .map(|s| s.clamp(0.5, 2.0))
+            .unwrap_or(1.0);
+
+        Ok(BlendTreeEval { clips, speed_scale })
     }
 
     /// When a clip first fires event `id`, as a fraction of its length.
@@ -920,5 +1231,156 @@ mod tests {
         for cut in [12, 40, file.len() / 2, file.len() - 20] {
             assert!(read(&file[..cut]).is_err(), "{cut} bytes should not read");
         }
+    }
+
+    /// Builds a minimal chunk-0 `NetworkDef` payload for testing runtime
+    /// blend-tree evaluation (`Blend2`, `Value`, `Additive`, `Control`, `Clip`).
+    fn synthetic_blend_graph_chunk() -> Vec<u8> {
+        // Nodes:
+        // 0: Control("MoveSpeed", default = 0.0)
+        // 1: Clip(record = 0)  -> "mv_cb_walk_forward"
+        // 2: Clip(record = 1)  -> "mv_cb_run_forward"
+        // 3: Clip(record = 2)  -> "ad_dg_saber_2h_north"
+        // 4: Value(input = 0, [(1, 0.0), (2, 1.0)])
+        // 5: Additive(layer = 3, base = 4)
+        let mut buf = vec![0u8; 0x100];
+        let mut node_offsets = Vec::new();
+        let push_words = |b: &mut Vec<u8>, words: &[u32]| -> usize {
+            while b.len() % 8 != 0 {
+                b.push(0);
+            }
+            let at = b.len();
+            for &w in words {
+                b.extend_from_slice(&w.to_le_bytes());
+            }
+            at
+        };
+        // Node 0: Control (0x14), id 0, default 0.0
+        node_offsets.push(push_words(&mut buf, &[0x14, 0, 0.0f32.to_bits()]));
+        // Node 1: Clip (0x68), id 1, record 0
+        node_offsets.push(push_words(&mut buf, &[0x68, 1, 0]));
+        // Node 2: Clip (0x68), id 2, record 1
+        node_offsets.push(push_words(&mut buf, &[0x68, 2, 1]));
+        // Node 3: Clip (0x68), id 3, record 2
+        node_offsets.push(push_words(&mut buf, &[0x68, 3, 2]));
+        // Node 4: Value (0x6c), id 4, w3=input(0), w4=0, w5=count(2), w6..9=(1,0.0),(2,1.0)
+        node_offsets.push(push_words(
+            &mut buf,
+            &[
+                0x6c,
+                4,
+                0,
+                0,
+                0,
+                2,
+                1,
+                0.0f32.to_bits(),
+                2,
+                1.0f32.to_bits(),
+            ],
+        ));
+        // Node 5: Additive (0x6b), id 5, layer=3, base=4
+        node_offsets.push(push_words(&mut buf, &[0x6b, 5, 3, 4]));
+
+        while buf.len() % 8 != 0 {
+            buf.push(0);
+        }
+        let table_off = buf.len();
+        for &off in &node_offsets {
+            buf.extend_from_slice(&(off as u64).to_le_bytes());
+        }
+
+        // Name table: (0, "ControlParameters|MoveSpeed"), (5, "Combat|Locomotion")
+        let names_off = buf.len();
+        let entries: [(u32, &str); 2] = [
+            (0, "ControlParameters|MoveSpeed"),
+            (5, "Combat|Locomotion"),
+        ];
+        buf.resize(names_off + 32, 0);
+        put_u32(&mut buf, names_off, entries.len() as u32);
+        let ids_rel = 32usize;
+        let offs_rel = ids_rel + 4 * entries.len();
+        let strs_rel = offs_rel + 4 * entries.len();
+        put_u64(&mut buf, names_off + 8, ids_rel as u64);
+        put_u64(&mut buf, names_off + 16, offs_rel as u64);
+        put_u64(&mut buf, names_off + 24, strs_rel as u64);
+        for (id, _) in &entries {
+            buf.extend_from_slice(&id.to_le_bytes());
+        }
+        let mut str_cursor = 0u32;
+        for (_, name) in &entries {
+            buf.extend_from_slice(&str_cursor.to_le_bytes());
+            str_cursor += name.len() as u32 + 1;
+        }
+        for (_, name) in &entries {
+            put_text(&mut buf, name);
+        }
+
+        put_u64(&mut buf, 0x08, node_offsets.len() as u64);
+        put_u64(&mut buf, 0x10, table_off as u64);
+        put_u64(&mut buf, 0x58, names_off as u64);
+        buf
+    }
+
+    #[test]
+    fn evaluate_blend_tree_interpolates_value_nodes_and_additive_flinch() {
+        let graph = crate::mph_graph::Graph::read(&synthetic_blend_graph_chunk())
+            .expect("synthetic graph reads");
+        let net = Network {
+            graph: Some(graph),
+            records: vec![
+                "mv_cb_walk_forward".into(),
+                "mv_cb_run_forward".into(),
+                "ad_dg_saber_2h_north".into(),
+            ],
+            ..Default::default()
+        };
+
+        let eval = net
+            .evaluate_blend_tree(
+                "Combat|Locomotion",
+                &|cp| match cp {
+                    "MoveSpeed" => Some(0.75),
+                    "HitFlinch" => Some(0.6),
+                    _ => None,
+                },
+                &mut |_| 0,
+            )
+            .expect("blend tree evaluates");
+
+        assert!((eval.speed_scale - 0.75).abs() < 1e-4);
+        let run = eval
+            .clips
+            .iter()
+            .find(|c| c.clip == "mv_cb_run_forward" && !c.additive)
+            .expect("run clip present");
+        let walk = eval
+            .clips
+            .iter()
+            .find(|c| c.clip == "mv_cb_walk_forward" && !c.additive)
+            .expect("walk clip present");
+        let flinch = eval
+            .clips
+            .iter()
+            .find(|c| c.clip == "ad_dg_saber_2h_north" && c.additive)
+            .expect("additive flinch present");
+        assert!((run.weight - 0.75).abs() < 1e-4);
+        assert!((walk.weight - 0.25).abs() < 1e-4);
+        assert!((flinch.weight - 0.6).abs() < 1e-4);
+
+        // Zero HitFlinch suppresses the additive hit-flinch layer cleanly.
+        let calm = net
+            .evaluate_blend_tree(
+                "Combat|Locomotion",
+                &|cp| match cp {
+                    "MoveSpeed" => Some(0.2),
+                    "HitFlinch" => Some(0.0),
+                    _ => None,
+                },
+                &mut |_| 0,
+            )
+            .expect("calm blend tree evaluates");
+        assert_eq!(calm.additives().count(), 0);
+        assert_eq!(calm.primary().unwrap().clip, "mv_cb_walk_forward");
     }
 }

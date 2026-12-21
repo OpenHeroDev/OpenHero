@@ -5506,6 +5506,158 @@ pub fn aim_transforms_compiled(
     }
 }
 
+/// Applies ranged torso aim-pitch blending across `compiled.pitch_chain`
+/// without moving the pelvis or legs.
+pub fn aim_pitch_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    pitch: f32,
+) {
+    if pitch.abs() < 1e-5 {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
+    for &(index, share) in &compiled.pitch_chain {
+        if index >= n {
+            continue;
+        }
+        let pivot = places[index].translation;
+        let turn = Quat::from_rotation_x(pitch * share);
+        let tin_p = compiled.tin[index];
+        let tout_p = compiled.tout[index];
+        for (joint, place) in places[..n].iter_mut().enumerate() {
+            if compiled.tin[joint] < tin_p || compiled.tout[joint] > tout_p {
+                continue;
+            }
+            place.translation = pivot + turn * (place.translation - pivot);
+            place.rotation = (turn * place.rotation).normalize();
+        }
+    }
+}
+
+/// Applies analytical foot-grounding and slope-alignment IK to the pelvis,
+/// knees, ankles, and toes in body-local Bevy Y-up space.
+pub fn foot_ik_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    left_y: f32,
+    right_y: f32,
+    slope_pitch: f32,
+    slope_roll: f32,
+) {
+    if left_y.abs() < 1e-4
+        && right_y.abs() < 1e-4
+        && slope_pitch.abs() < 1e-4
+        && slope_roll.abs() < 1e-4
+    {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
+    // Drop the pelvis by the lower foot offset so legs never over-extend.
+    let pelvis_drop = left_y.min(right_y).min(0.0);
+    if pelvis_drop.abs() > 1e-4 {
+        for place in &mut places[..n] {
+            place.translation.y += pelvis_drop;
+        }
+    }
+    let align_foot = |places: &mut [Transform], ankle_name: &str, knee_name: &str, foot_y: f32| {
+        let delta_y = foot_y - pelvis_drop;
+        if let Some(&knee_idx) = compiled.bone_indices.get(knee_name)
+            && knee_idx < n
+            && delta_y.abs() > 1e-4
+        {
+            // Bend the knee slightly forward to absorb the vertical lift.
+            let bend = (delta_y * 2.2).clamp(-0.45, 0.55);
+            let pivot = places[knee_idx].translation;
+            let turn = Quat::from_rotation_x(bend);
+            let tin_k = compiled.tin[knee_idx];
+            let tout_k = compiled.tout[knee_idx];
+            for (joint, place) in places[..n].iter_mut().enumerate() {
+                if compiled.tin[joint] < tin_k || compiled.tout[joint] > tout_k {
+                    continue;
+                }
+                place.translation = pivot + turn * (place.translation - pivot);
+                place.rotation = (turn * place.rotation).normalize();
+            }
+        }
+        if let Some(&ankle_idx) = compiled.bone_indices.get(ankle_name)
+            && ankle_idx < n
+        {
+            let pivot = places[ankle_idx].translation;
+            let slope_rot = Quat::from_rotation_x(slope_pitch) * Quat::from_rotation_z(slope_roll);
+            let tin_a = compiled.tin[ankle_idx];
+            let tout_a = compiled.tout[ankle_idx];
+            for (joint, place) in places[..n].iter_mut().enumerate() {
+                if compiled.tin[joint] < tin_a || compiled.tout[joint] > tout_a {
+                    continue;
+                }
+                place.translation =
+                    pivot + slope_rot * (place.translation - pivot) + Vec3::Y * delta_y;
+                place.rotation = (slope_rot * place.rotation).normalize();
+            }
+        }
+    };
+    align_foot(places, "leftankle", "leftknee", left_y);
+    align_foot(places, "rightankle", "rightknee", right_y);
+}
+
+/// Applies procedural combat facial expressions (`Pain`, `Snarl`, `Effort`,
+/// `Focused`) to jaw and brow bones when dialogue FaceFX lip-sync is inactive.
+pub fn combat_facial_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    facial: swtor_world::driver::CombatFacialState,
+) {
+    use swtor_world::driver::CombatExpression;
+    if facial.intensity <= 1e-3 || facial.expression == CombatExpression::Neutral {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
+    let w = facial.intensity.clamp(0.0, 1.0);
+    let (jaw_pitch, brow_pitch) = match facial.expression {
+        CombatExpression::Neutral => return,
+        CombatExpression::Focused => (0.0, 0.08 * w),
+        CombatExpression::Effort => (0.10 * w, 0.14 * w),
+        CombatExpression::Snarl => (0.14 * w, 0.22 * w),
+        CombatExpression::Pain => (0.22 * w, 0.26 * w),
+    };
+    let rotate_bone = |places: &mut [Transform], name: &str, angle_x: f32| {
+        if angle_x.abs() <= 1e-5 {
+            return;
+        }
+        let Some(&idx) = compiled.bone_indices.get(name) else {
+            return;
+        };
+        if idx >= n {
+            return;
+        }
+        let pivot = places[idx].translation;
+        let turn = Quat::from_rotation_x(angle_x);
+        let tin_b = compiled.tin[idx];
+        let tout_b = compiled.tout[idx];
+        for (joint, place) in places[..n].iter_mut().enumerate() {
+            if compiled.tin[joint] < tin_b || compiled.tout[joint] > tout_b {
+                continue;
+            }
+            place.translation = pivot + turn * (place.translation - pivot);
+            place.rotation = (turn * place.rotation).normalize();
+        }
+    };
+    for jaw in ["jaw", "fc_jaw", "fac_jaw"] {
+        rotate_bone(places, jaw, jaw_pitch);
+    }
+    for brow in [
+        "browleft",
+        "browright",
+        "fc_brow_l",
+        "fc_brow_r",
+        "leftbrow",
+        "rightbrow",
+    ] {
+        rotate_bone(places, brow, brow_pitch);
+    }
+}
+
 /// Bones that share a cutscene `Set Look At` head turn.
 /// The joint entity of a body's `Head` bone, when its skeleton has one.
 pub fn head_joint(body: &SkinnedBody) -> Option<Entity> {
@@ -6346,7 +6498,56 @@ pub fn animate_skinned_bodies(
             };
             // Steering facing, so releasing a strafe key never fires TurnLeft/TurnRight.
             let facing = player.then_some(game.facing);
+            // Feed live combat parameters into the driver for `.mph` blend-tree
+            // evaluation and combat IK (head look-at, ranged aim-pitch, foot grounding).
+            let target_unit = id
+                .and_then(|i| game.world.unit(i))
+                .and_then(|u| u.target)
+                .filter(|t| Some(*t) != id)
+                .and_then(|t| game.world.unit(t));
+            let target_pitch_deg = target_unit
+                .map(|u| {
+                    let delta = to_bevy(u.position) - my_pos;
+                    let horiz = delta.xz().length().max(0.25);
+                    delta.y.atan2(horiz).to_degrees()
+                })
+                .unwrap_or(0.0);
+            let move_speed = if motion.moving {
+                if motion.running { 1.0 } else { 0.5 }
+            } else {
+                0.0
+            };
+            d.driver.set_combat_params(swtor_world::driver::CombatParameters {
+                move_speed,
+                strafe: if player { game.movement.0 } else { 0.0 },
+                target_bearing_deg: d.target_bearing.unwrap_or(0.0),
+                target_pitch_deg,
+                has_target: target_unit.is_some(),
+                in_combat: matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_)),
+                in_cover: d.driver.in_cover(),
+                stealthed: d.driver.stealthed(),
+                stunned: d.driver.stunned(),
+                impact_direction: d
+                    .target_bearing
+                    .map(driven::impact_direction)
+                    .unwrap_or(180.0),
+                hit_flinch_weight: d.driver.combat_params().hit_flinch_weight,
+                ground_slope_pitch: 0.0,
+                ground_slope_roll: 0.0,
+                left_foot_offset_y: 0.0,
+                right_foot_offset_y: 0.0,
+            });
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
+            // When not in a cutscene and no explicit cutscene look-at is active,
+            // ease head tracking toward the combat target via Driver's CombatIkPose.
+            if !in_cutscene
+                && body.look_at_target.is_none()
+                && let Some(ik) = d.pose.as_ref().map(|p| p.ik)
+            {
+                let k = 1.0 - (-dt / 0.14).exp();
+                body.look_at_yaw += (ik.head_look_yaw - body.look_at_yaw) * k;
+                body.look_at_pitch += (ik.head_look_pitch - body.look_at_pitch) * k;
+            }
             // Emit clip-event combat and landing sounds from full/upper layers.
             let notes = d.drain_layer_events(&mut bank, install, &body.set);
             if let Some(id) = id {
@@ -6725,6 +6926,51 @@ pub fn animate_skinned_bodies(
                 face_keys,
                 needs_world,
             );
+            // Combat IK (ranged aim-pitch, slope foot grounding) and procedural
+            // combat facial expressions (when dialogue FaceFX is inactive).
+            if let Some(d) = driven.as_deref()
+                && let Some(pose) = d.pose.as_ref()
+                && pose.ragdoll.is_none()
+            {
+                let mut ik_changed = false;
+                if pose.ik.aim_pitch.abs() > 1e-4 {
+                    aim_pitch_transforms_compiled(
+                        &set.compiled,
+                        &mut body.scratch.places,
+                        pose.ik.aim_pitch,
+                    );
+                    ik_changed = true;
+                }
+                if pose.ik.left_foot_y.abs() > 1e-4
+                    || pose.ik.right_foot_y.abs() > 1e-4
+                    || pose.ik.foot_slope_pitch.abs() > 1e-4
+                    || pose.ik.foot_slope_roll.abs() > 1e-4
+                {
+                    foot_ik_transforms_compiled(
+                        &set.compiled,
+                        &mut body.scratch.places,
+                        pose.ik.left_foot_y,
+                        pose.ik.right_foot_y,
+                        pose.ik.foot_slope_pitch,
+                        pose.ik.foot_slope_roll,
+                    );
+                    ik_changed = true;
+                }
+                if face_keys.is_none() && pose.facial.intensity > 1e-3 {
+                    combat_facial_transforms_compiled(
+                        &set.compiled,
+                        &mut body.scratch.places,
+                        pose.facial,
+                    );
+                    ik_changed = true;
+                }
+                if ik_changed {
+                    viewer::blend::world_from_transforms_into(
+                        &body.scratch.places,
+                        &mut body.scratch.world,
+                    );
+                }
+            }
             // Active defeat ragdoll physics: spawn on death and drive joint
             // transforms from physics::ragdoll::World while dead.
             if let (Some(id), Some(d)) = (sim.map(|b| b.0), driven.as_deref()) {
@@ -8895,6 +9141,9 @@ mod m3_tests {
             }),
             locked: false,
             ragdoll: None,
+            ik: Default::default(),
+            facial: Default::default(),
+            blend_speed: 1.0,
         });
 
         let mut ref_driven = pose_blended_local(&set, &weights, phase);
@@ -11665,5 +11914,92 @@ mod m1_tests {
             reposed, 0,
             "off-screen bodies above 256 must remain culled on subsequent frames"
         );
+    }
+
+    #[test]
+    fn combat_ik_aim_pitch_foot_grounding_and_facial_expressions() {
+        use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
+        use swtor_world::driver::{CombatExpression, CombatFacialState};
+
+        let mk = |name: &str, parent: Option<u32>, pos: [f32; 3]| Bone {
+            name: name.to_string(),
+            parent,
+            local: bevy::math::Mat4::from_translation(Vec3::from_array(pos) * 10.0)
+                .to_cols_array_2d(),
+            inverse_bind: bevy::math::Mat4::IDENTITY.to_cols_array_2d(),
+        };
+        let skel = Model {
+            kind: Kind::Skeleton,
+            meshes: Vec::new(),
+            skeleton: vec![
+                mk("Pelvis", None, [0.0, 0.95, 0.0]),
+                mk("LowerBack", Some(0), [0.0, 0.18, 0.0]),
+                mk("Chest", Some(1), [0.0, 0.25, 0.0]),
+                mk("Neck", Some(2), [0.0, 0.16, 0.0]),
+                mk("Head", Some(3), [0.0, 0.12, 0.0]),
+                mk("Jaw", Some(4), [0.0, -0.05, 0.06]),
+                mk("BrowLeft", Some(4), [0.03, 0.04, 0.08]),
+                mk("LeftHip", Some(0), [0.11, -0.05, 0.0]),
+                mk("LeftKnee", Some(7), [0.0, -0.42, 0.02]),
+                mk("LeftAnkle", Some(8), [0.0, -0.40, -0.02]),
+                mk("RightHip", Some(0), [-0.11, -0.05, 0.0]),
+                mk("RightKnee", Some(10), [0.0, -0.42, 0.02]),
+                mk("RightAnkle", Some(11), [0.0, -0.40, -0.02]),
+            ],
+            attachments: Vec::new(),
+            materials: Vec::new(),
+            bounds: Bounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
+        let compiled = viewer::model::CompiledSkeleton::new(&skel);
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(&skel, &compiled.rest_local, &mut world_mats);
+        let mut base_places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut base_places);
+
+        // 1. Ranged torso aim-pitch tilts Chest/Head without moving Pelvis.
+        let mut pitched = base_places.clone();
+        aim_pitch_transforms_compiled(&compiled, &mut pitched, -0.35);
+        assert!(
+            pitched[0]
+                .translation
+                .abs_diff_eq(base_places[0].translation, 1e-5),
+            "pelvis must stay fixed under torso aim pitch"
+        );
+        assert!(
+            pitched[4].rotation.angle_between(base_places[4].rotation) > 0.05,
+            "head/torso should tilt under aim pitch"
+        );
+
+        // 2. Foot grounding IK shifts ankles and applies slope rotation.
+        let mut grounded = base_places.clone();
+        foot_ik_transforms_compiled(&compiled, &mut grounded, 0.10, -0.05, 0.15, 0.05);
+        assert!(
+            grounded[0].translation.y < base_places[0].translation.y - 0.04,
+            "pelvis drops for lower foot so legs do not over-extend"
+        );
+        assert!(
+            grounded[9].translation.y > grounded[12].translation.y + 0.05,
+            "left ankle should sit higher than right ankle"
+        );
+
+        // 3. Combat facial expressions rotate Jaw/Brow for Pain and leave Neutral unchanged.
+        let mut neutral = base_places.clone();
+        combat_facial_transforms_compiled(&compiled, &mut neutral, CombatFacialState::default());
+        assert_eq!(neutral[5].rotation, base_places[5].rotation);
+
+        let mut pain = base_places.clone();
+        combat_facial_transforms_compiled(
+            &compiled,
+            &mut pain,
+            CombatFacialState {
+                expression: CombatExpression::Pain,
+                intensity: 0.9,
+            },
+        );
+        assert!(pain[5].rotation.angle_between(base_places[5].rotation) > 0.1);
+        assert!(pain[6].rotation.angle_between(base_places[6].rotation) > 0.1);
     }
 }

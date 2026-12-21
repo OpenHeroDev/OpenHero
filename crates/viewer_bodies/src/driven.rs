@@ -2473,6 +2473,50 @@ impl Driven {
             }
         }
     }
+
+    /// Blends a runtime `.mph` [`fmt_swtor::mph::BlendTreeEval`] onto `local`,
+    /// normalizing non-additive base clips and layering any additive clips on top.
+    pub fn apply_blend_tree(
+        &mut self,
+        eval: &fmt_swtor::mph::BlendTreeEval,
+        local: &mut Vec<viewer::model::LocalBone>,
+        phase: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        let mut base_accum = 0.0f32;
+        for wc in eval.clips.iter().filter(|c| !c.additive && c.weight > 1e-4) {
+            let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, &wc.clip) else {
+                continue;
+            };
+            let t = (phase.rem_euclid(1.0) * loaded.clip.length).min(loaded.clip.length.max(0.0));
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                &mut self.sample_scratch,
+            );
+            let share = wc.weight / (base_accum + wc.weight);
+            viewer::blend::blend_local_masked(local, &self.sample_scratch, share, None);
+            base_accum += wc.weight;
+        }
+        for wc in eval.additives().filter(|c| c.weight > 1e-4) {
+            let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, &wc.clip) else {
+                continue;
+            };
+            let t = (phase.rem_euclid(1.0) * loaded.clip.length).min(loaded.clip.length.max(0.0));
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                &mut self.sample_scratch,
+            );
+            viewer::blend::add_local(local, &self.sample_scratch, &loaded.bones, wc.weight);
+        }
+    }
 }
 
 /// A movement set from a stance's own clips.

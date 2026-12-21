@@ -168,6 +168,130 @@ pub struct Play {
     pub weight: f32,
 }
 
+/// Runtime combat parameters fed into `.mph` blend trees and combat IK.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CombatParameters {
+    /// Normalized locomotion speed (`0.0` idle, `0.5` walk, `1.0` run, `>1.0` sprint).
+    pub move_speed: f32,
+    /// Lateral strafe factor in `[-1.0, 1.0]` (positive left).
+    pub strafe: f32,
+    /// Bearing to the active combat target in degrees (`-180..180`, positive left).
+    pub target_bearing_deg: f32,
+    /// Vertical pitch to the active combat target in degrees (`-45..45`, positive up).
+    pub target_pitch_deg: f32,
+    /// Whether the actor currently has an active combat target.
+    pub has_target: bool,
+    /// Whether the actor is in a combat stance.
+    pub in_combat: bool,
+    /// Whether the actor is in cover.
+    pub in_cover: bool,
+    /// Whether the actor is stealthed.
+    pub stealthed: bool,
+    /// Whether the actor is stunned or incapacitated.
+    pub stunned: bool,
+    /// Direction of the last incoming hit in degrees (`-180..180`).
+    pub impact_direction: f32,
+    /// Active additive hit-flinch weight in `[0.0, 1.0]`.
+    pub hit_flinch_weight: f32,
+    /// Ground terrain pitch beneath the actor (radians, positive uphill).
+    pub ground_slope_pitch: f32,
+    /// Ground terrain roll beneath the actor (radians).
+    pub ground_slope_roll: f32,
+    /// Desired vertical ground offset for the left foot (metres).
+    pub left_foot_offset_y: f32,
+    /// Desired vertical ground offset for the right foot (metres).
+    pub right_foot_offset_y: f32,
+}
+
+impl CombatParameters {
+    /// Looks up a standard `.mph` control parameter by name.
+    pub fn lookup(&self, cp: &str) -> Option<f32> {
+        if cp.eq_ignore_ascii_case("MoveSpeed")
+            || cp.eq_ignore_ascii_case("Speed")
+            || cp.eq_ignore_ascii_case("LocomotionSpeed")
+            || cp.eq_ignore_ascii_case("PlaybackSpeed")
+        {
+            return Some(self.move_speed);
+        }
+        if cp.eq_ignore_ascii_case("Strafe") {
+            return Some(self.strafe);
+        }
+        if cp.eq_ignore_ascii_case("AimYaw") {
+            return Some(self.target_bearing_deg);
+        }
+        if cp.eq_ignore_ascii_case("AimPitch") {
+            return Some(self.target_pitch_deg);
+        }
+        if cp.eq_ignore_ascii_case("ImpactDirection") {
+            return Some(self.impact_direction);
+        }
+        if cp.eq_ignore_ascii_case("HitFlinch") || cp.eq_ignore_ascii_case("AdditiveWeight") {
+            return Some(self.hit_flinch_weight);
+        }
+        if cp.eq_ignore_ascii_case("InCombat") {
+            return Some(if self.in_combat { 1.0 } else { 0.0 });
+        }
+        if cp.eq_ignore_ascii_case("InCover") {
+            return Some(if self.in_cover { 1.0 } else { 0.0 });
+        }
+        if cp.eq_ignore_ascii_case("Stealth") {
+            return Some(if self.stealthed { 1.0 } else { 0.0 });
+        }
+        if cp.eq_ignore_ascii_case("Stunned") {
+            return Some(if self.stunned { 1.0 } else { 0.0 });
+        }
+        if cp.eq_ignore_ascii_case("input_EnemyQuadrant") {
+            let b = self.target_bearing_deg;
+            let q = if b.abs() < 45.0 {
+                1.0 // N
+            } else if b.abs() <= 135.0 {
+                if b <= 0.0 { 2.0 } else { 4.0 } // E or W
+            } else {
+                3.0 // S
+            };
+            return Some(q);
+        }
+        None
+    }
+}
+
+/// Procedural combat facial expression category driven outside dialogue scenes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CombatExpression {
+    #[default]
+    Neutral,
+    Focused,
+    Effort,
+    Pain,
+    Snarl,
+}
+
+/// Active combat facial expression and blend weight (`0.0..1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CombatFacialState {
+    pub expression: CombatExpression,
+    pub intensity: f32,
+}
+
+/// Per-frame combat IK targets computed by [`Driver::step`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CombatIkPose {
+    /// Ranged torso aim-pitch angle in radians (negative pitches upward in Y-up).
+    pub aim_pitch: f32,
+    /// Combat target head/eye tracking yaw in radians.
+    pub head_look_yaw: f32,
+    /// Combat target head/eye tracking pitch in radians.
+    pub head_look_pitch: f32,
+    /// Left foot vertical grounding offset in metres.
+    pub left_foot_y: f32,
+    /// Right foot vertical grounding offset in metres.
+    pub right_foot_y: f32,
+    /// Ground slope pitch in radians for ankle alignment.
+    pub foot_slope_pitch: f32,
+    /// Ground slope roll in radians for ankle alignment.
+    pub foot_slope_roll: f32,
+}
+
 /// Active defeat ragdoll state returned inside [`Pose`] while a body is dead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RagdollPose {
@@ -201,6 +325,12 @@ pub struct Pose {
     pub locked: bool,
     /// Active defeat ragdoll state when the body is dead.
     pub ragdoll: Option<RagdollPose>,
+    /// Combat IK targets (foot grounding, combat head look-at, ranged aim-pitch).
+    pub ik: CombatIkPose,
+    /// Combat facial expression overlay (pain, snarl, effort, focused).
+    pub facial: CombatFacialState,
+    /// Parameterized locomotion blend speed multiplier (`0.5..2.0`).
+    pub blend_speed: f32,
 }
 
 /// One layer's clip as it plays and fades.
@@ -442,6 +572,10 @@ pub struct Driver {
     /// Whether the weapon was drawn by hand ([`Request::ToggleWeapon`]), so
     /// it stays out when a fight calms down.
     drawn_by_hand: bool,
+    /// Live runtime parameters for `.mph` blend-tree evaluation and combat IK.
+    combat_params: CombatParameters,
+    /// Decaying additive hit-flinch intensity (`0.0..1.0`).
+    hit_flinch: f32,
 }
 
 impl Driver {
@@ -466,6 +600,8 @@ impl Driver {
             in_cover: false,
             stealthed: false,
             drawn_by_hand: false,
+            combat_params: CombatParameters::default(),
+            hit_flinch: 0.0,
         }
     }
 
@@ -486,6 +622,44 @@ impl Driver {
     /// the next [`Request::Die`] transition.
     pub fn set_fatal_impulse(&mut self, impulse: [f32; 3]) {
         self.pending_fatal_impulse = Some(impulse);
+    }
+
+    /// Updates live runtime combat parameters (locomotion speed, target bearing/pitch,
+    /// ground slope, and foot offsets) for `.mph` blend-tree evaluation and combat IK.
+    pub fn set_combat_params(&mut self, params: CombatParameters) {
+        self.combat_params = params;
+    }
+
+    /// Returns the effective runtime combat parameters merged with the driver's
+    /// live stance, cover, stealth, stun, and decaying hit-flinch state.
+    pub fn combat_params(&self) -> CombatParameters {
+        let mut p = self.combat_params;
+        p.in_combat = matches!(self.stance, Stance::Combat(_));
+        p.in_cover = self.in_cover;
+        p.stealthed = self.stealthed;
+        p.stunned = self.stun.is_some();
+        p.hit_flinch_weight = self.hit_flinch.clamp(0.0, 1.0);
+        p
+    }
+
+    /// Triggers an additive combat hit-flinch pulse (`0.0..1.0`) that decays
+    /// smoothly over subsequent frames.
+    pub fn trigger_hit_flinch(&mut self, intensity: f32) {
+        self.hit_flinch = self.hit_flinch.max(intensity.clamp(0.0, 1.0));
+    }
+
+    /// Evaluates a runtime `.mph` animation blend-tree state using this driver's
+    /// live [`CombatParameters`].
+    pub fn evaluate_network_blend(
+        &self,
+        network: &fmt_swtor::mph::Network,
+        state: &str,
+        pick: &mut dyn FnMut(&[f32]) -> usize,
+    ) -> Option<fmt_swtor::mph::BlendTreeEval> {
+        let params = self.combat_params();
+        network
+            .evaluate_blend_tree(state, &|cp| params.lookup(cp), pick)
+            .ok()
     }
 
     pub fn stunned(&self) -> bool {
@@ -653,6 +827,7 @@ impl Driver {
             }
             Request::Stagger => {
                 self.calm = 0.0;
+                self.trigger_hit_flinch(1.0);
                 if let Some(a) = one_shot(Role::HurtCrit, self.stance)
                     .or_else(|| one_shot(Role::Hurt, self.stance))
                 {
@@ -853,12 +1028,21 @@ impl Driver {
         if let Some(rag) = self.ragdoll.as_mut() {
             rag.elapsed += dt;
         }
+        self.hit_flinch = (self.hit_flinch - dt * 2.5).max(0.0);
+        let params = self.combat_params();
         let ragdoll = self.ragdoll.map(|rag| RagdollPose {
             elapsed: rag.elapsed,
             muscles: ragdoll::Muscles::death_schedule(rag.elapsed),
             impulse: rag.impulse,
             on_back: rag.on_back,
         });
+        let ik = self.compute_combat_ik(motion, &params);
+        let facial = self.compute_combat_facial(&params);
+        let blend_speed = if params.move_speed > 0.01 {
+            params.move_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
         Pose {
             stance: self.stance,
             turn: self.turn.as_ref().map(Layer::play),
@@ -867,6 +1051,70 @@ impl Driver {
             upper: self.upper.as_ref().map(Layer::play),
             locked,
             ragdoll,
+            ik,
+            facial,
+            blend_speed,
+        }
+    }
+
+    fn compute_combat_ik(&self, motion: Motion, params: &CombatParameters) -> CombatIkPose {
+        if self.dead {
+            return CombatIkPose::default();
+        }
+        let mut ik = CombatIkPose::default();
+        if params.has_target && params.target_bearing_deg.abs() <= 105.0 {
+            let yaw = params
+                .target_bearing_deg
+                .to_radians()
+                .clamp(-55f32.to_radians(), 55f32.to_radians());
+            // Negative X rotation tilts +Z upward in right-handed Y-up space.
+            let pitch = (-params.target_pitch_deg.to_radians())
+                .clamp(-25f32.to_radians(), 25f32.to_radians());
+            ik.head_look_yaw = yaw;
+            ik.head_look_pitch = pitch;
+            let ranged = matches!(
+                self.weapon,
+                Weapon::Pistol | Weapon::DualPistol | Weapon::Rifle | Weapon::Cannon
+            );
+            if params.in_combat && (ranged || self.swinging()) {
+                ik.aim_pitch = (-params.target_pitch_deg.to_radians())
+                    .clamp(-28f32.to_radians(), 28f32.to_radians());
+            }
+        }
+        if motion.grounded {
+            ik.left_foot_y = params.left_foot_offset_y.clamp(-0.25, 0.25);
+            ik.right_foot_y = params.right_foot_offset_y.clamp(-0.25, 0.25);
+            ik.foot_slope_pitch = params
+                .ground_slope_pitch
+                .clamp(-25f32.to_radians(), 25f32.to_radians());
+            ik.foot_slope_roll = params
+                .ground_slope_roll
+                .clamp(-20f32.to_radians(), 20f32.to_radians());
+        }
+        ik
+    }
+
+    fn compute_combat_facial(&self, params: &CombatParameters) -> CombatFacialState {
+        if self.dead {
+            return CombatFacialState::default();
+        }
+        if params.hit_flinch_weight > 0.15 || params.stunned {
+            CombatFacialState {
+                expression: CombatExpression::Pain,
+                intensity: params.hit_flinch_weight.max(if params.stunned { 0.7 } else { 0.0 }),
+            }
+        } else if params.in_combat && self.swinging() {
+            CombatFacialState {
+                expression: CombatExpression::Snarl,
+                intensity: 0.75,
+            }
+        } else if params.in_combat {
+            CombatFacialState {
+                expression: CombatExpression::Focused,
+                intensity: 0.35,
+            }
+        } else {
+            CombatFacialState::default()
         }
     }
 
@@ -1784,5 +2032,126 @@ mod tests {
         );
         assert!(end.full.is_none());
         assert!(end.full_prev.is_none());
+    }
+
+    #[test]
+    fn mph_blend_tree_evaluates_combat_parameters() {
+        // Build a synthetic chunk-0 Morpheme graph with MoveSpeed value blend
+        // and an additive hit-flinch layer.
+        let mut buf = vec![0u8; 0x100];
+        let mut node_offsets = Vec::new();
+        let push_words = |b: &mut Vec<u8>, words: &[u32]| -> usize {
+            while b.len() % 8 != 0 {
+                b.push(0);
+            }
+            let at = b.len();
+            for &w in words {
+                b.extend_from_slice(&w.to_le_bytes());
+            }
+            at
+        };
+        node_offsets.push(push_words(&mut buf, &[0x14, 0, 0.0f32.to_bits()]));
+        node_offsets.push(push_words(&mut buf, &[0x68, 1, 0]));
+        node_offsets.push(push_words(&mut buf, &[0x68, 2, 1]));
+        node_offsets.push(push_words(&mut buf, &[0x68, 3, 2]));
+        node_offsets.push(push_words(
+            &mut buf,
+            &[
+                0x6c,
+                4,
+                0,
+                0,
+                0,
+                2,
+                1,
+                0.0f32.to_bits(),
+                2,
+                1.0f32.to_bits(),
+            ],
+        ));
+        node_offsets.push(push_words(&mut buf, &[0x6b, 5, 3, 4]));
+        while buf.len() % 8 != 0 {
+            buf.push(0);
+        }
+        let table_off = buf.len();
+        for &off in &node_offsets {
+            buf.extend_from_slice(&(off as u64).to_le_bytes());
+        }
+        let names_off = buf.len();
+        let entries: [(u32, &str); 2] = [
+            (0, "ControlParameters|MoveSpeed"),
+            (5, "Combat|Locomotion"),
+        ];
+        buf.resize(names_off + 32, 0);
+        buf[names_off..names_off + 4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        let ids_rel = 32usize;
+        let offs_rel = ids_rel + 4 * entries.len();
+        let strs_rel = offs_rel + 4 * entries.len();
+        buf[names_off + 8..names_off + 16].copy_from_slice(&(ids_rel as u64).to_le_bytes());
+        buf[names_off + 16..names_off + 24].copy_from_slice(&(offs_rel as u64).to_le_bytes());
+        buf[names_off + 24..names_off + 32].copy_from_slice(&(strs_rel as u64).to_le_bytes());
+        for (id, _) in &entries {
+            buf.extend_from_slice(&id.to_le_bytes());
+        }
+        let mut cur = 0u32;
+        for (_, name) in &entries {
+            buf.extend_from_slice(&cur.to_le_bytes());
+            cur += name.len() as u32 + 1;
+        }
+        for (_, name) in &entries {
+            buf.extend_from_slice(name.as_bytes());
+            buf.push(0);
+        }
+        buf[0x08..0x10].copy_from_slice(&(node_offsets.len() as u64).to_le_bytes());
+        buf[0x10..0x18].copy_from_slice(&(table_off as u64).to_le_bytes());
+        buf[0x58..0x60].copy_from_slice(&(names_off as u64).to_le_bytes());
+
+        let graph = fmt_swtor::mph_graph::Graph::read(&buf).expect("graph reads");
+        let net = fmt_swtor::mph::Network {
+            graph: Some(graph),
+            records: vec![
+                "mv_cb_walk_forward".into(),
+                "mv_cb_run_forward".into(),
+                "ad_dg_saber_2h_north".into(),
+            ],
+            ..Default::default()
+        };
+
+        let s = sets();
+        let mut d = settled(Weapon::Rifle, &s);
+        d.request(Request::EnterCombat, &s, &lengths);
+        d.trigger_hit_flinch(0.8);
+        d.set_combat_params(CombatParameters {
+            move_speed: 0.65,
+            target_bearing_deg: 20.0,
+            target_pitch_deg: 15.0,
+            has_target: true,
+            ground_slope_pitch: 0.12,
+            left_foot_offset_y: 0.08,
+            right_foot_offset_y: -0.04,
+            ..Default::default()
+        });
+
+        let eval = d
+            .evaluate_network_blend(&net, "Combat|Locomotion", &mut |_| 0)
+            .expect("driver evaluates .mph blend tree");
+        assert!((eval.speed_scale - 0.65).abs() < 1e-4);
+        assert_eq!(eval.primary().unwrap().clip, "mv_cb_run_forward");
+        assert!((eval.primary().unwrap().weight - 0.65).abs() < 1e-4);
+        let flinch = eval.additives().next().expect("additive hit flinch active");
+        assert_eq!(flinch.clip, "ad_dg_saber_2h_north");
+        assert!((flinch.weight - 0.8).abs() < 1e-4);
+
+        // Step verifies combat IK (ranged aim pitch, head look-at, foot grounding)
+        // and Pain facial expression while flinching.
+        let pose = d.step(1.0 / 60.0, Motion::default(), &s, &lengths);
+        assert!(pose.ik.head_look_yaw > 0.1);
+        assert!(pose.ik.head_look_pitch < -0.1);
+        assert!(pose.ik.aim_pitch < -0.1);
+        assert!((pose.ik.left_foot_y - 0.08).abs() < 1e-4);
+        assert!((pose.ik.right_foot_y + 0.04).abs() < 1e-4);
+        assert!((pose.ik.foot_slope_pitch - 0.12).abs() < 1e-4);
+        assert_eq!(pose.facial.expression, CombatExpression::Pain);
+        assert!(pose.facial.intensity > 0.5);
     }
 }
