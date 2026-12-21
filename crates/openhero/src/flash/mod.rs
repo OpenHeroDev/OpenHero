@@ -16,6 +16,7 @@ mod bevy_char_sheet;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
+mod companion_ui;
 mod death_window;
 pub(crate) mod destroy;
 mod discipline;
@@ -381,6 +382,12 @@ pub(crate) struct Overlay {
     pub(super) last_pos: Option<(i32, i32)>,
     /// Last CharacterSheet summary tooltips pushed.
     pub(super) last_char_sheet: flash_hud::panels::CharacterSheetInfo,
+    /// Last active companion state sent to the HUD.
+    pub(super) last_companion: Option<companion_ui::CompanionHudSnapshot>,
+    /// Cached contact list read from `contactsPrototype`.
+    pub(super) alliance_contacts: Vec<swtor_world::companions::ContactEntry>,
+    /// Whether the Alliance / Contacts window is open.
+    pub(super) alliance_open: bool,
     /// Window open flags for keyboard and menubar toggles.
     pub(super) char_sheet_open: bool,
     /// Whether the player has opened the character sheet since this movie

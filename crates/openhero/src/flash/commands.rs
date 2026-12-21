@@ -1618,6 +1618,134 @@ pub(super) fn drain_hud_commands(
                     o.minimap_zoom = (*z as f32).clamp(0.25, 4.0);
                 }
             }
+            ("cmdSetCompanionRole" | "cmdSelectCompanionRole", _) => {
+                // `cmdSetCompanionRole(companionID, role)` / `cmdSelectCompanionRole(contactID, role)`
+                if let Some(role_num) = args.get(1).and_then(arg_u32)
+                    && let Some(new_role) = super::companion_ui::swtor_role_to_sim(role_num)
+                {
+                    let target_spec = args
+                        .first()
+                        .and_then(|v| match v {
+                            Value::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as u64),
+                            _ => None,
+                        })
+                        .filter(|&id| game.world.companions().get(id).is_some())
+                        .or_else(|| game.world.companions().summoned_id());
+                    if let Some(spec) = target_spec {
+                        game.world.companions_mut().set_role(spec, new_role);
+                    }
+                }
+            }
+            ("cmdSummonCompanion", _) => {
+                if game.world.companions().summoned_id().is_some() {
+                    game.world.companions_mut().dismiss();
+                } else {
+                    let first_unlocked = game
+                        .world
+                        .companions()
+                        .iter()
+                        .find(|c| c.unlocked)
+                        .map(|c| c.spec_id);
+                    if let Some(spec_id) = first_unlocked {
+                        game.world.companions_mut().summon(spec_id);
+                    }
+                }
+            }
+            ("cmdToggleCompanionQuickbar", _) => {
+                let expanded = flash_hud::ext::companion::get_state().quickbar_expanded;
+                o.thread
+                    .invoke_function("onCompanionQuickbarToggle", vec![Value::Bool(expanded)]);
+            }
+            ("cmdCompanionQuickslotPressed", _) => {
+                if let Some(slot) = args.first().and_then(arg_u32)
+                    && game.world.companions().summoned().is_some()
+                    && let Some(ab_id) = game
+                        .world
+                        .units
+                        .iter()
+                        .find(|u| u.master == Some(crate::PLAYER) && u.companion_brain.is_some())
+                        .and_then(|u| u.companion_brain.as_ref())
+                        .and_then(|cb| cb.abilities.get(slot.saturating_sub(1) as usize).copied())
+                {
+                    let target = game
+                        .world
+                        .unit(crate::PLAYER)
+                        .and_then(|p| p.target);
+                    let _ = (ab_id, target);
+                }
+            }
+            ("cmdToggleAllianceWindow", _) => {
+                o.alliance_open = !o.alliance_open;
+                o.open_panel(
+                    "onChangedAllianceWindowEnabled",
+                    vec![Value::Bool(o.alliance_open)],
+                );
+                if o.alliance_open {
+                    o.schedule_panel_sync();
+                }
+            }
+            ("cmdChangeActiveContact", _) => {
+                if let Some(cid) = args.first().and_then(|v| match v {
+                    Value::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as u64),
+                    _ => None,
+                }) && let Some(spec) = o
+                    .alliance_contacts
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .and_then(|c| c.npc_spec)
+                {
+                    game.world.companions_mut().summon(spec);
+                }
+            }
+            ("cmdChangeActiveContactByFQN", _) => {
+                if let Some(Value::String(fqn)) = args.first()
+                    && let Some(spec) = o
+                        .alliance_contacts
+                        .iter()
+                        .find(|c| c.record.eq_ignore_ascii_case(fqn))
+                        .and_then(|c| c.npc_spec)
+                {
+                    game.world.companions_mut().summon(spec);
+                }
+            }
+            ("cmdActivateAlert", _) => {
+                let alert_id = args.first().and_then(|v| match v {
+                    Value::Number(n) if n.is_finite() => Some(*n as u64),
+                    _ => None,
+                });
+                let contact_id = args.get(1).and_then(|v| match v {
+                    Value::Number(n) if n.is_finite() => Some(*n as u64),
+                    _ => None,
+                });
+                if let Some(contact) = o
+                    .alliance_contacts
+                    .iter()
+                    .find(|c| Some(c.id) == contact_id || c.alerts.iter().any(|a| Some(a.id) == alert_id))
+                {
+                    if let Some(quest_id) = contact
+                        .alerts
+                        .iter()
+                        .find(|a| Some(a.id) == alert_id)
+                        .and_then(|a| a.quest_id)
+                        && game.world.quests.progress(quest_id).is_none()
+                    {
+                        game.world.quests.take(quest_id);
+                    }
+                    o.thread.invoke(
+                        "asAllianceViewContact",
+                        vec![Value::Number(contact.id as f64)],
+                    );
+                }
+            }
+            ("cmdTravelToContact", _) => {
+                if let Some(cid) = args.first().and_then(|v| match v {
+                    Value::Number(n) if n.is_finite() => Some(*n as u64),
+                    _ => None,
+                }) {
+                    o.thread
+                        .invoke("asAllianceViewContact", vec![Value::Number(cid as f64)]);
+                }
+            }
             ("cmdPlaySound", _) => {
                 if let Some(Value::String(sound)) = args.first() {
                     crate::ui_sound::request(sound);
