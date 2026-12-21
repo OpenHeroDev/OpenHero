@@ -172,6 +172,25 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
 "#,
         ),
         (
+            "bevy_pbr::mesh_bindings",
+            r#"
+#define_import_path bevy_pbr::mesh_bindings
+struct Mesh {
+    material_and_lightmap_bind_group_slot: u32,
+}
+@group(1) @binding(0) var<storage> mesh: array<Mesh>;
+"#,
+        ),
+        (
+            "bevy_render::bindless",
+            r#"
+#define_import_path bevy_render::bindless
+@group(0) @binding(10) var bindless_samplers_filtering: binding_array<sampler>;
+@group(0) @binding(11) var bindless_textures_2d: binding_array<texture_2d<f32>>;
+@group(0) @binding(12) var bindless_textures_2d_array: binding_array<texture_2d_array<f32>>;
+"#,
+        ),
+        (
             "bevy_pbr::pbr_fragment",
             r#"
 #define_import_path bevy_pbr::pbr_fragment
@@ -357,6 +376,15 @@ fn animated_vfx_fresnel_signed_span_and_unnormalized_distortion_match_client() {
 fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
     register_pbr_stubs(&mut cache);
+
+    let swtor_tex_id = test_asset_id(100);
+    cache.set_shader(
+        swtor_tex_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_tex.wgsl"),
+            "viewer/swtor_tex.wgsl",
+        ),
+    );
 
     let vfx_id = test_asset_id(101);
     cache.set_shader(
