@@ -1,0 +1,11 @@
+# Story follow-up mail triggers delivered to the character's inbox on quest completion.
+#
+# Format: mission_id | completed_step | sender | subject_stb | body_stb | credits | optional_item
+# - completed_step: numeric step or `*` for any completion.
+# - subject_stb / body_stb: `<table_name>:<id>` for `.stb` lookup, or literal fallback text.
+# - optional_item: `itm.*` FQN or `none`.
+
+qst.location.tython.class.jedi_knight.the_forge | * | Master Orgus Din | str.gui.mail:1001 | Thank you for recovering the ancient texts on Tython. Please accept these credits to aid your journey. | 250 | none
+qst.location.ord_mantell.class.trooper.welcome_to_havoc | * | Garza | str.gui.mail:1002 | Good work on Ord Mantell, Lieutenant. Report to Coruscant at once. | 300 | none
+qst.location.korriban.class.sith_warrior.trials | * | Overseer Tremel | str.gui.mail:1003 | Your strength in the Korriban tombs has been noted. | 250 | none
+qst.location.hutta.class.bounty_hunter.great_hunt | * | Braden | str.gui.mail:1004 | Your Great Hunt sponsorship paperwork has cleared. | 300 | none

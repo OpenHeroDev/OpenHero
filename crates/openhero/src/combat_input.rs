@@ -941,6 +941,106 @@ pub(crate) fn harvest_gathering_node(
     granted_fqns
 }
 
+#[cfg(feature = "flash_hud")]
+pub(crate) fn push_mail_hud_sync(
+    thread: &flash_hud::HudThread,
+    inbox: &swtor_world::mail::MailInbox,
+    open_window: Option<bool>,
+) {
+    use flash_hud::Value;
+
+    let unread = inbox.unread_count() as f64;
+    let has_unread = inbox.has_unread();
+    thread.invoke(
+        "toggleMailIndicator",
+        vec![
+            Value::Bool(has_unread),
+            Value::Number(unread),
+            Value::Bool(open_window.unwrap_or(false)),
+        ],
+    );
+
+    if let Some(open) = open_window {
+        thread.invoke("setShowMailWindow", vec![Value::Bool(open)]);
+        if open {
+            let mut args = Vec::with_capacity(inbox.messages.len() * 9);
+            for msg in &inbox.messages {
+                let flags = if msg.read { 1.0 } else { 0.0 };
+                args.push(Value::Number(msg.id as f64));
+                args.push(Value::Number(flags));
+                args.push(Value::Number(0.0)); // age
+                args.push(Value::Number(30.0)); // expireTime (days)
+                args.push(Value::Number(msg.unclaimed_attachment_count() as f64));
+                args.push(Value::Number(msg.unclaimed_credits() as f64));
+                args.push(Value::String(msg.sender.clone()));
+                args.push(Value::String(msg.subject.clone()));
+                args.push(Value::Bool(false)); // disabledFlag
+            }
+            thread.invoke("setMailHeaders", args);
+        }
+    }
+}
+
+pub(crate) fn interact_mailbox(
+    g: &mut Game,
+    settings_dir: Option<&std::path::Path>,
+    char_id: &str,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    #[cfg(feature = "flash_hud")] overlay: Option<&crate::flash::Overlay>,
+) {
+    let mut inbox = settings_dir
+        .and_then(|dir| swtor_world::mail::MailInbox::load(dir, char_id).ok())
+        .unwrap_or_default();
+
+    let triggers = swtor_world::mail::MailTriggerTable::load(std::path::Path::new(
+        "data/quests/mail_triggers.txt",
+    ));
+    let mut stb_cache = std::collections::HashMap::new();
+    let now_secs = g.world.now / 1000;
+    let mut delivered_any = false;
+    for (quest_id, progress) in g.world.quests.iter() {
+        let (completed, step) = match progress {
+            sim::quests::Progress::Done => (true, 1u32),
+            sim::quests::Progress::At(s) => (false, s.max(1) as u32),
+        };
+        if !completed {
+            continue;
+        }
+        let mission_fqn = install
+            .zip(catalog)
+            .and_then(|(inst, cat)| cat.name_by_id(inst, quest_id))
+            .unwrap_or_else(|| quest_id.to_string());
+        let delivered = if let Some(inst) = install {
+            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |t, id| {
+                let spec = format!("{t}:{id}");
+                let resolved =
+                    swtor_world::mail::resolve_stb_from_install(&spec, inst, &mut stb_cache);
+                (resolved != spec).then_some(resolved)
+            })
+        } else {
+            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |_, _| None)
+        };
+        if !delivered.is_empty() {
+            delivered_any = true;
+        }
+    }
+    if delivered_any && let Some(dir) = settings_dir {
+        let _ = inbox.save(dir, char_id);
+    }
+
+    g.log.push(format!(
+        "mailbox: {} message(s), {} unread",
+        inbox.messages.len(),
+        inbox.unread_count()
+    ));
+
+    #[cfg(feature = "flash_hud")]
+    if let Some(ov) = overlay {
+        push_mail_hud_sync(&ov.thread, &inbox, Some(true));
+    }
+}
+
 /// Mission objects are usable only while a held mission's current step has
 /// the player use or destroy them, as SWTOR offers them only then; one
 /// destroyed stays out of use. Looked at again when the log or the area's
@@ -3443,7 +3543,7 @@ impl sim::Sight for CollisionSight {
 pub(crate) fn step(
     mut game: ResMut<Game>,
     mut walk: ResMut<Walk>,
-    time: Res<Time<Fixed>>,
+    (time, area_play): (Res<Time<Fixed>>, Option<Res<AreaPlay>>),
     keys: Res<ButtonInput<KeyCode>>,
     (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
@@ -3461,12 +3561,13 @@ pub(crate) fn step(
     (locked, mut index): (Res<driven::PlayerLocked>, ResMut<QuestIndex>),
     #[cfg(feature = "flash_hud")]
     mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
+    #[cfg(feature = "flash_hud")]
+    overlay: Option<Res<crate::flash::Overlay>>,
     (shared_install, shared_catalog, armory): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
         Option<Res<crate::armory::Armory>>,
     ),
-    area_play: Option<Res<AreaPlay>>,
     (
         mut using,
         mut hydra_state,
@@ -3759,11 +3860,27 @@ pub(crate) fn step(
         let (record, destroys, at) = (item.record.clone(), item.destroys, item.position);
         let door = item.kind == play::interact::InteractableKind::Door;
         let chest = item.kind == play::interact::InteractableKind::LootChest;
+        let mailbox = item.kind == play::interact::InteractableKind::Mailbox
+            || record.to_ascii_lowercase().contains("mailbox");
         let use_ability = item.use_ability.clone();
         let kolto = is_kolto_interactable(item);
         if !door {
             let line = format!("completed {}", item.name);
             g.log.push(line);
+        }
+        if mailbox {
+            let settings_dir = ::input::settings_dir();
+            let char_id = crate::story::current_toon()
+                .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+            interact_mailbox(
+                g,
+                settings_dir.as_deref(),
+                &char_id,
+                shared_install.as_deref().map(|s| &*s.0),
+                shared_catalog.as_deref().map(|c| &*c.0),
+                #[cfg(feature = "flash_hud")]
+                overlay.as_deref(),
+            );
         }
         if !chest && (use_ability.is_some() || kolto) {
             let before_events = g.world.events.len();
@@ -6548,5 +6665,41 @@ mod respawn_tests {
         assert!(!g.interactables[0].restricted);
         assert!(!g.destroyed_objects.contains(&42_000));
         assert!(!g.destroyed_spots.contains(&spot));
+    }
+
+    #[test]
+    fn mailbox_interaction_delivers_completed_story_mail() {
+        let mut g = crate::new_game(false);
+        g.world.now = 5_000;
+        let quest_id = 0x1234_5678u64;
+        g.world.quests.take(quest_id);
+        g.world.quests.finish(quest_id);
+
+        let dir = std::env::temp_dir().join(format!("openhero_mail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let triggers = swtor_world::mail::MailTriggerTable::from_text(&format!(
+            "{quest_id} | * | Master Orgus Din | Test Subject | Test Body | 250 | none\n"
+        ));
+        let mut inbox = swtor_world::mail::MailInbox::default();
+        inbox.deliver_for_step(&triggers, &quest_id.to_string(), 1, 5, &mut |_, _| None);
+        inbox.save(&dir, "hero_1").unwrap();
+
+        interact_mailbox(
+            &mut g,
+            Some(&dir),
+            "hero_1",
+            None,
+            None,
+            #[cfg(feature = "flash_hud")]
+            None,
+        );
+
+        let loaded = swtor_world::mail::MailInbox::load(&dir, "hero_1").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.messages[0].sender, "Master Orgus Din");
+        assert_eq!(loaded.messages[0].credits, 250);
     }
 }

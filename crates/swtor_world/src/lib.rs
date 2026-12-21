@@ -43,6 +43,7 @@ pub mod lights;
 pub mod loading;
 pub mod loadout;
 pub mod looks;
+pub mod mail;
 pub mod map_notes;
 pub mod materials;
 pub mod minimap;
