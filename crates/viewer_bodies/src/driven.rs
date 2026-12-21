@@ -2608,3 +2608,405 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
 
 /// The fight's asks waiting for their time.
 pub type Pending = swtor_world::driver::Pending<EntityId, Ask>;
+
+/// Converts a vector between Bevy Y-up (+Z forward) and `physics::ragdoll`
+/// Z-up (+Y forward). This 180-degree rotation around `(0, 1, 1)/sqrt(2)` is a
+/// proper right-handed involution (`Q == Q.inverse()`).
+#[inline]
+fn bevy_ragdoll_basis() -> Quat {
+    Quat::from_axis_angle(Vec3::new(0.0, 1.0, 1.0).normalize(), std::f32::consts::PI)
+}
+
+#[inline]
+pub fn bevy_to_ragdoll_vec(v: Vec3) -> Vec3 {
+    Vec3::new(-v.x, v.z, v.y)
+}
+
+#[inline]
+pub fn ragdoll_to_bevy_vec(v: Vec3) -> Vec3 {
+    Vec3::new(-v.x, v.z, v.y)
+}
+
+#[inline]
+pub fn bevy_to_ragdoll_frame(t: Transform) -> swtor_world::driver::ragdoll::Frame {
+    let q = bevy_ragdoll_basis();
+    let rot = (q * t.rotation * q).normalize();
+    swtor_world::driver::ragdoll::Frame::new(bevy_to_ragdoll_vec(t.translation), rot)
+}
+
+#[inline]
+pub fn ragdoll_to_bevy_frame(f: swtor_world::driver::ragdoll::Frame) -> Transform {
+    let q = bevy_ragdoll_basis();
+    let rot = (q * f.rotation * q).normalize();
+    Transform::from_translation(ragdoll_to_bevy_vec(f.translation)).with_rotation(rot)
+}
+
+struct ActiveRagdoll {
+    id: swtor_world::driver::ragdoll::Id,
+    template: Arc<swtor_world::driver::ragdoll::Template>,
+    /// Owning ragdoll part index for each skeleton bone, or `None` if above root.
+    bone_owner: Vec<Option<usize>>,
+    /// Rest offset of each non-part bone in its owning part's Bevy local frame.
+    bone_rest_on_part: Vec<Transform>,
+    /// Reusable target frame buffer for `World::drive`.
+    targets: Vec<swtor_world::driver::ragdoll::Frame>,
+}
+
+/// Active defeat ragdoll physics world managed by `viewer_bodies`.
+///
+/// Defeated humanoid actors instantiate bodies from
+/// `physics::ragdoll::humanoid::SWTOR_PLAN`, falling back to `Template::auto`
+/// for creatures, droids, or rigs missing humanoid bones.
+#[derive(Resource, Default)]
+pub struct DefeatRagdolls {
+    pub world: swtor_world::driver::ragdoll::World,
+    templates: HashMap<String, Option<Arc<swtor_world::driver::ragdoll::Template>>>,
+    active: HashMap<EntityId, ActiveRagdoll>,
+    next_ground_key: u32,
+}
+
+impl DefeatRagdolls {
+    pub fn count(&self) -> usize {
+        self.active.len()
+    }
+
+    pub fn is_active(&self, who: EntityId) -> bool {
+        self.active.contains_key(&who)
+    }
+
+    /// Steps the underlying Rapier ragdoll world when at least one ragdoll is active.
+    pub fn step_world(&mut self, dt: f32) {
+        if !self.active.is_empty() {
+            self.world.step(dt);
+        }
+    }
+
+    /// Removes an active ragdoll (on revive or despawn).
+    pub fn remove(&mut self, who: EntityId) {
+        if let Some(active) = self.active.remove(&who) {
+            self.world.remove(active.id);
+        }
+    }
+
+    /// Builds or fetches a cached ragdoll template for `skeleton`.
+    ///
+    /// Humanoid rigs fit `physics::ragdoll::humanoid::SWTOR_PLAN`; rigs that
+    /// lack humanoid bones or non-humanoid creatures/droids fall back to
+    /// `Template::auto`.
+    pub fn template_for_skeleton(
+        &mut self,
+        cache_key: &str,
+        compiled: &viewer::model::CompiledSkeleton,
+        skeleton: &fmt_swtor::gr2::Model,
+        humanoid: bool,
+    ) -> Option<Arc<swtor_world::driver::ragdoll::Template>> {
+        if let Some(hit) = self.templates.get(cache_key) {
+            return hit.clone();
+        }
+        use swtor_world::driver::ragdoll::{Material, Node, Skeleton, Template, humanoid::SWTOR_PLAN};
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(skeleton, &compiled.rest_local, &mut world_mats);
+        let mut rest_places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut rest_places);
+        if rest_places.is_empty() {
+            self.templates.insert(cache_key.to_string(), None);
+            return None;
+        }
+        let nodes: Vec<Node> = skeleton
+            .skeleton
+            .iter()
+            .zip(&rest_places)
+            .map(|(bone, place)| Node {
+                name: bone.name.clone(),
+                parent: bone
+                    .parent
+                    .and_then(|p| ((p as usize) < rest_places.len()).then_some(p as usize)),
+                rest: bevy_to_ragdoll_frame(*place),
+            })
+            .collect();
+        let rag_skel = Skeleton {
+            nodes: &nodes,
+            skin: &[],
+        };
+        let built = if humanoid {
+            Template::fit(&SWTOR_PLAN, &rag_skel)
+                .ok()
+                .or_else(|| Template::auto(&rag_skel, Material::Flesh).ok())
+        } else {
+            Template::auto(&rag_skel, Material::Flesh).ok()
+        }
+        .map(Arc::new);
+        self.templates.insert(cache_key.to_string(), built.clone());
+        built
+    }
+
+    /// Spawns an active defeat ragdoll for `who` from the current animated
+    /// body-local `bone_places`, ground height `body_transform.translation.y`,
+    /// and fatal-strike impulse (body-local Bevy Y-up, N·s).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_for_defeat(
+        &mut self,
+        who: EntityId,
+        cache_key: &str,
+        compiled: &viewer::model::CompiledSkeleton,
+        skeleton: &fmt_swtor::gr2::Model,
+        humanoid: bool,
+        body_transform: Transform,
+        bone_places: &[Transform],
+        velocity_bevy: Vec3,
+        fatal_impulse_local: Vec3,
+    ) -> Option<swtor_world::driver::ragdoll::Id> {
+        if let Some(existing) = self.active.get(&who) {
+            return Some(existing.id);
+        }
+        let template = self.template_for_skeleton(cache_key, compiled, skeleton, humanoid)?;
+        // Add a local ground probe patch beneath the defeated actor.
+        self.next_ground_key = self.next_ground_key.wrapping_add(1).max(1);
+        let floor_phys = bevy_to_ragdoll_vec(body_transform.translation);
+        self.world
+            .add_ground_patch(self.next_ground_key, [floor_phys.x, floor_phys.y], floor_phys.z, 8.0);
+
+        let body_mat = body_transform.to_matrix();
+        let start_places: Vec<swtor_world::driver::ragdoll::Frame> = template
+            .parts
+            .iter()
+            .map(|part| {
+                let local = bone_places.get(part.node).copied().unwrap_or_default();
+                let world_t = Transform::from_matrix(body_mat * local.to_matrix());
+                bevy_to_ragdoll_frame(world_t)
+            })
+            .collect();
+
+        let id = self.world.spawn(
+            template.clone(),
+            &start_places,
+            bevy_to_ragdoll_vec(velocity_bevy),
+            false,
+        );
+        let impulse_world = body_transform.rotation * fatal_impulse_local;
+        // Chest is part 2 in SWTOR_PLAN; apply_fatal_impulse falls back to root part 0.
+        self.world
+            .apply_fatal_impulse(id, bevy_to_ragdoll_vec(impulse_world), 2);
+
+        // Precompute owning ragdoll part and rest offset for every skeleton bone.
+        let n_bones = skeleton.skeleton.len();
+        let mut bone_owner = vec![None; n_bones];
+        let mut bone_rest_on_part = vec![Transform::IDENTITY; n_bones];
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(skeleton, &compiled.rest_local, &mut world_mats);
+        let mut rest_places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut rest_places);
+        for bone_idx in 0..n_bones {
+            let mut cur = Some(bone_idx);
+            let mut found = None;
+            while let Some(idx) = cur {
+                if let Some(p_idx) = template.parts.iter().position(|p| p.node == idx) {
+                    found = Some(p_idx);
+                    break;
+                }
+                cur = skeleton.skeleton[idx]
+                    .parent
+                    .and_then(|p| ((p as usize) < n_bones).then_some(p as usize));
+            }
+            bone_owner[bone_idx] = found;
+            if let Some(p_idx) = found {
+                let part_node = template.parts[p_idx].node;
+                if let (Some(part_rest), Some(bone_rest)) =
+                    (rest_places.get(part_node), rest_places.get(bone_idx))
+                {
+                    let rel = part_rest.to_matrix().inverse() * bone_rest.to_matrix();
+                    bone_rest_on_part[bone_idx] = Transform::from_matrix(rel);
+                }
+            }
+        }
+
+        let targets = start_places;
+        self.active.insert(
+            who,
+            ActiveRagdoll {
+                id,
+                template,
+                bone_owner,
+                bone_rest_on_part,
+                targets,
+            },
+        );
+        Some(id)
+    }
+
+    /// Drives the active ragdoll toward `bone_places` with `muscles`, then
+    /// writes the simulated ragdoll poses back into `bone_places`.
+    pub fn drive_and_apply(
+        &mut self,
+        who: EntityId,
+        seconds: f64,
+        muscles: swtor_world::driver::ragdoll::Muscles,
+        body_transform: Transform,
+        bone_places: &mut [Transform],
+    ) -> bool {
+        let Some(active) = self.active.get_mut(&who) else {
+            return false;
+        };
+        let body_mat = body_transform.to_matrix();
+        let body_inv = body_mat.inverse();
+        if muscles.hold > 0.0 || muscles.tone > 0.0 {
+            active.targets.clear();
+            for part in &active.template.parts {
+                let local = bone_places.get(part.node).copied().unwrap_or_default();
+                let world_t = Transform::from_matrix(body_mat * local.to_matrix());
+                active.targets.push(bevy_to_ragdoll_frame(world_t));
+            }
+            self.world.drive(active.id, &active.targets, muscles, seconds);
+        }
+        let Some(sim_places) = self.world.places(active.id) else {
+            return false;
+        };
+        // Write simulated part transforms back to body-local Bevy space.
+        for (part, sim_frame) in active.template.parts.iter().zip(&sim_places) {
+            if part.node < bone_places.len() {
+                let world_t = ragdoll_to_bevy_frame(*sim_frame);
+                bone_places[part.node] = Transform::from_matrix(body_inv * world_t.to_matrix());
+            }
+        }
+        // Carry non-part bones rigidly on their owning ragdoll part.
+        for bone_idx in 0..bone_places.len().min(active.bone_owner.len()) {
+            let Some(p_idx) = active.bone_owner[bone_idx] else {
+                continue;
+            };
+            let part_node = active.template.parts[p_idx].node;
+            if bone_idx == part_node || part_node >= bone_places.len() {
+                continue;
+            }
+            let part_t = bone_places[part_node];
+            let rel = active.bone_rest_on_part[bone_idx];
+            bone_places[bone_idx] = Transform::from_matrix(part_t.to_matrix() * rel.to_matrix());
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod defeat_ragdoll_tests {
+    use super::*;
+    use fmt_swtor::gr2::{Bone, Kind, Model};
+
+    fn test_swtor_humanoid_skeleton() -> Model {
+        let mk = |name: &str, parent: Option<u32>, local_pos: [f32; 3]| {
+            // GR2 skeleton local matrices are in decimetres (GR2_TO_METRES = 0.1).
+            // Here we place bones directly using metre-scaled local translations
+            // via `LocalBone::to_gr2_matrix` (10x for GR2 units).
+            let m = bevy::math::Mat4::from_translation(Vec3::from_array(local_pos) * 10.0)
+                .to_cols_array_2d();
+            Bone {
+                name: name.to_string(),
+                parent,
+                local: m,
+                inverse_bind: bevy::math::Mat4::IDENTITY.to_cols_array_2d(),
+            }
+        };
+        // Parent-relative positions in Bevy Y-up space (metres):
+        // Pelvis at (0, 0.95, 0), spine up +Y, left arm -X/+X, legs down -Y.
+        let skeleton = vec![
+            mk("Pelvis", None, [0.0, 0.95, 0.0]),
+            mk("LowerBack", Some(0), [0.0, 0.17, 0.0]),
+            mk("Chest", Some(1), [0.0, 0.26, 0.0]),
+            mk("Neck", Some(2), [0.0, 0.16, 0.0]),
+            mk("Head", Some(3), [0.0, 0.12, 0.0]),
+            mk("LeftShoulder", Some(2), [0.20, 0.06, 0.0]),
+            mk("LeftElbow", Some(5), [0.26, -0.04, 0.0]),
+            mk("LeftHand", Some(6), [0.24, -0.02, 0.0]),
+            mk("RightShoulder", Some(2), [-0.20, 0.06, 0.0]),
+            mk("RightElbow", Some(8), [-0.26, -0.04, 0.0]),
+            mk("RightHand", Some(9), [-0.24, -0.02, 0.0]),
+            mk("LeftHip", Some(0), [0.11, -0.05, 0.0]),
+            mk("LeftKnee", Some(11), [0.0, -0.42, 0.02]),
+            mk("LeftAnkle", Some(12), [0.0, -0.40, -0.02]),
+            mk("RightHip", Some(0), [-0.11, -0.05, 0.0]),
+            mk("RightKnee", Some(14), [0.0, -0.42, 0.02]),
+            mk("RightAnkle", Some(15), [0.0, -0.40, -0.02]),
+        ];
+        Model {
+            kind: Kind::Skeleton,
+            meshes: Vec::new(),
+            skeleton,
+            attachments: Vec::new(),
+            materials: Vec::new(),
+            bounds: fmt_swtor::gr2::Bounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        }
+    }
+
+    #[test]
+    fn defeated_actor_spawns_swtor_ragdoll_plan() {
+        let skeleton = test_swtor_humanoid_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(&skeleton, &compiled.rest_local, &mut world_mats);
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+
+        // Step the driver into defeat via Request::Die.
+        let sets = Sets::default();
+        let none = |_: &str| None;
+        let mut driver = Driver::new(Weapon::Saber, 2);
+        driver.set_fatal_impulse([0.0, 20.0, -120.0]);
+        driver.request(
+            Request::Die {
+                on_back: true,
+                clip: None,
+            },
+            &sets,
+            &none,
+        );
+        assert!(driver.dead());
+        assert!(driver.ragdoll_active());
+        let pose = driver.step(1.0 / 60.0, Motion::default(), &sets, &none);
+        let rag_pose = pose.ragdoll.expect("defeat pose must carry ragdoll state");
+
+        let mut ragdolls = DefeatRagdolls::default();
+        let who = EntityId(42);
+        let body_t = Transform::from_translation(Vec3::new(3.0, 0.0, -5.0));
+        let start_pelvis_y = places[0].translation.y;
+
+        let id = ragdolls
+            .spawn_for_defeat(
+                who,
+                "bfnnew",
+                &compiled,
+                &skeleton,
+                true,
+                body_t,
+                &places,
+                Vec3::ZERO,
+                Vec3::from_array(rag_pose.impulse),
+            )
+            .expect("SWTOR_PLAN ragdoll must spawn for humanoid skeleton");
+        assert!(ragdolls.is_active(who));
+        assert_eq!(ragdolls.count(), 1);
+        assert_eq!(ragdolls.world.places(id).unwrap().len(), 14);
+
+        for i in 1..=90 {
+            let t = i as f32 / 60.0;
+            let p = driver.step(1.0 / 60.0, Motion::default(), &sets, &none);
+            let rp = p.ragdoll.unwrap();
+            ragdolls.step_world(1.0 / 60.0);
+            assert!(ragdolls.drive_and_apply(who, t as f64, rp.muscles, body_t, &mut places));
+        }
+
+        assert!(
+            places[0].translation.y < start_pelvis_y - 0.15,
+            "pelvis should drop toward floor under ragdoll gravity (start={start_pelvis_y}, end={})",
+            places[0].translation.y
+        );
+
+        // Revive clears the driver ragdoll state and removes the physics body.
+        driver.request(Request::Revive, &sets, &none);
+        assert!(!driver.dead());
+        assert!(!driver.ragdoll_active());
+        ragdolls.remove(who);
+        assert!(!ragdolls.is_active(who));
+        assert_eq!(ragdolls.count(), 0);
+    }
+}

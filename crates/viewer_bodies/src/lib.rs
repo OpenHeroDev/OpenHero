@@ -58,6 +58,7 @@ impl Plugin for BodiesPlugin {
             .insert_resource(LookPreview::from_env())
             .init_resource::<driven::ClipBank>()
             .init_resource::<driven::Asks>()
+            .init_resource::<driven::DefeatRagdolls>()
             .init_resource::<driven::PlayerLocked>()
             .init_resource::<driven::Bolts>()
             .init_resource::<driven::CombatSoundQueue>()
@@ -5875,6 +5876,7 @@ pub fn animate_skinned_bodies(
     area: Option<Res<AreaMaterials>>,
     mut bank: ResMut<driven::ClipBank>,
     mut asks: ResMut<driven::Asks>,
+    mut ragdolls: ResMut<driven::DefeatRagdolls>,
     mut locked: ResMut<driven::PlayerLocked>,
     walk: Res<Walk>,
     (mut bolts, mut combat_sounds): (ResMut<driven::Bolts>, ResMut<driven::CombatSoundQueue>),
@@ -5919,6 +5921,7 @@ pub fn animate_skinned_bodies(
         return;
     }
     clock.phase += time.delta_secs();
+    ragdolls.step_world(time.delta_secs());
     // Snapshot visible actor world transforms once per frame for head look-at.
     actor_positions.clear();
     sim_entities.clear();
@@ -6318,6 +6321,9 @@ pub fn animate_skinned_bodies(
                 .is_some_and(|u| u.alive());
             if d.driver.dead() && alive {
                 d.revive(&mut bank, install, &body.set);
+                if let Some(id) = id {
+                    ragdolls.remove(id);
+                }
             }
             let motion = if player {
                 swtor_world::driver::Motion {
@@ -6719,6 +6725,40 @@ pub fn animate_skinned_bodies(
                 face_keys,
                 needs_world,
             );
+            // Active defeat ragdoll physics: spawn on death and drive joint
+            // transforms from physics::ragdoll::World while dead.
+            if let (Some(id), Some(d)) = (sim.map(|b| b.0), driven.as_deref()) {
+                if let Some(rag_pose) = d.pose.as_ref().and_then(|p| p.ragdoll) {
+                    if !ragdolls.is_active(id) {
+                        let humanoid = !d.sets().creature;
+                        ragdolls.spawn_for_defeat(
+                            id,
+                            &set.folder,
+                            &set.compiled,
+                            &set.skeleton,
+                            humanoid,
+                            *transform,
+                            &body.scratch.places,
+                            Vec3::ZERO,
+                            Vec3::from_array(rag_pose.impulse),
+                        );
+                    }
+                    if ragdolls.drive_and_apply(
+                        id,
+                        time.elapsed_secs_f64(),
+                        rag_pose.muscles,
+                        *transform,
+                        &mut body.scratch.places,
+                    ) {
+                        viewer::blend::world_from_transforms_into(
+                            &body.scratch.places,
+                            &mut body.scratch.world,
+                        );
+                    }
+                } else if ragdolls.is_active(id) {
+                    ragdolls.remove(id);
+                }
+            }
             // An action can turn the actor a few degrees from its mark,
             // or nudge it a centimetre or two. Every joint is placed in
             // the body's own space with Y up, so the whole body turns
@@ -8854,6 +8894,7 @@ mod m3_tests {
                 weight: 0.5,
             }),
             locked: false,
+            ragdoll: None,
         });
 
         let mut ref_driven = pose_blended_local(&set, &weights, phase);

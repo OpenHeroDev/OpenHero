@@ -95,6 +95,26 @@ impl Muscles {
         hold: 0.0,
         tone: 0.0,
     };
+
+    /// Active-ragdoll muscle relaxation schedule for a defeated actor.
+    ///
+    /// Brief initial hold (`0.0..0.18 s`) carries the opening stagger of the
+    /// death clip, while joint muscle tone fades out over `0.0..0.35 s` so
+    /// the body collapses naturally into full limp physics.
+    pub fn death_schedule(elapsed: f32) -> Muscles {
+        let t = elapsed.max(0.0);
+        let hold = if t >= 0.18 {
+            0.0
+        } else {
+            0.55 * (1.0 - t / 0.18)
+        };
+        let tone = if t >= 0.35 {
+            0.0
+        } else {
+            0.45 * (1.0 - t / 0.35)
+        };
+        Muscles { hold, tone }
+    }
 }
 
 /// A body's mass (kg) and its inertia about its centre. The inertia is
@@ -577,6 +597,51 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Adds a flat horizontal ground patch (two upward-facing triangles) at
+    /// height `z` centered on `center_xy` with half-width `half_extent` under
+    /// brush key `key`. Used as a local floor probe beneath a defeated actor
+    /// when full level collision meshes are not loaded.
+    pub fn add_ground_patch(&mut self, key: u32, center_xy: [f32; 2], z: f32, half_extent: f32) {
+        let h = half_extent.max(0.5);
+        let [cx, cy] = center_xy;
+        let a = Vec3::new(cx - h, cy - h, z);
+        let b = Vec3::new(cx + h, cy - h, z);
+        let c = Vec3::new(cx + h, cy + h, z);
+        let d = Vec3::new(cx - h, cy + h, z);
+        self.add_faces([(key, [a, b, c]), (key, [a, c, d])]);
+    }
+
+    /// Applies a clamped fatal-strike impulse (`impulse`, N·s, world space) at
+    /// the center of `preferred_part` (falling back to the root part 0 if out
+    /// of range).
+    pub fn apply_fatal_impulse(&mut self, id: Id, impulse: Vec3, preferred_part: usize) {
+        let mag = impulse.length();
+        if !mag.is_finite() || mag <= 1e-4 {
+            return;
+        }
+        let clamped = if mag > 600.0 {
+            impulse * (600.0 / mag)
+        } else {
+            impulse
+        };
+        let Some(ragdoll) = self.ragdolls.get(id.0 as usize).and_then(Option::as_ref) else {
+            return;
+        };
+        if ragdoll.bodies.is_empty() {
+            return;
+        }
+        let part = if preferred_part < ragdoll.bodies.len() {
+            preferred_part
+        } else {
+            0
+        };
+        let Some(body) = self.physics.bodies.get_mut(ragdoll.bodies[part]) else {
+            return;
+        };
+        let point = vec3(body.translation());
+        body.apply_impulse_at_point(vector(clamped), vector(point), true);
     }
 
     /// A blow: `impulse` (N·s, world) at `point` on part `part`.

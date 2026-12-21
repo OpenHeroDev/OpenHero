@@ -383,6 +383,36 @@ pub const SWTOR_PLAN: Plan = Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ragdoll::{Frame, Muscles, Node, Skeleton, Template, World};
+    use glam::{Quat, Vec3};
+    use std::sync::Arc;
+
+    fn swtor_test_nodes() -> Vec<Node> {
+        let mk = |name: &str, parent: Option<usize>, pos: [f32; 3]| Node {
+            name: name.to_string(),
+            parent,
+            rest: Frame::new(Vec3::from_array(pos), Quat::IDENTITY),
+        };
+        vec![
+            mk("Pelvis", None, [0.0, 0.0, 0.95]),
+            mk("LowerBack", Some(0), [0.0, 0.0, 1.12]),
+            mk("Chest", Some(1), [0.0, 0.0, 1.38]),
+            mk("Neck", Some(2), [0.0, 0.0, 1.54]),
+            mk("Head", Some(3), [0.0, 0.0, 1.66]),
+            mk("LeftShoulder", Some(2), [-0.20, 0.0, 1.44]),
+            mk("LeftElbow", Some(5), [-0.46, 0.0, 1.40]),
+            mk("LeftHand", Some(6), [-0.70, 0.0, 1.38]),
+            mk("RightShoulder", Some(2), [0.20, 0.0, 1.44]),
+            mk("RightElbow", Some(8), [0.46, 0.0, 1.40]),
+            mk("RightHand", Some(9), [0.70, 0.0, 1.38]),
+            mk("LeftHip", Some(0), [-0.11, 0.0, 0.90]),
+            mk("LeftKnee", Some(11), [-0.11, 0.02, 0.48]),
+            mk("LeftAnkle", Some(12), [-0.11, 0.0, 0.08]),
+            mk("RightHip", Some(0), [0.11, 0.0, 0.90]),
+            mk("RightKnee", Some(14), [0.11, 0.02, 0.48]),
+            mk("RightAnkle", Some(15), [0.11, 0.0, 0.08]),
+        ]
+    }
 
     #[test]
     fn swtor_plan_has_fourteen_parent_ordered_parts() {
@@ -397,5 +427,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn swtor_plan_fits_humanoid_skeleton_and_steps_world() {
+        let nodes = swtor_test_nodes();
+        let skel = Skeleton {
+            nodes: &nodes,
+            skin: &[],
+        };
+        let template = Arc::new(Template::fit(&SWTOR_PLAN, &skel).expect("SWTOR_PLAN fits"));
+        assert_eq!(template.parts.len(), 14);
+
+        let mut world = World::new();
+        world.add_ground_patch(1, [0.0, 0.0], 0.0, 10.0);
+        let start_places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+        let id = world.spawn(template, &start_places, Vec3::ZERO, false);
+        world.apply_fatal_impulse(id, Vec3::new(0.0, -140.0, 20.0), 2);
+
+        let m0 = Muscles::death_schedule(0.0);
+        assert!(m0.hold > 0.0 && m0.tone > 0.0);
+        assert_eq!(Muscles::death_schedule(0.5), Muscles::LIMP);
+
+        for step in 0..90 {
+            let t = step as f32 * (1.0 / 60.0);
+            world.drive(id, &start_places, Muscles::death_schedule(t), t as f64);
+            world.step(1.0 / 60.0);
+        }
+        let after = world.places(id).expect("ragdoll places");
+        assert_eq!(after.len(), 14);
+        assert!(
+            after[0].translation.z < start_places[0].translation.z - 0.15,
+            "pelvis should fall toward the floor under gravity (start={}, after={})",
+            start_places[0].translation.z,
+            after[0].translation.z
+        );
     }
 }

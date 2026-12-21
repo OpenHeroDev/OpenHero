@@ -22,6 +22,7 @@
 //! clip once and then holds the death pose until it is revived.
 
 use crate::clipset::{ClipSet, Role, Stance, Weapon};
+pub use physics::ragdoll;
 
 /// Seconds a layer takes to fade in when nothing names a time.
 pub const DEFAULT_BLEND_IN: f32 = 0.2;
@@ -167,6 +168,20 @@ pub struct Play {
     pub weight: f32,
 }
 
+/// Active defeat ragdoll state returned inside [`Pose`] while a body is dead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RagdollPose {
+    /// Seconds elapsed since defeat began.
+    pub elapsed: f32,
+    /// Current muscle hold and joint tone schedule driving the ragdoll toward
+    /// the death animation before going fully limp.
+    pub muscles: ragdoll::Muscles,
+    /// Fatal-strike impulse vector (body-local `[x, y, z]` in N·s, Bevy Y-up).
+    pub impulse: [f32; 3],
+    /// Whether the fatal blow knocks the body backward (`true`) or forward (`false`).
+    pub on_back: bool,
+}
+
 /// What the viewer draws this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pose {
@@ -184,6 +199,8 @@ pub struct Pose {
     pub upper: Option<Play>,
     /// The body may not move this frame.
     pub locked: bool,
+    /// Active defeat ragdoll state when the body is dead.
+    pub ragdoll: Option<RagdollPose>,
 }
 
 /// One layer's clip as it plays and fades.
@@ -380,6 +397,14 @@ struct OutgoingFull {
     weight: f32,
 }
 
+/// Active defeat ragdoll state tracked inside [`Driver`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RagdollDefeat {
+    elapsed: f32,
+    impulse: [f32; 3],
+    on_back: bool,
+}
+
 /// One body's animation state.
 #[derive(Debug, Clone)]
 pub struct Driver {
@@ -391,6 +416,10 @@ pub struct Driver {
     upper: Option<Layer>,
     turn: Option<Layer>,
     dead: bool,
+    /// Active ragdoll simulation state while defeated.
+    ragdoll: Option<RagdollDefeat>,
+    /// Optional impulse queued before the next [`Request::Die`].
+    pending_fatal_impulse: Option<[f32; 3]>,
     /// Seconds since the last fight event, while in combat.
     calm: f32,
     /// A seed for picking among death clips, so each body need not die the
@@ -426,6 +455,8 @@ impl Driver {
             upper: None,
             turn: None,
             dead: false,
+            ragdoll: None,
+            pending_fatal_impulse: None,
             calm: 0.0,
             seed,
             age: 0.0,
@@ -444,6 +475,17 @@ impl Driver {
 
     pub fn dead(&self) -> bool {
         self.dead
+    }
+
+    /// Whether the body is currently transitioning through an active defeat ragdoll.
+    pub fn ragdoll_active(&self) -> bool {
+        self.ragdoll.is_some()
+    }
+
+    /// Sets the fatal-strike impulse (Bevy Y-up `[x, y, z]`, N·s) to apply on
+    /// the next [`Request::Die`] transition.
+    pub fn set_fatal_impulse(&mut self, impulse: [f32; 3]) {
+        self.pending_fatal_impulse = Some(impulse);
     }
 
     pub fn stunned(&self) -> bool {
@@ -511,6 +553,16 @@ impl Driver {
                 self.in_cover = false;
                 let clip = clip.or_else(|| self.pick_death(sets, on_back));
                 self.dead = true;
+                let impulse = self.pending_fatal_impulse.take().unwrap_or(if on_back {
+                    [0.0, 25.0, -90.0]
+                } else {
+                    [0.0, 20.0, 75.0]
+                });
+                self.ragdoll = Some(RagdollDefeat {
+                    elapsed: 0.0,
+                    impulse,
+                    on_back,
+                });
                 self.upper = None;
                 self.turn = None;
                 let pose = if on_back {
@@ -558,6 +610,8 @@ impl Driver {
                 self.stun = None;
                 self.in_cover = false;
                 self.dead = false;
+                self.ragdoll = None;
+                self.pending_fatal_impulse = None;
                 self.full = None;
                 self.full_prev = None;
                 self.upper = None;
@@ -796,6 +850,15 @@ impl Driver {
                 .upper
                 .as_ref()
                 .is_some_and(|l| l.locked && l.leaving.is_none());
+        if let Some(rag) = self.ragdoll.as_mut() {
+            rag.elapsed += dt;
+        }
+        let ragdoll = self.ragdoll.map(|rag| RagdollPose {
+            elapsed: rag.elapsed,
+            muscles: ragdoll::Muscles::death_schedule(rag.elapsed),
+            impulse: rag.impulse,
+            on_back: rag.on_back,
+        });
         Pose {
             stance: self.stance,
             turn: self.turn.as_ref().map(Layer::play),
@@ -803,6 +866,7 @@ impl Driver {
             full: self.full.as_ref().map(Layer::play),
             upper: self.upper.as_ref().map(Layer::play),
             locked,
+            ragdoll,
         }
     }
 
