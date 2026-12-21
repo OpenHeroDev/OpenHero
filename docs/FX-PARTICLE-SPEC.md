@@ -89,12 +89,13 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - **Size.** `Size2D` read over the particle's life. A missing size is 0.01, a size below 1e-5 is 0, and a size above 1000 is 1. Without `ResizeEachUpdate` the first value is kept.
 - **Scale.** `XScale2D` and `YScale2D`. When either is missing, the scale is `(1, 1)`. When both are constant values, one draw is shared by every particle of the file.
 - **Distance scale.** It starts at 1. When `MaxDistanceFromCamera` is above 0, a particle beyond it gets 0, and a particle past `max(ScaleClampDistance, MinDistanceFromCamera)` gets `1 + (DistanceScaleAdjustment - 1) * u²`. Closer than `ScaleClampDistance`, the scale is at most `d / ScaleClampDistance`.
-- **Quad.** The half-width is `Size2D * XScale2D * distance scale * emitter scale`, and the half-height uses `YScale2D`. The corners are the centre plus `side * half-width * (UPivotOffset ± 1)` plus `up * half-height * (VPivotOffset ± 1)`.
-- **Facing.** `NONE` faces the camera. `XYZ` uses the emitter's own axes, and `LieFlat` lays the quad on the emitter's horizontal plane. `X`, `Y` and `Z` keep the quad's up direction on that emitter axis.
+- **Quad.** The half-width is `Size2D * XScale2D * distance scale * emitter scale`, and the half-height uses `YScale2D`. The corners are the centre plus `side * half-width * (±1 - UPivotOffset)` plus `up * half-height * (±1 - VPivotOffset)`.
+- **Facing.** `XYZ` faces the camera. `NONE` uses the emitter's own axes, and `LieFlat` lays the quad on the emitter's horizontal plane. `X`, `Y`, and `Z` keep the quad's up direction on that emitter axis.
 - **Colour.** `DiffuseColor` read over the particle's life. Unless `Fast` is set, alpha is multiplied by the distance fade, and the particle is skipped when the fade or the faded alpha is at most 0.001. The colour is then multiplied by the node's `_fxTintColor`. Each channel becomes a byte: 1 or more gives 255, 0 or less gives 0, and anything between is rounded.
 - **Distance fade.** It starts at 1. With `FarAlphaFalloff` above 0 and below `MaxDistanceFromCamera`, it falls linearly to 0 over the last `FarAlphaFalloff` units. With `AlphaFalloff` above 0, it rises from 0 at `MinDistanceFromCamera` to 1 at `MinDistanceFromCamera + AlphaFalloff`.
 - **Flipbook.** With `AnimationSpeed` above 0, the frame advances once every `AnimationSpeed` seconds. The next frame is the current frame plus `FrameMoveDirection`, wrapping around. A direction of 0 picks a random different frame. `RowSize` frames run across the texture and `ColumnSize` frames run down it.
 - **Material.** `DestBlend` of `D3DBLEND_ONE` adds, and other values blend by alpha. `UseParticleHueing` maps the texture through `ParticleHueColors` using the hue stops of `FX-LIGHTNING-SPEC.md` section 5. `BloomMode` sets the bloom weight.
+- **Alpha erosion.** When `AlphaRefUsesEmitterLifeSpan` is set, the `AlphaTestReference` curve reads over the emitter's `LifeSpan` evaluated at `(0, 0, 0)` with seed `0`. It does not use the particle's lifespan or the emitter group's timeout.
 
 ## 6. Which emitters make particles
 
@@ -134,13 +135,24 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - OpenHero raises no death effects for particles that die during run-up. This is inferred, because the client code for it was not read.
 - The client also skips run-up outside normal play. OpenHero does not model that state.
 
-## 9. Known gaps
+## 9. Implementation status and known gaps
 
-- Floor collision (`COLLIDE_DIE`, `COLLIDE_STOP`, `COLLIDE_BOUNCE` and `COLLIDE_BOUNCEDIE`) is not implemented.
-- `EmitAtDeathSpec`, `DoChildEmitter`, `LinkToCamera`, `UseChaseTarget`, `AlignToNormal`, the second texture, lit particles and `UseWeaponColor` colours are not implemented. `AlignToTrajectory` is not applied to model particles.
-- The trail draw's blend is taken from the particle's own blend pair. The client's trail material was not read.
-- The client draws each trail's colours from a copy of the colour curves made for that trail. OpenHero reads the shared curves, so a colour with a random range picks the same value for every trail.
+Several features listed as gaps in earlier revisions are now implemented in `viewer_bodies::fx::particle_sim`:
+
+- `EmitFXSpec` nested effects spawn when the particle is born and stop when the particle dies.
+- `EmitAtDeathSpec` death bursts spawn one-shot child emitters at the particle's death position and surface normal.
+- `DoChildEmitter` child emitters follow each living particle, stop when the parent particle dies, and despawn their anchor node when the child emitter finishes.
+- `RunUp` and `RunUpCycles` pre-warm emitters synchronously at spawn.
+- `UseChaseTarget` steers living particles toward the effect's target.
+- Terrain floor collision (`COLLIDE_DIE`, `COLLIDE_STOP`, `COLLIDE_BOUNCE`, and `COLLIDE_BOUNCEDIE`) queries world terrain height and applies client bounce, rest, and death rules.
+- `AlignToTrajectory` orients both billboard quads and `GRANNY` model particles along velocity.
+- `LinkToCamera`, `AlignToNormal`, `TextureName2` masks and alpha erosion, `AlphaRefUsesEmitterLifeSpan`, `UseLighting` directional ramps, and `SpecifyTexturePerWeaponColor` weapon textures are implemented.
+- Planar `AlphaFalloff` measures distance to the emitter's plane for emitter-aligned particles (`OrientationAxis::NONE`).
+
+These gaps remain open:
+
+- Trail draws force `(D3DBLEND_SRCALPHA, D3DBLEND_ONE)` (`(5, 2)`) instead of reading a separate client trail material. The client's trail material was not read.
+- OpenHero shares trail colour curves across trails using stack-local `[lo, hi]` ranges (`read_ranged`) rather than giving each trail its own curve copy. A colour with a random range still picks the same value for every trail.
 - The Hermite tangents for trail smoothing are OpenHero's own choice.
-- The `AlphaFalloff` distance for `XYZ` particles uses the camera distance. The client measures it to the emitter's plane.
 - 43 colours with a range in one channel and 14 four-field noise strings in the shipped files do not parse.
-- The noise function is OpenHero's own, not the client's.
+- The Perlin noise evaluation function is OpenHero's own, not the client's.

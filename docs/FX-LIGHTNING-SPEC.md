@@ -217,12 +217,12 @@ A slice's colour is the length colour at `(place - ramp start) * colour range fa
 
 ## 7. Known gaps
 
-These parts are inferred or not yet implemented. Each one is also listed in OpenHero's handoff notes.
+Effect-level `_fxUseHue` (`hue_stops`) and master or group `multi_target_mode` (`Chained`, `Sequence`, and `Spread`) are now wired in `viewer_bodies::fx::lightning`.
+
+These parts remain inferred or open:
 
 - The mapping of the two blend settings to alpha blending and additive blending is inferred.
 - What `_fxTileTexture` does was not traced. OpenHero repeats the texture when it is set and clamps it at its edges otherwise.
 - A Perlin parameter's three lettered scales were not traced. OpenHero drives every axis by time. Six lightning nodes in the shipped data use one, all for the rise speed.
 - A linked light is placed at the bolt's midpoint. The client's light placement and sizing were only partly read.
-- The effect's own hue, used when use hue is set, is not wired. OpenHero uses the node's hue ramp in its place.
 - The client shares one set of curve objects between all copies of a node. OpenHero gives each running node its own copy. This only changes which PingPong periods play backwards.
-- Multi-target chaining from a master group is not implemented. The older OpenHero code drew extra bolts to nearby bodies, and that code is removed.

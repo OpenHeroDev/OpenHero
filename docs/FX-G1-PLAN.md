@@ -124,17 +124,29 @@ These paths were left by G1 and have since been replaced:
 
 - Billboard particles from a `BASIC_EMITTER` file whose `EmitSpec` is a `BILLBOARD_POINT` file now use the client's emitter step, emission, motion, flipbook and colour rules (`docs/FX-PARTICLE-SPEC.md`). For these emitters, the old count limit of 24, the 0.01 to 30 second lifespan clamp, the suppression and wind colour formulas, the fixed sub-frame step, the half-life run-up, the depth bias formula, the black texture skip and the saber lifespan skip are no longer used.
 
-These paths remain legacy:
-- The old emitter path in `spawn_emitter_node` and the batched particle stepping in `step.rs` still serve `GRANNY`, `FXSPEC` and other non-billboard particle files, and nested emitters. Its resolver fields in `ResolvedEmitter` (lifespan, size, colour, trajectory and the rest) are still filled with clamped midpoint values for that path.
-- Saber and particle trails use the old trail code.
+These paths were left by G1 and have since been replaced on `main` (2026-12-21):
 
-- A sub-effect started by a particle's `EmitFXSpec` runs for its master timeout limited to between 0.5 and 4 seconds, or for 1.5 seconds without a timeout. The client's rule for these effects was not read.
-- A sub-effect spawner and a continuous emitter clamp their emit interval. The spawner uses 0.08 to 2 seconds, and the emitter uses 0.033 to 1.5 seconds. An emitter counts as continuous only when its frequency is below 1.5 seconds. The client's emitter loop was not read.
-- The projectile adapter's arc time is 12 metres of travel at the launch speed, limited to between 0.15 and 1.5 seconds.
-- A projectile's tracker gives up after the effect's run time limited to between 0.1 and 15 seconds. An ability effect has no run time, so the limit is 15 seconds.
-- The made-up projectile effect that `resolve_projectile_fallback` builds when a `PlayProjectile` names no effect file keeps its 1.5-second master timeout.
-- A sub-effect spawner picks the target as its anchor when the effect name contains `targetarea` or `aoe`.
-- A particle whose alpha-test curve follows its emitter's lifespan samples that curve over the longer of the emitter's group timeout and the particle file's lifespan. The client's emitter lifespan was not read.
+- The legacy `ResolvedEmitter` midpoint-sampled and clamped fields (`lifespan`, `lifespan_unmodified`, `buoyancy`, `drag`, `attractor_strength`, `emitter_radius`, `shell_thickness`, `spray_angle`, `light_multiplier`, `normal_curvature`, `u_pivot_offset`, `v_pivot_offset`, `trail_decay`, `trail_add_rate`, `alpha_falloff`, `far_alpha_falloff`, and `random_start_frame`) are removed from `swtor_world::fx`.
+- `FxModelBatches` (`fx_batches.rs`) and the dead particle and trail functions in `fx_eval.rs` (`step_particle_motion`, `eval_billboard_rotation`, `eval_distance_scale_adjustment`, `eval_distance_rate_adjustment`, `eval_billboard_scale`, and `eval_trail_sample_color`) are removed.
+- The `40.0` m range cap in `eval_light_params` (`fx_eval.rs`) and the `0.5` to `40.0` m range clamp on lightning linked lights (`lightning.rs`) are removed. Both keep only a `0.01` m positive minimum.
+- `EmitFXSpec` nested effects now run with `f32::INFINITY` until the parent particle dies (`particle_sim.rs`). The `0.5` to `4.0` second and `1.5` second lifetime clamps and the `0.08` to `2.0` second and `0.033` to `1.5` second emitter interval clamps are gone.
+- `resolve_projectile_fallback` removes the `10.0` to `60.0` m/s speed clamp, the `0.3` to `4.0` m arc clamp, the `0.15` to `1.2` second duration clamp, and the `1.5` second master timeout.
+- Projector `_fxFalloffAngleStart` and `_fxFalloffAngleStop` scalar baking is replaced by `Curve<f32>` sampled per frame in `FxProjectorFresnel`.
+- `ModelsInFxOnly` projectors now gather all `_fxModelList` nodes in the effect symmetrically regardless of start order, update `world_to_proj` per frame, and carry live `Transform` controllers.
+- Saber `fx_saber` attachment orientation removes the `-Vec3::Y` flip and aligns `+Vec3::Y` along the blade. Particle quad generation in `particle_sim.rs` subtracts `UPivotOffset` and `VPivotOffset` (`center + rw * (cx - pu) + uh * (cy - pv)`).
+- `AlphaRefUsesEmitterLifeSpan` now samples over the emitter's `LifeSpan` evaluated at `(0, 0, 0)` instead of `1.0` or the emitter group timeout.
+- Creature `Role::Attack` fallback is restored in `viewer_bodies::driven`.
+
+These paths still remain legacy on `main`:
+
+- `FxTimedMesh` (`spawn_nodes.rs`, `projectors_lights.rs`, and `step.rs`) still drives `_fxModelList` nodes and ground or attached-volume projectors. Those nodes still rely on `FxTimedMesh` for transform curves, fade curves, and material updates.
+- Ground projectors still build an 8x8 terrain-draped mesh (`build_terrain_projector_mesh`), and attached non-`ModelsInFxOnly` CUBE volume projectors still draw an inward box mesh (`volume`). OpenHero does not yet run full screen-space deferred decal projection onto arbitrary scene geometry.
+- Ground or attached-volume projectors with animated transforms on `_layer1` still spawn a second mesh entity (`ent1`) instead of evaluating two animated projector transforms in one pass.
+- `fx_light_lumens` (`fx_eval.rs`) still scales FX light intensity by `Lighting::lamp_lumens` and `OPENHERO_LAMP_LIGHT`. This scaling stays until in-game brightness is checked.
+- Particle trail materials (`particle_sim.rs` and `particle_trail.rs`) still force `(D3DBLEND_SRCALPHA, D3DBLEND_ONE)` (`(5, 2)`). The client's trail material was not read.
+- `resolve_projectile_fallback` (`swtor_world::fx`) still sets fallback arc duration to `(12.0 / speed_m).max(0.05)` and substitutes `10.0` m/s when `speed <= 0.0`. Both guards prevent zero-speed division when a `PlayProjectile` entry names no `.fxspec` file.
+- `swtor_world::fx` still floors projector `u_tile` and `v_tile` at `0.01`. Non-positive authored tile rates (such as `-1.0`) would otherwise invert or collapse shader UVs.
+- `EmitFXSpec` nested effects resolve with empty dynamic parameters (`&[]`) while inheriting the parent effect's hue via `apply_hue`. This matches fresh child effect creation without parent `@` bindings.
 
 ## 5. Checks before handover
 

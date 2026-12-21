@@ -207,17 +207,40 @@ The four call sites follow that rule. `armory::ability_sounds` starts a dummy's 
 
 A sound the graph starts is read on its first use, as before: `play_fx_sounds` decodes an event that is not yet in `AbilitySounds::by_event` on a worker and plays it when it arrives. Ability casts therefore no longer preload the effect-file events at kit load, and the viewer's line `sounds: N abilities have sounds, M sound files read` now counts the dummy events and the built-in combat events.
 
-## Legacy code still in place
+## 2026-12-21 update on `main`
 
-These are listed in full in the audit, as items L1 to L7 and S1 to S8:
+The remaining FX-parity and G1 cleanup items were completed on `main` without creating a worktree.
 
-- L1 and L2 are replaced by the binding rewrite above. The remaining guessed parts of L2 are the melee and ranged socket fallbacks, and the empty weapon color passed for a ranged weapon.
-- L3 is done. A sound starts on its own trigger, source node and delay, and it stops on its own stop trigger, as described above. A stop that a guessed node lifetime raises is ignored until item G1 is fixed.
-- L4: `build_debris_picks` picks one random model when four or more share an attach point.
-- L5: the made-up durations and limits.
-- L6: the lightsaber color texture choice.
-- L7 is done: an effect the graph builds starts its own sounds, and only a sound dummy (`audio_…`) keeps its event with the caller, as described below.
-- S1 to S8: the appearance-script step runner is unused, and armory uses rules based on ability names instead.
+### Removed and replaced paths
+
+- `swtor_world::fx` removes the dead midpoint-sampled and clamped `ResolvedEmitter` fields (`lifespan`, `lifespan_unmodified`, `buoyancy`, `drag`, `attractor_strength`, `emitter_radius`, `shell_thickness`, `spray_angle`, `light_multiplier`, `normal_curvature`, `u_pivot_offset`, `v_pivot_offset`, `trail_decay`, `trail_add_rate`, `alpha_falloff`, `far_alpha_falloff`, and `random_start_frame`).
+- `FxModelBatches` (`fx_batches.rs`) and the dead particle and trail functions in `fx_eval.rs` (`step_particle_motion`, `eval_billboard_rotation`, `eval_distance_scale_adjustment`, `eval_distance_rate_adjustment`, `eval_billboard_scale`, and `eval_trail_sample_color`) are removed.
+- `eval_light_params` (`fx_eval.rs`) removes its `40.0` m range cap, and lightning linked lights (`lightning.rs`) remove their `0.5` to `40.0` m range clamp. Both keep only a `0.01` m positive minimum.
+- `EmitFXSpec` nested effects (`particle_sim.rs`) run with `f32::INFINITY` until the parent particle dies, and `DoChildEmitter` despawns its anchor node when the child emitter finishes. The `0.5` to `4.0` second and `1.5` second lifetime clamps and the `0.08` to `2.0` second and `0.033` to `1.5` second emitter interval clamps are gone.
+- `resolve_projectile_fallback` (`swtor_world::fx`) removes its `10.0` to `60.0` m/s speed clamp, `0.3` to `4.0` m arc clamp, `0.15` to `1.2` second duration clamp, and `1.5` second master timeout.
+- Projector `_fxFalloffAngleStart` and `_fxFalloffAngleStop` fields now parse and carry `Curve<f32>` on both layers and sample per frame in `FxProjectorFresnel`.
+- `ModelsInFxOnly` projectors gather all `_fxModelList` nodes in the effect symmetrically regardless of start order, track live `world_to_proj` transforms per frame, carry live `Transform` controllers, fade on `StopGroup`, and match the client's layer-1 angle normal and inverse-transpose scale normal math.
+- Saber `fx_saber` attachment orientation removes the `-Vec3::Y` flip and aligns `+Vec3::Y` along the blade, and billboard quad placement in `particle_sim.rs` subtracts `UPivotOffset` and `VPivotOffset` (`center + rw * (cx - pu) + uh * (cy - pv)`).
+- `AlphaRefUsesEmitterLifeSpan` samples `AlphaTestReference` over the emitter's `LifeSpan` evaluated at `(0, 0, 0)` instead of `1.0` or the emitter group timeout.
+- Creature `Role::Attack` animation fallback is restored in `viewer_bodies::driven`, lightning `_fxUseHue` and `multi_target_mode` (`Chained`, `Sequence`, and `Spread`) are wired, and ranged implicit bindings (`PrimaryRangedData`, `SecondaryRangedData`) receive weapon crystal color.
+- Aura range-gated look holds (`guard_looks` and `end_look_hold`) are scoped to look appearances so crossing a guard range boundary does not cancel unrelated buff holds or emit empty stops.
+- 2D FX sound fades (`ScaledAudio` and `FxSoundFade`) preserve `scaled_initial_vol` without double-scaling volume.
+
+### Remaining legacy paths on `main`
+
+- L1 and L2 are replaced by the binding rewrite, and `PrimaryRangedData` and `SecondaryRangedData` now forward weapon crystal color. The remaining fallback in L2 is melee and ranged socket fallback to `Bip01` when weapon attachments are absent.
+- L3 is done, and the `guessed_ends` sound guard is removed.
+- L4 (`build_debris_picks`) and L5 (made-up node durations and limits) are removed.
+- L6 (`SpecifyTexturePerWeaponColor` and `SpecifyTrailTexturePerWeaponColor`) uses the particle file's per-color texture tables.
+- L7 is done. An effect the graph builds starts its own sounds, and only a sound dummy (`audio_…`) keeps its event with the caller.
+- S1 to S8 are replaced by the live appearance script runner (`FX-SCRIPT-RUNNER-PLAN.md`).
+- `FxTimedMesh` (`spawn_nodes.rs`, `projectors_lights.rs`, and `step.rs`) still drives `_fxModelList` nodes and ground or attached-volume projectors for transform, fade, and material animation.
+- Ground projectors still build an 8x8 terrain-draped mesh (`build_terrain_projector_mesh`), and attached non-`ModelsInFxOnly` CUBE volume projectors still draw an inward box mesh (`volume`), because OpenHero does not yet run full screen-space deferred decal projection against arbitrary scene geometry.
+- Ground or attached-volume projectors with animated transforms on `_layer1` still spawn a second mesh entity (`ent1`) rather than compositing two animated projector transforms in one pass.
+- `fx_light_lumens` (`fx_eval.rs`) still scales FX light intensity by `Lighting::lamp_lumens` and `OPENHERO_LAMP_LIGHT` pending in-game brightness confirmation.
+- Particle trail materials (`particle_sim.rs` and `particle_trail.rs`) still force `(D3DBLEND_SRCALPHA, D3DBLEND_ONE)` (`(5, 2)`) because the client's trail material was not read.
+- `resolve_projectile_fallback` (`swtor_world::fx`) still guards arc duration with `(12.0 / speed_m).max(0.05)` and substitutes `10.0` m/s when `speed <= 0.0` to prevent zero-speed division when no `.fxspec` file is named.
+- `swtor_world::fx` still floors projector `u_tile` and `v_tile` at `0.01` so non-positive authored tile rates (such as `-1.0`) do not invert or collapse shader UVs.
 
 ## Tools
 
@@ -232,7 +255,7 @@ These are listed in full in the audit, as items L1 to L7 and S1 to S8:
 ## Run notes
 
 - Run archive-reading tools under `systemd-run --user --scope -p MemoryMax=4G`. An address-space limit (`ulimit -v`) breaks the archive memory maps, and reads then fail without a clear error.
-- Two character-shader tests in `openhero` fail. They failed before this work.
+- `character_shader_tests` in `openhero` now passes (`main_pass_viewport` added to the test `View` stub).
 - `scripts/__pycache__/` is untracked and is not part of this work.
 
 ## Recommended prompt to resume
