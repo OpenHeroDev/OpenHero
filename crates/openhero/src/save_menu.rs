@@ -209,6 +209,7 @@ pub(crate) fn update_ui(
         }
         state.status = None;
         state.dirty = true;
+        info!("save_menu: escape menu bar opened ({} slots)", state.slots.len());
     } else if !active && state.was_open {
         state.modal = None;
         state.bar_rect = None;
@@ -359,25 +360,18 @@ pub(crate) fn update_ui(
         return;
     }
 
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    let win_w = window.width().max(800.0);
-    let win_h = window.height().max(600.0);
     let ui_font = font.as_ref().and_then(|f| f.0.clone());
 
-    // Position and rebuild the Save/Load bar centered near the bottom of the Escape menu.
-    let bar_w = 270.0;
-    let bar_h = 46.0;
-    let bar_x = (win_w - bar_w) * 0.5;
-    let bar_y = (win_h * 0.68).min(win_h - bar_h - 24.0);
-    state.bar_rect = Some([bar_x, bar_y, bar_x + bar_w, bar_y + bar_h]);
+    // Position and rebuild the Save/Load bar using viewport percentages so UiScale
+    // never pushes it off-screen on HiDPI displays.
+    let _ = windows;
+    state.bar_rect = Some([0.39, 0.70, 0.61, 0.755]);
 
     if let Ok((bar_entity, mut node, mut vis)) = bar_q.single_mut() {
-        node.left = Val::Px(bar_x);
-        node.top = Val::Px(bar_y);
-        node.width = Val::Px(bar_w);
-        node.height = Val::Px(bar_h);
+        node.left = Val::Percent(39.0);
+        node.top = Val::Percent(70.0);
+        node.width = Val::Percent(22.0);
+        node.height = Val::Percent(5.5);
         let was_hidden = *vis == Visibility::Hidden;
         *vis = Visibility::Visible;
         if was_hidden || state.dirty {
@@ -387,15 +381,11 @@ pub(crate) fn update_ui(
 
     if let Ok((modal_entity, mut node, mut vis)) = modal_q.single_mut() {
         if let Some(mode) = state.modal {
-            let modal_w = 500.0;
-            let modal_h = 380.0;
-            let modal_x = (win_w - modal_w) * 0.5;
-            let modal_y = (win_h - modal_h) * 0.5;
-            node.left = Val::Px(modal_x);
-            node.top = Val::Px(modal_y);
-            node.width = Val::Px(modal_w);
-            node.height = Val::Px(modal_h);
-            state.modal_rect = Some([modal_x, modal_y, modal_x + modal_w, modal_y + modal_h]);
+            node.left = Val::Percent(30.0);
+            node.top = Val::Percent(20.0);
+            node.width = Val::Percent(40.0);
+            node.height = Val::Percent(58.0);
+            state.modal_rect = Some([0.30, 0.20, 0.70, 0.78]);
             let was_hidden = *vis == Visibility::Hidden;
             *vis = Visibility::Visible;
             if was_hidden || state.dirty {
@@ -802,16 +792,16 @@ mod tests {
     #[test]
     fn save_menu_state_modal_and_hit_test() {
         let mut s = SaveMenuState::default();
-        s.bar_rect = Some([100.0, 200.0, 300.0, 240.0]);
-        assert!(s.pointer_over(150.0, 220.0));
-        assert!(!s.pointer_over(50.0, 50.0));
+        s.bar_rect = Some([0.39, 0.70, 0.61, 0.755]);
+        assert!(s.pointer_over(0.50, 0.72));
+        assert!(!s.pointer_over(0.10, 0.10));
         assert!(!s.close_modal());
 
         s.modal = Some(SaveModalMode::Save);
-        s.modal_rect = Some([400.0, 400.0, 600.0, 600.0]);
-        assert!(s.pointer_over(450.0, 450.0));
+        s.modal_rect = Some([0.30, 0.20, 0.70, 0.78]);
+        assert!(s.pointer_over(0.45, 0.45));
         assert!(s.close_modal());
         assert!(s.modal.is_none());
-        assert!(!s.pointer_over(450.0, 450.0));
+        assert!(!s.pointer_over(0.45, 0.45));
     }
 }

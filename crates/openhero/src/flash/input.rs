@@ -312,9 +312,11 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_save_menu = save_menu
-        .as_deref()
-        .is_some_and(|s| s.pointer_over(x as f32, y as f32));
+    let in_save_menu = save_menu.as_deref().is_some_and(|s| {
+        let nx = x as f32 / o.size.0.max(1) as f32;
+        let ny = y as f32 / o.size.1.max(1) as f32;
+        s.pointer_over(nx, ny)
+    });
     let in_dock = in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_save_menu;
     if in_dock && !o.held {
         if o.cursor.take().is_some() {
