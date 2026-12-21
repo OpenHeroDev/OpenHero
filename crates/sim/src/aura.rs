@@ -1510,6 +1510,7 @@ impl World {
             damage_type: t.damage_type,
             can_crit: t.can_crit,
             lifesteal,
+            threat_multiplier: 100,
         };
         // `tick_periodics`, which runs next this step, applies it with every
         // multiplier, as it does the ability-borne ones.

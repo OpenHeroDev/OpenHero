@@ -468,6 +468,7 @@ mod tests {
             damage_type: DamageType::Elemental,
             can_crit: true,
             lifesteal: 0,
+            threat_multiplier: 100,
         });
         w.flights.push(Flight {
             at: 500,

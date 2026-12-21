@@ -13,8 +13,19 @@ use swtor_prep::combat::Ms;
 
 /// SWTOR leash distance from spawn in centimetres (4.0 world units = 40 m).
 pub const SWTOR_LEASH_CM: i32 = 4_000;
+/// Melee threat threshold boundary in centimetres (4.0 m: 110% inside, 130% beyond).
+pub const MELEE_THREAT_RANGE_CM: i32 = 400;
 /// First-response delay on a fresh pull so the NPC turns and draws before casting.
 pub const SWTOR_PULL_DELAY_MS: Ms = 750;
+
+/// Returns SWTOR's threat switch / taunt percentage (`110` within 4.0 m, `130` beyond).
+pub fn threat_switch_pct(dist2_cm: i64) -> i64 {
+    if dist2_cm <= i64::from(MELEE_THREAT_RANGE_CM).pow(2) {
+        110
+    } else {
+        130
+    }
+}
 
 /// Traversal style for an NPC patrol route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,12 +246,14 @@ impl Brain {
         }
     }
 
-    /// Raises `source` to 110% of the highest threat on the table (minimum
-    /// 100) and makes this unit attack it until `until`.
-    pub fn taunt(&mut self, source: EntityId, until: Ms) {
+    /// Raises `source` to 110% (melee <= 4.0 m) or 130% (ranged > 4.0 m) of
+    /// the highest threat on the table (minimum 100) and forces this unit
+    /// to attack it until `until`.
+    pub fn taunt_at(&mut self, source: EntityId, until: Ms, dist2_cm: i64) {
         self.forced = Some((source, until));
         let top = self.threat.iter().map(|(_, t)| *t).max().unwrap_or(0);
-        let target_threat = (top * 110 / 100).max(100);
+        let pct = threat_switch_pct(dist2_cm);
+        let target_threat = (top * pct / 100).max(100);
         if let Some(entry) = self.threat.iter_mut().find(|(id, _)| *id == source) {
             entry.1 = entry.1.max(target_threat);
         } else {
@@ -248,12 +261,19 @@ impl Brain {
         }
     }
 
+    /// Raises `source` to 110% of the highest threat on the table (minimum
+    /// 100) and makes this unit attack it until `until`.
+    pub fn taunt(&mut self, source: EntityId, until: Ms) {
+        self.taunt_at(source, until, 0);
+    }
+
     /// Returns the highest-threat living, leashed target if it beats `current`
-    /// by SWTOR's `110%` aggro switch threshold.
-    pub fn highest_threat_target(
+    /// by the caller-supplied distance-aware switch percentage (`110` or `130`).
+    pub fn highest_threat_target_at(
         &self,
         current: Option<EntityId>,
         valid: impl Fn(EntityId) -> bool,
+        switch_pct: impl Fn(EntityId) -> i64,
     ) -> Option<EntityId> {
         let cur_threat = current
             .and_then(|c| self.threat.iter().find(|(id, _)| *id == c).map(|(_, t)| *t))
@@ -271,11 +291,21 @@ impl Brain {
         if let Some(cur) = current
             && valid(cur)
             && top_id != cur
-            && top_t * 100 < cur_threat * 110
+            && top_t * 100 < cur_threat * switch_pct(top_id)
         {
             return Some(cur);
         }
         Some(top_id)
+    }
+
+    /// Returns the highest-threat living, leashed target if it beats `current`
+    /// by SWTOR's `110%` aggro switch threshold.
+    pub fn highest_threat_target(
+        &self,
+        current: Option<EntityId>,
+        valid: impl Fn(EntityId) -> bool,
+    ) -> Option<EntityId> {
+        self.highest_threat_target_at(current, valid, |_| 110)
     }
 }
 
@@ -434,11 +464,13 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         .filter(|&(by, until)| now < until && is_valid_foe(by))
         .map(|(by, _)| by);
     let keep = forced.or_else(|| {
-        w.units[idx]
-            .brain
-            .as_ref()
-            .and_then(|b| b.highest_threat_target(current_target, is_valid_foe))
-            .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
+        w.units[idx].brain.as_ref().and_then(|b| {
+            b.highest_threat_target_at(current_target, is_valid_foe, |tid| {
+                w.unit(tid)
+                    .map_or(110, |u| threat_switch_pct(dist2(position, u.position)))
+            })
+        })
+        .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
     });
     // A switch from one living foe to another is the threat table's (or a
     // taunt's) doing: it is reported with both foes' threat.

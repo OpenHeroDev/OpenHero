@@ -240,6 +240,8 @@ pub struct PeriodicInstance {
     /// The share of the damage a tick deals that the caster heals for, per
     /// mille, with its lifesteal bonuses worked out when it was set.
     pub lifesteal: i32,
+    /// Threat multiplier in percent (`100` = 1.0x) from the source ability.
+    pub threat_multiplier: i32,
 }
 
 /// Persistent ground hazard or healing area spawned by `TargetRule::PersistentGround`.
@@ -904,6 +906,9 @@ pub struct Unit {
     /// (`AbilityDef::charges`): the ability's index, the charges, and when
     /// the next comes back (0: not recharging).
     pub charges: Vec<(u32, u32, Ms)>,
+    /// Active taunt on this unit (applies to both AI and PvP players):
+    /// `(taunter, until)`.
+    pub taunted_by: Option<(EntityId, Ms)>,
 }
 
 impl Unit {
@@ -971,6 +976,7 @@ impl Unit {
             companion: None,
             master: None,
             charges: vec![],
+            taunted_by: None,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -2008,6 +2014,7 @@ impl World {
                     damage_type: zone.damage_type,
                     can_crit: zone.can_crit,
                     lifesteal: 0,
+                    threat_multiplier: 100,
                 });
             }
         }
@@ -2078,6 +2085,13 @@ impl World {
             shielded,
         } = resolve::resolve(strike, &attacker, &target, &mut self.rng)
         {
+            let taunted = self.unit(inst.source).and_then(|u| u.taunted_by);
+            let amount = match taunted {
+                Some((on, until)) if self.now < until && on != inst.target => {
+                    amount * (100 - TAUNT_DAMAGE_CUT) / 100
+                }
+                _ => amount,
+            };
             let amount =
                 self.aura_scaled_damage(inst.source, inst.target, amount, inst.attack, inst.damage_type);
             let amount = self.deflect(
@@ -2123,7 +2137,12 @@ impl World {
                 shielded,
                 absorbed,
             });
-            self.record_damage_threat(inst.source, inst.target, amount, 100);
+            self.record_damage_threat(
+                inst.source,
+                inst.target,
+                amount,
+                inst.threat_multiplier,
+            );
             self.leech(inst.source, inst.ability, amount, inst.lifesteal);
             if died {
                 self.falls(inst.target, inst.source);
@@ -2210,6 +2229,34 @@ impl World {
         i64::from(1_000 + self.aura_stat(by, aura::Stat::Threat)).max(0)
     }
 
+    fn apply_threat_change(&mut self, by: EntityId, target: Option<EntityId>, tc: ThreatChange) {
+        let apply_to = |brain: &mut ai::Brain| {
+            if let Some(entry) = brain.threat.iter_mut().find(|(id, _)| *id == by) {
+                entry.1 = (entry.1 * i64::from(1_000 + tc.share) / 1_000 + tc.flat).max(0);
+            } else if tc.flat > 0 {
+                brain.threat.push((by, tc.flat));
+            }
+        };
+        if let Some(t) = target
+            && t != by
+            && self.unit(t).is_some_and(|u| u.brain.is_some())
+        {
+            if let Some(u) = self.unit_mut(t)
+                && let Some(brain) = &mut u.brain
+            {
+                apply_to(brain);
+            }
+        } else {
+            for u in &mut self.units {
+                if u.alive()
+                    && let Some(brain) = &mut u.brain
+                {
+                    apply_to(brain);
+                }
+            }
+        }
+    }
+
     fn record_damage_threat(&mut self, by: EntityId, on: EntityId, amount: Centi, mult_pct: i32) {
         let aura = self.threat_per_mille(by);
         let threat = amount.max(0) * i64::from(mult_pct.max(0)) / 100 * aura / 1_000;
@@ -2228,8 +2275,8 @@ impl World {
         {
             brain.add_threat(by, threat);
         }
-        // Past the current target's threat but short of 110%: the enemy
-        // stays on its target, and the log says so.
+        // Past the current target's threat but short of 110% (melee) or 130% (ranged):
+        // the enemy stays on its target, and the log says so.
         let held = self.unit(on).and_then(|u| {
             let (b, current) = (u.brain.as_ref()?, u.target?);
             let of = |who: EntityId| {
@@ -2239,7 +2286,10 @@ impl World {
                     .map_or(0, |(_, t)| *t)
             };
             let (mine, theirs) = (of(by), of(current));
-            (current != by && mine > theirs && mine * 100 < theirs * 110)
+            let pct = self
+                .unit(by)
+                .map_or(110, |a| ai::threat_switch_pct(dist2(u.position, a.position)));
+            (current != by && mine > theirs && mine * 100 < theirs * pct)
                 .then_some((current, theirs, mine))
         });
         if let Some((current, held_threat, by_threat)) = held {
@@ -3578,6 +3628,12 @@ impl World {
                     return;
                 }
             };
+        let now = self.now;
+        let taunted = self.unit(by).and_then(|u| u.taunted_by);
+        let amount = match taunted {
+            Some((on, until)) if now < until && on != t => amount * (100 - TAUNT_DAMAGE_CUT) / 100,
+            _ => amount,
+        };
         let scaled = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
         let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
         let (amount, absorbed) = self.soak(t, scaled, def.attack);
@@ -3626,7 +3682,9 @@ impl World {
             }
             _ => self.units[idx].damage_of(def),
         };
-        let forced = self.units[idx].brain.as_ref().and_then(|b| b.forced);
+        let forced = self.units[idx]
+            .taunted_by
+            .or_else(|| self.units[idx].brain.as_ref().and_then(|b| b.forced));
         Some((forced, amount))
     }
 
@@ -3835,10 +3893,14 @@ impl World {
                     damage_type: def.damage_type,
                     can_crit: def.can_crit,
                     lifesteal: 0,
+                    threat_multiplier: self.threat_multiplier_of(by, def),
                 });
             }
             self.apply_target_auras(by, t, def);
             return;
+        }
+        if let Some(tc) = def.threat_change {
+            self.apply_threat_change(by, (t != by).then_some(t), tc);
         }
         // A self-only ability that strikes nothing (a guard, a buff) leaves
         // its target alone.
@@ -3860,15 +3922,20 @@ impl World {
         // Taunt forces the target onto the caster and raises threat to top.
         if def.taunt {
             let now = self.now;
+            let hold = if def.taunt_ms > 0 {
+                def.taunt_ms
+            } else {
+                TAUNT_MS
+            };
+            let d2 = match (self.unit(by), self.unit(t)) {
+                (Some(a), Some(b)) => dist2(a.position, b.position),
+                _ => 0,
+            };
             if let Some(tu) = self.unit_mut(t) {
-                tu.target = Some(by);
+                tu.taunted_by = Some((by, now + hold));
                 if let Some(brain) = &mut tu.brain {
-                    let hold = if def.taunt_ms > 0 {
-                        def.taunt_ms
-                    } else {
-                        TAUNT_MS
-                    };
-                    brain.taunt(by, now + hold);
+                    tu.target = Some(by);
+                    brain.taunt_at(by, now + hold, d2);
                 }
             }
             self.events.push(Event::Taunted {
@@ -4077,6 +4144,7 @@ impl World {
                 damage_type: def.damage_type,
                 can_crit: def.can_crit,
                 lifesteal,
+                threat_multiplier: self.threat_multiplier_of(by, def),
             });
         }
         if !died {
@@ -4999,6 +5067,7 @@ mod m1_tests {
                 damage_type: DamageType::Internal,
                 can_crit: true,
                 lifesteal: 0,
+                threat_multiplier: 100,
             });
             w.periodics.push(PeriodicInstance {
                 ability: instant_hit,
@@ -5013,6 +5082,7 @@ mod m1_tests {
                 damage_type: DamageType::Internal,
                 can_crit: false,
                 lifesteal: 0,
+                threat_multiplier: 100,
             });
             // Pre-populate unit hp slightly below max so HoTs actually heal and trigger `record_heal_threat`.
             w.units[(i * 2) as usize].hp = 9_000_000;

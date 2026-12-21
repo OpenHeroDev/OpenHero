@@ -1961,3 +1961,135 @@ fn secondary_stacks_gate_spend_and_build() {
     use_(&mut w, "t.spend");
     assert_eq!(w.unit(ME).unwrap().stacks[idx].count, 2);
 }
+
+#[test]
+fn threat_110_melee_130_ranged_switch() {
+    let (tank, ranged, melee) = (EntityId(1), EntityId(2), EntityId(3));
+    let mut b = ai::Brain::new([0, 0, 0], vec![], 200);
+    b.add_threat(tank, 1_000);
+    b.add_threat(ranged, 1_200);
+    // Beyond 4.0 m (> 400 cm): 120% does not pull off tank (needs 130%).
+    let far_sq = 600i64 * 600;
+    assert_eq!(
+        b.highest_threat_target_at(Some(tank), |_| true, |_| ai::threat_switch_pct(far_sq)),
+        Some(tank)
+    );
+    b.add_threat(ranged, 100);
+    assert_eq!(
+        b.highest_threat_target_at(Some(tank), |_| true, |_| ai::threat_switch_pct(far_sq)),
+        Some(ranged)
+    );
+    // Taunt at range sets threat to 130% of top (1_300 * 130 / 100 = 1_690).
+    b.taunt_at(melee, 6_000, far_sq);
+    let melee_threat = b.threat.iter().find(|(id, _)| *id == melee).unwrap().1;
+    assert_eq!(melee_threat, 1_690);
+}
+
+#[test]
+fn heal_threat_with_guard_reduction() {
+    let mut w = world();
+    w.units[0].stats = Stats::default();
+    let mut ally = Unit::new(EntityId(3), 10_000, [0, 0, 0], false);
+    ally.hp = 2_000;
+    w.units.push(ally);
+    w.units[1].brain = Some(ai::Brain::swtor([0, 300, 0], vec![], 400, 0, None));
+    w.units[1].target = Some(EntityId(3));
+
+    let mut heal = AbilityDef::instant(ability("t.heal"), 0, 3_000);
+    heal.target_rule = TargetRule::Friendly;
+    heal.heal = Some(Heal {
+        coefficient: 0.0,
+        standard_health: 20_000.0,
+        share: (0.1, 0.1),
+    });
+    w.abilities.push(heal);
+
+    let mut guard = aura::AuraDef::new(ability("t.guard"), aura::PERMANENT);
+    guard.stats.push((aura::Stat::Threat, -250));
+    w.apply_aura(EntityId(3), ME, &guard);
+
+    w.use_ability(ME, ability("t.heal"), Aim::Target(EntityId(3)))
+        .unwrap();
+    let healed = w
+        .events
+        .iter()
+        .find_map(|e| match *e {
+            Event::Healed { amount, .. } => Some(amount),
+            _ => None,
+        })
+        .unwrap();
+    let threat = w.units[1]
+        .brain
+        .as_ref()
+        .unwrap()
+        .threat
+        .iter()
+        .find(|(id, _)| *id == ME)
+        .map_or(0, |(_, t)| *t);
+    // Guard (-25% threat) reduces base heal threat (healed / 2) by 25%.
+    assert_eq!(threat, healed / 2 * 750 / 1_000);
+}
+
+#[test]
+fn taunt_damage_cut_pvp_and_dots() {
+    let mut w = world();
+    // PvP: player ME (brain: None) vs player FOE2 (brain: None) and bystander EntityId(3).
+    w.units[1].brain = None;
+    let mut bystander = Unit::new(EntityId(3), 100_000, [0, 200, 0], true);
+    bystander.stats = Stats::default();
+    w.units.push(bystander);
+
+    let mut taunt = AbilityDef::instant(ability("t.taunt"), 0, 3_000);
+    taunt.taunt = true;
+    taunt.taunt_ms = 6_000;
+    let mut dot = AbilityDef::instant(ability("t.pvp_dot"), 1_000, 3_000);
+    dot.attack = Attack::Force;
+    dot.damage_type = DamageType::Internal;
+    dot.can_crit = false;
+    dot.periodic = Some(PeriodicEffect {
+        tick_amount: 1_000,
+        interval_ms: 500,
+        duration_ms: 1_500,
+        is_heal: false,
+    });
+    w.abilities.push(taunt);
+    w.abilities.push(dot);
+
+    // FOE taunts ME, then ME hits bystander with a direct hit + DoT.
+    w.use_ability(FOE, ability("t.taunt"), Aim::Target(ME))
+        .unwrap();
+    let before = w.unit(EntityId(3)).unwrap().hp;
+    w.use_ability(ME, ability("t.pvp_dot"), Aim::Target(EntityId(3)))
+        .unwrap();
+    let after_hit = w.unit(EntityId(3)).unwrap().hp;
+    assert_eq!(before - after_hit, 700, "direct hit cut by 30% on PvP taunted player");
+    run(&mut w, 500);
+    let after_dot = w.unit(EntityId(3)).unwrap().hp;
+    assert_eq!(after_hit - after_dot, 700, "DoT tick cut by 30% while taunted");
+}
+
+#[test]
+fn threat_drop_reduces_and_wipes_threat() {
+    let mut w = world();
+    let mut b = ai::Brain::swtor([0, 300, 0], vec![], 400, 0, None);
+    b.add_threat(ME, 1_000);
+    w.units[1].brain = Some(b);
+
+    let mut drop = AbilityDef::instant(ability("t.drop"), 0, 0);
+    drop.target_rule = TargetRule::SelfOrNone;
+    drop.threat_change = Some(ThreatChange { flat: 0, share: -250 });
+    let mut wipe = AbilityDef::instant(ability("t.wipe"), 0, 0);
+    wipe.target_rule = TargetRule::SelfOrNone;
+    wipe.threat_change = Some(ThreatChange { flat: 0, share: -1_000 });
+    w.abilities.push(drop);
+    w.abilities.push(wipe);
+
+    use_(&mut w, "t.drop");
+    let t1 = w.units[1].brain.as_ref().unwrap().threat[0].1;
+    assert_eq!(t1, 750);
+
+    run(&mut w, 2_000);
+    use_(&mut w, "t.wipe");
+    let t2 = w.units[1].brain.as_ref().unwrap().threat[0].1;
+    assert_eq!(t2, 0);
+}
