@@ -746,3 +746,42 @@ pub(crate) fn push_quick_travel_answers(
     }
     flash_hud::set_answers_batch(batch);
 }
+
+/// Builds the `getsForGUIGalaxyMapPOIData` flat array for `bwaui_galaxymap`
+/// (`[areaID, xPos, yPos, imageFile, flaFile, name, callout, travelCost, regionKey, regionName, lzCount, ...lzEntries]`).
+#[allow(dead_code)]
+pub(crate) fn build_galaxy_map_poi_data(
+    destinations: &[swtor_world::travel::GalaxyDestination],
+) -> Vec<flash_hud::Value> {
+    use flash_hud::Value;
+    let mut out = Vec::with_capacity(destinations.len() * 22);
+    for (idx, dest) in destinations.iter().enumerate() {
+        let area_num = dest.area_id.parse::<f64>().unwrap_or((idx + 1) as f64);
+        let x = ((idx % 5) as f64 - 2.0) * 160.0;
+        let y = ((idx / 5) as f64 - 1.0) * 120.0;
+        out.push(Value::Number(area_num));
+        out.push(Value::Number(x));
+        out.push(Value::Number(y));
+        out.push(Value::String(String::new()));
+        out.push(Value::String(String::new()));
+        out.push(Value::String(dest.name.clone()));
+        out.push(Value::String(dest.region.clone()));
+        out.push(Value::Number(0.0));
+        out.push(Value::String(dest.region.clone()));
+        out.push(Value::String(dest.region.clone()));
+        out.push(Value::Number(1.0)); // lzCount = 1
+        // ARGS_DATA_LZ = 11
+        out.push(Value::Number(area_num));
+        out.push(Value::Bool(true));
+        out.push(Value::String(format!("{} Spaceport", dest.name)));
+        out.push(Value::Number(0.0));
+        out.push(Value::Number(0.0));
+        out.push(Value::Number(1.0));
+        out.push(Value::String(dest.region.clone()));
+        out.push(Value::String(dest.faction.clone().unwrap_or_default()));
+        out.push(Value::Number(0.0));
+        out.push(Value::String(format!("Level {}-{}", dest.min_level, dest.max_level)));
+        out.push(Value::Number(f64::from(dest.min_level)));
+    }
+    out
+}

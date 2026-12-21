@@ -113,6 +113,210 @@ impl TravelState {
     }
 }
 
+/// One reachable planetary destination for the player ship's Galaxy Map console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalaxyDestination {
+    pub area_id: String,
+    pub name: String,
+    pub faction: Option<String>,
+    pub region: String,
+    pub skyscene_room: String,
+    pub min_level: u8,
+    pub max_level: u8,
+}
+
+fn is_excluded_from_galaxy_map(name_lower: &str) -> bool {
+    const EXCLUDED_KEYWORDS: [&str; 28] = [
+        "defender",
+        "fury",
+        "x-70",
+        "d5-mantis",
+        "xs freighter",
+        "bt-7",
+        "apartment",
+        "sky palace",
+        "homestead",
+        "retreat",
+        "mobile base",
+        "hideout",
+        "noble estate",
+        "penthouse",
+        "safehouse",
+        "villa",
+        "farmstead",
+        "warzone",
+        "huttball",
+        "voidstar",
+        "novare coast",
+        "ancient hypergates",
+        "civil war",
+        "proving grounds",
+        "escort",
+        "ambush",
+        "sweep",
+        "galaxy map",
+    ];
+    if EXCLUDED_KEYWORDS.iter().any(|kw| name_lower.contains(kw)) {
+        return true;
+    }
+    // Exclude operations, flashpoints, and story-only instanced chapters.
+    const NON_PLANET_AREAS: [&str; 26] = [
+        "eternity vault",
+        "karagga",
+        "explosive conflict",
+        "terror from beyond",
+        "scum and villainy",
+        "dread fortress",
+        "dread palace",
+        "ravagers",
+        "temple of sacrifice",
+        "gods from the machine",
+        "nature of progress",
+        "r-4 anomaly",
+        "children of nul",
+        "black talon",
+        "esseles",
+        "hammer station",
+        "athiss",
+        "mandalorian raiders",
+        "cademimu",
+        "colicoid",
+        "red reaper",
+        "taral v",
+        "maelstrom prison",
+        "boarding party",
+        "foundry",
+        "directive 7",
+    ];
+    NON_PLANET_AREAS.iter().any(|kw| name_lower.contains(kw))
+}
+
+fn infer_galaxy_metadata(name: &str) -> (&'static str, &'static str, u8, u8) {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("korriban") {
+        ("Seat of the Empire", "skyscene_korriban", 1, 10)
+    } else if lower.contains("hutta") {
+        ("Hutt Space", "skyscene_hutta", 1, 10)
+    } else if lower.contains("tython") {
+        ("Deep Core", "skyscene_tython", 1, 10)
+    } else if lower.contains("ord mantell") {
+        ("Core Worlds", "skyscene_ord_mantell", 1, 10)
+    } else if lower.contains("coruscant") {
+        ("Core Worlds", "skyscene_coruscant", 10, 16)
+    } else if lower.contains("dromund kaas") {
+        ("Seat of the Empire", "skyscene_dromund_kaas", 10, 16)
+    } else if lower.contains("fleet") {
+        ("Galactic Core", "skyscene", 10, 80)
+    } else if lower.contains("balmorra") {
+        ("Core Worlds", "skyscene_balmorra", 16, 20)
+    } else if lower.contains("taris") {
+        ("Outer Rim", "skyscene_taris", 16, 20)
+    } else if lower.contains("nar shaddaa") {
+        ("Hutt Space", "skyscene_nar_shaddaa", 20, 24)
+    } else if lower.contains("tatooine") {
+        ("Outer Rim", "skyscene_tatooine", 24, 28)
+    } else if lower.contains("alderaan") {
+        ("Core Worlds", "skyscene_alderaan", 28, 32)
+    } else if lower.contains("quesh") {
+        ("Hutt Space", "skyscene_quesh", 36, 37)
+    } else if lower.contains("hoth") {
+        ("Outer Rim", "skyscene_hoth", 37, 41)
+    } else if lower.contains("belsavis") {
+        ("Outer Rim", "skyscene_belsavis", 41, 44)
+    } else if lower.contains("voss") {
+        ("Outer Rim", "skyscene_voss", 44, 47)
+    } else if lower.contains("corellia") {
+        ("Core Worlds", "skyscene_corellia", 47, 50)
+    } else if lower.contains("ilum") {
+        ("Unknown Regions", "skyscene_ilum", 50, 50)
+    } else if lower.contains("makeb") {
+        ("Hutt Space", "skyscene_makeb", 50, 55)
+    } else if lower.contains("oricon") {
+        ("Outer Rim", "skyscene_oricon", 55, 55)
+    } else if lower.contains("rishi") || lower.contains("yavin") {
+        ("Outer Rim", "skyscene_rishi", 55, 60)
+    } else if lower.contains("odessen") || lower.contains("zakuul") {
+        ("Wild Space", "skyscene_odessen", 60, 70)
+    } else if lower.contains("ossus") || lower.contains("onderon") || lower.contains("mek-sha") {
+        ("Outer Rim", "skyscene_onderon", 70, 75)
+    } else {
+        ("Outer Rim", "skyscene", 1, 80)
+    }
+}
+
+/// Filters `areas` (from `data/areas.txt` / `mapAreasDataProto`) to reachable
+/// planetary spaceports, fleets, and orbital stations for the player's faction.
+pub fn galaxy_destinations_from_areas(
+    areas: &[crate::arealist::Area],
+    republic: Option<bool>,
+) -> Vec<GalaxyDestination> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for area in areas {
+        if area.id.is_empty() || !seen.insert(area.id.clone()) {
+            continue;
+        }
+        let raw_name = if area.name.trim().is_empty() {
+            area.id.as_str()
+        } else {
+            area.name.trim()
+        };
+        let lower = raw_name.to_ascii_lowercase();
+        if is_excluded_from_galaxy_map(&lower) {
+            continue;
+        }
+        let faction = if lower.starts_with("(republic)") {
+            Some("republic".to_string())
+        } else if lower.starts_with("(empire)") {
+            Some("empire".to_string())
+        } else {
+            None
+        };
+        if let (Some(is_rep), Some(fac)) = (republic, faction.as_deref()) {
+            if (is_rep && fac == "empire") || (!is_rep && fac == "republic") {
+                continue;
+            }
+        }
+        let clean_name = raw_name
+            .trim_start_matches("(Republic)")
+            .trim_start_matches("(Empire)")
+            .trim()
+            .to_string();
+        let (region, skyscene_room, min_level, max_level) = infer_galaxy_metadata(&clean_name);
+        out.push(GalaxyDestination {
+            area_id: area.id.clone(),
+            name: clean_name,
+            faction,
+            region: region.to_string(),
+            skyscene_room: skyscene_room.to_string(),
+            min_level,
+            max_level,
+        });
+    }
+    out
+}
+
+/// Updates `docked_area` and `docked_path` in `saves/<char_id>/travel.txt`,
+/// preserving discovered bind points, cooldowns, and taxi records.
+pub fn set_docked_destination(
+    settings_dir: &Path,
+    char_id: &str,
+    area_id: &str,
+    path: Option<&str>,
+) -> std::io::Result<TravelState> {
+    let mut state = load_travel_state(settings_dir, char_id);
+    state.docked_area = Some(area_id.to_string());
+    state.docked_path = path.map(str::to_string);
+    save_travel_state(settings_dir, char_id, &state)?;
+    Ok(state)
+}
+
+/// Reads the ship's currently docked `(area_id, path)` from `travel.txt`.
+pub fn docked_destination(settings_dir: &Path, char_id: &str) -> Option<(String, Option<String>)> {
+    let state = load_travel_state(settings_dir, char_id);
+    state.docked_area.map(|area| (area, state.docked_path))
+}
+
 /// Returns `true` when `note` represents a Quick Travel bind terminal.
 pub fn is_bind_point_note(note: &AreaNote) -> bool {
     let icon = note.icon.to_ascii_lowercase();
@@ -405,6 +609,53 @@ mod tests {
         assert_eq!(loaded, state);
         let taxis = crate::save::load_discovered_taxis(&dir, "char_1").unwrap();
         assert_eq!(taxis, vec!["tax.location.tython.jeditemple"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_galaxy_destinations_and_persists_docked_planet() {
+        let areas = vec![
+            crate::arealist::Area {
+                id: "4611686019869492753".into(),
+                name: "(Republic) Tython".into(),
+            },
+            crate::arealist::Area {
+                id: "4611686022825732973".into(),
+                name: "(Empire) Korriban".into(),
+            },
+            crate::arealist::Area {
+                id: "4611686018427650020".into(),
+                name: "Tatooine".into(),
+            },
+            crate::arealist::Area {
+                id: "4611686051284476033".into(),
+                name: "(Republic) Defender (Jedi Knight)".into(),
+            },
+            crate::arealist::Area {
+                id: "4611686073553282778".into(),
+                name: "Huttball".into(),
+            },
+        ];
+        let rep = galaxy_destinations_from_areas(&areas, Some(true));
+        assert_eq!(rep.len(), 2);
+        assert_eq!(rep[0].name, "Tython");
+        assert_eq!(rep[0].skyscene_room, "skyscene_tython");
+        assert_eq!(rep[1].name, "Tatooine");
+
+        let dir = std::env::temp_dir().join(format!(
+            "openhero_docked_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        set_docked_destination(&dir, "char_2", "4611686018427650020", Some("arrival_republic"))
+            .unwrap();
+        assert_eq!(
+            docked_destination(&dir, "char_2"),
+            Some((
+                "4611686018427650020".to_string(),
+                Some("arrival_republic".to_string())
+            ))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
