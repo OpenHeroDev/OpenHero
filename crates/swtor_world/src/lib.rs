@@ -67,4 +67,5 @@ pub mod talk;
 pub mod taxi;
 pub mod terrain;
 pub mod ui;
+pub mod wardrobe;
 pub mod water;

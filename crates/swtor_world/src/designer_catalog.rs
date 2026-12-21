@@ -954,7 +954,7 @@ fn extract_npc_equipment(fields: &Fields) -> Vec<NpcEquipmentEntry> {
     out
 }
 
-fn discover_sources(install: &Install) -> (Vec<u64>, Vec<u64>) {
+pub(crate) fn discover_sources(install: &Install) -> (Vec<u64>, Vec<u64>) {
     let mut pinf = None;
     let mut pbck = None;
     for path in [
