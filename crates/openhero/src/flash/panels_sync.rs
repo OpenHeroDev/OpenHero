@@ -1494,6 +1494,9 @@ pub(super) fn sync_panels(
             .last_char_sheet_key
             .as_ref()
             .is_none_or(|k| k.0 != level);
+        if level_changed {
+            inventory.dirty = true;
+        }
         // What the player wears sets their combat numbers: every worn
         // item's stats through the game's curves, with the combat tables;
         // the armour alone without them.
@@ -1626,15 +1629,13 @@ pub(super) fn sync_panels(
                 overlay
                     .thread
                     .set_variable(super::char_stats::field_home(&field), &field, value);
-                if field != "maxHealth" {
-                    let mut name = String::from("onChangedPlayer");
-                    let mut chars = field.chars();
-                    if let Some(first) = chars.next() {
-                        name.extend(first.to_uppercase());
-                        name.push_str(chars.as_str());
-                    }
-                    overlay.thread.invoke(&name, Vec::new());
+                let mut name = String::from("onChangedPlayer");
+                let mut chars = field.chars();
+                if let Some(first) = chars.next() {
+                    name.extend(first.to_uppercase());
+                    name.push_str(chars.as_str());
                 }
+                overlay.thread.invoke(&name, Vec::new());
             }
             if overlay.last_char_sheet != char_sheet {
                 overlay.thread.set_char_sheet(char_sheet.clone());

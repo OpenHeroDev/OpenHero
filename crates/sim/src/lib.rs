@@ -30,6 +30,7 @@ pub mod consumables;
 pub mod defeat;
 pub mod demo;
 pub mod pop;
+pub mod progression;
 pub mod quests;
 pub mod reaction;
 pub mod resolve;
@@ -1321,6 +1322,11 @@ pub enum Event {
         radius_cm: i32,
         until: Ms,
     },
+    /// A unit gained a level: stats were recalculated and HP/resource restored.
+    LevelUp {
+        who: EntityId,
+        level: u8,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2330,6 +2336,23 @@ impl World {
                 u.position = [0, 0, 0];
             }
         }
+    }
+
+    /// Recalculates `who`'s stats for `new_level`, restores HP and class
+    /// resource to 100%, and emits [`Event::LevelUp`].
+    pub fn level_up_unit(
+        &mut self,
+        who: EntityId,
+        new_level: u8,
+        ratings: &swtor_prep::stats::Ratings,
+        curves: &swtor_prep::stats::Curves,
+    ) -> bool {
+        let Some(u) = self.unit_mut(who) else {
+            return false;
+        };
+        let ev = progression::recalculate_stats_and_restore(u, new_level, ratings, curves);
+        self.events.push(ev);
+        true
     }
 
     fn apply_threat_change(&mut self, by: EntityId, target: Option<EntityId>, tc: ThreatChange) {

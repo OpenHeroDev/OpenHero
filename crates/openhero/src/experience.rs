@@ -6,9 +6,37 @@
 //! the level curve and kill amounts are the server's and are estimated
 //! from that table ([`swtor_world::quest_rewards::RewardTables`]).
 
+use std::sync::Mutex;
+
 use bevy::prelude::*;
 
 use crate::{Game, PLAYER, QuestIndex};
+
+/// Emitted whenever [`grant`] increments `g.player_level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LevelUp {
+    pub level: u8,
+}
+
+static PENDING_LEVEL_UPS: Mutex<Vec<LevelUp>> = Mutex::new(Vec::new());
+
+/// Drains all queued [`LevelUp`] events since the last call.
+pub(crate) fn drain_level_ups() -> Vec<LevelUp> {
+    PENDING_LEVEL_UPS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// Level-up `.fxspec` candidates tried in order on the player entity.
+const LEVEL_UP_FX_CANDIDATES: [&str; 3] = [
+    "player/level_up",
+    "character/level_up",
+    "level_up",
+];
+
+/// Interface sound cue played when the player gains a level.
+const LEVEL_UP_SOUND: &str = "Play_gui_interface_next_level_unlock_shimmer";
 
 /// Maximum distance in metres for group members to share kill XP (estimate).
 pub(crate) const GROUP_XP_RANGE_M: f32 = 50.0;
@@ -55,17 +83,30 @@ pub(crate) fn accumulate_rested_xp(
 }
 
 /// Adds `amount` experience, levelling up as often as the bar fills (up to
-/// the cap), with a line in the game log for each.
+/// the cap), with a line in the game log and a [`LevelUp`] event for each.
 pub(crate) fn grant(
     g: &mut Game,
     tables: &swtor_world::quest_rewards::RewardTables,
     amount: u32,
     why: &str,
 ) {
+    let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
+    grant_with_needs(g, amount, why, max, |lvl| {
+        tables.level_needs(i64::from(lvl))
+    });
+}
+
+pub(crate) fn grant_with_needs(
+    g: &mut Game,
+    amount: u32,
+    why: &str,
+    max: u8,
+    mut level_needs: impl FnMut(u8) -> u32,
+) {
     if amount == 0 {
         return;
     }
-    let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
+    let max = max.max(1);
     if g.player_level >= max {
         return;
     }
@@ -74,14 +115,26 @@ pub(crate) fn grant(
     info!("{line}");
     g.log.push(line);
     loop {
-        let needed = tables.level_needs(i64::from(g.player_level));
+        let needed = level_needs(g.player_level);
         g.player_xp_needed = needed;
         if needed == 0 || g.player_xp < needed {
             break;
         }
         g.player_xp -= needed;
         g.player_level = g.player_level.saturating_add(1);
-        let line = format!("experience: reached level {}", g.player_level);
+        let new_level = g.player_level;
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.level = new_level;
+            sim::progression::restore_unit_full(me);
+        }
+        g.world.events.push(sim::Event::LevelUp {
+            who: PLAYER,
+            level: new_level,
+        });
+        if let Ok(mut pending) = PENDING_LEVEL_UPS.lock() {
+            pending.push(LevelUp { level: new_level });
+        }
+        let line = format!("experience: reached level {new_level}");
         info!("{line}");
         g.log.push(line);
         if g.player_level >= max {
@@ -135,13 +188,17 @@ pub(crate) fn grant_for_kill(g: &mut Game, index: &mut QuestIndex, who: play::En
 }
 
 /// Reads the played character's level and experience from their file as
-/// they start (and again when another character is picked), and keeps
-/// the bar's size in step with the level.
+/// they start (and again when another character is picked), triggers level-up
+/// visual/audio cues when [`LevelUp`] events arrive, and keeps the bar's size
+/// in step with the level.
 pub(crate) fn load_toon_progress(
+    mut commands: Commands,
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     time: Res<Time>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
     mut level_of: Local<u8>,
+    mut level_up_fx: Local<Option<Option<swtor_world::fx::ResolvedFx>>>,
 ) {
     let toon = crate::story::current_toon();
     if toon.is_some() && game.progress_toon != toon {
@@ -160,6 +217,21 @@ pub(crate) fn load_toon_progress(
         g.progress_toon = toon;
         info!("experience: character {id} is level {level} with {xp} experience");
         *level_of = 0;
+        let _ = drain_level_ups();
+    }
+    let level_ups = drain_level_ups();
+    if !level_ups.is_empty() {
+        crate::ui_sound::request(LEVEL_UP_SOUND);
+        if let Some(install) = shared_install.as_deref() {
+            let resolved = level_up_fx.get_or_insert_with(|| {
+                LEVEL_UP_FX_CANDIDATES
+                    .iter()
+                    .find_map(|fx| swtor_world::fx::resolve(&install.0, fx, false))
+            });
+            if let Some(fx) = resolved.as_ref() {
+                viewer_bodies::fx::spawn_actor_fx(&mut commands, fx.clone(), PLAYER);
+            }
+        }
     }
     let is_resting = game.player_is_resting;
     let needed = game.player_xp_needed;
@@ -204,5 +276,40 @@ mod tests {
         assert_eq!(reserve, 500);
         accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, true); // capped at 1000
         assert_eq!(reserve, 1_000);
+    }
+
+    #[test]
+    fn grant_emits_level_up_event_and_restores_hp_and_resource() {
+        let _ = drain_level_ups();
+        let mut g = crate::new_game(false);
+        g.player_level = 1;
+        g.player_xp = 0;
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.max_hp = 10_000;
+            me.hp = 2_000;
+            me.resource = swtor_prep::combat::Pool::new(1_500, 10_000, 500, 0);
+        } else {
+            let mut player = sim::Unit::new(PLAYER, 10_000, [0, 0, 0], false);
+            player.hp = 2_000;
+            player.resource = swtor_prep::combat::Pool::new(1_500, 10_000, 500, 0);
+            g.world.units.push(player);
+        }
+
+        grant_with_needs(&mut g, 250, "quest", 80, |lvl| u32::from(lvl) * 100);
+
+        // 100 needed for level 1->2, leaving 150 XP; 200 needed for 2->3.
+        assert_eq!(g.player_level, 2);
+        assert_eq!(g.player_xp, 150);
+        assert_eq!(g.player_xp_needed, 200);
+        assert!(
+            g.world
+                .events
+                .contains(&sim::Event::LevelUp { who: PLAYER, level: 2 })
+        );
+        assert_eq!(drain_level_ups(), vec![LevelUp { level: 2 }]);
+        let updated = g.world.unit(PLAYER).expect("player unit");
+        assert_eq!(updated.level, 2);
+        assert_eq!(updated.hp, updated.max_hp);
+        assert_eq!(updated.resource.current, updated.resource.max);
     }
 }
