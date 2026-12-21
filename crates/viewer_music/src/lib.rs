@@ -104,6 +104,10 @@ pub struct MusicPlayer {
     pub combat_exit_timer: f32,
     /// Last observed player combat state for edge detection.
     pub prev_in_combat: bool,
+    /// Signature of the music bank for which combat music search failed, so
+    /// we do not repeat the search every frame until the fight ends or the
+    /// music bank changes.
+    combat_search_failed: Option<(Option<usize>, Option<String>)>,
     pub cache: std::collections::HashMap<u32, Handle<AudioSource>>,
     cache_order: std::collections::VecDeque<u32>,
     pending_decode: Option<bevy::tasks::Task<PendingMusicResult>>,
@@ -125,6 +129,13 @@ impl MusicPlayer {
         self.cache_order.push_back(source_id);
     }
 
+    fn combat_search_signature(&self) -> (Option<usize>, Option<String>) {
+        (
+            self.bank.as_ref().map(|b| b.event_count()),
+            self.zone_label.clone(),
+        )
+    }
+
     /// Resolves and starts encounter combat music (crossfading from ambient
     /// zone music into `CombatIntro` or `CombatMain`). Returns `true` if a
     /// playable combat cue was resolved from `self.bank`.
@@ -133,13 +144,20 @@ impl MusicPlayer {
         spec: Option<&swtor_world::music::EncounterMusicSpec>,
         is_boss: bool,
     ) -> bool {
+        let sig = self.combat_search_signature();
+        if self.combat_search_failed.as_ref() == Some(&sig) {
+            return false;
+        }
         let Some(bank) = self.bank.as_ref() else {
+            self.combat_search_failed = Some(sig);
             return false;
         };
         let resolved = swtor_world::music::resolve_encounter_music(bank, spec, is_boss);
         if !resolved.has_combat_music() {
+            self.combat_search_failed = Some(sig);
             return false;
         }
+        self.combat_search_failed = None;
         let next_phase = if resolved.intro.is_some() {
             EncounterMusicPhase::CombatIntro
         } else {
@@ -179,6 +197,7 @@ impl MusicPlayer {
     /// Leaves encounter combat music immediately and resumes the ambient zone
     /// playlist via crossfade.
     pub fn exit_encounter_combat(&mut self) {
+        self.combat_search_failed = None;
         if self.encounter_phase == EncounterMusicPhase::Ambient && self.active_encounter.is_none() {
             return;
         }
@@ -416,9 +435,10 @@ pub fn step_music(
             .is_some_and(|u| u.alive());
         if player_in_combat {
             music.combat_exit_timer = 0.0;
-            if !music.prev_in_combat
+            if (!music.prev_in_combat
                 || music.encounter_phase == EncounterMusicPhase::Ambient
-                || music.encounter_phase == EncounterMusicPhase::CombatSuccess
+                || music.encounter_phase == EncounterMusicPhase::CombatSuccess)
+                && music.combat_search_failed.as_ref() != Some(&music.combat_search_signature())
             {
                 // Find the engaged foe's encounter spec and boss toughness if known.
                 let mut found_spec: Option<swtor_world::music::EncounterMusicSpec> = None;
@@ -439,15 +459,18 @@ pub fn step_music(
                 }
                 music.trigger_encounter_combat(found_spec.as_ref(), is_boss);
             }
-        } else if music.encounter_phase == EncounterMusicPhase::CombatIntro
-            || music.encounter_phase == EncounterMusicPhase::CombatMain
-        {
-            music.combat_exit_timer += dt;
-            if music.combat_exit_timer >= 1.5 {
-                if player_alive {
-                    music.trigger_encounter_victory();
-                } else {
-                    music.exit_encounter_combat();
+        } else {
+            music.combat_search_failed = None;
+            if music.encounter_phase == EncounterMusicPhase::CombatIntro
+                || music.encounter_phase == EncounterMusicPhase::CombatMain
+            {
+                music.combat_exit_timer += dt;
+                if music.combat_exit_timer >= 1.5 {
+                    if player_alive {
+                        music.trigger_encounter_victory();
+                    } else {
+                        music.exit_encounter_combat();
+                    }
                 }
             }
         }
@@ -773,5 +796,45 @@ mod tests {
         player.advance_encounter_track_on_finish();
         assert_eq!(player.encounter_phase, EncounterMusicPhase::Ambient);
         assert!(player.resume_zone);
+    }
+
+    fn empty_bank() -> MusicBank {
+        let mut bkhd = Vec::new();
+        bkhd.extend(62u32.to_le_bytes());
+        bkhd.extend(1u32.to_le_bytes());
+        let hirc = 0u32.to_le_bytes();
+        let mut file = Vec::new();
+        file.extend(chunk(b"BKHD", &bkhd));
+        file.extend(chunk(b"HIRC", &hirc));
+        MusicBank::from_bytes(&file).expect("parse empty bank")
+    }
+
+    #[test]
+    fn failed_combat_music_search_is_remembered_until_exit_or_bank_change() {
+        let mut player = MusicPlayer {
+            bank: Some(empty_bank()),
+            ..Default::default()
+        };
+
+        // First search fails and caches the failure for the current bank.
+        assert!(!player.trigger_encounter_combat(None, false));
+        assert!(player.combat_search_failed.is_some());
+
+        // Repeated searches with the same bank remain short-circuited.
+        assert!(!player.trigger_encounter_combat(None, true));
+        assert!(player.combat_search_failed.is_some());
+
+        // Leaving combat clears the cached failure.
+        player.exit_encounter_combat();
+        assert!(player.combat_search_failed.is_none());
+
+        // Re-failing and then swapping to a bank with combat cues clears the
+        // cached failure and resolves combat music.
+        assert!(!player.trigger_encounter_combat(None, false));
+        assert!(player.combat_search_failed.is_some());
+        player.bank = Some(synthetic_encounter_bank());
+        assert!(player.trigger_encounter_combat(None, false));
+        assert!(player.combat_search_failed.is_none());
+        assert_eq!(player.encounter_phase, EncounterMusicPhase::CombatMain);
     }
 }

@@ -1642,10 +1642,35 @@ pub struct LampShadowState {
     last_state: Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>,
     cached_room_lower: (Option<String>, Option<String>),
     cached_outdoor_rooms: std::collections::HashSet<String>,
+    cached_outdoor_rooms_built: bool,
     cached_reachable_rooms: std::collections::HashSet<String>,
     spot_lamps_scratch: std::collections::HashSet<Entity>,
     spot_candidates_scratch: Vec<SpotShadowCandidate>,
     last_lumens_scale: f32,
+}
+
+fn sync_cached_outdoor_rooms(
+    area_lighting: Option<&AreaLighting>,
+    area_changed: bool,
+    cached_outdoor_rooms: &mut std::collections::HashSet<String>,
+    cached_outdoor_rooms_built: &mut bool,
+) -> bool {
+    let Some(al) = area_lighting else {
+        cached_outdoor_rooms.clear();
+        *cached_outdoor_rooms_built = false;
+        return false;
+    };
+    if area_changed || !*cached_outdoor_rooms_built {
+        cached_outdoor_rooms.clear();
+        for z in &al.zones {
+            if z.zone.lighting.outdoor {
+                cached_outdoor_rooms.insert(z.zone.room.to_ascii_lowercase());
+            }
+        }
+        *cached_outdoor_rooms_built = true;
+        return true;
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1688,6 +1713,7 @@ pub fn shadow_near_lamps(
         last_state,
         cached_room_lower,
         cached_outdoor_rooms,
+        cached_outdoor_rooms_built,
         cached_reachable_rooms,
         spot_lamps_scratch,
         spot_candidates_scratch,
@@ -1718,18 +1744,14 @@ pub fn shadow_near_lamps(
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
     if area_lighting.is_none() {
         *last_state = None;
-        cached_outdoor_rooms.clear();
         cached_reachable_rooms.clear();
-    } else if area_changed || cached_outdoor_rooms.is_empty() {
-        cached_outdoor_rooms.clear();
-        if let Some(al) = area_lighting.as_deref() {
-            for z in &al.zones {
-                if z.zone.lighting.outdoor {
-                    cached_outdoor_rooms.insert(z.zone.room.to_ascii_lowercase());
-                }
-            }
-        }
     }
+    sync_cached_outdoor_rooms(
+        area_lighting.as_deref(),
+        area_changed,
+        cached_outdoor_rooms,
+        cached_outdoor_rooms_built,
+    );
     let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
         || last_state.is_none_or(
@@ -3773,5 +3795,50 @@ mod tests {
             0.0,
             "lamp 4 portal hops away should turn off when looking away from the doorway"
         );
+    }
+
+    #[test]
+    fn empty_outdoor_rooms_cache_is_not_rebuilt_every_frame() {
+        let indoor = make_test_lighting(false, false, 175.0);
+        let al = AreaLighting {
+            lighting: indoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![make_test_zone(
+                "indoor_a",
+                [-10.0, -5.0, -10.0],
+                [10.0, 10.0, 10.0],
+                indoor,
+            )],
+            portals: Default::default(),
+            portal_quads: Default::default(),
+            sky_anchors: Default::default(),
+        };
+        let mut cached = std::collections::HashSet::new();
+        let mut built = false;
+
+        // First frame builds the cache even though there are zero outdoor rooms.
+        assert!(sync_cached_outdoor_rooms(Some(&al), false, &mut cached, &mut built));
+        assert!(built);
+        assert!(cached.is_empty());
+
+        // Subsequent frames reuse the empty cache instead of rebuilding.
+        assert!(!sync_cached_outdoor_rooms(Some(&al), false, &mut cached, &mut built));
+        assert!(built);
+
+        // An area change forces a rebuild.
+        assert!(sync_cached_outdoor_rooms(Some(&al), true, &mut cached, &mut built));
+        assert!(built);
+
+        // Unloading the area clears the built flag so the next area rebuilds.
+        assert!(!sync_cached_outdoor_rooms(None, false, &mut cached, &mut built));
+        assert!(!built);
     }
 }

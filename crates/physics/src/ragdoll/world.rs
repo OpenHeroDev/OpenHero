@@ -830,14 +830,27 @@ impl World {
             .fold(0, |severed, part| severed | 1 << part)
     }
 
+    /// Writes each body of the ragdoll (world, by part) into `out`, reusing
+    /// its allocation. Returns `false` if the ragdoll or any body is missing.
+    pub fn places_into(&self, id: Id, out: &mut Vec<Frame>) -> bool {
+        out.clear();
+        let Some(ragdoll) = self.ragdolls.get(id.0 as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        for &handle in &ragdoll.bodies {
+            let Some(body) = self.physics.bodies.get(handle) else {
+                out.clear();
+                return false;
+            };
+            out.push(frame(body.position()));
+        }
+        true
+    }
+
     /// Each body of the ragdoll (world, by part).
     pub fn places(&self, id: Id) -> Option<Vec<Frame>> {
-        let ragdoll = self.ragdolls.get(id.0 as usize)?.as_ref()?;
-        ragdoll
-            .bodies
-            .iter()
-            .map(|&handle| Some(frame(self.physics.bodies.get(handle)?.position())))
-            .collect()
+        let mut out = Vec::new();
+        self.places_into(id, &mut out).then_some(out)
     }
 
     /// Whether every body of the ragdoll has come to rest (and sleeps).

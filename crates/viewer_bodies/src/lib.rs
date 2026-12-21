@@ -7004,7 +7004,7 @@ pub fn animate_skinned_bodies(
                     );
                     ik_changed = true;
                 }
-                if ik_changed {
+                if ik_changed && needs_world {
                     viewer::blend::world_from_transforms_into(
                         &body.scratch.places,
                         &mut body.scratch.world,
@@ -7035,7 +7035,8 @@ pub fn animate_skinned_bodies(
                         rag_pose.muscles,
                         *transform,
                         &mut body.scratch.places,
-                    ) {
+                    ) && needs_world
+                    {
                         viewer::blend::world_from_transforms_into(
                             &body.scratch.places,
                             &mut body.scratch.world,

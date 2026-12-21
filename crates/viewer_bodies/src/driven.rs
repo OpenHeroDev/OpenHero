@@ -2728,6 +2728,8 @@ struct ActiveRagdoll {
     bone_rest_on_part: Vec<Transform>,
     /// Reusable target frame buffer for `World::drive`.
     targets: Vec<swtor_world::driver::ragdoll::Frame>,
+    /// Reusable simulated frame buffer for `World::places_into`.
+    sim_places: Vec<swtor_world::driver::ragdoll::Frame>,
 }
 
 /// Active defeat ragdoll physics world managed by `viewer_bodies`.
@@ -2930,6 +2932,7 @@ impl DefeatRagdolls {
             }
         }
 
+        let sim_places = Vec::with_capacity(start_places.len());
         let targets = start_places;
         self.active.insert(
             who,
@@ -2940,6 +2943,7 @@ impl DefeatRagdolls {
                 bone_owner,
                 bone_rest_on_part,
                 targets,
+                sim_places,
             },
         );
         Some(id)
@@ -2969,11 +2973,11 @@ impl DefeatRagdolls {
             }
             self.world.drive(active.id, &active.targets, muscles, seconds);
         }
-        let Some(sim_places) = self.world.places(active.id) else {
+        if !self.world.places_into(active.id, &mut active.sim_places) {
             return false;
-        };
+        }
         // Write simulated part transforms back to body-local Bevy space.
-        for (part, sim_frame) in active.template.parts.iter().zip(&sim_places) {
+        for (part, sim_frame) in active.template.parts.iter().zip(&active.sim_places) {
             if part.node < bone_places.len() {
                 let world_t = ragdoll_to_bevy_frame(*sim_frame);
                 bone_places[part.node] = Transform::from_matrix(body_inv * world_t.to_matrix());
