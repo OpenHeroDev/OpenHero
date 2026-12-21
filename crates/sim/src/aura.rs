@@ -53,6 +53,18 @@ pub enum Stat {
     StealthLevel,
     /// `cbtStealthDetectEffectiveLevel` (stat 50), in levels per mille.
     DetectionLevel,
+    /// Flat bonus damage added to ability damage, in hundredths (`Centi`).
+    BonusDamage,
+    /// Flat bonus healing added to ability healing, in hundredths (`Centi`).
+    BonusHealing,
+    /// Critical multiplier (`Surge`) added in per mille (100 = +10%).
+    Surge,
+    /// Shield chance added in per mille (100 = +10%).
+    Shield,
+    /// Shield absorption added in per mille (100 = +10%).
+    Absorb,
+    /// Alacrity pace added in per mille (100 = +10% pace).
+    Alacrity,
 }
 
 /// What an aura does each tick: damage (or healing) per tick, from the
@@ -220,6 +232,12 @@ pub struct AuraDef {
     /// Which debuff category a cleanse removes this aura as; `None` for a
     /// buff or an untyped debuff.
     pub cleanse_kind: Option<CleanseKind>,
+    /// Whether this aura stays on its wearer through defeat and revive
+    /// (Stims, passive gear/implant/tactical effects).
+    pub persists_through_defeat: bool,
+    /// When `Some(tag)`, applying this aura removes any existing aura on the
+    /// target that carries `tag` (e.g. only one Stim active at a time).
+    pub exclusive_tag: Option<i64>,
 }
 
 /// Whether a knockback knocks its target down (`cbtKnockdown_*`). The
@@ -746,6 +764,8 @@ impl AuraDef {
             knockdown: Knockdown::Never,
             stacking: Stacking::default(),
             cleanse_kind: None,
+            persists_through_defeat: false,
+            exclusive_tag: None,
         }
     }
 
@@ -1010,6 +1030,21 @@ impl World {
                 .collect();
             for (who, id) in others {
                 self.remove_aura(who, id);
+            }
+        }
+        // Exclusive category: applying a Stim replaces any previous Stim.
+        if let Some(ex_tag) = def.exclusive_tag {
+            let mut to_remove = Vec::new();
+            for a in &self.auras {
+                if a.target == on
+                    && a.def.id != def.id
+                    && (a.def.tags.contains(&ex_tag) || a.def.exclusive_tag == Some(ex_tag))
+                {
+                    to_remove.push(a.def.id);
+                }
+            }
+            for id in to_remove {
+                self.remove_aura(on, id);
             }
         }
         let initial_charges = def.charges.map_or(0, |(initial, _)| initial);
@@ -1679,11 +1714,26 @@ impl World {
         }
         s.crit += self.aura_stat(who, Stat::Critical(attack));
         s.accuracy += self.aura_stat(who, Stat::Accuracy(attack));
+        s.surge += self.aura_stat(who, Stat::Surge);
+        s.shield += self.aura_stat(who, Stat::Shield);
+        s.absorb += self.aura_stat(who, Stat::Absorb);
+        s.bonus_damage += i64::from(self.aura_stat(who, Stat::BonusDamage));
+        s.bonus_healing += i64::from(self.aura_stat(who, Stat::BonusHealing));
         let armour = self.aura_stat(who, Stat::Armour);
         if armour != 0 {
             s.armour = (s.armour * (1_000 + armour) / 1_000).clamp(0, 1_000);
         }
         s
+    }
+
+    /// `who`'s effective alacrity pace in percent (100 = none), including any
+    /// active `Stat::Alacrity` auras (per mille, so 100 = +10% pace).
+    pub fn effective_pace(&self, who: EntityId) -> u32 {
+        let Some(u) = self.unit(who) else {
+            return 100;
+        };
+        let bonus = self.aura_stat(who, Stat::Alacrity) / 10;
+        (u.pace as i32 + bonus).max(1) as u32
     }
 
     /// `who`'s speed now: nothing while rooted, its slowest slow otherwise.
