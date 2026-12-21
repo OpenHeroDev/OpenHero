@@ -11,6 +11,7 @@
 //! All writes use a temporary file in the target directory followed by an
 //! atomic rename so partial writes never corrupt existing saves.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +77,16 @@ pub fn char_dir(settings_dir: &Path, char_id: &str) -> PathBuf {
 /// Returns `legacy/roster.txt` under `settings_dir`.
 pub fn roster_path(settings_dir: &Path) -> PathBuf {
     legacy_dir(settings_dir).join("roster.txt")
+}
+
+/// Returns `legacy/world_events.txt` under `settings_dir`.
+pub fn world_events_path(settings_dir: &Path) -> PathBuf {
+    legacy_dir(settings_dir).join("world_events.txt")
+}
+
+/// Returns `legacy/galaxy_canon.txt` under `settings_dir`.
+pub fn galaxy_canon_path(settings_dir: &Path) -> PathBuf {
+    legacy_dir(settings_dir).join("galaxy_canon.txt")
 }
 
 /// Returns `saves/<char_id>/character.txt` under `settings_dir`.
@@ -849,6 +860,189 @@ fn ensure_legacy_stubs(settings_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// One attributed story or world outcome stored in `legacy/world_events.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldEvent {
+    pub event_id: String,
+    pub actor_char_id: String,
+    pub story_arc: String,
+    pub step: i64,
+    pub outcome: String,
+    pub timestamp: u64,
+}
+
+/// Account-wide attributed world-event log stored in `legacy/world_events.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldEventLog {
+    pub schema_version: u32,
+    pub events: Vec<WorldEvent>,
+}
+
+impl Default for WorldEventLog {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            events: Vec::new(),
+        }
+    }
+}
+
+impl WorldEventLog {
+    /// Loads `legacy/world_events.txt`, returning an empty log if absent or invalid.
+    pub fn load(settings_dir: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(world_events_path(settings_dir)) else {
+            return Self::default();
+        };
+        Self::from_text(&text).unwrap_or_default()
+    }
+
+    /// Atomically writes `legacy/world_events.txt`.
+    pub fn save(&self, settings_dir: &Path) -> std::io::Result<()> {
+        atomic_write_str(&world_events_path(settings_dir), &self.to_text())
+    }
+
+    /// Parses `legacy/world_events.txt` in `schema_version = 1` format.
+    pub fn from_text(text: &str) -> Result<Self, SaveError> {
+        let mut log = Self::default();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let k = key.trim();
+                let v = value.trim();
+                if k == "schema_version" && !line.contains('|') {
+                    log.schema_version = parse_schema_version(v)?;
+                    continue;
+                }
+            }
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            if parts.len() >= 6 {
+                log.events.push(WorldEvent {
+                    event_id: parts[0].to_string(),
+                    actor_char_id: parts[1].to_string(),
+                    story_arc: parts[2].to_string(),
+                    step: parts[3].parse().unwrap_or(0),
+                    outcome: parts[4].to_string(),
+                    timestamp: parts[5].parse().unwrap_or(0),
+                });
+            }
+        }
+        Ok(log)
+    }
+
+    /// Serializes the world-event log to `schema_version = 1` plain text.
+    pub fn to_text(&self) -> String {
+        let mut out = format!("schema_version = {SCHEMA_VERSION}\n");
+        for ev in &self.events {
+            let event_id = ev.event_id.replace('|', " ");
+            let actor = ev.actor_char_id.replace('|', " ");
+            let arc = ev.story_arc.replace('|', " ");
+            let outcome = ev.outcome.replace('|', " ");
+            out.push_str(&format!(
+                "{event_id} | {actor} | {arc} | {} | {outcome} | {}\n",
+                ev.step, ev.timestamp
+            ));
+        }
+        out
+    }
+
+    /// Appends an attributed world event to the log.
+    pub fn record(&mut self, event: WorldEvent) {
+        self.events.push(event);
+    }
+}
+
+/// Appends one attributed world event to `legacy/world_events.txt` and saves
+/// it atomically, regardless of whether Shared World State is enabled.
+pub fn record_world_event(settings_dir: &Path, event: WorldEvent) -> std::io::Result<()> {
+    let mut log = WorldEventLog::load(settings_dir);
+    log.record(event);
+    log.save(settings_dir)
+}
+
+/// Per-arc canonical character overrides stored in `legacy/galaxy_canon.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalaxyCanon {
+    pub schema_version: u32,
+    pub arc_canon: BTreeMap<String, String>,
+}
+
+impl Default for GalaxyCanon {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            arc_canon: BTreeMap::new(),
+        }
+    }
+}
+
+impl GalaxyCanon {
+    /// Loads `legacy/galaxy_canon.txt`, returning an empty map if absent or invalid.
+    pub fn load(settings_dir: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(galaxy_canon_path(settings_dir)) else {
+            return Self::default();
+        };
+        Self::from_text(&text).unwrap_or_default()
+    }
+
+    /// Atomically writes `legacy/galaxy_canon.txt`.
+    pub fn save(&self, settings_dir: &Path) -> std::io::Result<()> {
+        atomic_write_str(&galaxy_canon_path(settings_dir), &self.to_text())
+    }
+
+    /// Parses `legacy/galaxy_canon.txt` in `schema_version = 1` format.
+    pub fn from_text(text: &str) -> Result<Self, SaveError> {
+        let mut canon = Self::default();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let k = key.trim();
+                let v = value.trim();
+                if k == "schema_version" && !line.contains('|') {
+                    canon.schema_version = parse_schema_version(v)?;
+                    continue;
+                }
+            }
+            if let Some(rest) = line.strip_prefix("canon |") {
+                let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+                if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+                    canon
+                        .arc_canon
+                        .insert(parts[0].to_string(), parts[1].to_string());
+                }
+            }
+        }
+        Ok(canon)
+    }
+
+    /// Serializes the canonical arc overrides to `schema_version = 1` plain text.
+    pub fn to_text(&self) -> String {
+        let mut out = format!("schema_version = {SCHEMA_VERSION}\n");
+        for (arc, actor) in &self.arc_canon {
+            let clean_arc = arc.replace('|', " ");
+            let clean_actor = actor.replace('|', " ");
+            out.push_str(&format!("canon | {clean_arc} | {clean_actor}\n"));
+        }
+        out
+    }
+
+    /// Sets the canonical character id for `story_arc`.
+    pub fn set_canon(&mut self, story_arc: impl Into<String>, actor_char_id: impl Into<String>) {
+        self.arc_canon
+            .insert(story_arc.into(), actor_char_id.into());
+    }
+
+    /// Returns the canonical character id configured for `story_arc`, if any.
+    pub fn canon_for(&self, story_arc: &str) -> Option<&str> {
+        self.arc_canon.get(story_arc).map(String::as_str)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,6 +1203,50 @@ mod tests {
         let second = migrate_legacy_saves(&dir).expect("second migrate");
         assert!(second.skipped_existing);
         assert!(second.migrated_chars.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn world_event_log_and_galaxy_canon_roundtrip() {
+        let dir = temp_dir("world_events");
+        let ev1 = WorldEvent {
+            event_id: "balmorra_colonel".into(),
+            actor_char_id: "1".into(),
+            story_arc: "planet.balmorra".into(),
+            step: 3,
+            outcome: "spared".into(),
+            timestamp: 100,
+        };
+        let ev2 = WorldEvent {
+            event_id: "balmorra_colonel".into(),
+            actor_char_id: "2".into(),
+            story_arc: "planet.balmorra".into(),
+            step: 3,
+            outcome: "executed".into(),
+            timestamp: 200,
+        };
+        record_world_event(&dir, ev1.clone()).expect("record ev1");
+        record_world_event(&dir, ev2.clone()).expect("record ev2");
+
+        let loaded = WorldEventLog::load(&dir);
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert_eq!(loaded.events, vec![ev1, ev2]);
+
+        let mut canon = GalaxyCanon::default();
+        canon.set_canon("planet.balmorra", "1");
+        canon.save(&dir).expect("save canon");
+
+        let loaded_canon = GalaxyCanon::load(&dir);
+        assert_eq!(loaded_canon.canon_for("planet.balmorra"), Some("1"));
+        assert_eq!(
+            WorldEventLog::from_text("schema_version = 99\n"),
+            Err(SaveError::UnsupportedSchemaVersion(99))
+        );
+        assert_eq!(
+            GalaxyCanon::from_text("schema_version = 99\n"),
+            Err(SaveError::UnsupportedSchemaVersion(99))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
