@@ -2637,6 +2637,9 @@ pub(crate) const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
 /// How long a corpse with nothing to loot stays before it goes (estimate).
 pub(crate) const CORPSE_UNLOOTED_MS: u64 = 30_000;
 
+/// How long an abandoned corpse still holding loot stays before it despawns (estimate).
+pub(crate) const CORPSE_ABANDONED_MS: u64 = 180_000;
+
 /// How long a looted corpse takes to fade away (estimate).
 pub(crate) const CORPSE_LOOTED_FADE_MS: u64 = 2_000;
 
@@ -2652,11 +2655,12 @@ pub(crate) fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
 }
 
 /// Whether a dead foe's body has gone: its corpse lingers a while first.
-/// `loot` is its entry in `Game::corpse_loot`: a corpse holding loot stays,
-/// one emptied goes once it has faded.
+/// `loot` is its entry in `Game::corpse_loot`: an unlooted corpse holding
+/// loot stays until `CORPSE_ABANDONED_MS` elapses, and one emptied goes
+/// once it has faded.
 pub(crate) fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: u64) -> bool {
     match loot {
-        Some(None) => false,
+        Some(None) => died_at.is_some_and(|at| now >= at + CORPSE_ABANDONED_MS),
         Some(Some(emptied)) => now >= emptied + CORPSE_LOOTED_FADE_MS,
         None => died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS),
     }
@@ -4665,8 +4669,18 @@ mod respawn_tests {
         assert!(!corpse_gone(Some(1_000), None, 1_000 + 10_000));
         assert!(corpse_gone(Some(1_000), None, 1_000 + CORPSE_UNLOOTED_MS));
         assert!(!corpse_gone(None, None, u64::MAX));
-        // One holding loot stays; one emptied goes once it has faded.
-        assert!(!corpse_gone(Some(1_000), Some(None), u64::MAX));
+        // One holding loot stays until CORPSE_ABANDONED_MS; one emptied goes once it has faded.
+        assert!(!corpse_gone(
+            Some(1_000),
+            Some(None),
+            1_000 + CORPSE_ABANDONED_MS - 1
+        ));
+        assert!(corpse_gone(
+            Some(1_000),
+            Some(None),
+            1_000 + CORPSE_ABANDONED_MS
+        ));
+        assert!(!corpse_gone(None, Some(None), u64::MAX));
         assert!(!corpse_gone(Some(1_000), Some(Some(90_000)), 90_000 + 1_000));
         assert!(corpse_gone(
             Some(1_000),

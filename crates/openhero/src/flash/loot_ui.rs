@@ -74,8 +74,8 @@ fn slot_args(slot: u8, id: u32, info: &ItemInfo, count: u32) -> Vec<Value> {
 #[derive(Default)]
 pub(super) struct Window {
     corpse: Option<EntityId>,
-    /// Each slot's item (by slot), emptied as it is taken.
-    slots: Vec<Option<Held>>,
+    /// Each slot's source corpse and item (by slot), emptied as it is taken.
+    slots: Vec<Option<(EntityId, Held)>>,
 }
 
 /// The loot window's and the MISSION ITEMS tab's state between frames.
@@ -201,14 +201,26 @@ pub(super) fn sync(
 
     // The window's buttons and clicks.
     for (name, id) in commands {
+        if let Some(choice_str) = name.strip_prefix("cmdGroupLootSelection:") {
+            if let Some(roll_id) = id {
+                let choice = match choice_str.parse::<u32>().unwrap_or(0) {
+                    2 => crate::loot::RollChoice::Need,
+                    1 => crate::loot::RollChoice::Greed,
+                    _ => crate::loot::RollChoice::Pass,
+                };
+                crate::loot::submit_loot_roll(&mut loot, roll_id, crate::PLAYER, choice);
+            }
+            continue;
+        }
         let Some(corpse) = window.corpse else {
             continue;
         };
+        let master_looter = loot.loot_mode == crate::loot::LootMode::MasterLooter;
         let wanted: Vec<usize> = match (name.as_str(), id) {
             ("take", Some(id)) => (0..window.slots.len())
                 .filter(|&s| loot_item_id(corpse, s) == id)
                 .collect(),
-            ("cmdLootTakeAll", _) => (0..window.slots.len()).collect(),
+            ("cmdLootTakeAll", _) if !master_looter => (0..window.slots.len()).collect(),
             ("cmdCloseLootWindow", _) => {
                 *window = Window::default();
                 o.loot_window_items.clear();
@@ -217,7 +229,7 @@ pub(super) fn sync(
             _ => continue,
         };
         for slot in wanted {
-            let Some(held) = window.slots[slot].clone() else {
+            let Some((source_corpse, held)) = window.slots[slot].clone() else {
                 continue;
             };
             let item = entry(&held, loot_item_id(corpse, slot), &mut info);
@@ -240,7 +252,25 @@ pub(super) fn sync(
                     chat(&o, crate::loot::fill_tokens(&line, &item.name));
                 }
             }
-            if crate::loot::take(g, missions, &mut loot, corpse, &held, &item.name) {
+            if master_looter {
+                let recipient = loot.master_looter.unwrap_or(crate::PLAYER);
+                if crate::loot::award_master_loot(
+                    g,
+                    missions,
+                    &mut loot,
+                    source_corpse,
+                    &held,
+                    &item.name,
+                    recipient,
+                    "Master Looter",
+                ) {
+                    window.slots[slot] = None;
+                    o.thread.invoke(
+                        "onChangedLootSlot",
+                        vec![Value::Number(slot as f64), Value::Null],
+                    );
+                }
+            } else if crate::loot::take(g, missions, &mut loot, source_corpse, &held, &item.name) {
                 window.slots[slot] = None;
                 o.thread.invoke(
                     "onChangedLootSlot",
@@ -260,11 +290,15 @@ pub(super) fn sync(
         }
     }
 
-    // A right-click on a corpse in reach opens it; its credits are
-    // received as it opens ("Received:" and the amount in the window).
+    // A right-click on a corpse in reach opens it (aggregating nearby
+    // corpses via Area Loot); its credits are received as it opens.
     if let Some(corpse) = request {
-        let held = loot.corpses.get(&corpse).cloned().unwrap_or_default();
-        let credits = crate::loot::take_credits(g, &mut loot, corpse);
+        let (targets, held, _) =
+            crate::loot::collect_area_loot(g, &loot, corpse, crate::loot::AREA_LOOT_RADIUS_M);
+        let mut credits = 0u32;
+        for &target in &targets {
+            credits = credits.saturating_add(crate::loot::take_credits(g, &mut loot, target));
+        }
         if credits > 0
             && let Some(t) = taxis.as_deref_mut()
         {
@@ -276,9 +310,22 @@ pub(super) fn sync(
             o.thread
                 .invoke("setLootName", vec![Value::String(name.clone())]);
             o.loot_window_items.clear();
-            for (slot, h) in held.iter().enumerate() {
+            for (slot, (source_corpse, h)) in held.iter().enumerate() {
                 let id = loot_item_id(corpse, slot);
                 let item = entry(h, id, &mut info);
+                if g.world.units.iter().filter(|u| u.party != 0 && u.alive()).count() > 1
+                    && crate::loot::requires_group_roll(&loot, 2, h)
+                {
+                    let participants = vec![(crate::PLAYER, "Player".into())];
+                    let _roll_id = crate::loot::start_loot_roll(
+                        &mut loot,
+                        *source_corpse,
+                        h.clone(),
+                        item.name.clone(),
+                        participants,
+                        g.world.now,
+                    );
+                }
                 o.thread.set_item(item.clone());
                 let mut args = item_slot_tuple(slot as u8, &item).to_vec();
                 args[0] = Value::Number(slot as f64);
@@ -297,7 +344,10 @@ pub(super) fn sync(
             }
             o.thread.invoke(
                 "showLootWindow",
-                vec![Value::Bool(true), Value::Bool(false)],
+                vec![
+                    Value::Bool(true),
+                    Value::Bool(loot.loot_mode == crate::loot::LootMode::MasterLooter),
+                ],
             );
             info!(
                 "loot window: {name}, {} item(s), {credits} credits",
@@ -307,7 +357,9 @@ pub(super) fn sync(
                 corpse: Some(corpse),
                 slots: held.into_iter().map(Some).collect(),
             };
-            crate::loot::settle(g, &mut loot, corpse);
+            for target in targets {
+                crate::loot::settle(g, &mut loot, target);
+            }
         }
     }
 

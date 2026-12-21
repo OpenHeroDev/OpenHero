@@ -8,7 +8,51 @@
 
 use bevy::prelude::*;
 
-use crate::{Game, QuestIndex};
+use crate::{Game, PLAYER, QuestIndex};
+
+/// Maximum distance in metres for group members to share kill XP (estimate).
+pub(crate) const GROUP_XP_RANGE_M: f32 = 50.0;
+
+/// Seconds in a rest area required to accumulate one full level of rested XP (estimate).
+pub(crate) const RESTED_ACCUMULATE_SECS_PER_LEVEL: f64 = 8.0 * 3600.0;
+
+/// Computes the player's share of `base_xp` when grouped with `member_levels`
+/// (including the player). Solo kills return `base_xp` unchanged; groups apply
+/// a +10% bonus per additional member (capped at +30%) split by level weight.
+pub(crate) fn group_xp_share(base_xp: u32, member_levels: &[u8], player_level: u8) -> u32 {
+    if base_xp == 0 || member_levels.len() <= 1 {
+        return base_xp;
+    }
+    let extra = (member_levels.len() - 1).min(3) as f64;
+    let group_bonus = 1.0 + 0.1 * extra;
+    let total_levels: u32 = member_levels.iter().map(|&l| u32::from(l.max(1))).sum();
+    let weight = f64::from(u32::from(player_level.max(1))) / f64::from(total_levels.max(1));
+    (f64::from(base_xp) * group_bonus * weight).round().max(1.0) as u32
+}
+
+/// Applies rested XP (+100% kill XP bonus up to `rested_available`) and
+/// returns `(total_xp, rested_bonus_used)`.
+pub(crate) fn apply_rested_xp(kill_xp: u32, rested_available: &mut u32) -> (u32, u32) {
+    let bonus = kill_xp.min(*rested_available);
+    *rested_available = rested_available.saturating_sub(bonus);
+    (kill_xp.saturating_add(bonus), bonus)
+}
+
+/// Accumulates rested XP while `is_resting` is true, capped at `xp_needed`
+/// (one full level's worth of experience).
+pub(crate) fn accumulate_rested_xp(
+    rested_available: &mut u32,
+    xp_needed: u32,
+    elapsed_secs: f32,
+    is_resting: bool,
+) {
+    if !is_resting || xp_needed == 0 || elapsed_secs <= 0.0 {
+        return;
+    }
+    let gain = ((f64::from(xp_needed) * f64::from(elapsed_secs)) / RESTED_ACCUMULATE_SECS_PER_LEVEL)
+        .floor() as u32;
+    *rested_available = (*rested_available).saturating_add(gain).min(xp_needed);
+}
 
 /// Adds `amount` experience, levelling up as often as the bar fills (up to
 /// the cap), with a line in the game log for each.
@@ -48,19 +92,46 @@ pub(crate) fn grant(
     }
 }
 
-/// The experience a defeated foe gives, by its level and rank.
+/// The experience a defeated foe gives, by its level and rank, scaled by
+/// active group sharing and rested XP reserves.
 pub(crate) fn grant_for_kill(g: &mut Game, index: &mut QuestIndex, who: play::EntityId) {
     let Some(missions) = index.loaded() else {
         return;
     };
     let level = g.foe_levels.get(&who).copied().unwrap_or(1);
     let toughness = g.foe_toughness.get(&who).copied().unwrap_or(3);
-    let amount =
+    let base_amount =
         missions
             .rewards
             .kill_experience(i64::from(level), toughness, i64::from(g.player_level));
+
+    let mut member_levels = vec![g.player_level.max(1)];
+    if let Some(player_unit) = g.world.unit(PLAYER) {
+        let player_party = player_unit.party;
+        let player_pos = crate::to_bevy(player_unit.position);
+        let range_sq = GROUP_XP_RANGE_M * GROUP_XP_RANGE_M;
+        if player_party != 0 {
+            for u in &g.world.units {
+                if u.id != PLAYER
+                    && u.alive()
+                    && u.party == player_party
+                    && crate::to_bevy(u.position).distance_squared(player_pos) <= range_sq
+                {
+                    member_levels.push(u.level.max(1));
+                }
+            }
+        }
+    }
+
+    let shared = group_xp_share(base_amount, &member_levels, g.player_level);
+    let (amount, rested_bonus) = apply_rested_xp(shared, &mut g.player_rested_xp);
     let name = g.foe_names.get(&who).cloned().unwrap_or_default();
-    grant(g, &missions.rewards, amount, &format!("defeated {name}"));
+    let why = if rested_bonus > 0 {
+        format!("defeated {name} (+{rested_bonus} rested)")
+    } else {
+        format!("defeated {name}")
+    };
+    grant(g, &missions.rewards, amount, &why);
 }
 
 /// Reads the played character's level and experience from their file as
@@ -69,6 +140,7 @@ pub(crate) fn grant_for_kill(g: &mut Game, index: &mut QuestIndex, who: play::En
 pub(crate) fn load_toon_progress(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
+    time: Res<Time>,
     mut level_of: Local<u8>,
 ) {
     let toon = crate::story::current_toon();
@@ -89,6 +161,9 @@ pub(crate) fn load_toon_progress(
         info!("experience: character {id} is level {level} with {xp} experience");
         *level_of = 0;
     }
+    let is_resting = game.player_is_resting;
+    let needed = game.player_xp_needed;
+    accumulate_rested_xp(&mut game.player_rested_xp, needed, time.delta_secs(), is_resting);
     if *level_of == game.player_level && game.player_xp_needed != 0 {
         return;
     }
@@ -97,4 +172,37 @@ pub(crate) fn load_toon_progress(
     };
     *level_of = game.player_level;
     game.player_xp_needed = missions.rewards.level_needs(i64::from(game.player_level));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_and_rested_xp_calculation() {
+        // Solo kill returns base XP unchanged.
+        assert_eq!(group_xp_share(100, &[10], 10), 100);
+        // 2 equal-level members: +10% group bonus = 110 total, split 50/50 = 55.
+        assert_eq!(group_xp_share(100, &[10, 10], 10), 55);
+        // 4 equal-level members: +30% group bonus = 130 total, split 4 ways = 33 (rounded).
+        assert_eq!(group_xp_share(100, &[10, 10, 10, 10], 10), 33);
+        // Level-weighted share prevents full XP for low-level carried members.
+        assert_eq!(group_xp_share(100, &[5, 15], 5), 28);
+
+        // Rested XP doubles kill XP up to available reserve.
+        let mut rested = 80;
+        assert_eq!(apply_rested_xp(55, &mut rested), (110, 55));
+        assert_eq!(rested, 25);
+        assert_eq!(apply_rested_xp(55, &mut rested), (80, 25));
+        assert_eq!(rested, 0);
+
+        // Resting accumulates rested XP up to one full level cap.
+        let mut reserve = 0;
+        accumulate_rested_xp(&mut reserve, 1_000, 14_400.0, true); // 4 hours = 50%
+        assert_eq!(reserve, 500);
+        accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, false); // not resting
+        assert_eq!(reserve, 500);
+        accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, true); // capped at 1000
+        assert_eq!(reserve, 1_000);
+    }
 }

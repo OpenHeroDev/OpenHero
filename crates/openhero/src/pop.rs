@@ -40,14 +40,154 @@ const LOOK_POOL_SIZE: usize = 8;
 const ACTIVE_ZONE_RADIUS_SQ: f32 = 95.0 * 95.0;
 /// Crowd NPCs farther than this distance (metres) from the player are recycled.
 const DESPAWN_RADIUS_SQ: f32 = 125.0 * 125.0;
+/// Distance (metres) within which a `Quester` NPC assists the player in combat.
+const QUESTER_ASSIST_RADIUS_CM_SQ: i64 = 2_500 * 2_500;
+/// Synthetic `EntityId` base for combat-capable simulated population units.
+pub(crate) const SIM_POP_ENTITY_BASE: u32 = 0x2000_0000;
 
 /// Marker component for every simulated population NPC entity.
 #[derive(Component)]
 pub(crate) struct SimPopNpc {
-    #[allow(dead_code)]
     pub(crate) archetype: sim::PopArchetype,
     pub(crate) zone_index: usize,
     pub(crate) slot: usize,
+}
+
+/// Combat and `PopBehavior` state for non-crowd simulated population NPCs
+/// (`CombatSquad`, `Quester`, `PvpStandin`).
+#[derive(Component)]
+pub(crate) struct SimPopCombat {
+    pub(crate) sim_id: play::EntityId,
+    pub(crate) behavior: sim::PopBehavior,
+    pub(crate) home_anchor: [i32; 3],
+}
+
+/// Computes a deterministic `EntityId` for a combat `SimPopNpc` slot.
+pub(crate) fn sim_pop_entity_id(zone_index: usize, slot: usize) -> play::EntityId {
+    play::EntityId(SIM_POP_ENTITY_BASE | ((zone_index as u32 & 0x0fff) << 12) | (slot as u32 & 0x0fff))
+}
+
+/// Initial `PopBehavior` for a simulated population archetype (`None` for `Crowd`).
+pub(crate) fn initial_pop_behavior(
+    archetype: sim::PopArchetype,
+    waypoint: usize,
+    slot: usize,
+    leader: Option<play::EntityId>,
+) -> Option<sim::PopBehavior> {
+    match archetype {
+        sim::PopArchetype::Crowd => None,
+        sim::PopArchetype::CombatSquad => Some(sim::PopBehavior::Patrol {
+            waypoint,
+            leader,
+            formation_offset: [(slot as i32 % 2) * 200 - 100, (slot as i32 / 2) * 200],
+        }),
+        sim::PopArchetype::Quester => Some(sim::PopBehavior::TrekOut { waypoint }),
+        sim::PopArchetype::PvpStandin => Some(sim::PopBehavior::RoamPvpZone { waypoint }),
+    }
+}
+
+/// Registers a `sim::Unit` in `world` for `CombatSquad`, `Quester`, or
+/// `PvpStandin` archetypes and returns its initial `PopBehavior`.
+pub(crate) fn spawn_sim_pop_unit(
+    world: &mut sim::World,
+    id: play::EntityId,
+    archetype: sim::PopArchetype,
+    pos_cm: [i32; 3],
+    level: u8,
+    waypoint: usize,
+    slot: usize,
+) -> Option<sim::PopBehavior> {
+    let behavior = initial_pop_behavior(archetype, waypoint, slot, None)?;
+    let (alignment, hostile, max_hp, floor_pct, staggerable) = match archetype {
+        sim::PopArchetype::Crowd => return None,
+        sim::PopArchetype::CombatSquad => (sim::Alignment::FriendlyPop, false, 150_000, Some(50), true),
+        sim::PopArchetype::Quester => (sim::Alignment::FriendlyPop, false, 150_000, Some(50), true),
+        sim::PopArchetype::PvpStandin => (sim::Alignment::PvpStandin, true, 300_000, None, false),
+    };
+    let mut unit = sim::Unit::new(id, max_hp, pos_cm, hostile);
+    unit.alignment = alignment;
+    unit.level = level.max(1);
+    unit.staggerable = staggerable;
+    let mut brain = sim::ai::Brain::swtor(pos_cm, Vec::new(), 500, 1_500, None);
+    brain.non_lethal_floor_pct = floor_pct;
+    unit.brain = Some(brain);
+    world.units.retain(|u| u.id != id);
+    world.units.push(unit);
+    Some(behavior)
+}
+
+/// Removes a despawned `SimPopNpc`'s `sim::Unit` from `world`.
+pub(crate) fn despawn_sim_pop_unit(world: &mut sim::World, id: play::EntityId) {
+    world.units.retain(|u| u.id != id);
+    world.auras.retain(|a| a.target != id && a.source != id);
+}
+
+/// Advances `PopBehavior` and enforces `sim::pop::can_kill` / non-lethal
+/// defeat floor clamping for `CombatSquad`, `Quester`, and `PvpStandin`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_pop_combat_behavior(
+    world: &mut sim::World,
+    id: play::EntityId,
+    archetype: sim::PopArchetype,
+    behavior: &mut sim::PopBehavior,
+    home_anchor: [i32; 3],
+    player_pos_cm: [i32; 3],
+    player_in_combat: bool,
+    player_target: Option<play::EntityId>,
+    dist_from_player_sq: f32,
+    despawn_radius_sq: f32,
+) {
+    let unit_pos = world.unit(id).map(|u| u.position).unwrap_or(home_anchor);
+    let dx = i64::from(unit_pos[0] - player_pos_cm[0]);
+    let dy = i64::from(unit_pos[1] - player_pos_cm[1]);
+    let near_player = dx * dx + dy * dy <= QUESTER_ASSIST_RADIUS_CM_SQ;
+
+    match *behavior {
+        sim::PopBehavior::TrekOut { .. } => {
+            if player_in_combat && near_player {
+                *behavior = sim::PopBehavior::AssistPlayer {
+                    player: crate::PLAYER,
+                };
+                if let Some(u) = world.units.iter_mut().find(|u| u.id == id) {
+                    u.target = player_target;
+                }
+            }
+        }
+        sim::PopBehavior::AssistPlayer { .. } => {
+            if !player_in_combat {
+                *behavior = sim::PopBehavior::ReturnToHub {
+                    anchor: home_anchor,
+                };
+                if let Some(u) = world.units.iter_mut().find(|u| u.id == id) {
+                    u.target = None;
+                }
+            } else if let Some(t) = player_target
+                && let Some(u) = world.units.iter_mut().find(|u| u.id == id)
+            {
+                u.target = Some(t);
+            }
+        }
+        sim::PopBehavior::ReturnToHub { .. } => {
+            if dist_from_player_sq > despawn_radius_sq {
+                *behavior = sim::PopBehavior::DespawnOffscreen;
+            }
+        }
+        sim::PopBehavior::Patrol { .. }
+        | sim::PopBehavior::RoamPvpZone { .. }
+        | sim::PopBehavior::Wander { .. }
+        | sim::PopBehavior::DespawnOffscreen => {}
+    }
+
+    let current_target = world.unit(id).and_then(|u| u.target);
+    let (target_quest_protected, target_engaged) = current_target
+        .and_then(|tid| world.unit(tid))
+        .map_or((false, false), |t| (t.quest_protected, t.engaged_by_player));
+    let lethal = sim::pop::can_kill(archetype, target_quest_protected, target_engaged);
+    if let Some(u) = world.units.iter_mut().find(|u| u.id == id)
+        && let Some(brain) = u.brain.as_mut()
+    {
+        brain.non_lethal_floor_pct = if lethal { None } else { Some(50) };
+    }
 }
 
 /// Current ambient social/idle/seat activity for a crowd NPC.
@@ -477,6 +617,23 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         0.0
     };
 
+    let pos_cm = [
+        (grounded_pos.x * 100.0) as i32,
+        (-grounded_pos.z * 100.0) as i32,
+        (grounded_pos.y * 100.0) as i32,
+    ];
+    let player_level = world.game.player_level.max(1);
+    let sim_id = sim_pop_entity_id(zone_index, slot);
+    let combat_behavior = spawn_sim_pop_unit(
+        &mut world.game.world,
+        sim_id,
+        archetype,
+        pos_cm,
+        player_level,
+        next_idx,
+        slot,
+    );
+
     let mut entity_cmds = world.commands.spawn((
         Transform::from_translation(grounded_pos).with_rotation(Quat::from_rotation_y(yaw)),
         Visibility::Inherited,
@@ -505,6 +662,13 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         },
         NpcLocomotion::default(),
     ));
+    if let Some(behavior) = combat_behavior {
+        entity_cmds.insert(SimPopCombat {
+            sim_id,
+            behavior,
+            home_anchor: pos_cm,
+        });
+    }
     if let Some(ramps) = world.room_ramps.as_deref() {
         let handle = resolve_npc_room_handle(
             None,
@@ -531,7 +695,7 @@ pub(crate) fn update_sim_pop(
     mut world: PopWorld,
     mut catalog_cache: ResMut<SimPopCatalogCache>,
     pop_area: Option<ResMut<SimPopArea>>,
-    pop_npcs: Query<(Entity, &SimPopNpc, &Transform)>,
+    pop_npcs: Query<(Entity, &SimPopNpc, Option<&SimPopCombat>, &Transform)>,
 ) {
     let Some(mut pop_area) = pop_area else {
         return;
@@ -539,7 +703,10 @@ pub(crate) fn update_sim_pop(
     let density = world.game.menu.gameplay.sim_pop;
     if density == 0 {
         if !pop_npcs.is_empty() {
-            for (entity, _, _) in &pop_npcs {
+            for (entity, _, combat, _) in &pop_npcs {
+                if let Some(c) = combat {
+                    despawn_sim_pop_unit(&mut world.game.world, c.sim_id);
+                }
                 pop_area.seat_registry.release_by_occupant(entity.to_bits());
                 pop_area.vendor_registry.release_by_visitor(entity.to_bits());
                 world.commands.entity(entity).despawn();
@@ -578,7 +745,10 @@ pub(crate) fn update_sim_pop(
         pop_area.pending.clear();
         pop_area.seat_registry.reset(0);
         pop_area.vendor_registry.clear();
-        for (entity, _, _) in &pop_npcs {
+        for (entity, _, combat, _) in &pop_npcs {
+            if let Some(c) = combat {
+                despawn_sim_pop_unit(&mut world.game.world, c.sim_id);
+            }
             world.commands.entity(entity).despawn();
         }
     }
@@ -645,13 +815,16 @@ pub(crate) fn update_sim_pop(
 
     // Track active slots per zone, despawn out-of-range NPCs, and despawn excess if density dropped.
     let mut zone_active_slots: Vec<HashSet<usize>> = vec![HashSet::new(); area_def.zones.len()];
-    for (entity, npc, transform) in &pop_npcs {
+    for (entity, npc, combat, transform) in &pop_npcs {
         let too_far = transform.translation.distance_squared(player_pos) > DESPAWN_RADIUS_SQ;
         let target = zone_targets.get(npc.zone_index).copied().unwrap_or(0);
         if too_far
             || npc.slot >= target
             || !zone_active_slots[npc.zone_index].insert(npc.slot)
         {
+            if let Some(c) = combat {
+                despawn_sim_pop_unit(&mut world.game.world, c.sim_id);
+            }
             pop_area.seat_registry.release_by_occupant(entity.to_bits());
             pop_area.vendor_registry.release_by_visitor(entity.to_bits());
             world.commands.entity(entity).despawn();
@@ -1296,5 +1469,190 @@ pub(crate) fn step_crowd_ambient(
                 };
             }
         }
+    }
+}
+
+/// Syncs `SimPopCombat` positions and `PopBehavior` state machines with `sim::World`.
+pub(crate) fn step_pop_combat(
+    mut game: ResMut<Game>,
+    mut combat_q: Query<(&SimPopNpc, &mut SimPopCombat, &Transform)>,
+) {
+    if game.menu.gameplay.sim_pop == 0 {
+        return;
+    }
+    let (player_pos_cm, player_in_combat, player_target) = game
+        .world
+        .unit(crate::PLAYER)
+        .map_or(([0, 0, 0], false, None), |p| (p.position, p.in_combat, p.target));
+    let player_bevy = viewer::to_bevy(player_pos_cm);
+    for (npc, mut combat, tf) in &mut combat_q {
+        let pos_cm = [
+            (tf.translation.x * 100.0) as i32,
+            (-tf.translation.z * 100.0) as i32,
+            (tf.translation.y * 100.0) as i32,
+        ];
+        if let Some(u) = game.world.units.iter_mut().find(|u| u.id == combat.sim_id) {
+            u.position = pos_cm;
+        }
+        let dist_sq = tf.translation.distance_squared(player_bevy);
+        let sim_id = combat.sim_id;
+        let home_anchor = combat.home_anchor;
+        step_pop_combat_behavior(
+            &mut game.world,
+            sim_id,
+            npc.archetype,
+            &mut combat.behavior,
+            home_anchor,
+            player_pos_cm,
+            player_in_combat,
+            player_target,
+            dist_sq,
+            DESPAWN_RADIUS_SQ,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combat_squad_quester_and_pvp_standin_wire_pop_behavior_and_non_lethal_clamp() {
+        let mut world = sim::World::default();
+        let mob_id = play::EntityId(500);
+        let mut mob = sim::Unit::new(mob_id, 10_000, [1_000, 0, 0], true);
+        mob.quest_protected = true;
+        world.units.push(mob);
+
+        // CombatSquad spawns as FriendlyPop with non-lethal 50% floor.
+        let squad_id = sim_pop_entity_id(1, 0);
+        let mut squad_behavior = spawn_sim_pop_unit(
+            &mut world,
+            squad_id,
+            sim::PopArchetype::CombatSquad,
+            [900, 0, 0],
+            10,
+            0,
+            0,
+        )
+        .expect("CombatSquad has PopBehavior");
+        assert!(matches!(squad_behavior, sim::PopBehavior::Patrol { .. }));
+        assert_eq!(world.unit(squad_id).unwrap().alignment, sim::Alignment::FriendlyPop);
+        assert_eq!(
+            world.unit(squad_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            Some(50)
+        );
+
+        // Quester spawns in TrekOut and transitions to AssistPlayer -> ReturnToHub -> DespawnOffscreen.
+        let quester_id = sim_pop_entity_id(2, 0);
+        let mut quester_behavior = spawn_sim_pop_unit(
+            &mut world,
+            quester_id,
+            sim::PopArchetype::Quester,
+            [200, 0, 0],
+            10,
+            0,
+            0,
+        )
+        .expect("Quester has PopBehavior");
+        assert!(matches!(quester_behavior, sim::PopBehavior::TrekOut { .. }));
+
+        // Player enters combat within 25 m targeting the quest-protected mob.
+        step_pop_combat_behavior(
+            &mut world,
+            quester_id,
+            sim::PopArchetype::Quester,
+            &mut quester_behavior,
+            [0, 0, 0],
+            [0, 0, 0],
+            true,
+            Some(mob_id),
+            4.0,
+            DESPAWN_RADIUS_SQ,
+        );
+        assert_eq!(
+            quester_behavior,
+            sim::PopBehavior::AssistPlayer {
+                player: crate::PLAYER
+            }
+        );
+        // Mob is not yet engaged_by_player, so non-lethal floor remains 50%.
+        assert_eq!(
+            world.unit(quester_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            Some(50)
+        );
+
+        // Once player engages the mob, can_kill allows lethal damage and floor lifts.
+        world.units.iter_mut().find(|u| u.id == mob_id).unwrap().engaged_by_player = true;
+        step_pop_combat_behavior(
+            &mut world,
+            quester_id,
+            sim::PopArchetype::Quester,
+            &mut quester_behavior,
+            [0, 0, 0],
+            [0, 0, 0],
+            true,
+            Some(mob_id),
+            4.0,
+            DESPAWN_RADIUS_SQ,
+        );
+        assert_eq!(
+            world.unit(quester_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            None
+        );
+
+        // Combat ends -> ReturnToHub -> DespawnOffscreen when beyond despawn radius.
+        step_pop_combat_behavior(
+            &mut world,
+            quester_id,
+            sim::PopArchetype::Quester,
+            &mut quester_behavior,
+            [0, 0, 0],
+            [0, 0, 0],
+            false,
+            None,
+            4.0,
+            DESPAWN_RADIUS_SQ,
+        );
+        assert!(matches!(quester_behavior, sim::PopBehavior::ReturnToHub { .. }));
+        step_pop_combat_behavior(
+            &mut world,
+            quester_id,
+            sim::PopArchetype::Quester,
+            &mut quester_behavior,
+            [0, 0, 0],
+            [0, 0, 0],
+            false,
+            None,
+            DESPAWN_RADIUS_SQ + 100.0,
+            DESPAWN_RADIUS_SQ,
+        );
+        assert_eq!(quester_behavior, sim::PopBehavior::DespawnOffscreen);
+
+        // PvpStandin spawns as Alignment::PvpStandin with lethal (None) floor and staggerable = false.
+        let pvp_id = sim_pop_entity_id(3, 0);
+        let pvp_behavior = spawn_sim_pop_unit(
+            &mut world,
+            pvp_id,
+            sim::PopArchetype::PvpStandin,
+            [0, 0, 0],
+            10,
+            0,
+            0,
+        )
+        .expect("PvpStandin has PopBehavior");
+        assert!(matches!(pvp_behavior, sim::PopBehavior::RoamPvpZone { .. }));
+        let pvp_unit = world.unit(pvp_id).unwrap();
+        assert_eq!(pvp_unit.alignment, sim::Alignment::PvpStandin);
+        assert!(!pvp_unit.staggerable);
+        assert_eq!(pvp_unit.brain.as_ref().unwrap().non_lethal_floor_pct, None);
+
+        // Non-lethal clamp holds unengaged target at 50% and releases when engaged.
+        assert_eq!(sim::pop::clamp_non_lethal_hp(0, 10_000, Some(50), false), 5_000);
+        assert_eq!(sim::pop::clamp_non_lethal_hp(0, 10_000, Some(50), true), 0);
+
+        despawn_sim_pop_unit(&mut world, squad_id);
+        assert!(world.unit(squad_id).is_none());
+        let _ = &mut squad_behavior;
     }
 }

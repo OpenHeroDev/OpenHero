@@ -598,6 +598,16 @@ pub(super) fn drain_hud_commands(
             ("cmdLootTakeAll", _) | ("cmdCloseLootWindow", _) => {
                 o.loot_commands.push((name.clone(), None));
             }
+            ("cmdGroupLootSelection", Some(item_id)) => {
+                let choice = args.get(1).and_then(|v| match v {
+                    Value::Number(n) => Some(*n as u32),
+                    _ => None,
+                });
+                o.loot_commands.push((
+                    format!("cmdGroupLootSelection:{}", choice.unwrap_or(0)),
+                    Some(item_id as u32),
+                ));
+            }
             ("cmdUseItem", Some(id)) => match inventory.use_item_by_id(id as u32) {
                 inventory_ui::UseItemOutcome::ConsumedHeal {
                     item_name,
