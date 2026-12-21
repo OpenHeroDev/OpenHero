@@ -187,6 +187,8 @@ pub struct Brain {
     /// that foe reached the suspicion threshold but not the threshold that
     /// gives the foe away. It stops and watches that foe.
     pub suspect: Option<EntityId>,
+    /// Position where this NPC entered combat (used as leash origin for patrols).
+    pub pull_anchor: Option<[i32; 3]>,
 }
 
 impl Brain {
@@ -213,6 +215,7 @@ impl Brain {
             non_lethal_floor_pct: None,
             next_detect: 0,
             suspect: None,
+            pull_anchor: None,
         }
     }
 
@@ -247,6 +250,7 @@ impl Brain {
             non_lethal_floor_pct: None,
             next_detect: 0,
             suspect: None,
+            pull_anchor: None,
         }
     }
 
@@ -411,6 +415,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         position,
         my_level,
         my_facing,
+        evading,
         hp,
         max_hp,
         current_target,
@@ -439,13 +444,14 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             me.position,
             me.level,
             me.facing_deg,
+            me.evading,
             me.hp,
             me.max_hp,
             me.target,
             me.alignment,
             w.speed_of(me.id),
             me.caster.activating.is_some(),
-            b.home,
+            b.pull_anchor.unwrap_or(b.home),
             b.leash,
             b.aggro,
             b.friend_aggro,
@@ -472,22 +478,33 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         w.unit(tid)
             .is_some_and(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
     };
-    // A taunt holds the unit on its taunter while it lasts.
-    let forced = w.units[idx]
-        .brain
-        .as_ref()
-        .and_then(|b| b.forced)
-        .filter(|&(by, until)| now < until && is_valid_foe(by))
-        .map(|(by, _)| by);
-    let keep = forced.or_else(|| {
-        w.units[idx].brain.as_ref().and_then(|b| {
-            b.highest_threat_target_at(current_target, is_valid_foe, |tid| {
-                w.unit(tid)
-                    .map_or(110, |u| threat_switch_pct(dist2(position, u.position)))
-            })
+    // A taunt holds the unit on its taunter while it lasts (unless evading).
+    let forced = if evading {
+        None
+    } else {
+        w.units[idx]
+            .brain
+            .as_ref()
+            .and_then(|b| b.forced)
+            .filter(|&(by, until)| now < until && is_valid_foe(by))
+            .map(|(by, _)| by)
+    };
+    let keep = if evading {
+        None
+    } else {
+        forced.or_else(|| {
+            w.units[idx]
+                .brain
+                .as_ref()
+                .and_then(|b| {
+                    b.highest_threat_target_at(current_target, is_valid_foe, |tid| {
+                        w.unit(tid)
+                            .map_or(110, |u| threat_switch_pct(dist2(position, u.position)))
+                    })
+                })
+                .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
         })
-        .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
-    });
+    };
     // A switch from one living foe to another is the threat table's (or a
     // taunt's) doing: it is reported with both foes' threat.
     if let (Some(from), Some(to)) = (current_target, keep)
@@ -512,7 +529,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         w.events.push(event);
     }
     let target = keep.or_else(|| {
-        if aggro <= 0 {
+        if evading || aggro <= 0 {
             return None;
         }
         if let Some(grid) = grid
@@ -589,50 +606,60 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         // Nothing to fight: clear threat, go home, and heal on disengage/arrival.
         // A target still alive that it lets go of is past its leash.
         let gave_up = current_target.is_some_and(|t| w.unit(t).is_some_and(|u| u.alive()));
-        let u = &mut w.units[idx];
-        u.target = None;
-        u.engaged_by_player = false;
-        let hp = u.hp;
-        if let Some(b) = &mut u.brain {
-            b.ready_at = 0;
-            b.threat.clear();
-        }
+        let was_engaged = gave_up || evading;
         if gave_up {
+            w.scrub_unit_combat_state(id, true);
+            w.units[idx].engaged_by_player = false;
+            w.units[idx].evading = true;
             w.events.push(crate::Event::Leashed {
                 who: id,
                 hp,
                 max_hp,
             });
+        } else {
+            let u = &mut w.units[idx];
+            u.target = None;
+            u.engaged_by_player = false;
+            if let Some(b) = &mut u.brain {
+                b.ready_at = 0;
+                b.threat.clear();
+            }
         }
         // A suspicious unit stops where it is and turns to watch the
         // stealthed foe it half noticed ([inferred]: the game's suspicion
         // threshold is in its data, but what a suspicious enemy does is
         // decided on its server).
-        if !gave_up && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
+        if !was_engaged && let Some(at) = suspicion(w, idx, detect_due, aggro_sq, &leashed) {
             if let Some(f) = facing_toward(position, at) {
                 w.units[idx].facing_deg = f;
             }
             return;
         }
         if dist2(position, home) > 100 * 100 {
-            if w.units[idx]
-                .brain
-                .as_ref()
-                .and_then(|b| b.patrol.as_ref())
-                .is_none()
+            if was_engaged
+                || w.units[idx]
+                    .brain
+                    .as_ref()
+                    .and_then(|b| b.patrol.as_ref())
+                    .is_none()
             {
                 step_toward(w, id, position, home, speed);
                 return;
             }
         } else {
-            if hp < max_hp {
+            if hp < max_hp || evading {
                 w.events.push(crate::Event::ReturnedHome {
                     who: id,
                     hp,
                     max_hp,
                 });
             }
-            w.units[idx].hp = max_hp;
+            let u = &mut w.units[idx];
+            u.hp = max_hp;
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+            }
         }
         let (patrol_step, returned_home) = {
             let mut rng = std::mem::replace(&mut w.rng, crate::Rng(0));
@@ -643,7 +670,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 && !p.waypoints.is_empty()
             {
                 let wp = p.waypoints[p.index];
-                b.home = wp.position;
+                if b.pull_anchor.is_none() {
+                    b.home = wp.position;
+                }
                 let dx = (wp.position[0] - position[0]) as i64;
                 let dy = (wp.position[1] - position[1]) as i64;
                 let horiz2 = dx * dx + dy * dy;
@@ -698,6 +727,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             u.target = Some(t);
             if let Some(b) = &mut u.brain {
                 b.ready_at = ready_at;
+                if b.pull_anchor.is_none() {
+                    b.pull_anchor = Some(position);
+                }
             }
         }
         if perceived {
@@ -1315,5 +1347,91 @@ mod tests {
             }
         }
         panic!("expected execute ability to fire once target dropped to 20% HP");
+    }
+
+    #[test]
+    fn evade_grants_immunity_and_scrubs_state() {
+        use super::Brain;
+        use crate::{AbilityDef, Event, Unit, World, aura};
+        use play::rotation::ability;
+        use play::{Aim, EntityId};
+
+        let mut w = World::default();
+        let strike = ability("t.strike");
+        w.abilities.push(AbilityDef::instant(strike, 500, 10_000));
+        let player = Unit::new(EntityId(1), 100_000, [0, 0, 0], false);
+        let mut foe = Unit::new(EntityId(2), 10_000, [0, 1_500, 0], true);
+        foe.speed = 12;
+        let mut b = Brain::swtor([0, 0, 0], vec![], 200, 0, None);
+        b.leash = 1_000;
+        b.add_threat(EntityId(1), 500);
+        b.forced = Some((EntityId(1), 10_000));
+        foe.target = Some(EntityId(1));
+        foe.brain = Some(b);
+        w.units = vec![player, foe];
+
+        // Attach temporary debuff and DoT before leashing.
+        let debuff = aura::AuraDef::new(ability("t.debuff"), 5_000);
+        w.apply_aura(EntityId(1), EntityId(2), &debuff);
+        w.periodics.push(crate::PeriodicInstance {
+            ability: strike,
+            source: EntityId(1),
+            target: EntityId(2),
+            tick_amount: 100,
+            interval_ms: 500,
+            next_tick: 500,
+            ends: 5_000,
+            is_heal: false,
+            attack: crate::Attack::Force,
+            damage_type: crate::DamageType::Internal,
+            can_crit: false,
+            lifesteal: 0,
+            threat_multiplier: 100,
+        });
+
+        // Player is at [0,0,0], foe is at [0, 1500, 0] (> leash 1000 from [0,0,0]? Wait: player is at [0,0,0] which is within 1000 of home [0,0,0]!).
+        // Move player outside leash [0, -2000, 0].
+        w.units[0].position = [0, -2_000, 0];
+        w.step(&[]);
+        assert!(w.unit(EntityId(2)).unwrap().evading, "leashing sets evading");
+        assert!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().threat.is_empty());
+        assert_eq!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().forced, None);
+        assert!(w.periodics.is_empty(), "periodics scrubbed on evade");
+        assert!(w.auras.is_empty(), "temporary debuffs scrubbed on evade");
+
+        // Attacking an evading NPC is resisted and deals 0 damage.
+        let hp_before = w.unit(EntityId(2)).unwrap().hp;
+        let _ = w.use_ability(EntityId(1), strike, Aim::Target(EntityId(2)));
+        assert_eq!(w.unit(EntityId(2)).unwrap().hp, hp_before);
+        assert!(w.events.iter().any(|e| matches!(e, Event::Resisted { on, .. } if *on == EntityId(2))));
+    }
+
+    #[test]
+    fn respawn_clears_threat_and_auras() {
+        use super::Brain;
+        use crate::{AbilityDef, Unit, World, aura};
+        use play::EntityId;
+        use play::rotation::ability;
+
+        let mut w = World::default();
+        let mut foe = Unit::new(EntityId(2), 10_000, [300, 0, 0], true);
+        let mut b = Brain::swtor([100, 0, 0], vec![], 200, 0, None);
+        b.add_threat(EntityId(1), 500);
+        b.forced = Some((EntityId(1), 10_000));
+        foe.hp = 0;
+        foe.taunted_by = Some((EntityId(1), 10_000));
+        foe.brain = Some(b);
+        w.units = vec![Unit::new(EntityId(1), 10_000, [0, 0, 0], false), foe];
+        w.abilities.push(AbilityDef::instant(ability("t.dot"), 100, 1_000));
+        w.apply_aura(EntityId(1), EntityId(2), &aura::AuraDef::new(ability("t.debuff"), 5_000));
+
+        w.reset_unit_for_respawn(EntityId(2));
+        let u = w.unit(EntityId(2)).unwrap();
+        assert_eq!(u.hp, 10_000);
+        assert_eq!(u.position, [100, 0, 0]);
+        assert_eq!(u.taunted_by, None);
+        assert!(u.brain.as_ref().unwrap().threat.is_empty());
+        assert_eq!(u.brain.as_ref().unwrap().forced, None);
+        assert!(w.auras.is_empty());
     }
 }

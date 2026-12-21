@@ -909,6 +909,9 @@ pub struct Unit {
     /// Active taunt on this unit (applies to both AI and PvP players):
     /// `(taunter, until)`.
     pub taunted_by: Option<(EntityId, Ms)>,
+    /// True while an AI unit is evading back to its anchor after leashing:
+    /// immune to damage, debuffs, and threat.
+    pub evading: bool,
 }
 
 impl Unit {
@@ -977,6 +980,7 @@ impl Unit {
             master: None,
             charges: vec![],
             taunted_by: None,
+            evading: false,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -2227,6 +2231,65 @@ impl World {
     /// tank makes three times the threat. Nothing else multiplies it.
     fn threat_per_mille(&self, by: EntityId) -> i64 {
         i64::from(1_000 + self.aura_stat(by, aura::Stat::Threat)).max(0)
+    }
+
+    /// Scrubs active combat state on `who` (threat, forced/taunt, active casts,
+    /// periodics, and temporary or all auras).
+    pub fn scrub_unit_combat_state(&mut self, who: EntityId, temporary_only: bool) {
+        self.periodics.retain(|p| p.target != who);
+        let mut removed = Vec::new();
+        self.auras.retain(|a| {
+            let drop = a.target == who
+                && (!temporary_only || a.def.duration < aura::PERMANENT);
+            if drop {
+                removed.push(a.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for a in removed {
+            if a.health_added != 0
+                && let Some(u) = self.unit_mut(who)
+            {
+                u.max_hp = (u.max_hp - a.health_added).max(1);
+                u.hp = u.hp.min(u.max_hp);
+            }
+            self.events.push(Event::AuraRemoved {
+                who,
+                aura: a.def.id,
+            });
+        }
+        if let Some(u) = self.unit_mut(who) {
+            u.target = None;
+            u.taunted_by = None;
+            u.caster.activating = None;
+            u.cast_origin = None;
+            u.cast_ground = None;
+            u.cast_pushed_ms = 0;
+            if let Some(b) = &mut u.brain {
+                b.threat.clear();
+                b.forced = None;
+                b.ready_at = 0;
+            }
+        }
+    }
+
+    /// Resets a defeated unit back to its post for respawn.
+    pub fn reset_unit_for_respawn(&mut self, who: EntityId) {
+        self.scrub_unit_combat_state(who, false);
+        if let Some(u) = self.unit_mut(who) {
+            u.hp = u.max_hp;
+            u.blocking = false;
+            u.engaged_by_player = false;
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+                u.position = b.home;
+            } else {
+                u.position = [0, 0, 0];
+            }
+        }
     }
 
     fn apply_threat_change(&mut self, by: EntityId, target: Option<EntityId>, tc: ThreatChange) {
@@ -3919,6 +3982,14 @@ impl World {
             self.apply_target_auras(by, t, def);
             return;
         }
+        if self.unit(t).is_some_and(|u| u.evading) {
+            self.events.push(Event::Resisted {
+                by,
+                on: t,
+                ability: def.id,
+            });
+            return;
+        }
         // Taunt forces the target onto the caster and raises threat to top.
         if def.taunt {
             let now = self.now;
@@ -4166,6 +4237,13 @@ impl World {
                 ..Default::default()
             },
         );
+        self.scrub_unit_combat_state(who, true);
+        if let Some(u) = self.unit_mut(who) {
+            u.evading = false;
+            if let Some(b) = &mut u.brain {
+                b.pull_anchor = None;
+            }
+        }
         self.events.push(Event::Died { who });
     }
 

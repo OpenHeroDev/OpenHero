@@ -4298,12 +4298,8 @@ pub(crate) fn revive_due(
     let mut revived = Vec::new();
     for who in due {
         died_at.remove(&who);
-        if let Some(u) = world.units.iter_mut().find(|u| u.id == who) {
-            u.hp = u.max_hp;
-            u.target = None;
-            u.blocking = false;
-            // Back where it started: its post, or the arena's centre.
-            u.position = u.brain.as_ref().map_or([0, 0, 0], |b| b.home);
+        if world.unit(who).is_some() {
+            world.reset_unit_for_respawn(who);
             revived.push(who);
         }
     }
