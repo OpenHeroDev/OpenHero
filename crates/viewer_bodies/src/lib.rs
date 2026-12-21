@@ -11806,6 +11806,7 @@ mod m1_tests {
         world.init_resource::<Walk>();
         world.init_resource::<driven::Bolts>();
         world.init_resource::<driven::CombatSoundQueue>();
+        world.init_resource::<driven::DefeatRagdolls>();
 
         const COUNT: usize = 300;
         let mut roots = Vec::with_capacity(COUNT);
