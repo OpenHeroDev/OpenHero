@@ -720,7 +720,7 @@ fn spawn_root(commands: &mut Commands) -> Entity {
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.025, 0.075, 0.135, 0.985)),
+            BackgroundColor(Color::srgb(0.025, 0.075, 0.135)),
             BorderColor::all(Color::srgba(0.18, 0.58, 0.85, 0.7)),
             GlobalZIndex(21),
         ))
@@ -764,7 +764,8 @@ impl View<'_> {
         self.inventory.hide_helmet.hash(&mut h);
         (self.credits, self.cost, self.all).hash(&mut h);
         if let Some(room) = self.room {
-            (room.image.is_some(), room.weapon_drawn).hash(&mut h);
+            room.picture.as_ref().map(Handle::id).hash(&mut h);
+            room.weapon_drawn.hash(&mut h);
         }
         (self.scale.to_bits(), self.font.is_some()).hash(&mut h);
         h.finish().max(1)
@@ -1032,10 +1033,10 @@ impl View<'_> {
         ))
         .with_children(|v| {
             if let Some(room) = self.room
-                && let Some(image) = &room.image
+                && let Some(picture) = &room.picture
             {
                 v.spawn((
-                    ImageNode::new(image.clone()),
+                    MaterialNode(picture.clone()),
                     Node {
                         height: Val::Percent(100.0),
                         max_width: Val::Percent(100.0),

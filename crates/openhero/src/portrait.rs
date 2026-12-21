@@ -25,7 +25,10 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages,
+};
+use bevy::shader::ShaderRef;
 use viewer::Stage;
 use viewer_bodies::{Body, SkinnedBody, animate_skinned_bodies, head_joint};
 use viewer_hud as hud;
@@ -196,11 +199,33 @@ pub struct Portraits {
     pub target_capture_gen: u64,
 }
 
+/// Shows the preview's picture on Bevy UI. A plain image node cannot: the
+/// character shaders keep their bloom amount in the picture's alpha, which
+/// would leave only the parts that glow.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct PreviewPicture {
+    #[texture(0)]
+    #[sampler(1)]
+    picture: Handle<Image>,
+}
+
+impl UiMaterial for PreviewPicture {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://openhero/preview_picture.wgsl".into()
+    }
+}
+
 /// Live full-body 3D Virtual Room camera state backing `SWTORVirtualRoom`
 /// (`img://rtt_csheet_pc` and `img://rtt_legacydressingroom`).
 #[derive(Resource, Debug, Clone)]
 pub struct VirtualRoomState {
     pub image: Option<Handle<Image>>,
+    /// The picture as Bevy UI shows it: a new material whenever the picture
+    /// is made again at another size, since a material keeps the texture it
+    /// was made with.
+    pub picture: Option<Handle<PreviewPicture>>,
+    /// The size `picture` was made for.
+    picture_size: (u32, u32),
     pub width: u32,
     pub height: u32,
     pub active: bool,
@@ -223,6 +248,8 @@ impl Default for VirtualRoomState {
     fn default() -> Self {
         Self {
             image: None,
+            picture: None,
+            picture_size: (0, 0),
             width: VIRTUAL_ROOM_WIDTH,
             height: VIRTUAL_ROOM_HEIGHT,
             active: false,
@@ -349,7 +376,9 @@ const REFRESH: f32 = 3.0;
 
 impl Plugin for PortraitPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Portraits>()
+        bevy::asset::embedded_asset!(app, "preview_picture.wgsl");
+        app.add_plugins(UiMaterialPlugin::<PreviewPicture>::default())
+            .init_resource::<Portraits>()
             .init_resource::<VirtualRoomState>()
             .init_resource::<SnapshotState>()
             .add_systems(Startup, start)
@@ -759,6 +788,7 @@ fn aim(
 fn aim_virtual_room(
     mut vr: ResMut<VirtualRoomState>,
     mut images: ResMut<Assets<Image>>,
+    mut pictures: ResMut<Assets<PreviewPicture>>,
     mut cameras: Query<
         (
             &mut Transform,
@@ -801,6 +831,12 @@ fn aim_virtual_room(
         let _ = images.insert(handle, resized);
         vr.width = dw;
         vr.height = dh;
+    } else if vr.picture_size != (dw, dh)
+        && let Some(picture) = vr.image.clone()
+    {
+        // The frame after the picture was made, once the renderer has it.
+        vr.picture = Some(pictures.add(PreviewPicture { picture }));
+        vr.picture_size = (dw, dh);
     }
     let Some((_, body, root)) = bodies.iter().find(|(b, _, _)| b.0 == viewer::PLAYER) else {
         camera.is_active = false;

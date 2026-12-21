@@ -24,6 +24,8 @@ use super::{GameUiFont, Overlay};
 #[derive(Resource, Debug, Default)]
 pub struct BevyCharSheetState {
     pub last_fingerprint: u64,
+    /// The preview's picture the sheet was built with.
+    last_picture: Option<Handle<crate::portrait::PreviewPicture>>,
     pub last_scale: f32,
     pub dragging_model: bool,
     pub last_cursor_x: f32,
@@ -297,10 +299,12 @@ pub fn update_dock(
         .unit(crate::PLAYER)
         .map_or((52295, 52295), |u| (u.hp / 100, u.max_hp / 100));
 
+    let vr_picture = virtual_room.as_ref().and_then(|vr| vr.picture.clone());
     let fp = fingerprint(&inventory, player_name, class_name, level, hp, max_hp);
     let need_rebuild = *dock_vis == Visibility::Hidden
         || dirty_from_click
         || fp != state.last_fingerprint
+        || vr_picture != state.last_picture
         || (cur_scale - state.last_scale).abs() > 0.03;
 
     if *dock_vis != Visibility::Visible {
@@ -311,10 +315,10 @@ pub fn update_dock(
     }
 
     state.last_fingerprint = fp;
+    state.last_picture = vr_picture.clone();
     state.last_scale = cur_scale;
 
     let font_handle = font.and_then(|f| f.0.clone());
-    let vr_image = virtual_room.as_ref().and_then(|vr| vr.image.clone());
     let vr_aspect = virtual_room.as_ref().map_or(338.0 / 480.0, |vr| {
         vr.width as f32 / vr.height.max(1) as f32
     });
@@ -542,7 +546,7 @@ pub fn update_dock(
                         BackgroundColor(Color::NONE),
                     ))
                     .with_children(|vp| {
-                        if let Some(handle) = vr_image.clone() {
+                        if let Some(handle) = vr_picture.clone() {
                             vp.spawn((
                                 Node {
                                     height: Val::Percent(100.0),
@@ -550,7 +554,7 @@ pub fn update_dock(
                                     aspect_ratio: Some(vr_aspect),
                                     ..default()
                                 },
-                                ImageNode::new(handle),
+                                MaterialNode(handle),
                             ));
                         } else {
                             vp.spawn((
