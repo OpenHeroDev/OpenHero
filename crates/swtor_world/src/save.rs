@@ -1,0 +1,1015 @@
+//! Versioned per-character and legacy save-game storage.
+//!
+//! Consolidates OpenHero's character profiles, credits, quest logs, travel
+//! discovery, and account-wide legacy state under `settings_dir()`:
+//!
+//! - `legacy/roster.txt`: character index (`schema_version = 1`).
+//! - `legacy/wardrobe.txt`, `legacy/world_events.txt`, `legacy/galaxy_canon.txt`.
+//! - `saves/<char_id>/character.txt`: authoritative character metadata and credit balance.
+//! - `saves/<char_id>/quests.txt`, `travel.txt`, `character.look`, `gear.txt`, etc.
+//!
+//! All writes use a temporary file in the target directory followed by an
+//! atomic rename so partial writes never corrupt existing saves.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Current on-disk schema version for all save and legacy files.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Starting credit balance for a newly created or migrated character without
+/// a prior `.credits` file.
+pub const DEFAULT_CREDITS: i64 = 10_000;
+
+/// Default character folder id used when no saved character is selected.
+pub const DEFAULT_CHAR_ID: &str = "default";
+
+/// Default campaign mode (`GAMEMODE_NONE` in `bwaui_character_create`).
+pub const MODE_CAMPAIGN: u32 = 1;
+
+/// Maximum number of loadout slots per character.
+pub const MAX_LOADOUT_SLOTS: u8 = 10;
+
+/// Default utility choices for a loadout slot.
+pub const DEFAULT_UTILITIES: [u8; 8] = [0; 8];
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Error returned when parsing a versioned save or legacy file fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file specifies a `schema_version` newer than [`SCHEMA_VERSION`].
+    UnsupportedSchemaVersion(u32),
+    /// A required field or header was malformed.
+    Malformed(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedSchemaVersion(v) => {
+                write!(f, "unsupported save schema_version {v} (expected <= {SCHEMA_VERSION})")
+            }
+            Self::Malformed(msg) => write!(f, "malformed save data: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// Returns the `legacy/` directory under `settings_dir`.
+pub fn legacy_dir(settings_dir: &Path) -> PathBuf {
+    settings_dir.join("legacy")
+}
+
+/// Returns the `saves/` directory under `settings_dir`.
+pub fn saves_dir(settings_dir: &Path) -> PathBuf {
+    settings_dir.join("saves")
+}
+
+/// Returns `saves/<char_id>/` under `settings_dir`.
+pub fn char_dir(settings_dir: &Path, char_id: &str) -> PathBuf {
+    saves_dir(settings_dir).join(char_id)
+}
+
+/// Returns `legacy/roster.txt` under `settings_dir`.
+pub fn roster_path(settings_dir: &Path) -> PathBuf {
+    legacy_dir(settings_dir).join("roster.txt")
+}
+
+/// Returns `saves/<char_id>/character.txt` under `settings_dir`.
+pub fn character_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("character.txt")
+}
+
+/// Returns `saves/<char_id>/character.look` under `settings_dir`.
+pub fn character_look_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("character.look")
+}
+
+/// Returns `saves/<char_id>/quests.txt` under `settings_dir`.
+pub fn quests_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("quests.txt")
+}
+
+/// Returns `saves/<char_id>/gear.txt` under `settings_dir`.
+pub fn gear_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("gear.txt")
+}
+
+/// Returns `saves/<char_id>/travel.txt` under `settings_dir`.
+pub fn travel_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("travel.txt")
+}
+
+/// Writes `content` to a temporary file in the same directory as `path` and
+/// renames it into place.
+pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("save");
+    let tmp = parent.join(format!(".{name}.tmp.{pid}.{seq}"));
+    if let Err(err) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Atomically writes UTF-8 text to `path`.
+pub fn atomic_write_str(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_write(path, content.as_bytes())
+}
+
+/// Copies `src` to `dst` atomically without modifying `src`.
+fn atomic_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let bytes = std::fs::read(src)?;
+    atomic_write(dst, &bytes)
+}
+
+/// Parses a `schema_version = <n>` or `schema_version <n>` line value.
+fn parse_schema_version(raw: &str) -> Result<u32, SaveError> {
+    let trimmed = raw.trim().trim_start_matches('=').trim();
+    let version = trimmed
+        .parse::<u32>()
+        .map_err(|_| SaveError::Malformed(format!("invalid schema_version '{raw}'")))?;
+    if version == 0 || version > SCHEMA_VERSION {
+        return Err(SaveError::UnsupportedSchemaVersion(version));
+    }
+    Ok(version)
+}
+
+/// Splits a `key = value` or `key value` line into `(key, value)`.
+fn split_kv(line: &str) -> (&str, &str) {
+    if let Some((k, v)) = line.split_once('=') {
+        let k = k.trim();
+        // Only treat `=` as separator when the key has no spaces.
+        if !k.contains(' ') {
+            return (k, v.trim());
+        }
+    }
+    line.split_once(' ')
+        .map_or((line.trim(), ""), |(k, v)| (k.trim(), v.trim()))
+}
+
+fn parse_utilities(raw: &str) -> [u8; 8] {
+    let mut out = DEFAULT_UTILITIES;
+    for (idx, part) in raw.split(',').take(8).enumerate() {
+        out[idx] = part.trim().parse::<u8>().unwrap_or(0);
+    }
+    out
+}
+
+fn format_utilities(utilities: &[u8; 8]) -> String {
+    utilities
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One saved loadout slot stored inside `character.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedLoadoutSlot {
+    pub slot: u8,
+    pub name: String,
+    pub loadout_key: String,
+    pub discipline_key: String,
+    pub utilities: [u8; 8],
+    pub quickbar: Vec<String>,
+    pub gear: Vec<String>,
+    pub outfit: Option<u32>,
+}
+
+/// One character's `saves/<char_id>/character.txt` profile, including the
+/// single authoritative credit balance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveProfile {
+    pub schema_version: u32,
+    pub char_id: String,
+    pub name: String,
+    pub class: String,
+    pub level: u32,
+    pub xp: u32,
+    pub credits: i64,
+    pub light_points: i64,
+    pub dark_points: i64,
+    pub planet: String,
+    pub look: Option<PathBuf>,
+    pub played: u64,
+    pub area: Option<String>,
+    pub at: Option<String>,
+    pub yaw: Option<f32>,
+    pub kit: Option<(String, String)>,
+    pub mode: u32,
+    pub shared_galaxy_opt_in: bool,
+    pub second_style: Option<String>,
+    pub second_style_unlocked: bool,
+    pub active_loadout: u8,
+    pub loadouts: Vec<SavedLoadoutSlot>,
+}
+
+impl SaveProfile {
+    /// Creates a new profile with default values for `char_id`.
+    pub fn new(char_id: impl Into<String>, class: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            char_id: char_id.into(),
+            name: name.into(),
+            class: class.into(),
+            level: 1,
+            xp: 0,
+            credits: DEFAULT_CREDITS,
+            light_points: 0,
+            dark_points: 0,
+            planet: String::new(),
+            look: None,
+            played: 0,
+            area: None,
+            at: None,
+            yaw: None,
+            kit: None,
+            mode: MODE_CAMPAIGN,
+            shared_galaxy_opt_in: false,
+            second_style: None,
+            second_style_unlocked: false,
+            active_loadout: 1,
+            loadouts: Vec::new(),
+        }
+    }
+
+    /// Loads `saves/<char_id>/character.txt` if present and valid.
+    pub fn load(settings_dir: &Path, char_id: &str) -> Option<Self> {
+        let text = std::fs::read_to_string(character_path(settings_dir, char_id)).ok()?;
+        Self::from_text(char_id, &text).ok()
+    }
+
+    /// Atomically writes `saves/<char_id>/character.txt`.
+    pub fn save(&self, settings_dir: &Path) -> std::io::Result<()> {
+        atomic_write_str(&character_path(settings_dir, &self.char_id), &self.to_text())
+    }
+
+    /// Reads the authoritative credit balance for `char_id`, returning
+    /// [`DEFAULT_CREDITS`] when no profile exists yet.
+    pub fn load_credits(settings_dir: &Path, char_id: &str) -> i64 {
+        Self::load(settings_dir, char_id).map_or(DEFAULT_CREDITS, |p| p.credits)
+    }
+
+    /// Updates only the credit balance in `saves/<char_id>/character.txt`,
+    /// creating a minimal profile for `char_id` if none exists yet.
+    pub fn save_credits(settings_dir: &Path, char_id: &str, credits: i64) -> std::io::Result<()> {
+        let mut profile = Self::load(settings_dir, char_id)
+            .unwrap_or_else(|| Self::new(char_id, "jedi_knight", "Hero"));
+        profile.credits = credits;
+        profile.save(settings_dir)
+    }
+
+    /// Parses a `character.txt` or legacy `.toon` document.
+    pub fn from_text(char_id: &str, text: &str) -> Result<Self, SaveError> {
+        let mut profile = Self::new(char_id, "jedi_knight", "");
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = split_kv(line);
+            match key {
+                "schema_version" => {
+                    profile.schema_version = parse_schema_version(value)?;
+                }
+                "name" => profile.name = value.to_string(),
+                "class" => profile.class = value.to_string(),
+                "level" => profile.level = value.parse().unwrap_or(1),
+                "xp" => profile.xp = value.parse().unwrap_or(0),
+                "credits" => profile.credits = value.parse().unwrap_or(DEFAULT_CREDITS),
+                "light_points" => profile.light_points = value.parse().unwrap_or(0),
+                "dark_points" => profile.dark_points = value.parse().unwrap_or(0),
+                "planet" => profile.planet = value.to_string(),
+                "look" if !value.is_empty() => profile.look = Some(PathBuf::from(value)),
+                "played" => profile.played = value.parse().unwrap_or(0),
+                "area" if !value.is_empty() => profile.area = Some(value.to_string()),
+                "at" if !value.is_empty() => profile.at = Some(value.to_string()),
+                "yaw" if !value.is_empty() => profile.yaw = value.parse().ok(),
+                "mode" => profile.mode = value.parse().unwrap_or(MODE_CAMPAIGN),
+                "shared_galaxy_opt_in" => {
+                    profile.shared_galaxy_opt_in = value == "true" || value == "1";
+                }
+                "kit" => {
+                    if let Some((l, d)) = value.split_once(' ') {
+                        profile.kit = Some((l.trim().to_string(), d.trim().to_string()));
+                    }
+                }
+                "second_style" if !value.is_empty() => {
+                    profile.second_style = Some(value.to_string());
+                }
+                "second_style_unlocked" => {
+                    profile.second_style_unlocked = value == "true" || value == "1";
+                }
+                "active_loadout" => {
+                    profile.active_loadout =
+                        value.parse::<u8>().unwrap_or(1).clamp(1, MAX_LOADOUT_SLOTS);
+                }
+                "loadout" => {
+                    let mut parts = value.splitn(5, ' ');
+                    if let (Some(slot_s), Some(lk), Some(dk), Some(util_s), Some(name)) = (
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                    ) && let Ok(slot) = slot_s.parse::<u8>()
+                    {
+                        profile.loadouts.push(SavedLoadoutSlot {
+                            slot,
+                            name: name.trim().to_string(),
+                            loadout_key: lk.to_string(),
+                            discipline_key: dk.to_string(),
+                            utilities: parse_utilities(util_s),
+                            quickbar: Vec::new(),
+                            gear: Vec::new(),
+                            outfit: None,
+                        });
+                    }
+                }
+                "loadout_gear" => {
+                    if let Some((slot_s, items)) = value.split_once(' ')
+                        && let Ok(slot) = slot_s.parse::<u8>()
+                        && let Some(entry) = profile.loadouts.iter_mut().find(|s| s.slot == slot)
+                    {
+                        entry.gear = items
+                            .split('|')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                }
+                "loadout_bar" => {
+                    if let Some((slot_s, items)) = value.split_once(' ')
+                        && let Ok(slot) = slot_s.parse::<u8>()
+                        && let Some(entry) = profile.loadouts.iter_mut().find(|s| s.slot == slot)
+                    {
+                        entry.quickbar = items
+                            .split('|')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                }
+                "loadout_outfit" => {
+                    if let Some((slot_s, outfit_s)) = value.split_once(' ')
+                        && let Ok(slot) = slot_s.parse::<u8>()
+                        && let Ok(outfit) = outfit_s.parse::<u32>()
+                        && let Some(entry) = profile.loadouts.iter_mut().find(|s| s.slot == slot)
+                    {
+                        entry.outfit = Some(outfit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(profile)
+    }
+
+    /// Serializes the profile in `schema_version = 1` plain-text format.
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "schema_version = {}\nname {}\nclass {}\nlevel {}\ncredits {}\nplanet {}\nplayed {}\n",
+            SCHEMA_VERSION,
+            self.name,
+            self.class,
+            self.level,
+            self.credits,
+            self.planet,
+            self.played
+        );
+        if self.xp > 0 {
+            out.push_str(&format!("xp {}\n", self.xp));
+        }
+        if self.light_points != 0 {
+            out.push_str(&format!("light_points {}\n", self.light_points));
+        }
+        if self.dark_points != 0 {
+            out.push_str(&format!("dark_points {}\n", self.dark_points));
+        }
+        if let Some(look) = &self.look {
+            out.push_str(&format!("look {}\n", look.display()));
+        }
+        if let (Some(area), Some(at)) = (&self.area, &self.at) {
+            out.push_str(&format!("area {area}\nat {at}\n"));
+        }
+        if let Some(yaw) = self.yaw {
+            out.push_str(&format!("yaw {yaw:.3}\n"));
+        }
+        if let Some((loadout, discipline)) = &self.kit {
+            out.push_str(&format!("kit {loadout} {discipline}\n"));
+        }
+        if self.mode != MODE_CAMPAIGN {
+            out.push_str(&format!("mode {}\n", self.mode));
+        }
+        if self.shared_galaxy_opt_in {
+            out.push_str("shared_galaxy_opt_in true\n");
+        }
+        if let Some(style) = &self.second_style {
+            out.push_str(&format!("second_style {style}\n"));
+        }
+        if self.second_style_unlocked {
+            out.push_str("second_style_unlocked true\n");
+        }
+        if self.active_loadout != 1 || !self.loadouts.is_empty() {
+            out.push_str(&format!("active_loadout {}\n", self.active_loadout));
+        }
+        for slot in &self.loadouts {
+            out.push_str(&format!(
+                "loadout {} {} {} {} {}\n",
+                slot.slot,
+                slot.loadout_key,
+                slot.discipline_key,
+                format_utilities(&slot.utilities),
+                slot.name
+            ));
+            if !slot.gear.is_empty() {
+                out.push_str(&format!("loadout_gear {} {}\n", slot.slot, slot.gear.join("|")));
+            }
+            if !slot.quickbar.is_empty() {
+                out.push_str(&format!(
+                    "loadout_bar {} {}\n",
+                    slot.slot,
+                    slot.quickbar.join("|")
+                ));
+            }
+            if let Some(outfit) = slot.outfit {
+                out.push_str(&format!("loadout_outfit {} {}\n", slot.slot, outfit));
+            }
+        }
+        out
+    }
+}
+
+/// One character summary row in `legacy/roster.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub id: String,
+    pub name: String,
+    pub class: String,
+    pub level: u32,
+    pub area: String,
+    pub shared_galaxy: bool,
+}
+
+impl RosterEntry {
+    /// Builds a roster summary row from a [`SaveProfile`].
+    pub fn from_profile(profile: &SaveProfile) -> Self {
+        Self {
+            id: profile.char_id.clone(),
+            name: profile.name.clone(),
+            class: profile.class.clone(),
+            level: profile.level,
+            area: profile
+                .area
+                .clone()
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| profile.planet.clone()),
+            shared_galaxy: profile.shared_galaxy_opt_in,
+        }
+    }
+}
+
+/// Account-wide character index stored in `legacy/roster.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyRoster {
+    pub schema_version: u32,
+    pub last_id: u32,
+    pub entries: Vec<RosterEntry>,
+}
+
+impl Default for LegacyRoster {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            last_id: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl LegacyRoster {
+    /// Loads `legacy/roster.txt`, returning an empty roster if absent or invalid.
+    pub fn load(settings_dir: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(roster_path(settings_dir)) else {
+            return Self::default();
+        };
+        Self::from_text(&text).unwrap_or_default()
+    }
+
+    /// Atomically writes `legacy/roster.txt`.
+    pub fn save(&self, settings_dir: &Path) -> std::io::Result<()> {
+        atomic_write_str(&roster_path(settings_dir), &self.to_text())
+    }
+
+    /// Parses `legacy/roster.txt` in `schema_version = 1` format.
+    pub fn from_text(text: &str) -> Result<Self, SaveError> {
+        let mut roster = Self::default();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let k = key.trim();
+                let v = value.trim();
+                match k {
+                    "schema_version" => roster.schema_version = parse_schema_version(v)?,
+                    "last_id" => roster.last_id = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("entry |") {
+                let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+                if parts.len() >= 6 {
+                    roster.entries.push(RosterEntry {
+                        id: parts[0].to_string(),
+                        name: parts[1].to_string(),
+                        class: parts[2].to_string(),
+                        level: parts[3].parse().unwrap_or(1),
+                        area: parts[4].to_string(),
+                        shared_galaxy: parts[5] == "true" || parts[5] == "1",
+                    });
+                }
+            }
+        }
+        Ok(roster)
+    }
+
+    /// Serializes the roster to `schema_version = 1` plain text.
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "schema_version = {}\nlast_id = {}\n",
+            SCHEMA_VERSION, self.last_id
+        );
+        for e in &self.entries {
+            let clean_name = e.name.replace('|', " ");
+            let clean_area = e.area.replace('|', " ");
+            out.push_str(&format!(
+                "entry | {} | {} | {} | {} | {} | {}\n",
+                e.id, clean_name, e.class, e.level, clean_area, e.shared_galaxy
+            ));
+        }
+        out
+    }
+
+    /// Inserts or updates a roster entry by `id`.
+    pub fn upsert(&mut self, entry: RosterEntry) {
+        if let Ok(num) = entry.id.parse::<u32>() {
+            self.last_id = self.last_id.max(num);
+        }
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.id == entry.id) {
+            *existing = entry;
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    /// Removes a character from the roster index by `id`.
+    pub fn remove(&mut self, id: &str) {
+        self.entries.retain(|e| e.id != id);
+    }
+
+    /// Allocates the next monotonically increasing numeric character id.
+    pub fn next_id(&mut self) -> u32 {
+        let max_entry = self
+            .entries
+            .iter()
+            .filter_map(|e| e.id.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        let id = self.last_id.max(max_entry) + 1;
+        self.last_id = id;
+        id
+    }
+}
+
+/// Loads all [`SaveProfile`] records present under `saves/*/character.txt`.
+pub fn load_all_profiles(settings_dir: &Path) -> Vec<SaveProfile> {
+    let dir = saves_dir(settings_dir);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let char_id = path.file_name()?.to_str()?;
+            SaveProfile::load(settings_dir, char_id)
+        })
+        .collect()
+}
+
+/// Loads `saves/<char_id>/quests.txt` if present.
+pub fn load_quests_text(settings_dir: &Path, char_id: &str) -> Option<String> {
+    std::fs::read_to_string(quests_path(settings_dir, char_id)).ok()
+}
+
+/// Atomically writes `saves/<char_id>/quests.txt`.
+pub fn save_quests_text(settings_dir: &Path, char_id: &str, text: &str) -> std::io::Result<()> {
+    atomic_write_str(&quests_path(settings_dir, char_id), text)
+}
+
+/// Loads discovered taxi record names from `saves/<char_id>/travel.txt`.
+///
+/// Returns `None` when `travel.txt` does not exist yet.
+pub fn load_discovered_taxis(settings_dir: &Path, char_id: &str) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(travel_path(settings_dir, char_id)).ok()?;
+    let mut records = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = split_kv(line);
+        if key == "schema_version" {
+            if parse_schema_version(value).is_err() {
+                return None;
+            }
+            continue;
+        }
+        if key == "taxi" && !value.is_empty() {
+            records.push(value.to_string());
+        }
+    }
+    Some(records)
+}
+
+/// Atomically writes discovered taxi record names to `saves/<char_id>/travel.txt`
+/// while preserving any other `travel.txt` keys such as `bind` or `docked_area`.
+pub fn save_discovered_taxis(
+    settings_dir: &Path,
+    char_id: &str,
+    records: &[String],
+) -> std::io::Result<()> {
+    let path = travel_path(settings_dir, char_id);
+    let mut preserved = Vec::new();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        for raw_line in existing.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, _) = split_kv(line);
+            if key != "schema_version" && key != "taxi" {
+                preserved.push(line.to_string());
+            }
+        }
+    }
+    let mut sorted = records.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut out = format!("schema_version = {SCHEMA_VERSION}\n");
+    for line in preserved {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    for rec in sorted {
+        out.push_str(&format!("taxi {rec}\n"));
+    }
+    atomic_write_str(&path, &out)
+}
+
+/// Summary of what [`migrate_legacy_saves`] copied on startup.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// True when `saves/` already existed and migration was skipped.
+    pub skipped_existing: bool,
+    /// Character ids migrated into `saves/<char_id>/`.
+    pub migrated_chars: Vec<String>,
+}
+
+/// Performs non-destructive startup migration from legacy `characters/*.toon`,
+/// `.credits`, `.taxis`, `.quests`, `.gear`, `.look`, and root `character.look`
+/// / `quests.txt` / `taxis.txt` / `taxis.credits` into `saves/<char_id>/` and
+/// `legacy/roster.txt`.
+///
+/// Does nothing if `saves/` already exists. Never deletes any original file.
+pub fn migrate_legacy_saves(settings_dir: &Path) -> std::io::Result<MigrationReport> {
+    if saves_dir(settings_dir).exists() {
+        return Ok(MigrationReport {
+            skipped_existing: true,
+            migrated_chars: Vec::new(),
+        });
+    }
+
+    let mut report = MigrationReport::default();
+    let mut roster = LegacyRoster::default();
+
+    let chars_dir = settings_dir.join("characters");
+    if chars_dir.is_dir() {
+        if let Some(last_id) = std::fs::read_to_string(chars_dir.join("last_id.txt"))
+            .ok()
+            .and_then(|t| t.trim().parse::<u32>().ok())
+        {
+            roster.last_id = last_id;
+        }
+
+        let mut toon_files: Vec<(u32, PathBuf)> = std::fs::read_dir(&chars_dir)?
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("toon") {
+                    return None;
+                }
+                let id = path.file_stem()?.to_str()?.parse::<u32>().ok()?;
+                Some((id, path))
+            })
+            .collect();
+        toon_files.sort_by_key(|(id, _)| *id);
+
+        for (id, toon_path) in toon_files {
+            let char_id = id.to_string();
+            let Ok(text) = std::fs::read_to_string(&toon_path) else {
+                continue;
+            };
+            let Ok(mut profile) = SaveProfile::from_text(&char_id, &text) else {
+                continue;
+            };
+            if let Some(credits) = std::fs::read_to_string(chars_dir.join(format!("{id}.credits")))
+                .ok()
+                .and_then(|t| t.trim().parse::<i64>().ok())
+            {
+                profile.credits = credits;
+            }
+
+            let legacy_look = chars_dir.join(format!("{id}.look"));
+            let dst_look = character_look_path(settings_dir, &char_id);
+            if legacy_look.is_file() {
+                atomic_copy(&legacy_look, &dst_look)?;
+                profile.look = Some(dst_look);
+            } else if let Some(look_path) = &profile.look
+                && look_path.is_file()
+            {
+                atomic_copy(look_path, &dst_look)?;
+                profile.look = Some(dst_look);
+            }
+
+            let legacy_quests = chars_dir.join(format!("{id}.quests"));
+            if legacy_quests.is_file() {
+                atomic_copy(&legacy_quests, &quests_path(settings_dir, &char_id))?;
+            }
+
+            let legacy_gear = chars_dir.join(format!("{id}.gear"));
+            if legacy_gear.is_file() {
+                atomic_copy(&legacy_gear, &gear_path(settings_dir, &char_id))?;
+            }
+
+            let legacy_taxis = chars_dir.join(format!("{id}.taxis"));
+            if let Ok(taxis_text) = std::fs::read_to_string(&legacy_taxis) {
+                let records: Vec<String> = taxis_text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from)
+                    .collect();
+                save_discovered_taxis(settings_dir, &char_id, &records)?;
+            }
+
+            profile.save(settings_dir)?;
+            roster.upsert(RosterEntry::from_profile(&profile));
+            report.migrated_chars.push(char_id);
+        }
+    }
+
+    let root_look = settings_dir.join("character.look");
+    let root_quests = settings_dir.join("quests.txt");
+    let root_taxis = settings_dir.join("taxis.txt");
+    let root_credits = settings_dir.join("taxis.credits");
+    let has_root_files = root_look.is_file()
+        || root_quests.is_file()
+        || root_taxis.is_file()
+        || root_credits.is_file();
+
+    if has_root_files {
+        let mut profile = SaveProfile::new(DEFAULT_CHAR_ID, "jedi_knight", "Hero");
+        profile.planet = "Tython".to_string();
+        if let Some(credits) = std::fs::read_to_string(&root_credits)
+            .ok()
+            .and_then(|t| t.trim().parse::<i64>().ok())
+        {
+            profile.credits = credits;
+        }
+        if root_look.is_file() {
+            let dst_look = character_look_path(settings_dir, DEFAULT_CHAR_ID);
+            atomic_copy(&root_look, &dst_look)?;
+            profile.look = Some(dst_look);
+        }
+        if root_quests.is_file() {
+            atomic_copy(&root_quests, &quests_path(settings_dir, DEFAULT_CHAR_ID))?;
+        }
+        if let Ok(taxis_text) = std::fs::read_to_string(&root_taxis) {
+            let records: Vec<String> = taxis_text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect();
+            save_discovered_taxis(settings_dir, DEFAULT_CHAR_ID, &records)?;
+        }
+        profile.save(settings_dir)?;
+        roster.upsert(RosterEntry::from_profile(&profile));
+        report.migrated_chars.push(DEFAULT_CHAR_ID.to_string());
+    }
+
+    if !report.migrated_chars.is_empty() {
+        roster.save(settings_dir)?;
+        ensure_legacy_stubs(settings_dir)?;
+    }
+
+    Ok(report)
+}
+
+/// Ensures the account-wide legacy stub files exist with `schema_version = 1`.
+fn ensure_legacy_stubs(settings_dir: &Path) -> std::io::Result<()> {
+    for name in ["wardrobe.txt", "world_events.txt", "galaxy_canon.txt"] {
+        let path = legacy_dir(settings_dir).join(name);
+        if !path.exists() {
+            atomic_write_str(&path, &format!("schema_version = {SCHEMA_VERSION}\n"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "openhero_save_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn atomic_write_overwrites_without_leaving_temp_files() {
+        let dir = temp_dir("atomic");
+        let target = dir.join("saves/1/character.txt");
+
+        atomic_write_str(&target, "first").expect("first write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "first");
+
+        atomic_write_str(&target, "second").expect("overwrite");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+
+        let parent = target.parent().unwrap();
+        let entries: Vec<String> = std::fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(entries, vec!["character.txt".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_version_one_roundtrip_and_future_version_rejection() {
+        let mut profile = SaveProfile::new("7", "sith_warrior", "Vekra");
+        profile.level = 14;
+        profile.xp = 2340;
+        profile.credits = 42_500;
+        profile.light_points = 150;
+        profile.dark_points = 900;
+        profile.planet = "Korriban".to_string();
+        profile.area = Some("4611686018427387904".to_string());
+        profile.at = Some("1.50,0.00,-3.25".to_string());
+        profile.kit = Some(("sith_warrior".to_string(), "juggernaut_vengeance".to_string()));
+        profile.shared_galaxy_opt_in = true;
+
+        let text = profile.to_text();
+        assert!(text.starts_with("schema_version = 1\n"));
+        let parsed = SaveProfile::from_text("7", &text).expect("parse schema_version = 1");
+        assert_eq!(parsed.credits, 42_500);
+        assert_eq!(parsed.level, 14);
+        assert_eq!(parsed.xp, 2340);
+        assert_eq!(parsed.light_points, 150);
+        assert_eq!(parsed.dark_points, 900);
+        assert!(parsed.shared_galaxy_opt_in);
+
+        let future = "schema_version = 99\nname Vekra\n";
+        assert_eq!(
+            SaveProfile::from_text("7", future),
+            Err(SaveError::UnsupportedSchemaVersion(99))
+        );
+
+        let mut roster = LegacyRoster::default();
+        roster.upsert(RosterEntry::from_profile(&profile));
+        let roster_text = roster.to_text();
+        assert!(roster_text.starts_with("schema_version = 1\n"));
+        let parsed_roster = LegacyRoster::from_text(&roster_text).expect("parse roster");
+        assert_eq!(parsed_roster.entries.len(), 1);
+        assert_eq!(parsed_roster.entries[0].id, "7");
+        assert_eq!(parsed_roster.entries[0].name, "Vekra");
+        assert!(parsed_roster.entries[0].shared_galaxy);
+
+        assert_eq!(
+            LegacyRoster::from_text("schema_version = 2\n"),
+            Err(SaveError::UnsupportedSchemaVersion(2))
+        );
+    }
+
+    #[test]
+    fn non_destructive_migration_copies_toon_and_root_files_without_deleting_originals() {
+        let dir = temp_dir("migrate");
+        let chars = dir.join("characters");
+        std::fs::create_dir_all(&chars).unwrap();
+
+        let toon_file = chars.join("3.toon");
+        let credits_file = chars.join("3.credits");
+        let taxis_file = chars.join("3.taxis");
+        let quests_file = chars.join("3.quests");
+        let look_file = chars.join("3.look");
+        std::fs::write(&chars.join("last_id.txt"), "3").unwrap();
+        std::fs::write(
+            &toon_file,
+            "name Kira\nclass jedi_knight\nlevel 5\nxp 120\nplanet Tython\nplayed 1765100000\n",
+        )
+        .unwrap();
+        std::fs::write(&credits_file, "18750\n").unwrap();
+        std::fs::write(&taxis_file, "tax.tython.temple\ntax.tython.gnarls\n").unwrap();
+        std::fs::write(&quests_file, "1001 2\n").unwrap();
+        std::fs::write(&look_file, "species human\n").unwrap();
+
+        let root_look = dir.join("character.look");
+        let root_quests = dir.join("quests.txt");
+        std::fs::write(&root_look, "species mirialan\n").unwrap();
+        std::fs::write(&root_quests, "2002 1\n").unwrap();
+
+        let report = migrate_legacy_saves(&dir).expect("migrate");
+        assert!(!report.skipped_existing);
+        assert_eq!(report.migrated_chars, vec!["3", "default"]);
+
+        // Originals must still exist untouched.
+        assert!(toon_file.is_file());
+        assert!(credits_file.is_file());
+        assert!(taxis_file.is_file());
+        assert!(quests_file.is_file());
+        assert!(look_file.is_file());
+        assert!(root_look.is_file());
+        assert!(root_quests.is_file());
+
+        // Migrated saves and legacy roster must be populated.
+        let p3 = SaveProfile::load(&dir, "3").expect("migrated char 3");
+        assert_eq!(p3.name, "Kira");
+        assert_eq!(p3.level, 5);
+        assert_eq!(p3.xp, 120);
+        assert_eq!(p3.credits, 18_750);
+        assert_eq!(
+            load_quests_text(&dir, "3").as_deref(),
+            Some("1001 2\n")
+        );
+        assert_eq!(
+            load_discovered_taxis(&dir, "3"),
+            Some(vec![
+                "tax.tython.gnarls".to_string(),
+                "tax.tython.temple".to_string()
+            ])
+        );
+        assert!(character_look_path(&dir, "3").is_file());
+
+        assert_eq!(
+            load_quests_text(&dir, DEFAULT_CHAR_ID).as_deref(),
+            Some("2002 1\n")
+        );
+        assert!(character_look_path(&dir, DEFAULT_CHAR_ID).is_file());
+
+        let roster = LegacyRoster::load(&dir);
+        assert_eq!(roster.last_id, 3);
+        assert_eq!(roster.entries.len(), 2);
+        assert!(roster.entries.iter().any(|e| e.id == "3" && e.name == "Kira"));
+        assert!(roster.entries.iter().any(|e| e.id == DEFAULT_CHAR_ID));
+
+        // Second run must skip because saves/ now exists.
+        let second = migrate_legacy_saves(&dir).expect("second migrate");
+        assert!(second.skipped_existing);
+        assert!(second.migrated_chars.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

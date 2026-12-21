@@ -201,18 +201,11 @@ fn pad(t: &Terminal) -> Vec3 {
     Vec3::from(t.at) * swtor_world::spawners::GR2_TO_METRES
 }
 
-/// Where the found terminals are kept: beside the character's quest log.
-fn discovered_path(toon: Option<u32>) -> Option<std::path::PathBuf> {
-    let dir = input::settings_dir()?;
-    Some(match toon {
-        Some(id) => dir.join("characters").join(format!("{id}.taxis")),
-        None => dir.join("taxis.txt"),
-    })
-}
-
-/// Where a character's credits are kept, beside their taxi terminals.
-fn credits_path(toon: Option<u32>) -> Option<std::path::PathBuf> {
-    discovered_path(toon).map(|p| p.with_extension("credits"))
+fn char_id(toon: Option<u32>) -> String {
+    toon.map_or_else(
+        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+        |id| id.to_string(),
+    )
 }
 
 impl Taxis {
@@ -230,22 +223,18 @@ impl Taxis {
 }
 
 fn save_credits(taxis: &Taxis) {
-    if let Some(path) = credits_path(taxis.toon) {
-        let _ = std::fs::write(path, format!("{}\n", taxis.credits));
-    }
+    let Some(dir) = input::settings_dir() else {
+        return;
+    };
+    let _ = swtor_world::save::SaveProfile::save_credits(&dir, &char_id(taxis.toon), taxis.credits);
 }
 
 fn save_discovered(taxis: &Taxis) {
-    let Some(path) = discovered_path(taxis.toon) else {
+    let Some(dir) = input::settings_dir() else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut names: Vec<&String> = taxis.discovered.iter().collect();
-    names.sort();
-    let text: String = names.iter().map(|n| format!("{n}\n")).collect();
-    let _ = std::fs::write(path, text);
+    let names: Vec<String> = taxis.discovered.iter().cloned().collect();
+    let _ = swtor_world::save::save_discovered_taxis(&dir, &char_id(taxis.toon), &names);
 }
 
 /// Reads the area's network when the area changes, and the character's
@@ -267,22 +256,15 @@ pub(crate) fn track(
     if taxis.toon != toon || (taxis.discovered.is_empty() && taxis.toon.is_none()) {
         let toon_changed = taxis.toon != toon;
         taxis.toon = toon;
-        taxis.credits = credits_path(toon)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| text.trim().parse().ok())
+        let id = char_id(toon);
+        taxis.credits = input::settings_dir()
+            .map(|dir| swtor_world::save::SaveProfile::load_credits(&dir, &id))
             .unwrap_or(START_CREDITS);
         taxis.money_shown = false;
-        let saved = discovered_path(toon).and_then(|p| std::fs::read_to_string(p).ok());
+        let saved = input::settings_dir()
+            .and_then(|dir| swtor_world::save::load_discovered_taxis(&dir, &id));
         taxis.fresh = toon.is_some() && saved.is_none();
-        taxis.discovered = saved
-            .map(|text| {
-                text.lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
+        taxis.discovered = saved.map(|v| v.into_iter().collect()).unwrap_or_default();
         if toon_changed || !taxis.discovered.is_empty() {
             taxis.generation = taxis.generation.wrapping_add(1);
         }

@@ -549,13 +549,14 @@ pub(crate) fn gear_path() -> Option<std::path::PathBuf> {
     gear_path_of(crate::story::current_toon())
 }
 
-/// Where character `toon`'s gear is kept (the no-character file for None).
+/// Where character `toon`'s gear is kept (`saves/<char_id>/gear.txt`).
 pub(crate) fn gear_path_of(toon: Option<u32>) -> Option<std::path::PathBuf> {
     let dir = input::settings_dir()?;
-    Some(match toon {
-        Some(id) => dir.join("characters").join(format!("{id}.gear")),
-        None => dir.join("gear.txt"),
-    })
+    let char_id = toon.map_or_else(
+        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+        |id| id.to_string(),
+    );
+    Some(swtor_world::save::gear_path(&dir, &char_id))
 }
 
 impl SavedGear {

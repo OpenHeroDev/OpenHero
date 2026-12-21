@@ -188,6 +188,11 @@ fn main() {
     #[cfg(windows)]
     keep_window_during_builds();
     viewer::setup::apply_saved_game_dir();
+    if let Some(dir) = input::settings_dir()
+        && let Err(error) = swtor_world::save::migrate_legacy_saves(&dir)
+    {
+        eprintln!("save migration failed: {error}");
+    }
     // The setup screen asks for the game's folder. It opens when asked for,
     // and on a run that needs the game's files but cannot find them.
     let no_install = tor_vfs::Install::find().is_none();

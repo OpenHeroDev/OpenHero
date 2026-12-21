@@ -59,6 +59,7 @@ pub mod quest_rewards;
 pub mod quests;
 pub mod retarget;
 pub mod sampler;
+pub mod save;
 pub mod sfx;
 pub mod skin;
 pub mod spawners;
