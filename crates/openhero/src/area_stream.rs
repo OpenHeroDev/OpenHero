@@ -97,6 +97,9 @@ pub(crate) struct NpcPatrol {
     pub(crate) motion: viewer::collision::Motion,
     pub(crate) stuck_secs: f32,
     pub(crate) rng_state: u32,
+    pub(crate) hydra_script: Option<String>,
+    pub(crate) area_id: String,
+    pub(crate) was_paused: bool,
 }
 
 impl NpcPatrol {
@@ -137,6 +140,9 @@ impl NpcPatrol {
             },
             stuck_secs: 0.0,
             rng_state: seed,
+            hydra_script: None,
+            area_id: String::new(),
+            was_paused: false,
         }
     }
 
@@ -270,12 +276,20 @@ pub(crate) fn step_npc_patrols(
         }
         if patrol.pause_remaining > 0.0 {
             patrol.pause_remaining = (patrol.pause_remaining - dt).max(0.0);
+            patrol.was_paused = true;
             loco.moving = false;
             continue;
+        }
+        if patrol.was_paused {
+            patrol.was_paused = false;
+            if let Some(script) = patrol.hydra_script.as_deref() {
+                crate::hydra_runner::enqueue_custom(script, "On Depart", &patrol.area_id, false);
+            }
         }
 
         let wp = &patrol.waypoints[patrol.index];
         let goal = Vec3::from(wp.position);
+        let pause_secs = wp.pause_secs;
         let to_goal = Vec3::new(goal.x - current_pos.x, 0.0, goal.z - current_pos.z);
         let dist = to_goal.length();
         let goal_occupied = positions.iter().any(|&(other, other_pos)| {
@@ -284,7 +298,11 @@ pub(crate) fn step_npc_patrols(
         });
         let arrive_dist = if goal_occupied { 1.4 } else { 0.8 };
         if dist <= arrive_dist {
-            patrol.pause_remaining = wp.pause_secs;
+            if let Some(script) = patrol.hydra_script.as_deref() {
+                crate::hydra_runner::enqueue_custom(script, "On Arrive", &patrol.area_id, false);
+            }
+            patrol.pause_remaining = pause_secs;
+            patrol.was_paused = pause_secs > 0.0;
             patrol.stuck_secs = 0.0;
             patrol.advance();
             loco.moving = false;

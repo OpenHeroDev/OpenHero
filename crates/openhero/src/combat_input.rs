@@ -4180,6 +4180,18 @@ pub(crate) fn step(
                         );
                     }
                 }
+                Event::Hit { on, amount, .. } | Event::Blocked { on, amount, .. }
+                    if on != PLAYER && amount > 0 =>
+                {
+                    for script in unit_hydra_scripts(&install.0, &catalog.0, g, on) {
+                        crate::hydra_runner::enqueue_custom(
+                            &script,
+                            "On Damaged",
+                            area_id,
+                            false,
+                        );
+                    }
+                }
                 Event::Died { who } if who != PLAYER => {
                     hydra_state.engaged_units.remove(&who);
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
@@ -4225,6 +4237,12 @@ pub(crate) fn step(
                                 area_id,
                                 false,
                             );
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Survive Combat",
+                                area_id,
+                                false,
+                            );
                         }
                     }
                 }
@@ -4235,6 +4253,12 @@ pub(crate) fn step(
                             crate::hydra_runner::enqueue_custom(
                                 &script,
                                 "On Exit Combat",
+                                area_id,
+                                false,
+                            );
+                            crate::hydra_runner::enqueue_custom(
+                                &script,
+                                "On Survive Combat",
                                 area_id,
                                 false,
                             );
@@ -4275,8 +4299,13 @@ pub(crate) fn step(
     g.log.drain(..keep);
     let revived = revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
     for who in revived {
-        if let Some(key) = encounter_key_for(g.world.unit(who), &g.foe_spawners, who) {
-            hydra_state.cleared_encounters.remove(&key);
+        if let Some(key) = encounter_key_for(g.world.unit(who), &g.foe_spawners, who)
+            && hydra_state.cleared_encounters.remove(&key)
+            && let (Some(install), Some(catalog)) =
+                (shared_install.as_deref(), shared_catalog.as_deref())
+            && let Some(script) = encounter_hydra_script(&install.0, &catalog.0, g, who)
+        {
+            crate::hydra_runner::enqueue_custom(&script, "On Encounter Reset", area_id, false);
         }
     }
 }

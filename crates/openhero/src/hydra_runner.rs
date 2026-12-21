@@ -967,6 +967,38 @@ pub(crate) fn run(world: &mut World) {
                             .or_else(|| thread.target.clone());
                     queue_ability_request(&action.arg, target);
                 }
+                "set attack wave" => {
+                    if let Ok(wave) = action.arg.trim().parse::<i64>()
+                        && let Some(mut game) = world.get_resource_mut::<Game>()
+                    {
+                        for u in &mut game.world.units {
+                            if let Some(b) = &mut u.brain {
+                                b.active_wave = Some(wave);
+                            }
+                        }
+                    }
+                }
+                "reset encounter" => {
+                    let enc_name = action.arg.trim();
+                    let mut reset_ids = Vec::new();
+                    if let Some(mut game) = world.get_resource_mut::<Game>() {
+                        for (id, (_, enc)) in &game.foe_spawners {
+                            if enc_name.is_empty()
+                                || enc.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(enc_name))
+                            {
+                                reset_ids.push(*id);
+                            }
+                        }
+                        for id in reset_ids {
+                            game.world.reset_unit_for_respawn(id);
+                            game.respawn.retain(|(w, _)| *w != id);
+                            game.foe_died_at.remove(&id);
+                        }
+                    }
+                    if !enc_name.is_empty() {
+                        enqueue_custom(enc_name, "On Encounter Reset", &state.area, false);
+                    }
+                }
                 "broadcast string" => {
                     let msg = action.arg.trim().to_string();
                     if !msg.is_empty() {

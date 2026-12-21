@@ -225,9 +225,10 @@ pub(crate) struct Armory {
         std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
     /// Cached encounter facts, keyed by `enc.*` FQN: the pull delay in
-    /// milliseconds, and whether its units respawn (a world mob encounter).
+    /// milliseconds, whether its units respawn (a world mob encounter), and
+    /// optional `max_alive` cap.
     pub(crate) encounter_delays:
-        std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool)>>,
+        std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool, Option<i64>)>>,
     /// Cached attitude of an NPC record to the player's side, keyed like
     /// `area_enemies`: (hostile, aggressive).
     pub(crate) attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
@@ -3727,12 +3728,30 @@ pub(crate) fn arm_area_enemies(
                 }
                 // Without an encounter there is nothing that says it respawns.
                 let mut respawns = false;
+                let mut max_alive: Option<i64> = None;
                 if let Some(enc) = &spawner.encounter {
-                    let (delay, world_mob) = cached_encounter(&armory, install, &enc.fqn);
+                    let (delay, world_mob, cap) = cached_encounter(&armory, install, &enc.fqn);
                     if let Some(delay_ms) = delay {
                         brain.pull_delay_ms = delay_ms;
                     }
                     respawns = world_mob;
+                    max_alive = cap;
+                }
+                if let (Some(group), Some(cap)) = (aggro_group, max_alive)
+                    && cap > 0
+                {
+                    let living = g
+                        .world
+                        .units
+                        .iter()
+                        .filter(|u| {
+                            u.alive()
+                                && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
+                        })
+                        .count();
+                    if living >= cap as usize {
+                        continue;
+                    }
                 }
                 unit.brain = Some(brain);
                 g.world.units.push(unit);
@@ -3949,13 +3968,13 @@ fn record_attitude(
     attitude
 }
 
-/// An encounter's pull delay in milliseconds, and whether it is a world mob
-/// encounter whose units respawn.
+/// An encounter's pull delay in milliseconds, whether it is a world mob
+/// encounter whose units respawn, and its optional `max_alive` cap.
 fn cached_encounter(
     armory: &Armory,
     install: &tor_vfs::Install,
     encounter_fqn: &str,
-) -> (Option<u64>, bool) {
+) -> (Option<u64>, bool, Option<i64>) {
     if let Ok(cache) = armory.encounter_delays.lock()
         && let Some(cached) = cache.get(encounter_fqn)
     {
@@ -3966,7 +3985,7 @@ fn cached_encounter(
         .fields_by_name(install, encounter_fqn)
         .ok()
         .map(|fields| fmt_swtor::gom::known::Encounter::from_fields(&fields))
-        .map_or((None, false), |e| (e.pull_delay_ms(), e.world_mob));
+        .map_or((None, false, None), |e| (e.pull_delay_ms(), e.world_mob, e.max_alive));
     if let Ok(mut cache) = armory.encounter_delays.lock() {
         cache.insert(encounter_fqn.to_string(), facts);
     }

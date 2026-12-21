@@ -499,6 +499,9 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
             motion,
             stuck_secs: 0.0,
             rng_state: rng_seed,
+            hydra_script: None,
+            area_id: String::new(),
+            was_paused: false,
         },
         NpcLocomotion::default(),
     ));
