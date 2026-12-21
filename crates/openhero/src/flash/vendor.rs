@@ -77,6 +77,7 @@ pub(crate) struct VendorSession {
     pub bought_this_session: HashMap<u32, u32>,
     last_buyback_ids: Vec<u32>,
     stock_cache: HashMap<(Vec<String>, u8), Vec<VendorOffer>>,
+    item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
 }
 
 /// Extracts `.level_NNN` from an item FQN without touching GOM fields.
@@ -119,6 +120,9 @@ struct PackageIntent {
     want_any_armor: bool,
     want_weapons: bool,
     want_med: bool,
+    want_stim: bool,
+    want_mod: bool,
+    want_gift: bool,
     want_general: bool,
 }
 
@@ -146,12 +150,17 @@ impl PackageIntent {
             {
                 out.want_weapons = true;
             }
-            if p.contains("med_center")
-                || p.contains("medical")
-                || p.contains("medpac")
-                || p.contains("stim")
-            {
+            if p.contains("med_center") || p.contains("medical") || p.contains("medpac") {
                 out.want_med = true;
+            }
+            if p.contains("stim") || p.contains("adrenal") {
+                out.want_stim = true;
+            }
+            if p.contains("mod") || p.contains("enhancement") || p.contains("cybertech") {
+                out.want_mod = true;
+            }
+            if p.contains("gift") || p.contains("companion") {
+                out.want_gift = true;
             }
             if p.contains("general") || p.contains("cantina") || p.contains("specialty") {
                 out.want_general = true;
@@ -163,6 +172,9 @@ impl PackageIntent {
             && !out.want_any_armor
             && !out.want_weapons
             && !out.want_med
+            && !out.want_stim
+            && !out.want_mod
+            && !out.want_gift
         {
             out.want_general = true;
         }
@@ -203,6 +215,82 @@ impl PackageIntent {
         }
         false
     }
+}
+
+/// Pre-filters vendor stock directly from the shared [`swtor_world::item_catalog::ItemCatalog`]
+/// by NPC specialty (`medpac`, `armor`, `weapon`, `mod`, `gift`, `stim`, `general`)
+/// and area level band without per-open `PrototypeCatalog` scans.
+pub(crate) fn prefilter_vendor_from_item_catalog(
+    item_catalog: &swtor_world::item_catalog::ItemCatalog,
+    packages: &[String],
+    player_level: u8,
+) -> Vec<String> {
+    use swtor_world::item_catalog::{ItemCategory, level_band};
+
+    let intent = PackageIntent::from_packages(packages);
+    let target_band = if intent.is_starter {
+        0
+    } else {
+        level_band(u16::from(player_level.max(1)))
+    };
+    let bands = [target_band, target_band.saturating_sub(1)];
+
+    let mut categories = Vec::new();
+    if intent.want_med || intent.want_stim || intent.want_general {
+        categories.push(ItemCategory::MedpacStim);
+    }
+    if intent.want_armor() || intent.want_general {
+        categories.push(ItemCategory::Armor);
+    }
+    if intent.want_weapons || intent.want_general {
+        categories.push(ItemCategory::Weapon);
+    }
+    if intent.want_mod || intent.want_general {
+        categories.push(ItemCategory::ModEnhancement);
+    }
+    if intent.want_gift {
+        categories.push(ItemCategory::CompanionGift);
+    }
+    if categories.is_empty() {
+        categories.push(ItemCategory::MedpacStim);
+        categories.push(ItemCategory::Armor);
+        categories.push(ItemCategory::Weapon);
+    }
+
+    let mut out = Vec::new();
+    for band in bands {
+        for &cat in &categories {
+            for quality in [3u8, 2u8, 4u8] {
+                for entry in item_catalog.bucket_items(band, quality, cat) {
+                    if intent.want_med && !intent.want_stim && entry.fqn.contains(".stim") {
+                        continue;
+                    }
+                    if intent.want_stim && !intent.want_med && entry.fqn.contains(".medpac") {
+                        continue;
+                    }
+                    if cat == ItemCategory::Armor && !intent.want_any_armor && !intent.want_general
+                    {
+                        let matches_weight = match entry.armor_spec {
+                            Some(5_763_611_092_890_301_551) => intent.want_light,
+                            Some(589_686_270_506_543_030) => intent.want_medium,
+                            Some(1_138_086_775_958_122_321 | -8_622_546_409_652_942_944) => {
+                                intent.want_heavy
+                            }
+                            _ => true,
+                        };
+                        if !matches_weight {
+                            continue;
+                        }
+                    }
+                    out.push(entry.fqn.clone());
+                    if out.len() >= MAX_DECODE_CANDIDATES {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Pre-filters `PrototypeCatalog` item FQNs by package category and level before
@@ -375,6 +463,18 @@ pub(crate) fn resolve_stock_for_packages(
     packages: &[String],
     player_level: u8,
 ) -> Vec<VendorOffer> {
+    resolve_stock_for_packages_with_item_catalog(install, catalog, None, packages, player_level)
+}
+
+/// Resolves deterministic vendor stock using `ItemCatalog` when available,
+/// falling back to `PrototypeCatalog` FQN prefiltering.
+pub(crate) fn resolve_stock_for_packages_with_item_catalog(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    item_catalog: Option<&swtor_world::item_catalog::ItemCatalog>,
+    packages: &[String],
+    player_level: u8,
+) -> Vec<VendorOffer> {
     let intent = PackageIntent::from_packages(packages);
     let min_level = if intent.is_starter {
         1
@@ -387,7 +487,12 @@ pub(crate) fn resolve_stock_for_packages(
         u32::from(player_level.max(1)) + 2
     };
 
-    let candidates = prefilter_vendor_fqns(catalog, packages, player_level);
+    let mut candidates = item_catalog
+        .map(|ic| prefilter_vendor_from_item_catalog(ic, packages, player_level))
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        candidates = prefilter_vendor_fqns(catalog, packages, player_level);
+    }
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -587,11 +692,23 @@ impl VendorSession {
             .any(|p| p.to_ascii_lowercase().contains("tier01"));
         let bucket = if is_starter { 0 } else { player_level.max(1) };
         let cache_key = (sorted_pkgs, bucket);
+        if self.item_catalog.is_none() {
+            self.item_catalog =
+                swtor_world::item_catalog::ItemCatalog::load_or_build_default(install, "default")
+                    .ok();
+        }
+        let item_cat = self.item_catalog.as_ref();
         let offers = self
             .stock_cache
             .entry(cache_key)
             .or_insert_with(|| {
-                resolve_stock_for_packages(install, catalog, &npc.vendor_packages, player_level)
+                resolve_stock_for_packages_with_item_catalog(
+                    install,
+                    catalog,
+                    item_cat,
+                    &npc.vendor_packages,
+                    player_level,
+                )
             })
             .clone();
 
@@ -624,6 +741,7 @@ impl VendorSession {
             vec![Value::String(self.vendor_name.clone())],
         );
         thread.invoke("setVendorCanRepair", vec![Value::Bool(self.can_repair)]);
+        self.sync_repair_hud(inventory, Some(thread));
         thread.invoke(
             "setVendorCanSellJunk",
             vec![Value::Bool(has_junk(inventory))],
@@ -900,6 +1018,135 @@ impl VendorSession {
         crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
         true
     }
+
+    /// Synchronizes damaged equipped items and total repair cost to `VendorWindow`.
+    pub(crate) fn sync_repair_hud(&self, inventory: &PlayerInventory, thread: Option<&HudThread>) {
+        let Some(thread) = thread else {
+            return;
+        };
+        if !self.can_repair {
+            thread.invoke("setPlayerTotalRepairCost", vec![Value::Number(0.0)]);
+            return;
+        }
+        let damaged = inventory.damaged_equipped_items();
+        let mut total_cost = 0u32;
+        for (item, cost, curr, max) in &damaged {
+            total_cost = total_cost.saturating_add(*cost);
+            thread.invoke(
+                "addVendorRepairItem",
+                vec![
+                    Value::Number(f64::from(item.id)),
+                    Value::String(item.name.clone()),
+                    Value::String(item.icon.clone()),
+                    Value::Number(f64::from(item.quality)),
+                    Value::Number(f64::from(*cost)),
+                    Value::Number(f64::from(*curr)),
+                    Value::Number(f64::from(*max)),
+                ],
+            );
+        }
+        thread.invoke(
+            "setPlayerTotalRepairCost",
+            vec![Value::Number(f64::from(total_cost))],
+        );
+    }
+
+    /// Repairs one equipped item matching `item_spec`, deducting credits and
+    /// restoring its durability.
+    pub(crate) fn repair_item(
+        &mut self,
+        item_spec: u32,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+    ) -> bool {
+        if !self.open || !self.can_repair {
+            return false;
+        }
+        let Some(item) = inventory
+            .equipped
+            .iter()
+            .flatten()
+            .find(|it| it.id == item_spec)
+            .cloned()
+        else {
+            return false;
+        };
+        let cost = inventory.repair_cost_for(&item);
+        if cost == 0 {
+            return false;
+        }
+        if taxis.credits() < i64::from(cost) {
+            emit_chat(thread, 0xFF6666, "Insufficient Credits".into());
+            return false;
+        }
+        let next_credits = taxis.credits() - i64::from(cost);
+        taxis.set_credits(next_credits);
+        inventory.restore_durability(item_spec);
+        inventory.dirty = true;
+        if let Some(t) = thread {
+            t.invoke(
+                "removeVendorRepairItem",
+                vec![Value::Number(f64::from(item_spec))],
+            );
+            t.invoke(
+                "setPlayerTotalRepairCost",
+                vec![Value::Number(f64::from(inventory.total_repair_cost()))],
+            );
+        }
+        emit_money(thread, next_credits);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!("Repaired {} for {} credits.", item.name, cost),
+        );
+        true
+    }
+
+    /// Repairs all damaged equipped items at once, deducting credits and
+    /// restoring full durability.
+    pub(crate) fn repair_all(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        taxis: &mut crate::taxi::Taxis,
+        thread: Option<&HudThread>,
+    ) -> bool {
+        if !self.open || !self.can_repair {
+            return false;
+        }
+        let damaged = inventory.damaged_equipped_items();
+        let total: u32 = damaged
+            .iter()
+            .map(|(_, c, _, _)| *c)
+            .fold(0u32, u32::saturating_add);
+        if total == 0 {
+            return false;
+        }
+        if taxis.credits() < i64::from(total) {
+            emit_chat(thread, 0xFF6666, "Insufficient Credits".into());
+            return false;
+        }
+        let next_credits = taxis.credits() - i64::from(total);
+        taxis.set_credits(next_credits);
+        inventory.restore_all_durability();
+        inventory.dirty = true;
+        if let Some(t) = thread {
+            for (item, _, _, _) in &damaged {
+                t.invoke(
+                    "removeVendorRepairItem",
+                    vec![Value::Number(f64::from(item.id))],
+                );
+            }
+            t.invoke("setPlayerTotalRepairCost", vec![Value::Number(0.0)]);
+        }
+        emit_money(thread, next_credits);
+        emit_chat(
+            thread,
+            0x66CCFF,
+            format!("Repaired all equipment for {total} credits."),
+        );
+        true
+    }
 }
 
 /// Opens a requested vendor NPC and closes an open vendor if the player walks out of range.
@@ -908,11 +1155,17 @@ pub(super) fn sync(
     overlay: Option<ResMut<super::Overlay>>,
     mut vendor: ResMut<VendorSession>,
     game: Res<crate::Game>,
-    inventory: Res<PlayerInventory>,
+    mut inventory: ResMut<PlayerInventory>,
     mut taxis: Option<ResMut<crate::taxi::Taxis>>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
+    let player_alive = game.world.unit(viewer::PLAYER).is_some_and(|u| u.alive());
+    if inventory.last_player_alive && !player_alive {
+        inventory.damage_equipped_on_defeat(inventory_ui::DEFEAT_DURABILITY_LOSS);
+    }
+    inventory.last_player_alive = player_alive;
+
     let Some(overlay) = overlay else { return };
     if let Some(npc) = crate::combat_input::take_vendor_open()
         && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
@@ -1195,5 +1448,117 @@ mod tests {
         assert_eq!(args[18], Value::String("Credits".into()));
         assert_eq!(args[19], Value::String("credits".into()));
         assert_eq!(args[20], Value::Bool(false));
+    }
+
+    #[test]
+    fn infers_specialty_stock_from_item_catalog_by_level_band() {
+        use swtor_world::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory};
+
+        let mut catalog = ItemCatalog::default();
+        let mut add = |id: u64, fqn: &str, level: u16, cat: ItemCategory| {
+            catalog.insert_entry(ItemCatalogEntry {
+                id,
+                fqn: fqn.into(),
+                level,
+                quality: 3,
+                binding_rule: 2,
+                value: 50,
+                slot_types: Vec::new(),
+                armor_spec: None,
+                weapon_spec: None,
+                appearance_spec: None,
+                icon: String::new(),
+                category: Some(cat),
+                level_band: swtor_world::item_catalog::level_band(level),
+                world_drop_eligible: true,
+            });
+        };
+        add(1, "itm.medpac.field.level_007", 7, ItemCategory::MedpacStim);
+        add(2, "itm.stim.might.level_007", 7, ItemCategory::MedpacStim);
+        add(
+            3,
+            "itm.eq.random.chest.medium.premium.level_008",
+            8,
+            ItemCategory::Armor,
+        );
+        add(
+            4,
+            "itm.eq.random.blaster.premium.level_008",
+            8,
+            ItemCategory::Weapon,
+        );
+        add(
+            5,
+            "itm.mod.armoring.resolve.level_008",
+            8,
+            ItemCategory::ModEnhancement,
+        );
+        add(
+            6,
+            "itm.gift.courting.rank_1",
+            8,
+            ItemCategory::CompanionGift,
+        );
+
+        let med = prefilter_vendor_from_item_catalog(&catalog, &["pkg.vendor.medpac".into()], 8);
+        assert_eq!(med, vec!["itm.medpac.field.level_007"]);
+
+        let stim = prefilter_vendor_from_item_catalog(&catalog, &["pkg.vendor.stim".into()], 8);
+        assert_eq!(stim, vec!["itm.stim.might.level_007"]);
+
+        let mods = prefilter_vendor_from_item_catalog(&catalog, &["pkg.vendor.mod".into()], 8);
+        assert_eq!(mods, vec!["itm.mod.armoring.resolve.level_008"]);
+
+        let gifts = prefilter_vendor_from_item_catalog(&catalog, &["pkg.vendor.gift".into()], 8);
+        assert_eq!(gifts, vec!["itm.gift.courting.rank_1"]);
+
+        let general =
+            prefilter_vendor_from_item_catalog(&catalog, &["pkg.vendor.general".into()], 8);
+        assert!(general.len() >= 4);
+    }
+
+    #[test]
+    fn repair_item_and_repair_all_deduct_credits_and_restore_durability() {
+        let mut session = open_session(Vec::new());
+        let mut inv = PlayerInventory::default();
+        inv.equipped[inventory_ui::SLOT_CHEST as usize - 1] = Some(ItemEntry {
+            id: 9001,
+            name: "Guardian Chest".into(),
+            quality: 3,
+            item_rating: 20,
+            equip_slot: Some(inventory_ui::SLOT_CHEST),
+            ..Default::default()
+        });
+        inv.equipped[inventory_ui::SLOT_MAIN_HAND as usize - 1] = Some(ItemEntry {
+            id: 9002,
+            name: "Practice Lightsaber".into(),
+            quality: 4,
+            item_rating: 30,
+            equip_slot: Some(inventory_ui::SLOT_MAIN_HAND),
+            ..Default::default()
+        });
+        inv.damage_equipped_on_defeat(10);
+        assert_eq!(inv.durability_of(9001), (90, 100));
+        assert_eq!(inv.durability_of(9002), (90, 100));
+
+        let chest_cost = inv.repair_cost_for(inv.equipped[inventory_ui::SLOT_CHEST as usize - 1].as_ref().unwrap());
+        let saber_cost = inv.repair_cost_for(inv.equipped[inventory_ui::SLOT_MAIN_HAND as usize - 1].as_ref().unwrap());
+        assert!(chest_cost > 0 && saber_cost > 0);
+        assert_eq!(inv.total_repair_cost(), chest_cost + saber_cost);
+
+        let mut taxis = Taxis::default();
+        taxis.set_credits(5_000);
+        assert!(session.repair_item(9001, &mut inv, &mut taxis, None));
+        assert_eq!(inv.durability_of(9001), (100, 100));
+        assert_eq!(inv.durability_of(9002), (90, 100));
+        assert_eq!(taxis.credits(), 5_000 - i64::from(chest_cost));
+
+        assert!(session.repair_all(&mut inv, &mut taxis, None));
+        assert_eq!(inv.durability_of(9002), (100, 100));
+        assert_eq!(inv.total_repair_cost(), 0);
+        assert_eq!(
+            taxis.credits(),
+            5_000 - i64::from(chest_cost) - i64::from(saber_cost)
+        );
     }
 }

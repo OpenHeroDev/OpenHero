@@ -558,6 +558,17 @@ pub(super) fn drain_hud_commands(
                     ctx.vendor.sell_junk(inventory, t, Some(&o.thread));
                 }
             }
+            ("cmdRequestVendorRepairAll", _) => {
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor.repair_all(inventory, t, Some(&o.thread));
+                }
+            }
+            ("cmdVendorRepairItem", Some(item_spec)) => {
+                if let Some(ref mut t) = ctx.taxis {
+                    ctx.vendor
+                        .repair_item(item_spec as u32, inventory, t, Some(&o.thread));
+                }
+            }
             ("cmdAcceptPendingReward", Some(mission_id)) => {
                 let item_spec = args.get(1).and_then(arg_u32).unwrap_or(0);
                 let missions = ctx
