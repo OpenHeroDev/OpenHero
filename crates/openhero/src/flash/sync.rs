@@ -7,7 +7,7 @@ use flash_hud::{HudThread, Value};
 use super::{
     CAST_STOPPED, Clock, EffectSlot, Feed, LayoutRequest, MAIN_BAR, Overlay, PLAYER_ID,
     SLOT_ABILITY, SLOT_EFFECT, SavedProfiles, ScaleRequest, Slot, TARGET_BASE,
-    TIMER_ABILITY_COOLDOWN, Unit,
+    TIMER_ABILITY_CHARGE_RECHARGE, TIMER_ABILITY_COOLDOWN, Unit,
 };
 
 /// Send the HUD what changed since the last frame.
@@ -73,11 +73,15 @@ pub(super) fn send(
             overlay.thread.invoke(
                 "addChatMessage",
                 vec![
-                    Value::Number(0.0),
-                    Value::Number(f64::from(*color)),
+                    Value::Number(f64::from(sim::combat_log::COMBAT_LOG_TAB_INDEX)),
+                    Value::String(format!("{:06X}", *color)),
                     Value::String(text.clone()),
                 ],
             );
+        }
+        for msg in &feed.refusal_banners {
+            let (method, args) = refusal_banner_invoke(msg);
+            overlay.thread.invoke(method, args);
         }
     }
     // The experience bar and level are the played character's
@@ -141,17 +145,98 @@ pub(super) fn send(
             .is_none_or(|old| (old.resource_style - player.resource_style).abs() > 0.01);
         if before.player.is_none() {
             thread.invoke_function("setPlayerId", vec![Value::Number(PLAYER_ID)]);
+            thread.invoke_function(
+                "onStaminaStatus",
+                vec![
+                    Value::Bool(true),
+                    Value::Number(f64::from(sim::aura::resolve_bar::FULL)),
+                    Value::Number(f64::from(sim::aura::resolve_bar::DRAIN_PER_SECOND)),
+                ],
+            );
         }
         if style_changed {
             let style = if player.resource_style > 0.0 {
                 player.resource_style
             } else {
-                2.0
+                flash_hud::hsl_enums::ENERGY_STYLE_ENERGY
             };
             thread.invoke("onChangedPlayerEnergyStyle", vec![Value::Number(style)]);
             thread.invoke(
                 "setCharacterResourceStyle",
                 vec![Value::Number(PLAYER_ID), Value::Number(style)],
+            );
+        }
+        let rate_changed = before.player.as_ref().is_none_or(|old| {
+            (old.energy_regen_tier - player.energy_regen_tier).abs() > 0.01
+                || (old.energy_regen_rate - player.energy_regen_rate).abs() > 0.01
+        });
+        if rate_changed {
+            thread.invoke(
+                "onChangedPlayerCurrentEnergyRate",
+                vec![
+                    Value::Number(player.energy_regen_tier),
+                    Value::Number(player.energy_regen_rate),
+                ],
+            );
+            thread.invoke(
+                "setCharacterResourceRate",
+                vec![
+                    Value::Number(PLAYER_ID),
+                    Value::Number(player.energy_regen_tier),
+                    Value::Number(player.energy_regen_rate),
+                ],
+            );
+        }
+        if before.player.is_none() || before.cover_bar_access != feed.cover_bar_access {
+            thread.invoke(
+                "onChangedCoverbarAccess",
+                vec![Value::Bool(feed.cover_bar_access)],
+            );
+        }
+        if before
+            .player
+            .as_ref()
+            .is_none_or(|old| old.in_cover != player.in_cover)
+        {
+            thread.invoke(
+                "onChangedCoverStatus",
+                vec![Value::Bool(player.in_cover)],
+            );
+        }
+        if before
+            .player
+            .as_ref()
+            .is_none_or(|old| (old.resolve - player.resolve).abs() > 0.5)
+        {
+            thread.invoke_function(
+                "onPlayerStaminaUpdate",
+                vec![Value::Number(player.resolve)],
+            );
+            thread.invoke(
+                "setCharacterStamina",
+                vec![Value::Number(PLAYER_ID), Value::Number(player.resolve)],
+            );
+        }
+        if before
+            .player
+            .as_ref()
+            .is_none_or(|old| (old.resolve_immune_secs - player.resolve_immune_secs).abs() > 0.05)
+        {
+            let immune = player.resolve_immune_secs > 0.0;
+            thread.invoke(
+                "onPlayerStaminaImmunityUpdate",
+                vec![Value::Number(player.resolve_immune_secs)],
+            );
+            thread.invoke(
+                "setCharacterStaminaImmunity",
+                vec![
+                    Value::Number(PLAYER_ID),
+                    Value::Number(player.resolve_immune_secs),
+                ],
+            );
+            thread.invoke(
+                "setCharacterStaminaImmunityEnabled",
+                vec![Value::Number(PLAYER_ID), Value::Bool(immune)],
             );
         }
         send_unit(
@@ -191,11 +276,74 @@ pub(super) fn send(
     match (&feed.target, &before.target) {
         (Some(target), old) => {
             let changed_target = old.as_ref().is_none_or(|o| o.sim_id != target.sim_id);
+            let tid = target_id(target);
             if changed_target {
-                thread.invoke("onChangedTargetId", vec![Value::Number(target_id(target))]);
+                thread.invoke("onChangedTargetId", vec![Value::Number(tid)]);
             }
             let old = old.as_ref().filter(|_| !changed_target);
-            send_unit(thread, target_id(target), target, old, feed.clock);
+            if old.is_none_or(|o| (o.resource_style - target.resource_style).abs() > 0.01) {
+                let style = if target.resource_style > 0.0 {
+                    target.resource_style
+                } else {
+                    flash_hud::hsl_enums::ENERGY_STYLE_ENERGY
+                };
+                thread.invoke("onChangedTargetEnergyStyle", vec![Value::Number(style)]);
+                thread.invoke(
+                    "setCharacterResourceStyle",
+                    vec![Value::Number(tid), Value::Number(style)],
+                );
+            }
+            if old.is_none_or(|o| {
+                (o.energy_regen_tier - target.energy_regen_tier).abs() > 0.01
+                    || (o.energy_regen_rate - target.energy_regen_rate).abs() > 0.01
+            }) {
+                thread.invoke(
+                    "onChangedTargetCurrentEnergyRate",
+                    vec![
+                        Value::Number(target.energy_regen_tier),
+                        Value::Number(target.energy_regen_rate),
+                    ],
+                );
+                thread.invoke(
+                    "setCharacterResourceRate",
+                    vec![
+                        Value::Number(tid),
+                        Value::Number(target.energy_regen_tier),
+                        Value::Number(target.energy_regen_rate),
+                    ],
+                );
+            }
+            if old.is_none_or(|o| (o.resolve - target.resolve).abs() > 0.5) {
+                thread.invoke(
+                    "onTargetStaminaUpdate",
+                    vec![Value::Number(target.resolve)],
+                );
+                thread.invoke(
+                    "setCharacterStamina",
+                    vec![Value::Number(tid), Value::Number(target.resolve)],
+                );
+            }
+            if old.is_none_or(|o| {
+                (o.resolve_immune_secs - target.resolve_immune_secs).abs() > 0.05
+            }) {
+                let immune = target.resolve_immune_secs > 0.0;
+                thread.invoke(
+                    "onTargetStaminaImmunityUpdate",
+                    vec![Value::Number(target.resolve_immune_secs)],
+                );
+                thread.invoke(
+                    "setCharacterStaminaImmunity",
+                    vec![
+                        Value::Number(tid),
+                        Value::Number(target.resolve_immune_secs),
+                    ],
+                );
+                thread.invoke(
+                    "setCharacterStaminaImmunityEnabled",
+                    vec![Value::Number(tid), Value::Bool(immune)],
+                );
+            }
+            send_unit(thread, tid, target, old, feed.clock);
             // The frame shows the level the target fights at, which only
             // this call carries.
             if old.is_none_or(|o| o.level != target.level) {
@@ -231,6 +379,126 @@ pub(super) fn send(
             thread.invoke("onChangedTargetOfTargetId", vec![Value::Number(0.0)]);
         }
         (None, None) => {}
+    }
+    match (&feed.focus_target, &before.focus_target) {
+        (Some(focus), old) => {
+            let changed = old.as_ref().is_none_or(|o| o.sim_id != focus.sim_id);
+            let fid = target_id(focus);
+            if changed {
+                thread.invoke("onChangedFocusTargetId", vec![Value::Number(fid)]);
+            }
+            let old = old.as_ref().filter(|_| !changed);
+            if old.is_none_or(|o| o.level != focus.level) {
+                thread.invoke(
+                    "onChangedFocusTargetLevel",
+                    focus_target_level_args(focus.level),
+                );
+            }
+            let already_sent = fid == PLAYER_ID
+                || feed.target.as_ref().is_some_and(|t| t.sim_id == focus.sim_id)
+                || feed
+                    .target_of_target
+                    .as_ref()
+                    .is_some_and(|t| t.sim_id == focus.sim_id);
+            if !already_sent {
+                if old.is_none_or(|o| (o.resource_style - focus.resource_style).abs() > 0.01) {
+                    let style = if focus.resource_style > 0.0 {
+                        focus.resource_style
+                    } else {
+                        flash_hud::hsl_enums::ENERGY_STYLE_ENERGY
+                    };
+                    thread.invoke(
+                        "setCharacterResourceStyle",
+                        vec![Value::Number(fid), Value::Number(style)],
+                    );
+                }
+                send_unit(thread, fid, focus, old, feed.clock);
+            }
+        }
+        (None, Some(_)) => {
+            thread.invoke("onChangedFocusTargetId", vec![Value::Number(0.0)]);
+        }
+        (None, None) => {}
+    }
+    let party_ids_changed = feed.party_members.len() != before.party_members.len()
+        || feed
+            .party_members
+            .iter()
+            .zip(&before.party_members)
+            .any(|(a, b)| a.sim_id != b.sim_id);
+    if party_ids_changed {
+        if feed.party_members.is_empty() {
+            thread.invoke("setGroupComposition", vec![Value::Number(0.0)]);
+            thread.invoke("onGroupCompositionChanged", vec![Value::List(Vec::new())]);
+        } else {
+            let mut ids = Vec::with_capacity(feed.party_members.len() + 1);
+            ids.push(PLAYER_ID);
+            ids.extend(feed.party_members.iter().map(&target_id));
+            thread.invoke(
+                "setGroupComposition",
+                flash_hud::build_group_composition_args(&ids),
+            );
+        }
+    }
+    for member in &feed.party_members {
+        let mid = target_id(member);
+        let already_sent = mid == PLAYER_ID
+            || feed.target.as_ref().is_some_and(|t| t.sim_id == member.sim_id)
+            || feed
+                .target_of_target
+                .as_ref()
+                .is_some_and(|t| t.sim_id == member.sim_id)
+            || feed
+                .focus_target
+                .as_ref()
+                .is_some_and(|t| t.sim_id == member.sim_id);
+        if !already_sent {
+            let prev = before
+                .party_members
+                .iter()
+                .find(|m| m.sim_id == member.sim_id);
+            if prev.is_none_or(|o| (o.resource_style - member.resource_style).abs() > 0.01) {
+                let style = if member.resource_style > 0.0 {
+                    member.resource_style
+                } else {
+                    flash_hud::hsl_enums::ENERGY_STYLE_ENERGY
+                };
+                thread.invoke(
+                    "setCharacterResourceStyle",
+                    vec![Value::Number(mid), Value::Number(style)],
+                );
+            }
+            send_unit(thread, mid, member, prev, feed.clock);
+        }
+    }
+    if feed.party_targets != before.party_targets {
+        for &(member_sim_id, target_sim_id) in &feed.party_targets {
+            if !before.party_targets.contains(&(member_sim_id, target_sim_id)) {
+                let mid = TARGET_BASE + member_sim_id as f64;
+                let tid = if target_sim_id == viewer::PLAYER.0 as u64 {
+                    PLAYER_ID
+                } else {
+                    TARGET_BASE + target_sim_id as f64
+                };
+                thread.invoke(
+                    "onChangedPartyTargetId",
+                    vec![Value::Number(mid), Value::Number(tid)],
+                );
+            }
+        }
+        for &(member_sim_id, _) in &before.party_targets {
+            if !feed
+                .party_targets
+                .iter()
+                .any(|&(m, _)| m == member_sim_id)
+            {
+                let mid = TARGET_BASE + member_sim_id as f64;
+                thread.invoke(
+                    "onChangedPartyTargetId",
+                    vec![Value::Number(mid), Value::Number(0.0)],
+                );
+            }
+        }
     }
     if feed.bar != before.bar {
         send_bar(thread, &feed.bar, &before.bar);
@@ -275,6 +543,35 @@ pub(super) fn send(
             }
         }
     }
+    if feed.charge_timers != before.charge_timers {
+        for &(id, ends, length) in &feed.charge_timers {
+            if !before.charge_timers.contains(&(id, ends, length)) {
+                let t = timer(ends, length);
+                thread.invoke_function(
+                    "updatePlayerAbilityTimers",
+                    vec![
+                        Value::Number(f64::from(id)),
+                        Value::Number(TIMER_ABILITY_CHARGE_RECHARGE),
+                        Value::Number(t.remaining()),
+                        Value::Number(t.duration),
+                    ],
+                );
+            }
+        }
+        for &(id, _, length) in &before.charge_timers {
+            if !feed.charge_timers.iter().any(|c| c.0 == id) {
+                thread.invoke_function(
+                    "updatePlayerAbilityTimers",
+                    vec![
+                        Value::Number(f64::from(id)),
+                        Value::Number(TIMER_ABILITY_CHARGE_RECHARGE),
+                        Value::Number(0.0),
+                        Value::Number(length as f64 / 1000.0),
+                    ],
+                );
+            }
+        }
+    }
     if feed.gcd != before.gcd {
         match feed.gcd {
             Some((ends, length)) => {
@@ -311,6 +608,41 @@ pub(super) fn player_level_args(level: u32) -> Vec<Value> {
         n(0.0),
         level,
     ]
+}
+
+/// `onChangedFocusTargetLevel`'s arguments: `(level, shiftedLevel)`,
+/// verified from `ui_hud.swf`.
+fn focus_target_level_args(level: u32) -> Vec<Value> {
+    let level = Value::Number(f64::from(level));
+    vec![level.clone(), level]
+}
+
+/// Center-screen red refusal error banner via `as.SystemMessage.systemMessageInvoke`
+/// `(message, x, y, bannerWidth, R, G, B)`, verified from `ui_hud.swf`.
+pub(super) fn refusal_banner_invoke(text: &str) -> (&'static str, Vec<Value>) {
+    (
+        "systemMessage",
+        vec![
+            Value::String(text.to_string()),
+            Value::Number(0.0),
+            Value::Number(0.0),
+            Value::Number(0.0),
+            Value::Number(255.0),
+            Value::Number(48.0),
+            Value::Number(48.0),
+        ],
+    )
+}
+
+/// Computes cast pushback delta in seconds when an active cast's end timestamp
+/// shifts without changing ability, returning `Some(delta_secs)` for
+/// `CharacterDataManager.updateCharacterCastTime`.
+fn cast_pushback_delta_secs(old: &super::Cast, now: &super::Cast) -> Option<f64> {
+    if old.ability == now.ability && old.channel == now.channel && old.ends != now.ends {
+        Some((now.ends - old.ends) as f64 / 1000.0)
+    } else {
+        None
+    }
 }
 
 /// `onChangedTargetLevel`'s arguments: the level, the one it fights at and
@@ -368,11 +700,11 @@ fn send_bar(thread: &HudThread, bar: &[Slot], old: &[Slot]) {
                 n(SLOT_ABILITY),
                 n(f64::from(slot.id)),                    // abilityID
                 n(if slot.in_range { 0.0 } else { 1.0 }), // rangeEnum: 0 in range, 1 out of range
-                Value::Bool(false),                       // isInUse
+                Value::Bool(slot.is_in_use),              // isInUse
                 n(f64::from(slot.id)),                    // timerID: the ability's own
-                n(0.0),                                   // timerChargeID
-                n(0.0),                                   // quantity
-                n(0.0),                                   // maxQuantity
+                n(f64::from(slot.timer_charge_id)),       // timerChargeID
+                n(f64::from(slot.quantity)),              // quantity
+                n(f64::from(slot.max_quantity)),          // maxQuantity
                 n(0.0),                                   // containerID
                 n(1.0),                                   // rank
                 Value::Bool(slot.is_queued),              // isQueued
@@ -401,37 +733,57 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
     }
     let old_cast = old.and_then(|o| o.cast.as_ref());
     if unit.cast.as_ref() != old_cast {
-        if let Some(c) = old_cast {
-            let outcome = match unit.cast_end_outcome {
-                Some((ab, code)) if ab == c.ability => code,
-                _ => CAST_STOPPED,
-            };
-            thread.set_cast_timer(id as u32, None);
-            thread.invoke(
-                "setCharacterCastState",
-                vec![n(id), n(f64::from(c.ability)), n(outcome)],
-            );
-        }
-        if let Some(c) = &unit.cast {
-            let left_ms = (c.ends - clock.0).clamp(0, c.length.max(0)) as u64;
-            // The movie's cast data (`CharacterData.onCastTick`) counts a
-            // cast's time up from what it is given to its length, and a
-            // channel's down to 0: a cast gets the time it has run, not the
-            // time it has left (given that, its bar ended at once).
-            let shown_ms = if c.channel {
-                left_ms
-            } else {
-                (c.length.max(0) as u64).saturating_sub(left_ms)
-            };
+        if let (Some(prev), Some(curr)) = (old_cast, unit.cast.as_ref())
+            && let Some(delta_secs) = cast_pushback_delta_secs(prev, curr)
+        {
+            let left_ms = (curr.ends - clock.0).clamp(0, curr.length.max(0)) as u64;
             thread.set_cast_timer(
                 id as u32,
                 Some(flash_hud::game::Timer {
                     ends: std::time::Instant::now() + std::time::Duration::from_millis(left_ms),
-                    duration: c.length as f64 / 1000.0,
+                    duration: curr.length as f64 / 1000.0,
                 }),
             );
-            thread.invoke("setCharacterCast", character_cast_args(id, c, shown_ms));
-            thread.set_cast_interruptible(id as u32, c.interruptible);
+            thread.invoke(
+                "updateCharacterCastTime",
+                vec![n(id), Value::Number(delta_secs)],
+            );
+            if prev.interruptible != curr.interruptible {
+                thread.set_cast_interruptible(id as u32, curr.interruptible);
+            }
+        } else {
+            if let Some(c) = old_cast {
+                let outcome = match unit.cast_end_outcome {
+                    Some((ab, code)) if ab == c.ability => code,
+                    _ => CAST_STOPPED,
+                };
+                thread.set_cast_timer(id as u32, None);
+                thread.invoke(
+                    "setCharacterCastState",
+                    vec![n(id), n(f64::from(c.ability)), n(outcome)],
+                );
+            }
+            if let Some(c) = &unit.cast {
+                let left_ms = (c.ends - clock.0).clamp(0, c.length.max(0)) as u64;
+                // The movie's cast data (`CharacterData.onCastTick`) counts a
+                // cast's time up from what it is given to its length, and a
+                // channel's down to 0: a cast gets the time it has run, not the
+                // time it has left (given that, its bar ended at once).
+                let shown_ms = if c.channel {
+                    left_ms
+                } else {
+                    (c.length.max(0) as u64).saturating_sub(left_ms)
+                };
+                thread.set_cast_timer(
+                    id as u32,
+                    Some(flash_hud::game::Timer {
+                        ends: std::time::Instant::now() + std::time::Duration::from_millis(left_ms),
+                        duration: c.length as f64 / 1000.0,
+                    }),
+                );
+                thread.invoke("setCharacterCast", character_cast_args(id, c, shown_ms));
+                thread.set_cast_interruptible(id as u32, c.interruptible);
+            }
         }
     }
     if old.is_none_or(|o| o.effects != unit.effects) {
@@ -1075,6 +1427,47 @@ mod tests {
         assert_eq!(
             invokes[1].1,
             vec![Value::String("Shield generator offline!".into())]
+        );
+    }
+
+    #[test]
+    fn refusal_banner_and_cast_pushback_and_group_helpers_match_as2_signatures() {
+        let (method, args) = refusal_banner_invoke("Not enough Energy");
+        assert_eq!(method, "systemMessage");
+        assert_eq!(args.len(), 7);
+        assert_eq!(args[0], Value::String("Not enough Energy".into()));
+        assert_eq!(args[4], Value::Number(255.0)); // R
+        assert_eq!(args[5], Value::Number(48.0)); // G
+        assert_eq!(args[6], Value::Number(48.0)); // B
+
+        let fl = focus_target_level_args(75);
+        assert_eq!(fl, vec![Value::Number(75.0), Value::Number(75.0)]);
+
+        let prev = super::super::Cast {
+            ability: 42,
+            name: "Ambush".into(),
+            icon: "ambush".into(),
+            ends: 2500,
+            length: 2500,
+            channel: false,
+            interruptible: true,
+        };
+        let pushed = super::super::Cast {
+            ends: 3000,
+            ..prev.clone()
+        };
+        assert_eq!(cast_pushback_delta_secs(&prev, &pushed), Some(0.5));
+        assert_eq!(cast_pushback_delta_secs(&prev, &prev), None);
+
+        let group_args = flash_hud::build_group_composition_args(&[1.0, 1011.0]);
+        assert_eq!(
+            group_args,
+            vec![
+                Value::Number(0.0),
+                Value::Number(2.0),
+                Value::Number(1.0),
+                Value::Number(1011.0),
+            ]
         );
     }
 }

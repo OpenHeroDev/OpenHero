@@ -98,17 +98,162 @@ const TOUGHNESS_COMPANION: f64 = 8.0;
 
 /// A Trooper's energy cells show as 12 whole cells; the other pools show
 /// their whole points.
-fn resource_shown(u: &sim::Unit, resource: swtor_world::arsenal::Resource) -> f64 {
-    match resource {
-        swtor_world::arsenal::Resource::Cells => u.resource.current as f64 * 12.0 / 10_000.0,
-        _ => (u.resource.current as f64 / 100.0).round(),
+fn resource_shown_for_style(u: &sim::Unit, resource_style: f64) -> f64 {
+    if (flash_hud::hsl_enums::ENERGY_STYLE_AMMO_PLASMA
+        ..=flash_hud::hsl_enums::ENERGY_STYLE_AMMO_NORMAL)
+        .contains(&resource_style)
+    {
+        u.resource.current as f64 * 12.0 / 10_000.0
+    } else {
+        (u.resource.current as f64 / 100.0).round()
     }
 }
 
-fn resource_max_shown(u: &sim::Unit, resource: swtor_world::arsenal::Resource) -> f64 {
-    match resource {
-        swtor_world::arsenal::Resource::Cells => u.resource.max as f64 * 12.0 / 10_000.0,
-        _ => (u.resource.max as f64 / 100.0).round(),
+fn resource_max_shown_for_style(u: &sim::Unit, resource_style: f64) -> f64 {
+    if (flash_hud::hsl_enums::ENERGY_STYLE_AMMO_PLASMA
+        ..=flash_hud::hsl_enums::ENERGY_STYLE_AMMO_NORMAL)
+        .contains(&resource_style)
+    {
+        u.resource.max as f64 * 12.0 / 10_000.0
+    } else {
+        (u.resource.max as f64 / 100.0).round()
+    }
+}
+
+/// Maps a unit's resource pool to its verified Scaleform `ENERGY_STYLE_*` code.
+///
+/// For the player, uses the combat style's exact `Resource::energy_style_for`.
+/// For NPCs and other units, derives the bar style from the pool's shape
+/// (inverted heat pool, large Force pool, small Focus/Rage pool, or standard
+/// Energy pool) instead of hardcoding Focus (`2.0`).
+#[cfg(feature = "flash_hud")]
+pub(crate) fn resource_style_for_unit(
+    u: &sim::Unit,
+    player_resource: swtor_world::arsenal::Resource,
+    discipline: &str,
+) -> f64 {
+    if u.id == PLAYER {
+        return player_resource.energy_style_for(discipline);
+    }
+    if u.resource.inverted {
+        flash_hud::hsl_enums::ENERGY_STYLE_HEAT
+    } else if u.resource.max >= 30_000 {
+        flash_hud::hsl_enums::ENERGY_STYLE_FORCE
+    } else if u.resource.max > 0 && u.resource.max <= 1_200 {
+        if u.hostile {
+            flash_hud::hsl_enums::ENERGY_STYLE_RAGE
+        } else {
+            flash_hud::hsl_enums::ENERGY_STYLE_FOCUS
+        }
+    } else {
+        flash_hud::hsl_enums::ENERGY_STYLE_ENERGY
+    }
+}
+
+/// Computes `(ENERGY_REGEN_*, rate_per_second)` for a unit's resource pool,
+/// matching `swtor_prep::combat::Pool::rate` and scaling by effective alacrity.
+#[cfg(feature = "flash_hud")]
+pub(crate) fn resource_regen_telemetry(pool: &swtor_prep::combat::Pool, pace: u32) -> (f64, f64) {
+    use flash_hud::hsl_enums::{
+        ENERGY_REGEN_FAST, ENERGY_REGEN_INVALID, ENERGY_REGEN_MODERATE, ENERGY_REGEN_SLOW,
+        ENERGY_REGEN_VERY_SLOW,
+    };
+    let raw_rate = pool.rate();
+    let scaled_rate = (raw_rate.abs() as f64 / 100.0) * (f64::from(pace.max(1)) / 100.0);
+    let has_tiers = pool.steps[0].0 != i64::MAX;
+    if !has_tiers || pool.max <= 0 {
+        return (ENERGY_REGEN_INVALID, scaled_rate);
+    }
+    let matched_step = pool.steps.iter().position(|&(pct, _)| {
+        pool.max
+            .checked_mul(pct)
+            .is_some_and(|line| pool.current * 100 >= line)
+    });
+    let tier = if pool.inverted {
+        // Heat cools fastest when cool (no high-heat step matched) and slowest
+        // when overheated (step 0 matched).
+        match matched_step {
+            Some(0) => ENERGY_REGEN_VERY_SLOW,
+            Some(1) => ENERGY_REGEN_SLOW,
+            Some(2) => ENERGY_REGEN_MODERATE,
+            _ => ENERGY_REGEN_FAST,
+        }
+    } else {
+        // Energy and Cells regenerate fastest when fullest (step 0 matched).
+        match matched_step {
+            Some(0) => ENERGY_REGEN_FAST,
+            Some(1) => ENERGY_REGEN_MODERATE,
+            Some(2) => ENERGY_REGEN_SLOW,
+            _ => ENERGY_REGEN_VERY_SLOW,
+        }
+    };
+    (tier, scaled_rate)
+}
+
+/// Whether the given combat style loadout uses SWTOR's cover quickbar.
+#[cfg(feature = "flash_hud")]
+pub(crate) fn is_cover_class(loadout_key: &str) -> bool {
+    matches!(loadout_key, "gunslinger" | "sniper")
+}
+
+/// Subtitle line for a combat NPC target based on its toughness rank and role.
+pub(crate) fn npc_class_label(u: &sim::Unit, toughness: Option<i64>) -> String {
+    if !u.hostile {
+        return if u.master == Some(PLAYER) {
+            "Companion".into()
+        } else {
+            "Ally".into()
+        };
+    }
+    match toughness.unwrap_or(3) {
+        1 => String::new(),
+        2 => "Weak".into(),
+        3 => "Standard".into(),
+        4 => "Strong".into(),
+        5 => "Elite".into(),
+        6 => "Champion".into(),
+        _ => "Boss".into(),
+    }
+}
+
+/// Subtitle line for a non-combat area NPC (vendor, trainer, or contact).
+pub(crate) fn area_npc_class_label(npc: &viewer::Npc) -> String {
+    if !npc.vendor_packages.is_empty() {
+        return if npc.vendor_repair {
+            "Vendor (Repair)".into()
+        } else {
+            "Vendor".into()
+        };
+    }
+    if npc.name.to_ascii_lowercase().contains("trainer")
+        || npc.record.to_ascii_lowercase().contains("trainer")
+    {
+        return "Trainer".into();
+    }
+    if npc.conversation.is_some() {
+        return "Contact".into();
+    }
+    String::new()
+}
+
+/// Returns `(current, max)` for the unit's active secondary stack pool, if any.
+fn active_secondary_stacks(u: &sim::Unit) -> (u32, u32) {
+    for kind in sim::StackKind::ALL {
+        let pool = u.stacks[kind.index()];
+        if pool.max > 0 {
+            return (pool.count, pool.max);
+        }
+    }
+    (0, 0)
+}
+
+/// Label and icon for a secondary stack pool shown on the HUD buff tray.
+fn secondary_stack_meta(kind: sim::StackKind) -> (u32, &'static str, &'static str) {
+    match kind {
+        sim::StackKind::Centering => (0x7000_0101, "Centering / Fury", "centering"),
+        sim::StackKind::UpperHand => (0x7000_0102, "Upper Hand / Tactical Advantage", "upperhand"),
+        sim::StackKind::Supercharge => (0x7000_0103, "Supercharge", "superchargedcells"),
+        sim::StackKind::EnergyLode => (0x7000_0104, "Energy Lode", "energylode"),
     }
 }
 
@@ -117,6 +262,41 @@ fn resource_max_shown(u: &sim::Unit, resource: swtor_world::arsenal::Resource) -
 /// right-click (`cmdRemoveEffect`) finds it again.
 pub(crate) fn aura_slot_id(aura: AbilityId, source: EntityId, wearer: EntityId) -> u32 {
     (aura.0 as u32).max(1) ^ source.0.wrapping_mul(40_503) ^ wearer.0.wrapping_mul(2_654_435_761)
+}
+
+/// Maps a simulation ability refusal reason to SWTOR's standard player-facing
+/// center-screen error banner text.
+pub(crate) fn refusal_message(
+    why: Refusal,
+    resource: swtor_world::arsenal::Resource,
+) -> &'static str {
+    match why {
+        Refusal::Cost => match resource {
+            swtor_world::arsenal::Resource::Force { .. } => "Not enough Force",
+            swtor_world::arsenal::Resource::Focus => "Not enough Focus",
+            swtor_world::arsenal::Resource::Rage => "Not enough Rage",
+            swtor_world::arsenal::Resource::Heat => "Too much Heat",
+            swtor_world::arsenal::Resource::Cells => "Not enough Energy Cells",
+            swtor_world::arsenal::Resource::Energy => "Not enough Energy",
+        },
+        Refusal::OutOfRange => "Out of range",
+        Refusal::TooClose => "Target is too close",
+        Refusal::NoLineOfSight => "Target not in line of sight",
+        Refusal::OutOfArc => "Cannot see target",
+        Refusal::Cooling | Refusal::Locked => "Not ready yet",
+        Refusal::Gcd | Refusal::Busy => "Ability is not ready yet",
+        Refusal::NoTarget | Refusal::InvalidTarget => "Invalid target",
+        Refusal::TargetInCover => "Target is in cover",
+        Refusal::InCombat => "Cannot use while in combat",
+        Refusal::Stacks => "Not enough charges",
+        Refusal::Staggered => "Cannot use while staggered",
+        Refusal::Blocking => "Cannot use while blocking",
+        Refusal::Silenced => "Cannot use while silenced",
+        Refusal::NotGrounded => "Cannot use while airborne",
+        Refusal::CombatLockout => "Already used once this combat",
+        Refusal::Dead => "Cannot use while defeated",
+        Refusal::UnknownAbility => "Ability unavailable",
+    }
 }
 
 /// The player and the target, as SWTOR's own HUD shows them.
@@ -130,7 +310,6 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     let loadout_key = loadouts[g.menu.gameplay.loadout.min(loadouts.len() - 1)].0;
     let discipline = g.menu.gameplay.discipline_key();
     let player_resource = kit_of(loadout_key, discipline).resource;
-    let player_resource_style = player_resource.energy_style_for(discipline);
     let unit = |u: &sim::Unit, distance: Option<f64>| {
         let mut effects = Vec::new();
         for b in w
@@ -228,6 +407,25 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 caster_is_player: u.id != PLAYER,
             });
         }
+        // Surface active secondary class stacks (Centering/Fury, Upper Hand,
+        // Supercharge, Energy Lode) as a live buff tracker with stack count.
+        for kind in sim::StackKind::ALL {
+            let pool = u.stacks[kind.index()];
+            if pool.count > 0 {
+                let (base_id, label, icon) = secondary_stack_meta(kind);
+                effects.push(flash::EffectSlot {
+                    id: base_id ^ u.id.0,
+                    name: label.into(),
+                    description: format!("{label}: {} / {} stacks.", pool.count, pool.max).into(),
+                    icon: icon.into(),
+                    positive: true,
+                    quantity: pool.count,
+                    ends: (w.now + 30_000) as i64,
+                    length: 30_000,
+                    caster_is_player: u.id == PLAYER,
+                });
+            }
+        }
         let cast_end_outcome = w.events.iter().find_map(|e| match *e {
             Event::Interrupted { who, ability, .. } if who == u.id => {
                 Some(((ability.0 as u32).max(1), flash::CAST_INTERRUPTED))
@@ -244,19 +442,27 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         } else {
             g.foe_levels.get(&u.id).copied().map(u32::from).unwrap_or(1)
         };
+        let res_style = resource_style_for_unit(u, player_resource, discipline);
+        let (energy_regen_tier, energy_regen_rate) =
+            resource_regen_telemetry(&u.resource, w.effective_pace(u.id));
+        let (secondary_stacks, secondary_max) = active_secondary_stacks(u);
         flash::Unit {
             sim_id: u.id.0 as u64,
             name: unit_name(u, &g.foe_names),
             level,
             hp: (u.hp as f64 / 100.0).round(),
             max_hp: (u.max_hp as f64 / 100.0).round(),
-            resource: resource_shown(u, player_resource),
-            max_resource: resource_max_shown(u, player_resource),
-            resource_style: if u.id == PLAYER {
-                player_resource_style
-            } else {
-                2.0
-            },
+            resource: resource_shown_for_style(u, res_style),
+            max_resource: resource_max_shown_for_style(u, res_style),
+            resource_style: res_style,
+            energy_regen_tier,
+            energy_regen_rate,
+            secondary_stacks,
+            secondary_max,
+            stealthed: u.stealthed,
+            in_cover: u.in_cover,
+            resolve: f64::from(u.resolve),
+            resolve_immune_secs: u.resolve_immune_until.saturating_sub(w.now) as f64 / 1000.0,
             npc: u.id != PLAYER,
             toughness: if u.id == PLAYER {
                 TOUGHNESS_PLAYER
@@ -267,13 +473,11 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             },
             // The line under the name. The player's is the advanced class of
             // the discipline chosen in the play settings, as the game shows it.
-            // An ally has none yet, and a blank string leaves the line empty.
+            // NPCs show their toughness rank or ally/companion role.
             class: if u.id == PLAYER {
                 g.menu.gameplay.chosen().advanced_name.into()
-            } else if u.hostile {
-                "Enemy".into()
             } else {
-                String::new()
+                npc_class_label(u, g.foe_toughness.get(&u.id).copied())
             },
             distance,
             cast: u.caster.activating.as_ref().and_then(|a| {
@@ -323,10 +527,18 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 max_hp: 100.0,
                 resource: 0.0,
                 max_resource: 0.0,
-                resource_style: 2.0,
+                resource_style: flash_hud::hsl_enums::ENERGY_STYLE_ENERGY,
+                energy_regen_tier: flash_hud::hsl_enums::ENERGY_REGEN_INVALID,
+                energy_regen_rate: 0.0,
+                secondary_stacks: 0,
+                secondary_max: 0,
+                stealthed: false,
+                in_cover: false,
+                resolve: 0.0,
+                resolve_immune_secs: 0.0,
                 npc: true,
                 toughness: TOUGHNESS_NONE,
-                class: String::new(),
+                class: area_npc_class_label(npc),
                 distance: Some(f64::from(hud::distance(me.position, npc.position))),
                 cast: None,
                 cast_end_outcome: None,
@@ -338,96 +550,70 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         .and_then(|tt| w.unit(tt))
         .filter(|tt| tt.alive())
         .map(|tt| unit(tt, None));
+    let focus_target = g
+        .focus_target
+        .and_then(|f| w.unit(f))
+        .filter(|f| f.alive())
+        .map(|f| unit(f, Some(f64::from(hud::distance(me.position, f.position)))));
+    let mut party_members = Vec::new();
+    let mut party_targets = Vec::new();
+    if me.party > 0 {
+        for member in w
+            .units
+            .iter()
+            .filter(|u| u.id != PLAYER && u.alive() && u.party == me.party)
+        {
+            let dist = f64::from(hud::distance(me.position, member.position));
+            party_members.push(unit(member, Some(dist)));
+            if let Some(mt) = member
+                .target
+                .and_then(|tid| w.unit(tid))
+                .filter(|t| t.alive())
+            {
+                party_targets.push((member.id.0 as u64, mt.id.0 as u64));
+            }
+        }
+    }
+    let mut refusal_banners = Vec::new();
     let mut chat_lines = Vec::new();
     for e in &w.events {
-        match *e {
-            Event::Hit {
-                by,
-                on,
-                ability,
-                amount,
-                critical,
-                ..
-            } => {
-                let who = w
-                    .unit(by)
+        if let Event::Refused { by, why, .. } = *e
+            && by == PLAYER
+        {
+            refusal_banners.push(refusal_message(why, player_resource).to_string());
+        }
+        if let Some(line) = sim::combat_log::format_ui_event(
+            w.now,
+            e,
+            |id| {
+                w.unit(id)
                     .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", by.0));
-                let whom = w
-                    .unit(on)
-                    .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", on.0));
-                let crit = if critical { " (Critical!)" } else { "" };
-                let color = if by == PLAYER { 0xFFD966 } else { 0xFF7070 };
-                chat_lines.push((
-                    color,
-                    format!(
-                        "{who}'s {} hits {whom} for {}{crit}.",
-                        name_of(ability),
-                        amount / 100
-                    ),
-                ));
-            }
-            Event::Healed {
-                by,
-                on,
-                ability,
-                amount,
-                critical,
-            } => {
-                let who = w
-                    .unit(by)
-                    .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", by.0));
-                let whom = w
-                    .unit(on)
-                    .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", on.0));
-                let crit = if critical { " (Critical!)" } else { "" };
-                chat_lines.push((
-                    0x66FF88,
-                    format!(
-                        "{who}'s {} heals {whom} for {}{crit}.",
-                        name_of(ability),
-                        amount / 100
-                    ),
-                ));
-            }
-            Event::Interrupted { who, ability, .. } => {
-                let whom = w
-                    .unit(who)
-                    .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", who.0));
-                chat_lines.push((
-                    0x66CCFF,
-                    format!("{whom}'s {} was interrupted!", name_of(ability)),
-                ));
-            }
-            Event::Died { who } => {
-                let whom = w
-                    .unit(who)
-                    .map(|u| unit_name(u, &g.foe_names))
-                    .unwrap_or_else(|| format!("#{}", who.0));
-                chat_lines.push((0xFFAA44, format!("{whom} was defeated.")));
-            }
-            _ => {}
+                    .unwrap_or_else(|| format!("#{}", id.0))
+            },
+            name_of,
+            PLAYER,
+        ) {
+            chat_lines.push((line.color_rgb, line.text));
         }
     }
     // The HUD knows each ability by a small whole number. The low half of
     // its install id is whole, above 0 for any real ability, and stays the
     // same for the same ability. Static ability metadata (names, icons,
     // formatted descriptions, costs, cast times) is cached per `(bar, loadout,
-    // discipline)` so per-frame HUD feeds avoid locking global ability tables
-    // or reformatting descriptions every frame.
+    // discipline, pace)` so per-frame HUD feeds avoid locking global ability
+    // tables or reformatting descriptions every frame while still reflecting
+    // alacrity-scaled GCD, cooldowns, and cast times.
     let target_distance = target.as_ref().and_then(|t| t.distance);
+    let pace = w.effective_pace(PLAYER);
     #[derive(Clone)]
     struct CachedBarSlot {
         id: u32,
+        min_range_cm: i32,
         range_cm: i32,
         ability: std::sync::Arc<flash_hud::game::Ability>,
     }
     struct BarCache {
-        key: (Vec<play::AbilityId>, usize, usize, u64),
+        key: (Vec<play::AbilityId>, usize, usize, u64, u32),
         slots: Vec<CachedBarSlot>,
     }
     thread_local! {
@@ -438,7 +624,23 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         g.menu.gameplay.loadout,
         g.menu.gameplay.discipline,
         ABILITY_META_EPOCH.load(std::sync::atomic::Ordering::Acquire),
+        pace,
     );
+    let active_procs: Vec<(u32, u32)> = {
+        let mut procs: Vec<(u32, u32)> = w
+            .proc_glows(PLAYER)
+            .into_iter()
+            .map(|(aura, ability)| {
+                (
+                    aura_slot_id(aura, PLAYER, PLAYER),
+                    (ability.0 as u32).max(1),
+                )
+            })
+            .collect();
+        procs.sort_unstable();
+        procs.dedup();
+        procs
+    };
     let bar = BAR_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         let needs_rebuild = cache.as_ref().is_none_or(|c| c.key != bar_key);
@@ -451,23 +653,33 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     let (
                         gcd,
                         cooldown,
+                        cooldown_charge,
+                        min_range_cm,
                         range_cm,
+                        range_min,
                         range_max,
                         energy_cost,
                         force_cost,
                         action_point_cost,
                         cast_time,
                         channel_time,
+                        is_passive,
+                        is_modal,
                         damage_type,
                     ) = match def {
                         Some(d) => {
+                            let scale = if d.flags.ignore_alacrity {
+                                1.0
+                            } else {
+                                100.0 / f64::from(pace.max(1))
+                            };
                             let (cast, chan) = match d.activation {
                                 Some(swtor_prep::combat::Activation::Cast { ms }) => {
-                                    (ms as f64 / 1000.0, 0.0)
+                                    (ms as f64 * scale / 1000.0, 0.0)
                                 }
                                 Some(swtor_prep::combat::Activation::Channel {
                                     ms, ..
-                                }) => (0.0, ms as f64 / 1000.0),
+                                }) => (0.0, ms as f64 * scale / 1000.0),
                                 None => (0.0, 0.0),
                             };
                             let dtype = match d.damage_type {
@@ -486,25 +698,57 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                                 sim::CostSlot::ActionPoints => (0.0, 0.0, cost),
                                 sim::CostSlot::None => (0.0, 0.0, 0.0),
                             };
+                            let charge_cd = d
+                                .charges
+                                .map(|(_, _, recharge_ms)| recharge_ms as f64 * scale / 1000.0)
+                                .unwrap_or(0.0);
+                            let passive = d.activation.is_none()
+                                && d.cost == 0
+                                && d.damage == 0
+                                && d.heal.is_none()
+                                && d.cooldown == 0
+                                && d.deeds.is_empty()
+                                && !d.on_gcd;
                             (
                                 if d.on_gcd {
-                                    sim::GCD as f64 / 1000.0
+                                    sim::GCD as f64 * scale / 1000.0
                                 } else {
                                     0.0
                                 },
-                                d.cooldown as f64 / 1000.0,
+                                d.cooldown as f64 * scale / 1000.0,
+                                charge_cd,
+                                d.min_range,
                                 d.range,
                                 // IconButtonIdAbility multiplies range by 10 to show metres.
+                                d.min_range as f64 / 1000.0,
                                 d.range as f64 / 1000.0,
                                 energy_cost,
                                 force_cost,
                                 action_point_cost,
                                 cast,
                                 chan,
+                                passive,
+                                d.flags.modal_group.is_some(),
                                 dtype.to_string(),
                             )
                         }
-                        None => (0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, String::new()),
+                        None => (
+                            0.0,
+                            0.0,
+                            0.0,
+                            0,
+                            0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            false,
+                            false,
+                            String::new(),
+                        ),
                     };
                     let resolved_desc = {
                         let raw = game_description(a);
@@ -536,6 +780,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     };
                     CachedBarSlot {
                         id: (a.0 as u32).max(1),
+                        min_range_cm,
                         range_cm,
                         ability: std::sync::Arc::new(flash_hud::game::Ability {
                             icon: icon_of(a).unwrap_or_default(),
@@ -545,16 +790,16 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                             damage_type,
                             gcd,
                             cooldown,
-                            cooldown_charge: 0.0,
-                            range_min: 0.0,
+                            cooldown_charge,
+                            range_min,
                             range_max,
                             energy_cost,
                             force_cost,
                             action_point_cost,
-                            is_passive: false,
+                            is_passive,
                             cast_time,
                             channel_time,
-                            is_modal: false,
+                            is_modal,
                             is_auto_cast: false,
                             on_equip: String::new(),
                             has_effect_proc_visuals: PROC_ABILITIES
@@ -570,6 +815,10 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             });
         }
         let queued_ability = g.queue.queued_ability();
+        let active_cast_id = me
+            .caster
+            .activating
+            .and_then(|act| w.abilities.get(act.ability as usize).map(|d| d.id));
         cache
             .as_ref()
             .unwrap()
@@ -577,19 +826,66 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             .iter()
             .enumerate()
             .map(|(idx, slot)| {
-                let in_range = match target_distance {
+                let ab_id = g.bar.get(idx).copied();
+                let dist_ok = match target_distance {
                     Some(dist) if slot.range_cm > 0 => {
-                        dist <= slot.range_cm as f64 / 100.0 && dist >= slot.ability.range_min
+                        let min_m = slot.min_range_cm.max(0) as f64 / 100.0;
+                        let max_m = slot.range_cm as f64 / 100.0;
+                        dist <= max_m && dist >= min_m
                     }
                     _ => true,
                 };
-                let is_queued =
-                    queued_ability.is_some_and(|qa| g.bar.get(idx).copied() == Some(qa));
+                // Also flag facing-arc, too-close, and line-of-sight obstructions directly in slot usability.
+                let los_and_arc_ok = ab_id.is_none_or(|id| {
+                    !matches!(
+                        w.check(PLAYER, id, me.target),
+                        Err(
+                            Refusal::OutOfRange
+                                | Refusal::TooClose
+                                | Refusal::OutOfArc
+                                | Refusal::NoLineOfSight
+                        )
+                    )
+                });
+                let in_range = dist_ok && los_and_arc_ok;
+                let is_queued = queued_ability.is_some_and(|qa| ab_id == Some(qa));
+                let is_in_use = ab_id.is_some_and(|id| {
+                    active_cast_id == Some(id)
+                        || (slot.ability.is_modal
+                            && w.auras_on(PLAYER).any(|a| a.def.id == id))
+                });
+                let has_proc_visuals = slot.ability.has_effect_proc_visuals
+                    || active_procs.iter().any(|&(_, pid)| pid == slot.id);
+                let ability = if has_proc_visuals && !slot.ability.has_effect_proc_visuals {
+                    let mut cloned = (*slot.ability).clone();
+                    cloned.has_effect_proc_visuals = true;
+                    std::sync::Arc::new(cloned)
+                } else {
+                    slot.ability.clone()
+                };
+                let (timer_charge_id, quantity, max_quantity) = ab_id
+                    .and_then(|id| {
+                        let ab_idx = w.abilities.iter().position(|a| a.id == id)? as u32;
+                        let (start_charges, max_charges, _) = w.abilities[ab_idx as usize].charges?;
+                        let cur = me
+                            .charges
+                            .iter()
+                            .find(|c| c.0 == ab_idx)
+                            .map(|c| c.1)
+                            .unwrap_or(start_charges);
+                        Some((slot.id, cur, max_charges))
+                    })
+                    .unwrap_or((0, 0, 0));
                 flash::Slot {
                     id: slot.id,
                     in_range,
+                    is_in_use,
                     is_queued,
-                    ability: slot.ability.clone(),
+                    has_proc_visuals,
+                    timer_charge_id,
+                    quantity,
+                    max_quantity,
+                    ability,
                 }
             })
             .collect()
@@ -598,24 +894,14 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         player: Some(unit(me, None)),
         target,
         target_of_target,
+        focus_target,
+        party_members,
+        party_targets,
+        refusal_banners,
         chat_lines,
         bar,
         keys: g.bar_keys.clone(),
-        procs: {
-            let mut procs: Vec<(u32, u32)> = w
-                .proc_glows(PLAYER)
-                .into_iter()
-                .map(|(aura, ability)| {
-                    (
-                        aura_slot_id(aura, PLAYER, PLAYER),
-                        (ability.0 as u32).max(1),
-                    )
-                })
-                .collect();
-            procs.sort_unstable();
-            procs.dedup();
-            procs
-        },
+        procs: active_procs,
         cooldowns: g
             .bar
             .iter()
@@ -624,6 +910,23 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 Some(((a.0 as u32).max(1), ends as i64, length as i64))
             })
             .collect(),
+        charge_timers: g
+            .bar
+            .iter()
+            .filter_map(|&a| {
+                let ab_idx = w.abilities.iter().position(|d| d.id == a)? as u32;
+                let (_, _, recharge_ms) = w.abilities[ab_idx as usize].charges?;
+                if recharge_ms == 0 {
+                    return None;
+                }
+                let (_, _, next_at) = me.charges.iter().find(|c| c.0 == ab_idx)?;
+                if *next_at <= w.now {
+                    return None;
+                }
+                Some(((a.0 as u32).max(1), *next_at as i64, recharge_ms as i64))
+            })
+            .collect(),
+        cover_bar_access: is_cover_class(loadout_key),
         gcd: w
             .gcd_of(PLAYER)
             .map(|(ends, length)| (ends as i64, length as i64)),
@@ -717,6 +1020,7 @@ pub(crate) fn slot_model(
         Err(Refusal::Cost) => hud::SlotState::Unaffordable,
         Err(
             Refusal::OutOfRange
+            | Refusal::TooClose
             | Refusal::InvalidTarget
             | Refusal::OutOfArc
             | Refusal::NoLineOfSight,
@@ -785,9 +1089,12 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
     };
     m.hp_percent = percent(me.hp, me.max_hp);
     m.hp_text = format!("{}%", m.hp_percent);
-    m.defeat = g.defeat.map(|_| hud::Defeat {
+    m.defeat = g.defeat.map(|d| hud::Defeat {
         title: "Defeated".to_string(),
         line: "You have been defeated. Choose where to revive.".to_string(),
+        #[cfg(feature = "flash_hud")]
+        hint: crate::flash::death_window::bevy_defeat_hint(&d, w.now, &Default::default()),
+        #[cfg(not(feature = "flash_hud"))]
         hint: "Enter: Revive at Medical Center    H: Revive here".to_string(),
     });
     m.resource_percent = percent(me.resource.current, me.resource.max);
@@ -1047,9 +1354,29 @@ pub(crate) fn cursor(
         || game.creating
         || game.talk.is_some();
     if let Some(cur) = cursors.as_deref_mut() {
-        crate::cursor_art::sync_native_cursor(
+        let ctx = match game.ground_aim {
+            Some(ab) => {
+                let in_range = game
+                    .world
+                    .unit(PLAYER)
+                    .zip(game.world.ability(ab))
+                    .zip(game.ground_point)
+                    .is_some_and(|((me, def), pt)| {
+                        crate::target_ring::reticle_in_range(
+                            me.position,
+                            pt,
+                            def.min_range,
+                            def.range,
+                        )
+                    });
+                crate::cursor_art::CursorContext::GroundAoE { in_range }
+            }
+            None => crate::cursor_art::CursorContext::Normal,
+        };
+        crate::cursor_art::sync_native_cursor_with_context(
             ui_blocking,
             game.hover.as_ref(),
+            ctx,
             window_entity,
             cur,
             &mut commands,
@@ -1093,4 +1420,247 @@ fn title_case(name: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(all(test, feature = "flash_hud"))]
+mod tests {
+    use super::*;
+    use flash_hud::hsl_enums::{
+        ENERGY_REGEN_FAST, ENERGY_REGEN_INVALID, ENERGY_REGEN_MODERATE, ENERGY_REGEN_VERY_SLOW,
+        ENERGY_STYLE_AMMO_AP, ENERGY_STYLE_AMMO_ION, ENERGY_STYLE_AMMO_NORMAL,
+        ENERGY_STYLE_AMMO_PLASMA, ENERGY_STYLE_ENERGY, ENERGY_STYLE_FOCUS, ENERGY_STYLE_FORCE,
+        ENERGY_STYLE_HEAT, ENERGY_STYLE_RAGE,
+    };
+    use swtor_world::arsenal::Resource;
+
+    #[test]
+    fn energy_style_enum_matches_hsl_enums_for_all_styles() {
+        let force = Resource::Force { max: 600 };
+        assert_eq!(force.energy_style_for(""), ENERGY_STYLE_FORCE);
+        assert_eq!(Resource::Focus.energy_style_for(""), ENERGY_STYLE_FOCUS);
+        assert_eq!(Resource::Rage.energy_style_for(""), ENERGY_STYLE_RAGE);
+        assert_eq!(Resource::Energy.energy_style_for(""), ENERGY_STYLE_ENERGY);
+        assert_eq!(Resource::Heat.energy_style_for(""), ENERGY_STYLE_HEAT);
+        assert_eq!(
+            Resource::Cells.energy_style_for("plasmatech"),
+            ENERGY_STYLE_AMMO_PLASMA
+        );
+        assert_eq!(
+            Resource::Cells.energy_style_for("shield_specialist"),
+            ENERGY_STYLE_AMMO_ION
+        );
+        assert_eq!(
+            Resource::Cells.energy_style_for("gunnery"),
+            ENERGY_STYLE_AMMO_AP
+        );
+        assert_eq!(
+            Resource::Cells.energy_style_for("combat_medic"),
+            ENERGY_STYLE_AMMO_NORMAL
+        );
+
+        let mut npc_energy = sim::Unit::new(EntityId(2), 10_000, [0, 0, 0], true);
+        npc_energy.resource = swtor_prep::combat::Pool::new(10_000, 10_000, 500, 0);
+        assert_eq!(
+            resource_style_for_unit(&npc_energy, Resource::Focus, ""),
+            ENERGY_STYLE_ENERGY
+        );
+        npc_energy.resource = swtor_prep::combat::Pool::new(60_000, 60_000, 800, 0);
+        assert_eq!(
+            resource_style_for_unit(&npc_energy, Resource::Energy, ""),
+            ENERGY_STYLE_FORCE
+        );
+        npc_energy.resource = swtor_prep::combat::Pool::new(0, 10_000, -500, 0).inverted();
+        assert_eq!(
+            resource_style_for_unit(&npc_energy, force, ""),
+            ENERGY_STYLE_HEAT
+        );
+        npc_energy.resource = swtor_prep::combat::Pool::new(0, 1_200, 0, 0);
+        assert_eq!(
+            resource_style_for_unit(&npc_energy, force, ""),
+            ENERGY_STYLE_RAGE
+        );
+    }
+
+    #[test]
+    fn resource_regen_tier_and_rate_for_normal_and_heat_pools() {
+        let energy_high = swtor_prep::combat::Pool::new(8_000, 10_000, 200, 0)
+            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        let (tier, rate) = resource_regen_telemetry(&energy_high, 110);
+        assert_eq!(tier, ENERGY_REGEN_FAST);
+        assert!((rate - 5.5).abs() < 1e-6);
+
+        let energy_mid = swtor_prep::combat::Pool::new(4_500, 10_000, 200, 0)
+            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        assert_eq!(
+            resource_regen_telemetry(&energy_mid, 100).0,
+            ENERGY_REGEN_MODERATE
+        );
+
+        let energy_low = swtor_prep::combat::Pool::new(1_000, 10_000, 200, 0)
+            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        assert_eq!(
+            resource_regen_telemetry(&energy_low, 100).0,
+            ENERGY_REGEN_VERY_SLOW
+        );
+
+        let heat_cool = swtor_prep::combat::Pool::new(1_000, 10_000, -500, 0)
+            .with_steps([(80, -200), (60, -300), (40, -400)])
+            .inverted();
+        assert_eq!(
+            resource_regen_telemetry(&heat_cool, 100).0,
+            ENERGY_REGEN_FAST
+        );
+
+        let heat_hot = swtor_prep::combat::Pool::new(9_000, 10_000, -500, 0)
+            .with_steps([(80, -200), (60, -300), (40, -400)])
+            .inverted();
+        assert_eq!(
+            resource_regen_telemetry(&heat_hot, 100).0,
+            ENERGY_REGEN_VERY_SLOW
+        );
+
+        let force = swtor_prep::combat::Pool::new(60_000, 60_000, 800, 0);
+        let (tier, rate) = resource_regen_telemetry(&force, 100);
+        assert_eq!(tier, ENERGY_REGEN_INVALID);
+        assert!((rate - 8.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn npc_class_label_and_area_npc_label_replace_generic_defaults() {
+        let hostile = sim::Unit::new(EntityId(5), 10_000, [0, 0, 0], true);
+        assert_eq!(npc_class_label(&hostile, Some(3)), "Standard");
+        assert_eq!(npc_class_label(&hostile, Some(4)), "Strong");
+        assert_eq!(npc_class_label(&hostile, Some(5)), "Elite");
+        assert_eq!(npc_class_label(&hostile, Some(6)), "Champion");
+        assert_eq!(npc_class_label(&hostile, Some(9)), "Boss");
+
+        let mut ally = sim::Unit::new(EntityId(6), 10_000, [0, 0, 0], false);
+        assert_eq!(npc_class_label(&ally, None), "Ally");
+        ally.master = Some(PLAYER);
+        assert_eq!(npc_class_label(&ally, None), "Companion");
+
+        let vendor = viewer::Npc {
+            name: "Medical Droid".into(),
+            record: "spn.vendor.med".into(),
+            position: [0, 0, 0],
+            conversation: None,
+            screen_name: Some("Medical Droid".into()),
+            phased_out: false,
+            vendor_packages: vec!["pkg.vendor.med".into()],
+            vendor_repair: true,
+        };
+        assert_eq!(area_npc_class_label(&vendor), "Vendor (Repair)");
+        assert!(is_cover_class("sniper"));
+        assert!(is_cover_class("gunslinger"));
+        assert!(!is_cover_class("guardian"));
+    }
+
+    #[test]
+    fn quickslot_alacrity_gcd_and_resolve_events() {
+        let mut g = crate::config::new_game(true);
+        g.world.units.clear();
+        g.world.abilities.clear();
+        let ab_id = play::AbilityId(9001);
+        let mut def = sim::AbilityDef::instant(ab_id, 100, 3_000);
+        def.on_gcd = true;
+        def.cooldown = 12_000;
+        def.min_range = 1_000; // 10 m min range
+        def.charges = Some((2, 2, 10_000));
+        def.flags.modal_group = Some(77);
+        g.world.abilities.push(def);
+        g.bar = vec![ab_id];
+
+        let mut player = sim::Unit::new(PLAYER, 100_000, [0, 0, 0], false);
+        player.pace = 110; // 10% alacrity
+        player.resolve = 600;
+        player.resolve_immune_until = g.world.now + 8_000;
+        player.target = Some(EntityId(2));
+        g.world.units.push(player);
+
+        // Place target at 5 m (inside min_range of 10 m) -> slot must report out of range.
+        let mut foe = sim::Unit::new(EntityId(2), 50_000, [500, 0, 0], true);
+        foe.resolve = 1000;
+        foe.resolve_immune_until = g.world.now + 10_000;
+        g.world.units.push(foe);
+
+        let feed = flash_feed(&g);
+        let p = feed.player.as_ref().expect("player unit");
+        assert_eq!(p.resolve, 600.0);
+        assert!((p.resolve_immune_secs - 8.0).abs() < 0.01);
+
+        let t = feed.target.as_ref().expect("target unit");
+        assert_eq!(t.resolve, 1000.0);
+        assert!((t.resolve_immune_secs - 10.0).abs() < 0.01);
+
+        let slot = &feed.bar[0];
+        let expected_gcd = (sim::GCD as f64) * (100.0 / 110.0) / 1000.0;
+        assert!((slot.ability.gcd - expected_gcd).abs() < 1e-6);
+        assert!((slot.ability.range_min - 1.0).abs() < 1e-6);
+        assert!(slot.ability.is_modal);
+        assert_eq!(slot.quantity, 2);
+        assert_eq!(slot.max_quantity, 2);
+        assert_eq!(slot.timer_charge_id, slot.id);
+        assert!(!slot.in_range, "5 m target is inside 10 m min_range");
+
+        // Move target to 15 m (within [10 m, 30 m]) -> slot becomes in range.
+        g.world
+            .units
+            .iter_mut()
+            .find(|u| u.id == EntityId(2))
+            .unwrap()
+            .position = [1_500, 0, 0];
+        let feed2 = flash_feed(&g);
+        assert!(feed2.bar[0].in_range, "15 m target is within [10 m, 30 m]");
+    }
+
+    #[test]
+    fn focus_and_party_frame_invokes_emitted() {
+        let mut g = crate::config::new_game(true);
+        g.world.units.clear();
+        g.world.abilities.clear();
+        g.world.events.clear();
+        let ab_id = play::AbilityId(9002);
+        let mut def = sim::AbilityDef::instant(ab_id, 100, 3_000);
+        def.activation = Some(swtor_prep::combat::Activation::Cast { ms: 2_000 });
+        def.interruptible = false;
+        g.world.abilities.push(def);
+
+        let mut player = sim::Unit::new(PLAYER, 100_000, [0, 0, 0], false);
+        player.party = 1;
+        g.world.units.push(player);
+
+        let mut focus = sim::Unit::new(EntityId(10), 50_000, [1_200, 0, 0], true);
+        let _ = focus.caster.start(
+            0,
+            0,
+            Some(PLAYER.0),
+            swtor_prep::combat::Activation::Cast { ms: 2_000 },
+            false,
+            100,
+        );
+        g.world.units.push(focus);
+        g.focus_target = Some(EntityId(10));
+
+        let mut ally = sim::Unit::new(EntityId(11), 80_000, [400, 0, 0], false);
+        ally.party = 1;
+        ally.target = Some(EntityId(10));
+        g.world.units.push(ally);
+
+        g.world.events.push(Event::Refused {
+            by: PLAYER,
+            ability: ab_id,
+            why: Refusal::NoLineOfSight,
+        });
+
+        let feed = flash_feed(&g);
+        let f = feed.focus_target.as_ref().expect("focus target populated");
+        assert_eq!(f.sim_id, 10);
+        let fcast = f.cast.as_ref().expect("focus castbar populated");
+        assert!(!fcast.interruptible);
+
+        assert_eq!(feed.party_members.len(), 1);
+        assert_eq!(feed.party_members[0].sim_id, 11);
+        assert_eq!(feed.party_targets, vec![(11, 10)]);
+        assert_eq!(feed.refusal_banners, vec!["Target not in line of sight"]);
+    }
 }

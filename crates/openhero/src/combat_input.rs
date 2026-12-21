@@ -3985,7 +3985,12 @@ pub(crate) fn step(
                 if by == PLAYER {
                     crate::ui_sound::request("play_gui_interface_error");
                 }
-                format!("{} refused: {why:?}", name_of(ability))
+                let loadouts = &input::options::LOADOUTS;
+                let loadout_key = loadouts[g.menu.gameplay.loadout.min(loadouts.len() - 1)].0;
+                let discipline = g.menu.gameplay.discipline_key();
+                let resource = kit_of(loadout_key, discipline).resource;
+                let reason = crate::hud_bridge::refusal_message(why, resource);
+                hud::format_refusal_banner(&name_of(ability), reason)
             }
             Event::Hit {
                 on,

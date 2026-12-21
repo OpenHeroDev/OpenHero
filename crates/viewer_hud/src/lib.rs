@@ -88,6 +88,15 @@ pub fn placed(element: &swtor_world::ui::Element, width: f32) -> (f32, f32) {
     (x * scale - width / 2.0, (PROFILE_SCREEN.1 - y) * scale)
 }
 
+/// Formats an ability refusal into a concise player-facing banner line.
+pub fn format_refusal_banner(ability: &str, reason: &str) -> String {
+    if ability.is_empty() {
+        reason.to_string()
+    } else {
+        format!("{ability}: {reason}")
+    }
+}
+
 /// Milliseconds as seconds, one decimal.
 pub fn seconds(ms: u64) -> String {
     format!("{:.1}", ms as f32 / 1000.0)

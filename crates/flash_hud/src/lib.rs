@@ -103,6 +103,23 @@ pub struct UiElement {
     pub scale: f64,
 }
 
+/// Builds the argument vector for `CharacterDataManager.setGroupComposition`
+/// (`ui_hud.swf`): `[groupType, group0Count, memberId0, memberId1, ...]`.
+///
+/// `groupType = 0` represents a standard party/operations group (`2` flags LFG).
+pub fn build_group_composition_args(member_ids: &[f64]) -> Vec<Value> {
+    if member_ids.is_empty() {
+        return vec![Value::Number(0.0)];
+    }
+    let mut args = Vec::with_capacity(member_ids.len() + 2);
+    args.push(Value::Number(0.0));
+    args.push(Value::Number(member_ids.len() as f64));
+    for &id in member_ids {
+        args.push(Value::Number(id));
+    }
+    args
+}
+
 /// Read SWTOR's shared font library from `install` and encode the named face
 /// (such as `"SWTOREuro"`) as TrueType (`.ttf`) bytes for Bevy's UI, returning
 /// both the extracted `.ttf` bytes and the converted `swtor_fonts` SWF bytes.

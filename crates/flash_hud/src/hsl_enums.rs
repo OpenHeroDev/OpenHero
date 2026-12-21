@@ -88,3 +88,26 @@ pub const EQUIP_SLOT_TACTICAL: u8 = 15;
 /// `QST_DIFFICULTY_*`: a mission's difficulty, as the log's drop-down lists
 /// them (`JournalTop.populateDifficultyDropDown` selects `difficulty - 1`).
 pub const QST_DIFFICULTY_STORY: f64 = 1.0;
+
+/// Resource bar style enums (`ENERGY_STYLE_*`), verified from `as.HSLEnums.Enums`.
+pub const ENERGY_STYLE_FORCE: f64 = 1.0;
+pub const ENERGY_STYLE_FOCUS: f64 = 2.0;
+pub const ENERGY_STYLE_RAGE: f64 = 3.0;
+pub const ENERGY_STYLE_ENERGY: f64 = 4.0;
+pub const ENERGY_STYLE_HEAT: f64 = 5.0;
+pub const ENERGY_STYLE_AMMO_PLASMA: f64 = 6.0;
+pub const ENERGY_STYLE_AMMO_ION: f64 = 7.0;
+pub const ENERGY_STYLE_AMMO_AP: f64 = 8.0;
+pub const ENERGY_STYLE_AMMO_NORMAL: f64 = 9.0;
+
+/// Resource regeneration rate tier enums (`ENERGY_REGEN_*`), verified from `as.HSLEnums.Enums`.
+pub const ENERGY_REGEN_VERY_SLOW: f64 = 1.0;
+pub const ENERGY_REGEN_SLOW: f64 = 2.0;
+pub const ENERGY_REGEN_MODERATE: f64 = 3.0;
+pub const ENERGY_REGEN_FAST: f64 = 4.0;
+pub const ENERGY_REGEN_INVALID: f64 = 5.0;
+
+/// Ability timer type enums (`TMRTIMERTYPE_*`), verified from `as.HSLEnums.Enums`.
+pub const TMRTIMERTYPE_NONE: f64 = 1.0;
+pub const TMRTIMERTYPE_ABILITYCOOLDOWN: f64 = 2.0;
+pub const TMRTIMERTYPE_ABILITYCHARGERECHARGE: f64 = 3.0;

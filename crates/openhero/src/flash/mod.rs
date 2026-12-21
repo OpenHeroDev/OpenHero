@@ -16,7 +16,7 @@ mod bevy_char_sheet;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
-mod death_window;
+pub(crate) mod death_window;
 pub(crate) mod destroy;
 mod discipline;
 mod docks;
@@ -69,8 +69,25 @@ pub struct Unit {
     pub max_hp: f64,
     pub resource: f64,
     pub max_resource: f64,
-    /// SWTOR `HSLEnums` resource bar style (1 = Force, 2 = Energy, 3 = Focus).
+    /// SWTOR `HSLEnums` resource bar style (`ENERGY_STYLE_*`: 1 Force, 2 Focus,
+    /// 3 Rage, 4 Energy, 5 Heat, 6..9 Ammo).
     pub resource_style: f64,
+    /// Resource regeneration tier (`ENERGY_REGEN_*`: 1 Very Slow .. 4 Fast, 5 Invalid).
+    pub energy_regen_tier: f64,
+    /// Resource regeneration rate in resource units per second (after alacrity).
+    pub energy_regen_rate: f64,
+    /// Active secondary class stack count (Centering/Fury, Upper Hand, Supercharge, Energy Lode).
+    pub secondary_stacks: u32,
+    /// Maximum secondary class stack count (0 when the style has no secondary stack pool).
+    pub secondary_max: u32,
+    /// True while this unit is stealthed.
+    pub stealthed: bool,
+    /// True while this unit is in cover.
+    pub in_cover: bool,
+    /// Current Resolve (Stamina) bar value (`0..=1000`).
+    pub resolve: f64,
+    /// Remaining Resolve white-bar CC immunity duration in seconds (`0.0` when not immune).
+    pub resolve_immune_secs: f64,
     pub npc: bool,
     /// Its rank as the portrait's border shows it (`setCharacterToughness`,
     /// `cbtToughness_*`: 1 none, 3 standard, 4 strong, 5 elite, 7 player,
@@ -101,6 +118,14 @@ impl Unit {
         self.resource = other.resource;
         self.max_resource = other.max_resource;
         self.resource_style = other.resource_style;
+        self.energy_regen_tier = other.energy_regen_tier;
+        self.energy_regen_rate = other.energy_regen_rate;
+        self.secondary_stacks = other.secondary_stacks;
+        self.secondary_max = other.secondary_max;
+        self.stealthed = other.stealthed;
+        self.in_cover = other.in_cover;
+        self.resolve = other.resolve;
+        self.resolve_immune_secs = other.resolve_immune_secs;
         self.npc = other.npc;
         self.toughness = other.toughness;
         self.class.clone_from(&other.class);
@@ -169,6 +194,14 @@ pub struct Feed {
     pub target: Option<Unit>,
     /// The target's current target, for the Target of Target frame.
     pub target_of_target: Option<Unit>,
+    /// The player's persistent focus target (`g.focus_target`), for the Focus Target frame and castbar.
+    pub focus_target: Option<Unit>,
+    /// Active party/operations group members (excluding the player), for Party/Ops frames.
+    pub party_members: Vec<Unit>,
+    /// Party member targets `(member_sim_id, target_sim_id)` for `onChangedPartyTargetId`.
+    pub party_targets: Vec<(u64, u64)>,
+    /// Center-screen ability refusal error banners emitted this frame.
+    pub refusal_banners: Vec<String>,
     /// New combat log lines emitted this frame: `(rgb_color, text)`.
     pub chat_lines: Vec<(u32, String)>,
     /// The player's main bar, slot 1 first.
@@ -179,6 +212,11 @@ pub struct Feed {
     /// The bar's running cooldowns: (timer id, ready again at, whole length),
     /// in sim ms.
     pub cooldowns: Vec<(u32, i64, i64)>,
+    /// The bar's running charge recharge timers: (timer id, next charge at, whole length),
+    /// in sim ms.
+    pub charge_timers: Vec<(u32, i64, i64)>,
+    /// Whether the player's combat style has access to the cover quickbar (Gunslinger / Sniper).
+    pub cover_bar_access: bool,
     /// The player's global cooldown while it runs: (ends at, whole length),
     /// in sim ms.
     pub gcd: Option<(i64, i64)>,
@@ -206,6 +244,16 @@ impl Feed {
         unit(&mut self.player, &other.player);
         unit(&mut self.target, &other.target);
         unit(&mut self.target_of_target, &other.target_of_target);
+        unit(&mut self.focus_target, &other.focus_target);
+        if self.party_members.len() != other.party_members.len() {
+            self.party_members.clone_from(&other.party_members);
+        } else {
+            for (dst, src) in self.party_members.iter_mut().zip(&other.party_members) {
+                dst.copy_from(src);
+            }
+        }
+        self.party_targets.clone_from(&other.party_targets);
+        self.refusal_banners.clone_from(&other.refusal_banners);
         self.chat_lines.clone_from(&other.chat_lines);
         if self.bar.len() != other.bar.len() {
             self.bar.clear();
@@ -217,6 +265,8 @@ impl Feed {
         }
         self.keys.clone_from(&other.keys);
         self.cooldowns.clone_from(&other.cooldowns);
+        self.charge_timers.clone_from(&other.charge_timers);
+        self.cover_bar_access = other.cover_bar_access;
         self.gcd = other.gcd;
         self.procs.clone_from(&other.procs);
         self.clock = other.clock;
@@ -238,7 +288,10 @@ const MAIN_BAR: f64 = 1.0;
 
 /// The HUD's timer type for an ability's cooldown
 /// (`TMRTIMERTYPE_ABILITYCOOLDOWN`).
-const TIMER_ABILITY_COOLDOWN: f64 = 2.0;
+const TIMER_ABILITY_COOLDOWN: f64 = flash_hud::hsl_enums::TMRTIMERTYPE_ABILITYCOOLDOWN;
+/// The HUD's timer type for an ability's charge recharge
+/// (`TMRTIMERTYPE_ABILITYCHARGERECHARGE`).
+const TIMER_ABILITY_CHARGE_RECHARGE: f64 = flash_hud::hsl_enums::TMRTIMERTYPE_ABILITYCHARGERECHARGE;
 
 /// One ability on the player's bar.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -246,10 +299,20 @@ pub struct Slot {
     /// The number the HUD knows the ability by. Any number works, as long
     /// as it is whole, above 0 and the same for the same ability.
     pub id: u32,
-    /// Whether the current target is within this ability's range.
+    /// Whether the current target is within this ability's range, facing arc, and LoS.
     pub in_range: bool,
+    /// Whether this ability is currently being cast/channeled or toggled active.
+    pub is_in_use: bool,
     /// Whether this ability is currently held in the ability queue.
     pub is_queued: bool,
+    /// Whether this ability currently has an active dynamic proc glow.
+    pub has_proc_visuals: bool,
+    /// Timer id for charge recharge (ability id when charged, 0 otherwise).
+    pub timer_charge_id: u32,
+    /// Current available charges (0 when not a charged ability).
+    pub quantity: u32,
+    /// Maximum charges (0 when not a charged ability).
+    pub max_quantity: u32,
     /// Full tooltip and slot metadata answered via `as.GetsAbility`. Shared
     /// with the bar's cache, so a feed built every frame copies no text.
     pub ability: std::sync::Arc<flash_hud::game::Ability>,
@@ -264,7 +327,12 @@ impl Slot {
         }
         self.id = other.id;
         self.in_range = other.in_range;
+        self.is_in_use = other.is_in_use;
         self.is_queued = other.is_queued;
+        self.has_proc_visuals = other.has_proc_visuals;
+        self.timer_charge_id = other.timer_charge_id;
+        self.quantity = other.quantity;
+        self.max_quantity = other.max_quantity;
         if *self.ability != *other.ability {
             self.ability = other.ability.clone();
         }
