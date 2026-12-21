@@ -62,7 +62,6 @@ impl Plugin for BodiesPlugin {
             .init_resource::<driven::Bolts>()
             .init_resource::<driven::CombatSoundQueue>()
             .init_resource::<blaster::BlasterBatchSystem>()
-            .init_resource::<fx_batches::FxModelBatches>()
             .init_resource::<fx_batches::FxAccumTrailState>()
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
@@ -1104,19 +1103,22 @@ fn prepare_weapon_part(
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
         let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
         for attachment in &model.attachments {
-            if attachment.name != "fx_saber" && !attachment.name.starts_with("fx_saber_") {
+            let lower_name = attachment.name.to_ascii_lowercase();
+            let Some(suffix) = lower_name.strip_prefix("fx_saber") else {
+                continue;
+            };
+            if !suffix.is_empty() && !suffix.starts_with('_') {
                 continue;
             }
             let matrix = attachment.matrix;
             let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
-            let suffix = attachment.name.strip_prefix("fx_saber").unwrap_or("");
             let clash = format!("fx_clash{suffix}");
             let axis = model
                 .attachments
                 .iter()
-                .find(|other| other.name == clash)
+                .find(|other| other.name.eq_ignore_ascii_case(&clash))
                 .map(|other| Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from)
-                .unwrap_or_else(|| -Vec3::new(matrix[1], matrix[5], matrix[9]));
+                .unwrap_or_else(|| Vec3::new(matrix[4], matrix[5], matrix[6]));
             let axis = (turn * axis).normalize_or_zero();
             if axis.length_squared() < 0.5 {
                 continue;
@@ -1132,7 +1134,7 @@ fn prepare_weapon_part(
                 }),
                 transform: Transform {
                     translation: at,
-                    rotation: Quat::from_rotation_arc(-Vec3::Y, axis),
+                    rotation: Quat::from_rotation_arc(Vec3::Y, axis),
                     scale: Vec3::ONE,
                 },
             });
@@ -1225,12 +1227,15 @@ fn weapon_assets_with_model(
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
         let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
         for attachment in &model.attachments {
-            if attachment.name != "fx_saber" && !attachment.name.starts_with("fx_saber_") {
+            let lower_name = attachment.name.to_ascii_lowercase();
+            let Some(suffix) = lower_name.strip_prefix("fx_saber") else {
+                continue;
+            };
+            if !suffix.is_empty() && !suffix.starts_with('_') {
                 continue;
             }
             let matrix = attachment.matrix;
             let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
-            let suffix = attachment.name.strip_prefix("fx_saber").unwrap_or("");
             let clash = format!("fx_clash{suffix}");
             let axis = model
                 .attachments
@@ -1258,7 +1263,7 @@ fn weapon_assets_with_model(
                 shader: None,
                 transform: Transform {
                     translation: at,
-                    rotation: Quat::from_rotation_arc(-Vec3::Y, axis),
+                    rotation: Quat::from_rotation_arc(Vec3::Y, axis),
                     scale: Vec3::ONE,
                 },
             });
@@ -1303,7 +1308,7 @@ fn weapon_assets_with_model(
                     .unwrap_or_else(|| Vec3::new(m[4], m[5], m[6]));
                 let axis = (turn * axis).normalize_or_zero();
                 if axis.length_squared() >= 0.5 {
-                    Quat::from_rotation_arc(-Vec3::Y, axis)
+                    Quat::from_rotation_arc(Vec3::Y, axis)
                 } else {
                     turn
                 }
@@ -6106,6 +6111,11 @@ pub fn animate_skinned_bodies(
             }
             for (who, ask) in &asked {
                 if Some(*who) == id {
+                    if let driven::Ask::Ability(ability_id) = ask
+                        && let Some(def) = game.world.ability(*ability_id)
+                    {
+                        d.set_ability_offensive(*ability_id, driven::ability_is_attack(def));
+                    }
                     d.ask(*ask, &mut bank, install, &body.set);
                     if matches!(ask, driven::Ask::Ability(_)) {
                         pending.strike(*who, d.strike);

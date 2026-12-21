@@ -105,6 +105,7 @@ enum Hold {
 /// One appearance and what holds it.
 pub(super) struct Appearance {
     caster: EntityId,
+    target: Option<EntityId>,
     ability: AbilityId,
     on_hit: bool,
     born: f32,
@@ -113,6 +114,8 @@ pub(super) struct Appearance {
     buff: Hold,
     /// Who carries the lasting effect, and the ids it may run under.
     buff_holder: Option<(EntityId, AbilityId, Option<AbilityId>)>,
+    /// Set when this appearance represents a range-gated aura look script.
+    is_look: bool,
     /// Set when a release cut the appearance short.
     at_once: bool,
     ended: bool,
@@ -169,6 +172,7 @@ impl FxAppearances {
             key,
             Appearance {
                 caster: cue.caster,
+                target: cue.target,
                 ability: cue.ability,
                 on_hit: cue.on_hit,
                 born: now,
@@ -176,11 +180,20 @@ impl FxAppearances {
                 projectile,
                 buff,
                 buff_holder,
+                is_look: cue.part == super::HitPart::Looks,
                 at_once: false,
                 ended: false,
             },
         );
         key
+    }
+
+    /// Marks an appearance as a range-gated aura look so `end_look_hold`
+    /// releases only look appearances without ending unrelated buff holds.
+    pub(super) fn mark_look(&mut self, key: u64) {
+        if let Some(a) = self.map.get_mut(&key) {
+            a.is_look = true;
+        }
     }
 
     /// Starts the appearance of one script run. A run launches its own
@@ -256,12 +269,21 @@ impl FxAppearances {
         }
     }
 
-    /// The lasting look appearances of `caster`'s `ability` let go: Guard's
-    /// tether or out-of-range mark, when range changes or the ward aura
-    /// comes off.
-    pub(super) fn end_look_hold(&mut self, caster: EntityId, ability: AbilityId) {
+    /// The lasting look appearances of `caster`'s `ability` for `target`
+    /// let go when range changes or the ward aura comes off.
+    pub(super) fn end_look_hold(
+        &mut self,
+        caster: EntityId,
+        target: EntityId,
+        ability: AbilityId,
+    ) {
         for a in self.map.values_mut() {
-            if a.caster == caster && a.ability == ability && !a.ended {
+            if a.caster == caster
+                && a.target == Some(target)
+                && a.ability == ability
+                && a.is_look
+                && !a.ended
+            {
                 a.buff = Hold::Done;
             }
         }
@@ -543,5 +565,41 @@ mod tests {
         caster_action_started(c.caster, AbilityId(9002));
         assert_eq!(a.update_t(3.2, None), vec![(k2, true)]);
         caster_action_finished(c.caster, false);
+    }
+
+    #[test]
+    fn end_look_hold_releases_only_look_appearances() {
+        let mut a = FxAppearances::default();
+        let hold = AppearanceHold {
+            known: true,
+            buff: true,
+            ..default()
+        };
+        let ward_1 = EntityId(7002);
+        let ward_2 = EntityId(7003);
+        let non_look = a.begin(0.0, &cue(false), hold, None);
+        let look_cue_w1 = FxCue {
+            target: Some(ward_1),
+            part: super::HitPart::Looks,
+            ..cue(true)
+        };
+        let look_cue_w2 = FxCue {
+            target: Some(ward_2),
+            part: super::HitPart::Looks,
+            ..cue(true)
+        };
+        let look_w1 = a.begin(0.0, &look_cue_w1, hold, None);
+        let look_w2 = a.begin(0.0, &look_cue_w2, hold, None);
+        // Also test marking an initial hit-started look appearance via `mark_look`.
+        let initial_look = a.begin(0.0, &cue(true), hold, None);
+        a.mark_look(initial_look);
+
+        // Ending look hold on ward_1 must release ward_1's look appearances, leave
+        // non-look buff holds untouched, and leave ward_2's look hold untouched.
+        a.end_look_hold(cue(false).caster, ward_1, cue(false).ability);
+        assert_eq!(a.map.get(&non_look).unwrap().buff, Hold::Waiting(BUFF_GRACE));
+        assert_eq!(a.map.get(&look_w1).unwrap().buff, Hold::Done);
+        assert_eq!(a.map.get(&initial_look).unwrap().buff, Hold::Done);
+        assert_eq!(a.map.get(&look_w2).unwrap().buff, Hold::Waiting(BUFF_GRACE));
     }
 }

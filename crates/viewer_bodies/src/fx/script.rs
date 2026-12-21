@@ -127,6 +127,21 @@ fn weapon_bone(role: Option<fmt_swtor::gom::epp::ActorRole>) -> Option<&'static 
     }
 }
 
+fn is_range_gated_look(plan: &ScriptPlan) -> bool {
+    let Some(gate) = &plan.gate else {
+        return false;
+    };
+    gate.program
+        .effects
+        .get(gate.site.effect)
+        .and_then(|eff| eff.subs.get(gate.site.sub))
+        .is_some_and(|sub| {
+            sub.conditions
+                .iter()
+                .any(|c| c.kind == swtor_world::effect_program::kind::IN_RANGE)
+        })
+}
+
 fn log_on() -> bool {
     std::env::var("OPENHERO_FX_LOG").is_ok()
 }
@@ -197,7 +212,7 @@ impl FxScripts {
             .and_then(|g| g.world.ability(cue.ability))
             .and_then(|d| d.debuff)
             .map(|(id, _)| id);
-        if cue.on_hit && cue.part != super::HitPart::Effects {
+        if cue.on_hit && !matches!(cue.part, super::HitPart::Effects | super::HitPart::Looks) {
             let result = EffResult(cue.result.unwrap_or(1));
             // The hit's result goes to the runs of the same use. A later hit
             // of a run that already has one, as each tick of a channel,
@@ -250,8 +265,13 @@ impl FxScripts {
         // The flurry blows the damage of each open script site lands.
         let mut hit_sites: Vec<(*const EffectProgram, Site, &str)> = Vec::new();
         for plan in plans.iter().filter(|p| p.start == start) {
+            let look_plan = is_range_gated_look(plan);
+            if cue.part == super::HitPart::Looks && !look_plan {
+                continue;
+            }
             if let Some(gate) = &plan.gate
                 && start == Start::Hit
+                && cue.part != super::HitPart::Looks
             {
                 let key = Arc::as_ptr(&gate.program);
                 if !runs.iter().any(|(k, _)| *k == key) {
@@ -289,6 +309,9 @@ impl FxScripts {
             }
             started.push(&plan.name);
             let appearance = appearances.begin_script(now, cue, plan.effects_hold(), debuff);
+            if look_plan {
+                appearances.mark_look(appearance);
+            }
             appearances.fresh.push(appearance);
             let mut run = Run::new(&plan.script);
             if let Some(r) = cue.result {
@@ -708,5 +731,126 @@ pub fn step_scripts(
             &mut instances,
             debuff,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::appearance_script::Gate;
+    use swtor_world::effect_program::{Condition, Effect, EffectProgram, Site, SubEffect, kind};
+
+    fn dummy_plan(name: &str, start: Start, has_in_range: bool) -> Arc<ScriptPlan> {
+        let mut sub0_conds = Vec::new();
+        if has_in_range {
+            sub0_conds.push(Condition {
+                key: 1,
+                kind: kind::IN_RANGE,
+                negated: false,
+                actor: None,
+                label: String::new(),
+                ints: Vec::new(),
+                floats: Vec::new(),
+                tags: Vec::new(),
+            });
+        }
+        // Always include a sibling sub-effect carrying `IN_RANGE` at sub 1 so
+        // `is_range_gated_look` is proven to inspect only `gate.site.sub` (0).
+        let program = Arc::new(EffectProgram {
+            effects: vec![Effect {
+                name: "eff0".into(),
+                tags: Vec::new(),
+                subs: vec![
+                    SubEffect {
+                        triggers: Vec::new(),
+                        conditions: sub0_conds,
+                        logic: Vec::new(),
+                        actions: vec![swtor_world::effect_program::Action::Play(name.into())],
+                    },
+                    SubEffect {
+                        triggers: Vec::new(),
+                        conditions: vec![Condition {
+                            key: 2,
+                            kind: kind::IN_RANGE,
+                            negated: false,
+                            actor: None,
+                            label: String::new(),
+                            ints: Vec::new(),
+                            floats: Vec::new(),
+                            tags: Vec::new(),
+                        }],
+                        logic: Vec::new(),
+                        actions: vec![swtor_world::effect_program::Action::Play(
+                            "epp.sibling_look".into(),
+                        )],
+                    },
+                ],
+            }],
+        });
+        Arc::new(ScriptPlan {
+            name: name.into(),
+            start,
+            script: fmt_swtor::gom::epp::Script::default(),
+            effects: Vec::new(),
+            voices: Vec::new(),
+            weapons: Vec::new(),
+            caster_weapons: Vec::new(),
+            gate: Some(Gate {
+                program,
+                site: Site {
+                    effect: 0,
+                    sub: 0,
+                    action: 0,
+                },
+                results: Vec::new(),
+            }),
+            action_clips: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn hit_part_looks_starts_only_range_gated_look_plans() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let mut appearances = FxAppearances::default();
+        let mut scripts = FxScripts::default();
+        let mut shake = FxCameraShake::default();
+
+        let non_look_hit = dummy_plan("epp.non_look_hit", Start::Hit, false);
+        let look_hit = dummy_plan("epp.look_hit", Start::Hit, true);
+        let plans = vec![non_look_hit, look_hit];
+
+        let cue = FxCue {
+            caster: EntityId(1),
+            target: Some(EntityId(2)),
+            ability: AbilityId(100),
+            on_hit: true,
+            ground_pos: None,
+            result: None,
+            part: super::super::HitPart::Looks,
+        };
+        let mut state: SystemState<(Commands, Query<(Entity, &mut FxInstance)>)> =
+            SystemState::new(&mut world);
+        {
+            let (mut commands, mut instances) = state.get_mut(&mut world).unwrap();
+            scripts.cue(
+                &mut commands,
+                0.0,
+                &cue,
+                &plans,
+                &mut appearances,
+                &mut shake,
+                None,
+                &mut instances,
+            );
+        }
+        state.apply(&mut world);
+
+        assert_eq!(scripts.runs.len(), 1);
+        assert_eq!(scripts.runs[0].plan.name, "epp.look_hit");
+        let app_key = scripts.runs[0].appearance;
+        appearances.end_look_hold(EntityId(1), EntityId(2), AbilityId(100));
+        assert!(appearances.map.get(&app_key).is_some());
     }
 }

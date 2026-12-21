@@ -129,13 +129,17 @@ fn fragment(
 
     let n = normalize(vertex_output.world_normal);
     let v = normalize(view.world_position - vertex_output.world_position.xyz);
-    let ndv = dot(n, v);
 
-    // Surface normal along the projector axis, normalized in projector space,
-    // absolute when two-sided.
+    // Transform normal and view vector directly by the upper 3x3 of `world_to_proj`
+    // (including scale) before normalizing so Fresnel matches projector space, then
+    // take absolute Z on the projector axis when two-sided.
     let n_proj_raw = (proj_ext.world_to_proj * vec4<f32>(n, 0.0)).xyz;
     let n_proj_len = length(n_proj_raw);
     let n_proj = select(vec3<f32>(0.0, 0.0, 1.0), n_proj_raw / n_proj_len, n_proj_len > 1e-5);
+    let v_proj_raw = (proj_ext.world_to_proj * vec4<f32>(v, 0.0)).xyz;
+    let v_proj_len = length(v_proj_raw);
+    let v_proj = select(vec3<f32>(0.0, 0.0, 1.0), v_proj_raw / v_proj_len, v_proj_len > 1e-5);
+    let ndv = dot(n_proj, v_proj);
     let nz = select(n_proj.z, abs(n_proj.z), proj_ext.project_two_sided != 0u);
 
     // Volume feather, and the planar form measured in sprite UVs.
@@ -185,6 +189,9 @@ fn fragment(
             );
         }
         let fres1 = clamp(ndv * (proj_ext.fresnel1.y - proj_ext.fresnel1.x) + proj_ext.fresnel1.x, 0.0, 1.0);
+        // Single-material static-cube planar layer 1 reads layer 0's transformed
+        // projector normal (`nz`) for `angle1`; dual-planar shells run separate passes
+        // with their own `world_to_proj` and `angle0`.
         let geom1 = fres1 * box * angle_term(proj_ext.angle1, nz);
         layer1 = s1.rgb * proj_ext.layer1_color.rgb * geom1 * proj_ext.layer1_intensity;
         layer1_alpha = s1.a * proj_ext.layer1_color.a * geom1;

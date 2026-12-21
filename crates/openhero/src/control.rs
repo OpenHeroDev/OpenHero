@@ -481,7 +481,6 @@ struct FxInspect<'w, 's> {
     budget: Res<'w, viewer_bodies::fx_budget::FxRelevanceBudget>,
     blasters: Res<'w, viewer_bodies::blaster::BlasterBatchSystem>,
     oracle: Res<'w, viewer_bodies::projectile_oracle::ProjectileOracle>,
-    model_batches: Res<'w, viewer_bodies::fx_batches::FxModelBatches>,
     accum_trails: Res<'w, viewer_bodies::fx_batches::FxAccumTrailState>,
 }
 
@@ -1500,7 +1499,7 @@ fn poll_control(
                         "particles": fx_inspect.particle_systems.iter().map(|p| p.particle_count()).sum::<usize>(),
                         "particle_trails": fx_inspect.particle_systems.iter().map(|p| p.trail_count()).sum::<usize>(),
                         "batched_blaster_bolts": fx_inspect.blasters.active_count(),
-                        "batched_models": fx_inspect.model_batches.active_count(),
+                        "batched_models": 0,
                         "tracked_projectiles": fx_inspect.oracle.active_count(),
                         "timed_meshes": fx_inspect.meshes.iter().count(),
                         "lights": fx_inspect.lights.iter().count(),

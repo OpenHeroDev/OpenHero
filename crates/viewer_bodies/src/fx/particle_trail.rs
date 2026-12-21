@@ -272,6 +272,9 @@ impl Trail {
             // The trail grows in over its first decay.
             length *= a / self.decay;
         }
+        // `ColorParam::read_ranged` uses stack-local `[lo, hi]` and ping-pong flags per
+        // call, so sharing `spec.trail_colors` and `spec.animated_tint` across trails keeps
+        // each trail's `[0, self.span]` range and ping-pong direction isolated.
         let t = read(&spec.animated_tint) * Vec4::from_array(tint);
         let mut c = [0usize, 1, 2, 3].map(|i| read(&spec.trail_colors[i]) * t);
         if let Some(d) = self.detached {

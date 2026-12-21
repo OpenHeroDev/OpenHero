@@ -1366,7 +1366,7 @@ pub struct FxModel {
 }
 
 /// Second decal layer (`_layer1`) on a projector in `_fxProjectorList`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FxProjectorLayer {
     pub texture: String,
     pub animated_position: Option<Curve<[f32; 3]>>,
@@ -1380,8 +1380,8 @@ pub struct FxProjectorLayer {
     pub use_external_hue: bool,
     pub fresnel_edge: Option<Curve<f32>>,
     pub fresnel_facing: Option<Curve<f32>>,
-    pub falloff_angle_start: f32,
-    pub falloff_angle_stop: f32,
+    pub falloff_angle_start: Curve<f32>,
+    pub falloff_angle_stop: Curve<f32>,
     pub additive: bool,
     pub blend_mode: String,
     pub u_scroll_rate: f32,
@@ -1390,8 +1390,35 @@ pub struct FxProjectorLayer {
     pub v_tile_rate: f32,
 }
 
+impl Default for FxProjectorLayer {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            animated_position: None,
+            animated_scale: None,
+            animated_rotation: None,
+            animated_full_rotation_deg: None,
+            color: None,
+            color_intensity: None,
+            hue_ramp: None,
+            use_hueing: false,
+            use_external_hue: false,
+            fresnel_edge: None,
+            fresnel_facing: None,
+            falloff_angle_start: Curve::constant(180.0),
+            falloff_angle_stop: Curve::constant(180.0),
+            additive: false,
+            blend_mode: String::new(),
+            u_scroll_rate: 0.0,
+            v_scroll_rate: 0.0,
+            u_tile_rate: 0.0,
+            v_tile_rate: 0.0,
+        }
+    }
+}
+
 /// A projected decal entry in `_fxProjectorList` inside an `_FxSpec` XML file.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FxProjector {
     /// The node's placement fields, as stored.
     pub placement: NodePlacement,
@@ -1433,8 +1460,8 @@ pub struct FxProjector {
     pub how_to_stop: String,
     pub fresnel_edge: Option<Curve<f32>>,
     pub fresnel_facing: Option<Curve<f32>>,
-    pub falloff_angle_start: f32,
-    pub falloff_angle_stop: f32,
+    pub falloff_angle_start: Curve<f32>,
+    pub falloff_angle_stop: Curve<f32>,
     pub additive: bool,
     pub projection_type: String,
     pub projection_shape: String,
@@ -1452,6 +1479,70 @@ pub struct FxProjector {
     pub project_on_water: bool,
     pub project_two_sided: bool,
     pub layer1: Option<FxProjectorLayer>,
+}
+
+impl Default for FxProjector {
+    fn default() -> Self {
+        Self {
+            placement: NodePlacement::default(),
+            name: String::new(),
+            gate: StartGate::default(),
+            owner_name: String::new(),
+            texture: String::new(),
+            attach_to: String::new(),
+            attach_bone: String::new(),
+            start_loc: String::new(),
+            start_loc_bone: String::new(),
+            when_to_start: String::new(),
+            start_fx_name: String::new(),
+            when_to_stop: String::new(),
+            stop_fx_name: String::new(),
+            start_delay: 0.0,
+            stop_delay: 0.0,
+            start_tick: 0,
+            stop_tick: 0,
+            offset: [0.0; 3],
+            attach_position: [0.0; 3],
+            rotation: [0.0; 3],
+            attach_rotation: [0.0; 3],
+            scale: [0.0; 3],
+            animated_position: None,
+            animated_scale: None,
+            animated_rotation: None,
+            animated_full_rotation_deg: None,
+            fade_in: None,
+            fade_out: None,
+            color: None,
+            color_intensity: None,
+            hue_ramp: None,
+            use_hueing: false,
+            use_external_hue: false,
+            use_hue: false,
+            how_to_start: String::new(),
+            how_to_stop: String::new(),
+            fresnel_edge: None,
+            fresnel_facing: None,
+            falloff_angle_start: Curve::constant(180.0),
+            falloff_angle_stop: Curve::constant(180.0),
+            additive: false,
+            projection_type: String::new(),
+            projection_shape: String::new(),
+            u_scroll_rate: 0.0,
+            v_scroll_rate: 0.0,
+            u_tile_rate: 0.0,
+            v_tile_rate: 0.0,
+            project_on_objects: false,
+            project_on_heightmaps: false,
+            project_on_models_in_fx_only: false,
+            project_on_characters: false,
+            project_on_caster: false,
+            project_on_target: false,
+            project_on_speed_tree: false,
+            project_on_water: false,
+            project_two_sided: false,
+            layer1: None,
+        }
+    }
 }
 
 /// An animation transformer in `_fxTransformerList`.
@@ -2482,20 +2573,12 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                             .and_then(|s| parse_scalar_curve(s)),
                         falloff_angle_start: m
                             .get("_fxFalloffAngleStart")
-                            .and_then(|s| {
-                                s.parse::<f32>()
-                                    .ok()
-                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
-                            })
-                            .unwrap_or(90.0),
+                            .and_then(|s| parse_scalar_curve(s))
+                            .unwrap_or_else(|| Curve::constant(180.0)),
                         falloff_angle_stop: m
                             .get("_fxFalloffAngleStop")
-                            .and_then(|s| {
-                                s.parse::<f32>()
-                                    .ok()
-                                    .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
-                            })
-                            .unwrap_or(90.0),
+                            .and_then(|s| parse_scalar_curve(s))
+                            .unwrap_or_else(|| Curve::constant(180.0)),
                         additive: m
                             .get("_fxProjectionType")
                             .is_some_and(|s| s.eq_ignore_ascii_case("ADDITIVE"))
@@ -2599,20 +2682,12 @@ pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result
                                         .and_then(|s| parse_scalar_curve(s)),
                                     falloff_angle_start: m
                                         .get("_fxFalloffAngleStart_layer1")
-                                        .and_then(|s| {
-                                            s.parse::<f32>()
-                                                .ok()
-                                                .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
-                                        })
-                                        .unwrap_or(20.0),
+                                        .and_then(|s| parse_scalar_curve(s))
+                                        .unwrap_or_else(|| Curve::constant(180.0)),
                                     falloff_angle_stop: m
                                         .get("_fxFalloffAngleStop_layer1")
-                                        .and_then(|s| {
-                                            s.parse::<f32>()
-                                                .ok()
-                                                .or_else(|| parse_scalar_curve(s).map(|c| c.sample(0.0)))
-                                        })
-                                        .unwrap_or(60.0),
+                                        .and_then(|s| parse_scalar_curve(s))
+                                        .unwrap_or_else(|| Curve::constant(180.0)),
                                     additive: additive1,
                                     blend_mode: str_field(&m, "_fxBlendMode_layer1"),
                                     u_scroll_rate: m

@@ -6,17 +6,9 @@
 //! zero ad-hoc heuristics.
 
 use bevy::prelude::*;
-use fmt_swtor::fxspec::Curve;
 use swtor_world::fx::{
     CollisionResponse, EmitterShape, OrientationAxis, TransformCurve,
 };
-
-/// Result of a single particle physics step.
-#[derive(Debug, Clone, Copy)]
-pub struct ParticleStepResult {
-    pub delta_pos: Vec3,
-    pub arrived_at_attractor: bool,
-}
 
 /// Result of resolving a surface/ground collision on a particle (`CollisionResponse` 1..5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -116,220 +108,6 @@ pub fn step_particle_collision(
     }
 }
 
-/// Integrates one frame of particle motion:
-/// - `drag_factor = clamp(1.0 - Drag(age, lifespan), 0.0, 1.0)`
-/// - `buoyancy_vel += (1.0 - Buoyancy(age, lifespan)) * (-5.0) * dt` (m/s^2, neutral at 1.0)
-/// - Inverse-square attractor acceleration in 10-meter units (`dist_sq >= 1e-5`)
-/// - Per-frame additive `motion_vel` offset (`Motion` curve; `Trajectory` is spawn-only)
-/// - `delta_pos = (velocity + motion_vel) * dt * drag_factor + Vec3::Y * (buoyancy_vel * dt * drag_factor) + wind * dt`
-/// - Endpoint (`< 1.0 m^2`) and swept-segment (`0.0 <= t <= 0.1`) attractor arrival checks
-#[allow(clippy::too_many_arguments)]
-pub fn step_particle_motion(
-    pos: Vec3,
-    velocity: &mut Vec3,
-    buoyancy_vel: &mut f32,
-    elapsed: f32,
-    lifespan: f32,
-    dt: f32,
-    drag_curve: &Curve<f32>,
-    buoyancy_curve: &Curve<f32>,
-    motion_vel: Vec3,
-    wind_vel: Vec3,
-    attractor_pos: Vec3,
-    attractor_strength: f32,
-    collide_with_attractor: bool,
-) -> ParticleStepResult {
-    let drag_factor = (1.0 - drag_curve.sample_at(elapsed, lifespan)).clamp(0.0, 1.0);
-    if drag_factor <= 1e-6 {
-        return ParticleStepResult {
-            delta_pos: Vec3::ZERO,
-            arrived_at_attractor: false,
-        };
-    }
-
-    let buoy = buoyancy_curve.sample_at(elapsed, lifespan);
-    let buoy_accel = (1.0 - buoy) * (-5.0);
-    if buoy_accel.abs() > 1e-6 {
-        *buoyancy_vel += buoy_accel * dt;
-    }
-
-    if attractor_strength.abs() > 1e-5 {
-        let diff = attractor_pos - pos;
-        let diff_he = diff * 0.1;
-        let dist_sq_he = diff_he.length_squared().max(1e-5);
-        *velocity += (attractor_strength / dist_sq_he) * diff * dt;
-    }
-
-    let total_vel = *velocity + motion_vel;
-    let mut delta_pos = total_vel * (dt * drag_factor);
-    delta_pos.y += *buoyancy_vel * (dt * drag_factor);
-    delta_pos += wind_vel * dt;
-
-    let mut arrived_at_attractor = false;
-    if collide_with_attractor && attractor_strength.abs() > 1e-5 {
-        let new_pos = pos + delta_pos;
-        if (attractor_pos - new_pos).length_squared() < 1.0 {
-            arrived_at_attractor = true;
-        } else {
-            let seg_len_sq = delta_pos.length_squared();
-            if seg_len_sq > 1e-6 {
-                let t = (attractor_pos - pos).dot(delta_pos) / seg_len_sq;
-                if (0.0..=0.1).contains(&t) {
-                    arrived_at_attractor = true;
-                }
-            }
-        }
-    }
-
-    ParticleStepResult {
-        delta_pos,
-        arrived_at_attractor,
-    }
-}
-
-/// Evaluates billboard world rotation:
-/// - `lock_rotation`: preserves `base_rot`
-/// - `lie_flat`: horizontal ground quad with 2D Z spin
-/// - `OrientationAxis::None | X | Z`: emitter-space quad with 2D Z spin
-/// - `AlignToTrajectory`: projects `pos` and `pos + vel` through `cam_view_proj`
-///   into NDC space to compute the exact 2D screen-space velocity angle, clamping
-///   the base 2D rotation to `[-PI/2, PI/2]`.
-///
-/// Evaluates billboard world rotation for HeroEngine's 5 `OrientationAxis` modes:
-/// - `OrientationAxis::Xyz` (`1`): full camera-facing billboard
-/// - `OrientationAxis::X` (`2`): locked around X axis
-/// - `OrientationAxis::Y` (`3`): locked around Y axis (`yaw + PI/2`)
-/// - `OrientationAxis::Z` (`4`): locked around Z axis
-/// - `OrientationAxis::None` (`5`): emitter-aligned (`LieFlat` lays quad on XZ plane)
-#[allow(clippy::too_many_arguments)]
-pub fn eval_billboard_rotation(
-    pos: Vec3,
-    velocity: Vec3,
-    base_rot: Quat,
-    rot_2d: f32,
-    lock_rotation: bool,
-    lie_flat: bool,
-    orientation: OrientationAxis,
-    align_to_trajectory: bool,
-    cam_pos: Option<Vec3>,
-    cam_view_proj: Option<Mat4>,
-) -> Quat {
-    if lock_rotation {
-        return base_rot;
-    }
-    if lie_flat {
-        return base_rot
-            * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
-            * Quat::from_rotation_z(rot_2d);
-    }
-    match orientation {
-        OrientationAxis::None => return base_rot * Quat::from_rotation_z(rot_2d),
-        OrientationAxis::X => return base_rot * Quat::from_rotation_x(rot_2d),
-        OrientationAxis::Z => return base_rot * Quat::from_rotation_z(rot_2d),
-        OrientationAxis::Y => {
-            let Some(cam) = cam_pos else {
-                return base_rot * Quat::from_rotation_y(rot_2d + std::f32::consts::FRAC_PI_2);
-            };
-            let mut look = cam - pos;
-            look.y = 0.0;
-            let yaw = if look.length_squared() > 1e-6 {
-                look.x.atan2(look.z)
-            } else {
-                0.0
-            };
-            return Quat::from_rotation_y(yaw + std::f32::consts::FRAC_PI_2)
-                * Quat::from_rotation_z(rot_2d);
-        }
-        OrientationAxis::Xyz => {}
-    }
-    let Some(cam) = cam_pos else {
-        return base_rot * Quat::from_rotation_z(rot_2d);
-    };
-
-    let dir = (cam - pos).normalize_or_zero();
-    if dir.length_squared() <= 1e-6 {
-        return base_rot * Quat::from_rotation_z(rot_2d);
-    }
-
-    let mut tf = Transform::from_translation(pos);
-    tf.look_to(-dir, Vec3::Y);
-
-    if align_to_trajectory && velocity.length_squared() > 1e-4 {
-        let clamped_rot = rot_2d.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
-        let traj_angle = if let Some(vp) = cam_view_proj {
-            let c0 = vp * pos.extend(1.0);
-            let c1 = vp * (pos + velocity).extend(1.0);
-            if c0.w.abs() > 1e-4 && c1.w.abs() > 1e-4 {
-                let p0 = c0.truncate() / c0.w;
-                let p1 = c1.truncate() / c1.w;
-                let d2 = Vec2::new(p1.x - p0.x, p1.y - p0.y);
-                if d2.length_squared() > 1e-8 {
-                    d2.y.atan2(d2.x) - std::f32::consts::FRAC_PI_2
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            }
-        } else {
-            let local_v = tf.rotation.inverse() * velocity;
-            if local_v.truncate().length_squared() > 1e-8 {
-                local_v.y.atan2(local_v.x) - std::f32::consts::FRAC_PI_2
-            } else {
-                0.0
-            }
-        };
-        tf.rotate_local_z(clamped_rot + traj_angle);
-    } else {
-        tf.rotate_local_z(rot_2d);
-    }
-    tf.rotation
-}
-
-/// Evaluates HeroEngine's quadratic `DistanceScaleAdjustment` multiplier.
-#[inline]
-pub fn eval_distance_scale_adjustment(
-    d: f32,
-    distance_scale_adj: f32,
-    scale_clamp_distance: f32,
-    min_camera_dist: f32,
-    max_camera_dist: f32,
-) -> f32 {
-    let start_dist = scale_clamp_distance.max(min_camera_dist);
-    let mut scale = 1.0f32;
-    if max_camera_dist > 0.0 {
-        if d > max_camera_dist {
-            scale = 0.0;
-        } else if d >= start_dist && max_camera_dist > start_dist {
-            let u = ((d - start_dist) / (max_camera_dist - start_dist)).clamp(0.0, 1.0);
-            scale = 1.0 + (distance_scale_adj - 1.0) * u * u;
-        }
-    }
-    if scale_clamp_distance > 0.0 && d < scale_clamp_distance {
-        (d / scale_clamp_distance).min(scale).max(0.0)
-    } else {
-        scale.max(0.0)
-    }
-}
-
-/// Evaluates HeroEngine's quadratic `DistanceRateAdjustment` emission interval.
-#[inline]
-pub fn eval_distance_rate_adjustment(
-    interval: f32,
-    d: f32,
-    distance_rate_adj: f32,
-    min_camera_dist: f32,
-    max_camera_dist: f32,
-) -> f32 {
-    if max_camera_dist > 0.0 && d > min_camera_dist && max_camera_dist > min_camera_dist {
-        let u = ((d - min_camera_dist) / (max_camera_dist - min_camera_dist)).clamp(0.0, 1.0);
-        let factor = (1.0 + (distance_rate_adj - 1.0) * u * u).max(1e-30);
-        (interval / factor).max(0.01)
-    } else {
-        interval
-    }
-}
-
 /// Evaluates HeroEngine's `AlphaFalloff` and `FarAlphaFalloff` camera distance multiplier,
 /// including planar distance against the emitter's transformed XZ plane when
 /// `orientation == OrientationAxis::None`.
@@ -378,61 +156,6 @@ pub fn eval_distance_alpha_falloff(
         return 0.0;
     }
     alpha.clamp(0.0, 1.0)
-}
-
-/// Evaluates billboard `(width, height)` using spawn-cached values when
-/// `resize_each_update` / `scale_each_update` are false, plus camera distance
-/// scaling and the `8192.0` maximum size clamp.
-#[allow(clippy::too_many_arguments)]
-pub fn eval_billboard_scale(
-    elapsed: f32,
-    lifespan: f32,
-    resize_each_update: bool,
-    scale_each_update: bool,
-    init_size: f32,
-    init_x_scale: f32,
-    init_y_scale: f32,
-    size_curve: &Curve<f32>,
-    x_scale_curve: &Curve<f32>,
-    y_scale_curve: &Curve<f32>,
-    emitter_scale: [f32; 2],
-    distance_scale_adj: f32,
-    scale_clamp_distance: f32,
-    min_camera_dist: f32,
-    max_camera_dist: f32,
-    cam_dist: Option<f32>,
-) -> Vec2 {
-    let s = if resize_each_update {
-        size_curve.sample_at(elapsed, lifespan).max(0.01)
-    } else {
-        init_size.max(0.01)
-    };
-    let (sx, sy) = if scale_each_update {
-        (
-            x_scale_curve.sample_at(elapsed, lifespan).max(0.01) * emitter_scale[0],
-            y_scale_curve.sample_at(elapsed, lifespan).max(0.01) * emitter_scale[1],
-        )
-    } else {
-        (
-            init_x_scale.max(0.01) * emitter_scale[0],
-            init_y_scale.max(0.01) * emitter_scale[1],
-        )
-    };
-    let dist_mult = if let Some(d) = cam_dist {
-        eval_distance_scale_adjustment(
-            d,
-            distance_scale_adj,
-            scale_clamp_distance,
-            min_camera_dist,
-            max_camera_dist,
-        )
-    } else {
-        1.0
-    };
-    Vec2::new(
-        (sx * s * 10.0 * dist_mult).clamp(0.0, 8192.0),
-        (sy * s * 10.0 * dist_mult).clamp(0.0, 8192.0),
-    )
 }
 
 /// Evaluates a two-part parabolic transform arc meeting at the exact apex
@@ -974,25 +697,6 @@ pub fn eval_model_fader_step(
     }
 }
 
-/// Evaluates a ribbon trail sample's RGBA vertex color using linear age decay
-/// between `head_color` (newest sample) and `tail_color` (oldest sample).
-#[inline]
-pub fn eval_trail_sample_color(
-    head_color: [f32; 4],
-    tail_color: [f32; 4],
-    age: f32,
-    sample_time: f32,
-    decay: f32,
-) -> [f32; 4] {
-    let life = (1.0 - (age - sample_time) / decay.max(0.05)).clamp(0.0, 1.0);
-    [
-        tail_color[0] + (head_color[0] - tail_color[0]) * life,
-        tail_color[1] + (head_color[1] - tail_color[1]) * life,
-        tail_color[2] + (head_color[2] - tail_color[2]) * life,
-        (tail_color[3] + (head_color[3] - tail_color[3]) * life) * life,
-    ]
-}
-
 /// Converted runtime parameters for an FX point or spot light.
 #[derive(Debug, Clone, Copy)]
 pub struct LightEvalParams {
@@ -1029,7 +733,10 @@ pub fn eval_light_params(
     outer_angle: f32,
 ) -> LightEvalParams {
     let lumens = fx_light_lumens(intensity);
-    let range_m = (range_he * 10.0).clamp(0.5, 40.0);
+    // Keep Bevy's light attenuation radius strictly positive without capping authored ranges.
+    let range_m = (range_he * 10.0).max(0.01);
+    // Bevy `SpotLight` requires `0 < outer_angle < FRAC_PI_2` and `0 <= inner_angle < outer_angle`
+    // so `cos(inner) - cos(outer)` in the spot falloff shader stays non-zero.
     let outer_angle_rad = if outer_angle > std::f32::consts::FRAC_PI_2 {
         outer_angle.to_radians()
     } else if outer_angle > 0.01 {
@@ -1037,13 +744,13 @@ pub fn eval_light_params(
     } else {
         0.7
     }
-    .clamp(0.1, std::f32::consts::FRAC_PI_2 - 0.02);
+    .clamp(0.01, std::f32::consts::FRAC_PI_2 - 0.01);
     let inner_angle_rad = if inner_angle > std::f32::consts::FRAC_PI_2 {
         inner_angle.to_radians()
     } else {
         inner_angle
     }
-    .clamp(0.0, (outer_angle_rad - 0.02).max(0.0));
+    .clamp(0.0, (outer_angle_rad - 0.01).max(0.0));
     LightEvalParams {
         lumens,
         range_m,
@@ -1087,23 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn distance_scale_rate_and_alpha_falloff_match_spec() {
-        // Quadratic DistanceScaleAdjustment: start=10, max=50, d=30 => u=0.5, u^2=0.25 => lerp(1, 3, 0.25) = 1.5
-        let sc = eval_distance_scale_adjustment(30.0, 3.0, 10.0, 0.0, 50.0);
-        assert!((sc - 1.5).abs() < 1e-5, "sc={sc}");
-        // Below ScaleClampDistance: min(d / clamp_dist, scale) = 5 / 10 = 0.5
-        let sc_near = eval_distance_scale_adjustment(5.0, 3.0, 10.0, 0.0, 50.0);
-        assert!((sc_near - 0.5).abs() < 1e-5, "sc_near={sc_near}");
-        // Beyond MaxDistanceFromCamera: 0.0
-        assert_eq!(
-            eval_distance_scale_adjustment(60.0, 3.0, 10.0, 0.0, 50.0),
-            0.0
-        );
-
-        // Quadratic DistanceRateAdjustment: u=0.5 => factor = lerp(1, 5, 0.25) = 2.0 => interval /= 2.0
-        let interval = eval_distance_rate_adjustment(0.2, 30.0, 5.0, 10.0, 50.0);
-        assert!((interval - 0.1).abs() < 1e-5, "interval={interval}");
-
+    fn planar_alpha_falloff_matches_spec() {
         // Planar AlphaFalloff for OrientationAxis::None (plane normal +Y): cam at (100, 1, 0) has plane dist 1.0
         let a_planar = eval_distance_alpha_falloff(
             Vec3::ZERO,
@@ -1153,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn spray_hollow_cone_and_swept_attractor_arrival() {
+    fn spray_hollow_cone_matches_spec() {
         // ShellThickness = 0.0 produces exact hollow cone at theta = spray_angle (45 deg)
         let (_, vel) = eval_emitter_shape(
             EmitterShape::Spray,
@@ -1170,25 +861,5 @@ mod tests {
         );
         let cos_angle = vel.normalize().y;
         assert!((cos_angle - std::f32::consts::FRAC_PI_4.cos()).abs() < 1e-4);
-
-        // Swept attractor arrival triggers for 0 <= t <= 0.1 without perpendicular distance check
-        let mut v = Vec3::new(100.0, 0.0, 0.0);
-        let mut b = 0.0;
-        let step = step_particle_motion(
-            Vec3::ZERO,
-            &mut v,
-            &mut b,
-            0.0,
-            1.0,
-            0.1,
-            &Curve::constant(0.0),
-            &Curve::constant(1.0),
-            Vec3::ZERO,
-            Vec3::ZERO,
-            Vec3::new(0.5, 5.0, 0.0),
-            1.0,
-            true,
-        );
-        assert!(step.arrived_at_attractor);
     }
 }

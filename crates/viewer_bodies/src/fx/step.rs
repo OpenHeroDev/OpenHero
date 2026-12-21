@@ -9,10 +9,7 @@ pub fn step_fx(
     time: Res<Time>,
     cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
     places: Query<&GlobalTransform, Without<FxTimedMesh>>,
-    (mut model_batches, mut meshes): (
-        ResMut<crate::fx_batches::FxModelBatches>,
-        ResMut<Assets<Mesh>>,
-    ),
+    mut meshes: ResMut<Assets<Mesh>>,
     (mut materials, mut decal_materials): (
         ResMut<Assets<StandardMaterial>>,
         ResMut<Assets<ProjectorDecalMaterial>>,
@@ -41,7 +38,6 @@ pub fn step_fx(
 ) {
     let dt = time.delta_secs();
     let cam_pos = super::view_camera(cameras.iter()).map(|xf| xf.translation());
-    model_batches.begin_frame();
 
     for (entity, mut tm, mut tf, mut vis, l1_scroll) in &mut timed_meshes {
         tm.age += dt;
@@ -210,13 +206,6 @@ pub fn step_fx(
                 mat.extension.layer1_uv_scale_offset = uv;
             }
         }
-        if let (Some(bmesh), Some(bmat)) = (&tm.batched_mesh, &tm.material) {
-            model_batches.submit(crate::fx_batches::ModelBatchEntry {
-                mesh: bmesh.clone(),
-                material: bmat.clone(),
-                transform: *tf,
-            });
-        }
     }
 
     for (entity, mut l, point, spot) in &mut lights {
@@ -300,6 +289,4 @@ pub fn step_fx(
             pl.range = pl.range.max(range_m);
         }
     }
-
-    model_batches.flush(&mut commands);
 }

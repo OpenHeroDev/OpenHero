@@ -129,6 +129,7 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
                 <f name='_fxName'>p_shield</f>
                 <f name='_fxProjectionTexture'>\art\fx\texture\ring.dds</f>
                 <f name='_fxProjectionColorIntensity'>[0:0.4:L][1:4.2:L]O</f>
+                <f name='_fxFalloffAngleStart'>[.0:90.0:L][1.0:30.0:L]O;1.5</f>
                 <f name='_fxUseExternalHue'>true</f>
                 <f name='_fxHowToStart'>FADE_IN</f>
                 <f name='_fxHowToStop'>FADE_OUT</f>
@@ -136,6 +137,8 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
                 <f name='_fxProjectionTexture_layer1'>\art\fx\texture\ring1.dds</f>
                 <f name='_fxUseExternalHue_layer1'>true</f>
                 <f name='_fxProjectionColorIntensity_layer1'>[0:1.5:L][1:7.5:L]O</f>
+                <f name='_fxFalloffAngleStart_layer1'>[.0:.0:L][1.0:50.0:L]O;1.0</f>
+                <f name='_fxFalloffAngleStop_layer1'>70</f>
             </e>
         </f>
         <f name='_fxLightList'>
@@ -179,20 +182,32 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
 
     assert_eq!(fx.multi_target_mode, MultiTargetBehavior::Chained);
 
-    // Emitters: unclamped lifespans (0.0 and >12.0), EmitAtDeath tree, DoChildEmitter,
-    // single-axis XScale2D rule, explicit 1x1 grid overriding `_4x4` filename, hue separation.
+    // Emitters: unclamped lifespans in `e.tree` (`ParticleSpec`), EmitAtDeath tree,
+    // DoChildEmitter, single-axis XScale2D rule, explicit 1x1 grid overriding `_4x4` filename, hue separation.
     let e0 = &fx.emitters[0];
-    assert_eq!(e0.lifespan, 0.0);
-    assert!(e0.do_child_emitter);
+    let leaf0 = e0.leaf_particle_spec().expect("e0 leaf ParticleSpec");
+    let mut seed = 1u32;
+    assert_eq!(
+        leaf0.life_span.as_ref().map(|p| p.get(0.0, &mut seed, 0.0)),
+        Some(0.0)
+    );
+    assert!(e0.tree.as_ref().unwrap().spec.do_child_emitter);
     assert_eq!(e0.how_to_stop, "HIDE");
     assert!(e0.emit_at_death_tree.is_some());
-    assert!(!e0.emitter_use_hue && e0.use_particle_hueing);
-    assert!(e0.hue_ramp.is_some());
+    assert!(!e0.emitter_use_hue && leaf0.use_particle_hueing);
+    assert!(leaf0.particle_hue_colors.is_some());
+    assert!(leaf0.x_scale_2d.is_some() && leaf0.y_scale_2d.is_none());
+    assert_eq!((leaf0.row_size, leaf0.column_size), (1, 1));
 
     let e1 = &mut fx.emitters[1];
-    assert!((e1.lifespan - 25.0).abs() < 1e-5);
+    let leaf1_life = e1
+        .leaf_particle_spec()
+        .and_then(|s| s.life_span.as_ref())
+        .map(|p| p.get(0.0, &mut seed, 0.0))
+        .unwrap_or(0.0);
+    assert!((leaf1_life - 25.0).abs() < 1e-5);
     e1.set_lifespan_modifier(2.0);
-    assert!((e1.lifespan - 50.0).abs() < 1e-5);
+    assert!((e1.lifespan_modifier - 2.0).abs() < 1e-5);
 
     // Models: infinite duration, fade_out_on_fx_stop, ambient_type gating.
     assert!(fx.models[0].duration.is_infinite());
@@ -203,14 +218,20 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
     assert!((fx.models[1].tint[0] - 1.0).abs() < 1e-6, "empty ambient type must not darken tint");
     assert!((fx.models[2].tint[0] - 0.2).abs() < 1e-6, "CUSTOM must apply _fxAmbientColor");
 
-    // Projectors: infinite duration, animated Curve<f32> intensity on layer 0 and layer 1.
+    // Projectors: infinite duration, animated Curve<f32> intensity and falloff angles on layer 0 and layer 1.
     let p = &fx.projectors[0];
     assert!(p.duration.is_infinite());
     assert!((p.color_intensity.sample(0.0) - 0.4).abs() < 1e-5);
     assert!((p.color_intensity.sample(1.0) - 4.2).abs() < 1e-5);
+    assert!((p.falloff_angle_start.sample_at(0.0, 1.5) - 90.0).abs() < 1e-5);
+    assert!((p.falloff_angle_start.sample_at(1.5, 1.5) - 30.0).abs() < 1e-5);
+    assert!((p.falloff_angle_stop.sample(0.0) - 180.0).abs() < 1e-5);
     let l1 = p.layer1.as_ref().expect("layer1");
     assert!((l1.color_intensity.sample(0.0) - 1.5).abs() < 1e-5);
     assert!((l1.color_intensity.sample(1.0) - 7.5).abs() < 1e-5);
+    assert!((l1.falloff_angle_start.sample_at(0.0, 1.0) - 0.0).abs() < 1e-5);
+    assert!((l1.falloff_angle_start.sample_at(1.0, 1.0) - 50.0).abs() < 1e-5);
+    assert!((l1.falloff_angle_stop.sample(0.0) - 70.0).abs() < 1e-5);
 
     // Lights: infinite duration on OnFxStop with empty stop_fx_name, unclamped range_he, Curve intensity & color.
     let l = &fx.lights[0];

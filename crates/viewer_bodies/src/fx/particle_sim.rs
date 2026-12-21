@@ -165,12 +165,12 @@ impl EmitterSim {
         life_mod: f32,
         tint: [f32; 4],
     ) -> Self {
-        let mut emitter_seed = seed | 1;
+        let mut emitter_seed = 0u32;
         let emitter_life = tree
             .spec
             .life_span
             .as_ref()
-            .map_or(0.0, |p| p.get(0.0, &mut emitter_seed, clock as f32).max(0.0));
+            .map_or(0.0, |p| p.get(0.0, &mut emitter_seed, 0.0).max(0.0));
         Self {
             start: clock,
             acc: 0.0,
@@ -1237,7 +1237,7 @@ impl EmitterSim {
                 (1.0, 1.0, [u1, v0]),
                 (-1.0, 1.0, [u0, v0]),
             ] {
-                let corner = world + rw * (pu + cx) + uh * (pv + cy);
+                let corner = world + rw * (cx - pu) + uh * (cy - pv);
                 out.positions.push((corner * FX_TO_METRES).to_array());
                 out.normals.push(normal);
                 out.uvs.push(uv);
@@ -1307,6 +1307,8 @@ pub struct FxParticleSystem {
     billboard_material: Option<Handle<super::SoftParticleMaterial>>,
     chase_target: Option<Entity>,
     one_shot: bool,
+    despawn_node_on_finish: bool,
+    parent_system: Option<Entity>,
     emit_at_death: Option<Box<DeathBurstTemplate>>,
     child_emitter: Option<Box<DeathBurstTemplate>>,
     child_emitters_live: std::collections::HashMap<u64, (Entity, Entity)>,
@@ -1521,6 +1523,8 @@ fn spawn_from_template(
     tpl: &DeathBurstTemplate,
     node: Entity,
     one_shot: bool,
+    despawn_node_on_finish: bool,
+    parent_system: Option<Entity>,
     meshes: &mut Assets<Mesh>,
 ) -> Entity {
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
@@ -1568,6 +1572,8 @@ fn spawn_from_template(
         billboard_material: tpl.billboard_material.clone(),
         chase_target: None,
         one_shot,
+        despawn_node_on_finish,
+        parent_system,
         emit_at_death: None,
         child_emitter: None,
         child_emitters_live: std::collections::HashMap::new(),
@@ -1714,6 +1720,8 @@ pub(super) fn spawn_particle_system(
         billboard_material: tpl.billboard_material,
         chase_target,
         one_shot: false,
+        despawn_node_on_finish: false,
+        parent_system: None,
         emit_at_death,
         child_emitter,
         child_emitters_live: std::collections::HashMap::new(),
@@ -1896,6 +1904,19 @@ pub fn step_particle_systems(
             (t, r)
         })
         .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+    let orphan_children: Vec<Entity> = systems
+        .iter()
+        .filter_map(|(child_ent, s)| {
+            s.parent_system
+                .filter(|parent_ent| !systems.contains(*parent_ent))
+                .map(|_| child_ent)
+        })
+        .collect();
+    for child_ent in orphan_children {
+        if let Ok((_, mut child_sys)) = systems.get_mut(child_ent) {
+            child_sys.stopped = true;
+        }
+    }
     let mut spawn_child_systems: Vec<(DeathBurstTemplate, Entity, bool)> = Vec::new();
     let mut stop_child_systems: Vec<Entity> = Vec::new();
     let floor_query = |pos_fx: Vec3| -> Option<(Vec3, Vec3)> {
@@ -1951,7 +1972,7 @@ pub fn step_particle_systems(
             let p = sys.sim.particle();
             let mut seed = 1u32;
             let (age, span) = if p.alpha_ref_uses_emitter_lifespan {
-                ((clock - sys.sim.start) as f32, 1.0)
+                ((clock - sys.sim.start) as f32, sys.sim.emitter_life)
             } else if let Some(first) = sys.sim.parts.first() {
                 ((clock - first.birth) as f32, first.life)
             } else {
@@ -1982,9 +2003,8 @@ pub fn step_particle_systems(
             }
         }
         for id in died {
-            if let Some((cnode, csys)) = sys.child_emitters_live.remove(&id) {
+            if let Some((_cnode, csys)) = sys.child_emitters_live.remove(&id) {
                 stop_child_systems.push(csys);
-                let _ = cnode;
             }
             let Some((e, mats)) = sys.live.remove(&id) else {
                 continue;
@@ -2019,7 +2039,15 @@ pub fn step_particle_systems(
                         super::FxNode,
                     ))
                     .id();
-                let csys = spawn_from_template(&mut commands, child_tpl, cnode, false, &mut meshes);
+                let csys = spawn_from_template(
+                    &mut commands,
+                    child_tpl,
+                    cnode,
+                    false,
+                    true,
+                    Some(entity),
+                    &mut meshes,
+                );
                 sys.child_emitters_live.insert(id, (cnode, csys));
             } else if let Some(fx) = &sys.effect {
                 let anchor = if sys.sim.emitter().link_children {
@@ -2103,7 +2131,7 @@ pub fn step_particle_systems(
             if let Some(t) = &sys.trail {
                 commands.entity(t.entity).try_despawn();
             }
-            if sys.one_shot {
+            if sys.despawn_node_on_finish {
                 commands.entity(sys.node).try_despawn();
             }
             commands.entity(entity).try_despawn();
@@ -2165,7 +2193,7 @@ pub fn step_particle_systems(
         );
     }
     for (tpl, node, one_shot) in spawn_child_systems {
-        spawn_from_template(&mut commands, &tpl, node, one_shot, &mut meshes);
+        spawn_from_template(&mut commands, &tpl, node, one_shot, one_shot, None, &mut meshes);
     }
     for csys in stop_child_systems {
         if let Ok((_, mut child_sys)) = systems.get_mut(csys) {
@@ -2274,7 +2302,7 @@ fn frame_rect(k: u32, rows: u32, cols: u32) -> (f32, f32, f32, f32) {
 
 /// Selects a 2x2 atlas quadrant from `TextureNumber` (4-bit mask:
 /// bit 0 = top-left, bit 1 = bottom-left, bit 2 = top-right, bit 3 = bottom-right),
-/// matching `swtor.exe` (`BillboardParticleInstance::InitTextureCoords`).
+/// matching the client's 2x2 billboard quadrant selection.
 fn quadrant_uv_rect(mask: u32, pick: u32, flip_u: bool) -> (f32, f32, f32, f32) {
     let m = mask & 0x0f;
     if m == 0 {
@@ -2967,6 +2995,8 @@ mod tests {
                     billboard_material: None,
                     chase_target: None,
                     one_shot: false,
+                    despawn_node_on_finish: false,
+                    parent_system: None,
                     emit_at_death: None,
                     child_emitter: None,
                     child_emitters_live: std::collections::HashMap::new(),
@@ -3250,5 +3280,376 @@ mod tests {
             sim_inf.update(0.1, f64::from(step) * 0.1, frame(), Vec3::Z * 10.0, false);
         }
         assert!(sim_inf.live_count() > limited);
+    }
+
+    #[test]
+    fn pivot_offset_subtracts_pivot_so_negative_v_pivot_extends_upward() {
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "4"),
+                ("OrientationAxis", "NONE"),
+                ("Size2D", "0.1"),
+                ("XScale2D", "0.1"),
+                ("YScale2D", "0.5"),
+                ("VPivotOffset", "-0.82"),
+            ],
+        );
+        let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let rot = Quat::from_rotation_arc(Vec3::Y, axis);
+        let f = Frame {
+            pos: Vec3::ZERO,
+            rot,
+            scale: Vec3::ONE,
+        };
+        sim.update(0.1, 0.1, f, Vec3::new(0.0, 2.0, 10.0), false);
+        let mut r = Ribbon::default();
+        sim.draw(
+            0.1,
+            0.1,
+            f,
+            Vec3::new(0.0, 2.0, 10.0),
+            Quat::IDENTITY,
+            &mut r,
+        );
+        assert_eq!(r.positions.len(), 4);
+        // h = 0.1 * 0.5 * 10 = 0.5 m; (cy - pv) spans [-0.18, +1.82] along +axis (+Z).
+        let min_z = r.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+        let max_z = r.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_z - (-0.09)).abs() < 1e-4, "min_z={min_z}");
+        assert!((max_z - 0.91).abs() < 1e-4, "max_z={max_z}");
+    }
+
+    #[test]
+    fn alpha_ref_uses_emitter_lifespan_samples_emitter_span() {
+        let mut e_map: BTreeMap<&str, &str> = [
+            ("EmitSpec", "child.prt"),
+            ("NumberToEmit", "1"),
+            ("EmitFrequency", "1"),
+            ("LifeSpan", "4.0"),
+        ]
+        .into_iter()
+        .collect();
+        let p_once = ParticleSpec::read(
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "10.0"),
+                ("Size2D", "0.1"),
+                ("AlphaRefUsesEmitterLifeSpan", "true"),
+                ("AlphaTestReference", "[0.0:0.1:L][1.0:0.9:L]O"),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let tree_with_life = Arc::new(ParticleTree {
+            path: "e".into(),
+            spec: ParticleSpec::read(&e_map),
+            child: Some(Arc::new(ParticleTree {
+                path: "c".into(),
+                spec: p_once.clone(),
+                child: None,
+            })),
+        });
+        let sim = EmitterSim::new(tree_with_life, 0.0, 1, 1.0, [1.0; 4]);
+        assert!((sim.emitter_life - 4.0).abs() < 1e-5);
+        let atr = p_once.alpha_test_reference.clone().unwrap();
+        let mid = atr.read_ranged(2.0, 0.0, sim.emitter_life, &mut 1, 2.0);
+        assert!((mid - 0.5).abs() < 1e-5, "mid={mid}");
+
+        // Without emitter LifeSpan, ONCE returns its end value when emitter_life == 0.0,
+        // while LOOP falls back to period 1.0.
+        e_map.remove("LifeSpan");
+        let sim_no_life = EmitterSim::new(
+            Arc::new(ParticleTree {
+                path: "e2".into(),
+                spec: ParticleSpec::read(&e_map),
+                child: Some(Arc::new(ParticleTree {
+                    path: "c2".into(),
+                    spec: p_once,
+                    child: None,
+                })),
+            }),
+            0.0,
+            1,
+            1.0,
+            [1.0; 4],
+        );
+        assert_eq!(sim_no_life.emitter_life, 0.0);
+        let end_val = atr.read_ranged(0.5, 0.0, sim_no_life.emitter_life, &mut 1, 0.5);
+        assert!((end_val - 0.9).abs() < 1e-5, "end_val={end_val}");
+
+        let p_loop = ParticleSpec::read(
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "10.0"),
+                ("AlphaRefUsesEmitterLifeSpan", "true"),
+                ("AlphaTestReference", "[0.0:0.1:L][1.0:0.9:L]L"),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let loop_mid = p_loop
+            .alpha_test_reference
+            .as_ref()
+            .unwrap()
+            .read_ranged(0.5, 0.0, sim_no_life.emitter_life, &mut 1, 0.5);
+        assert!((loop_mid - 0.5).abs() < 1e-5, "loop_mid={loop_mid}");
+    }
+
+    #[test]
+    fn do_child_emitter_despawns_cnode_when_child_finishes() {
+        let leaf = Arc::new(ParticleTree {
+            path: "leaf".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BILLBOARD_POINT"),
+                    ("LifeSpan", "0.1"),
+                    ("Size2D", "0.1"),
+                    ("TextureName", "missing.dds"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: None,
+        });
+        let child_emitter = Arc::new(ParticleTree {
+            path: "child_emit".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BASIC_EMITTER"),
+                    ("EmitSpec", "leaf.prt"),
+                    ("NumberToEmit", "1"),
+                    ("EmitFrequency", "10.0"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: Some(leaf.clone()),
+        });
+        let root = Arc::new(ParticleTree {
+            path: "root_emit".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BASIC_EMITTER"),
+                    ("EmitSpec", "child_emit.prt"),
+                    ("DoChildEmitter", "true"),
+                    ("NumberToEmit", "1"),
+                    ("EmitFrequency", "10.0"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: Some(child_emitter.clone()),
+        });
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+
+        let node_ent = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let sys_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(super::super::lightning::empty_ribbon_mesh());
+        let child_tpl = DeathBurstTemplate {
+            tree: child_emitter,
+            kind: ParticleKind::Billboard,
+            billboard_material: None,
+            trail_material: None,
+            model: None,
+            effect: None,
+            life_mod: 1.0,
+            tint: [1.0; 4],
+            trail_decay_mod: 1.0,
+            facing: true,
+        };
+        let sys_ent = world
+            .spawn((
+                Mesh3d(sys_mesh.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                FxParticleSystem {
+                    sim: EmitterSim::new(root, f64::NAN, 1, 1.0, [1.0; 4]),
+                    node: node_ent,
+                    mesh: sys_mesh,
+                    vert_count: 0,
+                    model: None,
+                    effect: None,
+                    billboard_material: None,
+                    chase_target: None,
+                    one_shot: false,
+                    despawn_node_on_finish: false,
+                    parent_system: None,
+                    emit_at_death: None,
+                    child_emitter: Some(Box::new(child_tpl)),
+                    child_emitters_live: std::collections::HashMap::new(),
+                    live: std::collections::HashMap::new(),
+                    trail: None,
+                    stopped: false,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+
+        // Step once to spawn child emitter and its cnode.
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+        let cnode = {
+            let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
+            assert_eq!(sys.child_emitters_live.len(), 1);
+            sys.child_emitters_live.values().next().unwrap().0
+        };
+        assert!(world.get_entity(cnode).is_ok());
+
+        // Stop parent emitter and advance past child particle lifespan (0.1s).
+        world.get_mut::<FxParticleSystem>(sys_ent).unwrap().stopped = true;
+        for _ in 0..10 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+        assert!(
+            world.get_entity(cnode).is_err(),
+            "DoChildEmitter cnode {cnode:?} leaked after child emitter finished"
+        );
+    }
+
+    #[test]
+    fn do_child_emitter_cleans_up_csys_and_cnode_when_parent_despawned() {
+        let leaf = Arc::new(ParticleTree {
+            path: "leaf".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BILLBOARD_POINT"),
+                    ("LifeSpan", "0.1"),
+                    ("SizeX", "1.0"),
+                    ("SizeY", "1.0"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: None,
+        });
+        let child_emitter = Arc::new(ParticleTree {
+            path: "child_emit".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BASIC_EMITTER"),
+                    ("EmitSpec", "leaf.prt"),
+                    ("NumberToEmit", "1"),
+                    ("EmitFrequency", "10.0"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: Some(leaf.clone()),
+        });
+        let root = Arc::new(ParticleTree {
+            path: "root_emit".into(),
+            spec: ParticleSpec::read(
+                &[
+                    ("ParticleType", "BASIC_EMITTER"),
+                    ("EmitSpec", "child_emit.prt"),
+                    ("DoChildEmitter", "true"),
+                    ("NumberToEmit", "1"),
+                    ("EmitFrequency", "10.0"),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            child: Some(child_emitter.clone()),
+        });
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+
+        let node_ent = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let sys_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(super::super::lightning::empty_ribbon_mesh());
+        let child_tpl = DeathBurstTemplate {
+            tree: child_emitter,
+            kind: ParticleKind::Billboard,
+            billboard_material: None,
+            trail_material: None,
+            model: None,
+            effect: None,
+            life_mod: 1.0,
+            tint: [1.0; 4],
+            trail_decay_mod: 1.0,
+            facing: true,
+        };
+        let sys_ent = world
+            .spawn((
+                Mesh3d(sys_mesh.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                FxParticleSystem {
+                    sim: EmitterSim::new(root, f64::NAN, 1, 1.0, [1.0; 4]),
+                    node: node_ent,
+                    mesh: sys_mesh,
+                    vert_count: 0,
+                    model: None,
+                    effect: None,
+                    billboard_material: None,
+                    chase_target: None,
+                    one_shot: false,
+                    despawn_node_on_finish: false,
+                    parent_system: None,
+                    emit_at_death: None,
+                    child_emitter: Some(Box::new(child_tpl)),
+                    child_emitters_live: std::collections::HashMap::new(),
+                    live: std::collections::HashMap::new(),
+                    trail: None,
+                    stopped: false,
+                },
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+
+        // Step once to spawn child emitter (csys) and its node (cnode).
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+        let (cnode, csys) = {
+            let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
+            assert_eq!(sys.child_emitters_live.len(), 1);
+            *sys.child_emitters_live.values().next().unwrap()
+        };
+        assert!(world.get_entity(cnode).is_ok());
+        assert!(world.get_entity(csys).is_ok());
+
+        // Directly despawn the parent FxParticleSystem entity while child particles are alive.
+        world.entity_mut(sys_ent).despawn();
+        for _ in 0..10 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+        assert!(
+            world.get_entity(csys).is_err(),
+            "DoChildEmitter csys {csys:?} leaked after direct parent despawn"
+        );
+        assert!(
+            world.get_entity(cnode).is_err(),
+            "DoChildEmitter cnode {cnode:?} leaked after direct parent despawn"
+        );
     }
 }

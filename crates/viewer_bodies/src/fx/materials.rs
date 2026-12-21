@@ -1306,11 +1306,12 @@ pub fn step_decal_shells(
     }
 }
 
-/// The fresnel and intensity curves of a live projector, sampled every frame at its age.
+/// The fresnel, angle-falloff, and intensity curves of a live projector, sampled every frame at its age.
 ///
-/// The client evaluates `_fxFresnelFacing`, `_fxFresnelEdge`, and `_fxColorIntensity`
-/// per frame with the same clock as every other curve, so shields and decals update
-/// smoothly over their life instead of keeping initial values.
+/// The client evaluates `_fxFresnelFacing`, `_fxFresnelEdge`, `_fxFalloffAngleStart`,
+/// `_fxFalloffAngleStop`, and `_fxColorIntensity` per frame with the same clock as every
+/// other curve, so shields and decals update smoothly over their life instead of keeping
+/// initial values.
 #[derive(Component)]
 pub struct FxProjectorFresnel {
     pub(super) age: f32,
@@ -1318,45 +1319,110 @@ pub struct FxProjectorFresnel {
     pub(super) edge0: Option<Curve<f32>>,
     pub(super) facing0: Option<Curve<f32>>,
     pub(super) intensity0: Option<Curve<f32>>,
+    pub(super) angle_start0: Curve<f32>,
+    pub(super) angle_stop0: Curve<f32>,
     pub(super) edge1: Option<Curve<f32>>,
     pub(super) facing1: Option<Curve<f32>>,
     pub(super) intensity1: Option<Curve<f32>>,
+    pub(super) angle_start1: Curve<f32>,
+    pub(super) angle_stop1: Curve<f32>,
     pub(super) color1: Option<Curve<[f32; 4]>>,
+    pub(super) world_matrix: Option<(Entity, Vec3)>,
     pub(super) material: Handle<ProjectorDecalMaterial>,
+}
+
+/// Converts an sRGB `[r, g, b, a]` curve sample into Bevy's linear RGBA space,
+/// matching the conversion `StandardMaterial::base_color` receives on extraction.
+pub(super) fn srgba_to_linear_vec4(c: [f32; 4]) -> Vec4 {
+    let lin = Color::srgba(c[0], c[1], c[2], c[3]).to_linear();
+    Vec4::new(lin.red, lin.green, lin.blue, lin.alpha)
+}
+
+/// The angle falloff as `(on, cos(start), cos(stop), 0)`.
+///
+/// The client takes the cosine of both authored angles and ramps between them
+/// on the surface normal in projector space. A surface facing the projector
+/// inside the start angle keeps full strength, and one past the stop angle
+/// gets nothing. Equal angles mean no falloff.
+pub(super) fn angle_vec(start: f32, stop: f32) -> Vec4 {
+    if (stop - start).abs() < 0.5 {
+        return Vec4::new(0.0, 0.0, 0.0, 0.0);
+    }
+    Vec4::new(
+        1.0,
+        start.clamp(0.0, 180.0).to_radians().cos(),
+        stop.clamp(0.0, 180.0).to_radians().cos(),
+        0.0,
+    )
 }
 
 fn fresnel_at(c: Option<&Curve<f32>>, age: f32, duration: f32) -> f32 {
     c.map(|c| c.sample_at(age, duration)).unwrap_or(1.0)
 }
 
-/// Advances every projector's fresnel and intensity curves and writes them into its material.
+/// Advances every projector's fresnel, angle-falloff, and intensity curves
+/// and keeps attached volume/fx-model projector matrices synced to their live node transforms.
 pub fn step_projector_fresnel(
     time: Res<Time>,
+    places: Query<&GlobalTransform>,
     mut decal_materials: ResMut<Assets<ProjectorDecalMaterial>>,
     mut fresnels: Query<&mut FxProjectorFresnel>,
 ) {
     let dt = time.delta_secs();
     for mut f in &mut fresnels {
+        let prev_age = f.age;
         f.age += dt;
         let edge0 = fresnel_at(f.edge0.as_ref(), f.age, f.duration);
         let face0 = fresnel_at(f.facing0.as_ref(), f.age, f.duration);
         let int0 = fresnel_at(f.intensity0.as_ref(), f.age, f.duration);
+        let a0 = angle_vec(
+            f.angle_start0.sample_at(f.age, f.duration),
+            f.angle_stop0.sample_at(f.age, f.duration),
+        );
         let edge1 = fresnel_at(f.edge1.as_ref(), f.age, f.duration);
         let face1 = fresnel_at(f.facing1.as_ref(), f.age, f.duration);
         let int1 = fresnel_at(f.intensity1.as_ref(), f.age, f.duration);
+        let a1 = angle_vec(
+            f.angle_start1.sample_at(f.age, f.duration),
+            f.angle_stop1.sample_at(f.age, f.duration),
+        );
         let col1 = f
             .color1
             .as_ref()
-            .map(|c| Vec4::from_array(c.sample_at(f.age, f.duration)));
+            .map(|c| srgba_to_linear_vec4(c.sample_at(f.age, f.duration)));
+        let live_world_to_proj = (prev_age > 0.0)
+            .then_some(f.world_matrix)
+            .flatten()
+            .and_then(|(node_ent, half_mult)| {
+                let gtf = places.get(node_ent).ok()?;
+                let (world_scale, rot, pos) = gtf.to_scale_rotation_translation();
+                let half_scale = Vec3::new(
+                    (world_scale.x.abs() * half_mult.x).max(0.01),
+                    (world_scale.y.abs() * half_mult.y).max(0.01),
+                    (world_scale.z.abs() * half_mult.z).max(0.01),
+                );
+                Some(
+                    Transform::from_translation(pos)
+                        .with_rotation(rot)
+                        .with_scale(half_scale)
+                        .to_matrix()
+                        .inverse(),
+                )
+            });
         if let Some(mut mat) = decal_materials.get_mut(&f.material) {
             mat.extension.fresnel_edge = edge0;
             mat.extension.fresnel_facing = face0;
             mat.extension.intensity = int0;
+            mat.extension.angle0 = a0;
             mat.extension.fresnel1.x = edge1;
             mat.extension.fresnel1.y = face1;
             mat.extension.layer1_intensity = int1;
+            mat.extension.angle1 = a1;
             if let Some(c1) = col1 {
                 mat.extension.layer1_color = c1;
+            }
+            if let Some(w2p) = live_world_to_proj {
+                mat.extension.world_to_proj = w2p;
             }
         }
     }
@@ -1477,8 +1543,8 @@ mod tests {
             use_external_hue: false,
             fresnel_edge: None,
             fresnel_facing: None,
-            falloff_angle_start: 0.0,
-            falloff_angle_stop: 0.0,
+            falloff_angle_start: Curve::constant(180.0),
+            falloff_angle_stop: Curve::constant(180.0),
             project_on_models_in_fx_only: false,
             project_on_characters: false,
             project_on_objects: false,

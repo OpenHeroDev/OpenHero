@@ -37,18 +37,23 @@ fn fxspec_parses_fade_out_on_fx_stop_multi_target_and_ignores_retired_lists() {
                 <f name='_fxHowToStop'>HIDE</f>
             </e>
         </f>
-        <f name='_fxProjectorList'><e>
-            <f name='_fxName'>proj_shield</f>
-            <f name='_fxProjectionShape'>STATICCUBE_PLANAR</f>
-            <f name='_fxProjectionType'>ALPHABLEND</f>
-            <f name='_fxUseHue'>true</f>
-            <f name='_fxUseExternalHue'>true</f>
-            <f name='_fxHowToStart'>FADEIN</f>
-            <f name='_fxHowToStop'>FADEOUT</f>
-            <f name='_fxProjectOnModelsInFxOnly'>true</f>
-            <f name='_fxProjectionTexture_layer1'>\art\fx\tex\l1.dds</f>
-            <f name='_fxBlendMode_layer1'>MULT</f>
-        </e></f>
+        <f name='_fxProjectorList'>
+            <e>
+                <f name='_fxName'>proj_shield</f>
+                <f name='_fxProjectionShape'>STATICCUBE_PLANAR</f>
+                <f name='_fxProjectionType'>ALPHABLEND</f>
+                <f name='_fxUseHue'>true</f>
+                <f name='_fxUseExternalHue'>true</f>
+                <f name='_fxHowToStart'>FADEIN</f>
+                <f name='_fxHowToStop'>FADEOUT</f>
+                <f name='_fxProjectOnModelsInFxOnly'>true</f>
+                <f name='_fxFalloffAngleStart'>[.0:90.0:L][1.0:20.0:L]O;1.5</f>
+                <f name='_fxProjectionTexture_layer1'>\art\fx\tex\l1.dds</f>
+                <f name='_fxBlendMode_layer1'>MULT</f>
+                <f name='_fxFalloffAngleStart_layer1'>[.0:.0:L][1.0:50.0:L]O;1.0</f>
+                <f name='_fxFalloffAngleStop_layer1'>70</f>
+            </e>
+        </f>
         <f name='_fxList'>
             <e><f name='_fxName'>grp_seq</f><f name='_fxMultiTargetBehavior'>SEQUENCE</f></e>
             <e><f name='_fxName'>grp_spr</f><f name='_fxMultiTargetBehavior'>SPREAD</f></e>
@@ -87,7 +92,14 @@ fn fxspec_parses_fade_out_on_fx_stop_multi_target_and_ignores_retired_lists() {
     assert_eq!(p.how_to_start, "FADEIN");
     assert_eq!(p.how_to_stop, "FADEOUT");
     assert!(p.project_on_models_in_fx_only);
-    assert_eq!(p.layer1.as_ref().expect("layer1").blend_mode, "MULT");
+    assert!((p.falloff_angle_start.sample_at(0.0, 1.5) - 90.0).abs() < 1e-5);
+    assert!((p.falloff_angle_start.sample_at(1.5, 1.5) - 20.0).abs() < 1e-5);
+    assert!((p.falloff_angle_stop.sample(0.0) - 180.0).abs() < 1e-5);
+    let l1 = p.layer1.as_ref().expect("layer1");
+    assert_eq!(l1.blend_mode, "MULT");
+    assert!((l1.falloff_angle_start.sample_at(0.0, 1.0) - 0.0).abs() < 1e-5);
+    assert!((l1.falloff_angle_start.sample_at(1.0, 1.0) - 50.0).abs() < 1e-5);
+    assert!((l1.falloff_angle_stop.sample(0.0) - 70.0).abs() < 1e-5);
 
     assert_eq!(spec.groups.len(), 3);
     assert_eq!(spec.groups[0].multi_target_mode(), MultiTargetBehavior::Sequence);

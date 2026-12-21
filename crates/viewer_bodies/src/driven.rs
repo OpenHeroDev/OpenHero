@@ -1160,6 +1160,125 @@ mod tests {
     }
 
     #[test]
+    fn ability_is_attack_filters_heals_buffs_and_passives() {
+        let mut atk = sim::AbilityDef::instant(ability("creature.bite"), 150, 500);
+        atk.target_rule = sim::TargetRule::Enemy;
+        assert!(ability_is_attack(&atk));
+
+        let mut heal = sim::AbilityDef::healing(
+            ability("creature.heal"),
+            sim::Heal {
+                coefficient: 1.0,
+                standard_health: 1000.0,
+                share: (0.1, 0.2),
+            },
+            500,
+        );
+        heal.target_rule = sim::TargetRule::Friendly;
+        assert!(!ability_is_attack(&heal));
+
+        let mut self_buff = sim::AbilityDef::instant(ability("creature.enrage"), 0, 500);
+        self_buff.target_rule = sim::TargetRule::SelfOrNone;
+        assert!(!ability_is_attack(&self_buff));
+
+        let mut friendly_buff = sim::AbilityDef::instant(ability("creature.guard"), 0, 500);
+        friendly_buff.target_rule = sim::TargetRule::Friendly;
+        assert!(!ability_is_attack(&friendly_buff));
+    }
+
+    #[test]
+    fn creature_role_attack_fallback_respects_ability_classification_and_scripts() {
+        let empty = std::collections::BTreeSet::new();
+        let mut sets = Sets::from_clips(&empty, Weapon::Unarmed);
+        sets.creature = true;
+        let basic_npc = ability(swtor_world::arsenal::NPC_MELEE_BASIC);
+        let generic = ability("creature.generic_ability");
+        let heal_id = ability("creature.heal");
+        let buff_id = ability("creature.buff");
+        let use_id = ability("creature.interact");
+
+        let mut atk = sim::AbilityDef::instant(generic, 100, 500);
+        atk.target_rule = sim::TargetRule::Enemy;
+        let mut heal = sim::AbilityDef::healing(
+            heal_id,
+            sim::Heal {
+                coefficient: 1.0,
+                standard_health: 1000.0,
+                share: (0.1, 0.2),
+            },
+            500,
+        );
+        heal.target_rule = sim::TargetRule::Friendly;
+
+        let mut offensive_map = HashMap::new();
+        offensive_map.insert(generic, ability_is_attack(&atk));
+        offensive_map.insert(heal_id, ability_is_attack(&heal));
+
+        // 1. abl.flurry.npc.melee falls back to Role::Attack even without script actions.
+        assert!(creature_attack_fallback(
+            Ask::Ability(basic_npc),
+            basic_npc,
+            sets.creature,
+            &[],
+            &offensive_map,
+        ));
+        // 2. Creature offensive ability falls back to Role::Attack.
+        assert!(creature_attack_fallback(
+            Ask::Ability(generic),
+            generic,
+            sets.creature,
+            &[],
+            &offensive_map,
+        ));
+        // 3. Creature heal / buff / self-cast / Use does NOT fall back to Role::Attack.
+        assert!(!creature_attack_fallback(
+            Ask::Ability(heal_id),
+            heal_id,
+            sets.creature,
+            &[ScriptAction {
+                who: EntityId(1),
+                ability: heal_id,
+                action: "Heal".into(),
+                choices: Vec::new(),
+            }],
+            &offensive_map,
+        ));
+        assert!(!creature_attack_fallback(
+            Ask::Ability(buff_id),
+            buff_id,
+            sets.creature,
+            &[ScriptAction {
+                who: EntityId(1),
+                ability: buff_id,
+                action: "Buff".into(),
+                choices: Vec::new(),
+            }],
+            &offensive_map,
+        ));
+        // 4. Animationless / passive trigger with no script actions and no offensive ability def does NOT fall back.
+        assert!(!creature_attack_fallback(
+            Ask::Ability(ability("creature.passive_aura")),
+            ability("creature.passive_aura"),
+            sets.creature,
+            &[],
+            &offensive_map,
+        ));
+        // 5. Ask::Use never triggers combat Role::Attack fallback.
+        assert!(!creature_attack_fallback(
+            Ask::Use(use_id),
+            use_id,
+            sets.creature,
+            &[ScriptAction {
+                who: EntityId(1),
+                ability: use_id,
+                action: "Use".into(),
+                choices: Vec::new(),
+            }],
+            &offensive_map,
+        ));
+    }
+
+    #[test]
     fn a_weapons_kind_comes_from_its_model_name() {
         let kind = |p: &str, slot: &str| weapon_from_model(p, slot);
         assert_eq!(
@@ -1257,6 +1376,63 @@ pub struct Driven {
     pub prev_loco_time: Option<(String, f32)>,
     /// Reusable local-pose scratch buffer for [`Driven::apply`].
     sample_scratch: Vec<viewer::model::LocalBone>,
+    /// Per-ability offensive classification pushed from `sim::AbilityDef` when available.
+    offensive_abilities: HashMap<play::AbilityId, bool>,
+}
+
+/// Whether a [`sim::AbilityDef`] represents an offensive attack ability rather
+/// than a heal, defensive cooldown, self-buff, or animationless passive.
+pub fn ability_is_attack(def: &sim::AbilityDef) -> bool {
+    if def.heal.is_some() || def.regen > 0 || def.guard.is_some() || def.stealth {
+        return false;
+    }
+    if def.damage > 0 || def.formula.is_some() || !def.off_hand.is_empty() {
+        return true;
+    }
+    if matches!(
+        def.target_rule,
+        sim::TargetRule::Friendly
+            | sim::TargetRule::SelfOrNone
+            | sim::TargetRule::SelfMovement
+    ) && def.aoe == sim::AoE::None
+    {
+        return false;
+    }
+    def.target_rule == sim::TargetRule::Enemy
+        || def.taunt
+        || def.stun > 0
+        || def.slow.is_some()
+        || def.interrupts > 0
+        || def.pull
+        || def.debuff.is_some()
+}
+
+fn is_non_offensive_action(action: &str) -> bool {
+    let lower = action.to_ascii_lowercase();
+    lower.contains("heal")
+        || lower.contains("buff")
+        || lower.contains("meditate")
+        || lower.contains("stealth")
+        || lower.contains("recover")
+        || lower.contains("recharge")
+}
+
+fn creature_attack_fallback(
+    ask: Ask,
+    id: play::AbilityId,
+    creature: bool,
+    mine: &[ScriptAction],
+    offensive_abilities: &HashMap<play::AbilityId, bool>,
+) -> bool {
+    if !creature || !matches!(ask, Ask::Ability(_)) {
+        return false;
+    }
+    let is_basic_npc = id == ability(swtor_world::arsenal::NPC_MELEE_BASIC)
+        || id == ability(swtor_world::arsenal::NPC_RANGED_BASIC);
+    if let Some(&known) = offensive_abilities.get(&id) {
+        return known;
+    }
+    is_basic_npc || (!mine.is_empty() && !mine.iter().all(|a| is_non_offensive_action(&a.action)))
 }
 
 impl Driven {
@@ -1310,6 +1486,7 @@ impl Driven {
             prev_upper_event: None,
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
+            offensive_abilities: HashMap::new(),
         }
     }
 
@@ -1348,7 +1525,13 @@ impl Driven {
             prev_upper_event: None,
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
+            offensive_abilities: HashMap::new(),
         }
+    }
+
+    /// Records whether `ability` is an offensive attack for creature fallback gating.
+    pub fn set_ability_offensive(&mut self, ability: play::AbilityId, offensive: bool) {
+        self.offensive_abilities.insert(ability, offensive);
     }
 
     /// Returns the body's resolved clip sets.
@@ -1457,12 +1640,23 @@ impl Driven {
                 // network, such as the NPC flurry's `Attack`, has no clip
                 // OpenHero can read yet, so it plays the weapon's stock
                 // attack instead.
-                let stock = arena_role(id).or_else(|| {
-                    mine.iter()
-                        .flat_map(|a| a.choices.iter())
-                        .find_map(|c| network_attack(&c.clip))
-                        .map(|role| (role, false))
-                });
+                let stock = arena_role(id)
+                    .or_else(|| {
+                        mine.iter()
+                            .flat_map(|a| a.choices.iter())
+                            .find_map(|c| network_attack(&c.clip))
+                            .map(|role| (role, false))
+                    })
+                    .or_else(|| {
+                        creature_attack_fallback(
+                            ask,
+                            id,
+                            creature,
+                            &mine,
+                            &self.offensive_abilities,
+                        )
+                        .then_some((Role::Attack, true))
+                    });
                 match (picked, stock) {
                     (Some((choice, length)), _) => {
                         let (name, length) = vary(

@@ -79,6 +79,18 @@ fn main() {
                             r.master_timeout,
                         );
                         for e in &r.emitters {
+                            let leaf = e.leaf_particle_spec();
+                            let mut seed = 1u32;
+                            let life = leaf
+                                .and_then(|s| s.life_span.as_ref())
+                                .map(|p| p.get(0.0, &mut seed, 0.0) * e.lifespan_modifier)
+                                .unwrap_or(0.0);
+                            let u_pivot = leaf
+                                .and_then(|s| s.u_pivot.as_ref())
+                                .map_or(0.0, |p| p.get(0.0, &mut seed, 0.0));
+                            let v_pivot = leaf
+                                .and_then(|s| s.v_pivot.as_ref())
+                                .map_or(0.0, |p| p.get(0.0, &mut seed, 0.0));
                             println!(
                                 "      EMIT name={:?} attach={:?}/bone={:?}/node={:?} cnt={} freq={:.3} life={:.2} scale={:?} base={:?} size0={:.3} tex={:?} add={} trail={} pivot=({:.2},{:.2})",
                                 e.name,
@@ -87,15 +99,15 @@ fn main() {
                                 e.attach_to_node,
                                 e.count,
                                 e.emit_frequency,
-                                e.lifespan,
+                                life,
                                 e.scale,
                                 e.base_scale,
                                 e.size.sample(0.0),
                                 e.texture,
                                 e.additive,
                                 e.do_trail,
-                                e.u_pivot_offset,
-                                e.v_pivot_offset,
+                                u_pivot,
+                                v_pivot,
                             );
                         }
                         for m in &r.models {

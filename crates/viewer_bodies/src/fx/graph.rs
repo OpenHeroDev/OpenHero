@@ -238,10 +238,12 @@ impl FxInstanceOverrides {
                     Some(t) => format!("{t:.3}"),
                     None => continue,
                 },
-                ImplicitVar::PrimaryMeleeData | ImplicitVar::SecondaryMeleeData => weapon_color
+                ImplicitVar::PrimaryMeleeData
+                | ImplicitVar::SecondaryMeleeData
+                | ImplicitVar::PrimaryRangedData
+                | ImplicitVar::SecondaryRangedData => weapon_color
                     .map(str::to_ascii_uppercase)
                     .unwrap_or_default(),
-                ImplicitVar::PrimaryRangedData | ImplicitVar::SecondaryRangedData => String::new(),
                 ImplicitVar::ResultNumber => "1".to_string(),
                 ImplicitVar::TrooperAmmoType | ImplicitVar::SeekerDroidRangeScale => continue,
             };
@@ -590,6 +592,12 @@ pub struct FxInstance {
     pub(super) arcs: Vec<ActiveArc>,
     pub(super) faders: Vec<ActiveFader>,
     pub(super) owned: Vec<Entity>,
+    /// Active `_fxModelList` node entities spawned by this instance (used by
+    /// `ModelsInFxOnly` projectors symmetrically regardless of start order).
+    pub(super) fx_model_nodes: Vec<Entity>,
+    /// Active `ModelsInFxOnly` projector `(controller_entity, material)` pairs
+    /// spawned by this instance.
+    pub(super) fx_model_projectors: Vec<(Entity, Handle<ProjectorDecalMaterial>)>,
     pub(super) overrides: FxInstanceOverrides,
 }
 
@@ -752,8 +760,8 @@ pub fn spawn_fx(
             appearances.cut(caster, ability);
         }
     }
-    for (caster, ability) in look_stops.0.drain(..) {
-        appearances.end_look_hold(caster, ability);
+    for (caster, target, ability) in look_stops.0.drain(..) {
+        appearances.end_look_hold(caster, target, ability);
     }
     if cues.0.is_empty() {
         return;
@@ -901,6 +909,8 @@ pub(super) fn spawn_cue_effect(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
+            fx_model_nodes: Vec::new(),
+            fx_model_projectors: Vec::new(),
             overrides: FxInstanceOverrides::default(),
         })
         .id()
@@ -978,6 +988,8 @@ pub fn spawn_weapon_fx(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
+            fx_model_nodes: Vec::new(),
+            fx_model_projectors: Vec::new(),
             overrides: FxInstanceOverrides::default(),
         })
         .id();
@@ -2227,7 +2239,6 @@ pub fn step_fx_instances(
                                 &mut images,
                                 &bodies,
                                 &places,
-                                &children,
                             );
                         }
                     }
@@ -2571,7 +2582,8 @@ pub fn step_fx_instances(
                                         if let Ok(mut em) = world.get_entity_mut(e) {
                                             if let Some(mut tm) = em.get_mut::<FxTimedMesh>()
                                                 && !tm.stopping
-                                                && tm.fade_out_on_fx_stop
+                                                && (tm.fade_out_on_fx_stop
+                                                    || tm.how_to_stop.eq_ignore_ascii_case("FADEOUT"))
                                                 && tm.fade_out_secs > 0.005
                                             {
                                                 tm.stopping = true;
@@ -2584,6 +2596,14 @@ pub fn step_fx_instances(
                                             {
                                                 l.stopping = true;
                                                 l.stop_age = 0.0;
+                                            }
+                                            if let Some(mut shell) = em.get_mut::<FxDecalShell>()
+                                                && !shell.stopping
+                                                && shell.how_to_stop.eq_ignore_ascii_case("FADEOUT")
+                                                && shell.fade_out_secs > 0.005
+                                            {
+                                                shell.stopping = true;
+                                                shell.stop_age = 0.0;
                                             }
                                             if let Some(ch) = em.get::<Children>() {
                                                 stack.extend(ch.iter());
@@ -2896,6 +2916,8 @@ pub(super) fn spawn_fx_instance(
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
+            fx_model_nodes: Vec::new(),
+            fx_model_projectors: Vec::new(),
             overrides: FxInstanceOverrides::default(),
         })
         .id()
@@ -3045,6 +3067,7 @@ mod timer_tests {
 
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
         world.insert_resource(FxTextureCache::default());
         world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
         world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
@@ -3117,6 +3140,8 @@ mod timer_tests {
                 arcs: Vec::new(),
                 faders: Vec::new(),
                 owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
                 overrides: FxInstanceOverrides::default(),
             })
             .id();
@@ -3169,6 +3194,7 @@ mod timer_tests {
     fn step_fx_instances_destroys_orphaned_target_entity_fx() {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
         world.insert_resource(FxTextureCache::default());
         world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
         world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
@@ -3233,6 +3259,8 @@ mod timer_tests {
                 arcs: Vec::new(),
                 faders: Vec::new(),
                 owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
                 overrides: FxInstanceOverrides::default(),
             })
             .id();
@@ -3260,6 +3288,864 @@ mod timer_tests {
         assert!(
             world.get::<FxInstance>(inst_ent).is_none(),
             "orphaned target_entity FxInstance must be despawned"
+        );
+    }
+
+    #[test]
+    fn models_in_fx_only_gathers_all_models_tracks_world_to_proj_and_samples_angles() {
+        use fmt_swtor::fxspec::{Curve, CurveLoopMode, Interp, Keyframe, StartGate};
+        use swtor_world::fx::{Placement, ResolvedModel, ResolvedProjector};
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(Assets::<Image>::default());
+
+        // Populate texture & model caches with synthetic assets so no SWTOR install is required.
+        let tex = world
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
+        {
+            let mut cache = world.resource_mut::<FxTextureCache>();
+            cache.by_key.insert(
+                ("/resources/art/fx/test_proj.dds".to_string(), 0),
+                Some(tex),
+            );
+            cache.models.insert(
+                "/resources/art/fx/test_sphere.gr2".to_string(),
+                Some(vec![("mat0".to_string(), mesh)]),
+            );
+        }
+
+        let caster_ent = world
+            .spawn((
+                FxId(EntityId(10)),
+                Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+                GlobalTransform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+            ))
+            .id();
+
+        let make_model = |name: &str, delay: f32| ResolvedModel {
+            place: Placement {
+                attach: NodeRef::Caster,
+                scale: [1.0; 3],
+                ..Default::default()
+            },
+            gate: StartGate::default(),
+            name: name.into(),
+            owner_name: String::new(),
+            resource: "/resources/art/fx/test_sphere.gr2".into(),
+            diffuse_texture: Some("/resources/art/fx/fx_transparent_d.dds".into()),
+            mask_texture: None,
+            tint: [1.0; 4],
+            uv_scroll: [0.0; 2],
+            blend: swtor_world::fx::ModelBlend::Additive,
+            materials: Vec::new(),
+            attach_target: AttachTarget::Caster,
+            attach_bone: String::new(),
+            attach_to_node: None,
+            when_to_start: FxTrigger::OnFxStart,
+            start_fx_name: String::new(),
+            when_to_stop: FxTrigger::Never,
+            stop_fx_name: String::new(),
+            start_delay: delay,
+            stop_delay: 0.0,
+            start_tick: 0,
+            stop_tick: 0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            fade_out_on_fx_stop: false,
+            how_to_start: String::new(),
+            how_to_stop: String::new(),
+            fade_in_curve: swtor_world::fx::TransformCurve::Linear,
+            fade_out_curve: swtor_world::fx::TransformCurve::Linear,
+            duration: f32::INFINITY,
+            offset: [0.0; 3],
+            local_offset: [0.0; 3],
+            rotation: [0.0; 3],
+            local_rotation: [0.0; 3],
+            scale: [1.0; 3],
+            offset_scale_influence: 1.0,
+            uniform_offset_scale: false,
+            use_body_type_scale: false,
+            use_group_scale: false,
+            use_hue: false,
+            ignore_external_projectors: false,
+            facing: false,
+            cast_shadows: false,
+            critical: true,
+            color: None,
+            transformer: None,
+            arc: None,
+        };
+
+        let angle_curve = Curve {
+            keys: vec![
+                Keyframe {
+                    t: 0.0,
+                    value: 0.0,
+                    interp: Interp::Linear,
+                },
+                Keyframe {
+                    t: 1.0,
+                    value: 90.0,
+                    interp: Interp::Linear,
+                },
+            ],
+            loop_mode: CurveLoopMode::Once,
+            cycle_duration: Some(1.0),
+        };
+
+        let fx = Arc::new(ResolvedFx {
+            name: "test_barrier".into(),
+            master_name: "grp".into(),
+            master_critical: true,
+            // Model 0 starts at 0.0 (with projector), Model 1 starts at 0.05 (after projector),
+            // Model 2 is an unattached sibling model node also starting at 0.0.
+            models: vec![
+                make_model("geo_sphere", 0.0),
+                make_model("late_model", 0.05),
+                make_model("other_model", 0.0),
+            ],
+            projectors: vec![ResolvedProjector {
+                place: Placement {
+                    attach: NodeRef::Node("geo_sphere".into()),
+                    scale: [0.3; 3],
+                    ..Default::default()
+                },
+                gate: StartGate::default(),
+                name: "proj_barrier".into(),
+                owner_name: "grp".into(),
+                texture: Some("/resources/art/fx/test_proj.dds".into()),
+                hue_ramp: None,
+                hue_stops: None,
+                use_hue: false,
+                use_hueing: false,
+                use_external_hue: false,
+                fresnel_edge: None,
+                fresnel_facing: None,
+                falloff_angle_start: angle_curve,
+                falloff_angle_stop: Curve::constant(180.0),
+                project_on_models_in_fx_only: true,
+                project_on_characters: false,
+                project_on_objects: false,
+                project_on_heightmaps: false,
+                attach_target: AttachTarget::Caster,
+                attach_bone: String::new(),
+                attach_to_node: Some("geo_sphere".into()),
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: String::new(),
+                when_to_stop: FxTrigger::Never,
+                stop_fx_name: String::new(),
+                start_delay: 0.0,
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+                duration: 1.0,
+                offset: [0.0; 3],
+                local_offset: [0.0; 3],
+                rotation: [0.0; 3],
+                local_rotation: [0.0; 3],
+                scale: [3.0; 3],
+                animated_position: None,
+                animated_scale: None,
+                animated_rotation: None,
+                animated_full_rotation_deg: None,
+                fade_in: None,
+                fade_out: Some(Curve::constant(0.5)),
+                color: Curve::constant([1.0; 4]),
+                color_intensity: Curve::constant(1.0),
+                additive: true,
+                projection_shape: "STATICCUBE_PLANAR".into(),
+                projection_type: "ADD".into(),
+                how_to_start: "NORMAL".into(),
+                how_to_stop: "FADEOUT".into(),
+                u_scroll: 0.0,
+                v_scroll: 0.0,
+                u_tile: 1.0,
+                v_tile: 1.0,
+                project_on_world: false,
+                project_two_sided: true,
+                project_on_speed_tree: false,
+                project_on_water: false,
+                transformer: None,
+                layer1: None,
+            }],
+            ..Default::default()
+        });
+
+        let inst_ent = world
+            .spawn(FxInstance {
+                spec: Arc::clone(&fx),
+                owner_caster: EntityId(10),
+                caster: EntityId(10),
+                target: Some(EntityId(10)),
+                extra_targets: Vec::new(),
+                ability: AbilityId(1),
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: None,
+                ground_pos: None,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: true,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                effect_scale: Vec3::ONE,
+                target_bone_override: None,
+                target_entity: None,
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                nodes: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names: Vec::new(),
+                events: vec![FxEvent::FxStart],
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
+                overrides: FxInstanceOverrides::default(),
+            })
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                bevy::transform::systems::mark_dirty_trees,
+                bevy::transform::systems::sync_simple_transforms,
+                bevy::transform::systems::propagate_parent_transforms,
+                step_fx_instances,
+                step_decal_shells,
+                step_projector_fresnel,
+            )
+                .chain(),
+        );
+
+        // Frame 0: geo_sphere + other_model + proj_barrier spawn; overlays created in same frame!
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.02));
+        schedule.run(&mut world);
+
+        let proj_ent = *world
+            .get::<FxInstance>(inst_ent)
+            .unwrap()
+            .nodes
+            .get("proj_barrier")
+            .expect("proj_barrier registered in inst.nodes");
+        assert!(
+            world.get::<Transform>(proj_ent).is_some(),
+            "projector controller node must have a Transform"
+        );
+        let shell_count_f0 = world.get::<FxDecalShell>(proj_ent).unwrap().overlays.len();
+        assert_eq!(
+            shell_count_f0, 2,
+            "expected overlays on both geo_sphere and other_model on frame 0"
+        );
+
+        // Move caster to (10, 0, 0) and step past 0.05s so late_model spawns too.
+        world
+            .get_mut::<Transform>(caster_ent)
+            .unwrap()
+            .translation = Vec3::new(10.0, 0.0, 0.0);
+        for _ in 0..5 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.02));
+            schedule.run(&mut world);
+        }
+
+        let shell_count_later = world.get::<FxDecalShell>(proj_ent).unwrap().overlays.len();
+        assert_eq!(
+            shell_count_later, 3,
+            "expected late_model spawned after StartProjector to receive an overlay too"
+        );
+
+        let mat_handle = world.get::<FxDecalShell>(proj_ent).unwrap().material.clone();
+        let mat = world
+            .resource::<Assets<ProjectorDecalMaterial>>()
+            .get(&mat_handle)
+            .unwrap();
+        // Live world_to_proj maps caster's moved world position (10, 0, 0) to local (0, 0, 0).
+        let local_at_caster = mat
+            .extension
+            .world_to_proj
+            .transform_point3(Vec3::new(10.0, 0.0, 0.0));
+        assert!(
+            local_at_caster.length() < 1e-4,
+            "world_to_proj did not track caster movement: local_at_caster={local_at_caster:?}"
+        );
+        // Curve sampled falloff_angle_start > 0 deg -> cos(start) < 1.0.
+        assert!(
+            mat.extension.angle0.y < 0.999,
+            "angle0.y did not advance along curve: {:?}",
+            mat.extension.angle0
+        );
+
+        // StopGroup("grp") sets FxDecalShell::stopping = true.
+        world
+            .get_mut::<FxInstance>(inst_ent)
+            .unwrap()
+            .pending
+            .push(PendingAction {
+                fire_at: 0.0,
+                kind: ActionKind::StopGroup("grp".into()),
+            });
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.02));
+        schedule.run(&mut world);
+        assert!(
+            world.get::<FxDecalShell>(proj_ent).unwrap().stopping,
+            "StopGroup must trigger FADEOUT on FxDecalShell"
+        );
+    }
+
+    #[test]
+    fn models_in_fx_only_tracks_parent_scale_animated_rotation_and_layer1_linear_color() {
+        use fmt_swtor::fxspec::{Curve, CurveLoopMode, Interp, Keyframe, StartGate};
+        use swtor_world::fx::{
+            Placement, ResolvedModel, ResolvedProjector, ResolvedProjectorLayer,
+        };
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(Assets::<Image>::default());
+
+        let tex0 = world.resource_mut::<Assets<Image>>().add(Image::default());
+        let tex1 = world.resource_mut::<Assets<Image>>().add(Image::default());
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
+        {
+            let mut cache = world.resource_mut::<FxTextureCache>();
+            cache.by_key.insert(
+                ("/resources/art/fx/test_l0.dds".to_string(), 0),
+                Some(tex0),
+            );
+            cache.by_key.insert(
+                ("/resources/art/fx/test_l1.dds".to_string(), 0),
+                Some(tex1),
+            );
+            cache.models.insert(
+                "/resources/art/fx/test_sphere.gr2".to_string(),
+                Some(vec![("mat0".to_string(), mesh)]),
+            );
+        }
+
+        world.spawn((
+            FxId(EntityId(20)),
+            Transform::IDENTITY,
+            GlobalTransform::IDENTITY,
+        ));
+
+        let full_rot_curve = Curve {
+            keys: vec![
+                Keyframe {
+                    t: 0.0,
+                    value: [0.0, 0.0, 0.0],
+                    interp: Interp::Linear,
+                },
+                Keyframe {
+                    t: 1.0,
+                    value: [0.0, 90.0, 0.0],
+                    interp: Interp::Linear,
+                },
+            ],
+            loop_mode: CurveLoopMode::Loop,
+            cycle_duration: Some(1.0),
+        };
+        let layer1_srgb = [0.5, 0.25, 0.75, 0.8];
+
+        let fx = Arc::new(ResolvedFx {
+            name: "test_scaled_barrier".into(),
+            master_name: "grp".into(),
+            master_critical: true,
+            models: vec![ResolvedModel {
+                place: Placement {
+                    attach: NodeRef::Caster,
+                    scale: [1.3, 1.3, 1.3],
+                    ..Default::default()
+                },
+                gate: StartGate::default(),
+                name: "geo_sphere".into(),
+                owner_name: String::new(),
+                resource: "/resources/art/fx/test_sphere.gr2".into(),
+                diffuse_texture: Some("/resources/art/fx/fx_transparent_d.dds".into()),
+                mask_texture: None,
+                tint: [1.0; 4],
+                uv_scroll: [0.0; 2],
+                blend: swtor_world::fx::ModelBlend::Additive,
+                materials: Vec::new(),
+                attach_target: AttachTarget::Caster,
+                attach_bone: String::new(),
+                attach_to_node: None,
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: String::new(),
+                when_to_stop: FxTrigger::Never,
+                stop_fx_name: String::new(),
+                start_delay: 0.0,
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                fade_out_on_fx_stop: false,
+                how_to_start: String::new(),
+                how_to_stop: String::new(),
+                fade_in_curve: swtor_world::fx::TransformCurve::Linear,
+                fade_out_curve: swtor_world::fx::TransformCurve::Linear,
+                duration: f32::INFINITY,
+                offset: [0.0; 3],
+                local_offset: [0.0; 3],
+                rotation: [0.0; 3],
+                local_rotation: [0.0; 3],
+                scale: [1.3; 3],
+                offset_scale_influence: 1.0,
+                uniform_offset_scale: false,
+                use_body_type_scale: false,
+                use_group_scale: false,
+                use_hue: false,
+                ignore_external_projectors: false,
+                facing: false,
+                cast_shadows: false,
+                critical: true,
+                color: None,
+                transformer: None,
+                arc: None,
+            }],
+            projectors: vec![ResolvedProjector {
+                place: Placement {
+                    attach: NodeRef::Node("geo_sphere".into()),
+                    scale: [0.3; 3],
+                    ..Default::default()
+                },
+                gate: StartGate::default(),
+                name: "proj_barrier".into(),
+                owner_name: "grp".into(),
+                texture: Some("/resources/art/fx/test_l0.dds".into()),
+                hue_ramp: None,
+                hue_stops: None,
+                use_hue: false,
+                use_hueing: false,
+                use_external_hue: false,
+                fresnel_edge: None,
+                fresnel_facing: None,
+                falloff_angle_start: Curve::constant(180.0),
+                falloff_angle_stop: Curve::constant(180.0),
+                project_on_models_in_fx_only: true,
+                project_on_characters: false,
+                project_on_objects: false,
+                project_on_heightmaps: false,
+                attach_target: AttachTarget::Caster,
+                attach_bone: String::new(),
+                attach_to_node: Some("geo_sphere".into()),
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: String::new(),
+                when_to_stop: FxTrigger::Never,
+                stop_fx_name: String::new(),
+                start_delay: 0.0,
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+                duration: f32::INFINITY,
+                offset: [0.0; 3],
+                local_offset: [0.0; 3],
+                rotation: [0.0; 3],
+                local_rotation: [0.0; 3],
+                scale: [3.0; 3],
+                animated_position: None,
+                animated_scale: None,
+                animated_rotation: None,
+                animated_full_rotation_deg: Some(full_rot_curve),
+                fade_in: None,
+                fade_out: Some(Curve::constant(0.5)),
+                color: Curve::constant(layer1_srgb),
+                color_intensity: Curve::constant(1.0),
+                additive: false,
+                projection_shape: "STATICCUBE_PLANAR".into(),
+                projection_type: "ALPHABLEND".into(),
+                how_to_start: "NORMAL".into(),
+                how_to_stop: "FADEOUT".into(),
+                u_scroll: 0.0,
+                v_scroll: 0.0,
+                u_tile: 1.0,
+                v_tile: 1.0,
+                project_on_world: false,
+                project_two_sided: true,
+                project_on_speed_tree: false,
+                project_on_water: false,
+                transformer: None,
+                layer1: Some(ResolvedProjectorLayer {
+                    texture: Some("/resources/art/fx/test_l1.dds".into()),
+                    hue_ramp: None,
+                    hue_stops: None,
+                    use_hueing: false,
+                    use_external_hue: false,
+                    fresnel_edge: None,
+                    fresnel_facing: None,
+                    falloff_angle_start: Curve::constant(180.0),
+                    falloff_angle_stop: Curve::constant(180.0),
+                    animated_position: None,
+                    animated_scale: None,
+                    animated_rotation: None,
+                    animated_full_rotation_deg: None,
+                    color: Curve::constant(layer1_srgb),
+                    color_intensity: Curve::constant(1.0),
+                    additive: false,
+                    blend_mode: 1,
+                    u_scroll: 0.0,
+                    v_scroll: 0.0,
+                    u_tile: 1.0,
+                    v_tile: 1.0,
+                }),
+            }],
+            ..Default::default()
+        });
+
+        let inst_ent = world
+            .spawn(FxInstance {
+                spec: Arc::clone(&fx),
+                owner_caster: EntityId(20),
+                caster: EntityId(20),
+                target: Some(EntityId(20)),
+                extra_targets: Vec::new(),
+                ability: AbilityId(1),
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: None,
+                ground_pos: None,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: true,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                effect_scale: Vec3::ONE,
+                target_bone_override: None,
+                target_entity: None,
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                nodes: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names: Vec::new(),
+                events: vec![FxEvent::FxStart],
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
+                overrides: FxInstanceOverrides::default(),
+            })
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                step_fx_instances,
+                super::super::step::step_fx,
+                bevy::transform::systems::mark_dirty_trees,
+                bevy::transform::systems::sync_simple_transforms,
+                bevy::transform::systems::propagate_parent_transforms,
+                step_decal_shells,
+                step_projector_fresnel,
+            )
+                .chain(),
+        );
+
+        // Advance past 0.5s (45 deg yaw) in two steps so world_to_proj tracks live scale & rot.
+        for _ in 0..2 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.25));
+            schedule.run(&mut world);
+        }
+
+        let proj_ent = *world
+            .get::<FxInstance>(inst_ent)
+            .unwrap()
+            .nodes
+            .get("proj_barrier")
+            .unwrap();
+        let mat_handle = world.get::<FxDecalShell>(proj_ent).unwrap().material.clone();
+        let mat = world
+            .resource::<Assets<ProjectorDecalMaterial>>()
+            .get(&mat_handle)
+            .unwrap();
+
+        // Layer 0 (`StandardMaterial::base_color.to_linear()`) and Layer 1 (`layer1_color`) match in linear RGB.
+        let l0_lin = mat.base.base_color.to_linear();
+        let l0_vec = Vec4::new(l0_lin.red, l0_lin.green, l0_lin.blue, l0_lin.alpha);
+        assert!(
+            (mat.extension.layer1_color - l0_vec).length() < 1e-4,
+            "layer1_color {:?} must match Layer 0 linear RGB {:?}",
+            mat.extension.layer1_color,
+            l0_vec
+        );
+
+        // Parent geo_sphere scale (1.3) * projector half-extent (1.5) = 1.95:
+        // a world point at (1.95, 0, 0) rotated 45 deg around Y sits at distance 1.95 -> |local| = 1.0.
+        let p_local = mat
+            .extension
+            .world_to_proj
+            .transform_point3(Vec3::new(1.95, 0.0, 0.0));
+        assert!(
+            (p_local.x.abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.03
+                && (p_local.z.abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.03,
+            "expected rotated & scaled (1.3 * 1.5 = 1.95) local coords (~0.707, 0, ~0.707), got {p_local:?}"
+        );
+    }
+
+    #[test]
+    fn stop_group_fades_out_non_models_in_fx_only_projector_with_how_to_stop_fadeout() {
+        use fmt_swtor::fxspec::{Curve, StartGate};
+        use swtor_world::fx::{Placement, ResolvedProjector};
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(Assets::<Image>::default());
+
+        let tex = world.resource_mut::<Assets<Image>>().add(Image::default());
+        world.resource_mut::<FxTextureCache>().by_key.insert(
+            ("/resources/art/fx/test_ground.dds".to_string(), 0),
+            Some(tex),
+        );
+        world.spawn((
+            FxId(EntityId(30)),
+            Transform::IDENTITY,
+            GlobalTransform::IDENTITY,
+        ));
+
+        let fx = Arc::new(ResolvedFx {
+            name: "test_ground_fade".into(),
+            master_name: "grp".into(),
+            master_critical: true,
+            projectors: vec![ResolvedProjector {
+                place: Placement {
+                    attach: NodeRef::Caster,
+                    ..Default::default()
+                },
+                gate: StartGate::default(),
+                name: "ground_proj".into(),
+                owner_name: "grp".into(),
+                texture: Some("/resources/art/fx/test_ground.dds".into()),
+                hue_ramp: None,
+                hue_stops: None,
+                use_hue: false,
+                use_hueing: false,
+                use_external_hue: false,
+                fresnel_edge: None,
+                fresnel_facing: None,
+                falloff_angle_start: Curve::constant(180.0),
+                falloff_angle_stop: Curve::constant(180.0),
+                project_on_models_in_fx_only: false,
+                project_on_characters: false,
+                project_on_objects: true,
+                project_on_heightmaps: true,
+                attach_target: AttachTarget::Caster,
+                attach_bone: String::new(),
+                attach_to_node: None,
+                when_to_start: FxTrigger::OnFxStart,
+                start_fx_name: String::new(),
+                when_to_stop: FxTrigger::Never,
+                stop_fx_name: String::new(),
+                start_delay: 0.0,
+                stop_delay: 0.0,
+                start_tick: 0,
+                stop_tick: 0,
+                duration: f32::INFINITY,
+                offset: [0.0; 3],
+                local_offset: [0.0; 3],
+                rotation: [0.0; 3],
+                local_rotation: [0.0; 3],
+                scale: [2.0; 3],
+                animated_position: None,
+                animated_scale: None,
+                animated_rotation: None,
+                animated_full_rotation_deg: None,
+                fade_in: None,
+                fade_out: Some(Curve::constant(0.4)),
+                color: Curve::constant([1.0; 4]),
+                color_intensity: Curve::constant(1.0),
+                additive: true,
+                projection_shape: "PLANAR".into(),
+                projection_type: "ADDITIVE".into(),
+                how_to_start: "NORMAL".into(),
+                how_to_stop: "FADEOUT".into(),
+                u_scroll: 0.0,
+                v_scroll: 0.0,
+                u_tile: 1.0,
+                v_tile: 1.0,
+                project_on_world: true,
+                project_two_sided: false,
+                project_on_speed_tree: false,
+                project_on_water: false,
+                transformer: None,
+                layer1: None,
+            }],
+            ..Default::default()
+        });
+
+        let inst_ent = world
+            .spawn(FxInstance {
+                spec: Arc::clone(&fx),
+                owner_caster: EntityId(30),
+                caster: EntityId(30),
+                target: Some(EntityId(30)),
+                extra_targets: Vec::new(),
+                ability: AbilityId(1),
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: None,
+                ground_pos: None,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: true,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                effect_scale: Vec3::ONE,
+                target_bone_override: None,
+                target_entity: None,
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                nodes: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names: Vec::new(),
+                events: vec![FxEvent::FxStart],
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
+                overrides: FxInstanceOverrides::default(),
+            })
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_fx_instances);
+
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.02));
+        schedule.run(&mut world);
+
+        world
+            .get_mut::<FxInstance>(inst_ent)
+            .unwrap()
+            .pending
+            .push(PendingAction {
+                fire_at: 0.0,
+                kind: ActionKind::StopGroup("grp".into()),
+            });
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.02));
+        schedule.run(&mut world);
+
+        let mut q = world.query::<&FxTimedMesh>();
+        let tms: Vec<_> = q.iter(&world).collect();
+        assert!(!tms.is_empty(), "expected ground projector FxTimedMesh");
+        assert!(
+            tms.iter().all(|tm| tm.stopping),
+            "StopGroup must set stopping = true on FADEOUT FxTimedMesh projectors"
         );
     }
 }

@@ -40,7 +40,6 @@ pub struct FxTimedMesh {
     pub(super) anim_uv_material: Option<Handle<viewer::animated_uv::AnimatedUvMaterial>>,
     pub(super) anim_flipbook_material: Option<Handle<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
     pub(super) decal_material: Option<Handle<ProjectorDecalMaterial>>,
-    pub(super) batched_mesh: Option<Handle<Mesh>>,
 }
 
 /// An active temporary point light from `_fxLightList`.

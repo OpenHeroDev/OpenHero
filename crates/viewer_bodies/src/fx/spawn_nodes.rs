@@ -263,6 +263,15 @@ pub(super) fn spawn_model_node(
                 .id();
             try_add_child(commands, node, child);
         }
+        inst.fx_model_nodes.push(node);
+        for (controller, mat) in &inst.fx_model_projectors {
+            super::projectors_lights::queue_fx_model_overlays(
+                commands,
+                *controller,
+                mat.clone(),
+                vec![node],
+            );
+        }
         return;
     }
     let mut c0 = m
@@ -270,6 +279,7 @@ pub(super) fn spawn_model_node(
         .as_ref()
         .map(|c| c.sample(0.0))
         .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+    let initial_alpha = (c0[3] * m.tint[3]).clamp(0.0, 1.0);
     if m.fade_in > 0.005 {
         c0[3] = 0.0;
     }
@@ -291,7 +301,7 @@ pub(super) fn spawn_model_node(
                         c0[0] * m.tint[0],
                         c0[1] * m.tint[1],
                         c0[2] * m.tint[2],
-                        c0[3] * m.tint[3],
+                        initial_alpha,
                     ),
                     base_color_texture: primary_tex,
                     specular_transmission: 0.9,
@@ -306,7 +316,8 @@ pub(super) fn spawn_model_node(
                     rot_speed: 0.4,
                     uv_scale: 1.0,
                     strength: 1.0,
-                    alpha_max: (c0[3] * m.tint[3]).clamp(0.15, 1.0),
+                    // Opacity is carried in `base_color.a`; keep multiplier at 1.0 without an arbitrary floor.
+                    alpha_max: 1.0,
                     fresnel_hue0: Vec4::new(
                         c0[0] * m.tint[0],
                         c0[1] * m.tint[1],
@@ -549,7 +560,6 @@ pub(super) fn spawn_model_node(
                 anim_uv_material: primary_mat.anim_uv_only(),
                 anim_flipbook_material: primary_mat.anim_flipbook_only(),
                 decal_material: None,
-                batched_mesh: None,
             },
         ))
         .id();
@@ -630,13 +640,21 @@ pub(super) fn spawn_model_node(
                 anim_uv_material: child_mat.anim_uv_only(),
                 anim_flipbook_material: child_mat.anim_flipbook_only(),
                 decal_material: None,
-                batched_mesh: None,
             });
         }
         let child = child_cmd.id();
         try_add_child(commands, root, child);
     }
     inst.owned.push(root);
+    inst.fx_model_nodes.push(node);
+    for (controller, mat) in &inst.fx_model_projectors {
+        super::projectors_lights::queue_fx_model_overlays(
+            commands,
+            *controller,
+            mat.clone(),
+            vec![node],
+        );
+    }
     if !m.name.is_empty()
         && let Some(std_h) = primary_mat.standard_only()
     {

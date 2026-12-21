@@ -690,10 +690,12 @@ pub(super) fn spawn_lightning_node(
             zap.spec.texture_hueing || zap.spec.use_hue
         );
     }
-    let hue = zap.spec.texture_hueing || zap.use_hue || zap.spec.use_hue;
-    let [h0, h1, h2, h3] = match zap.hue_stops {
-        Some(stops) => stops.map(Vec4::from_array),
-        None => client_hue_stops(zap.spec.hue_ramp.as_ref()),
+    let use_effect_hue = (zap.use_hue || zap.spec.use_hue) && zap.hue_stops.is_some();
+    let hue = use_effect_hue || zap.spec.texture_hueing;
+    let [h0, h1, h2, h3] = if use_effect_hue {
+        zap.hue_stops.unwrap().map(Vec4::from_array)
+    } else {
+        client_hue_stops(zap.spec.hue_ramp.as_ref())
     };
     let (src_blend, dst_blend, is_additive) = if zap.spec.alpha_blend {
         (5u32, 6u32, 0u32)
@@ -753,7 +755,7 @@ pub(super) fn spawn_lightning_node(
         let mut prev_ent = to_entity.unwrap_or(placed.entity);
         for &tid in &inst.extra_targets {
             if let Some((t_ent, _, _, _)) = bodies.iter().find(|(_, b, _, _)| b.0 == tid) {
-                let target_ent = super::place::bone_on(t_ent, &zap.place.start_bones, bodies);
+                let target_ent = super::place::bone_on(t_ent, &[], bodies);
                 let from_ent = match zap.multi_target_mode {
                     fmt_swtor::fxspec::MultiTargetBehavior::Spread => placed.entity,
                     _ => prev_ent,
@@ -870,7 +872,7 @@ pub(super) fn step_beam(
             let half_diag = (len_m * 0.5)
                 .hypot(wid_m * 0.5)
                 .hypot(hgt_m * 0.5)
-                .clamp(0.5, 40.0);
+                .max(0.01);
             linked_range = Some((light_ent, half_diag));
         }
     }

@@ -2711,8 +2711,8 @@ fn guard_looks(
         }
         let (_, source, target) = *key;
         let from = current.get(key).map_or(key.0, |(_, f)| *f);
-        if seen.contains_key(key) {
-            look_stops.0.push((source, from));
+        if seen.get(key).is_some_and(|(old, _)| !old.is_empty()) {
+            look_stops.0.push((source, target, from));
         }
         if !looks.is_empty() {
             fx_cues.0.push(viewer_bodies::fx::FxCue {
@@ -2722,13 +2722,13 @@ fn guard_looks(
                 on_hit: true,
                 ground_pos: None,
                 result: None,
-                part: viewer_bodies::fx::HitPart::Whole,
+                part: viewer_bodies::fx::HitPart::Looks,
             });
         }
     }
-    for (key, (_, from)) in &*seen {
-        if !current.contains_key(key) {
-            look_stops.0.push((key.1, *from));
+    for (key, (old, from)) in &*seen {
+        if !current.contains_key(key) && !old.is_empty() {
+            look_stops.0.push((key.1, key.2, *from));
         }
     }
     *seen = current;
@@ -5220,5 +5220,145 @@ mod respawn_tests {
             .aim_limit_degrees
             .to_radians();
         assert!((g.loco_bearing - limit).abs() < 1e-5);
+    }
+
+    #[test]
+    fn guard_looks_skips_stops_when_previous_empty_and_tags_looks_only() {
+        let mut g = crate::new_game(false);
+        assert!(g.world.units.len() >= 2);
+        let source = g.world.units[0].id;
+        let target = g.world.units[1].id;
+        let aura_id = play::AbilityId(500);
+        let from_id = play::AbilityId(501);
+        let look_near = play::AbilityId(502);
+        let look_far = play::AbilityId(503);
+
+        let mut def = sim::aura::AuraDef::new(aura_id, 10_000);
+        def.from = from_id;
+        def.looks = vec![
+            sim::aura::AuraLook {
+                id: look_near,
+                min_cm: Some(0),
+                max_cm: Some(1600),
+            },
+            sim::aura::AuraLook {
+                id: look_far,
+                min_cm: Some(1600),
+                max_cm: Some(7500),
+            },
+        ];
+
+        g.world.auras.push(sim::aura::Aura {
+            def,
+            source,
+            target,
+            stacks: 1,
+            started: 0,
+            ends: g.world.now + 10_000,
+            next_tick: 0,
+            absorb_left: 0,
+            health_added: 0,
+            charges: 0,
+            ticks: 0,
+            cut: false,
+        });
+
+        let mut cues = viewer_bodies::fx::FxCues::default();
+        let mut stops = viewer_bodies::fx::FxLookStops::default();
+        let mut seen = std::collections::HashMap::new();
+
+        // Out of all look ranges (> 75m): `seen` gets empty list, no cue or stop emitted.
+        g.world.units[0].position = [0, 0, 0];
+        g.world.units[1].position = [10_000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert!(cues.0.is_empty());
+        assert!(stops.0.is_empty());
+
+        // Move into near range (10m): previous was empty, so NO stop is emitted; cue is HitPart::Looks.
+        g.world.units[1].position = [1000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert!(stops.0.is_empty(), "must not emit look_stops from empty previous");
+        assert_eq!(cues.0.len(), 1);
+        assert_eq!(cues.0[0].part, viewer_bodies::fx::HitPart::Looks);
+        cues.0.clear();
+
+        // Cross 16m boundary (20m): previous was non-empty -> emits 1 stop + 1 HitPart::Looks cue.
+        g.world.units[1].position = [2000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert_eq!(stops.0, vec![(source, target, from_id)]);
+        assert_eq!(cues.0.len(), 1);
+        assert_eq!(cues.0[0].part, viewer_bodies::fx::HitPart::Looks);
+        stops.0.clear();
+        cues.0.clear();
+
+        // Move back out (> 75m) -> emits stop, then aura ends while empty -> no extra stop.
+        g.world.units[1].position = [10_000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert_eq!(stops.0, vec![(source, target, from_id)]);
+        assert!(cues.0.is_empty());
+        stops.0.clear();
+
+        g.world.auras.clear();
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert!(stops.0.is_empty());
+    }
+
+    #[test]
+    fn guard_looks_isolates_stops_per_ward_target() {
+        let mut g = crate::new_game(false);
+        assert!(g.world.units.len() >= 2);
+        let source = g.world.units[0].id;
+        let ward_1 = g.world.units[1].id;
+        let mut ward_2_unit = g.world.units[1].clone();
+        let ward_2 = EntityId(99_002);
+        ward_2_unit.id = ward_2;
+        g.world.units.push(ward_2_unit);
+
+        let aura_id = play::AbilityId(600);
+        let from_id = play::AbilityId(601);
+        let look_near = play::AbilityId(602);
+        let mut def = sim::aura::AuraDef::new(aura_id, 10_000);
+        def.from = from_id;
+        def.looks = vec![sim::aura::AuraLook {
+            id: look_near,
+            min_cm: Some(0),
+            max_cm: Some(1600),
+        }];
+
+        for target in [ward_1, ward_2] {
+            g.world.auras.push(sim::aura::Aura {
+                def: def.clone(),
+                source,
+                target,
+                stacks: 1,
+                started: 0,
+                ends: g.world.now + 10_000,
+                next_tick: 0,
+                absorb_left: 0,
+                health_added: 0,
+                charges: 0,
+                ticks: 0,
+                cut: false,
+            });
+        }
+
+        let mut cues = viewer_bodies::fx::FxCues::default();
+        let mut stops = viewer_bodies::fx::FxLookStops::default();
+        let mut seen = std::collections::HashMap::new();
+
+        // Both wards start within 10m -> two Looks cues, no stops.
+        g.world.units[0].position = [0, 0, 0];
+        g.world.units[1].position = [1000, 0, 0];
+        g.world.units[2].position = [1000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert_eq!(cues.0.len(), 2);
+        assert!(stops.0.is_empty());
+        cues.0.clear();
+
+        // Only ward_1 moves out of range (20m) -> stops ONLY (source, ward_1, from_id).
+        g.world.units[1].position = [2000, 0, 0];
+        guard_looks(&g, &mut cues, &mut stops, &mut seen);
+        assert_eq!(stops.0, vec![(source, ward_1, from_id)]);
+        assert!(cues.0.is_empty());
     }
 }

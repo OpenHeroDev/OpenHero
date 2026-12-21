@@ -358,6 +358,8 @@ fn nz(v: f32) -> f32 {
 /// The result of placing a node.
 pub(super) struct Placed {
     pub(super) entity: Entity,
+    /// The node's initial local transform.
+    pub(super) local: Transform,
     /// The node's world transform this frame.
     pub(super) world: GlobalTransform,
     /// The node hangs from a parent (a bone, a body, a node or the
@@ -555,6 +557,7 @@ pub(super) fn spawn_placed_scaled(
     }
     Placed {
         entity: ent,
+        local: tf,
         world,
         attached: parent.is_some(),
     }
@@ -1053,13 +1056,77 @@ mod tests {
         let col_y = Vec3::new(saber.matrix[4], saber.matrix[5], saber.matrix[6]).normalize();
         assert!(axis.dot(col_y) > 0.999, "colY={col_y:?} vs axis={axis:?}");
 
-        let rot = Quat::from_rotation_arc(-Vec3::Y, axis);
-        // `saber_blade_alpha_blended.prt` uses `VPivotOffset = -0.82`, so `(pv - 1) = -1.82` along Y.
-        let blade_tip_dir = (rot * Vec3::new(0.0, -1.82, 0.0)).normalize();
+        let rot = Quat::from_rotation_arc(Vec3::Y, axis);
+        // `saber_blade_alpha_blended_p.prt` uses `VPivotOffset = -0.82`, and corners are
+        // `center + right * (cx - pu) + up * (cy - pv)`, so `cy = +1` gives `1 - (-0.82) = +1.82` along +Y.
+        let blade_tip_dir = (rot * Vec3::new(0.0, 1.82, 0.0)).normalize();
         assert!(
             blade_tip_dir.dot(axis) > 0.999,
             "blade_tip_dir={blade_tip_dir:?} must point along fx_saber->fx_clash axis={axis:?}"
         );
+    }
+
+    #[test]
+    fn saber_blade_and_glow_prt_extend_upward_along_fx_saber_axis() {
+        use std::sync::Arc;
+        use swtor_world::fx::ParticleTree;
+
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let rot = Quat::from_rotation_arc(Vec3::Y, axis);
+        let frame = super::super::particle_sim::Frame {
+            pos: Vec3::ZERO,
+            rot,
+            scale: Vec3::ONE,
+        };
+
+        let check_prt = |prt_bytes: &[u8], label: &str| {
+            let file = fmt_swtor::fxspec::read(prt_bytes)
+                .unwrap_or_else(|e| panic!("parse {label}: {e}"));
+            let particle = fmt_swtor::fxparticle::ParticleSpec::from_properties(&file.properties);
+            let mut emitter = fmt_swtor::fxparticle::ParticleSpec::default();
+            emitter.particle_type = fmt_swtor::fxparticle::ParticleType::BasicEmitter;
+            emitter.number_to_emit = 1;
+            let tree = Arc::new(ParticleTree {
+                path: label.to_string(),
+                spec: emitter,
+                child: Some(Arc::new(ParticleTree {
+                    path: format!("{label}_child"),
+                    spec: particle,
+                    child: None,
+                })),
+            });
+            let mut sim = super::super::particle_sim::EmitterSim::new(tree, 0.0, 1, 1.0, [1.0; 4]);
+            let cam_pos = Vec3::new(0.0, 3.0, 5.0);
+            sim.update(0.05, 0.05, frame, cam_pos, false);
+            let mut ribbon = super::super::lightning::Ribbon::default();
+            sim.draw(0.05, 0.05, frame, cam_pos, Quat::IDENTITY, &mut ribbon);
+            assert!(
+                !ribbon.positions.is_empty() && ribbon.positions.len().is_multiple_of(4),
+                "{label}: expected quads, got {} verts",
+                ribbon.positions.len()
+            );
+            let projections: Vec<f32> = ribbon
+                .positions
+                .iter()
+                .map(|p| Vec3::from(*p).dot(axis))
+                .collect();
+            let min_proj = projections.iter().copied().fold(f32::INFINITY, f32::min);
+            let max_proj = projections.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_proj > 0.5 && min_proj.abs() < max_proj * 0.25,
+                "{label} must extend along +axis: min={min_proj}, max={max_proj}"
+            );
+        };
+
+        if let Some(root) = tor_vfs::Install::find() {
+            let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+            if let Some(Ok(bytes)) = install.read("/resources/art/fx/particles/saber_blade_alpha_blended_p.prt") {
+                check_prt(&bytes, "saber_blade_alpha_blended_p.prt");
+            }
+            if let Some(Ok(bytes)) = install.read("/resources/art/fx/particles/dynamic_saber_glow_01_p.prt") {
+                check_prt(&bytes, "dynamic_saber_glow_01_p.prt");
+            }
+        }
     }
 
     #[test]
@@ -1196,6 +1263,8 @@ mod tests {
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),
+            fx_model_nodes: Vec::new(),
+            fx_model_projectors: Vec::new(),
             overrides: super::graph::FxInstanceOverrides::default(),
         };
         let place = Placement {

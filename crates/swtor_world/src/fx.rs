@@ -506,10 +506,7 @@ pub struct ResolvedEmitter {
     pub count: u32,
     pub max_active_emissions: u32,
     pub emit_frequency: f32,
-    pub lifespan: f32,
-    /// The particle file's own lifespan, before `_fxParticleLifeSpanModifier`.
-    pub lifespan_unmodified: f32,
-    /// The `_fxParticleLifeSpanModifier` the lifespan above was resolved with.
+    /// The `_fxParticleLifeSpanModifier` applied to each particle's lifespan.
     pub lifespan_modifier: f32,
     /// The emitter's `_fxTrailDecayModifier`. The particle simulation
     /// multiplies each trail's `TrailDecay` by it.
@@ -541,10 +538,7 @@ pub struct ResolvedEmitter {
     pub folder: String,
     pub trajectory: [f32; 3],
     pub motion: Option<Curve<[f32; 3]>>,
-    pub buoyancy: f32,
-    pub drag: f32,
     pub attractor_position: [f32; 3],
-    pub attractor_strength: f32,
     pub collide_with_attractor: bool,
     pub texture2_anim_blend: bool,
     /// Full `.EmitAtDeathSpec` particle tree spawned when a particle dies.
@@ -552,9 +546,6 @@ pub struct ResolvedEmitter {
     /// `.DoChildEmitter`: attaches child emitter to each living particle until death.
     pub do_child_emitter: bool,
     pub shape: EmitterShape,
-    pub emitter_radius: [f32; 3],
-    pub shell_thickness: f32,
-    pub spray_angle: f32,
     pub link_to_camera: bool,
     pub align_to_normal: bool,
     pub run_up: bool,
@@ -563,8 +554,6 @@ pub struct ResolvedEmitter {
     pub scale_each_update: bool,
     pub scale_clamp_distance: f32,
     pub use_lighting: bool,
-    pub light_multiplier: f32,
-    pub normal_curvature: f32,
     pub fog_enabled: bool,
     pub sort: bool,
     pub blur_factor: f32,
@@ -573,37 +562,34 @@ pub struct ResolvedEmitter {
     pub texture2_atlassed: bool,
     pub texture_number: u32,
     pub start_frame: f32,
-    pub random_start_frame: bool,
-    pub u_pivot_offset: f32,
-    pub v_pivot_offset: f32,
     pub hide_on_stop: bool,
     pub animated_tint: Option<Curve<[f32; 4]>>,
     pub do_trail: bool,
     pub do_secondary_trail: bool,
     pub trail_texture: Option<String>,
     pub weapon_color_trail_textures: Vec<(String, String)>,
-    pub trail_decay: f32,
-    pub trail_add_rate: f32,
     /// XML `_fxDrawOrder` priority bias.
     pub draw_order: i32,
     /// `.DepthBias` multiplier (1.0 = neutral).
     pub depth_bias: f32,
     /// `.BackFace` two-sided rendering flag (true = double-sided).
     pub back_face: bool,
-    /// `.AlphaFalloff` near-camera fade width in metres.
-    pub alpha_falloff: f32,
-    /// `.FarAlphaFalloff` far-camera fade width in metres (approaching `max_camera_dist`).
-    pub far_alpha_falloff: f32,
     pub transformer: Option<ResolvedTransformer>,
 }
 
 impl ResolvedEmitter {
-    /// Recomputes the particle lifespan from the file's own value and a new
-    /// `_fxParticleLifeSpanModifier`, as the client does when a play-time
-    /// binding sets that field.
+    /// Updates `_fxParticleLifeSpanModifier` when a play-time binding sets that field.
     pub fn set_lifespan_modifier(&mut self, modifier: f32) {
         self.lifespan_modifier = modifier;
-        self.lifespan = (self.lifespan_unmodified * modifier).max(0.0);
+    }
+
+    /// Returns the leaf `ParticleSpec` in `tree` (after following `EmitSpec` links), if any.
+    pub fn leaf_particle_spec(&self) -> Option<&fmt_swtor::fxparticle::ParticleSpec> {
+        let mut node = self.tree.as_deref()?;
+        while let Some(child) = node.child.as_deref() {
+            node = child;
+        }
+        Some(&node.spec)
     }
 }
 
@@ -780,8 +766,8 @@ pub struct ResolvedProjectorLayer {
     pub fresnel_edge: Option<Curve<f32>>,
     /// `_fxFresnelFacing_layer1`, the value where the surface faces the projector.
     pub fresnel_facing: Option<Curve<f32>>,
-    pub falloff_angle_start: f32,
-    pub falloff_angle_stop: f32,
+    pub falloff_angle_start: Curve<f32>,
+    pub falloff_angle_stop: Curve<f32>,
     pub animated_position: Option<Curve<[f32; 3]>>,
     pub animated_scale: Option<Curve<[f32; 3]>>,
     pub animated_rotation: Option<Curve<f32>>,
@@ -816,8 +802,8 @@ pub struct ResolvedProjector {
     pub fresnel_edge: Option<Curve<f32>>,
     /// `_fxFresnelFacing`, the layer 0 value where the surface faces the projector.
     pub fresnel_facing: Option<Curve<f32>>,
-    pub falloff_angle_start: f32,
-    pub falloff_angle_stop: f32,
+    pub falloff_angle_start: Curve<f32>,
+    pub falloff_angle_stop: Curve<f32>,
     /// `_fxProjectOnModelsInFxOnly`: paint the effect's own models, not the world.
     pub project_on_models_in_fx_only: bool,
     /// `_fxProjectOnCharacters`.
@@ -1124,6 +1110,10 @@ impl ResolvedFx {
                 if hueable {
                     slot.hue_stops = Some(stops);
                 }
+            }
+            // Nested effects spawned via `EmitFXSpec` inherit the parent effect's hue.
+            if let Some(sub_fx) = &mut e.particle_fx {
+                std::sync::Arc::make_mut(sub_fx).apply_hue(curve);
             }
         }
         for m in &mut self.models {
@@ -1566,11 +1556,16 @@ pub fn resolve_projectile_fallback(
     } else {
         [1.0, 0.65, 0.25, 1.0]
     };
-    let speed_m = (speed * FX_TO_METRES).clamp(10.0, 60.0);
+    // Defensive divisor guard: preserve any positive authored speed, falling
+    // back to 10 m/s only when speed <= 0 so `12.0 / speed_m` stays finite.
+    let speed_m = if speed > 0.0 {
+        speed * FX_TO_METRES
+    } else {
+        10.0
+    };
     let mut out = ResolvedFx {
         name: format!("proj:{kind}"),
         master_name: "epp_proj_master".to_string(),
-        master_timeout: 1.5,
         projectile_name: Some(kind.to_string()),
         is_blaster_bolt: lower.contains("blaster"),
         ..Default::default()
@@ -1624,12 +1619,14 @@ pub fn resolve_projectile_fallback(
             when_to_start: FxTrigger::OnFxStart,
             start_fx_name: "epp_proj".to_string(),
             start_delay: 0.0,
-            duration: (12.0 / speed_m).clamp(0.15, 1.2),
+            // Defensive minimum duration (matching `resolve_arc_entry`) prevents
+            // zero-duration division in arc stepping without clamping long arcs.
+            duration: (12.0 / speed_m).max(0.05),
             target_loc: AttachTarget::Target,
             target_loc_node: None,
             target_loc_bone: target_bone.to_string(),
             target_offset: [0.0; 3],
-            arc_size: (arc * FX_TO_METRES).clamp(0.3, 4.0),
+            arc_size: (arc * FX_TO_METRES).max(0.0),
             rotate_with_arc: true,
         });
     }
@@ -1665,8 +1662,6 @@ pub fn resolve_projectile_fallback(
         count: 1,
         max_active_emissions: 1000,
         emit_frequency: 0.04,
-        lifespan: 0.14,
-        lifespan_unmodified: 0.14,
         lifespan_modifier: 1.0,
         trail_decay_modifier: 1.0,
         texture: Some("/resources/art/fx/texture/glow/bw_flare_gray.dds".to_string()),
@@ -1712,18 +1707,12 @@ pub fn resolve_projectile_fallback(
         folder: String::new(),
         trajectory: [0.0; 3],
         motion: None,
-        buoyancy: 0.0,
-        drag: 0.0,
         attractor_position: [0.0; 3],
-        attractor_strength: 0.0,
         collide_with_attractor: false,
         texture2_anim_blend: false,
         emit_at_death_tree: None,
         do_child_emitter: false,
         shape: EmitterShape::Point,
-        emitter_radius: [0.0; 3],
-        shell_thickness: 1.0,
-        spray_angle: 30.0,
         link_to_camera: false,
         align_to_normal: false,
         run_up: false,
@@ -1732,8 +1721,6 @@ pub fn resolve_projectile_fallback(
         scale_each_update: true,
         scale_clamp_distance: 0.0,
         use_lighting: false,
-        light_multiplier: 1.0,
-        normal_curvature: 0.0,
         fog_enabled: true,
         sort: true,
         blur_factor: 0.0,
@@ -1742,22 +1729,15 @@ pub fn resolve_projectile_fallback(
         texture2_atlassed: false,
         texture_number: 0,
         start_frame: 0.0,
-        random_start_frame: false,
-        u_pivot_offset: 0.0,
-        v_pivot_offset: 0.0,
         hide_on_stop: false,
         animated_tint: None,
         do_trail: false,
         do_secondary_trail: false,
         trail_texture: None,
         weapon_color_trail_textures: Vec::new(),
-        trail_decay: 0.2,
-        trail_add_rate: 0.0,
         draw_order: 0,
         depth_bias: 1.0,
         back_face: true,
-        alpha_falloff: 0.0,
-        far_alpha_falloff: 0.0,
         transformer: None,
     });
     out
@@ -1770,9 +1750,10 @@ pub fn resolve(install: &tor_vfs::Install, fx_name: &str, on_hit: bool) -> Optio
 
 /// As [`resolve`], with the dynamic data the effect is played with. `@`
 /// bindings are written into the fields their nodes name before the file is
-/// read, and the other pairs become the effect's condition values. Effects
-/// that this one spawns are resolved without the data. (Inferred: the client
-/// path that passes dynamic data to spawned effects has not been read.)
+/// read, and the other pairs become the effect's condition values. Nested
+/// effects spawned by `EmitFXSpec` start with empty dynamic data (without
+/// inheriting parent `@` bindings or condition values), while inheriting the
+/// parent effect's hue when [`ResolvedFx::apply_hue`] is called.
 pub fn resolve_with_params(
     install: &tor_vfs::Install,
     fx_name: &str,
@@ -2263,55 +2244,6 @@ where
     out
 }
 
-fn parse_radius_vec(spec: &FxSpec, shape: EmitterShape) -> [f32; 3] {
-    if let Some(s) = prop(spec, ".EmitterRadius") {
-        if let Some(v) = fxspec::parse_vec3(s) {
-            return v;
-        }
-        if let Some(r) = fxspec::parse_range(s) {
-            let v = r.midpoint().abs();
-            return [v, v, v];
-        }
-    }
-    if let Some(s) = prop(spec, ".CapsuleRadius")
-        && let Some(r) = fxspec::parse_range(s)
-    {
-        let rad = r.midpoint().abs();
-        let h = prop(spec, ".Height")
-            .and_then(fxspec::parse_range)
-            .map(|hr| hr.midpoint().abs())
-            .unwrap_or(rad);
-        let pz = prop(spec, ".PosZRadius")
-            .and_then(fxspec::parse_range)
-            .map(|pr| pr.midpoint().abs())
-            .unwrap_or(0.0);
-        let nz = prop(spec, ".NegZRadius")
-            .and_then(fxspec::parse_range)
-            .map(|nr| nr.midpoint().abs())
-            .unwrap_or(0.0);
-        let dome = prop(spec, ".DomeAmount")
-            .and_then(fxspec::parse_range)
-            .map(|dr| dr.midpoint().max(0.0))
-            .unwrap_or(0.0);
-        let z_rad = pz.max(nz).max(rad);
-        return [rad, h + dome * rad, z_rad];
-    }
-    if let Some(v) = prop(spec, ".EllipsoidRadii").and_then(fxspec::parse_vec3) {
-        return v;
-    }
-    if let Some(v) = prop(spec, ".BoxSize").and_then(fxspec::parse_vec3) {
-        return v;
-    }
-    if let Some(r) = prop(spec, ".Height").and_then(fxspec::parse_range) {
-        let h = r.midpoint().abs();
-        return [0.0, h, 0.0];
-    }
-    match shape {
-        EmitterShape::Box | EmitterShape::Ellipsoid => [1.0, 1.0, 1.0],
-        _ => [0.0; 3],
-    }
-}
-
 /// One particle file and the file its `EmitSpec` names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleTree {
@@ -2667,7 +2599,10 @@ where
             if let Some(sub) = t.spec.emit_fx_spec.as_deref()
                 && t.spec.particle_type == fmt_swtor::fxparticle::ParticleType::FxSpec
             {
-                particle_fx = resolve_recursive(sub, attach_target, depth + 1, &[], read_file).map(std::sync::Arc::new);
+                // `EmitFXSpec` starts a fresh child request with empty dynamic data;
+                // parent hue is forwarded later via `ResolvedFx::apply_hue`.
+                particle_fx = resolve_recursive(sub, attach_target, depth + 1, &[], read_file)
+                    .map(std::sync::Arc::new);
             }
             if let Some(g) = t.spec.granny_file.as_deref()
                 && t.spec.particle_type == fmt_swtor::fxparticle::ParticleType::Granny
@@ -2702,11 +2637,6 @@ where
             .and_then(fxspec::parse_range)
             .map(|r| r.midpoint().max(0.0))
             .unwrap_or(-1.0);
-        let lifespan_range_raw = prop(particle, ".LifeSpan")
-            .and_then(fxspec::parse_range)
-            .map(|r| r.map(|v| v.max(0.0)))
-            .unwrap_or(Range::fixed(0.0));
-        let lifespan = lifespan_range_raw.midpoint();
 
         let specify_weapon_tex = prop(particle, ".SpecifyTexturePerWeaponColor")
             .or_else(|| prop(&emitter_prt, ".SpecifyTexturePerWeaponColor"))
@@ -2843,21 +2773,6 @@ where
         let motion = prop(particle, ".Motion").and_then(|s| {
             fxspec::parse_vec3_curve(s).or_else(|| fxspec::parse_vec3(s).map(Curve::constant))
         });
-        // Buoyancy neutral is 1.0: vertical accel is (1.0 - buoyancy(age, lifespan)) * (-5.0 m/s²).
-        let buoyancy_curve = prop(particle, ".Buoyancy")
-            .and_then(|s| {
-                fxspec::parse_scalar_curve(s)
-                    .or_else(|| fxspec::parse_range(s).map(|r| Curve::constant(r.midpoint())))
-            })
-            .unwrap_or_else(|| Curve::constant(1.0));
-        let buoyancy = ((buoyancy_curve.sample(0.0) - 1.0) * 5.0).clamp(-30.0, 30.0);
-        let drag_curve = prop(particle, ".Drag")
-            .and_then(|s| {
-                fxspec::parse_scalar_curve(s)
-                    .or_else(|| fxspec::parse_range(s).map(|r| Curve::constant(r.midpoint())))
-            })
-            .unwrap_or_else(|| Curve::constant(0.0));
-        let drag = drag_curve.sample(0.0).clamp(0.0, 1.0);
         let texture2_anim_blend =
             prop(particle, ".Texture2AnimBlend").is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let attractor_position = prop(&emitter_prt, ".AttractorPosition")
@@ -2865,11 +2780,6 @@ where
             .and_then(fxspec::parse_vec3)
             .map(|v| mul_scale3(v, FX_TO_METRES))
             .unwrap_or([0.0; 3]);
-        let attractor_strength = prop(&emitter_prt, ".AttractorStrength")
-            .or_else(|| prop(particle, ".AttractorStrength"))
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(-20.0, 20.0))
-            .unwrap_or(0.0);
         let collide_with_attractor = prop(particle, ".CollideWithAttractor")
             .or_else(|| prop(&emitter_prt, ".CollideWithAttractor"))
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
@@ -2880,16 +2790,6 @@ where
             .or_else(|| prop(particle, ".DoChildEmitter"))
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let shape = parse_emitter_shape(prop(&emitter_prt, ".EmitterShape"));
-        let raw_radius = parse_radius_vec(&emitter_prt, shape);
-        let emitter_radius = [
-            (raw_radius[0] * FX_TO_METRES).clamp(0.0, 12.0),
-            (raw_radius[1] * FX_TO_METRES).clamp(0.0, 12.0),
-            (raw_radius[2] * FX_TO_METRES).clamp(0.0, 12.0),
-        ];
-        let shell_thickness = prop(&emitter_prt, ".ShellThickness")
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(0.0, 1.0))
-            .unwrap_or(1.0);
         let link_to_camera = prop(&emitter_prt, ".LinkToCamera")
             .or_else(|| prop(particle, ".LinkToCamera"))
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
@@ -2924,19 +2824,6 @@ where
         let alpha_ref_uses_emitter_lifespan = prop(particle, ".AlphaRefUsesEmitterLifeSpan")
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let reflect = prop(particle, ".Reflect").is_some_and(|s| s.eq_ignore_ascii_case("true"));
-        let spray_angle = prop(&emitter_prt, ".SprayAngle")
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(5.0, 180.0))
-            .unwrap_or(30.0);
-
-        let light_multiplier = prop(particle, ".LightMultiplier")
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(0.1, 20.0))
-            .unwrap_or(1.0);
-        let normal_curvature = prop(particle, ".NormalCurvature")
-            .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint().clamp(0.0, 4.0))
-            .unwrap_or(0.0);
         let texture2_atlassed =
             prop(particle, ".Texture2Atlassed").is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let mut weapon_color_texture_nums = Vec::new();
@@ -2956,24 +2843,12 @@ where
         let texture_number = prop(particle, ".TextureNumber")
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
-        let raw_start_frame = prop(particle, ".StartFrame")
+        let start_frame = prop(particle, ".StartFrame")
             .and_then(fxspec::parse_range)
-            .map(|r| r.midpoint())
+            .map(|r| r.midpoint().max(0.0))
             .unwrap_or(0.0);
-        let random_start_frame = raw_start_frame < 0.0;
-        let start_frame = raw_start_frame.max(0.0);
-        let u_pivot_curve = prop(particle, ".UPivotOffset")
-            .and_then(fxspec::parse_scalar_curve)
-            .unwrap_or_else(|| Curve::constant(0.0));
-        let v_pivot_curve = prop(particle, ".VPivotOffset")
-            .and_then(fxspec::parse_scalar_curve)
-            .unwrap_or_else(|| Curve::constant(0.0));
-        let u_pivot_offset = u_pivot_curve.sample(0.0).clamp(-1.0, 1.0);
-        let v_pivot_offset = v_pivot_curve.sample(0.0).clamp(-1.0, 1.0);
 
         let lifespan_modifier = e.lifespan_modifier;
-        let lifespan_unmodified = lifespan;
-        let lifespan = (lifespan * e.lifespan_modifier).max(0.0);
 
         let do_trail = prop(particle, ".DoTrail").is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let do_secondary_trail = do_trail
@@ -3000,34 +2875,12 @@ where
                 }
             }
         }
-        let trail_len_mod = prop(particle, ".TrailLengthModifier")
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|&v| v > 0.0)
-            .unwrap_or(1.0);
-        let trail_decay = prop(particle, ".TrailDecay")
-            .and_then(|s| s.parse::<f32>().ok())
-            .map(|v| (v * e.trail_decay_modifier * trail_len_mod).clamp(0.05, 1.5))
-            .unwrap_or(0.25);
-        let trail_add_rate = prop(particle, ".TrailAddRate")
-            .and_then(|s| s.parse::<f32>().ok())
-            .map(|v| v.clamp(0.0, 0.25))
-            .unwrap_or(0.0);
         // In `TrailNode`, TrailColor1/2 are the head colors and TrailColor3/4 are the tail colors.
         let depth_bias = prop(particle, ".DepthBias")
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0);
         let back_face =
             prop(particle, ".BackFace").is_none_or(|s| !s.eq_ignore_ascii_case("false"));
-        let alpha_falloff = prop(particle, ".AlphaFalloff")
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|v| *v > 0.0)
-            .map(|v| (v * FX_TO_METRES).clamp(0.0, 100.0))
-            .unwrap_or(0.0);
-        let far_alpha_falloff = prop(particle, ".FarAlphaFalloff")
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|v| *v > 0.0)
-            .map(|v| (v * FX_TO_METRES).clamp(0.0, 1000.0))
-            .unwrap_or(0.0);
 
         let transformer = find_transformer(&e.name, &e.attach_to, &anchors, &transformers_by_asset);
 
@@ -3078,8 +2931,6 @@ where
             count,
             max_active_emissions,
             emit_frequency,
-            lifespan,
-            lifespan_unmodified,
             lifespan_modifier,
             trail_decay_modifier: e.trail_decay_modifier,
             texture,
@@ -3105,18 +2956,12 @@ where
             folder,
             trajectory,
             motion,
-            buoyancy,
-            drag,
             attractor_position,
-            attractor_strength,
             collide_with_attractor,
             texture2_anim_blend,
             emit_at_death_tree,
             do_child_emitter,
             shape,
-            emitter_radius,
-            shell_thickness,
-            spray_angle,
             link_to_camera,
             align_to_normal,
             run_up,
@@ -3125,8 +2970,6 @@ where
             scale_each_update,
             scale_clamp_distance,
             use_lighting,
-            light_multiplier,
-            normal_curvature,
             fog_enabled,
             sort: sort || e.slow_z_sort || e.is_sortable,
             blur_factor,
@@ -3135,22 +2978,15 @@ where
             texture2_atlassed,
             texture_number,
             start_frame,
-            random_start_frame,
-            u_pivot_offset,
-            v_pivot_offset,
             hide_on_stop: e.hide_on_stop,
             animated_tint,
             do_trail,
             do_secondary_trail,
             trail_texture,
             weapon_color_trail_textures,
-            trail_decay,
-            trail_add_rate,
             draw_order: e.draw_order,
             depth_bias,
             back_face,
-            alpha_falloff,
-            far_alpha_falloff,
             transformer,
         });
     }
@@ -3323,8 +3159,8 @@ where
             use_external_hue: p.use_external_hue,
             fresnel_edge: p.fresnel_edge.clone(),
             fresnel_facing: p.fresnel_facing.clone(),
-            falloff_angle_start: p.falloff_angle_start,
-            falloff_angle_stop: p.falloff_angle_stop,
+            falloff_angle_start: p.falloff_angle_start.clone(),
+            falloff_angle_stop: p.falloff_angle_stop.clone(),
             project_on_models_in_fx_only: p.project_on_models_in_fx_only,
             project_on_characters: p.project_on_characters,
             project_on_objects: p.project_on_objects,
@@ -3373,6 +3209,8 @@ where
             how_to_stop: p.how_to_stop.clone(),
             u_scroll: p.u_scroll_rate,
             v_scroll: p.v_scroll_rate,
+            // Defensive UV tile floor: authored tile rates <= 0 (e.g. -1.0 in live specs)
+            // would invert or collapse projected UVs in the decal shader.
             u_tile: p.u_tile_rate.max(0.01),
             v_tile: p.v_tile_rate.max(0.01),
             project_on_world: !p.project_on_models_in_fx_only
@@ -3410,8 +3248,8 @@ where
                     use_external_hue: l1.use_external_hue,
                     fresnel_edge: l1.fresnel_edge.clone(),
                     fresnel_facing: l1.fresnel_facing.clone(),
-                    falloff_angle_start: l1.falloff_angle_start,
-                    falloff_angle_stop: l1.falloff_angle_stop,
+                    falloff_angle_start: l1.falloff_angle_start.clone(),
+                    falloff_angle_stop: l1.falloff_angle_stop.clone(),
                     animated_position: l1.animated_position.as_ref().map(|c| Curve {
                         keys: c
                             .keys
@@ -3445,6 +3283,7 @@ where
                     },
                     u_scroll: l1.u_scroll_rate,
                     v_scroll: l1.v_scroll_rate,
+                    // Defensive UV tile floor matching layer 0.
                     u_tile: l1.u_tile_rate.max(0.01),
                     v_tile: l1.v_tile_rate.max(0.01),
                 }
@@ -3731,7 +3570,7 @@ where
             },
             stop_fx_name: s.stop_fx_name.clone(),
             stop_delay: s.stop_delay.max(0.0),
-            volume: s.volume.clamp(0.0, 20.0),
+            volume: s.volume.max(0.0),
             is_3d: s.is_3d,
             sound_size: s.sound_size.clone(),
             listener: s.listener.clone(),
@@ -3748,7 +3587,7 @@ where
             min_distance: s.min_distance.max(0.0) * FX_TO_METRES,
             max_distance: s.max_distance.max(0.0) * FX_TO_METRES,
             cutoff_distance: s.cutoff_distance.max(0.0) * FX_TO_METRES,
-            volume_outside_cones: s.volume_outside_cones.clamp(0.0, 2.0),
+            volume_outside_cones: s.volume_outside_cones.max(0.0),
         });
     }
 
@@ -3856,15 +3695,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(fx.emitters.len(), 2);
-        assert!((fx.emitters[0].lifespan - 0.07).abs() < 1e-4);
-        // The gated emitter lists the key, so its lifespan is rebuilt from the
-        // file's own value. The plain emitter keeps 0.07.
+        assert!((fx.emitters[0].lifespan_modifier - 1.0).abs() < 1e-4);
+        // The gated emitter lists the key, so its lifespan modifier updates;
+        // the plain emitter keeps 1.0.
         assert_eq!(
             fx.apply_runtime_binding("@ParticleLifeSpanModifier", "2"),
             1
         );
-        assert!((fx.emitters[0].lifespan - 0.14).abs() < 1e-4);
-        assert!((fx.emitters[1].lifespan - 0.07).abs() < 1e-4);
+        assert!((fx.emitters[0].lifespan_modifier - 2.0).abs() < 1e-4);
+        assert!((fx.emitters[1].lifespan_modifier - 1.0).abs() < 1e-4);
 
         // The transformer table is carried by the top-level transformer and by
         // the copy the emitter attaches.
@@ -4032,8 +3871,9 @@ mod tests {
         assert_eq!(e.draw_order, 3);
         assert!(!e.back_face);
         assert!((e.depth_bias - 2.0).abs() < 1e-5);
-        assert!((e.alpha_falloff - 5.0).abs() < 1e-4);
-        assert!((e.far_alpha_falloff - 40.0).abs() < 1e-4);
+        let leaf = e.leaf_particle_spec().expect("leaf ParticleSpec");
+        assert!((leaf.alpha_falloff - 0.5).abs() < 1e-4);
+        assert!((leaf.far_alpha_falloff - 4.0).abs() < 1e-4);
         // `_fxUseHue=true` sets `emitter_use_hue` separately from `.UseParticleHueing`.
         assert!(e.emitter_use_hue);
         assert!(!e.use_particle_hueing);
@@ -4117,9 +3957,10 @@ mod tests {
                         abl_sounds += resolved.sounds.len();
                         for e in &resolved.emitters {
                             assert!(e.scale.iter().all(|v| v.is_finite()));
-                            assert!(e.lifespan.is_finite() && e.lifespan >= 0.0);
-                            let s0 = e.size.sample(0.0);
-                            assert!(s0.is_finite(), "non-finite size on {abl_name}:{}", cmd.fx);
+                            assert!(e.lifespan_modifier.is_finite() && e.lifespan_modifier >= 0.0);
+                            if let Some(leaf) = e.leaf_particle_spec() {
+                                assert!(leaf.depth_bias.is_finite());
+                            }
                         }
                         for z in &resolved.lightning {
                             assert!(z.spec.min_width.is_finite() && z.spec.max_width.is_finite());
@@ -4400,19 +4241,29 @@ mod tests {
         })
         .expect("m2 parity resolves");
 
-        // Emitters: unclamped lifespans, EmitAtDeath tree, DoChildEmitter, single-axis scale rule, grid 1x1, separated hueing.
+        // Emitters: unclamped lifespans in ParticleSpec, EmitAtDeath tree, DoChildEmitter, separated hueing.
         let e0 = &fx.emitters[0];
-        assert_eq!(e0.lifespan, 0.0);
-        assert!(e0.do_child_emitter);
+        let leaf0 = e0.leaf_particle_spec().expect("e0 leaf ParticleSpec");
+        let mut seed = 1u32;
+        assert_eq!(
+            leaf0.life_span.as_ref().map(|p| p.get(0.0, &mut seed, 0.0)),
+            Some(0.0)
+        );
+        assert!(e0.tree.as_ref().unwrap().spec.do_child_emitter);
         assert_eq!(e0.how_to_stop, "HIDE");
         assert!(e0.emit_at_death_tree.is_some());
-        assert!(!e0.emitter_use_hue && e0.use_particle_hueing);
-        assert!(e0.hue_ramp.is_some());
+        assert!(!e0.emitter_use_hue && leaf0.use_particle_hueing);
+        assert!(leaf0.particle_hue_colors.is_some());
 
         let e1 = &mut fx.emitters[1];
-        assert!((e1.lifespan - 20.0).abs() < 1e-5);
+        let leaf1_life = e1
+            .leaf_particle_spec()
+            .and_then(|s| s.life_span.as_ref())
+            .map(|p| p.get(0.0, &mut seed, 0.0))
+            .unwrap_or(0.0);
+        assert!((leaf1_life - 20.0).abs() < 1e-5);
         e1.set_lifespan_modifier(2.0);
-        assert!((e1.lifespan - 40.0).abs() < 1e-5);
+        assert!((e1.lifespan_modifier - 2.0).abs() < 1e-5);
 
         // Models: infinite duration, fade_out_on_fx_stop, ambient_type gating.
         assert!(fx.models[0].duration.is_infinite());
@@ -4463,5 +4314,102 @@ mod tests {
             Some("purple"),
         );
         assert!(fx.condition_values.iter().any(|(k, v)| k == "WEAPONCOLOR" && v == "PURPLE"));
+    }
+
+    #[test]
+    fn emit_fx_spec_inherits_hue_but_isolates_params_and_projectile_fallback_unclamped() {
+        let parent_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+            <f name='_fxEmitterList'>
+                <e>
+                    <f name='_fxName'>e_sub</f>
+                    <f name='_fxResourceName'>\art\fx\particles\parent_e.prt</f>
+                </e>
+            </f>
+            <f name='_fxProjectorList'>
+                <e>
+                    <f name='_fxName'>p_angles</f>
+                    <f name='_fxProjectionTexture'>\art\fx\texture\decal.dds</f>
+                    <f name='_fxFalloffAngleStart'>[.0:90.0:L][1.0:20.0:L]O;1.5</f>
+                    <f name='_fxProjectionTexture_layer1'>\art\fx\texture\decal1.dds</f>
+                    <f name='_fxFalloffAngleStart_layer1'>[.0:.0:L][1.0:50.0:L]O;1.0</f>
+                    <f name='_fxFalloffAngleStop_layer1'>70</f>
+                </e>
+            </f>
+        </node></marshalData></nodeWClasses>"#;
+        let child_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+            <f name='_fxEmitterList'>
+                <e>
+                    <f name='_fxName'>c_emit</f>
+                    <f name='_fxResourceName'>\art\fx\particles\child_e.prt</f>
+                    <f name='_fxUseHue'>true</f>
+                    <f name='_fxCheckDynData'>true</f>
+                    <f name='_fxStartIF'><k>POWER</k><e>3</e><k>@fxStartDelay</k><e>_fxStartDelay</e></f>
+                </e>
+            </f>
+        </node></marshalData></nodeWClasses>"#;
+        let parent_e = b"!\n! Particle Specification\n[SETTINGS]\n.ParticleType=BASIC_EMITTER\n.EmitSpec=\\art\\fx\\particles\\parent_p.prt\n";
+        let parent_p = b"!\n! Particle Specification\n[SETTINGS]\n.ParticleType=FXSPEC\n.EmitFXSpec=abilities\\test\\child_fx.fxspec\n";
+        let child_e = b"!\n! Particle Specification\n[SETTINGS]\n.ParticleType=BASIC_EMITTER\n.EmitSpec=\\art\\fx\\particles\\child_p.prt\n";
+        let child_p = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=1.0\n";
+
+        let params = vec![
+            ("POWER".to_string(), "3".to_string()),
+            ("@fxStartDelay".to_string(), "0:00:00.750".to_string()),
+        ];
+        let mut fx = resolve_with_default_params(
+            "abilities/test/parent_fx",
+            AttachTarget::Caster,
+            &params,
+            |path| match path {
+                "/resources/art/fx/fxspec/abilities/test/parent_fx.fxspec" => {
+                    Some(parent_xml.to_vec())
+                }
+                "/resources/art/fx/fxspec/abilities/test/child_fx.fxspec" => {
+                    Some(child_xml.to_vec())
+                }
+                "/resources/art/fx/particles/parent_e.prt" => Some(parent_e.to_vec()),
+                "/resources/art/fx/particles/parent_p.prt" => Some(parent_p.to_vec()),
+                "/resources/art/fx/particles/child_e.prt" => Some(child_e.to_vec()),
+                "/resources/art/fx/particles/child_p.prt" => Some(child_p.to_vec()),
+                _ => None,
+            },
+        )
+        .expect("parent resolves");
+
+        let hue_curve = fxspec::parse_color_curve(
+            "[0.0:#0.1,0.2,0.8,1.0:L][1.0:#1.0,1.0,1.0,1.0:L]O",
+        )
+        .unwrap();
+        fx.apply_hue(&hue_curve);
+
+        // Parent receives params, while EmitFXSpec child stays isolated on params
+        // but inherits parent hue.
+        assert_eq!(fx.condition_values, vec![("POWER".into(), "3".into())]);
+        let sub = fx.emitters[0].particle_fx.as_ref().expect("particle_fx");
+        assert!(sub.condition_values.is_empty());
+        assert_eq!(sub.emitters[0].start_delay, 0.0);
+        assert!(sub.emitters[0].hue_ramp.is_some());
+
+        // Projector angle curves default to 180 when absent and sample curves when present.
+        let p = &fx.projectors[0];
+        assert!((p.falloff_angle_start.sample_at(0.0, 1.5) - 90.0).abs() < 1e-5);
+        assert!((p.falloff_angle_start.sample_at(1.5, 1.5) - 20.0).abs() < 1e-5);
+        assert!((p.falloff_angle_stop.sample(0.0) - 180.0).abs() < 1e-5);
+        let l1 = p.layer1.as_ref().unwrap();
+        assert!((l1.falloff_angle_start.sample_at(0.0, 1.0) - 0.0).abs() < 1e-5);
+        assert!((l1.falloff_angle_start.sample_at(1.0, 1.0) - 50.0).abs() < 1e-5);
+        assert!((l1.falloff_angle_stop.sample(0.0) - 70.0).abs() < 1e-5);
+
+        // Projectile fallback keeps unclamped speeds and arc sizes while guarding zero speed.
+        let fast = resolve_projectile_fallback("bolt", "fx_muzzle", "vfx_aim01", 8.0, 0.6);
+        assert!((fast.dummies[0].speed - 80.0).abs() < 1e-5);
+        assert!((fast.arcs[0].arc_size - 6.0).abs() < 1e-5);
+        assert!((fast.arcs[0].duration - 0.15).abs() < 1e-5);
+        assert_eq!(fast.master_timeout, 0.0);
+
+        let slow = resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 0.5, 0.01);
+        assert!((slow.dummies[0].speed - 5.0).abs() < 1e-5);
+        let zero = resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 0.0, 0.1);
+        assert!((zero.dummies[0].speed - 10.0).abs() < 1e-5);
     }
 }
