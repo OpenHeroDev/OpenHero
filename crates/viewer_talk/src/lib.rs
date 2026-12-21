@@ -75,6 +75,9 @@ pub struct CutscenePreloadState {
     last_node: Option<i64>,
     pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
     pending_assets: Option<bevy::tasks::Task<PreloadedAssets>>,
+    companion_exclusions: Option<std::collections::HashSet<u64>>,
+    companion_entities: [Option<Entity>; 4],
+    companion_fqns: [Option<String>; 4],
 }
 
 impl CutscenePreloadState {
@@ -83,6 +86,8 @@ impl CutscenePreloadState {
         self.last_node = None;
         self.pending_director = None;
         self.pending_assets = None;
+        self.companion_entities = [None; 4];
+        self.companion_fqns = Default::default();
     }
 }
 
@@ -1243,6 +1248,58 @@ pub fn film(
                 }
             }
             let fallback_pos = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+            // Resolve companion slots `CC 1`..`CC 4` from the player's roster,
+            // respecting `ExcludeFromCinematics` so ship droids stay out.
+            let preload_state = &mut *preload;
+            let exclusions = preload_state.companion_exclusions.get_or_insert_with(|| {
+                swtor_world::cutscene::companion_cinematic_exclusions(&area.install, &b.catalog)
+            });
+            for slot in 1..=4u8 {
+                let idx = usize::from(slot - 1);
+                let Some(spec_id) = swtor_world::cutscene::resolve_companion_slot(
+                    slot,
+                    g.world.companions(),
+                    exclusions,
+                ) else {
+                    continue;
+                };
+                let Some(fqn) = b.catalog.name_by_id(&area.install, spec_id) else {
+                    continue;
+                };
+                preload_state.companion_fqns[idx] = Some(fqn.clone());
+                let short = norm(fqn.rsplit('.').next().unwrap_or(&fqn));
+                let existing = actors
+                    .iter()
+                    .find(|(_, body, _, _, _)| {
+                        body.spawner
+                            .as_deref()
+                            .is_some_and(|s| norm(s) == short)
+                    })
+                    .map(|(e, _, _, _, _)| e);
+                if let Some(ent) = existing {
+                    preload_state.companion_entities[idx] = Some(ent);
+                } else if let Some(ent) = viewer_bodies::dress_cutscene_actor(
+                    &mut commands,
+                    g,
+                    &area.install,
+                    &b.catalog,
+                    &mut b.sets,
+                    &mut b.clip_names,
+                    &mut b.library,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &fqn,
+                    fallback_pos,
+                ) {
+                    // Stay hidden until `PlaceActor` puts the companion on its
+                    // stage mark (`CC1`..`CC4`), so scenes without companion
+                    // marks do not show an unplaced companion at the player.
+                    commands.entity(ent).insert(Visibility::Hidden);
+                    cutscene.spawned_cast.push((fqn, ent));
+                    preload_state.companion_entities[idx] = Some(ent);
+                }
+            }
             // A holocom caller is projected in front of the player, facing
             // them (the pose the call's cameras frame below).
             let caller_yaw = -g.facing + std::f32::consts::PI;
@@ -1275,6 +1332,8 @@ pub fn film(
                     body.spawner
                         .as_deref()
                         .is_some_and(|s| norm(s) == short || norm(s).contains(&short))
+                }) || preload.companion_fqns.iter().flatten().any(|c| {
+                    norm(c.rsplit('.').next().unwrap_or(c)) == short
                 }) || g
                     .npcs
                     .iter()
@@ -1511,6 +1570,7 @@ pub fn film(
             println!("{msg}");
             g.log.push(msg);
             let mut director = director;
+            director.set_companion_fqns(preload.companion_fqns.clone());
             // An answered holocom call plays on the player's personal holocom
             // stage, the one SWTOR's holocom stage table names for their body
             // type: they hold the holocom on its `PC1` and the caller is
@@ -1642,6 +1702,7 @@ pub fn film(
                     );
                 }
                 let mut director = done.director;
+                director.set_companion_fqns(preload.companion_fqns.clone());
                 let primary_npc = cutscene.primary_npc;
                 let msg = format!(
                     "cutscene {}: {} stage(s) ready, primary NPC {}",
@@ -2099,10 +2160,10 @@ pub fn film(
                 })
                 .map(|(e, _, _, _, _)| e),
             swtor_world::cutscene::ActorTarget::PrimaryNpc => primary,
-            // A group or companion member the area does not place; there is
-            // nothing to move yet.
-            swtor_world::cutscene::ActorTarget::Party(_)
-            | swtor_world::cutscene::ActorTarget::Companion(_) => None,
+            swtor_world::cutscene::ActorTarget::Companion(slot) => slot
+                .checked_sub(1)
+                .and_then(|idx| preload.companion_entities.get(idx as usize).copied().flatten()),
+            swtor_world::cutscene::ActorTarget::Party(_) => None,
             swtor_world::cutscene::ActorTarget::CastNpc(fqn) => {
                 let norm = |s: &str| -> String {
                     s.chars()
@@ -2167,6 +2228,7 @@ pub fn film(
     if let Some(area) = area.as_deref() {
         let mut cast: Vec<Entity> = cutscene.saved_npcs.keys().copied().collect();
         cast.extend(cutscene.primary_npc);
+        cast.extend(preload.companion_entities.iter().flatten().copied());
         cast.extend(
             actors
                 .iter()
@@ -3341,6 +3403,20 @@ mod tests {
         };
         start_late(&mut back, 5.0);
         assert_eq!(back.start, 0.0, "backwards stops at the clip's start");
+    }
+
+    #[test]
+    fn companion_speaker_and_voice_entries_use_conversation_bank_path() {
+        let conv = "cnv.location.player_ships.republic.jedi_knight.ship_droid_intro";
+        let node_id = 12;
+        let entries = fmt_swtor::cnv::voice_entries(conv, node_id, "jedi_knight", false);
+        assert!(entries.iter().any(|e| {
+            e == "cnv_location_player_ships_republic_jedi_knight_ship_droid_intro_12_m.wem"
+        }));
+        assert_eq!(
+            fmt_swtor::cnv::voice_bank_path("en-us", conv),
+            "/resources/en-us/bnk2/cnv/location/player_ships/republic/jedi_knight/ship_droid_intro.acb"
+        );
     }
 }
 

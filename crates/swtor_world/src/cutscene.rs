@@ -785,8 +785,84 @@ pub enum ActorTarget {
     /// Another member of the player's group (`PLAYER 2` to `PLAYER 4`), which
     /// the viewer does not draw yet.
     Party(u8),
-    /// A companion slot (`CC 1` to `CC 4`), which the viewer does not draw yet.
+    /// A companion slot (`CC 1` to `CC 4`), resolved to the active companion
+    /// or the nth unlocked non-excluded companion.
     Companion(u8),
+}
+
+const INFO_ROWS_FIELD: u64 = 0x4000_000a_4e63_e822;
+const EXCLUDE_FROM_CINEMATICS_FIELD: u64 = 0x4000_0042_a56b_f083;
+
+/// Reads `ExcludeFromCinematics` flags from `chrCompanionInfo_Prototype`
+/// fields, returning the set of companion spec IDs that stay out of cutscenes.
+pub fn companion_cinematic_exclusions_from_fields(
+    fields: &fmt_swtor::gom::fields::Fields,
+) -> std::collections::HashSet<u64> {
+    use fmt_swtor::gom::fields::Value;
+    let mut excluded = std::collections::HashSet::new();
+    let Some(Value::Map(rows)) = fields
+        .fields
+        .iter()
+        .find(|f| f.id == INFO_ROWS_FIELD)
+        .map(|f| &f.value)
+    else {
+        return excluded;
+    };
+    for (key, value) in rows {
+        let Value::Ref(spec_id) = key else { continue };
+        let Value::Object(row) = value else { continue };
+        if row.iter().any(|f| {
+            f.id == EXCLUDE_FROM_CINEMATICS_FIELD && matches!(f.value, Value::Bool(true))
+        }) {
+            excluded.insert(*spec_id);
+        }
+    }
+    excluded
+}
+
+/// Loads `ExcludeFromCinematics` companion spec IDs from the install's
+/// `chrCompanionInfo_Prototype`.
+pub fn companion_cinematic_exclusions(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+) -> std::collections::HashSet<u64> {
+    catalog
+        .fields_by_name(install, crate::companions::INFO_TABLE)
+        .map(|fields| companion_cinematic_exclusions_from_fields(&fields))
+        .unwrap_or_default()
+}
+
+/// Resolves `ActorTarget::Companion(slot)` (`1..=4`) to a companion `spec_id`.
+///
+/// Slot 1 maps to the currently summoned companion when one is unlocked and
+/// not excluded by `ExcludeFromCinematics`. Otherwise, and for slots `2..=4`,
+/// slots are filled in deterministic roster order from the remaining unlocked,
+/// non-excluded companions. Returns `None` when `slot == 0` or fewer than
+/// `slot` eligible companions are unlocked.
+pub fn resolve_companion_slot(
+    slot: u8,
+    roster: &sim::companions::CompanionRoster,
+    excluded_from_cinematics: &std::collections::HashSet<u64>,
+) -> Option<u64> {
+    if slot == 0 {
+        return None;
+    }
+    let active = roster
+        .summoned_id()
+        .filter(|id| !excluded_from_cinematics.contains(id));
+    let mut ordered = Vec::new();
+    if let Some(id) = active {
+        ordered.push(id);
+    }
+    for c in roster.iter() {
+        if c.unlocked
+            && !excluded_from_cinematics.contains(&c.spec_id)
+            && Some(c.spec_id) != active
+        {
+            ordered.push(c.spec_id);
+        }
+    }
+    ordered.get(usize::from(slot - 1)).copied()
 }
 
 /// Where a cutscene actor should turn its head and neck.
@@ -1226,6 +1302,12 @@ pub struct Director {
     /// Where each cast NPC other than the primary was last stood, so a shot
     /// of its line frames it.
     pub cast_poses: HashMap<String, ActorPose>,
+    /// Where each companion slot (`1..=4`) was last stood, so a shot of its
+    /// line frames it.
+    pub companion_poses: HashMap<u8, ActorPose>,
+    /// Optional NPC record FQNs mapped to companion slots `CC 1..=4`, so a
+    /// companion speaker line resolves to its slot when not the primary NPC.
+    pub companion_fqns: [Option<String>; 4],
     /// Cast placeables (`plc.…`) already stood at their stage's origin.
     pub props_placed: std::collections::HashSet<String>,
     /// Cast placeables a state change already went to.
@@ -1398,11 +1480,22 @@ impl Director {
         let is_primary = self.primary_npc_fqn.as_deref().is_some_and(|primary| {
             name.eq_ignore_ascii_case(primary) || last(name).eq_ignore_ascii_case(&last(primary))
         });
-        Some(if is_primary {
-            ActorTarget::PrimaryNpc
-        } else {
-            ActorTarget::CastNpc(name.clone())
-        })
+        if is_primary {
+            return Some(ActorTarget::PrimaryNpc);
+        }
+        if let Some(slot) = self.companion_fqns.iter().position(|fqn| {
+            fqn.as_deref().is_some_and(|c| {
+                name.eq_ignore_ascii_case(c) || last(name).eq_ignore_ascii_case(&last(c))
+            })
+        }) {
+            return Some(ActorTarget::Companion((slot + 1) as u8));
+        }
+        Some(ActorTarget::CastNpc(name.clone()))
+    }
+
+    /// Records the NPC record FQNs assigned to companion slots `CC 1..=4`.
+    pub fn set_companion_fqns(&mut self, fqns: [Option<String>; 4]) {
+        self.companion_fqns = fqns;
     }
 
     /// Where an NPC actor stands, as far as the scene has placed it.
@@ -1411,6 +1504,11 @@ impl Director {
             Some(ActorTarget::CastNpc(name)) => {
                 self.cast_poses.get(name).copied().unwrap_or(self.npc_pose)
             }
+            Some(ActorTarget::Companion(slot)) => self
+                .companion_poses
+                .get(slot)
+                .copied()
+                .unwrap_or(self.npc_pose),
             _ => self.npc_pose,
         }
     }
@@ -1495,6 +1593,8 @@ impl Director {
             speaker_target: None,
             listener_target: None,
             cast_poses: HashMap::new(),
+            companion_poses: HashMap::new(),
+            companion_fqns: Default::default(),
             props_placed: Default::default(),
             props_stated: Default::default(),
             prop_anchors: HashMap::new(),
@@ -1760,14 +1860,36 @@ impl Director {
             self.mark_overridden = false;
             if let Some(group) = conversation.stage_group(group_id) {
                 if let Some(pm) = &group.player
-                    && let Some(pose) = self.stage(&pm.stage).and_then(|s| s.actor_pose(&pm.mark))
+                    && let Some((player_pose, companion_marks)) =
+                        self.stage(&pm.stage).map(|stage| {
+                            let player_pose = stage.actor_pose(&pm.mark);
+                            let companion_marks: Vec<(u8, ActorPose)> = (1..=4u8)
+                                .filter_map(|slot| {
+                                    stage
+                                        .actor_pose(&format!("CC{slot}"))
+                                        .map(|pose| (slot, pose))
+                                })
+                                .collect();
+                            (player_pose, companion_marks)
+                        })
                 {
-                    self.active_stage = Some(pm.stage.clone());
-                    self.player_pose = pose;
-                    events.push(CutsceneEvent::PlaceActor {
-                        target: ActorTarget::Player,
-                        pose,
-                    });
+                    if let Some(pose) = player_pose {
+                        self.active_stage = Some(pm.stage.clone());
+                        self.player_pose = pose;
+                        events.push(CutsceneEvent::PlaceActor {
+                            target: ActorTarget::Player,
+                            pose,
+                        });
+                    }
+                    // Shared stages such as `pc_npccc_i_frame` carry `CC1`..`CC4`
+                    // companion marks alongside `PC1` and `NPC1`.
+                    for (slot, pose) in companion_marks {
+                        self.companion_poses.insert(slot, pose);
+                        events.push(CutsceneEvent::PlaceActor {
+                            target: ActorTarget::Companion(slot),
+                            pose,
+                        });
+                    }
                 }
                 // Every NPC the group lists goes to its mark: the Knight's
                 // arrival puts three padawans and Derrin Weller on four.
@@ -2436,7 +2558,10 @@ impl Director {
                     ActorTarget::CastNpc(ref name) => {
                         self.cast_poses.insert(name.clone(), pose);
                     }
-                    ActorTarget::Party(_) | ActorTarget::Companion(_) => {}
+                    ActorTarget::Companion(slot) => {
+                        self.companion_poses.insert(slot, pose);
+                    }
+                    ActorTarget::Party(_) => {}
                 }
                 self.active_stage = Some(stage_name.to_string());
                 Some(CutsceneEvent::PlaceActor { target, pose })
@@ -4402,5 +4527,147 @@ mod tests {
         let mut muted = act("Play Animation", "vehicle.rep.repdropship.mv_fly_in_high_center", 0, "");
         muted.flag = Some(true);
         assert!(dir.apply_action(&muted).is_none());
+    }
+
+    #[test]
+    fn companion_slot_resolution_prefers_active_then_unlocked_and_skips_excluded() {
+        let mut roster = sim::companions::CompanionRoster::default();
+        let c2n2 = 0x1001;
+        let t7 = 0x2002;
+        let kira = 0x3003;
+        let doc = 0x4004;
+        roster.grant(c2n2);
+        roster.grant(t7);
+        roster.grant(kira);
+        roster.grant(doc);
+        // Locked companion must not be placed.
+        let locked = 0x5005;
+        roster.set_unlocked(locked, false);
+
+        let excluded: std::collections::HashSet<u64> = [c2n2].into_iter().collect();
+
+        // No active companion: slots fill in roster order skipping excluded/locked.
+        assert_eq!(resolve_companion_slot(0, &roster, &excluded), None);
+        assert_eq!(resolve_companion_slot(1, &roster, &excluded), Some(t7));
+        assert_eq!(resolve_companion_slot(2, &roster, &excluded), Some(kira));
+        assert_eq!(resolve_companion_slot(3, &roster, &excluded), Some(doc));
+        assert_eq!(resolve_companion_slot(4, &roster, &excluded), None);
+
+        // Summoning Kira puts her in slot 1 and shifts T7 and Doc to 2 and 3.
+        assert!(roster.summon(kira));
+        assert_eq!(resolve_companion_slot(1, &roster, &excluded), Some(kira));
+        assert_eq!(resolve_companion_slot(2, &roster, &excluded), Some(t7));
+        assert_eq!(resolve_companion_slot(3, &roster, &excluded), Some(doc));
+        assert_eq!(resolve_companion_slot(4, &roster, &excluded), None);
+
+        // Summoning an excluded ship droid still keeps it out of CC 1..=4.
+        assert!(roster.summon(c2n2));
+        assert_eq!(resolve_companion_slot(1, &roster, &excluded), Some(t7));
+    }
+
+    #[test]
+    fn exclude_from_cinematics_reads_companion_info_prototype_field() {
+        use fmt_swtor::gom::fields::{Field, Fields, Value};
+        let fields = Fields {
+            header_ids: Vec::new(),
+            class: 0,
+            fields: vec![Field {
+                id: INFO_ROWS_FIELD,
+                kind: 0,
+                value: Value::Map(vec![
+                    (
+                        Value::Ref(101),
+                        Value::Object(vec![Field {
+                            id: EXCLUDE_FROM_CINEMATICS_FIELD,
+                            kind: 0,
+                            value: Value::Bool(true),
+                        }]),
+                    ),
+                    (
+                        Value::Ref(202),
+                        Value::Object(vec![Field {
+                            id: EXCLUDE_FROM_CINEMATICS_FIELD,
+                            kind: 0,
+                            value: Value::Bool(false),
+                        }]),
+                    ),
+                    (Value::Ref(303), Value::Object(vec![])),
+                ]),
+            }],
+        };
+        let excluded = companion_cinematic_exclusions_from_fields(&fields);
+        assert!(excluded.contains(&101));
+        assert!(!excluded.contains(&202));
+        assert!(!excluded.contains(&303));
+    }
+
+    #[test]
+    fn stage_group_places_companion_marks_and_resolves_companion_speaker() {
+        let stage = Stage {
+            marks: vec![
+                mark("PC1", Kind::Actor, [-0.1, 0.0, 0.0], None, None),
+                mark("NPC1", Kind::Actor, [0.1, 0.0, 0.0], Some([0.0, 180.0, 0.0]), None),
+                mark("CC1", Kind::Actor, [-0.15, 0.0, 0.1], Some([0.0, 90.0, 0.0]), None),
+            ],
+            auto_cameras: vec![],
+            numbers: vec![],
+        };
+        let mut stages = HashMap::new();
+        stages.insert(
+            "stg.pc_npccc_i_frame".into(),
+            WorldStage {
+                fqn: "stg.pc_npccc_i_frame".into(),
+                origin: [0.0, 0.0, 0.0],
+                rotation: Quat::IDENTITY,
+                stage,
+            },
+        );
+        let mut dir = Director::new(
+            stages,
+            vec![],
+            ActorPose {
+                position: [0.0, 0.0, 0.0],
+                facing: [1.0, 0.0, 0.0],
+            },
+            ActorPose {
+                position: [1.0, 0.0, 0.0],
+                facing: [-1.0, 0.0, 0.0],
+            },
+            Some("npc.quest.tython.master_yuon".into()),
+        );
+        let kira_id = 999_u64;
+        dir.speaker_names
+            .insert(kira_id, "npc.companion.jedi_knight.kira_carsen".into());
+        dir.set_companion_fqns([
+            Some("npc.companion.jedi_knight.kira_carsen".into()),
+            None,
+            None,
+            None,
+        ]);
+
+        let conv = Conversation {
+            stage_groups: vec![fmt_swtor::cnv::StageGroup {
+                id: 7,
+                player: Some(fmt_swtor::cnv::StageMarkRef {
+                    stage: "stg.pc_npccc_i_frame".into(),
+                    mark: "PC1".into(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut node = one_node(42, Some(kira_id), vec![]);
+        node.stage_group = Some(7);
+        let events = dir.enter_node(&conv, &node, "jedi_knight", false);
+
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CutsceneEvent::PlaceActor {
+                target: ActorTarget::Companion(1),
+                ..
+            }
+        )));
+        assert_eq!(dir.named_target(kira_id), Some(ActorTarget::Companion(1)));
+        assert!((dir.companion_poses[&1].position[0] - (-1.5)).abs() < 1e-4);
     }
 }
