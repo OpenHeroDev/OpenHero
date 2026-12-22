@@ -228,6 +228,8 @@ fn same_intents_same_world() {
 fn arena() -> World {
     let mut w = world();
     w.rules.action = true;
+    // Start at the 4-point Action Mode Focus/Rage baseline so immediate blocks can pay cost.
+    w.units[0].resource.current = crate::action::FOCUS_RAGE_BASELINE;
     // ME at the origin facing +y; FOE 3 m ahead.
     let mut heavy = AbilityDef::instant(ability("foe.heavy"), 4_000, 400);
     heavy.activation = Some(Activation::Cast { ms: 1_000 });
@@ -358,7 +360,7 @@ fn a_blocked_heavy_blow_staggers_its_attacker_once_in_a_while() {
     run(&mut w, 600);
     let foe = w.unit(FOE).unwrap();
     assert!(foe.staggered(w.now), "staggered on landing");
-    assert_eq!(w.unit(ME).unwrap().hp, 100_000 - 1_000);
+    assert_eq!(w.unit(ME).unwrap().hp, 100_000 - 2_000);
     // Staggered: it can't act or move.
     foe_uses(&mut w, "foe.slash");
     assert!(w.events.iter().any(|e| matches!(
@@ -1382,15 +1384,17 @@ fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
         Event::Telegraph {
             by,
             ability: id,
+            kind,
             center,
             radius_cm,
             until,
-        } => Some((by, id, center, radius_cm, until)),
+        } => Some((by, id, kind, center, radius_cm, until)),
         _ => None,
     });
-    let (by, id, center, radius_cm, until) = tele.expect("telegraph emitted");
+    let (by, id, kind, center, radius_cm, until) = tele.expect("telegraph emitted");
     assert_eq!(by, FOE);
     assert_eq!(id, ability("t.quake"));
+    assert_eq!(kind, TelegraphKind::GroundArea);
     assert_eq!(center, [0, 0, 0]);
     assert_eq!(radius_cm, 400);
     assert_eq!(until, w.now + 2_000);

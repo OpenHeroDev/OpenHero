@@ -22,6 +22,7 @@
 //! - **Enemies act through the same rules** (`ai`): their intents go
 //!   through `use_ability` like the player's.
 
+pub mod action;
 pub mod ai;
 pub mod aura;
 pub mod autopilot;
@@ -39,6 +40,7 @@ pub mod resolve;
 pub mod stealth;
 pub mod tuning;
 
+pub use action::{DodgeState, TelegraphKind};
 pub use pop::{Alignment, PopArchetype, PopBehavior};
 
 use std::fmt;
@@ -932,6 +934,39 @@ pub struct Unit {
     /// Updated in `apply_aura`, `expire_auras`, and `scrub_unit_combat_state`
     /// so aura queries skip linear scans for unaffected units.
     pub has_active_auras: bool,
+    // --- Action Mode state (active only when `Rules::action` is true) -----
+    /// Timestamp until which passive class-resource regen is delayed after an Action Mode spend.
+    pub action_regen_delay_until: Ms,
+    /// Internal cooldown timestamp between block resource deductions (250 ms).
+    pub block_cost_cd_until: Ms,
+    /// Fractional accumulator in thousandths for deterministic sprint drain / Focus-Rage regen.
+    pub(crate) action_resource_carry: i64,
+    /// Timestamp when the current block began (for Timed Perfect Block window).
+    pub block_started_at: Ms,
+    /// Active timed Roll Dodge state (`None` when not rolling).
+    pub dodge: Option<DodgeState>,
+    /// Dodge invulnerability frames end timestamp.
+    pub dodge_iframes_until: Ms,
+    /// Roll Dodge slow immunity end timestamp.
+    pub slow_immune_until: Ms,
+    /// Current Dodge Fatigue stack count (+33% stamina cost per stack).
+    pub dodge_fatigue_stacks: u8,
+    /// Timestamp when Dodge Fatigue stacks expire.
+    pub dodge_fatigue_until: Ms,
+    /// Bash cooldown expiry timestamp.
+    pub bash_cd_until: Ms,
+    /// True while Combat Action Sprint is active.
+    pub action_sprinting: bool,
+    /// Independent Light Attack cooldown expiry timestamp (off GCD).
+    pub light_attack_cd_until: Ms,
+    /// Light Attack follow-through recovery window (cancellable by GCD abilities).
+    pub light_recovery_until: Ms,
+    /// Timestamp when a Heavy Attack charge started (`None` when not charging).
+    pub heavy_charge_started_at: Option<Ms>,
+    /// Off-Balance debuff expiry timestamp (5000ms duration).
+    pub off_balance_until: Ms,
+    /// Off-Balance immunity expiry timestamp (15000ms window after Off-Balance).
+    pub off_balance_immune_until: Ms,
 }
 
 impl Unit {
@@ -1007,6 +1042,22 @@ impl Unit {
             adrenal_cooldown_until: 0,
             adrenal_used_in_combat: false,
             has_active_auras: false,
+            action_regen_delay_until: 0,
+            block_cost_cd_until: 0,
+            action_resource_carry: 0,
+            block_started_at: 0,
+            dodge: None,
+            dodge_iframes_until: 0,
+            slow_immune_until: 0,
+            dodge_fatigue_stacks: 0,
+            dodge_fatigue_until: 0,
+            bash_cd_until: 0,
+            action_sprinting: false,
+            light_attack_cd_until: 0,
+            light_recovery_until: 0,
+            heavy_charge_started_at: None,
+            off_balance_until: 0,
+            off_balance_immune_until: 0,
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -1181,12 +1232,61 @@ pub enum Event {
         by: EntityId,
         ability: AbilityId,
     },
-    /// Landed on a blocker: `amount` is what got through.
+    /// Landed on a blocker: `amount` is what got through, and `perfect` is
+    /// true when the hit landed inside the Timed Perfect Block window.
     Blocked {
         by: EntityId,
         on: EntityId,
         ability: AbilityId,
         amount: Centi,
+        perfect: bool,
+    },
+    /// An attack avoided by Action Mode invulnerability frames (Roll Dodge).
+    Avoided {
+        by: EntityId,
+        on: EntityId,
+        ability: AbilityId,
+        why: Avoided,
+    },
+    /// A blocker lacked the Action Stamina to pay a blocked hit: guard broke.
+    GuardBroken {
+        who: EntityId,
+        by: EntityId,
+    },
+    /// A unit performed an Action Mode Roll Dodge.
+    Dodged {
+        who: EntityId,
+        dir: [i32; 2],
+        duration_ms: Ms,
+    },
+    /// A unit performed an Action Mode Bash against `on`.
+    Bashed {
+        by: EntityId,
+        on: EntityId,
+        interrupted: bool,
+    },
+    /// A unit used Break Free to escape crowd control and gain CC immunity.
+    BrokeFree {
+        who: EntityId,
+        immune_until: Ms,
+    },
+    /// A unit became Off-Balance (vulnerable to a Fully Charged Heavy Attack).
+    OffBalance {
+        who: EntityId,
+        by: EntityId,
+        until: Ms,
+    },
+    /// A unit lacked enough Action Stamina for Dodge, Bash, or Break Free.
+    ActionStaminaLow {
+        who: EntityId,
+    },
+    /// A Medium or Fully Charged Heavy Attack impacted a target.
+    HeavyImpact {
+        by: EntityId,
+        on: EntityId,
+        ability: AbilityId,
+        full: bool,
+        off_balance_exploit: bool,
     },
     Staggered {
         who: EntityId,
@@ -1318,11 +1418,11 @@ pub enum Event {
         who: EntityId,
         until: Ms,
     },
-    /// An enemy started a ground-targeted cast or channel: a warning at
-    /// `center` covering `radius_cm`, lasting until `until`.
+    /// An enemy started a telegraphed cast, channel, heavy wind-up, or AoE.
     Telegraph {
         by: EntityId,
         ability: AbilityId,
+        kind: TelegraphKind,
         center: [i32; 3],
         radius_cm: i32,
         until: Ms,
@@ -1635,16 +1735,27 @@ impl World {
                 }
             }
         }
+        self.step_action_mode(now);
         // Then every enemy, in a fixed order, through the same rules.
         ai::act(self);
         let now = self.now;
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
+        let rules_action = self.rules.action;
         for i in 0..self.units.len() {
             let id = self.units[i].id;
             let pace = self.effective_pace(id);
             let u = &mut self.units[i];
-            u.resource.advance_paced(now, pace);
+            if rules_action
+                && (u.blocking || u.action_sprinting || now < u.action_regen_delay_until)
+            {
+                // Advance the pool's internal timestamp without regenerating while paused.
+                let saved = u.resource.current;
+                u.resource.advance_paced(now, pace);
+                u.resource.current = saved;
+            } else {
+                u.resource.advance_paced(now, pace);
+            }
             if u.caster.activating.is_some() {
                 fired.extend(u.caster.advance(now));
             }
@@ -1809,8 +1920,15 @@ impl World {
                 u.hp = (u.hp + gain.max(1)).min(u.max_hp);
             }
             if u.out_of_combat_drain > 0 && u.resource.current > 0 {
-                let loss = (u.out_of_combat_drain * TICK as i64 / 1_000).max(1);
-                u.resource.current = (u.resource.current - loss).max(0);
+                let floor = if self.rules.action && action::is_focus_rage(&u.resource) {
+                    action::FOCUS_RAGE_BASELINE.min(u.resource.max)
+                } else {
+                    0
+                };
+                if u.resource.current > floor {
+                    let loss = (u.out_of_combat_drain * TICK as i64 / 1_000).max(1);
+                    u.resource.current = (u.resource.current - loss).max(floor);
+                }
             }
         }
         for &who in &left {
@@ -2313,6 +2431,8 @@ impl World {
             u.cast_origin = None;
             u.cast_ground = None;
             u.cast_pushed_ms = 0;
+            u.off_balance_until = 0;
+            u.off_balance_immune_until = 0;
             if let Some(b) = &mut u.brain {
                 b.threat.clear();
                 b.forced = None;
@@ -2334,6 +2454,22 @@ impl World {
             u.blocking = false;
             u.engaged_by_player = false;
             u.evading = false;
+            u.action_regen_delay_until = 0;
+            u.block_cost_cd_until = 0;
+            u.action_resource_carry = 0;
+            u.block_started_at = 0;
+            u.dodge = None;
+            u.dodge_iframes_until = 0;
+            u.slow_immune_until = 0;
+            u.dodge_fatigue_stacks = 0;
+            u.dodge_fatigue_until = 0;
+            u.bash_cd_until = 0;
+            u.action_sprinting = false;
+            u.light_attack_cd_until = 0;
+            u.light_recovery_until = 0;
+            u.heavy_charge_started_at = None;
+            u.off_balance_until = 0;
+            u.off_balance_immune_until = 0;
             if let Some(b) = &mut u.brain {
                 b.pull_anchor = None;
                 u.position = b.home;
@@ -2479,15 +2615,19 @@ impl World {
                     u.target = *t
                 }
             }
-            Intent::Move { x, y } | Intent::Dodge { x, y } => {
+            Intent::Move { x, y } => {
                 let Some(u) = self.unit(who) else { return };
+                if self.rules.action && u.dodge.is_some() {
+                    return;
+                }
                 // A root holds even a dodge; a slow from an aura counts too.
                 let speed = self.speed_of(who);
-                let step = match intent {
-                    _ if self.rooted(who) => 0,
-                    Intent::Dodge { .. } => 400,
-                    _ if u.blocking => speed / 2,
-                    _ => speed,
+                let step = if self.rooted(who) {
+                    0
+                } else if u.blocking {
+                    speed / 2
+                } else {
+                    speed
                 };
                 // Quantized at the boundary: floats never enter the world.
                 let (dx, dy) = (
@@ -2504,28 +2644,111 @@ impl World {
                 }
                 self.move_by(who, dx, dy);
             }
+            Intent::Dodge { x, y } => {
+                if self.rules.action {
+                    self.start_action_dodge(who, *x, *y);
+                    return;
+                }
+                let Some(_u) = self.unit(who) else { return };
+                let step = if self.rooted(who) { 0 } else { 400 };
+                let (dx, dy) = (
+                    (x * step as f32).round() as i32,
+                    (y * step as f32).round() as i32,
+                );
+                if (dx, dy) != (0, 0)
+                    && let Some(u) = self.unit_mut(who)
+                {
+                    u.cast_origin = None;
+                    u.cast_ground = None;
+                }
+                self.move_by(who, dx, dy);
+            }
             // SWTOR has no player block: only the action style raises one.
             // Lowering one still works, so a block held when the player
             // switches back to SWTOR's own combat comes down.
             Intent::Block(true) if !self.rules.action => {}
             Intent::Block(on) => {
                 let now = self.now;
-                let Some(u) = self.unit_mut(who) else { return };
-                if *on && (!u.alive() || u.staggered(now)) {
+                if *on {
+                    let Some(u) = self.unit(who) else { return };
+                    if !u.alive() || u.staggered(now) {
+                        return;
+                    }
+                    let already = u.blocking;
+                    self.defensive_cancel(who, false);
+                    if let Some(u) = self.unit_mut(who) {
+                        u.blocking = true;
+                        if !already {
+                            u.block_started_at = now;
+                        }
+                    }
+                } else if let Some(u) = self.unit_mut(who) {
+                    u.blocking = false;
+                }
+            }
+            Intent::Sprint(on) => {
+                if !self.rules.action {
+                    if !*on
+                        && let Some(u) = self.unit_mut(who)
+                    {
+                        u.action_sprinting = false;
+                    }
                     return;
                 }
-                u.blocking = *on;
-                // Raising a block lets go of a cast.
-                if *on
-                    && let Some(CastEvent::Broken { ability, .. }) =
-                        u.caster.break_off(now, combat::Break::Cancelled)
-                {
-                    let id = self.abilities[ability as usize].id;
-                    self.events.push(Event::CastBroken {
-                        by: who,
-                        ability: id,
-                    });
+                let now = self.now;
+                if let Some(u) = self.unit_mut(who) {
+                    if *on {
+                        if u.alive()
+                            && !u.staggered(now)
+                            && !u.blocking
+                            && u.dodge.is_none()
+                            && action::can_action_sprint(&u.resource)
+                        {
+                            u.action_sprinting = true;
+                        }
+                    } else {
+                        u.action_sprinting = false;
+                        u.action_resource_carry = 0;
+                    }
                 }
+            }
+            Intent::Bash => {
+                self.perform_bash(who);
+            }
+            Intent::BreakFree => {
+                self.perform_break_free(who);
+            }
+            Intent::LightAttack { ability, aim } => {
+                self.perform_light_attack(who, *ability, *aim);
+            }
+            Intent::HeavyChargeStart => {
+                if !self.rules.action {
+                    return;
+                }
+                let now = self.now;
+                if let Some(u) = self.unit_mut(who)
+                    && u.alive()
+                    && !u.staggered(now)
+                    && !u.blocking
+                    && u.dodge.is_none()
+                    && u.caster.activating.is_none()
+                {
+                    u.heavy_charge_started_at = Some(now);
+                    u.light_recovery_until = 0;
+                }
+            }
+            Intent::HeavyChargeCancel => {
+                if let Some(u) = self.unit_mut(who) {
+                    u.heavy_charge_started_at = None;
+                }
+            }
+            Intent::HeavyAttack {
+                ability,
+                aim,
+                charge_ms,
+                full,
+            } => {
+                self.perform_heavy_attack(who, *ability, *aim, *charge_ms, *full);
             }
             Intent::Jump => {
                 // Jumping cancels any active cast or channel, and releases the
@@ -2705,6 +2928,9 @@ impl World {
         }
         if u.blocking {
             return Err(Refusal::Blocking);
+        }
+        if self.rules.action && u.dodge.is_some() {
+            return Err(Refusal::Busy);
         }
         let idx = slot(self, ability).unwrap();
         if def.on_gcd && self.now < u.gcd_until {
@@ -2971,45 +3197,97 @@ impl World {
         dir: [f32; 3],
     ) -> Option<EntityId> {
         let me = self.unit(who)?;
-        // The direction, flat and quantized to a length of 1000.
-        let (fx, fy) = (dir[0], dir[1]);
-        let len = (fx * fx + fy * fy).sqrt();
-        if len == 0.0 {
-            return None;
+        let is_melee = reach <= MELEE_REACH;
+        let reach_sq = i64::from(reach).pow(2);
+        let min_sq = i64::from(min_range).pow(2);
+
+        if is_melee {
+            // Horizontal aim direction quantized to 1000, ±45° (90° frontal arc),
+            // ±250 cm vertical elevation tolerance, and LoS check.
+            let len2d = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+            if len2d == 0.0 {
+                return None;
+            }
+            let dx = (dir[0] / len2d * 1_000.0).round() as i64;
+            let dy = (dir[1] / len2d * 1_000.0).round() as i64;
+            let cos_min: i64 = action::MELEE_ARC_COS_1000;
+            let mut best: Option<(i64, EntityId)> = None;
+            for u in &self.units {
+                if !u.alive() || !me.opposes(u) {
+                    continue;
+                }
+                if (u.position[2] - me.position[2]).abs() > action::MELEE_VERTICAL_TOLERANCE_CM {
+                    continue;
+                }
+                let ox = i64::from(u.position[0] - me.position[0]);
+                let oy = i64::from(u.position[1] - me.position[1]);
+                let d2 = ox * ox + oy * oy;
+                if d2 > reach_sq {
+                    continue;
+                }
+                if min_range > 0 && d2 < min_sq {
+                    continue;
+                }
+                let dot = ox * dx + oy * dy;
+                let dist = isqrt(d2);
+                if dist > 0 && dot < cos_min * dist {
+                    continue;
+                }
+                if self
+                    .sight
+                    .as_ref()
+                    .is_some_and(|s| s.blocked(me.position, u.position))
+                {
+                    continue;
+                }
+                if best.is_none_or(|(b, _)| d2 < b) {
+                    best = Some((d2, u.id));
+                }
+            }
+            best.map(|(_, id)| id)
+        } else {
+            // Full 3D unit vector quantized to 1000, strict 8° single-target cone, and LoS check.
+            let len3d = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+            if len3d == 0.0 {
+                return None;
+            }
+            let dx = (dir[0] / len3d * 1_000.0).round() as i64;
+            let dy = (dir[1] / len3d * 1_000.0).round() as i64;
+            let dz = (dir[2] / len3d * 1_000.0).round() as i64;
+            let cos_min: i64 = action::RANGED_LINE_COS_1000;
+            let mut best: Option<(i64, EntityId)> = None;
+            for u in &self.units {
+                if !u.alive() || !me.opposes(u) {
+                    continue;
+                }
+                let ox = i64::from(u.position[0] - me.position[0]);
+                let oy = i64::from(u.position[1] - me.position[1]);
+                let oz = i64::from(u.position[2] - me.position[2]);
+                let d2 = ox * ox + oy * oy + oz * oz;
+                if d2 > reach_sq {
+                    continue;
+                }
+                if min_range > 0 && d2 < min_sq {
+                    continue;
+                }
+                let dot = ox * dx + oy * dy + oz * dz;
+                let dist = isqrt(d2);
+                if dist > 0 && dot < cos_min * dist {
+                    continue;
+                }
+                if self
+                    .sight
+                    .as_ref()
+                    .is_some_and(|s| s.blocked(me.position, u.position))
+                {
+                    continue;
+                }
+                if best.is_none_or(|(b, _)| d2 < b) {
+                    best = Some((d2, u.id));
+                }
+            }
+            best.map(|(_, id)| id)
         }
-        let (dx, dy) = (
-            (fx / len * 1000.0).round() as i64,
-            (fy / len * 1000.0).round() as i64,
-        );
-        // cos of the half-angle, in thousandths: ~60 degrees melee, ~10 ranged.
-        let cos_min: i64 = if reach <= MELEE_REACH { 500 } else { 985 };
-        let mut best: Option<(i64, EntityId)> = None;
-        for u in &self.units {
-            if !u.alive() || !me.opposes(u) {
-                continue;
-            }
-            let (ox, oy) = (
-                (u.position[0] - me.position[0]) as i64,
-                (u.position[1] - me.position[1]) as i64,
-            );
-            let d2 = ox * ox + oy * oy;
-            if d2 > (reach as i64).pow(2) {
-                continue;
-            }
-            if min_range > 0 && d2 < (min_range as i64).pow(2) {
-                continue;
-            }
-            let dot = ox * dx + oy * dy; // |o| * 1000 * cos
-            let dist = isqrt(d2);
-            // Standing on top of it counts as in front.
-            if dist > 0 && dot < cos_min * dist {
-                continue;
-            }
-            if best.is_none_or(|(b, _)| d2 < b) {
-                best = Some((d2, u.id));
-            }
-        }
-        best.map(|(_, id)| id)
     }
 
     pub fn use_ability(
@@ -3101,7 +3379,14 @@ impl World {
             def.activation = None;
         }
         let eff_pace = self.effective_pace(who);
+        let rules_action = self.rules.action;
         let u = self.unit_mut(who).unwrap();
+        // Action Mode Light Attack weaving: using a GCD ability cleanly cancels
+        // Light Attack follow-through recovery and heavy charging on the same tick.
+        if rules_action {
+            u.light_recovery_until = 0;
+            u.heavy_charge_started_at = None;
+        }
         // Alacrity does not shorten an ability that ignores it
         // (`ablIgnoreAlacrity`: the 15 second rests, Force Barrier).
         let pace = if def.flags.ignore_alacrity {
@@ -3198,22 +3483,72 @@ impl World {
             }
         }
         if def.activation.is_none() && !toggled_off {
-            self.launch(who, &def, target, ground_cm);
+            if self.rules.action && World::is_action_melee_cleave(&def, aim) {
+                if let Aim::Facing(dir) = aim {
+                    let reach = self.reach_of(who, &def);
+                    let (targets, count) = self.melee_cleave_targets(who, reach, def.min_range, dir);
+                    if count == 0 {
+                        self.land_inner_scaled(who, &def, None, true, 100);
+                    } else {
+                        for i in 0..count {
+                            let scale = if i == 0 {
+                                100
+                            } else {
+                                action::MELEE_CLEAVE_SECONDARY_PCT
+                            };
+                            self.land_inner_scaled(who, &def, targets[i], i == 0, scale);
+                        }
+                    }
+                }
+            } else {
+                self.launch(who, &def, target, ground_cm);
+            }
         }
-        if let Some(until) = cast_until
-            && let Some(center) = self.ground_center_of(who, &def, target, ground_cm)
-        {
-            let radius_cm = match def.aoe {
-                AoE::GroundCircle { radius_cm, .. } => radius_cm,
-                _ => def.ground_reticule_cm,
-            };
-            self.events.push(Event::Telegraph {
-                by: who,
-                ability,
-                center,
-                radius_cm,
-                until,
-            });
+        if let Some(until) = cast_until {
+            if let Some(center) = self.ground_center_of(who, &def, target, ground_cm) {
+                let radius_cm = match def.aoe {
+                    AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                    _ => def.ground_reticule_cm,
+                };
+                self.events.push(Event::Telegraph {
+                    by: who,
+                    ability,
+                    kind: TelegraphKind::GroundArea,
+                    center,
+                    radius_cm,
+                    until,
+                });
+            } else if self.rules.action {
+                let center = self.unit(who).map_or([0, 0, 0], |u| u.position);
+                if let AoE::Cone { range_cm, .. } = def.aoe {
+                    self.events.push(Event::Telegraph {
+                        by: who,
+                        ability,
+                        kind: TelegraphKind::ConeArea,
+                        center,
+                        radius_cm: range_cm,
+                        until,
+                    });
+                } else if def.defence == Defence::Staggers {
+                    self.events.push(Event::Telegraph {
+                        by: who,
+                        ability,
+                        kind: TelegraphKind::YellowSparks,
+                        center,
+                        radius_cm: def.range,
+                        until,
+                    });
+                } else if def.interruptible {
+                    self.events.push(Event::Telegraph {
+                        by: who,
+                        ability,
+                        kind: TelegraphKind::RedSparks,
+                        center,
+                        radius_cm: def.range,
+                        until,
+                    });
+                }
+            }
         }
         self.restore_def_scratch(def);
         Ok(())
@@ -3692,16 +4027,20 @@ impl World {
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
+        damage_scale_pct: i64,
     ) {
         let attacker = self.effective_stats(by, def.attack);
         for (i, &follow_up) in def.follow_ups.iter().enumerate() {
             if !self.unit(t).is_some_and(|u| u.alive()) {
                 return;
             }
-            let damage = self.follow_up_amount(by, def, i, follow_up);
+            let mut damage = self.follow_up_amount(by, def, i, follow_up);
+            if damage_scale_pct != 100 {
+                damage = damage * damage_scale_pct / 100;
+            }
             self.extra_strike(by, t, def, &attacker, damage);
         }
-        self.off_hand_strikes(by, t, def);
+        self.off_hand_strikes(by, t, def, damage_scale_pct);
     }
 
     /// A dual-wielder's off-hand strikes: each rolls to hit on its own, at
@@ -3711,6 +4050,7 @@ impl World {
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
+        damage_scale_pct: i64,
     ) {
         if def.off_hand.is_empty() {
             return;
@@ -3726,7 +4066,10 @@ impl World {
                 return;
             }
             let roll = (self.rng.next_u64() % 1001) as i32;
-            let damage = f.amount(0, roll);
+            let mut damage = f.amount(0, roll);
+            if damage_scale_pct != 100 {
+                damage = damage * damage_scale_pct / 100;
+            }
             self.extra_strike(by, t, def, &off_hand, damage);
         }
     }
@@ -3871,6 +4214,17 @@ impl World {
         def: &AbilityDef,
         target: Option<EntityId>,
         primary_caster_effects: bool,
+    ) {
+        self.land_inner_scaled(by, def, target, primary_caster_effects, 100);
+    }
+
+    pub(crate) fn land_inner_scaled(
+        &mut self,
+        by: EntityId,
+        def: &AbilityDef,
+        target: Option<EntityId>,
+        primary_caster_effects: bool,
+        damage_scale_pct: i64,
     ) {
         let now = self.now;
         let regen = if primary_caster_effects { def.regen } else { 0 };
@@ -4079,6 +4433,21 @@ impl World {
             });
             return;
         }
+        // Action Mode Roll Dodge invulnerability frames avoid direct attacks.
+        if self.rules.action
+            && self
+                .unit(t)
+                .is_some_and(|u| self.now < u.dodge_iframes_until)
+        {
+            self.events.push(Event::Avoided {
+                by,
+                on: t,
+                ability: def.id,
+                why: Avoided::Dodge,
+            });
+            self.after_avoided(by, t, def.id);
+            return;
+        }
         // Taunt forces the target onto the caster and raises threat to top.
         if def.taunt {
             let now = self.now;
@@ -4126,6 +4495,9 @@ impl World {
             periodic: false,
         };
         let mut strike = strike;
+        if damage_scale_pct != 100 {
+            strike.damage = strike.damage * damage_scale_pct / 100;
+        }
         let more = self.meta(by, def.id, aura::MetaStat::Damage)
             + self.cond_meta(by, t, def.id, aura::MetaStat::Damage)
             + self.conditional_damage(by, t, def.id);
@@ -4164,7 +4536,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def);
+                    self.off_hand_strikes(by, t, def, damage_scale_pct);
                     return;
                 }
                 Outcome::Resisted => {
@@ -4175,7 +4547,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def);
+                    self.off_hand_strikes(by, t, def, damage_scale_pct);
                     return;
                 }
                 Outcome::Hit {
@@ -4187,10 +4559,54 @@ impl World {
         // Both sides' buffs and debuffs: damage done and taken, reductions.
         // A defensive cooldown's cut is one of the target's auras.
         amount = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
-        // Then the action style's block, if on.
-        let blocked = self.unit(t).unwrap().blocking && def.defence != Defence::Unblockable;
-        if blocked {
-            amount = amount * BLOCKED_PERCENT / 100;
+        // Action Mode directional block & Timed Perfect Block.
+        let mut blocked = false;
+        let mut perfect_block = false;
+        if self.rules.action
+            && self.unit(t).is_some_and(|u| u.blocking)
+            && let Some(is_weapon) = self.action_blockable(def)
+        {
+            let in_front = match (self.unit(t), self.unit(by)) {
+                (Some(def_u), Some(att_u)) => {
+                    action::in_frontal_arc(def_u.position, def_u.facing_deg, att_u.position, 90)
+                }
+                _ => true,
+            };
+            if in_front {
+                let perfect = self
+                    .unit(t)
+                    .is_some_and(|u| action::is_perfect_block(u, now));
+                let paid = {
+                    let tu = self.unit_mut(t).unwrap();
+                    let cost = action::block_hit_cost(&tu.resource, perfect);
+                    if now < tu.block_cost_cd_until {
+                        true
+                    } else if action::spend_action_resource(tu, cost, now) {
+                        tu.block_cost_cd_until = now + action::BLOCK_COST_COOLDOWN_MS;
+                        true
+                    } else {
+                        // Guard Break: insufficient class resource drops block and blow lands unblocked.
+                        tu.blocking = false;
+                        tu.action_regen_delay_until =
+                            tu.action_regen_delay_until.max(now + action::ACTION_REGEN_DELAY_MS);
+                        false
+                    }
+                };
+                if paid {
+                    blocked = true;
+                    perfect_block = perfect;
+                    let through_pct = if perfect {
+                        action::PERFECT_BLOCK_THROUGH_PCT
+                    } else if is_weapon {
+                        action::BLOCK_WEAPON_THROUGH_PCT
+                    } else {
+                        action::BLOCK_FORCE_TECH_THROUGH_PCT
+                    };
+                    amount = amount * through_pct / 100;
+                } else {
+                    self.events.push(Event::GuardBroken { who: t, by });
+                }
+            }
         }
         // Saber Reflect turns it back; Guard takes its share.
         amount = self.deflect(by, t, amount, def.attack, def.id, false);
@@ -4233,6 +4649,7 @@ impl World {
                 on: t,
                 ability: def.id,
                 amount,
+                perfect: perfect_block,
             }
         } else {
             Event::Hit {
@@ -4247,12 +4664,13 @@ impl World {
         });
         if blocked && def.defence == Defence::Staggers {
             self.stagger(by);
+            self.apply_off_balance(by, t);
         }
         let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
         self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
-            self.follow_up_strikes(by, t, def);
+            self.follow_up_strikes(by, t, def, damage_scale_pct);
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
@@ -4329,6 +4747,11 @@ impl World {
         self.scrub_unit_combat_state(who, true);
         if let Some(u) = self.unit_mut(who) {
             u.evading = false;
+            u.dodge = None;
+            u.action_sprinting = false;
+            u.heavy_charge_started_at = None;
+            u.light_recovery_until = 0;
+            u.off_balance_until = 0;
             if let Some(b) = &mut u.brain {
                 b.pull_anchor = None;
             }
@@ -4481,6 +4904,10 @@ impl World {
         let until = (now + ms).max(u.stunned_until);
         u.stunned_until = until;
         u.blocking = false;
+        u.dodge = None;
+        u.action_sprinting = false;
+        u.heavy_charge_started_at = None;
+        u.light_recovery_until = 0;
         let broken = u.caster.break_off(now, combat::Break::Held);
         self.events.push(Event::Stunned {
             who,
@@ -4543,6 +4970,10 @@ impl World {
         u.staggered_until = now + STAGGER;
         u.stagger_immune_until = now + STAGGER_IMMUNITY;
         u.blocking = false;
+        u.dodge = None;
+        u.action_sprinting = false;
+        u.heavy_charge_started_at = None;
+        u.light_recovery_until = 0;
         let until = u.staggered_until;
         let broken = u.caster.break_off(now, combat::Break::Held);
         self.events.push(Event::Staggered { who, until });
@@ -4616,6 +5047,25 @@ impl World {
             eat(u.in_cover as i64);
             for &(a, n, next) in &u.charges {
                 eat(i64::from(a) ^ (i64::from(n) << 32) ^ next as i64);
+            }
+            if self.rules.action {
+                eat(u.action_regen_delay_until as i64);
+                eat(u.block_cost_cd_until as i64);
+                eat(u.block_started_at as i64);
+                eat(u.dodge.map_or(-1, |d| {
+                    (d.end as i64) ^ (i64::from(d.moved_cm) << 20)
+                }));
+                eat(u.dodge_iframes_until as i64);
+                eat(u.slow_immune_until as i64);
+                eat(i64::from(u.dodge_fatigue_stacks));
+                eat(u.dodge_fatigue_until as i64);
+                eat(u.bash_cd_until as i64);
+                eat(u.action_sprinting as i64);
+                eat(u.light_attack_cd_until as i64);
+                eat(u.light_recovery_until as i64);
+                eat(u.heavy_charge_started_at.map_or(-1, |t| t as i64));
+                eat(u.off_balance_until as i64);
+                eat(u.off_balance_immune_until as i64);
             }
         }
         for f in &self.flights {
@@ -4801,6 +5251,8 @@ mod avoided_tests {
     }
 }
 
+#[cfg(test)]
+mod action_tests;
 #[cfg(test)]
 mod tests;
 

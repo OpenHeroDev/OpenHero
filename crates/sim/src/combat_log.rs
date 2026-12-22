@@ -106,13 +106,59 @@ pub fn format_event(
             on,
             ability,
             amount,
+            perfect,
         } => format!(
-            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] ({} -blocked)",
+            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] ({} -{})",
             unit_name(by),
             unit_name(on),
             ability_name(ability),
-            amount / 100
+            amount / 100,
+            if perfect { "perfect block" } else { "blocked" }
         ),
+        Event::Avoided {
+            by,
+            on,
+            ability,
+            why,
+        } => format!(
+            "[{ts}] [{}] [{}] [{}] [ApplyEffect: Damage] (0 -{})",
+            unit_name(by),
+            unit_name(on),
+            ability_name(ability),
+            match why {
+                crate::Avoided::Miss => "miss",
+                crate::Avoided::Parry => "parry",
+                crate::Avoided::Deflect => "deflect",
+                crate::Avoided::Dodge => "dodge",
+            }
+        ),
+        Event::GuardBroken { who, by } => format!(
+            "[{ts}] [{}] [{}] [] [Event: GuardBreak] ()",
+            unit_name(by),
+            unit_name(who)
+        ),
+        Event::Bashed {
+            by,
+            on,
+            interrupted,
+        } => format!(
+            "[{ts}] [{}] [{}] [Bash] [Event: Bash] ({})",
+            unit_name(by),
+            unit_name(on),
+            if interrupted { "interrupted" } else { "hit" }
+        ),
+        Event::BrokeFree { who, .. } => format!(
+            "[{ts}] [{}] [] [] [Event: BreakFree] ()",
+            unit_name(who)
+        ),
+        Event::OffBalance { who, by, .. } => format!(
+            "[{ts}] [{}] [{}] [] [ApplyEffect: Off-Balance] ()",
+            unit_name(by),
+            unit_name(who)
+        ),
+        Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
+            return None
+        }
         Event::Interrupted { who, ability, by } => format!(
             "[{ts}] [{}] [{}] [{}] [Event: Interrupt] ()",
             unit_name(by),
@@ -444,17 +490,73 @@ pub fn format_ui_event(
             on,
             ability,
             amount,
+            perfect,
         } => mk(
-            "99BBDD",
-            0x99BBDD,
+            if perfect { "FFEE66" } else { "99BBDD" },
+            if perfect { 0xFFEE66 } else { 0x99BBDD },
             format!(
-                "{} blocks {} from {}'s [{}].",
+                "{} {} {} from {}'s [{}].",
                 unit_name(on),
+                if perfect { "perfectly blocks" } else { "blocks" },
                 amount / 100,
                 unit_name(by),
                 ability_name(ability)
             ),
         ),
+        Event::Avoided {
+            by,
+            on,
+            ability,
+            why,
+        } => {
+            let verb = match why {
+                crate::Avoided::Miss => "misses",
+                crate::Avoided::Parry => "is parried by",
+                crate::Avoided::Deflect => "is deflected by",
+                crate::Avoided::Dodge => "is dodged by",
+            };
+            mk(
+                "99BBDD",
+                0x99BBDD,
+                format!(
+                    "{}'s [{}] {verb} {}.",
+                    unit_name(by),
+                    ability_name(ability),
+                    unit_name(on)
+                ),
+            )
+        }
+        Event::GuardBroken { who, by } => mk(
+            "FF8844",
+            0xFF8844,
+            format!("{} breaks {}'s guard!", unit_name(by), unit_name(who)),
+        ),
+        Event::Bashed {
+            by,
+            on,
+            interrupted,
+        } => mk(
+            "66CCFF",
+            0x66CCFF,
+            if interrupted {
+                format!("{} bashes and interrupts {}!", unit_name(by), unit_name(on))
+            } else {
+                format!("{} bashes {}.", unit_name(by), unit_name(on))
+            },
+        ),
+        Event::BrokeFree { who, .. } => mk(
+            "66FFCC",
+            0x66FFCC,
+            format!("{} breaks free from crowd control!", unit_name(who)),
+        ),
+        Event::OffBalance { who, by, .. } => mk(
+            "FFDD55",
+            0xFFDD55,
+            format!("{} sets {} Off-Balance!", unit_name(by), unit_name(who)),
+        ),
+        Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
+            return None
+        }
         Event::Interrupted { who, ability, by } => mk(
             "66CCFF",
             0x66CCFF,
