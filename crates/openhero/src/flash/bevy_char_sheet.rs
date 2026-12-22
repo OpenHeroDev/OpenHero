@@ -298,7 +298,13 @@ pub fn update_dock(
     let (hp, max_hp) = game
         .world
         .unit(crate::PLAYER)
-        .map_or((52295, 52295), |u| (u.hp / 100, u.max_hp / 100));
+        .map(|u| (u.hp / 100, u.max_hp / 100))
+        .unwrap_or_else(|| {
+            crate::armory::player_sheet().map_or((0, 0), |(_, sheet)| {
+                let h = sheet.max_health.round() as i64;
+                (h, h)
+            })
+        });
 
     let vr_picture = virtual_room.as_ref().and_then(|vr| vr.picture.clone());
     let fp = fingerprint(&inventory, player_name, class_name, level, hp, max_hp);
@@ -327,8 +333,24 @@ pub fn update_dock(
     let armor_rating = inventory.total_armor_rating();
     let equipped_count = inventory.equipped.iter().filter(|s| s.is_some()).count();
     let bag_count = inventory.bag.iter().filter(|s| s.is_some()).count();
-    let damage_stat = 80 + item_rating * 2;
-    let support_stat = 40 + item_rating;
+    let (damage_stat, survivability_stat, support_stat) = game
+        .world
+        .unit(crate::PLAYER)
+        .map(|me| {
+            let mut inputs = super::char_stats::Inputs::from_unit(me, level);
+            inputs.armour_rating = f64::from(armor_rating);
+            if let Some((ratings, sheet)) = crate::armory::player_sheet() {
+                inputs.ratings = ratings;
+                inputs.alacrity = f64::from(sheet.alacrity_percent);
+            }
+            let rated = super::char_stats::numbers(&inputs);
+            (
+                super::char_stats::grouped(rated.damage),
+                super::char_stats::grouped(rated.survivability),
+                super::char_stats::grouped(rated.support),
+            )
+        })
+        .unwrap_or_else(|| ("0".to_string(), "0".to_string(), "0".to_string()));
 
     let pad = 10.0 * cur_scale;
     dock_node.padding = UiRect::all(Val::Px(pad));
@@ -465,7 +487,7 @@ pub fn update_dock(
                     ("DAMAGE", format!("{damage_stat}"), Color::srgb(0.95, 0.98, 1.0)),
                     (
                         "SURVIVABILITY",
-                        format!("{max_hp}"),
+                        survivability_stat,
                         Color::srgb(0.95, 0.98, 1.0),
                     ),
                     ("SUPPORT", format!("{support_stat}"), Color::srgb(0.95, 0.98, 1.0)),

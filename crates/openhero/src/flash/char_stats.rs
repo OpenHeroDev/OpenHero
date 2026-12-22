@@ -80,6 +80,7 @@ impl Inputs {
             absorb: permille(s.absorb),
             damage_reduction: permille(s.armour),
             glance: permille(s.shield),
+            alacrity: (f64::from(u.pace) - 100.0).max(0.0),
             ..Inputs::default()
         }
     }
@@ -178,13 +179,13 @@ pub(crate) fn detail_fields(i: &Inputs) -> Vec<(String, Value)> {
     let n = Value::Number;
     let r = &i.ratings;
     let whole = |v: f32| n(f64::from(v).round());
-    let fixed: [(&str, Value); 19] = [
+    let fixed: [(&str, Value); 20] = [
         ("maxHealth", n(i.max_health.round())),
         ("armorRating", n(i.armour_rating.round())),
         ("attributeMastery", whole(r.mastery)),
         ("attributeEndurance", whole(r.endurance)),
         ("attributePower", whole(r.power)),
-        ("attributeCharisma", n(0.0)),
+        ("attributeCharisma", whole(r.presence)),
         ("attributeAccuracy", whole(r.accuracy)),
         ("attributeCriticalChance", whole(r.crit)),
         ("attributeAlacrity", whole(r.alacrity)),
@@ -193,6 +194,7 @@ pub(crate) fn detail_fields(i: &Inputs) -> Vec<(String, Value)> {
         ("attributeAbsorb", whole(r.absorb)),
         ("defenseChance", n(i.defence)),
         ("defenseDamageReduction", n(i.damage_reduction)),
+        ("defenseShieldChance", n(i.shield)),
         ("defenseAbsorb", n(i.absorb)),
         ("defenseAbsorbRating", whole(r.absorb)),
         ("defenseGlanceChance", n(i.glance)),
@@ -269,14 +271,27 @@ mod tests {
 
     #[test]
     fn details_name_every_kind_of_attack() {
-        let fields = detail_fields(&level_one());
+        let mut input = level_one();
+        input.shield = 24.5;
+        input.ratings.presence = 310.0;
+        let fields = detail_fields(&input);
         for name in [
             "maxHealth",
             "meleeBonusDamage",
             "techCriticalChance",
             "defenseChance",
+            "defenseShieldChance",
         ] {
             assert!(fields.iter().any(|(f, _)| *f == name), "{name}");
         }
+        assert!(fields.iter().any(|(f, v)| f == "attributeCharisma" && *v == Value::Number(310.0)));
+    }
+
+    #[test]
+    fn inputs_from_unit_reads_pace_as_alacrity() {
+        let mut unit = sim::Unit::new(sim::EntityId(1), 50_000, [0, 0, 0], false);
+        unit.pace = 112;
+        let inputs = Inputs::from_unit(&unit, 75);
+        assert!((inputs.alacrity - 12.0).abs() < 1e-9);
     }
 }
