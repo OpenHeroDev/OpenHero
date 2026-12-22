@@ -3370,6 +3370,7 @@ pub fn spawn_enemy(
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
     unit.level = level;
+    unit.stats = sim::resolve::Stats::for_npc(toughness, fight.armour);
     unit.own_damage = own_damage(&kit);
     unit.dual_wielding = weapons.dual_wielding();
     unit.blade = blade_of_meshes(&weapons);
@@ -3654,7 +3655,7 @@ pub fn arm_area_enemies(
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
                 unit.blade = spec.blade;
-                unit.stats.armour = spec.fight.armour;
+                unit.stats = sim::resolve::Stats::for_npc(spec.fight.toughness, spec.fight.armour);
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
                 let mut brain = sim::ai::Brain::swtor(
@@ -4201,6 +4202,7 @@ pub fn sync_player_armor(game: &mut Game, total_armor_rating: u32, level: u8) {
         sim::resolve::armour_reduction(i64::from(total_armor_rating), i64::from(level.max(1)));
     if let Some(me) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.stats.armour = reduction;
+        me.armour_rating = i64::from(total_armor_rating);
     }
 }
 
@@ -4239,6 +4241,7 @@ pub fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, leve
     }
     if let Some(me) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         apply_sheet(me, &sheet);
+        me.armour_rating = ratings.armour.round() as i64;
     }
 }
 
@@ -4259,6 +4262,12 @@ pub fn gear_of(
             continue;
         };
         stats.extend(swtor_combat_data::combat::item_stats(&fields));
+        let item_rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+        for mod_id in item_rec.enhancement_defaults {
+            if let Ok((_, mod_fields)) = catalog.fields_and_name_by_id(install, mod_id) {
+                stats.extend(swtor_combat_data::combat::item_stats(&mod_fields));
+            }
+        }
         // A shield generator blocks by its kind and quality; a focus or a
         // generator does not.
         if let Some(tier) = fmt_swtor::gom::known::shield_item(&fields)
@@ -4508,7 +4517,7 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             let group = u.brain.as_ref().and_then(|b| b.aggro_group);
             u.max_hp = health;
             u.hp = health;
-            u.stats.armour = fight.armour;
+            u.stats = sim::resolve::Stats::for_npc(fight.toughness, fight.armour);
             u.own_damage = own_damage(kit);
             u.dual_wielding = dual_wielding;
             u.blade = blade;

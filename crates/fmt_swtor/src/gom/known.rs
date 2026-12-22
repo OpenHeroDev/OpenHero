@@ -2823,6 +2823,8 @@ pub const ITM_USAGE_ABILITY: u64 = 0x4000_000a_2d7b_8779;
 pub const ITM_EQUIP_ABILITY: u64 = 0x4000_000a_2d7b_8786;
 pub const ITM_CONSUMABLE_TYPE: u64 = 0x4000_0043_f24f_aa81;
 pub const ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP: u64 = 0x4000_0044_5dc5_9599;
+pub const ITM_ENHANCEMENT_SLOTS: u64 = 0x4000_0016_4512_e6c1;
+pub const ITM_ENHANCEMENT_DEFAULTS: u64 = 0x4000_002f_5580_9161;
 
 /// Equipment appearance, gear metadata, and weapon fields decoded from an `itm.*` record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2859,6 +2861,9 @@ pub struct ItemRecord {
     pub consumable_type: Option<i64>,
     /// Whether usage effects are removed on unequip (`itmRemoveUsageEffectsOnUnequip`).
     pub remove_usage_effects_on_unequip: bool,
+    /// Default modification item references (`itmEnhancementDefaults`: armoring,
+    /// mod, enhancement, color crystal, hilt, barrel, augment).
+    pub enhancement_defaults: Vec<u64>,
 }
 
 impl ItemRecord {
@@ -2906,6 +2911,9 @@ impl ItemRecord {
                 (ITM_CONSUMABLE_TYPE, v) => out.consumable_type = int_value(v),
                 (ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP, Value::Bool(b)) => {
                     out.remove_usage_effects_on_unequip = *b;
+                }
+                (ITM_ENHANCEMENT_DEFAULTS, Value::List(items)) => {
+                    out.enhancement_defaults = items.iter().filter_map(ref_id).collect();
                 }
                 _ => {}
             }
