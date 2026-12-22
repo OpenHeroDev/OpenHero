@@ -717,13 +717,43 @@ pub fn new_game(scripted: bool) -> Game {
             viewer::options::SubtitleStyle::default,
             |s| viewer::options::SubtitleStyle::from_text(&s),
         );
-    let gameplay = input::settings_dir()
+    let mut gameplay = input::settings_dir()
         .map(|d| d.join("gameplay.txt"))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map_or_else(
             input::options::Gameplay::default,
             |s| input::options::Gameplay::from_text(&s),
         );
+    if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
+        gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
+    }
+    if let Ok(v) = std::env::var("OPENHERO_SIM_POP") {
+        gameplay.sim_pop = match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" => 0,
+            "low" => 1,
+            "1" | "true" | "med" | "medium" => 2,
+            "high" => 3,
+            _ => gameplay.sim_pop,
+        };
+    }
+    if let Ok(v) = std::env::var("OPENHERO_GOD_MODE") {
+        gameplay.god_mode = v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    if let Ok(v) = std::env::var("OPENHERO_AUTOPLAY") {
+        gameplay.autoplay = v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    if let Ok(v) = std::env::var("OPENHERO_LOADOUT")
+        && let Some(i) = input::options::LOADOUTS.iter().position(|(k, _)| *k == v)
+    {
+        gameplay.loadout = i;
+    }
+    if let Ok(v) = std::env::var("OPENHERO_DISCIPLINE")
+        && let Some(i) = input::options::DISCIPLINES[gameplay.loadout]
+            .iter()
+            .position(|d| d.key == v)
+    {
+        gameplay.discipline = i;
+    }
     let hud_scale = std::env::var("OPENHERO_HUD_SCALE")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
