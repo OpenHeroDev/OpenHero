@@ -82,7 +82,7 @@ struct ChunkMeshes {
 
 /// Reusable scratch buffers and camera-movement gate for [`stream`].
 #[derive(Default)]
-pub(crate) struct StreamScratch {
+pub struct StreamScratch {
     last_eye: Option<Vec2>,
     last_reach: f32,
     done: Vec<(ChunkKey, ChunkMeshes)>,

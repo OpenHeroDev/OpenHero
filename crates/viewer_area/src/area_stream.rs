@@ -4,34 +4,34 @@ use super::*;
 
 /// The bounty hunter's ship interior, which the options screen uses as its
 /// test spawn.
-pub(crate) const BOUNTY_HUNTER_SHIP: &str = "4611686051849071023";
+pub const BOUNTY_HUNTER_SHIP: &str = "4611686051849071023";
 
 #[derive(Component)]
-pub(crate) struct TargetMarker;
+pub struct TargetMarker;
 
 /// A placed prop the frame may hide, with the box it fills: the grid rasters
 /// it when it is solid enough to hide others, and tests it on itself.
 #[derive(Component)]
-pub(crate) struct AreaProp {
-    pub(crate) bounds: Box3,
-    pub(crate) occluder: Option<Occluder>,
+pub struct AreaProp {
+    pub bounds: Box3,
+    pub occluder: Option<Occluder>,
 }
 
 /// A placeable that travels a looping path ([`swtor_world::placeables::placeable_loops`]).
 #[derive(Component)]
-pub(crate) struct PathMover {
-    pub(crate) path: std::sync::Arc<swtor_world::placeables::PathLoop>,
-    pub(crate) scale: Vec3,
+pub struct PathMover {
+    pub path: std::sync::Arc<swtor_world::placeables::PathLoop>,
+    pub scale: Vec3,
 }
 
 /// How long a path mover takes from one point to the next, in seconds.
 /// [verify] The path holds no speed; this is close to the Jedi Temple
 /// holocrons' slow drift in the game.
-pub(crate) const PATH_SEGMENT_SECONDS: f32 = 8.0;
+pub const PATH_SEGMENT_SECONDS: f32 = 8.0;
 
 /// Where a looping path has its traveller `t` seconds in: a smooth curve
 /// through the points (Catmull-Rom), turned between each point's turn.
-pub(crate) fn path_pose(points: &[([f32; 3], [f32; 3])], t: f32) -> (Vec3, Quat) {
+pub fn path_pose(points: &[([f32; 3], [f32; 3])], t: f32) -> (Vec3, Quat) {
     let n = points.len();
     if n == 0 {
         return (Vec3::ZERO, Quat::IDENTITY);
@@ -67,7 +67,7 @@ const DESTROYABLE_REACH_M: f32 = 2.5;
 const FIRST_PLACEABLE_ID: u64 = 1_000_000;
 
 /// Moves every [`PathMover`] to where its loop has it now.
-pub(crate) fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut Transform)>) {
+pub fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut Transform)>) {
     let t = time.elapsed_secs();
     for (mover, mut transform) in &mut movers {
         let (at, turn) = path_pose(&mover.path.points, t);
@@ -79,37 +79,37 @@ pub(crate) fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut
 
 /// Resolved creature patrol and ambient wander routes for the current area.
 #[derive(Resource, Default)]
-pub(crate) struct AreaNpcPatrols(pub(crate) Vec<swtor_world::patrols::NpcPatrolRoute>);
+pub struct AreaNpcPatrols(pub Vec<swtor_world::patrols::NpcPatrolRoute>);
 
 /// Per-entity patrol state for friendly/neutral `AreaNpc` entities without a `sim::Unit`.
 #[derive(Component)]
-pub(crate) struct NpcPatrol {
-    pub(crate) spawner_fqn: String,
-    pub(crate) path_fqn: String,
-    pub(crate) waypoints: Vec<swtor_world::patrols::PatrolWaypoint>,
-    pub(crate) style: fmt_swtor::gom::known::PathTraversalStyle,
-    pub(crate) speed_mps: f32,
-    pub(crate) walking: bool,
-    pub(crate) index: usize,
-    pub(crate) dir: i8,
-    pub(crate) pause_remaining: f32,
-    pub(crate) paused: bool,
-    pub(crate) finished: bool,
-    pub(crate) motion: viewer::collision::Motion,
-    pub(crate) stuck_secs: f32,
-    pub(crate) rng_state: u32,
+pub struct NpcPatrol {
+    pub spawner_fqn: String,
+    pub path_fqn: String,
+    pub waypoints: Vec<swtor_world::patrols::PatrolWaypoint>,
+    pub style: fmt_swtor::gom::known::PathTraversalStyle,
+    pub speed_mps: f32,
+    pub walking: bool,
+    pub index: usize,
+    pub dir: i8,
+    pub pause_remaining: f32,
+    pub paused: bool,
+    pub finished: bool,
+    pub motion: viewer::collision::Motion,
+    pub stuck_secs: f32,
+    pub rng_state: u32,
     /// Lazily resolved per-waypoint Hydra script FQNs (from `PatrolPathRecord`).
-    pub(crate) waypoint_scripts: Option<Vec<Option<String>>>,
+    pub waypoint_scripts: Option<Vec<Option<String>>>,
     /// Waypoint Hydra script waiting to fire `On Depart` once the pause finishes.
-    pub(crate) pending_depart_script: Option<String>,
+    pub pending_depart_script: Option<String>,
     /// Elapsed wait time at a paused waypoint for `On Owner Arrive` / `On Owner Overdue`.
-    pub(crate) owner_wait_secs: f32,
-    pub(crate) owner_arrived: bool,
-    pub(crate) owner_overdue_fired: bool,
+    pub owner_wait_secs: f32,
+    pub owner_arrived: bool,
+    pub owner_overdue_fired: bool,
 }
 
 impl NpcPatrol {
-    pub(crate) fn from_route(
+    pub fn from_route(
         route: &swtor_world::patrols::NpcPatrolRoute,
         start_pos: [f32; 3],
     ) -> Self {
@@ -157,7 +157,7 @@ impl NpcPatrol {
         }
     }
 
-    pub(crate) fn single_destination(
+    pub fn single_destination(
         spawner_fqn: String,
         start_pos: [f32; 3],
         dest: [f32; 3],
@@ -245,7 +245,7 @@ impl NpcPatrol {
     }
 }
 
-pub(crate) fn attach_npc_patrol(
+pub fn attach_npc_patrol(
     commands: &mut Commands,
     entity: Entity,
     spawner: &viewer::model::Spawner,
@@ -296,7 +296,7 @@ fn resolve_patrol_waypoint_scripts(
 /// firing Hydra patrol events (`On Arrive Instant`, `On Arrive`, `On Depart`,
 /// `On Owner Arrive`, `On Owner Overdue`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_npc_patrols(
+pub fn step_npc_patrols(
     time: Res<Time>,
     game: Res<Game>,
     mut walk: Option<ResMut<Walk>>,
@@ -595,7 +595,7 @@ fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
 /// [`crate::hydra_runner::VisibilityCommand`] queues into live NPC patrols,
 /// actor transforms, and entity visibility.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn consume_hydra_movement_and_visibility(
+pub fn consume_hydra_movement_and_visibility(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area_patrols: Option<Res<AreaNpcPatrols>>,
@@ -834,47 +834,47 @@ pub(crate) fn consume_hydra_movement_and_visibility(
 }
 
 /// XZ cell size in metres for spatial chunk streaming of regular area props.
-pub(crate) const PROP_CHUNK_SIZE: f32 = 80.0;
+pub const PROP_CHUNK_SIZE: f32 = 80.0;
 
 /// XZ cell size in metres for spatial chunk streaming of large structures
 /// (buildings, cliffs, trees >= 12 m) which stay visible out to 500 m.
-pub(crate) const LARGE_PROP_CHUNK_SIZE: f32 = 200.0;
+pub const LARGE_PROP_CHUNK_SIZE: f32 = 200.0;
 
 /// Minimum prop bounding-box diagonal in metres to stream in the wider
 /// large-structure tier instead of the regular 80 m tier.
-pub(crate) const LARGE_PROP_DIAG: f32 = 12.0;
+pub const LARGE_PROP_DIAG: f32 = 12.0;
 
 /// Minimum prop bounding-box diagonal in metres to keep permanently spawned
 /// across the whole planet (giant mountains, temples, distant skyline).
-pub(crate) const LANDMARK_PROP_DIAG: f32 = 80.0;
+pub const LANDMARK_PROP_DIAG: f32 = 80.0;
 
 /// Areas with more than this many managed props stream props in XZ chunks
 /// around the camera instead of keeping tens of thousands of hidden entities
 /// in the ECS world.
-pub(crate) const PROP_STREAM_THRESHOLD: usize = 2000;
+pub const PROP_STREAM_THRESHOLD: usize = 2000;
 
 /// Blueprint for a deferred static area prop stored in [`PropChunks`].
-pub(crate) struct PropBlueprint {
-    pub(crate) mesh: Handle<Mesh>,
-    pub(crate) aabb: Option<bevy::camera::primitives::Aabb>,
-    pub(crate) transform: Transform,
-    pub(crate) bounds: Box3,
-    pub(crate) occluder: Option<Occluder>,
-    pub(crate) material_name: Option<String>,
-    pub(crate) no_shadow_caster: bool,
+pub struct PropBlueprint {
+    pub mesh: Handle<Mesh>,
+    pub aabb: Option<bevy::camera::primitives::Aabb>,
+    pub transform: Transform,
+    pub bounds: Box3,
+    pub occluder: Option<Occluder>,
+    pub material_name: Option<String>,
+    pub no_shadow_caster: bool,
     /// For one level of a model that stores several (`lod_range`).
-    pub(crate) lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+    pub lod_range: Option<bevy::camera::visibility::VisibilityRange>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
-    pub(crate) room_ramp: viewer::uber::SwtorRoomHandle,
+    pub room_ramp: viewer::uber::SwtorRoomHandle,
     /// The environment blend its placement names (`Placed::env_blend`).
-    pub(crate) env_blend: Option<u32>,
+    pub env_blend: Option<u32>,
 }
 
 /// The camera distances (metres) between which one level of detail of a
 /// model is drawn: the finest level up to 30 m, the next to 80 m, the
 /// coarsest beyond. SWTOR's own switch distances are not known; these are
 /// chosen by eye [verify]. Abrupt, because a crossfade draws both levels.
-pub(crate) fn lod_range(level: u32, coarsest: u32) -> bevy::camera::visibility::VisibilityRange {
+pub fn lod_range(level: u32, coarsest: u32) -> bevy::camera::visibility::VisibilityRange {
     const SWITCH: [f32; 3] = [0.0, 30.0, 80.0];
     let start = SWITCH.get(level as usize).copied().unwrap_or(80.0);
     let end = if level >= coarsest {
@@ -886,27 +886,27 @@ pub(crate) fn lod_range(level: u32, coarsest: u32) -> bevy::camera::visibility::
 }
 
 /// One spatial XZ tier of static area props streamed around the camera.
-pub(crate) struct PropChunkTier {
-    pub(crate) cell_size: f32,
-    pub(crate) load_radius: f32,
-    pub(crate) unload_radius: f32,
-    pub(crate) chunks: std::collections::HashMap<(i32, i32), Vec<PropBlueprint>>,
-    pub(crate) loaded: std::collections::HashMap<(i32, i32), Vec<Entity>>,
+pub struct PropChunkTier {
+    pub cell_size: f32,
+    pub load_radius: f32,
+    pub unload_radius: f32,
+    pub chunks: std::collections::HashMap<(i32, i32), Vec<PropBlueprint>>,
+    pub loaded: std::collections::HashMap<(i32, i32), Vec<Entity>>,
 }
 
 /// Two-tier spatial XZ grid of static area props streamed into and out of the
 /// ECS as the camera moves across large hubs and outdoor planets.
 #[derive(Resource)]
-pub(crate) struct PropChunks {
-    pub(crate) regular: PropChunkTier,
-    pub(crate) large: PropChunkTier,
-    pub(crate) grey: Handle<StandardMaterial>,
-    pub(crate) defer_materials: bool,
-    pub(crate) last_eye: Option<Vec2>,
-    pub(crate) total_streamed_props: usize,
+pub struct PropChunks {
+    pub regular: PropChunkTier,
+    pub large: PropChunkTier,
+    pub grey: Handle<StandardMaterial>,
+    pub defer_materials: bool,
+    pub last_eye: Option<Vec2>,
+    pub total_streamed_props: usize,
 }
 
-pub(crate) fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
+pub fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
     let cx = 0.5 * (bounds.min[0] + bounds.max[0]);
     let cz = 0.5 * (bounds.min[2] + bounds.max[2]);
     (
@@ -918,24 +918,24 @@ pub(crate) fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
 /// One placed `.hms` terrain tile with a fine (LOD 0) mesh and optional
 /// mid (LOD 1) and coarse (LOD 2) meshes for distant outdoor sightlines.
 #[derive(Component)]
-pub(crate) struct TerrainTile {
-    pub(crate) bounds: Box3,
-    pub(crate) fine: Handle<Mesh>,
-    pub(crate) mid: Option<Handle<Mesh>>,
-    pub(crate) coarse: Option<Handle<Mesh>>,
-    pub(crate) lod: u8,
+pub struct TerrainTile {
+    pub bounds: Box3,
+    pub fine: Handle<Mesh>,
+    pub mid: Option<Handle<Mesh>>,
+    pub coarse: Option<Handle<Mesh>>,
+    pub lod: u8,
 }
 
 /// Default distance in metres from the player within which creature spawners
 /// are dressed immediately; spawners further away in large areas stream in as
 /// the player approaches. `OPENHERO_NPC_STREAM_RADIUS=0` or `off` disables
 /// lazy NPC streaming.
-pub(crate) const DEFAULT_NPC_STREAM_RADIUS: f32 = 65.0;
+pub const DEFAULT_NPC_STREAM_RADIUS: f32 = 65.0;
 
 /// Areas with at most this many creature spawners dress all of them up front.
-pub(crate) const NPC_STREAM_THRESHOLD: usize = 40;
+pub const NPC_STREAM_THRESHOLD: usize = 40;
 
-pub(crate) fn npc_stream_radius() -> f32 {
+pub fn npc_stream_radius() -> f32 {
     match std::env::var("OPENHERO_NPC_STREAM_RADIUS")
         .ok()
         .as_deref()
@@ -954,9 +954,9 @@ pub(crate) fn npc_stream_radius() -> f32 {
 
 /// Default maximum draw distance in metres for outdoor `.hms` terrain tiles.
 /// `OPENHERO_TERRAIN_DISTANCE=0` or `off` disables terrain distance culling.
-pub(crate) const DEFAULT_TERRAIN_DISTANCE: f32 = 900.0;
+pub const DEFAULT_TERRAIN_DISTANCE: f32 = 900.0;
 
-pub(crate) fn terrain_draw_distance() -> f32 {
+pub fn terrain_draw_distance() -> f32 {
     match std::env::var("OPENHERO_TERRAIN_DISTANCE")
         .ok()
         .as_deref()
@@ -977,37 +977,37 @@ pub(crate) fn terrain_draw_distance() -> f32 {
 /// within `stream_radius` metres, keeping initial load time low on large hubs
 /// and planets.
 #[derive(Resource)]
-pub(crate) struct PendingAreaNpcs {
-    pub(crate) install: std::sync::Arc<tor_vfs::Install>,
-    pub(crate) catalog: std::sync::Arc<viewer::talk::PrototypeCatalog>,
-    pub(crate) pending: Vec<viewer::model::Spawner>,
-    pub(crate) stream_radius: f32,
-    pub(crate) looks_enabled: bool,
-    pub(crate) sets: std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
-    pub(crate) clip_names: Option<String>,
+pub struct PendingAreaNpcs {
+    pub install: std::sync::Arc<tor_vfs::Install>,
+    pub catalog: std::sync::Arc<viewer::talk::PrototypeCatalog>,
+    pub pending: Vec<viewer::model::Spawner>,
+    pub stream_radius: f32,
+    pub looks_enabled: bool,
+    pub sets: std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    pub clip_names: Option<String>,
     /// `clip_names`, shared with the look workers once known.
-    pub(crate) shared_clip_names: Option<std::sync::Arc<String>>,
-    pub(crate) placed_looks: Vec<(String, Vec3, String)>,
-    pub(crate) look_library: viewer::materials::Library,
-    pub(crate) mesh_cache: viewer_bodies::OutfitMeshCache,
+    pub shared_clip_names: Option<std::sync::Arc<String>>,
+    pub placed_looks: Vec<(String, Vec3, String)>,
+    pub look_library: viewer::materials::Library,
+    pub mesh_cache: viewer_bodies::OutfitMeshCache,
     /// Looks being read, and their materials decoded, on a worker for the
     /// NPCs the player is nearing, by spawner name; dressing one waits for
     /// its look instead of reading it in the frame (220-300 ms an NPC).
-    pub(crate) reading: std::collections::HashMap<String, bevy::tasks::Task<NpcLookRead>>,
+    pub reading: std::collections::HashMap<String, bevy::tasks::Task<NpcLookRead>>,
     /// Looks the workers have read, by spawner name.
-    pub(crate) read: std::collections::HashMap<String, Result<viewer_bodies::AreaLook, String>>,
+    pub read: std::collections::HashMap<String, Result<viewer_bodies::AreaLook, String>>,
     /// Worker-built skinned meshes, cloth simulations, and weapon meshes ready
     /// for main-thread dressing, by spawner name (`None` records a failed
     /// preparation attempt so the spawner falls back once).
-    pub(crate) prepared:
+    pub prepared:
         std::collections::HashMap<String, Option<viewer_bodies::PreparedNpcGeometry>>,
     /// Spawners a cutscene is waiting for (its cast), read and dressed
     /// before any other: by distance alone they waited behind every nearer
     /// NPC of a freshly loaded area and missed the scene.
-    pub(crate) first: std::collections::HashSet<String>,
+    pub first: std::collections::HashSet<String>,
     /// The arrival's NPCs the build left to the streamer: the loading
     /// screen stays until each is dressed.
-    pub(crate) arrival: std::collections::HashSet<String>,
+    pub arrival: std::collections::HashSet<String>,
 }
 
 /// How long the arrival's build dresses NPCs in its own frame before
@@ -1024,7 +1024,7 @@ fn arrival_dress_budget() -> std::time::Duration {
 /// Unique key for a placed spawner's look and prepared geometry maps.
 /// Multiple spawners in the same encounter can share `spawner.name` while
 /// resolving to different body types and outfits.
-pub(crate) fn spawner_look_key(spawner: &viewer::model::Spawner) -> String {
+pub fn spawner_look_key(spawner: &viewer::model::Spawner) -> String {
     match &spawner.encounter {
         Some(enc) => format!(
             "{}|{}|{}|{}|{:#010x},{:#010x},{:#010x}",
@@ -1048,23 +1048,23 @@ pub(crate) fn spawner_look_key(spawner: &viewer::model::Spawner) -> String {
 }
 
 /// One NPC's look, read on a worker, with its materials' decoded maps.
-pub(crate) struct NpcLookRead {
-    pub(crate) look: Result<viewer_bodies::AreaLook, String>,
-    pub(crate) libraries: Vec<(swtor_world::materials::Library, usize)>,
+pub struct NpcLookRead {
+    pub look: Result<viewer_bodies::AreaLook, String>,
+    pub libraries: Vec<(swtor_world::materials::Library, usize)>,
     /// Its head and hands, painted on the worker too.
-    pub(crate) skins: Vec<viewer::materials::PreparedSkin>,
+    pub skins: Vec<viewer::materials::PreparedSkin>,
     /// The images for its libraries' maps, mips and all.
-    pub(crate) images: Vec<((usize, bool), Image)>,
+    pub images: Vec<((usize, bool), Image)>,
     /// Its body type's skeleton and clips, when the area had not loaded that
     /// body type yet (~130 ms on the main thread), with the clip-name list
     /// it used.
-    pub(crate) body: Option<(
+    pub body: Option<(
         String,
         Result<std::sync::Arc<AnimationSet>, String>,
         std::sync::Arc<String>,
     )>,
     /// Worker-built skinned meshes, cloth simulations, and weapon meshes.
-    pub(crate) prepared: Option<viewer_bodies::PreparedNpcGeometry>,
+    pub prepared: Option<viewer_bodies::PreparedNpcGeometry>,
 }
 
 /// Builds a tiled ground material for outdoor `.hms` terrain tiles, preferring
@@ -1075,7 +1075,7 @@ pub(crate) struct NpcLookRead {
 /// maps as the game packs them, and its stored depth map. Returns a log line
 /// when the area has water.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_area_water(
+pub fn spawn_area_water(
     commands: &mut Commands,
     install: &tor_vfs::Install,
     parsed: Option<&swtor_world::areas::ParsedArea>,
@@ -1186,7 +1186,7 @@ pub(crate) fn spawn_area_water(
     ))
 }
 
-pub(crate) fn load_terrain_image(
+pub fn load_terrain_image(
     install: &tor_vfs::Install,
     path: &str,
     srgb: bool,
@@ -1199,7 +1199,7 @@ pub(crate) fn load_terrain_image(
 /// Loads an alpha-cutout terrain/grass sprite sheet using CPU coverage-preserving
 /// mipmaps (`viewer::mips::chain(..., true)`) so grass cards do not thin out at
 /// a distance.
-pub(crate) fn load_terrain_cutout_image(
+pub fn load_terrain_cutout_image(
     install: &tor_vfs::Install,
     path: &str,
     images: &mut Assets<Image>,
@@ -1209,7 +1209,7 @@ pub(crate) fn load_terrain_cutout_image(
 
 /// A terrain texture read, decoded/compressed and mipmapped, ready for
 /// `Assets`: the part of `load_terrain_image` a worker can do.
-pub(crate) fn terrain_image(
+pub fn terrain_image(
     install: &tor_vfs::Install,
     path: &str,
     srgb: bool,
@@ -1312,14 +1312,14 @@ fn terrain_image_inner(
 /// The terrain's fallback material textures, decoded: base colour and its
 /// normal map, the cliff layer and the accent layer.
 #[derive(Default)]
-pub(crate) struct TerrainMaterialPixels {
+pub struct TerrainMaterialPixels {
     base: Option<Image>,
     normal: Option<Image>,
     cliff: Option<Image>,
     accent: Option<Image>,
 }
 
-pub(crate) fn build_terrain_material(
+pub fn build_terrain_material(
     install: &tor_vfs::Install,
     area_id: &str,
     materials: &mut Assets<StandardMaterial>,
@@ -1333,7 +1333,7 @@ pub(crate) fn build_terrain_material(
 
 /// The images `build_terrain_material` uses, read and decoded: the part of
 /// it a worker can do.
-pub(crate) fn terrain_material_pixels(
+pub fn terrain_material_pixels(
     install: &tor_vfs::Install,
     area_id: &str,
 ) -> TerrainMaterialPixels {
@@ -1409,7 +1409,7 @@ pub(crate) fn terrain_material_pixels(
 
 /// `build_terrain_material`'s main-thread part: the decoded images added,
 /// and the material made from them.
-pub(crate) fn finish_terrain_material(
+pub fn finish_terrain_material(
     pixels: TerrainMaterialPixels,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -1451,26 +1451,26 @@ pub(crate) fn finish_terrain_material(
 /// An area's terrain layers on the GPU: every palette material's diffuse,
 /// gloss, and normal map in GPU-compressed texture arrays, and where each
 /// palette id sits with its tiling.
-pub(crate) struct TerrainLayers {
-    pub(crate) array: Handle<Image>,
+pub struct TerrainLayers {
+    pub array: Handle<Image>,
     /// Each layer's gloss map, in the same order as `array`.
-    pub(crate) gloss_array: Handle<Image>,
+    pub gloss_array: Handle<Image>,
     /// Each layer's normal map (`RotationMap1`), in the same order as `array`.
-    pub(crate) normal_array: Handle<Image>,
+    pub normal_array: Handle<Image>,
     /// Bitmask packed into `TerrainSplatUniform.weights_size.w`:
     /// bit 0 = has gloss, bit 1 = has normal, bit 2 = normal is raw DXT5nm BC3.
-    pub(crate) flags: u32,
+    pub flags: u32,
     /// Palette id -> (array layer, repeats per metre).
-    pub(crate) slot: std::collections::HashMap<u8, (i32, f32)>,
+    pub slot: std::collections::HashMap<u8, (i32, f32)>,
 }
 
 /// The side every terrain layer texture is drawn at.
-pub(crate) const TERRAIN_LAYER_SIDE: u32 = 512;
+pub const TERRAIN_LAYER_SIDE: u32 = 512;
 
 /// Reads an area's terrain palette (`area.dat` section 4) and packs each
 /// material's diffuse, gloss, and normal maps into mipmapped texture arrays.
 /// `None` when the area has no palette or none of its textures decode.
-pub(crate) fn build_terrain_layers(
+pub fn build_terrain_layers(
     install: &tor_vfs::Install,
     area_id: &str,
     images: &mut Assets<Image>,
@@ -1480,7 +1480,7 @@ pub(crate) fn build_terrain_layers(
 
 /// An area's terrain layers decoded/compressed into their texture arrays, ready
 /// for `Assets`: the part of `build_terrain_layers` a worker can do.
-pub(crate) struct TerrainLayerPixels {
+pub struct TerrainLayerPixels {
     array: Image,
     gloss_array: Image,
     normal_array: Image,
@@ -1489,7 +1489,7 @@ pub(crate) struct TerrainLayerPixels {
 }
 
 /// `build_terrain_layers`'s main-thread part: the arrays added.
-pub(crate) fn finish_terrain_layers(
+pub fn finish_terrain_layers(
     pixels: TerrainLayerPixels,
     images: &mut Assets<Image>,
 ) -> TerrainLayers {
@@ -1595,7 +1595,7 @@ fn try_pack_compressed_array(
     ))
 }
 
-pub(crate) fn terrain_layer_pixels(
+pub fn terrain_layer_pixels(
     install: &tor_vfs::Install,
     area_id: &str,
 ) -> Option<TerrainLayerPixels> {
@@ -1849,20 +1849,20 @@ fn tile_weights(f: &fmt_swtor::hms::Field) -> Image {
 
 /// One terrain tile made ready to place: its index among the area's tiles,
 /// bounds, fine mesh and its triangle count, coarse mesh and splat weights.
-pub(crate) struct BuiltTile {
-    pub(crate) index: usize,
-    pub(crate) bounds: Box3,
-    pub(crate) fine: Mesh,
-    pub(crate) triangles: usize,
-    pub(crate) mid: Option<Mesh>,
-    pub(crate) coarse: Option<Mesh>,
-    pub(crate) weights: Option<Image>,
+pub struct BuiltTile {
+    pub index: usize,
+    pub bounds: Box3,
+    pub fine: Mesh,
+    pub triangles: usize,
+    pub mid: Option<Mesh>,
+    pub coarse: Option<Mesh>,
+    pub weights: Option<Image>,
 }
 
 /// Every tile's meshes and weights, on `workers` threads. The loading
 /// screen's worker does this ahead of `show_area` (~0.15-0.2 s of the
 /// arrival's frame).
-pub(crate) fn build_terrain_tiles(
+pub fn build_terrain_tiles(
     tiles: &[swtor_world::terrain::PlacedTile],
     workers: usize,
 ) -> Vec<BuiltTile> {
@@ -1926,7 +1926,7 @@ pub(crate) fn build_terrain_tiles(
 
 /// A tile's own terrain material: its layer slots mapped into the area's
 /// array, and its weights as a texture. `None` when the tile has no field.
-pub(crate) fn terrain_splat_material(
+pub fn terrain_splat_material(
     tile: &swtor_world::terrain::PlacedTile,
     layers: &TerrainLayers,
     weights: Option<Image>,
@@ -1977,7 +1977,7 @@ pub(crate) fn terrain_splat_material(
 /// prop comes into view. An area's props are not all decoded up front, so a
 /// room the player never enters costs no texels.
 #[derive(Component)]
-pub(crate) struct Reveal(pub(crate) String);
+pub struct Reveal(pub String);
 
 /// Reads the chosen area and its arrival path before `setup`. Only a valid
 /// area becomes area play; otherwise `setup` builds the practice arena.
@@ -2041,7 +2041,7 @@ fn prefetched_light(id: &str, kind: u8, name: &str) -> Option<LightDecode> {
 /// room's environment map, colour cube, ramps and cloud maps) on a worker
 /// while the loading screen waits for the catalog and the abilities, so
 /// `load_area_play` finds them ready: its frame was ~0.45 s.
-pub(crate) fn start_lighting_prefetch(
+pub fn start_lighting_prefetch(
     load: Option<Res<AreaLoad>>,
     choice: Option<Res<AreaChoice>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -2168,7 +2168,7 @@ pub(crate) fn start_lighting_prefetch(
         .detach();
 }
 
-pub(crate) fn load_area_play(
+pub fn load_area_play(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
     mut game: ResMut<Game>,
@@ -2693,13 +2693,13 @@ pub(crate) fn load_area_play(
     }
 }
 
-pub(crate) use openhero_state::{AreaChoice, LoadingScreen, OpenPickerRequest, Picking, start_choice};
+pub use openhero_state::{AreaChoice, LoadingScreen, OpenPickerRequest, Picking, start_choice};
 
 /// The area list, when the run named no area: the program opens on a picker
 /// over a plain background, so any map the install holds can be tried without
 /// knowing its folder id. The list is `data/areas.txt`, each id checked
 /// against the install.
-pub(crate) fn open_picker(
+pub fn open_picker(
     commands: &mut Commands,
     shared_install: Option<&viewer::SharedInstall>,
     g: &mut Game,
@@ -2737,16 +2737,16 @@ pub(crate) fn open_picker(
 /// Defers `show_area` and `show_conversation` until the loading screen shows
 /// the area's name, before decoding meshes, textures and characters.
 #[derive(Resource)]
-pub(crate) struct PendingAreaBuild {
-    pub(crate) wait_frames: u8,
+pub struct PendingAreaBuild {
+    pub wait_frames: u8,
 }
 
-pub(crate) fn area_build_ready(
+pub fn area_build_ready(
     pending: Option<Res<PendingAreaBuild>>,
     walk: Option<Res<SpawnerWalkBuild>>,
     looks: Option<Res<LookPrefetchBuild>>,
-    pending_looks: Option<Res<crate::armory::PendingLookPrefetch>>,
-    geometry: Option<Res<crate::armory::AreaGeometryBuild>>,
+    pending_looks: Option<Res<crate::area_prefetch::PendingLookPrefetch>>,
+    geometry: Option<Res<crate::area_prefetch::AreaGeometryBuild>>,
     people: Option<Res<AreaPeople>>,
 ) -> bool {
     // The workers (spawner walk, NPC looks, the arrival's animation sets)
@@ -2760,7 +2760,7 @@ pub(crate) fn area_build_ready(
         && !viewer_bodies::body_sets_building()
 }
 
-pub(crate) fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
+pub fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
     if let Some(mut pending) = pending
         && pending.wait_frames > 0
     {
@@ -2774,11 +2774,11 @@ pub(crate) fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
 /// How far out a skyscene part is drawn, in metres: behind every area's
 /// geometry, and inside the 10,000 m far plane with room for a dome's own
 /// size.
-pub(crate) const SKY_DEPTH: f32 = 7000.0;
+pub const SKY_DEPTH: f32 = 7000.0;
 
 /// A spot written as `x,y,z[,yaw]` (metres, degrees), as a saved
 /// character's place and `OPENHERO_SPAWN_AT` are, to arrive at.
-pub(crate) fn saved_spot(at: &str) -> Option<swtor_world::areas::TaxiPoint> {
+pub fn saved_spot(at: &str) -> Option<swtor_world::areas::TaxiPoint> {
     let v: Vec<f32> = at
         .split(',')
         .filter_map(|x| x.trim().parse().ok())
@@ -2792,134 +2792,12 @@ pub(crate) fn saved_spot(at: &str) -> Option<swtor_world::areas::TaxiPoint> {
 
 /// Starts a new character of `class` at their story's intro: where it
 /// starts is read on a worker behind a loading screen
-/// ([`story_start_progress`]), which then loads the area.
-pub(crate) fn begin_story(commands: &mut Commands, class: String) {
-    let camera = commands
-        .spawn((
-            Camera2d,
-            Camera {
-                order: 1,
-                clear_color: ClearColorConfig::None,
-                ..default()
-            },
-            story::StoryWait,
-        ))
-        .id();
-    let screen = spawn_loading_screen(
-        commands,
-        camera,
-        format!("Reading the {} story...", swtor_world::story::words(&class)),
-    );
-    commands.entity(screen).insert(story::StoryWait);
-    commands.insert_resource(story::StoryStart { class, task: None });
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn choose_start(
-    mut commands: Commands,
-    shared_install: Option<Res<viewer::SharedInstall>>,
-    shared_catalog: Option<Res<viewer::SharedCatalog>>,
-    catalog_build: Option<ResMut<CatalogBuild>>,
-    mut index: ResMut<QuestIndex>,
-    mut stories: ResMut<story::StoryIndex>,
-    mut game: ResMut<Game>,
-    drawn: Res<viewer::drawn::DrawnFrames>,
-) {
-    // `OPENHERO_STORY=<class>`: a new character of that class, at its
-    // intro (`story`). Where it starts is read on a worker behind a loading
-    // screen ([`story_start_progress`]), so the window draws and answers.
-    if let Some(class) = story::requested_class()
-        && open_or_shared_install(&mut commands, shared_install.as_deref()).is_some()
-    {
-        begin_story(&mut commands, class);
-        let _ = (shared_catalog, catalog_build, &mut index, &mut stories);
-        return;
-    }
-    match start_choice() {
-        // `OPENHERO_SPAWN_AT=x,y,z[,yaw]` (metres, degrees) with no taxi
-        // named: start at exactly that spot, as a saved character resumes
-        // where they were.
-        Some(AreaChoice { id, spawn: None })
-            if viewer::run_env::var("OPENHERO_TAXI").is_err()
-                && viewer::run_env::var("OPENHERO_SPAWN_AT")
-                    .is_ok_and(|at| at.split(',').count() >= 3) =>
-        {
-            let spawn = saved_spot(&viewer::run_env::var("OPENHERO_SPAWN_AT").unwrap_or_default());
-            begin_load(&mut commands, &drawn, AreaChoice { id, spawn }, None);
-        }
-        // `OPENHERO_TAXI=<part of a name>`: arrive at that taxi point of the
-        // area instead of its arrival point (`Jeditemple` on Tython).
-        Some(AreaChoice { id, spawn: None })
-            if viewer::run_env::var("OPENHERO_TAXI").is_ok_and(|t| !t.trim().is_empty()) =>
-        {
-            let want = viewer::run_env::var("OPENHERO_TAXI")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            let spawn = open_or_shared_install(&mut commands, shared_install.as_deref()).and_then(
-                |install| {
-                    // The exact name first: "Jeditemple" is also part of
-                    // "Gnarlsoutpost To Jeditemple".
-                    let taxis = swtor_world::areas::taxi_points(&install, &id);
-                    let squash = |s: &str| s.to_ascii_lowercase().replace([' ', '_'], "");
-                    let want = squash(&want);
-                    let pick = taxis
-                        .iter()
-                        .position(|t| squash(&t.name) == want)
-                        .or_else(|| {
-                            taxis
-                                .iter()
-                                .position(|t| squash(&t.name).starts_with(&want))
-                        })
-                        .or_else(|| taxis.iter().position(|t| squash(&t.name).contains(&want)));
-                    pick.map(|i| taxis[i].clone())
-                },
-            );
-            if spawn.is_none() {
-                game.log
-                    .push(format!("no taxi point named like {want:?} in area {id}"));
-            }
-            // `OPENHERO_SPAWN_TURN=<degrees>`: turn the arrival about the
-            // vertical, to face somewhere other than the pad's own way.
-            let mut spawn = spawn;
-            if let (Some(taxi), Some(turn)) = (
-                spawn.as_mut(),
-                viewer::run_env::var("OPENHERO_SPAWN_TURN")
-                    .ok()
-                    .and_then(|t| t.trim().parse::<f32>().ok()),
-            ) {
-                taxi.rotation[1] += turn;
-            }
-            // `OPENHERO_SPAWN_AT=x,y,z[,yaw]` (metres, degrees): start at that
-            // spot instead of the taxi's, to look at one place.
-            if let (Some(taxi), Ok(at)) =
-                (spawn.as_mut(), viewer::run_env::var("OPENHERO_SPAWN_AT"))
-            {
-                let v: Vec<f32> = at
-                    .split(',')
-                    .filter_map(|x| x.trim().parse().ok())
-                    .collect();
-                if v.len() >= 3 {
-                    taxi.position = [v[0] / 10.0, v[1] / 10.0, v[2] / 10.0];
-                    if let Some(yaw) = v.get(3) {
-                        taxi.rotation[1] = *yaw;
-                    }
-                }
-            }
-            begin_load(&mut commands, &drawn, AreaChoice { id, spawn }, None);
-        }
-        Some(choice) => begin_load(&mut commands, &drawn, choice, None),
-        None => {
-            open_picker(&mut commands, shared_install.as_deref(), &mut game);
-            commands.insert_resource(Picking);
-        }
-    }
-}
 
 /// Puts up the loading screen and asks for `choice` to be loaded once the
 /// screen has been drawn. The title names the area when its name is known,
 /// and its id otherwise.
-pub(crate) fn begin_load(
+pub fn begin_load(
     commands: &mut Commands,
     drawn: &viewer::drawn::DrawnFrames,
     choice: AreaChoice,
@@ -2929,7 +2807,7 @@ pub(crate) fn begin_load(
 }
 
 /// [`begin_load`] given the renderer's count of complete frames.
-pub(crate) fn begin_load_at(
+pub fn begin_load_at(
     commands: &mut Commands,
     drawn: u32,
     choice: AreaChoice,
@@ -2968,26 +2846,26 @@ pub(crate) fn begin_load_at(
 /// the area, building the lights and the scene, and the model view. It runs
 /// once the loading screen has been drawn, instead of before the first frame.
 #[derive(bevy::ecs::schedule::ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct AreaStartup;
+pub struct AreaStartup;
 
 /// Present while the loading screen waits to be drawn before the area's
 /// start-up work. The sim does not run while it is present. `drawn` is the
 /// renderer's count of complete frames when the loading screen was spawned.
 #[derive(Resource)]
-pub(crate) struct AreaLoad {
-    pub(crate) drawn: u32,
-    pub(crate) since: std::time::Instant,
+pub struct AreaLoad {
+    pub drawn: u32,
+    pub since: std::time::Instant,
 }
 
 /// How many complete frames the loading screen is drawn in before the
 /// area's start-up work begins. Bevy compiles its shaders in the background,
 /// so the first frames of a run can come out empty; only a frame drawn with
 /// every shader ready shows the loading screen.
-pub(crate) const LOADING_SCREEN_FRAMES: u32 = 2;
+pub const LOADING_SCREEN_FRAMES: u32 = 2;
 
 /// How long the loading screen waits for those frames at most. A run whose
 /// renderer never reports a complete frame still loads after this.
-pub(crate) const LOADING_SCREEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LOADING_SCREEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The camera that draws the loading screen, on top of the area's own
 /// camera. The area's camera draws nothing at all until Bevy has compiled the
@@ -2995,36 +2873,31 @@ pub(crate) const LOADING_SCREEN_LIMIT: std::time::Duration = std::time::Duration
 /// so the loading screen keeps a plain camera of its own until the area's
 /// camera is drawing.
 #[derive(Component)]
-pub(crate) struct LoadingCamera;
+pub struct LoadingCamera;
 
 /// Present once the area has been built. The loading screen stays until the
 /// renderer has drawn this many more complete frames, so the area's camera
 /// is drawing when the screen goes.
 #[derive(Resource)]
-pub(crate) struct RevealArea {
-    pub(crate) drawn: u32,
-    pub(crate) since: std::time::Instant,
+pub struct RevealArea {
+    pub drawn: u32,
+    pub since: std::time::Instant,
 }
 
 /// The loading screen's heading, which names the area once it has been read.
 #[derive(Component)]
-pub(crate) struct LoadingTitle;
+pub struct LoadingTitle;
 
 /// Runs the area's start-up work once the loading screen has been drawn.
 /// The program does not answer the window while this runs, but the loading
 /// screen stays on it.
-pub(crate) fn run_area_startup(world: &mut bevy::ecs::world::World) {
+pub fn run_area_startup(world: &mut bevy::ecs::world::World) {
     // The catalog's worker is still going: the loading screen keeps
     // drawing until it is done.
     // The abilities are read on a worker too (`ArmBuild`), started once
     // the catalog is ready: with an install, wait for its answer.
-    let waiting_catalog = world.contains_resource::<CatalogBuild>();
-    let waiting_clips = world.contains_resource::<ClipsBuild>();
-    let waiting_arm = world.contains_resource::<ArmBuild>();
-    // A later area of the run (`area_switch`) arms from the armory kept.
-    let waiting_arm_ready = world.contains_resource::<viewer::SharedInstall>()
-        && !world.contains_resource::<ArmReady>()
-        && !world.contains_resource::<crate::armory::Armory>();
+    let (waiting_catalog, waiting_clips, waiting_arm, waiting_arm_ready) =
+        (openhero_state::hooks().armory_wait_state)(world);
     if waiting_catalog || waiting_clips || waiting_arm || waiting_arm_ready {
         if let Some(load) = world.get_resource::<AreaLoad>()
             && load.since.elapsed() >= std::time::Duration::from_secs(3)
@@ -3083,7 +2956,7 @@ pub(crate) fn run_area_startup(world: &mut bevy::ecs::world::World) {
 
 /// The full-window loading screen, drawn over everything else until
 /// [`reveal_area`] removes it.
-pub(crate) fn spawn_loading_screen(
+pub fn spawn_loading_screen(
     commands: &mut Commands,
     camera: Entity,
     title: String,
@@ -3096,7 +2969,7 @@ pub(crate) fn spawn_loading_screen(
 }
 
 /// The loading screen every load after the run's first shows.
-pub(crate) fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String) -> Entity {
+pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String) -> Entity {
     commands
         .spawn((
             LoadingScreen,
@@ -3138,94 +3011,25 @@ pub(crate) fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title:
         .id()
 }
 
-/// Carries a story start ([`story::StoryStart`]) on: once the catalog is
-/// built, reads where the story starts on a worker; once that is read, sets
-/// the game up and loads its area. A start the install does not give opens
-/// the area picker, as a run with no area named does.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn story_start_progress(
-    mut commands: Commands,
-    start: Option<ResMut<story::StoryStart>>,
-    shared_install: Option<Res<viewer::SharedInstall>>,
-    shared_catalog: Option<Res<viewer::SharedCatalog>>,
-    catalog_build: Option<Res<CatalogBuild>>,
-    mut index: ResMut<QuestIndex>,
-    mut stories: ResMut<story::StoryIndex>,
-    mut game: ResMut<Game>,
-    drawn: Res<viewer::drawn::DrawnFrames>,
-    waits: Query<Entity, With<story::StoryWait>>,
-) {
-    let Some(mut start) = start else { return };
-    let Some(install) = open_or_shared_install(&mut commands, shared_install.as_deref()) else {
-        return;
-    };
-    // The catalog's own worker is finished by `finish_catalog_build`, which
-    // shares it; polling that task here too panicked once it was done.
-    let catalog = match (shared_catalog.as_deref(), catalog_build.is_some()) {
-        (Some(shared), _) => shared.0.clone(),
-        (None, true) => return,
-        (None, false) => build_or_shared_catalog(&mut commands, None, &install),
-    };
-    let class = start.class.clone();
-    let Some(task) = start.task.as_mut() else {
-        start.task = Some(story::spawn_read(install, catalog, class));
-        return;
-    };
-    let Some(read) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else {
-        return;
-    };
-    commands.remove_resource::<story::StoryStart>();
-    for entity in &waits {
-        commands.entity(entity).despawn();
-    }
-    match read {
-        Ok(found) => {
-            let (id, spawn) = story::apply_start(
-                &mut commands,
-                &mut game,
-                &mut index,
-                &mut stories,
-                &install,
-                &catalog,
-                &class,
-                found,
-            );
-            begin_load(
-                &mut commands,
-                &drawn,
-                AreaChoice {
-                    id,
-                    spawn: Some(spawn),
-                },
-                None,
-            );
-        }
-        Err(why) => {
-            info!("{why}");
-            game.log.push(why);
-            open_picker(&mut commands, shared_install.as_deref(), &mut game);
-            commands.insert_resource(Picking);
-        }
-    }
-}
+
 
 /// How long the loading screen waits at most for a class story's intro to
 /// open (its cast is usually dressed in a few seconds).
-pub(crate) const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Takes the loading screen and its camera away once every staged mesh and
 /// image is back, a class story's intro has opened, and the renderer has
 /// drawn two complete frames since, or after ten seconds if it never
 /// reports one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reveal_area(
+pub fn reveal_area(
     mut commands: Commands,
     reveal: Option<ResMut<RevealArea>>,
     drawn: Res<viewer::drawn::DrawnFrames>,
     screens: Query<Entity, Or<(With<LoadingScreen>, With<LoadingCamera>)>>,
     staged: Res<crate::uploads::StagedUploads>,
     npcs: Option<Res<PendingAreaNpcs>>,
-    story: Option<Res<crate::story::StoryRun>>,
+    story: Option<Res<openhero_state::StoryRun>>,
     mut story_wait: Local<Option<std::time::Instant>>,
 ) {
     let _slow = SlowSystem::new("reveal_area");
@@ -3280,25 +3084,25 @@ pub(crate) fn reveal_area(
 }
 
 /// Mesh entity of a toggleable dynamic door or barrier part (`ClosedOnly` or `OpenOnly`).
-/// [`crate::combat_input::sync`] updates its `Visibility` from `Interactable::closed`.
+/// [`sync`] updates its `Visibility` from `Interactable::closed`.
 #[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct DynamicPlaceableVisual {
-    pub(crate) interactable_id: u64,
-    pub(crate) show_when_closed: bool,
+pub struct DynamicPlaceableVisual {
+    pub interactable_id: u64,
+    pub show_when_closed: bool,
 }
 
 /// All `Collision::instance_map` collider indices belonging to each toggleable door
 /// or barrier (`interactable.id -> Vec<usize>`), covering multi-leaf doors.
 #[derive(Resource, Default)]
-pub(crate) struct DynamicDoorColliders(pub(crate) std::collections::HashMap<u64, Vec<usize>>);
+pub struct DynamicDoorColliders(pub std::collections::HashMap<u64, Vec<usize>>);
 
 /// Normalized door/barrier targets that have an unlock/open Hydra script action
 /// (`Set Dynamic Placeable State` / `Transition to State` -> Open/FusionCut/etc.)
 /// anywhere in the loaded area.
 #[derive(Resource, Default)]
-pub(crate) struct AreaDoorUnlockScripts(pub(crate) std::collections::HashSet<String>);
+pub struct AreaDoorUnlockScripts(pub std::collections::HashSet<String>);
 
-pub(crate) fn door_has_unlock_script(
+pub fn door_has_unlock_script(
     unlock_targets: &std::collections::HashSet<String>,
     record: &str,
     name: &str,
@@ -3350,7 +3154,7 @@ fn collect_unlock_targets_from_script(
     }
 }
 
-pub(crate) fn classify_placeable_kind(
+pub fn classify_placeable_kind(
     record: &str,
     is_door: bool,
     destroys: bool,
@@ -3396,7 +3200,7 @@ pub(crate) fn classify_placeable_kind(
 /// translucent meshes (except toggleable door/barrier leaves in
 /// `TOGGLEABLE_PLACEABLE_ROOM`), returning both the `Collision` and the
 /// `placed_index -> Option<walkable_collider_index>` map.
-pub(crate) fn walk_collision(
+pub fn walk_collision(
     files: &dyn swtor_world::materials::Files,
     placed: &[viewer::model::Placed],
     parts: &[swtor_world::areas::PlacedPart],
@@ -3493,7 +3297,7 @@ pub(crate) fn walk_collision(
 /// and placed as the game places them, with each placement's rotation.
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn show_area(
+pub fn show_area(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
@@ -3504,7 +3308,7 @@ pub(crate) fn show_area(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut geometry: Option<ResMut<crate::armory::AreaGeometry>>,
+    mut geometry: Option<ResMut<crate::area_prefetch::AreaGeometry>>,
     (room_ramps, mut staged): (
         Res<viewer::uber::SwtorRoomRamps>,
         ResMut<crate::uploads::StagedUploads>,
@@ -3533,7 +3337,7 @@ pub(crate) fn show_area(
         .filter(|g| g.area_id == id)
         .map(std::mem::take);
     if prepared.is_some() {
-        commands.remove_resource::<crate::armory::AreaGeometry>();
+        commands.remove_resource::<crate::area_prefetch::AreaGeometry>();
     }
     let area_models_result = if let Some(models) = prepared.as_mut().and_then(|g| g.models.take()) {
         models
@@ -4263,7 +4067,7 @@ pub(crate) fn show_area(
                         Mesh3d(mesh_handle.clone()),
                         MeshMaterial3d(material),
                         transform,
-                        crate::combat_input::DestroyablePart(*spot),
+                        openhero_state::DestroyablePart(*spot),
                     ));
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -4474,12 +4278,12 @@ pub(crate) fn show_area(
 
 /// The terrain, grass and water [`show_area`] leaves for the next frame.
 #[derive(Resource)]
-pub(crate) struct AreaGround(Option<Box<GroundWork>>);
+pub struct AreaGround(Option<Box<GroundWork>>);
 
-pub(crate) struct GroundWork {
+pub struct GroundWork {
     id: String,
     install: std::sync::Arc<tor_vfs::Install>,
-    terrain: crate::armory::TerrainTiles,
+    terrain: crate::area_prefetch::TerrainTiles,
     pixels: Option<(TerrainMaterialPixels, Option<TerrainLayerPixels>)>,
     built: Option<Vec<BuiltTile>>,
 }
@@ -4670,10 +4474,10 @@ fn spawn_area_ground(
 /// What [`show_area`] hands to [`show_area_people`] for the next frame;
 /// `None` when it placed nothing and only the loading screen is to end.
 #[derive(Resource)]
-pub(crate) struct AreaPeople(pub(crate) Option<Box<PeopleWork>>);
+pub struct AreaPeople(pub Option<Box<PeopleWork>>);
 
 /// The area build's state between its two frames.
-pub(crate) struct PeopleWork {
+pub struct PeopleWork {
     id: String,
     install: std::sync::Arc<tor_vfs::Install>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
@@ -4701,7 +4505,7 @@ pub(crate) struct PeopleWork {
 /// look, music and stages. Then the build is done, and the loading screen
 /// lifts once the renderer has drawn the area ([`reveal_area`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn show_area_people(
+pub fn show_area_people(
     mut commands: Commands,
     mut people: ResMut<AreaPeople>,
     mut game: ResMut<Game>,
@@ -4849,7 +4653,7 @@ pub(crate) fn show_area_people(
             // Read here when the worker's walk is not of this area.
             let screen_names = match walked {
                 Some(w) if w.screen_names.len() == spawners.len() => w.screen_names.clone(),
-                _ => crate::armory::screen_names(&catalog, &install, &spawners),
+                _ => crate::area_prefetch::screen_names(&catalog, &install, &spawners),
             };
             for (at, spawner) in spawners.iter().enumerate() {
                 let conversation = match walked {
@@ -4865,7 +4669,7 @@ pub(crate) fn show_area_people(
                     {
                         (w.vendor_packages[at].clone(), w.vendor_repair[at])
                     }
-                    _ => crate::armory::spawner_vendor_info(&catalog, &install, spawner),
+                    _ => crate::area_prefetch::spawner_vendor_info(&catalog, &install, spawner),
                 };
                 linked += usize::from(conversation.is_some());
                 if spawner.kind == viewer::model::SpawnerKind::Creature {
@@ -5298,7 +5102,7 @@ pub(crate) fn show_area_people(
                 attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
                 pending_area_enemies.push((entity, (*spawner).clone()));
             }
-            commands.insert_resource(crate::armory::PendingAreaEnemies {
+            commands.insert_resource(openhero_state::PendingAreaEnemies {
                 queue: pending_area_enemies,
                 ..Default::default()
             });
@@ -5490,7 +5294,7 @@ pub(crate) fn show_area_people(
 
 /// `OPENHERO_SYNC_MATERIALS=1`: decode a prop's materials in the frame
 /// that first sees it, as before the workers did it.
-pub(crate) fn sync_materials() -> bool {
+pub fn sync_materials() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("OPENHERO_SYNC_MATERIALS").is_ok_and(|v| v == "1"))
 }
@@ -5512,7 +5316,7 @@ pub(crate) fn sync_materials() -> bool {
 /// Streams one spatial chunk tier into and out of the ECS around `eye`.
 /// Returns `true` if more chunks remain to be streamed on subsequent frames.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn stream_prop_tier(
+pub fn stream_prop_tier(
     tier: &mut PropChunkTier,
     eye: Vec2,
     initial: bool,
@@ -5627,7 +5431,7 @@ pub(crate) fn stream_prop_tier(
 /// camera so large hubs and outdoor planets keep only nearby props alive.
 /// How far around the camera regular and landmark prop chunks load, for a
 /// prop draw distance in metres (0: distance culling off).
-pub(crate) fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
+pub fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
     if draw_distance > 0.0 {
         (draw_distance.max(120.0) + 40.0, (draw_distance * 2.5).max(450.0))
     } else {
@@ -5635,7 +5439,7 @@ pub(crate) fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
     }
 }
 
-pub(crate) fn stream_prop_chunks(
+pub fn stream_prop_chunks(
     mut commands: Commands,
     camera: Query<&Transform, With<MainCamera>>,
     mut chunks: Option<ResMut<PropChunks>>,
@@ -5715,19 +5519,19 @@ impl ClampSubF32 for f32 {
 
 /// Cached per-area prop snapshot, CSR support graph, and scratch buffers for [`occlude`].
 #[derive(Default)]
-pub(crate) struct PropOcclusionCache {
-    pub(crate) entities: Vec<Entity>,
-    pub(crate) bounds: Vec<Box3>,
-    pub(crate) occluders: Vec<Option<Occluder>>,
-    pub(crate) has_reveal: Vec<bool>,
-    pub(crate) visibilities: Vec<Visibility>,
-    pub(crate) support_graph: swtor_world::occlusion::SupportGraph,
-    pub(crate) support_scratch: swtor_world::occlusion::SupportScratch,
-    pub(crate) select_scratch: swtor_world::occlusion::SelectScratch,
-    pub(crate) occluder_chosen: Vec<(f32, usize)>,
-    pub(crate) occluder_indices: Vec<usize>,
-    pub(crate) keep: Vec<bool>,
-    pub(crate) pending_rebuild: bool,
+pub struct PropOcclusionCache {
+    pub entities: Vec<Entity>,
+    pub bounds: Vec<Box3>,
+    pub occluders: Vec<Option<Occluder>>,
+    pub has_reveal: Vec<bool>,
+    pub visibilities: Vec<Visibility>,
+    pub support_graph: swtor_world::occlusion::SupportGraph,
+    pub support_scratch: swtor_world::occlusion::SupportScratch,
+    pub select_scratch: swtor_world::occlusion::SelectScratch,
+    pub occluder_chosen: Vec<(f32, usize)>,
+    pub occluder_indices: Vec<usize>,
+    pub keep: Vec<bool>,
+    pub pending_rebuild: bool,
 }
 
 #[cfg(test)]
@@ -5746,7 +5550,7 @@ fn test_support_rebuilds() -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn occlude(
+pub fn occlude(
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut area: Option<ResMut<AreaMaterials>>,
@@ -6120,7 +5924,7 @@ pub(crate) fn occlude(
 
 /// Switches distant `.hms` terrain tiles to their coarser LOD mesh and hides
 /// tiles beyond the outdoor terrain draw distance.
-pub(crate) fn update_terrain_lod(
+pub fn update_terrain_lod(
     camera: Query<&Transform, With<MainCamera>>,
     mut tiles: Query<(&mut TerrainTile, &mut Mesh3d, &mut Visibility)>,
     mut last_eye: Local<Option<Vec3>>,
@@ -6182,7 +5986,7 @@ pub(crate) fn update_terrain_lod(
 /// them, dressing at most a small budget per frame so large hubs and planets
 /// stay smooth while walking.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn stream_area_npcs(
+pub fn stream_area_npcs(
     mut commands: Commands,
     mut game: ResMut<Game>,
     walk: Option<Res<Walk>>,
@@ -6190,7 +5994,7 @@ pub(crate) fn stream_area_npcs(
     area_lighting: Option<Res<AreaLighting>>,
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
     mut pending: Option<ResMut<PendingAreaNpcs>>,
-    mut pending_enemies: Option<ResMut<crate::armory::PendingAreaEnemies>>,
+    mut pending_enemies: Option<ResMut<openhero_state::PendingAreaEnemies>>,
     area_patrols: Option<Res<AreaNpcPatrols>>,
     mut speaker_aliases: Option<ResMut<SpeakerAliases>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -6519,7 +6323,7 @@ pub(crate) fn stream_area_npcs(
             if let Some(enemies) = pending_enemies.as_deref_mut() {
                 enemies.queue.push((entity, spawner.clone()));
             } else {
-                commands.insert_resource(crate::armory::PendingAreaEnemies {
+                commands.insert_resource(openhero_state::PendingAreaEnemies {
                     queue: vec![(entity, spawner.clone())],
                     ..Default::default()
                 });
@@ -6559,7 +6363,7 @@ fn release_look_textures(pending: &mut PendingAreaNpcs) {
 /// [`AreaNpc`] that does not already carry one (such as conversation cast NPCs
 /// dressed by `viewer_talk`), so every NPC shades with its owning room's ramp
 /// and fog instead of sharing the player's global ramp.
-pub(crate) fn assign_npc_room_lighting(
+pub fn assign_npc_room_lighting(
     mut commands: Commands,
     npcs: Query<(Entity, &Transform), (Added<AreaNpc>, Without<viewer::uber::RoomLighting>)>,
     area_lighting: Option<Res<AreaLighting>>,
@@ -6583,7 +6387,7 @@ pub(crate) fn assign_npc_room_lighting(
 
 /// The room zone an [`AreaNpc`] is lit by, kept by [`track_npc_rooms`].
 #[derive(Component, Clone, Copy)]
-pub(crate) struct NpcRoomZone(usize);
+pub struct NpcRoomZone(usize);
 
 /// Moves each [`AreaNpc`] to the lighting of the room it stands in.
 ///
@@ -6598,7 +6402,7 @@ pub(crate) struct NpcRoomZone(usize);
 /// An NPC in hologram, Force ghost or stealth rendering is left until that
 /// effect ends, because those effects keep their own copy of the materials.
 #[allow(clippy::type_complexity)]
-pub(crate) fn track_npc_rooms(
+pub fn track_npc_rooms(
     mut commands: Commands,
     time: Res<Time>,
     mut since: Local<f32>,
@@ -6672,7 +6476,7 @@ pub(crate) fn track_npc_rooms(
 /// Writes `line` over the last log line starting with `prefix`, or adds it:
 /// a count that keeps changing is read where it stands rather than scrolling
 /// the log away.
-pub(crate) fn log_line(game: &mut Game, prefix: &str, line: String) {
+pub fn log_line(game: &mut Game, prefix: &str, line: String) {
     match game.log.iter().rposition(|line| line.starts_with(prefix)) {
         Some(at) => game.log[at] = line,
         None => game.log.push(line),
@@ -6682,7 +6486,7 @@ pub(crate) fn log_line(game: &mut Game, prefix: &str, line: String) {
 /// A placeholder body for a spawner the area data places. The client-side
 /// area files carry no NPC model reference, so the anchor and its name are
 /// what matter here.
-pub(crate) fn spawn_area_npc(
+pub fn spawn_area_npc(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -6778,9 +6582,9 @@ pub(crate) fn spawn_area_npc(
 /// Debug pedestal marking an interactive placeable spawner; hidden during
 /// cutscenes so it never blocks camera framing.
 #[derive(Component)]
-pub(crate) struct PlaceableMarker;
+pub struct PlaceableMarker;
 
-pub(crate) fn spawn_placeable_marker(
+pub fn spawn_placeable_marker(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -8831,7 +8635,7 @@ mod m4_tests {
 /// Preserves planetary `.medcenter.` spawners (excluding `_medic_droid` vendor
 /// NPCs) and also captures flashpoint/Esseles respawn spawners and area respawn
 /// path markers, keeping `Game::return_to` as the safe fallback when none exist.
-pub(crate) fn collect_med_centers(
+pub fn collect_med_centers(
     spawners: Option<&[viewer::model::Spawner]>,
     paths: &[fmt_swtor::area::Path],
 ) -> Vec<[i32; 3]> {

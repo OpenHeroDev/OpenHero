@@ -39,7 +39,7 @@ struct FloorLabel {
 
 /// One elevator panel in the loaded area.
 #[derive(Debug, Clone)]
-pub(crate) struct Panel {
+pub struct Panel {
     /// The interactable's id.
     pub id: u64,
     pub record: String,
@@ -84,13 +84,13 @@ fn elevator_strings(install: &tor_vfs::Install) -> &'static elevators::ElevatorS
 }
 
 /// How black the screen is for an elevator, from 0 to 1.
-pub(crate) fn fade_alpha() -> f32 {
+pub fn fade_alpha() -> f32 {
     hydra_runner::fade_alpha()
 }
 
 /// The player used interactable `id`. When it is an elevator panel, its
 /// window opens at the next frame and this returns true.
-pub(crate) fn ask(id: u64) -> bool {
+pub fn ask(id: u64) -> bool {
     let is_panel = PANELS
         .lock()
         .is_ok_and(|panels| panels.iter().any(|p| p.id == id));
@@ -101,14 +101,14 @@ pub(crate) fn ask(id: u64) -> bool {
 }
 
 /// The player clicked floor `n` (from 1) in the window.
-pub(crate) fn pick(n: u32) {
+pub fn pick(n: u32) {
     if let Ok(mut p) = PICKED.lock() {
         *p = Some(n);
     }
 }
 
 /// The window closed.
-pub(crate) fn close() {
+pub fn close() {
     if let Ok(mut c) = CLOSED.lock() {
         *c = true;
     }
@@ -212,7 +212,7 @@ fn resolve_floor_names(
 /// placeable's index in `infos`. A panel needs a package with at least two
 /// floors and a script. Reads the area's named markers for "Teleport To"
 /// as well.
-pub(crate) fn read(
+pub fn read(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     here: &str,
@@ -320,7 +320,7 @@ pub(crate) fn read(
 
 /// The names of the areas `data/areas.txt` lists, by id, without the
 /// "(Republic) " or "(Empire) " the list puts before some.
-pub(crate) fn area_names() -> &'static HashMap<String, String> {
+pub fn area_names() -> &'static HashMap<String, String> {
     static NAMES: OnceLock<HashMap<String, String>> = OnceLock::new();
     NAMES.get_or_init(|| {
         swtor_world::arealist::listed(&swtor_world::arealist::path())
@@ -406,7 +406,7 @@ fn floor_teleports(script: &Script) -> Vec<String> {
 /// Makes the placeables at `panels`' indexes into elevator panels, and the
 /// loaded area's panels these. `first_id` is the interactable id of the
 /// placeable at index 0, and `use_ms` gives each placeable's own use time.
-pub(crate) fn install_panels(
+pub fn install_panels(
     interactables: &mut [play::interact::Interactable],
     first_id: u64,
     panels: Vec<(usize, Panel)>,
@@ -435,19 +435,9 @@ pub(crate) fn install_panels(
 }
 
 /// Whether the player is a Republic character, from character select.
-pub(crate) fn player_is_republic() -> Option<bool> {
+pub fn player_is_republic() -> Option<bool> {
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
-    #[cfg(feature = "flash_hud")]
-    {
-        Some(crate::charselect::class_info(&class).republic)
-    }
-    #[cfg(not(feature = "flash_hud"))]
-    {
-        Some(matches!(
-            class.as_str(),
-            "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
-        ))
-    }
+    Some(openhero_state::class_info(&class).republic)
 }
 
 /// The first group of `script`'s event `event` whose conditions hold for
@@ -480,11 +470,20 @@ fn disabled_floors(script: &Script, log: &sim::quests::Log) -> HashSet<usize> {
 
 /// What the window shows for one floor.
 #[derive(Debug, Clone, PartialEq)]
-struct FloorRow {
-    number: usize,
-    name: String,
-    mission: String,
-    available: bool,
+pub struct FloorRow {
+    pub number: usize,
+    pub name: String,
+    pub mission: String,
+    pub available: bool,
+}
+
+/// Data returned by [`try_open`] when a Flash HUD overlay is present to show
+/// the elevator floor picker.
+pub struct OpenedElevatorBoard {
+    pub title: String,
+    pub current: usize,
+    pub rows: Vec<FloorRow>,
+    pub window: ElevatorWindow,
 }
 
 fn floor_reachable_with(
@@ -570,7 +569,7 @@ fn rows_for(
 
 /// The window open for a panel.
 #[derive(Resource)]
-pub(crate) struct ElevatorWindow {
+pub struct ElevatorWindow {
     panel: u64,
     current: usize,
     available: Vec<bool>,
@@ -581,33 +580,28 @@ pub(crate) struct ElevatorWindow {
 /// Opens the window when the player uses a panel: one button per floor,
 /// the floor they stand on marked.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open(
-    mut commands: Commands,
-    mut game: ResMut<Game>,
-    mut index: ResMut<crate::QuestIndex>,
-    area: Option<Res<viewer::AreaPlay>>,
-    install: Option<Res<viewer::SharedInstall>>,
-    catalog: Option<Res<viewer::SharedCatalog>>,
-    #[cfg(feature = "flash_hud")] overlay: Option<Res<crate::flash::Overlay>>,
-    window: Option<Res<ElevatorWindow>>,
-    run: Option<Res<hydra_runner::HydraRun>>,
-) {
-    let Some(id) = USED.lock().ok().and_then(|mut u| u.take()) else {
-        return;
-    };
-    if window.is_some() || run.is_some() {
-        return;
+pub fn try_open(
+    commands: &mut Commands,
+    game: &mut Game,
+    index: &mut crate::QuestIndex,
+    area: Option<&viewer::AreaPlay>,
+    install: Option<&viewer::SharedInstall>,
+    catalog: Option<&viewer::SharedCatalog>,
+    has_flash_overlay: bool,
+    has_window: bool,
+    has_run: bool,
+) -> Option<OpenedElevatorBoard> {
+    let id = USED.lock().ok().and_then(|mut u| u.take())?;
+    if has_window || has_run {
+        return None;
     }
     let (Some(area), Some(install), Some(catalog)) = (area, install, catalog) else {
-        return;
+        return None;
     };
-    let Some(panel) = PANELS
+    let panel = PANELS
         .lock()
         .ok()
-        .and_then(|all| all.iter().find(|p| p.id == id).cloned())
-    else {
-        return;
-    };
+        .and_then(|all| all.iter().find(|p| p.id == id).cloned())?;
     let marker_names: HashSet<String> = markers()
         .lock()
         .map(|m| m.keys().cloned().collect())
@@ -635,33 +629,19 @@ pub(crate) fn open(
             ))
             .collect::<Vec<_>>()
     );
-    #[cfg(feature = "flash_hud")]
-    if let Some(overlay) = overlay {
-        use flash_hud::Value;
-        let mut args = vec![
-            Value::String(panel.title.clone()),
-            Value::Number(current as f64),
-        ];
-        for r in &rows {
-            args.extend([
-                Value::Number(r.number as f64),
-                Value::String(r.name.clone()),
-                Value::String(String::new()),
-                Value::String(r.mission.clone()),
-                Value::Bool(r.available),
-            ]);
-        }
-        overlay.thread.invoke("onChangedElevatorBoardData", args);
-        overlay
-            .thread
-            .invoke("onChangedGuiElevatorBoardEnabled", vec![Value::Bool(true)]);
-        commands.insert_resource(ElevatorWindow {
+    if has_flash_overlay {
+        let window = ElevatorWindow {
             panel: panel.id,
             current,
             available: rows.iter().map(|r| r.available).collect(),
             area: area.id.clone(),
+        };
+        return Some(OpenedElevatorBoard {
+            title: panel.title.clone(),
+            current,
+            rows,
+            window,
         });
-        return;
     }
     // With no HUD movie to pick from, the next floor that leads somewhere
     // is taken.
@@ -672,14 +652,39 @@ pub(crate) fn open(
         Some(n) => {
             game.log
                 .push(format!("{}: going to {}", panel.title, rows[n - 1].name));
-            start_floor(&mut commands, &panel, n, &log, &area.id);
+            start_floor(commands, &panel, n, &log, &area.id);
         }
         None => game.log.push(format!("{} goes nowhere now", panel.title)),
     }
+    None
+}
+
+/// Non-Flash fallback system for opening an elevator panel.
+pub fn open_fallback(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    mut index: ResMut<crate::QuestIndex>,
+    area: Option<Res<viewer::AreaPlay>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    window: Option<Res<ElevatorWindow>>,
+    run: Option<Res<hydra_runner::HydraRun>>,
+) {
+    let _ = try_open(
+        &mut commands,
+        &mut game,
+        &mut index,
+        area.as_deref(),
+        install.as_deref(),
+        catalog.as_deref(),
+        false,
+        window.is_some(),
+        run.is_some(),
+    );
 }
 
 /// Takes the floor the player clicked, or the window's closing.
-pub(crate) fn choose(
+pub fn choose(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area: Option<Res<viewer::AreaPlay>>,
@@ -721,15 +726,7 @@ pub(crate) fn choose(
     }
 }
 
-/// Closes the window from Escape.
-#[cfg(feature = "flash_hud")]
-pub(crate) fn shut_window(overlay: &crate::flash::Overlay) {
-    overlay.thread.invoke(
-        "onChangedGuiElevatorBoardEnabled",
-        vec![flash_hud::Value::Bool(false)],
-    );
-    close();
-}
+
 
 /// Starts floor `n`'s event of `panel`'s script.
 fn start_floor(
@@ -755,12 +752,12 @@ fn start_floor(
 }
 
 /// Runs the floor's sequence via the shared Hydra runner.
-pub(crate) fn run(world: &mut World) {
+pub fn run(world: &mut World) {
     hydra_runner::run(world);
 }
 
 /// Keeps the player still while a floor's sequence runs.
-pub(crate) fn hold_still(run: Option<Res<hydra_runner::HydraRun>>, game: ResMut<Game>) {
+pub fn hold_still(run: Option<Res<hydra_runner::HydraRun>>, game: ResMut<Game>) {
     hydra_runner::hold_still(run, game);
 }
 

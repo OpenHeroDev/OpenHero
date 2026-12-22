@@ -13,11 +13,11 @@ use super::queues::ActorContext;
 
 /// Canonical identifier for the solo local player when an actor selector
 /// resolves to the player and no explicit FQN was supplied.
-pub(crate) const PLAYER_ACTOR: &str = "player";
+pub const PLAYER_ACTOR: &str = "player";
 
 /// Parsed Hydra actor selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ActorSelector {
+pub enum ActorSelector {
     SelfActor,
     ObjectSelf,
     Instigator,
@@ -35,7 +35,7 @@ pub(crate) enum ActorSelector {
 
 impl ActorSelector {
     /// Parses a raw subject/target string into a typed [`ActorSelector`].
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+    pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("<none>") {
             return None;
@@ -60,7 +60,7 @@ impl ActorSelector {
 
     /// Resolves this selector against `ctx` and `thread_target` into a concrete
     /// actor identifier (or `PLAYER_ACTOR` for solo-player group/phase selectors).
-    pub(crate) fn resolve(
+    pub fn resolve(
         &self,
         ctx: &ActorContext,
         thread_target: Option<&str>,
@@ -107,7 +107,7 @@ impl ActorSelector {
 }
 
 /// Resolves an optional raw actor selector string against `ctx` and `thread_target`.
-pub(crate) fn resolve_actor(
+pub fn resolve_actor(
     raw: Option<&str>,
     ctx: &ActorContext,
     thread_target: Option<&str>,
@@ -118,7 +118,7 @@ pub(crate) fn resolve_actor(
 
 /// Resolves an actor from an optional toolbox name or a built-in FNV-1a-64 key
 /// (`Action::subject_key` / `Condition::subject_key`).
-pub(crate) fn resolve_actor_with_key(
+pub fn resolve_actor_with_key(
     raw: Option<&str>,
     subject_key: Option<i64>,
     ctx: &ActorContext,
@@ -132,7 +132,7 @@ pub(crate) fn resolve_actor_with_key(
 }
 
 /// Returns true when `actor` refers to the local player.
-pub(crate) fn is_player_actor(actor: Option<&str>) -> bool {
+pub fn is_player_actor(actor: Option<&str>) -> bool {
     match actor.map(str::trim) {
         None | Some("") => true,
         Some(a) => {
@@ -146,7 +146,7 @@ pub(crate) fn is_player_actor(actor: Option<&str>) -> bool {
 }
 
 /// Matches a full FQN or its dot-separated tail segment case-insensitively.
-pub(crate) fn target_matches(candidate: &str, needle: &str) -> bool {
+pub fn target_matches(candidate: &str, needle: &str) -> bool {
     if candidate.is_empty() || needle.is_empty() {
         return false;
     }
@@ -163,7 +163,7 @@ pub(crate) fn target_matches(candidate: &str, needle: &str) -> bool {
 
 /// Companion/alliance contact state tracked by Hydra `Contact *` commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ContactState {
+pub struct ContactState {
     pub status: String,
     pub influence: i64,
     pub role: String,
@@ -172,7 +172,7 @@ pub(crate) struct ContactState {
 /// Phase/instance difficulty mode (1 = Story, 2 = Veteran/Hard, 3 = Master/Nightmare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(dead_code)]
-pub(crate) enum PhaseDifficulty {
+pub enum PhaseDifficulty {
     #[default]
     Story = 1,
     Veteran = 2,
@@ -226,7 +226,7 @@ fn norm(s: &str) -> String {
 
 /// Clears per-area runtime state (trigger memberships, cleared encounters,
 /// non-player actor tags/states/morphs, quick-travel forbid flag).
-pub(crate) fn clear_area_registries() {
+pub fn clear_area_registries() {
     if let Ok(mut s) = state().lock() {
         s.trigger_members.clear();
         s.cleared_encounters.clear();
@@ -241,14 +241,14 @@ pub(crate) fn clear_area_registries() {
 
 /// Resets all registries (used in tests).
 #[cfg(test)]
-pub(crate) fn clear_all_registries() {
+pub fn clear_all_registries() {
     if let Ok(mut s) = state().lock() {
         *s = HydraWorldState::default();
     }
 }
 
 #[allow(dead_code)]
-pub(crate) fn set_actor_tag(actor: &str, tag: &str, present: bool) {
+pub fn set_actor_tag(actor: &str, tag: &str, present: bool) {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -268,7 +268,7 @@ pub(crate) fn set_actor_tag(actor: &str, tag: &str, present: bool) {
     }
 }
 
-pub(crate) fn has_actor_tag(actor: &str, tag: &str) -> bool {
+pub fn has_actor_tag(actor: &str, tag: &str) -> bool {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -289,7 +289,7 @@ pub(crate) fn has_actor_tag(actor: &str, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn set_actor_state(actor: &str, new_state: &str) {
+pub fn set_actor_state(actor: &str, new_state: &str) {
     let actor_key = norm(actor);
     let val = new_state.trim();
     if actor_key.is_empty() || val.is_empty() {
@@ -300,7 +300,7 @@ pub(crate) fn set_actor_state(actor: &str, new_state: &str) {
     }
 }
 
-pub(crate) fn actor_state(actor: &str) -> Option<String> {
+pub fn actor_state(actor: &str) -> Option<String> {
     let actor_key = norm(actor);
     state()
         .lock()
@@ -308,7 +308,7 @@ pub(crate) fn actor_state(actor: &str) -> Option<String> {
         .and_then(|s| s.actor_states.get(&actor_key).cloned())
 }
 
-pub(crate) fn set_actor_morph(actor: &str, morph: Option<&str>) {
+pub fn set_actor_morph(actor: &str, morph: Option<&str>) {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -326,7 +326,7 @@ pub(crate) fn set_actor_morph(actor: &str, morph: Option<&str>) {
     }
 }
 
-pub(crate) fn is_actor_morphed(actor: &str, expected_morph: Option<&str>) -> bool {
+pub fn is_actor_morphed(actor: &str, expected_morph: Option<&str>) -> bool {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -347,7 +347,7 @@ pub(crate) fn is_actor_morphed(actor: &str, expected_morph: Option<&str>) -> boo
     }
 }
 
-pub(crate) fn register_trigger_membership(trigger_script: &str, actor: &str, inside: bool) {
+pub fn register_trigger_membership(trigger_script: &str, actor: &str, inside: bool) {
     let trig = norm(trigger_script);
     let act = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
@@ -367,7 +367,7 @@ pub(crate) fn register_trigger_membership(trigger_script: &str, actor: &str, ins
     }
 }
 
-pub(crate) fn is_in_trigger(trigger_script: &str, actor: &str) -> bool {
+pub fn is_in_trigger(trigger_script: &str, actor: &str) -> bool {
     let trig = norm(trigger_script);
     let act = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
@@ -385,7 +385,7 @@ pub(crate) fn is_in_trigger(trigger_script: &str, actor: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn set_encounter_cleared(encounter: &str, cleared: bool) {
+pub fn set_encounter_cleared(encounter: &str, cleared: bool) {
     let key = norm(encounter);
     if key.is_empty() {
         return;
@@ -399,7 +399,7 @@ pub(crate) fn set_encounter_cleared(encounter: &str, cleared: bool) {
     }
 }
 
-pub(crate) fn is_encounter_cleared(encounter: &str) -> bool {
+pub fn is_encounter_cleared(encounter: &str) -> bool {
     let key = norm(encounter);
     if key.is_empty() {
         return false;
@@ -415,7 +415,7 @@ pub(crate) fn is_encounter_cleared(encounter: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn set_actor_faction(actor: &str, faction: &str) {
+pub fn set_actor_faction(actor: &str, faction: &str) {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -430,7 +430,7 @@ pub(crate) fn set_actor_faction(actor: &str, faction: &str) {
     }
 }
 
-pub(crate) fn actor_faction(actor: &str) -> Option<String> {
+pub fn actor_faction(actor: &str) -> Option<String> {
     let actor_key = norm(if actor.trim().is_empty() {
         PLAYER_ACTOR
     } else {
@@ -442,7 +442,7 @@ pub(crate) fn actor_faction(actor: &str) -> Option<String> {
         .and_then(|s| s.actor_factions.get(&actor_key).cloned())
 }
 
-pub(crate) fn update_contact(op: &str, contact: &str, arg: &str) {
+pub fn update_contact(op: &str, contact: &str, arg: &str) {
     let key = norm(contact);
     if key.is_empty() {
         return;
@@ -471,7 +471,7 @@ pub(crate) fn update_contact(op: &str, contact: &str, arg: &str) {
     }
 }
 
-pub(crate) fn has_contact(contact: &str) -> bool {
+pub fn has_contact(contact: &str) -> bool {
     let key = norm(contact);
     if key.is_empty() {
         return false;
@@ -487,7 +487,7 @@ pub(crate) fn has_contact(contact: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn add_quest_item(item: &str, count: i32) {
+pub fn add_quest_item(item: &str, count: i32) {
     let key = norm(item);
     if key.is_empty() || count <= 0 {
         return;
@@ -497,7 +497,7 @@ pub(crate) fn add_quest_item(item: &str, count: i32) {
     }
 }
 
-pub(crate) fn remove_quest_item(item: &str, count: i32) {
+pub fn remove_quest_item(item: &str, count: i32) {
     let key = norm(item);
     if key.is_empty() || count <= 0 {
         return;
@@ -512,7 +512,7 @@ pub(crate) fn remove_quest_item(item: &str, count: i32) {
     }
 }
 
-pub(crate) fn has_quest_item(item: &str) -> bool {
+pub fn has_quest_item(item: &str) -> bool {
     let key = norm(item);
     if key.is_empty() {
         return false;
@@ -528,7 +528,7 @@ pub(crate) fn has_quest_item(item: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn record_bindpoint(bindpoint: &str) {
+pub fn record_bindpoint(bindpoint: &str) {
     let key = norm(bindpoint);
     if !key.is_empty()
         && let Ok(mut s) = state().lock()
@@ -538,7 +538,7 @@ pub(crate) fn record_bindpoint(bindpoint: &str) {
 }
 
 #[allow(dead_code)]
-pub(crate) fn has_bindpoint(bindpoint: &str) -> bool {
+pub fn has_bindpoint(bindpoint: &str) -> bool {
     let key = norm(bindpoint);
     !key.is_empty()
         && state()
@@ -547,7 +547,7 @@ pub(crate) fn has_bindpoint(bindpoint: &str) -> bool {
             .unwrap_or(false)
 }
 
-pub(crate) fn record_unlocked_taxi(terminal: &str) {
+pub fn record_unlocked_taxi(terminal: &str) {
     let key = norm(terminal);
     if !key.is_empty()
         && let Ok(mut s) = state().lock()
@@ -556,7 +556,7 @@ pub(crate) fn record_unlocked_taxi(terminal: &str) {
     }
 }
 
-pub(crate) fn record_area_explored(area: &str, explored: bool) {
+pub fn record_area_explored(area: &str, explored: bool) {
     let key = norm(area);
     if !key.is_empty()
         && let Ok(mut s) = state().lock()
@@ -569,21 +569,21 @@ pub(crate) fn record_area_explored(area: &str, explored: bool) {
     }
 }
 
-pub(crate) fn set_quick_travel_forbidden(forbid: bool) {
+pub fn set_quick_travel_forbidden(forbid: bool) {
     if let Ok(mut s) = state().lock() {
         s.quick_travel_forbidden = forbid;
     }
 }
 
 #[allow(dead_code)]
-pub(crate) fn is_quick_travel_forbidden() -> bool {
+pub fn is_quick_travel_forbidden() -> bool {
     state()
         .lock()
         .map(|s| s.quick_travel_forbidden)
         .unwrap_or(false)
 }
 
-pub(crate) fn record_codex(codex: &str) {
+pub fn record_codex(codex: &str) {
     let key = norm(codex);
     if !key.is_empty()
         && let Ok(mut s) = state().lock()
@@ -592,7 +592,7 @@ pub(crate) fn record_codex(codex: &str) {
     }
 }
 
-pub(crate) fn record_title(title: &str) {
+pub fn record_title(title: &str) {
     let key = norm(title);
     if !key.is_empty()
         && let Ok(mut s) = state().lock()
@@ -602,12 +602,12 @@ pub(crate) fn record_title(title: &str) {
 }
 
 #[allow(dead_code)]
-pub(crate) fn set_phase_difficulty(diff: PhaseDifficulty) {
+pub fn set_phase_difficulty(diff: PhaseDifficulty) {
     if let Ok(mut s) = state().lock() {
         s.difficulty = diff;
     }
 }
 
-pub(crate) fn phase_difficulty() -> PhaseDifficulty {
+pub fn phase_difficulty() -> PhaseDifficulty {
     state().lock().map(|s| s.difficulty).unwrap_or_default()
 }

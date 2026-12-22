@@ -45,7 +45,7 @@ impl PhaseGateway {
 }
 
 #[derive(Default)]
-pub(crate) struct Triggers {
+pub struct Triggers {
     area: String,
     volumes: Vec<(Trigger, Script)>,
     /// The volumes the player stands in.
@@ -278,14 +278,14 @@ fn step_phase_gateways(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn walk_into_triggers(
+pub fn walk_into_triggers(
     mut commands: Commands,
     time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
-    parsed: Option<Res<crate::armory::ParsedAreaCache>>,
+    parsed: Option<Res<openhero_state::ParsedAreaCache>>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
     mut state: Local<Triggers>,
@@ -385,11 +385,11 @@ pub(crate) fn walk_into_triggers(
                     let title = missions
                         .get(quest_id)
                         .map_or_else(|| format!("{quest_id:016x}"), |m| m.label().to_string());
-                    let task = crate::story::task_line(missions, quest_id, step);
+                    let task = (openhero_state::hooks().task_line)(missions, quest_id, step);
                     info!("area triggers: granted flashpoint mission {title} at step {step}: {task}");
                     game.log.push(format!("New mission: {title}: {task}"));
                 }
-                crate::story::save_quests(&mut game);
+                (openhero_state::hooks().save_quests)(&mut game);
             }
         }
     }
@@ -784,8 +784,8 @@ pub(crate) fn walk_into_triggers(
         if changes.is_empty() {
             continue;
         }
-        crate::combat_input::report_mission_changes(g, missions, changes);
-        crate::story::save_quests(g);
+        (openhero_state::hooks().report_mission_changes)(g, missions, changes);
+        (openhero_state::hooks().save_quests)(g);
         if g.talk.is_some() {
             continue;
         }
@@ -1093,8 +1093,8 @@ fn spin_up_phases(
         for (quest, variable) in sets {
             let changes = missions.record_hook(&mut game.world.quests, &quest, &variable);
             if !changes.is_empty() {
-                crate::combat_input::report_mission_changes(game, missions, changes);
-                crate::story::save_quests(game);
+                (openhero_state::hooks().report_mission_changes)(game, missions, changes);
+                (openhero_state::hooks().save_quests)(game);
             }
         }
         if !actions.is_empty() {
@@ -1118,8 +1118,8 @@ fn spin_up_phases(
         .unwrap_or_default();
     let changes = missions.record_greeting(&mut game.world.quests, &record);
     if !changes.is_empty() {
-        crate::combat_input::report_mission_changes(game, missions, changes);
-        crate::story::save_quests(game);
+        (openhero_state::hooks().report_mission_changes)(game, missions, changes);
+        (openhero_state::hooks().save_quests)(game);
     }
     info!("area triggers: {script} spins up: plays {conversation} with {npc}");
     viewer_talk::open_npc_conversation_with(
@@ -1183,7 +1183,7 @@ fn scripts_setting(
 
 /// The shown NPC a conversation is with: one whose own conversation it is,
 /// else one whose name is the conversation's (`vemrin2` is Vemrin's).
-pub(crate) fn speaker_of<'a>(game: &'a Game, conversation: &str) -> Option<&'a viewer::Npc> {
+pub fn speaker_of<'a>(game: &'a Game, conversation: &str) -> Option<&'a viewer::Npc> {
     let shown = || game.npcs.iter().filter(|n| !n.phased_out);
     if let Some(n) = shown().find(|n| n.conversation.as_deref() == Some(conversation)) {
         return Some(n);

@@ -20,7 +20,7 @@ use crate::MainCamera;
 
 /// What the world held before any area loaded.
 #[derive(Resource)]
-pub(crate) struct AreaBaseline {
+pub struct AreaBaseline {
     entities: HashSet<Entity>,
     resources: HashSet<ComponentId>,
     camera: HashSet<ComponentId>,
@@ -28,7 +28,7 @@ pub(crate) struct AreaBaseline {
 
 /// Remembers the world as it is before the first area's start-up work.
 /// Called once; later loads keep the first baseline.
-pub(crate) fn remember_baseline(world: &mut World) {
+pub fn remember_baseline(world: &mut World) {
     if world.contains_resource::<AreaBaseline>() {
         return;
     }
@@ -58,13 +58,13 @@ fn main_camera(world: &mut World) -> Option<Entity> {
 }
 
 /// `OPENHERO_AREA_SWITCH_DEBUG=1`: what an area added to the world, by kind.
-pub(crate) fn debug() -> bool {
+pub fn debug() -> bool {
     std::env::var("OPENHERO_AREA_SWITCH_DEBUG").is_ok_and(|v| v == "1")
 }
 
 /// Lists what the world holds beyond the baseline: resources by type, and
 /// entities by the set of components they have (a few named for each).
-pub(crate) fn report(world: &mut World, when: &str) {
+pub fn report(world: &mut World, when: &str) {
     let Some(base) = world.remove_resource::<AreaBaseline>() else {
         return;
     };
@@ -127,12 +127,12 @@ fn short(name: &str) -> String {
     head.rsplit("::").next().unwrap_or(head).to_string()
 }
 
-pub(crate) use openhero_state::AreaGeneration;
+pub use openhero_state::AreaGeneration;
 
 /// Takes away everything the current area made, leaving the world as it
 /// was before the first area loaded (the camera, the HUD, the read game
 /// data and the armory stay). Answers how many entities went.
-pub(crate) fn unload_area(world: &mut World) -> usize {
+pub fn unload_area(world: &mut World) -> usize {
     let Some(base) = world.remove_resource::<AreaBaseline>() else {
         return 0;
     };
@@ -192,19 +192,19 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
         viewer_bodies::SpeakerAliases,
         viewer_bodies::TestBodyBuilder,
         viewer_bodies::TestPlayers,
-        crate::armory::ParsedAreaCache,
-        crate::armory::SpawnerWalk,
-        crate::armory::SpawnerWalkBuild,
-        crate::armory::LookPrefetch,
-        crate::armory::LookPrefetchBuild,
-        crate::armory::PendingLookPrefetch,
-        crate::armory::AreaGeometryBuild,
-        crate::scene_setup::CharacterUpscalePairs,
+        openhero_state::ParsedAreaCache,
+        crate::area_prefetch::SpawnerWalk,
+        crate::area_prefetch::SpawnerWalkBuild,
+        crate::area_prefetch::LookPrefetch,
+        crate::area_prefetch::LookPrefetchBuild,
+        crate::area_prefetch::PendingLookPrefetch,
+        crate::area_prefetch::AreaGeometryBuild,
+        openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,
         crate::area_stream::AreaNpcPatrols,
         crate::area_stream::PendingAreaNpcs,
         crate::pop::SimPopArea,
-        crate::armory::PendingAreaEnemies,
+        openhero_state::PendingAreaEnemies,
         crate::area_stream::PendingAreaBuild,
         crate::area_stream::RevealArea,
         crate::area_stream::AreaPeople,
@@ -222,7 +222,7 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
     // settings put on the camera stay as well, because they belong to the
     // settings, not to the area. Taking DLSS's motion vector prepass away
     // here crashed the renderer on the next frame.
-    let settings_owned = crate::graphics::settings_camera_components(world);
+    let settings_owned = (openhero_state::hooks().settings_camera_components)(world);
     if let Some(camera) = main_camera(world) {
         let added: Vec<ComponentId> = world
             .inspect_entity(camera)
@@ -292,17 +292,17 @@ fn leave_area(world: &mut World, next: &str) {
 /// Leaves the current area for the start of `class`'s story, which is read
 /// behind the loading screen and then loaded, as a run started with
 /// `OPENHERO_STORY` does.
-pub(crate) fn switch_to_story(world: &mut World, class: String) {
+pub fn switch_to_story(world: &mut World, class: String) {
     leave_area(world, &format!("the {class} story"));
     let mut queue = bevy::ecs::world::CommandQueue::default();
     let mut commands = Commands::new(&mut queue, world);
-    crate::area_stream::begin_story(&mut commands, class);
+    (openhero_state::hooks().begin_story)(&mut commands, class);
     queue.apply(world);
 }
 
 /// Leaves the current area for `choice`: takes the old one away, then loads
 /// the new one through the loading screen, as the first area loaded.
-pub(crate) fn switch_area(
+pub fn switch_area(
     world: &mut World,
     choice: crate::area_stream::AreaChoice,
     name: Option<String>,
@@ -320,7 +320,7 @@ pub(crate) fn switch_area(
 /// logs the world's size after each, to see that changing areas leaves
 /// nothing behind. `OPENHERO_AREA_CYCLE_TIMES=<n>` stops after n changes
 /// and quits.
-pub(crate) fn cycle_for_testing(
+pub fn cycle_for_testing(
     mut commands: Commands,
     time: Res<Time>,
     loading: (

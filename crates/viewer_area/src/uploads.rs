@@ -18,13 +18,13 @@ use bevy::prelude::*;
 use std::collections::{HashSet, VecDeque};
 
 /// The ids of the meshes and images there were before an area build.
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     meshes: HashSet<AssetId<Mesh>>,
     images: HashSet<AssetId<Image>>,
 }
 
 impl Snapshot {
-    pub(crate) fn take(meshes: &Assets<Mesh>, images: &Assets<Image>) -> Self {
+    pub fn take(meshes: &Assets<Mesh>, images: &Assets<Image>) -> Self {
         Self {
             meshes: meshes.ids().collect(),
             images: images.ids().collect(),
@@ -34,7 +34,7 @@ impl Snapshot {
 
 /// Meshes and images waiting to be handed back to `Assets`.
 #[derive(Resource, Default)]
-pub(crate) struct StagedUploads {
+pub struct StagedUploads {
     meshes: VecDeque<(AssetId<Mesh>, Mesh, usize)>,
     images: VecDeque<(AssetId<Image>, Image, usize)>,
     /// Totals for the report once the queue is empty.
@@ -47,7 +47,7 @@ pub(crate) struct StagedUploads {
 }
 
 impl StagedUploads {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.meshes.is_empty() && self.images.is_empty() && self.touch.is_empty()
     }
 }
@@ -109,7 +109,7 @@ fn image_bytes(image: &Image) -> usize {
 /// Takes the meshes and images made since `before` out of `Assets` and
 /// queues them. Their handles stay valid; what draws them waits until they
 /// are back.
-pub(crate) fn stage_new(
+pub fn stage_new(
     before: Snapshot,
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
@@ -153,7 +153,7 @@ pub(crate) fn stage_new(
 /// Hands a budget's worth of staged images, then meshes, back to `Assets`
 /// each frame. When the last is back, the loading screen counts its drawn
 /// frames from then on, so it lifts only once they have all been drawn.
-pub(crate) fn drain_staged(
+pub fn drain_staged(
     mut staged: ResMut<StagedUploads>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,

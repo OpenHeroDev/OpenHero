@@ -31,6 +31,7 @@ viewer_fx = { path = "crates/viewer_fx" }
 viewer_talk = { path = "crates/viewer_talk" }
 viewer_hud = { path = "crates/viewer_hud" }
 openhero_state = { path = "crates/openhero_state" }
+viewer_area = { path = "crates/viewer_area" }
 blake3 = "1"
 glam = "0.32.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }

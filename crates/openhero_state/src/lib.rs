@@ -365,3 +365,392 @@ pub fn action_cue_events(
         ),
     }
 }
+
+/// Placed area NPC entities awaiting hostility check and `Brain::swtor` wiring.
+#[derive(Resource, Default)]
+pub struct PendingAreaEnemies {
+    pub queue: Vec<(Entity, viewer::model::Spawner)>,
+    pub encounter_groups: std::collections::HashMap<u64, u32>,
+    pub next_group: u32,
+    pub armed_count: usize,
+    pub logged_summary: bool,
+    /// Placed NPCs a mission has the player defeat that stand peaceful
+    /// until then (their faction is friendly), with the names a kill task
+    /// may give them (spawner, encounter, NPC record): Callef, who talks
+    /// first.
+    pub dormant: Vec<(Entity, viewer::model::Spawner, [String; 3])>,
+    /// Queued again when a mission task activates: armed as a mission's
+    /// target whatever their faction, and set on the player at once.
+    pub forced: std::collections::HashSet<Entity>,
+}
+
+impl PendingAreaEnemies {
+    pub fn group_for(&mut self, encounter_instance: Option<u64>) -> Option<u32> {
+        let inst = encounter_instance?;
+        if let Some(&group) = self.encounter_groups.get(&inst) {
+            return Some(group);
+        }
+        self.next_group = self.next_group.saturating_add(1).max(1);
+        let group = self.next_group;
+        self.encounter_groups.insert(inst, group);
+        Some(group)
+    }
+}
+
+#[derive(Resource, Clone)]
+pub struct ParsedAreaCache(pub std::sync::Arc<swtor_world::areas::ParsedArea>);
+
+/// Named times inside one loading step, printed as one `perf:` line at its
+/// end. A step whose total is surprising then says which phase grew, instead
+/// of leaving it inside the total.
+pub struct Marks {
+    pub started: std::time::Instant,
+    pub last: std::time::Instant,
+    pub parts: Vec<(&'static str, f64)>,
+}
+
+impl Marks {
+    pub fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            started: now,
+            last: now,
+            parts: Vec::new(),
+        }
+    }
+
+    /// Records the time since the previous mark under this name.
+    pub fn mark(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.parts
+            .push((name, now.duration_since(self.last).as_secs_f64() * 1000.0));
+        self.last = now;
+    }
+
+    pub fn line(&self, what: &str) -> String {
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .map(|(name, ms)| format!("{name} {ms:.0} ms"))
+            .collect();
+        format!(
+            "perf: {what} took {:.0} ms in all ({})",
+            self.started.elapsed().as_secs_f64() * 1000.0,
+            parts.join(", ")
+        )
+    }
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The story this run was started for, until its intro has played.
+#[derive(Resource)]
+pub struct StoryRun {
+    pub start: swtor_world::story::ClassStart,
+    pub since: std::time::Instant,
+}
+
+/// Late-bound callbacks registered by `openhero` at startup so plugin crates
+/// (`viewer_area`, `viewer_combat`) never depend back on `openhero`.
+#[derive(Clone, Copy)]
+pub struct OpenHeroHooks {
+    pub save_quests: fn(&mut Game),
+    pub current_toon: fn() -> Option<u32>,
+    pub task_line: fn(&swtor_world::quests::Missions, u64, i64) -> String,
+    pub report_mission_changes:
+        fn(&mut Game, &swtor_world::quests::Missions, Vec<swtor_world::quests::Change>),
+    pub train_pending_abilities: fn(&mut Game, &mut i64) -> Vec<(play::AbilityId, String, u32)>,
+    pub settings_camera_components:
+        fn(&bevy::ecs::world::World) -> Vec<bevy::ecs::component::ComponentId>,
+    pub armory_wait_state: fn(&bevy::ecs::world::World) -> (bool, bool, bool, bool),
+    pub inventory_items: fn(&bevy::ecs::world::World) -> (Vec<String>, Vec<String>),
+    pub begin_story: fn(&mut Commands, String),
+    pub push_galaxy_map_flash_answers: fn(&[swtor_world::travel::GalaxyDestination], &str),
+}
+
+impl Default for OpenHeroHooks {
+    fn default() -> Self {
+        Self {
+            save_quests: |_| {},
+            current_toon: || None,
+            task_line: |_, _, _| String::new(),
+            report_mission_changes: |_, _, _| {},
+            train_pending_abilities: |_, _| Vec::new(),
+            settings_camera_components: |_| Vec::new(),
+            armory_wait_state: |_| (false, false, false, false),
+            inventory_items: |_| (Vec::new(), Vec::new()),
+            begin_story: |_, _| {},
+            push_galaxy_map_flash_answers: |_, _| {},
+        }
+    }
+}
+
+static HOOKS: std::sync::RwLock<Option<OpenHeroHooks>> = std::sync::RwLock::new(None);
+
+/// Registers the `openhero` runtime callbacks once during startup.
+pub fn register_hooks(hooks: OpenHeroHooks) {
+    if let Ok(mut slot) = HOOKS.write() {
+        *slot = Some(hooks);
+    }
+}
+
+/// Returns the registered `openhero` callbacks, or no-op defaults in unit tests.
+pub fn hooks() -> OpenHeroHooks {
+    HOOKS
+        .read()
+        .ok()
+        .and_then(|slot| *slot)
+        .unwrap_or_default()
+}
+
+/// The record catalog being built on a worker (`start_catalog_build`). While
+/// it is present, an area's start-up waits for it with the loading screen
+/// drawing, instead of building it again on the main thread.
+#[derive(Resource)]
+pub struct CatalogBuild(
+    pub bevy::tasks::Task<std::sync::Arc<swtor_world::catalog::PrototypeCatalog>>,
+);
+
+pub fn start_catalog_build(commands: &mut Commands, install: std::sync::Arc<tor_vfs::Install>) {
+    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let started = std::time::Instant::now();
+        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
+            &install,
+        ));
+        info!(
+            "perf: PrototypeCatalog::with_abilities took {:.1} ms (on a worker)",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        catalog
+    });
+    commands.insert_resource(CatalogBuild(task));
+}
+
+pub fn build_or_shared_catalog(
+    commands: &mut Commands,
+    shared: Option<&viewer::SharedCatalog>,
+    install: &tor_vfs::Install,
+) -> std::sync::Arc<swtor_world::catalog::PrototypeCatalog> {
+    if let Some(shared) = shared {
+        return shared.0.clone();
+    }
+    let started = std::time::Instant::now();
+    let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
+        install,
+    ));
+    info!(
+        "perf: PrototypeCatalog::with_abilities took {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    commands.insert_resource(viewer::SharedCatalog(catalog.clone()));
+    catalog
+}
+
+/// The looks the area's practice foes wear: melee foes first, then ranged
+/// ones, used in turn. Each record names a humanoid with a weapon, so the
+/// animation driver has a stance to fight in.
+pub const FOE_LOOKS_MELEE: [&str; 2] = [
+    "npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior",
+    "npc.location.flashpoint.imperial.revan.enemy.foundry_jedi_knight",
+];
+pub const FOE_LOOKS_RANGED: [&str; 1] =
+    ["npc.location.flashpoint.imperial.revan.enemy.foundry_trooper_ranged_v01"];
+
+/// A record's last name part in words: `prison_sith_warrior` becomes
+/// "Prison Sith Warrior", and a version suffix such as `_v01` is dropped.
+pub fn foe_label(record: &str) -> String {
+    let tail = record.rsplit('.').next().unwrap_or(record);
+    tail.split('_')
+        .filter(|w| !w.is_empty())
+        .filter(|w| {
+            !(w.starts_with('v') && w[1..].chars().all(|c| c.is_ascii_digit()) && w.len() > 1)
+        })
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Walks a test capsule `distance` metres from `from` along `dir`. Returns
+/// where it ends when it got at least 85% of the way, stands on a floor and
+/// never dropped further than a step, so a foe placed there can walk back
+/// the same way.
+pub fn probe_walk(
+    collision: &viewer::collision::Collision,
+    body: &viewer::collision::Body,
+    from: Vec3,
+    dir: Vec3,
+    distance: f32,
+) -> Option<Vec3> {
+    let dt = 1.0 / 60.0;
+    let mut motion = viewer::collision::Motion {
+        feet: bevy_to_area(from),
+        grounded: true,
+        ..Default::default()
+    };
+    let still = bevy_to_area(Vec3::ZERO);
+    for _ in 0..10 {
+        collision.step(body, &mut motion, still, dt);
+    }
+    let start = area_to_bevy(motion.feet);
+    let stride = 0.2;
+    let mut lowest = start.y;
+    for _ in 0..(distance / stride).ceil() as usize {
+        collision.step(body, &mut motion, bevy_to_area(dir * stride), dt);
+        lowest = lowest.min(motion.feet.y);
+    }
+    for _ in 0..20 {
+        collision.step(body, &mut motion, still, dt);
+    }
+    let end = area_to_bevy(motion.feet);
+    let walked = Vec3::new(end.x - start.x, 0.0, end.z - start.z).length();
+    let dropped = start.y.min(end.y) - lowest;
+    (motion.grounded && walked >= distance * 0.85 && dropped <= body.step).then_some(end)
+}
+
+/// Spots the capsule can walk to from `arrival`, found by hops of 3 metres
+/// in 16 directions, breadth first, up to eight hops out. Each spot is
+/// listed with how many hops it took.
+pub fn walkable_spots(walk: &Walk, arrival: Vec3) -> Vec<(Vec3, usize)> {
+    let hop = 3.0;
+    let mut found: Vec<(Vec3, usize)> = vec![(arrival, 0)];
+    let mut next = 0;
+    while next < found.len() && found.len() < 150 {
+        let (from, depth) = found[next];
+        next += 1;
+        if depth >= 8 {
+            continue;
+        }
+        for k in 0..16 {
+            let angle = k as f32 * std::f32::consts::TAU / 16.0;
+            let dir = Vec3::new(angle.sin(), 0.0, -angle.cos());
+            if let Some(at) = probe_walk(&walk.collision, &walk.body, from, dir, hop)
+                && found.iter().all(|(s, _)| s.distance(at) > 1.5)
+            {
+                found.push((at, depth + 1));
+            }
+        }
+    }
+    found.remove(0);
+    found
+}
+
+/// How many practice foes stand together and pull as one encounter group,
+/// as SWTOR's enemies come in small groups. This is our choice.
+pub const FOE_GROUP_SIZE: usize = 2;
+/// How far apart the practice foes' groups stand, in metres, when the floor
+/// has room. A gap this wide lets the player pull one group at a time.
+pub const FOE_GROUP_GAP: f32 = 15.0;
+
+/// Picks a spot for each of `count` foes from `spots`, in groups of
+/// [`FOE_GROUP_SIZE`].
+pub fn group_spots(spots: &[Vec3], centre: Vec3, count: usize, gap: f32) -> Vec<Vec3> {
+    let free = |at: Vec3, taken: &[Vec3]| {
+        at.distance(centre) >= 2.5 && taken.iter().all(|s| s.distance(at) >= 2.5)
+    };
+    let mut gap = gap;
+    loop {
+        let mut taken: Vec<Vec3> = vec![];
+        let mut leaders: Vec<Vec3> = vec![];
+        while taken.len() < count {
+            let Some(&leader) = spots
+                .iter()
+                .find(|&&at| free(at, &taken) && leaders.iter().all(|l| l.distance(at) >= gap))
+            else {
+                break;
+            };
+            leaders.push(leader);
+            taken.push(leader);
+            for _ in 1..FOE_GROUP_SIZE {
+                if taken.len() == count {
+                    break;
+                }
+                if let Some(&near) = spots
+                    .iter()
+                    .find(|&&at| free(at, &taken) && at.distance(leader) <= 6.0)
+                {
+                    taken.push(near);
+                }
+            }
+        }
+        if taken.len() == count || gap <= 2.5 {
+            return taken;
+        }
+        gap = (gap * 0.75).max(2.5);
+    }
+}
+
+/// Moves the fight's hostile units to floor near `centre`, each on its own
+/// capsule, and makes that spot the place they return to.
+pub fn place_foes(game: &mut Game, walk: &mut Walk, centre: Vec3) -> Vec<play::EntityId> {
+    let ranged = |u: &sim::Unit| u.brain.as_ref().is_some_and(|b| b.reach > 1_000);
+    let melee: Vec<play::EntityId> = game
+        .world
+        .units
+        .iter()
+        .filter(|u| u.hostile && !ranged(u))
+        .map(|u| u.id)
+        .collect();
+    let shooters: Vec<play::EntityId> = game
+        .world
+        .units
+        .iter()
+        .filter(|u| u.hostile && ranged(u))
+        .map(|u| u.id)
+        .collect();
+    let mut hostile = vec![];
+    for i in 0..melee.len().max(shooters.len()) {
+        hostile.extend(melee.get(i));
+        hostile.extend(shooters.get(i));
+    }
+    let floor: Vec<Vec3> = walkable_spots(walk, centre)
+        .into_iter()
+        .map(|(at, _)| at)
+        .collect();
+    let spots = group_spots(&floor, centre, hostile.len(), FOE_GROUP_GAP);
+    let unplaced: Vec<play::EntityId> = hostile.iter().skip(spots.len()).copied().collect();
+    game.world.units.retain(|u| !unplaced.contains(&u.id));
+    let mut placed = vec![];
+    for (i, (id, at)) in hostile.into_iter().zip(spots).enumerate() {
+        let sim = viewer::from_bevy(at).map(|x| x.round() as i32);
+        if let Some(u) = game.world.units.iter_mut().find(|u| u.id == id) {
+            u.position = sim;
+            if let Some(brain) = u.brain.as_mut() {
+                brain.home = sim;
+                brain.aggro_group = Some((i / FOE_GROUP_SIZE) as u32 + 1);
+            }
+        }
+        walk.foes.insert(
+            id,
+            FoeWalk {
+                motion: viewer::collision::Motion {
+                    feet: bevy_to_area(at),
+                    ..Default::default()
+                },
+                moving: false,
+                ..Default::default()
+            },
+        );
+        placed.push(id);
+    }
+    if std::env::var("OPENHERO_DRIVER_LOG").is_ok() {
+        for u in game.world.units.iter().filter(|u| u.hostile) {
+            if let Some(b) = &u.brain {
+                println!(
+                    "foe #{} at {:?} group {:?} pull radius {} cm",
+                    u.id.0, u.position, b.aggro_group, b.aggro
+                );
+            }
+        }
+    }
+    placed
+}
+

@@ -14,7 +14,7 @@ use crate::Game;
 /// Parses a `Fade to Color` / `Fade from Color` argument string for RGB and duration.
 /// Supports formats like `"Red=1,Green=0,Blue=0,duration=1.5"`, `"255 0 0 1.0"`,
 /// `"Instant"`, or a plain float duration.
-pub(crate) fn parse_color_fade_arg(raw: &str) -> ([f32; 3], f32) {
+pub fn parse_color_fade_arg(raw: &str) -> ([f32; 3], f32) {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("instant") {
         return ([0.0, 0.0, 0.0], 0.0);
@@ -91,7 +91,7 @@ pub(crate) fn parse_color_fade_arg(raw: &str) -> ([f32; 3], f32) {
 }
 
 /// Parses a `Play Camera Shake` argument string into `(magnitude, duration_s)`.
-pub(crate) fn parse_camera_shake_arg(raw: &str) -> (f32, f32) {
+pub fn parse_camera_shake_arg(raw: &str) -> (f32, f32) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return (0.4, 0.5);
@@ -121,7 +121,7 @@ pub(crate) fn parse_camera_shake_arg(raw: &str) -> (f32, f32) {
 }
 
 /// Parses an overlay fade argument (`"<overlay_name>[, <seconds>]"` or `"<overlay_name>"`).
-pub(crate) fn parse_overlay_arg(raw: &str) -> (String, f32) {
+pub fn parse_overlay_arg(raw: &str) -> (String, f32) {
     let trimmed = raw.trim();
     if let Some((name, dur)) = trimmed.rsplit_once(',').or_else(|| trimmed.rsplit_once(';'))
         && let Ok(sec) = dur.trim().parse::<f32>()
@@ -132,7 +132,7 @@ pub(crate) fn parse_overlay_arg(raw: &str) -> (String, f32) {
 }
 
 /// Parses an item count from an argument or option string (default 1).
-pub(crate) fn parse_item_count(raw_opt: Option<&str>) -> i32 {
+pub fn parse_item_count(raw_opt: Option<&str>) -> i32 {
     raw_opt
         .and_then(|s| s.trim().parse::<i32>().ok())
         .filter(|&n| n > 0)
@@ -140,7 +140,7 @@ pub(crate) fn parse_item_count(raw_opt: Option<&str>) -> i32 {
 }
 
 /// Applies `Set Quest Granted`, `Set Quest Failed`, or `Set Quest Removed`.
-pub(crate) fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
+pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
     let quest_fqn = arg.trim();
     if quest_fqn.is_empty() || !world.contains_resource::<crate::QuestIndex>() {
         return;
@@ -160,7 +160,7 @@ pub(crate) fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
             "set quest granted" => {
                 game.world.quests.take(mission.id);
                 game.log.push(format!("mission {}: granted", mission.label()));
-                crate::story::save_quests(&mut game);
+                (openhero_state::hooks().save_quests)(&mut game);
             }
             "set quest failed" | "set quest removed" => {
                 game.world.quests.abandon(mission.id);
@@ -170,7 +170,7 @@ pub(crate) fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
                     "removed"
                 };
                 game.log.push(format!("mission {}: {verb}", mission.label()));
-                crate::story::save_quests(&mut game);
+                (openhero_state::hooks().save_quests)(&mut game);
             }
             _ => {}
         }
@@ -179,7 +179,7 @@ pub(crate) fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
 
 /// Applies `=`, `+=`, `-=`, `+`, `-` on quest variables, local integer vars, or
 /// local string variables.
-pub(crate) fn apply_assignment(world: &mut World, action: &Action) {
+pub fn apply_assignment(world: &mut World, action: &Action) {
     let Some(subject) = action.subject.as_ref() else {
         return;
     };
@@ -226,7 +226,7 @@ pub(crate) fn apply_assignment(world: &mut World, action: &Action) {
 }
 
 /// Applies `Set Active` / `Activate` / `Spawn` / `Deactivate` / `Despawn`.
-pub(crate) fn apply_active_state(world: &mut World, target: &str, active: bool) {
+pub fn apply_active_state(world: &mut World, target: &str, active: bool) {
     let Some(mut game) = world.get_resource_mut::<Game>() else {
         return;
     };
@@ -275,7 +275,7 @@ pub(crate) fn apply_active_state(world: &mut World, target: &str, active: bool) 
 /// handle it (control-flow commands like `Wait`, `Execute Hydra Script`,
 /// `Fade to/from Black/Color`, `Set Callback Timer`, `Clear Actions`, etc.)
 /// or log it as unsupported.
-pub(crate) fn dispatch_command(
+pub fn dispatch_command(
     world: &mut World,
     action: &Action,
     name_lower: &str,
@@ -1126,7 +1126,7 @@ fn apply_companion_command(
         _ => {}
     }
     if changed {
-        crate::story::save_quests(&mut game);
+        (openhero_state::hooks().save_quests)(&mut game);
     }
 }
 

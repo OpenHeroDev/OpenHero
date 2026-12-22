@@ -9,15 +9,15 @@
 //! encounter/NPC activation, and typed presentation/world command queues.
 
 #[path = "hydra/actors.rs"]
-pub(crate) mod actors;
+pub mod actors;
 #[path = "hydra/commands.rs"]
-pub(crate) mod commands;
+pub mod commands;
 #[path = "hydra/conditions.rs"]
-pub(crate) mod conditions;
+pub mod conditions;
 #[path = "hydra/queues.rs"]
-pub(crate) mod queues;
+pub mod queues;
 #[path = "hydra/timers.rs"]
-pub(crate) mod timers;
+pub mod timers;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -30,15 +30,15 @@ use swtor_world::hydra::{self, Action, Condition, Script};
 use crate::Game;
 
 #[allow(unused_imports)]
-pub(crate) use actors::{
+pub use actors::{
     PhaseDifficulty, actor_state, has_actor_tag, is_encounter_cleared, is_in_trigger,
     is_quick_travel_forbidden, phase_difficulty, register_trigger_membership, set_actor_state,
     set_actor_tag, set_encounter_cleared, set_phase_difficulty,
 };
 #[allow(unused_imports)]
-pub(crate) use conditions::{EvalContext, eval_group, test_condition_with_ctx};
+pub use conditions::{EvalContext, eval_group, test_condition_with_ctx};
 #[allow(unused_imports)]
-pub(crate) use queues::{
+pub use queues::{
     ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, FadeState, GuiCommand,
     MovementCommand, SpaceCommand, VfxCommand, VisibilityCommand, WorldCommand, fade_state,
     take_anim_commands, take_audio_commands, take_camera_shakes, take_gui_commands,
@@ -46,7 +46,7 @@ pub(crate) use queues::{
     take_world_commands,
 };
 #[allow(unused_imports)]
-pub(crate) use timers::{
+pub use timers::{
     clear_actor_callback_timers as cancel_actor_timers, schedule_callback_timer,
     start_phase_timed_run, stop_phase_timed_run,
 };
@@ -56,14 +56,14 @@ const LONGEST_RUN_S: f32 = 30.0;
 /// How long the screen takes to come back when a fade ends while still black.
 const RECOVER_FADE_S: f32 = 0.25;
 /// Maximum `Execute Hydra Script` recursion depth per cascade.
-pub(crate) const MAX_SCRIPT_DEPTH: u32 = 64;
+pub const MAX_SCRIPT_DEPTH: u32 = 64;
 /// Maximum total linked Hydra events fired in a single cascade.
-pub(crate) const MAX_CASCADE_EVENTS: u32 = 1024;
+pub const MAX_CASCADE_EVENTS: u32 = 1024;
 
 /// One line of actions running: a group or action block of a script's event,
 /// and when it may advance next after a `Wait` or `hydActionTime` offset.
 #[derive(Debug, Clone)]
-pub(crate) struct Thread {
+pub struct Thread {
     pub actions: Vec<Action>,
     pub next: usize,
     pub wait_until: f32,
@@ -76,7 +76,7 @@ pub(crate) struct Thread {
 
 /// A fade under way: from one alpha/color to another over a time.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Fade {
+pub struct Fade {
     pub from: f32,
     pub to: f32,
     pub start: f32,
@@ -85,7 +85,7 @@ pub(crate) struct Fade {
 }
 
 impl Fade {
-    pub(crate) fn alpha(&self, now: f32) -> f32 {
+    pub fn alpha(&self, now: f32) -> f32 {
         if self.seconds <= 0.0 {
             return self.to;
         }
@@ -115,7 +115,7 @@ struct QueuedRun {
 
 /// Active Hydra runner state.
 #[derive(Resource)]
-pub(crate) struct HydraRun {
+pub struct HydraRun {
     pub title: String,
     pub threads: Vec<Thread>,
     pub clock: f32,
@@ -139,7 +139,7 @@ fn pending() -> &'static Mutex<Vec<QueuedRun>> {
     PENDING.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub(crate) fn markers() -> &'static Mutex<HashMap<String, Marker>> {
+pub fn markers() -> &'static Mutex<HashMap<String, Marker>> {
     MARKERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -156,11 +156,11 @@ fn ability_queue() -> &'static Mutex<Vec<(String, Option<String>)>> {
 }
 
 /// How opaque the screen is for an active Hydra fade, from 0 to 1.
-pub(crate) fn fade_alpha() -> f32 {
+pub fn fade_alpha() -> f32 {
     f32::from_bits(FADE_ALPHA.load(Ordering::Relaxed))
 }
 
-pub(crate) fn set_fade_alpha(a: f32) {
+pub fn set_fade_alpha(a: f32) {
     let clamped = a.clamp(0.0, 1.0);
     FADE_ALPHA.store(clamped.to_bits(), Ordering::Relaxed);
     queues::update_fade_state(|fs| fs.alpha = clamped);
@@ -168,7 +168,7 @@ pub(crate) fn set_fade_alpha(a: f32) {
 
 /// Pushes a center-screen system message (used by `Broadcast String` and
 /// `Broadcast String From Player`).
-pub(crate) fn push_system_message(msg: String) {
+pub fn push_system_message(msg: String) {
     if msg.is_empty() {
         return;
     }
@@ -178,7 +178,7 @@ pub(crate) fn push_system_message(msg: String) {
 }
 
 /// Clears per-area script state when switching areas.
-pub(crate) fn clear_area_state() {
+pub fn clear_area_state() {
     conditions::clear_condition_vars();
     actors::clear_area_registries();
     timers::clear_all_timers();
@@ -201,12 +201,12 @@ pub(crate) fn clear_area_state() {
 
 /// Monotonic counter incremented whenever [`apply_placeable_state`] updates
 /// a record's dynamic state or area state clears.
-pub(crate) fn placeable_state_epoch() -> u64 {
+pub fn placeable_state_epoch() -> u64 {
     PLACEABLE_STATE_EPOCH.load(Ordering::Relaxed)
 }
 
 /// Current dynamic state of `record` if a Hydra script transitioned it.
-pub(crate) fn placeable_state(record: &str) -> Option<String> {
+pub fn placeable_state(record: &str) -> Option<String> {
     placeable_states()
         .lock()
         .ok()?
@@ -215,7 +215,7 @@ pub(crate) fn placeable_state(record: &str) -> Option<String> {
 }
 
 /// Clears a single placeable's overridden dynamic state (`Reset Placeable`).
-pub(crate) fn clear_placeable_state(record: &str) {
+pub fn clear_placeable_state(record: &str) {
     if let Ok(mut states) = placeable_states().lock() {
         states.remove(&record.to_ascii_lowercase());
     }
@@ -223,7 +223,7 @@ pub(crate) fn clear_placeable_state(record: &str) {
 }
 
 /// Drains queued center-screen system messages (e.g. from `Broadcast String`).
-pub(crate) fn take_system_messages() -> Vec<String> {
+pub fn take_system_messages() -> Vec<String> {
     system_messages()
         .lock()
         .map(|mut m| std::mem::take(&mut *m))
@@ -231,7 +231,7 @@ pub(crate) fn take_system_messages() -> Vec<String> {
 }
 
 /// Drains queued `Use Ability` / `Execute Ability` requests `(ability_fqn, target_or_subject)`.
-pub(crate) fn take_ability_requests() -> Vec<(String, Option<String>)> {
+pub fn take_ability_requests() -> Vec<(String, Option<String>)> {
     ability_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
@@ -239,13 +239,13 @@ pub(crate) fn take_ability_requests() -> Vec<(String, Option<String>)> {
 }
 
 /// Enqueues a Hydra action list to run in `area`.
-pub(crate) fn enqueue(title: &str, actions: Vec<Action>, area: &str, hold_player: bool) {
+pub fn enqueue(title: &str, actions: Vec<Action>, area: &str, hold_player: bool) {
     enqueue_for_object(title, actions, area, hold_player, None);
 }
 
 /// Enqueues a Hydra action list to run in `area`, associating `talk_object`
 /// (`plc.` record) with any delayed conversation opened by the sequence.
-pub(crate) fn enqueue_for_object(
+pub fn enqueue_for_object(
     title: &str,
     actions: Vec<Action>,
     area: &str,
@@ -261,7 +261,7 @@ pub(crate) fn enqueue_for_object(
 }
 
 /// Enqueues a Hydra action list to run in `area` with explicit [`ActorContext`].
-pub(crate) fn enqueue_actions_with_ctx(
+pub fn enqueue_actions_with_ctx(
     title: &str,
     actions: Vec<Action>,
     area: &str,
@@ -288,12 +288,12 @@ pub(crate) fn enqueue_actions_with_ctx(
 /// Enqueues running `script_fqn`'s `event` in `area` (resolving the script and
 /// selecting the matching group inside [`run`]). Supports both `"On Custom:<event>"`
 /// suffixes and direct event names such as `"On Death"` or `"On Enter Combat"`.
-pub(crate) fn enqueue_custom(script_fqn: &str, event: &str, area: &str, hold_player: bool) {
+pub fn enqueue_custom(script_fqn: &str, event: &str, area: &str, hold_player: bool) {
     enqueue_event(script_fqn, event, area, hold_player, ActorContext::default());
 }
 
 /// Enqueues running `script_fqn`'s `event` in `area` with full [`ActorContext`].
-pub(crate) fn enqueue_event(
+pub fn enqueue_event(
     script_fqn: &str,
     event: &str,
     area: &str,
@@ -323,7 +323,7 @@ pub(crate) fn enqueue_event(
 
 /// Normalizes an event name so bare hook suffixes resolve as `"On Custom:<event>"`
 /// while `"On ..."` names pass through directly.
-pub(crate) fn resolve_event_name(event: &str) -> String {
+pub fn resolve_event_name(event: &str) -> String {
     let trimmed = event.trim();
     if trimmed.to_ascii_lowercase().starts_with("on ") {
         trimmed.to_string()
@@ -390,7 +390,7 @@ fn resolve_script_call(action: &Action, current_script: Option<&str>) -> Option<
 }
 
 /// Selects the matching group(s) of `event` using [`EvalContext`].
-pub(crate) fn select_group_with_ctx<'a>(
+pub fn select_group_with_ctx<'a>(
     script: &Script,
     event: &'a hydra::Event,
     ctx: &EvalContext,
@@ -400,7 +400,7 @@ pub(crate) fn select_group_with_ctx<'a>(
 
 /// Selects one or more groups of `event` according to three-valued condition
 /// logic, `hydFireAllPassingBlocks`, and `hydConditionWeight` weighted random draw.
-pub(crate) fn select_groups_with_ctx<'a>(
+pub fn select_groups_with_ctx<'a>(
     script: &Script,
     event: &'a hydra::Event,
     ctx: &EvalContext,
@@ -513,7 +513,7 @@ fn check_and_arm_trigger_cooldown(
 /// Selects the first group of `event` that explicitly evaluates to
 /// `Some(true)` (zero unknown conditions), falling back to the first group
 /// relying on unknown (`None`) conditions if no explicit group matched.
-pub(crate) fn select_group<'a>(
+pub fn select_group<'a>(
     script: &Script,
     event: &'a hydra::Event,
     log: &sim::quests::Log,
@@ -543,7 +543,7 @@ fn queue_ability_request(ability: &str, target: Option<String>) {
 }
 
 /// Reads a Hydra script from the install, cached by FQN.
-pub(crate) fn script_named(
+pub fn script_named(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     name: &str,
@@ -563,7 +563,7 @@ pub(crate) fn script_named(
 
 /// Evaluates a condition against the player's quest log, local script
 /// variables, faction, and actor/player registries.
-pub(crate) fn test_for_player(
+pub fn test_for_player(
     script: &Script,
     c: &Condition,
     log: &sim::quests::Log,
@@ -575,7 +575,7 @@ pub(crate) fn test_for_player(
 
 /// Moves the player to `marker`, standing on the floor nearest it and facing
 /// its way, with the camera behind them.
-pub(crate) fn teleport(world: &mut World, marker: &Marker) {
+pub fn teleport(world: &mut World, marker: &Marker) {
     let placed = Vec3::from(marker.at);
     let Some(mut walk) = world.get_resource_mut::<viewer::Walk>() else {
         return;
@@ -612,7 +612,7 @@ pub(crate) fn teleport(world: &mut World, marker: &Marker) {
 }
 
 /// Sets a quest variable as a mission's own script would.
-pub(crate) fn set_quest_state(world: &mut World, arg: &str) {
+pub fn set_quest_state(world: &mut World, arg: &str) {
     let Some((quest, variable)) = hydra::split_variable(arg) else {
         return;
     };
@@ -629,8 +629,8 @@ pub(crate) fn set_quest_state(world: &mut World, arg: &str) {
         let g = &mut *game;
         let changes = missions.record_hook(&mut g.world.quests, &quest, &variable);
         if !changes.is_empty() {
-            crate::combat_input::report_mission_changes(g, missions, changes);
-            crate::story::save_quests(g);
+            (openhero_state::hooks().report_mission_changes)(g, missions, changes);
+            (openhero_state::hooks().save_quests)(g);
         }
     });
 }
@@ -757,7 +757,7 @@ fn play_conversation_action(
 }
 
 /// Runs queued and active Hydra sequences, plus callback timers and phase timed runs.
-pub(crate) fn run(world: &mut World) {
+pub fn run(world: &mut World) {
     let here = world
         .get_resource::<viewer::AreaPlay>()
         .map(|a| a.id.clone())
@@ -1309,14 +1309,14 @@ pub(crate) fn run(world: &mut World) {
 }
 
 /// Keeps the player still while a blocking sequence (e.g. an elevator fade) runs.
-pub(crate) fn hold_still(run: Option<Res<HydraRun>>, mut game: ResMut<Game>) {
+pub fn hold_still(run: Option<Res<HydraRun>>, mut game: ResMut<Game>) {
     if run.is_some_and(|r| r.hold_player) {
         game.movement = (0.0, 0.0);
     }
 }
 
 #[cfg(test)]
-pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

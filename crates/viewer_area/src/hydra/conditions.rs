@@ -23,19 +23,19 @@ static COUNTERS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 /// Fast xorshift64 RNG state for `hydConditionWeight` draws.
 static WEIGHT_RNG: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
-pub(crate) fn script_vars() -> &'static Mutex<HashMap<String, i64>> {
+pub fn script_vars() -> &'static Mutex<HashMap<String, i64>> {
     SCRIPT_VARS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn script_str_vars() -> &'static Mutex<HashMap<String, String>> {
+pub fn script_str_vars() -> &'static Mutex<HashMap<String, String>> {
     SCRIPT_STR_VARS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn counters() -> &'static Mutex<HashMap<String, i64>> {
+pub fn counters() -> &'static Mutex<HashMap<String, i64>> {
     COUNTERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn clear_condition_vars() {
+pub fn clear_condition_vars() {
     if let Ok(mut v) = script_vars().lock() {
         v.clear();
     }
@@ -47,7 +47,7 @@ pub(crate) fn clear_condition_vars() {
     }
 }
 
-pub(crate) fn set_counter(name: &str, value: i64) {
+pub fn set_counter(name: &str, value: i64) {
     let key = name.trim().to_ascii_lowercase();
     if key.is_empty() {
         return;
@@ -57,7 +57,7 @@ pub(crate) fn set_counter(name: &str, value: i64) {
     }
 }
 
-pub(crate) fn add_counter(name: &str, delta: i64) -> i64 {
+pub fn add_counter(name: &str, delta: i64) -> i64 {
     let key = name.trim().to_ascii_lowercase();
     if key.is_empty() {
         return 0;
@@ -70,7 +70,7 @@ pub(crate) fn add_counter(name: &str, delta: i64) -> i64 {
     0
 }
 
-pub(crate) fn get_counter(name: &str) -> i64 {
+pub fn get_counter(name: &str) -> i64 {
     let key = name.trim().to_ascii_lowercase();
     counters()
         .lock()
@@ -79,7 +79,7 @@ pub(crate) fn get_counter(name: &str) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn set_script_str_var(name: &str, value: &str) {
+pub fn set_script_str_var(name: &str, value: &str) {
     let key = name.trim().to_ascii_lowercase();
     if key.is_empty() {
         return;
@@ -89,7 +89,7 @@ pub(crate) fn set_script_str_var(name: &str, value: &str) {
     }
 }
 
-pub(crate) fn get_script_str_var(name: &str) -> Option<String> {
+pub fn get_script_str_var(name: &str) -> Option<String> {
     let key = name.trim().to_ascii_lowercase();
     script_str_vars()
         .lock()
@@ -98,7 +98,7 @@ pub(crate) fn get_script_str_var(name: &str) -> Option<String> {
 }
 
 /// Generates a deterministic-quality pseudo-random float in `[0.0, 1.0)`.
-pub(crate) fn next_weight_unit() -> f32 {
+pub fn next_weight_unit() -> f32 {
     let mut x = WEIGHT_RNG.load(Ordering::Relaxed);
     if x == 0 {
         x = 0x9e37_79b9_7f4a_7c15;
@@ -111,13 +111,13 @@ pub(crate) fn next_weight_unit() -> f32 {
 }
 
 #[cfg(test)]
-pub(crate) fn seed_weight_rng(seed: u64) {
+pub fn seed_weight_rng(seed: u64) {
     WEIGHT_RNG.store(if seed == 0 { 1 } else { seed }, Ordering::Relaxed);
 }
 
 /// Snapshot of player, actor, and area state used to evaluate Hydra conditions.
 #[derive(Clone, Default)]
-pub(crate) struct EvalContext {
+pub struct EvalContext {
     pub log: sim::quests::Log,
     pub republic: Option<bool>,
     pub class: Option<String>,
@@ -151,7 +151,7 @@ pub(crate) struct EvalContext {
 impl EvalContext {
     /// Builds a lightweight [`EvalContext`] when only the quest log and faction
     /// are available (used by legacy `select_group` / `test_for_player` callers).
-    pub(crate) fn minimal(log: &sim::quests::Log, republic: Option<bool>) -> Self {
+    pub fn minimal(log: &sim::quests::Log, republic: Option<bool>) -> Self {
         let class = viewer::run_env::var("OPENHERO_CLASS").ok();
         let gender = infer_player_gender();
         Self {
@@ -165,7 +165,7 @@ impl EvalContext {
     }
 
     /// Builds a full [`EvalContext`] from the live Bevy `World`.
-    pub(crate) fn from_world(world: &World, actor_ctx: ActorContext) -> Self {
+    pub fn from_world(world: &World, actor_ctx: ActorContext) -> Self {
         let mut ctx = Self {
             republic: crate::elevators::player_is_republic(),
             class: viewer::run_env::var("OPENHERO_CLASS").ok(),
@@ -249,27 +249,9 @@ impl EvalContext {
                 }
             }
         }
-        #[cfg(feature = "flash_hud")]
-        if let Some(inv) = world.get_resource::<crate::flash::inventory_ui::PlayerInventory>() {
-            for slot in inv.equipped.iter().flatten() {
-                if let Some(rec) = inv.item_records.get(&slot.id) {
-                    ctx.equipped_items.push(rec.clone());
-                    ctx.inventory_items.push(rec.clone());
-                }
-                if !slot.name.is_empty() {
-                    ctx.equipped_items.push(slot.name.clone());
-                    ctx.inventory_items.push(slot.name.clone());
-                }
-            }
-            for slot in inv.bag.iter().flatten() {
-                if let Some(rec) = inv.item_records.get(&slot.id) {
-                    ctx.inventory_items.push(rec.clone());
-                }
-                if !slot.name.is_empty() {
-                    ctx.inventory_items.push(slot.name.clone());
-                }
-            }
-        }
+        let (equipped, inv_items) = (openhero_state::hooks().inventory_items)(world);
+        ctx.equipped_items.extend(equipped);
+        ctx.inventory_items.extend(inv_items);
         ctx
     }
 }
@@ -412,7 +394,7 @@ fn gom_int_value(v: &fmt_swtor::gom::fields::Value) -> Option<i64> {
 /// Evaluates companion-specific `cnd.*` fields (`cndHasContactId`,
 /// `cndSummonedCompanionId`, `cndInfluenceValue`, `cndInfluenceComparison`,
 /// `cndContactStatusStatuses`) on a decoded GOM condition record.
-pub(crate) fn evaluate_companion_cnd_fields(
+pub fn evaluate_companion_cnd_fields(
     fields: &fmt_swtor::gom::fields::Fields,
     ctx: &EvalContext,
     resolve_nested: &mut dyn FnMut(u64) -> Option<fmt_swtor::gom::fields::Fields>,
@@ -601,7 +583,7 @@ fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool>
 
 /// Evaluates a single Hydra [`Condition`] against `script` and `ctx`, returning
 /// three-valued logic (`Some(true)`, `Some(false)`, or `None` for unknown).
-pub(crate) fn test_condition_with_ctx(
+pub fn test_condition_with_ctx(
     script: &Script,
     c: &Condition,
     ctx: &EvalContext,
@@ -942,7 +924,7 @@ pub(crate) fn test_condition_with_ctx(
 
 /// Evaluates `group`'s conditions into three-valued truth (respecting `hydIgnore`
 /// and `and`/`or`/`not` via [`Group::eval_three_valued`]).
-pub(crate) fn eval_group(
+pub fn eval_group(
     group: &Group,
     mut test: impl FnMut(&Condition) -> Option<bool>,
 ) -> Option<bool> {
@@ -951,7 +933,7 @@ pub(crate) fn eval_group(
 
 /// Picks one candidate from `(group, weight)` pairs with probability proportional
 /// to `weight / sum(weights)` using `unit` in `[0.0, 1.0)`.
-pub(crate) fn pick_weighted<'a, T>(candidates: &[(&'a T, f32)], unit: f32) -> Option<&'a T> {
+pub fn pick_weighted<'a, T>(candidates: &[(&'a T, f32)], unit: f32) -> Option<&'a T> {
     let total: f32 = candidates
         .iter()
         .map(|(_, w)| w.max(0.0))

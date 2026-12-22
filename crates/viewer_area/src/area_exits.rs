@@ -26,9 +26,9 @@ use bevy::prelude::*;
 use swtor_world::hydra::{self, Script};
 
 /// The interact ability of a spaceport's door to the player's ship.
-pub(crate) const BOARD_SHIP: &str = "abl.placeables.ship.shipenter";
+pub const BOARD_SHIP: &str = "abl.placeables.ship.shipenter";
 /// The interact ability of the door inside the player's ship.
-pub(crate) const LEAVE_SHIP: &str = "abl.placeables.ship.exitingship";
+pub const LEAVE_SHIP: &str = "abl.placeables.ship.exitingship";
 
 /// The Republic and Imperial fleets, where a character who has not yet
 /// boarded their ship from a planet leaves it to.
@@ -54,7 +54,7 @@ const CLASS_FOLDERS: [&str; 8] = [
 
 /// What using an exit does.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Leads {
+pub enum Leads {
     /// Runs the placeable's script, whose travel actions name the
     /// destination.
     Script(Script),
@@ -68,7 +68,7 @@ pub(crate) enum Leads {
 
 /// One exit in the loaded area.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Exit {
+pub struct Exit {
     /// The interactable's id.
     pub id: u64,
     pub record: String,
@@ -77,7 +77,7 @@ pub(crate) struct Exit {
 
 /// A place to travel to: an area, and the path in it to arrive on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Trip {
+pub struct Trip {
     pub area: String,
     pub path: Option<String>,
 }
@@ -165,14 +165,14 @@ fn is_use_event(name: &str) -> bool {
 }
 
 /// Whether area `id` is in the install.
-pub(crate) fn area_exists(install: &tor_vfs::Install, id: &str) -> bool {
+pub fn area_exists(install: &tor_vfs::Install, id: &str) -> bool {
     install
         .locate(&format!("{}/area.dat", swtor_world::areas::area_folder(id)))
         .is_some()
 }
 
 /// Whether an action moves the player to another area.
-pub(crate) fn is_travel(name: &str) -> bool {
+pub fn is_travel(name: &str) -> bool {
     name.eq_ignore_ascii_case("Travel To") || name.eq_ignore_ascii_case("Travel to via Path")
 }
 
@@ -226,7 +226,7 @@ fn trip_from(
 
 /// The trip a travel action's argument names (`<area id>;<path>`, or an
 /// area's internal name), resolving a name to its area's id.
-pub(crate) fn trip_of(
+pub fn trip_of(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     arg: &str,
@@ -254,7 +254,7 @@ fn apply_esseles_fallback(
 
 /// Resolves a travel action's argument to a [`Trip`], remapping `ESSELES_LOBBY`
 /// to `ESSELES` only when `ESSELES_LOBBY` lacks `area.dat` and `ESSELES` exists.
-pub(crate) fn resolve_trip(
+pub fn resolve_trip(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     arg: &str,
@@ -279,7 +279,7 @@ fn is_esseles_hint(record: &str, script_name: &str) -> bool {
 
 /// One valid shuttle or exit stop resolved from a script event.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ShuttleStop {
+pub struct ShuttleStop {
     pub event_name: String,
     pub label: String,
     pub trip: Trip,
@@ -288,7 +288,7 @@ pub(crate) struct ShuttleStop {
 
 /// Whether `actions` contains any pre-trip action (fade, sound, conversation,
 /// wait, quest update) beyond the travel action itself.
-pub(crate) fn has_pre_trip_actions(actions: &[hydra::Action]) -> bool {
+pub fn has_pre_trip_actions(actions: &[hydra::Action]) -> bool {
     actions
         .iter()
         .filter(|a| !a.ignored)
@@ -420,7 +420,7 @@ fn resolve_script_destination(
 static SCRIPTED_TRIP: Mutex<Option<Trip>> = Mutex::new(None);
 
 /// Asks for `trip` to be made at the next frame, as a door's would be.
-pub(crate) fn ask_trip(trip: Trip) {
+pub fn ask_trip(trip: Trip) {
     if let Ok(mut t) = SCRIPTED_TRIP.lock() {
         *t = Some(trip);
     }
@@ -457,10 +457,7 @@ fn classify(
             if owner.zip(class).is_some_and(|(o, c)| o != c) {
                 return None;
             }
-            #[cfg(feature = "flash_hud")]
-            let own_ship = class.map(|c| crate::charselect::class_info(c).ship);
-            #[cfg(not(feature = "flash_hud"))]
-            let own_ship: Option<&str> = None;
+            let own_ship = class.map(|c| openhero_state::class_info(c).ship);
             if own_ship == Some(here) {
                 return None;
             }
@@ -475,7 +472,7 @@ fn classify(
 /// The exits among area `here`'s placeables (`infos`, in the order the
 /// area's interactables are made from them), for a player of `class`.
 /// Each exit is paired with its placeable's index in `infos`.
-pub(crate) fn read(
+pub fn read(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     here: &str,
@@ -528,7 +525,7 @@ pub(crate) fn read(
 /// Makes the placeables at `exits`' indexes into area exits, and the
 /// loaded area's exits these. `first_id` is the interactable id of the
 /// placeable at index 0.
-pub(crate) fn install_exits(
+pub fn install_exits(
     interactables: &mut [play::interact::Interactable],
     first_id: u64,
     exits: Vec<(usize, Exit)>,
@@ -554,7 +551,7 @@ pub(crate) fn install_exits(
 /// The player used interactable `id`, standing at `from` (metres, Bevy
 /// world space). When it is an exit, its trip starts at the next frame's
 /// [`travel_when_asked`] and this returns true.
-pub(crate) fn ask(id: u64, from: [f32; 3]) -> bool {
+pub fn ask(id: u64, from: [f32; 3]) -> bool {
     let Some(exit) = EXITS
         .lock()
         .ok()
@@ -623,17 +620,10 @@ fn class_arrival_point(
 }
 
 fn current_char_id() -> String {
-    #[cfg(feature = "flash_hud")]
-    {
-        crate::story::current_toon().map_or_else(
-            || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
-            |id| id.to_string(),
-        )
-    }
-    #[cfg(not(feature = "flash_hud"))]
-    {
-        swtor_world::save::DEFAULT_CHAR_ID.to_string()
-    }
+    (openhero_state::hooks().current_toon)().map_or_else(
+        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+        |id| id.to_string(),
+    )
 }
 
 fn off_ship_destination(
@@ -659,19 +649,7 @@ fn off_ship_destination(
         return Ok((area, point_at(at, "where the player boarded")));
     }
     let class = class.ok_or("no character is being played")?;
-    let republic = {
-        #[cfg(feature = "flash_hud")]
-        {
-            crate::charselect::class_info(class).republic
-        }
-        #[cfg(not(feature = "flash_hud"))]
-        {
-            matches!(
-                class,
-                "jedi_knight" | "jedi_consular" | "trooper" | "smuggler"
-            )
-        }
-    };
+    let republic = openhero_state::class_info(class).republic;
     let fleet = if republic { REPUBLIC_FLEET } else { IMPERIAL_FLEET };
     let spawn = class_arrival_point(install, fleet, Some(class));
     Ok((fleet.to_string(), spawn))
@@ -727,20 +705,13 @@ fn resolve_exit(world: &World, exit: &Exit, here: &str) -> Result<ResolvedExit, 
             Ok(ResolvedExit::Stops(stops))
         }
         Leads::Ship => {
-            #[cfg(feature = "flash_hud")]
-            {
-                let class = player_class().ok_or("no character is being played")?;
-                let ship = crate::charselect::class_info(&class).ship;
-                let spawn = class_arrival_point(install, ship, Some(&class));
-                Ok(ResolvedExit::Direct {
-                    dest: ship.to_string(),
-                    spawn,
-                })
-            }
-            #[cfg(not(feature = "flash_hud"))]
-            {
-                Err("ship lookup requires the flash_hud feature")
-            }
+            let class = player_class().ok_or("no character is being played")?;
+            let ship = openhero_state::class_info(&class).ship;
+            let spawn = class_arrival_point(install, ship, Some(&class));
+            Ok(ResolvedExit::Direct {
+                dest: ship.to_string(),
+                spawn,
+            })
         }
         Leads::OffShip => {
             let dir = ::input::settings_dir();
@@ -1023,69 +994,6 @@ fn galaxy_destinations_for_world(
     swtor_world::travel::galaxy_destinations_from_areas(&areas, republic)
 }
 
-#[cfg(feature = "flash_hud")]
-fn push_galaxy_map_flash_answers(
-    destinations: &[swtor_world::travel::GalaxyDestination],
-    here: &str,
-) {
-    use flash_hud::Value;
-    let mut poi_flat = Vec::with_capacity(destinations.len() * 22);
-    let mut seen_regions = Vec::new();
-    let mut region_flat = Vec::new();
-    for (idx, dest) in destinations.iter().enumerate() {
-        if !seen_regions.contains(&dest.region) {
-            seen_regions.push(dest.region.clone());
-            region_flat.extend([
-                Value::Number(seen_regions.len() as f64),
-                Value::String(dest.region.clone()),
-                Value::String(dest.region.clone()),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(100.0),
-            ]);
-        }
-        let area_num = dest.area_id.parse::<f64>().unwrap_or((idx + 1) as f64);
-        let x = ((idx % 5) as f64 - 2.0) * 160.0;
-        let y = ((idx / 5) as f64 - 1.0) * 120.0;
-        poi_flat.extend([
-            Value::Number(area_num),
-            Value::Number(x),
-            Value::Number(y),
-            Value::String(String::new()),
-            Value::String(String::new()),
-            Value::String(dest.name.clone()),
-            Value::String(dest.region.clone()),
-            Value::Number(0.0),
-            Value::String(dest.region.clone()),
-            Value::String(dest.region.clone()),
-            Value::Number(1.0),
-            Value::Number(area_num),
-            Value::Bool(true),
-            Value::String(format!("{} Spaceport", dest.name)),
-            Value::Number(0.0),
-            Value::Number(0.0),
-            Value::Number(1.0),
-            Value::String(dest.region.clone()),
-            Value::String(dest.faction.clone().unwrap_or_default()),
-            Value::Number(0.0),
-            Value::String(format!("Level {}-{}", dest.min_level, dest.max_level)),
-            Value::Number(f64::from(dest.min_level)),
-        ]);
-    }
-    let here_num = here.parse::<f64>().unwrap_or(0.0);
-    flash_hud::set_answers_batch([
-        ("getsForGUIGalaxyMapRegionData".to_string(), Value::List(region_flat)),
-        ("getsForGUIGalaxyMapPOIData".to_string(), Value::List(poi_flat)),
-        (
-            "getsForGUIGroupCurrentLocationAreaIDs".to_string(),
-            Value::List(vec![Value::Number(here_num)]),
-        ),
-        ("getsForGUISpaceCombatData".to_string(), Value::List(Vec::new())),
-        ("getsForGUIGalaxyMapQuestData".to_string(), Value::List(Vec::new())),
-        ("getsGalaxyMapEventData".to_string(), Value::List(Vec::new())),
-    ]);
-}
-
 fn open_galaxy_map_picker(world: &mut World, here: &str) {
     close_shuttle_picker(world);
     close_galaxy_map_picker(world);
@@ -1097,8 +1005,7 @@ fn open_galaxy_map_picker(world: &mut World, here: &str) {
         }
         return;
     }
-    #[cfg(feature = "flash_hud")]
-    push_galaxy_map_flash_answers(&destinations, here);
+    (openhero_state::hooks().push_galaxy_map_flash_answers)(&destinations, here);
 
     let root = world
         .spawn((
@@ -1286,7 +1193,7 @@ fn poll_galaxy_map_picker(world: &mut World, here: &str) {
 /// leads, remembers where they boarded their ship, runs pre-trip script
 /// actions or opens the shuttle stop picker when multiple destinations are
 /// available, then loads the destination area through the loading screen.
-pub(crate) fn travel_when_asked(world: &mut World) {
+pub fn travel_when_asked(world: &mut World) {
     if let Some(trip) = SCRIPTED_TRIP.lock().ok().and_then(|mut t| t.take()) {
         close_shuttle_picker(world);
         let class = player_class();
@@ -1560,7 +1467,7 @@ mod tests {
         assert_eq!(classify(&knight, None, Some("jedi_knight"), tatooine), Some(Leads::Ship));
         assert_eq!(classify(&knight, None, Some("trooper"), tatooine), None);
         // Aboard the Jedi Knight's ship, its own model boards nothing.
-        let aboard = crate::charselect::class_info("jedi_knight").ship;
+        let aboard = openhero_state::class_info("jedi_knight").ship;
         assert_eq!(classify(&knight, None, Some("jedi_knight"), aboard), None);
         let ziost = info("plc.daily_area.ziost.shuttle.ship_door", Some(BOARD_SHIP));
         assert_eq!(classify(&ziost, None, Some("trooper"), tatooine), Some(Leads::Ship));
@@ -1731,7 +1638,7 @@ mod tests {
                             None => "leads nowhere now".to_string(),
                         }
                     }
-                    Leads::Ship => format!("boards the {class} ship {}", crate::charselect::class_info(class).ship),
+                    Leads::Ship => format!("boards the {class} ship {}", openhero_state::class_info(class).ship),
                     Leads::OffShip => "leaves the ship".to_string(),
                     Leads::GalaxyMap => "opens the galaxy map".to_string(),
                 };
@@ -1928,7 +1835,7 @@ mod tests {
 
     #[test]
     fn galaxy_map_console_classifies_and_updates_docked_exit_destination() {
-        let ship_area = crate::charselect::class_info("jedi_knight").ship;
+        let ship_area = openhero_state::class_info("jedi_knight").ship;
         let console = info("plc.location.ship.jedi_knight.galaxy_map", None);
         assert_eq!(
             classify(&console, None, Some("jedi_knight"), ship_area),

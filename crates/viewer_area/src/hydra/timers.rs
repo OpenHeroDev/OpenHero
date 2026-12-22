@@ -15,7 +15,7 @@ use super::queues::ActorContext;
 
 /// A scheduled `Set Callback Timer` waiting to fire `On Timer Callback`.
 #[derive(Debug, Clone)]
-pub(crate) struct CallbackTimer {
+pub struct CallbackTimer {
     pub actor: String,
     pub script: String,
     pub area: String,
@@ -25,7 +25,7 @@ pub(crate) struct CallbackTimer {
 
 /// An active `Start Phase Timed Run` countdown.
 #[derive(Debug, Clone)]
-pub(crate) struct PhaseTimedRun {
+pub struct PhaseTimedRun {
     pub script: String,
     pub area: String,
     pub duration_s: f32,
@@ -37,7 +37,7 @@ pub(crate) struct PhaseTimedRun {
 
 /// An event emitted when a timer or timed run reaches a deadline.
 #[derive(Debug, Clone)]
-pub(crate) struct TimerFire {
+pub struct TimerFire {
     pub script: String,
     pub event: String,
     pub area: String,
@@ -65,13 +65,13 @@ fn norm(s: &str) -> String {
 
 /// Current monotonic timer clock in seconds (reset on area clear).
 #[allow(dead_code)]
-pub(crate) fn timer_clock() -> f32 {
+pub fn timer_clock() -> f32 {
     store().lock().map(|s| s.clock).unwrap_or(0.0)
 }
 
 /// Schedules a callback timer for `actor` running `On Timer Callback` on `script`
 /// after `delay_s` seconds from the current timer clock.
-pub(crate) fn schedule_callback_timer(
+pub fn schedule_callback_timer(
     actor: &str,
     script: &str,
     area: &str,
@@ -108,7 +108,7 @@ pub(crate) fn schedule_callback_timer(
 }
 
 /// Cancels all pending `Set Callback Timer` entries for `actor`.
-pub(crate) fn clear_actor_callback_timers(actor: &str) {
+pub fn clear_actor_callback_timers(actor: &str) {
     let actor_key = norm(if actor.trim().is_empty() {
         super::actors::PLAYER_ACTOR
     } else {
@@ -122,7 +122,7 @@ pub(crate) fn clear_actor_callback_timers(actor: &str) {
 /// Starts a phase timed run on `script` for `duration_s` seconds, emitting
 /// `On Timed Run Timer Tick` every `tick_interval_s` (default 1.0s) and
 /// `On Failure` on expiry.
-pub(crate) fn start_phase_timed_run(
+pub fn start_phase_timed_run(
     script: &str,
     area: &str,
     duration_s: f32,
@@ -152,7 +152,7 @@ pub(crate) fn start_phase_timed_run(
 
 /// Stops any active phase timed runs for `script` (or all if `script` is empty).
 #[allow(dead_code)]
-pub(crate) fn stop_phase_timed_run(script: &str) {
+pub fn stop_phase_timed_run(script: &str) {
     if let Ok(mut s) = store().lock() {
         if script.trim().is_empty() {
             s.timed_runs.clear();
@@ -165,7 +165,7 @@ pub(crate) fn stop_phase_timed_run(script: &str) {
 
 /// Advances all timers by `dt` seconds and returns every due callback and timed
 /// run event for `area` in deadline order.
-pub(crate) fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
+pub fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
     let mut fired = Vec::new();
     let Ok(mut s) = store().lock() else {
         return fired;
@@ -225,7 +225,7 @@ pub(crate) fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
 }
 
 /// Checks if a trigger `(script, scope_key)` is currently on cooldown.
-pub(crate) fn is_trigger_on_cooldown(script: &str, scope_key: &str) -> bool {
+pub fn is_trigger_on_cooldown(script: &str, scope_key: &str) -> bool {
     let Ok(s) = store().lock() else {
         return false;
     };
@@ -236,7 +236,7 @@ pub(crate) fn is_trigger_on_cooldown(script: &str, scope_key: &str) -> bool {
 }
 
 /// Records a trigger cooldown for `(script, scope_key)` lasting `duration_s`.
-pub(crate) fn set_trigger_cooldown(script: &str, scope_key: &str, duration_s: f32) {
+pub fn set_trigger_cooldown(script: &str, scope_key: &str, duration_s: f32) {
     if duration_s <= 0.0 {
         return;
     }
@@ -247,7 +247,7 @@ pub(crate) fn set_trigger_cooldown(script: &str, scope_key: &str, duration_s: f3
 }
 
 /// Clears all timers, timed runs, and cooldowns (on area switch).
-pub(crate) fn clear_all_timers() {
+pub fn clear_all_timers() {
     if let Ok(mut s) = store().lock() {
         s.clock = 0.0;
         s.callbacks.clear();
@@ -258,6 +258,6 @@ pub(crate) fn clear_all_timers() {
 
 /// Returns how many callback timers are currently pending (for diagnostics/tests).
 #[cfg(test)]
-pub(crate) fn pending_callback_count() -> usize {
+pub fn pending_callback_count() -> usize {
     store().lock().map(|s| s.callbacks.len()).unwrap_or(0)
 }

@@ -90,7 +90,74 @@ use play::targeting::{self, Candidate, Soft};
 use play::{AbilityId, Aim, EntityId, Intent};
 use sim::{Defence, Event, Refusal, World};
 
-mod area_triggers;
+pub(crate) use viewer_area::{
+    area_exits, area_prefetch, area_stream, area_switch, area_triggers, grass, hydra_runner,
+    loading_screen, pop, uploads,
+};
+
+mod elevators {
+    pub(crate) use viewer_area::elevators::*;
+
+    #[cfg(feature = "flash_hud")]
+    pub(crate) fn shut_window(overlay: &crate::flash::Overlay) {
+        overlay.thread.invoke(
+            "onChangedGuiElevatorBoardEnabled",
+            vec![flash_hud::Value::Bool(false)],
+        );
+        viewer_area::elevators::close();
+    }
+
+    #[cfg(feature = "flash_hud")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open(
+        mut commands: bevy::prelude::Commands,
+        mut game: bevy::prelude::ResMut<crate::Game>,
+        mut index: bevy::prelude::ResMut<crate::QuestIndex>,
+        area: Option<bevy::prelude::Res<viewer::AreaPlay>>,
+        install: Option<bevy::prelude::Res<viewer::SharedInstall>>,
+        catalog: Option<bevy::prelude::Res<viewer::SharedCatalog>>,
+        overlay: Option<bevy::prelude::Res<crate::flash::Overlay>>,
+        window: Option<bevy::prelude::Res<ElevatorWindow>>,
+        run: Option<bevy::prelude::Res<crate::hydra_runner::HydraRun>>,
+    ) {
+        if let Some(opened) = viewer_area::elevators::try_open(
+            &mut commands,
+            &mut game,
+            &mut index,
+            area.as_deref(),
+            install.as_deref(),
+            catalog.as_deref(),
+            overlay.is_some(),
+            window.is_some(),
+            run.is_some(),
+        ) {
+            if let Some(overlay) = overlay {
+                use flash_hud::Value;
+                let mut args = vec![
+                    Value::String(opened.title),
+                    Value::Number(opened.current as f64),
+                ];
+                for r in &opened.rows {
+                    args.extend([
+                        Value::Number(r.number as f64),
+                        Value::String(r.name.clone()),
+                        Value::String(String::new()),
+                        Value::String(r.mission.clone()),
+                        Value::Bool(r.available),
+                    ]);
+                }
+                overlay.thread.invoke("onChangedElevatorBoardData", args);
+                overlay
+                    .thread
+                    .invoke("onChangedGuiElevatorBoardEnabled", vec![Value::Bool(true)]);
+                commands.insert_resource(opened.window);
+            }
+        }
+    }
+
+    #[cfg(not(feature = "flash_hud"))]
+    pub(crate) use viewer_area::elevators::open_fallback as open;
+}
 mod cast;
 #[cfg(test)]
 mod character_shader_tests;
@@ -117,13 +184,8 @@ use viewer_lighting::*;
 use viewer_music::*;
 use viewer_talk::*;
 
-mod area_exits;
 mod action_hud;
-mod area_stream;
 mod alloc_probe;
-mod area_switch;
-mod elevators;
-mod hydra_runner;
 mod armory;
 #[cfg(feature = "flash_hud")]
 mod ccs;
@@ -134,18 +196,15 @@ mod combat_input;
 mod config;
 #[cfg(feature = "flash_hud")]
 mod flash;
-mod grass;
 mod graphics;
 mod harness;
 mod hover_glow;
 mod loot;
 mod loot_tables;
 mod hud_bridge;
-mod loading_screen;
 mod map_givers;
 mod object_scripts;
 mod perf;
-mod pop;
 mod save_menu;
 mod scene_setup;
 mod sit;
@@ -156,7 +215,6 @@ mod window_brand;
 mod taxi;
 mod travel;
 mod ui_sound;
-mod uploads;
 
 #[global_allocator]
 static ALLOCATOR: alloc_probe::Allocator = alloc_probe::Allocator;
@@ -188,7 +246,117 @@ fn keep_window_during_builds() {
     unsafe { DisableProcessWindowsGhosting() };
 }
 
+fn register_openhero_hooks() {
+    openhero_state::register_hooks(openhero_state::OpenHeroHooks {
+        save_quests: story::save_quests,
+        current_toon: story::current_toon,
+        task_line: story::task_line,
+        report_mission_changes: combat_input::report_mission_changes,
+        train_pending_abilities: experience::train_pending_abilities,
+        settings_camera_components: graphics::settings_camera_components,
+        armory_wait_state: |world| {
+            let waiting_catalog = world.contains_resource::<CatalogBuild>();
+            let waiting_clips = world.contains_resource::<ClipsBuild>();
+            let waiting_arm = world.contains_resource::<ArmBuild>();
+            let waiting_arm_ready = world.contains_resource::<viewer::SharedInstall>()
+                && !world.contains_resource::<ArmReady>()
+                && !world.contains_resource::<armory::Armory>();
+            (waiting_catalog, waiting_clips, waiting_arm, waiting_arm_ready)
+        },
+        inventory_items: |world| {
+            let mut equipped = Vec::new();
+            let mut inventory = Vec::new();
+            #[cfg(feature = "flash_hud")]
+            if let Some(inv) = world.get_resource::<flash::inventory_ui::PlayerInventory>() {
+                for slot in inv.equipped.iter().flatten() {
+                    if let Some(rec) = inv.item_records.get(&slot.id) {
+                        equipped.push(rec.clone());
+                        inventory.push(rec.clone());
+                    }
+                    if !slot.name.is_empty() {
+                        equipped.push(slot.name.clone());
+                        inventory.push(slot.name.clone());
+                    }
+                }
+                for slot in inv.bag.iter().flatten() {
+                    if let Some(rec) = inv.item_records.get(&slot.id) {
+                        inventory.push(rec.clone());
+                    }
+                    if !slot.name.is_empty() {
+                        inventory.push(slot.name.clone());
+                    }
+                }
+            }
+            let _ = world;
+            (equipped, inventory)
+        },
+        begin_story: story::begin_story,
+        push_galaxy_map_flash_answers: |_destinations, _here| {
+            #[cfg(feature = "flash_hud")]
+            {
+                use flash_hud::Value;
+                let mut poi_flat = Vec::with_capacity(_destinations.len() * 22);
+                let mut seen_regions = Vec::new();
+                let mut region_flat = Vec::new();
+                for (idx, dest) in _destinations.iter().enumerate() {
+                    if !seen_regions.contains(&dest.region) {
+                        seen_regions.push(dest.region.clone());
+                        region_flat.extend([
+                            Value::Number(seen_regions.len() as f64),
+                            Value::String(dest.region.clone()),
+                            Value::String(dest.region.clone()),
+                            Value::Number(0.0),
+                            Value::Number(0.0),
+                            Value::Number(100.0),
+                        ]);
+                    }
+                    let area_num = dest.area_id.parse::<f64>().unwrap_or((idx + 1) as f64);
+                    let x = ((idx % 5) as f64 - 2.0) * 160.0;
+                    let y = ((idx / 5) as f64 - 1.0) * 120.0;
+                    poi_flat.extend([
+                        Value::Number(area_num),
+                        Value::Number(x),
+                        Value::Number(y),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(dest.name.clone()),
+                        Value::String(dest.region.clone()),
+                        Value::Number(0.0),
+                        Value::String(dest.region.clone()),
+                        Value::String(dest.region.clone()),
+                        Value::Number(1.0),
+                        Value::Number(area_num),
+                        Value::Bool(true),
+                        Value::String(format!("{} Spaceport", dest.name)),
+                        Value::Number(0.0),
+                        Value::Number(0.0),
+                        Value::Number(1.0),
+                        Value::String(dest.region.clone()),
+                        Value::String(dest.faction.clone().unwrap_or_default()),
+                        Value::Number(0.0),
+                        Value::String(format!("Level {}-{}", dest.min_level, dest.max_level)),
+                        Value::Number(f64::from(dest.min_level)),
+                    ]);
+                }
+                let here_num = _here.parse::<f64>().unwrap_or(0.0);
+                flash_hud::set_answers_batch([
+                    ("getsForGUIGalaxyMapRegionData".to_string(), Value::List(region_flat)),
+                    ("getsForGUIGalaxyMapPOIData".to_string(), Value::List(poi_flat)),
+                    (
+                        "getsForGUIGroupCurrentLocationAreaIDs".to_string(),
+                        Value::List(vec![Value::Number(here_num)]),
+                    ),
+                    ("getsForGUISpaceCombatData".to_string(), Value::List(Vec::new())),
+                    ("getsForGUIGalaxyMapQuestData".to_string(), Value::List(Vec::new())),
+                    ("getsGalaxyMapEventData".to_string(), Value::List(Vec::new())),
+                ]);
+            }
+        },
+    });
+}
+
 fn main() {
+    register_openhero_hooks();
     alloc_probe::init();
     #[cfg(windows)]
     keep_window_during_builds();
@@ -444,12 +612,12 @@ fn main() {
     // Start-up builds only the camera and the HUD, then opens the area
     // picker or starts loading what the run asked for. The area's own
     // start-up work runs in `AreaStartup` once the loading screen is up.
-    .add_systems(Startup, (setup_base, choose_start).chain())
+    .add_systems(Startup, (setup_base, story::choose_start).chain())
     .add_systems(PreStartup, note_dlss_support)
     .add_systems(
         Update,
         (
-            story_start_progress,
+            story::story_start_progress,
             scene_setup::sync_shadow_settings,
             graphics::sync_graphics,
             graphics::sync_upscaler,

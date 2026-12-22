@@ -56,11 +56,199 @@ pub(crate) fn loadout_of_class(class: &str) -> &str {
 #[derive(Resource)]
 pub(crate) struct StoryTestRequest(pub &'static str);
 
-/// The story this run was started for, until its intro has played.
-#[derive(Resource)]
-pub(crate) struct StoryRun {
-    start: ClassStart,
-    since: std::time::Instant,
+pub(crate) use openhero_state::StoryRun;
+
+/// Starts loading a class story behind a loading screen (`story_start_progress`),
+/// which then loads the area.
+pub(crate) fn begin_story(commands: &mut Commands, class: String) {
+    let camera = commands
+        .spawn((
+            Camera2d,
+            Camera {
+                order: 1,
+                clear_color: ClearColorConfig::None,
+                ..default()
+            },
+            StoryWait,
+        ))
+        .id();
+    let screen = crate::area_stream::spawn_loading_screen(
+        commands,
+        camera,
+        format!("Reading the {} story...", swtor_world::story::words(&class)),
+    );
+    commands.entity(screen).insert(StoryWait);
+    commands.insert_resource(StoryStart { class, task: None });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn choose_start(
+    mut commands: Commands,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    catalog_build: Option<ResMut<crate::CatalogBuild>>,
+    mut index: ResMut<crate::QuestIndex>,
+    mut stories: ResMut<StoryIndex>,
+    mut game: ResMut<crate::Game>,
+    drawn: Res<viewer::drawn::DrawnFrames>,
+) {
+    if let Some(class) = requested_class()
+        && crate::open_or_shared_install(&mut commands, shared_install.as_deref()).is_some()
+    {
+        begin_story(&mut commands, class);
+        let _ = (shared_catalog, catalog_build, &mut index, &mut stories);
+        return;
+    }
+    match crate::start_choice() {
+        Some(crate::AreaChoice { id, spawn: None })
+            if viewer::run_env::var("OPENHERO_TAXI").is_err()
+                && viewer::run_env::var("OPENHERO_SPAWN_AT")
+                    .is_ok_and(|at| at.split(',').count() >= 3) =>
+        {
+            let spawn = crate::area_stream::saved_spot(
+                &viewer::run_env::var("OPENHERO_SPAWN_AT").unwrap_or_default(),
+            );
+            crate::area_stream::begin_load(
+                &mut commands,
+                &drawn,
+                crate::AreaChoice { id, spawn },
+                None,
+            );
+        }
+        Some(crate::AreaChoice { id, spawn: None })
+            if viewer::run_env::var("OPENHERO_TAXI").is_ok_and(|t| !t.trim().is_empty()) =>
+        {
+            let want = viewer::run_env::var("OPENHERO_TAXI")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let spawn =
+                crate::open_or_shared_install(&mut commands, shared_install.as_deref()).and_then(
+                    |install| {
+                        let taxis = swtor_world::areas::taxi_points(&install, &id);
+                        let squash = |s: &str| s.to_ascii_lowercase().replace([' ', '_'], "");
+                        let want = squash(&want);
+                        let pick = taxis
+                            .iter()
+                            .position(|t| squash(&t.name) == want)
+                            .or_else(|| {
+                                taxis
+                                    .iter()
+                                    .position(|t| squash(&t.name).starts_with(&want))
+                            })
+                            .or_else(|| taxis.iter().position(|t| squash(&t.name).contains(&want)));
+                        pick.map(|i| taxis[i].clone())
+                    },
+                );
+            if spawn.is_none() {
+                game.log
+                    .push(format!("no taxi point named like {want:?} in area {id}"));
+            }
+            let mut spawn = spawn;
+            if let (Some(taxi), Some(turn)) = (
+                spawn.as_mut(),
+                viewer::run_env::var("OPENHERO_SPAWN_TURN")
+                    .ok()
+                    .and_then(|t| t.trim().parse::<f32>().ok()),
+            ) {
+                taxi.rotation[1] += turn;
+            }
+            if let (Some(taxi), Ok(at)) =
+                (spawn.as_mut(), viewer::run_env::var("OPENHERO_SPAWN_AT"))
+            {
+                let v: Vec<f32> = at
+                    .split(',')
+                    .filter_map(|x| x.trim().parse().ok())
+                    .collect();
+                if v.len() >= 3 {
+                    taxi.position = [v[0] / 10.0, v[1] / 10.0, v[2] / 10.0];
+                    if let Some(yaw) = v.get(3) {
+                        taxi.rotation[1] = *yaw;
+                    }
+                }
+            }
+            crate::area_stream::begin_load(
+                &mut commands,
+                &drawn,
+                crate::AreaChoice { id, spawn },
+                None,
+            );
+        }
+        Some(choice) => crate::area_stream::begin_load(&mut commands, &drawn, choice, None),
+        None => {
+            crate::area_stream::open_picker(&mut commands, shared_install.as_deref(), &mut game);
+            commands.insert_resource(crate::Picking);
+        }
+    }
+}
+
+/// Carries a story start ([`StoryStart`]) on: once the catalog is
+/// built, reads where the story starts on a worker; once that is read, sets
+/// the game up and loads its area.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn story_start_progress(
+    mut commands: Commands,
+    start: Option<ResMut<StoryStart>>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    catalog_build: Option<Res<crate::CatalogBuild>>,
+    mut index: ResMut<crate::QuestIndex>,
+    mut stories: ResMut<StoryIndex>,
+    mut game: ResMut<crate::Game>,
+    drawn: Res<viewer::drawn::DrawnFrames>,
+    waits: Query<Entity, With<StoryWait>>,
+) {
+    let Some(mut start) = start else { return };
+    let Some(install) = crate::open_or_shared_install(&mut commands, shared_install.as_deref())
+    else {
+        return;
+    };
+    let catalog = match (shared_catalog.as_deref(), catalog_build.is_some()) {
+        (Some(shared), _) => shared.0.clone(),
+        (None, true) => return,
+        (None, false) => crate::build_or_shared_catalog(&mut commands, None, &install),
+    };
+    let class = start.class.clone();
+    let Some(task) = start.task.as_mut() else {
+        start.task = Some(spawn_read(install, catalog, class));
+        return;
+    };
+    let Some(read) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else {
+        return;
+    };
+    commands.remove_resource::<StoryStart>();
+    for entity in &waits {
+        commands.entity(entity).despawn();
+    }
+    match read {
+        Ok(found) => {
+            let (id, spawn) = apply_start(
+                &mut commands,
+                &mut game,
+                &mut index,
+                &mut stories,
+                &install,
+                &catalog,
+                &class,
+                found,
+            );
+            crate::area_stream::begin_load(
+                &mut commands,
+                &drawn,
+                crate::AreaChoice {
+                    id,
+                    spawn: Some(spawn),
+                },
+                None,
+            );
+        }
+        Err(why) => {
+            info!("{why}");
+            game.log.push(why);
+            crate::area_stream::open_picker(&mut commands, shared_install.as_deref(), &mut game);
+            commands.insert_resource(crate::Picking);
+        }
+    }
 }
 
 /// Every conversation's quest links, read on a worker the first time a story

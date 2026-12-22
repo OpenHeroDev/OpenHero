@@ -10,7 +10,7 @@ use bevy::prelude::Entity;
 /// Actor context propagated through Hydra events, `Execute Hydra Script` chains,
 /// and delayed callback timers.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct ActorContext {
+pub struct ActorContext {
     /// The script owner (`SELF` / `OBJECT SELF`).
     pub self_actor: Option<String>,
     /// The object/placeable/spawner that owns the script (`OBJECT SELF`).
@@ -31,7 +31,7 @@ pub(crate) struct ActorContext {
 
 /// Active screen fade and overlay state driven by Hydra fade commands.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FadeState {
+pub struct FadeState {
     /// RGB tint color in `[0.0, 1.0]` (`[0.0, 0.0, 0.0]` for black fades).
     pub color: [f32; 3],
     /// Current opacity in `[0.0, 1.0]`.
@@ -55,7 +55,7 @@ impl Default for FadeState {
 
 /// Presentation commands for visual effects (`viewer_bodies::fx`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum VfxCommand {
+pub enum VfxCommand {
     PlayVfx {
         vfx: String,
         target: Option<String>,
@@ -74,7 +74,7 @@ pub(crate) enum VfxCommand {
 
 /// Presentation commands for looping audio, music, barks, and ambient emitters.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AudioCommand {
+pub enum AudioCommand {
     StartLoopingSound {
         event: String,
         target: Option<String>,
@@ -100,7 +100,7 @@ pub(crate) enum AudioCommand {
 
 /// Presentation commands for character animations, weapon draws, and morphs.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AnimCommand {
+pub enum AnimCommand {
     PlayAnimation {
         anim: String,
         target: Option<String>,
@@ -139,7 +139,7 @@ pub(crate) enum AnimCommand {
 
 /// Camera shake presentation command.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CameraShakeCommand {
+pub struct CameraShakeCommand {
     pub magnitude: f32,
     pub duration: f32,
     pub target: Option<String>,
@@ -147,7 +147,7 @@ pub(crate) struct CameraShakeCommand {
 
 /// Movement, facing, and walk-path commands for NPCs and actors.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum MovementCommand {
+pub enum MovementCommand {
     WalkTo {
         target: Option<String>,
         dest: String,
@@ -181,7 +181,7 @@ pub(crate) enum MovementCommand {
 
 /// Entity and dynamic placeable sub-piece visibility commands.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum VisibilityCommand {
+pub enum VisibilityCommand {
     SetVisible {
         target: String,
         visible: bool,
@@ -195,7 +195,7 @@ pub(crate) enum VisibilityCommand {
 
 /// HUD, dialog, tutorial, map, codex, and broadcast commands.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum GuiCommand {
+pub enum GuiCommand {
     ShowTaxiUi {
         target: Option<String>,
         arg: String,
@@ -250,7 +250,7 @@ pub(crate) enum GuiCommand {
 /// World/encounter/inventory/contact state commands that require viewer-side
 /// subsystem handling beyond direct `World` updates.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum WorldCommand {
+pub enum WorldCommand {
     ResetEncounter {
         encounter: String,
     },
@@ -296,7 +296,7 @@ pub(crate) enum WorldCommand {
 
 /// Space-combat presentation commands (explicitly typed for future space mode).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SpaceCommand {
+pub enum SpaceCommand {
     VoLine { line: String },
     ChangeSpacedust { arg: String },
 }
@@ -352,136 +352,136 @@ fn space_queue() -> &'static Mutex<Vec<SpaceCommand>> {
     SPACE_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub(crate) fn fade_state() -> FadeState {
+pub fn fade_state() -> FadeState {
     fade_state_lock()
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default()
 }
 
-pub(crate) fn set_fade_state(state: FadeState) {
+pub fn set_fade_state(state: FadeState) {
     if let Ok(mut guard) = fade_state_lock().lock() {
         *guard = state;
     }
 }
 
-pub(crate) fn update_fade_state(f: impl FnOnce(&mut FadeState)) {
+pub fn update_fade_state(f: impl FnOnce(&mut FadeState)) {
     if let Ok(mut guard) = fade_state_lock().lock() {
         f(&mut guard);
     }
 }
 
-pub(crate) fn push_vfx(cmd: VfxCommand) {
+pub fn push_vfx(cmd: VfxCommand) {
     if let Ok(mut q) = vfx_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_audio(cmd: AudioCommand) {
+pub fn push_audio(cmd: AudioCommand) {
     if let Ok(mut q) = audio_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_anim(cmd: AnimCommand) {
+pub fn push_anim(cmd: AnimCommand) {
     if let Ok(mut q) = anim_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_camera_shake(cmd: CameraShakeCommand) {
+pub fn push_camera_shake(cmd: CameraShakeCommand) {
     if let Ok(mut q) = shake_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_movement(cmd: MovementCommand) {
+pub fn push_movement(cmd: MovementCommand) {
     if let Ok(mut q) = movement_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_visibility(cmd: VisibilityCommand) {
+pub fn push_visibility(cmd: VisibilityCommand) {
     if let Ok(mut q) = visibility_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_gui(cmd: GuiCommand) {
+pub fn push_gui(cmd: GuiCommand) {
     if let Ok(mut q) = gui_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_world(cmd: WorldCommand) {
+pub fn push_world(cmd: WorldCommand) {
     if let Ok(mut q) = world_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn push_space(cmd: SpaceCommand) {
+pub fn push_space(cmd: SpaceCommand) {
     if let Ok(mut q) = space_queue().lock() {
         q.push(cmd);
     }
 }
 
-pub(crate) fn take_vfx_commands() -> Vec<VfxCommand> {
+pub fn take_vfx_commands() -> Vec<VfxCommand> {
     vfx_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_audio_commands() -> Vec<AudioCommand> {
+pub fn take_audio_commands() -> Vec<AudioCommand> {
     audio_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_anim_commands() -> Vec<AnimCommand> {
+pub fn take_anim_commands() -> Vec<AnimCommand> {
     anim_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_camera_shakes() -> Vec<CameraShakeCommand> {
+pub fn take_camera_shakes() -> Vec<CameraShakeCommand> {
     shake_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_movement_commands() -> Vec<MovementCommand> {
+pub fn take_movement_commands() -> Vec<MovementCommand> {
     movement_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_visibility_commands() -> Vec<VisibilityCommand> {
+pub fn take_visibility_commands() -> Vec<VisibilityCommand> {
     visibility_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_gui_commands() -> Vec<GuiCommand> {
+pub fn take_gui_commands() -> Vec<GuiCommand> {
     gui_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_world_commands() -> Vec<WorldCommand> {
+pub fn take_world_commands() -> Vec<WorldCommand> {
     world_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
         .unwrap_or_default()
 }
 
-pub(crate) fn take_space_commands() -> Vec<SpaceCommand> {
+pub fn take_space_commands() -> Vec<SpaceCommand> {
     space_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
@@ -489,7 +489,7 @@ pub(crate) fn take_space_commands() -> Vec<SpaceCommand> {
 }
 
 /// Clears all queued presentation/world commands and resets fade state.
-pub(crate) fn clear_all_queues() {
+pub fn clear_all_queues() {
     set_fade_state(FadeState::default());
     let _ = take_vfx_commands();
     let _ = take_audio_commands();

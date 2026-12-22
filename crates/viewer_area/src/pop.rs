@@ -43,32 +43,32 @@ const DESPAWN_RADIUS_SQ: f32 = 125.0 * 125.0;
 /// Distance (metres) within which a `Quester` NPC assists the player in combat.
 const QUESTER_ASSIST_RADIUS_CM_SQ: i64 = 2_500 * 2_500;
 /// Synthetic `EntityId` base for combat-capable simulated population units.
-pub(crate) const SIM_POP_ENTITY_BASE: u32 = 0x2000_0000;
+pub const SIM_POP_ENTITY_BASE: u32 = 0x2000_0000;
 
 /// Marker component for every simulated population NPC entity.
 #[derive(Component)]
-pub(crate) struct SimPopNpc {
-    pub(crate) archetype: sim::PopArchetype,
-    pub(crate) zone_index: usize,
-    pub(crate) slot: usize,
+pub struct SimPopNpc {
+    pub archetype: sim::PopArchetype,
+    pub zone_index: usize,
+    pub slot: usize,
 }
 
 /// Combat and `PopBehavior` state for non-crowd simulated population NPCs
 /// (`CombatSquad`, `Quester`, `PvpStandin`).
 #[derive(Component)]
-pub(crate) struct SimPopCombat {
-    pub(crate) sim_id: play::EntityId,
-    pub(crate) behavior: sim::PopBehavior,
-    pub(crate) home_anchor: [i32; 3],
+pub struct SimPopCombat {
+    pub sim_id: play::EntityId,
+    pub behavior: sim::PopBehavior,
+    pub home_anchor: [i32; 3],
 }
 
 /// Computes a deterministic `EntityId` for a combat `SimPopNpc` slot.
-pub(crate) fn sim_pop_entity_id(zone_index: usize, slot: usize) -> play::EntityId {
+pub fn sim_pop_entity_id(zone_index: usize, slot: usize) -> play::EntityId {
     play::EntityId(SIM_POP_ENTITY_BASE | ((zone_index as u32 & 0x0fff) << 12) | (slot as u32 & 0x0fff))
 }
 
 /// Initial `PopBehavior` for a simulated population archetype (`None` for `Crowd`).
-pub(crate) fn initial_pop_behavior(
+pub fn initial_pop_behavior(
     archetype: sim::PopArchetype,
     waypoint: usize,
     slot: usize,
@@ -88,7 +88,7 @@ pub(crate) fn initial_pop_behavior(
 
 /// Registers a `sim::Unit` in `world` for `CombatSquad`, `Quester`, or
 /// `PvpStandin` archetypes and returns its initial `PopBehavior`.
-pub(crate) fn spawn_sim_pop_unit(
+pub fn spawn_sim_pop_unit(
     world: &mut sim::World,
     id: play::EntityId,
     archetype: sim::PopArchetype,
@@ -117,7 +117,7 @@ pub(crate) fn spawn_sim_pop_unit(
 }
 
 /// Removes a despawned `SimPopNpc`'s `sim::Unit` from `world`.
-pub(crate) fn despawn_sim_pop_unit(world: &mut sim::World, id: play::EntityId) {
+pub fn despawn_sim_pop_unit(world: &mut sim::World, id: play::EntityId) {
     world.units.retain(|u| u.id != id);
     world.auras.retain(|a| a.target != id && a.source != id);
 }
@@ -125,7 +125,7 @@ pub(crate) fn despawn_sim_pop_unit(world: &mut sim::World, id: play::EntityId) {
 /// Advances `PopBehavior` and enforces `sim::pop::can_kill` / non-lethal
 /// defeat floor clamping for `CombatSquad`, `Quester`, and `PvpStandin`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_pop_combat_behavior(
+pub fn step_pop_combat_behavior(
     world: &mut sim::World,
     id: play::EntityId,
     archetype: sim::PopArchetype,
@@ -192,7 +192,7 @@ pub(crate) fn step_pop_combat_behavior(
 
 /// Current ambient social/idle/seat activity for a crowd NPC.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AmbientActivity {
+pub enum AmbientActivity {
     Wandering,
     IdleEmote {
         remaining: f32,
@@ -231,9 +231,9 @@ pub(crate) enum AmbientActivity {
 
 /// Per-NPC ambient behavior state and cooldown timer.
 #[derive(Component)]
-pub(crate) struct CrowdAmbient {
-    pub(crate) activity: AmbientActivity,
-    pub(crate) cooldown: f32,
+pub struct CrowdAmbient {
+    pub activity: AmbientActivity,
+    pub cooldown: f32,
 }
 
 impl Default for CrowdAmbient {
@@ -248,7 +248,7 @@ impl Default for CrowdAmbient {
 /// Resolved creator catalog, localized outfit pools, and pre-randomized look templates,
 /// cached across area switches.
 #[derive(Resource, Default)]
-pub(crate) struct SimPopCatalogCache {
+pub struct SimPopCatalogCache {
     task: Option<Task<Result<Arc<PopCatalogData>, String>>>,
     ready: Option<Arc<PopCatalogData>>,
     failed: bool,
@@ -262,7 +262,7 @@ struct PopCatalogData {
 
 /// Per-area simulated population state, reset on area switch in `area_switch::unload_area`.
 #[derive(Resource, Default)]
-pub(crate) struct SimPopArea {
+pub struct SimPopArea {
     area_id: String,
     rng: u64,
     absorbed_templates: HashSet<(String, usize)>,
@@ -296,7 +296,7 @@ struct BuiltPopNpc {
 }
 
 #[derive(SystemParam)]
-pub(crate) struct PopWorld<'w, 's> {
+pub struct PopWorld<'w, 's> {
     commands: Commands<'w, 's>,
     game: ResMut<'w, Game>,
     area_choice: Option<Res<'w, AreaChoice>>,
@@ -696,7 +696,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
 
 /// Manages simulated population NPCs each frame. Returns immediately with
 /// zero work when `sim_pop == 0` and no existing `SimPopNpc` entities exist.
-pub(crate) fn update_sim_pop(
+pub fn update_sim_pop(
     mut world: PopWorld,
     mut catalog_cache: ResMut<SimPopCatalogCache>,
     pop_area: Option<ResMut<SimPopArea>>,
@@ -957,32 +957,32 @@ fn is_shopping_vendor(body: &SkinnedBody) -> bool {
 }
 
 /// Returns true when an NPC's spawner or display name identifies a class trainer.
-pub(crate) fn is_class_trainer(spawner: Option<&str>, name: Option<&str>) -> bool {
+pub fn is_class_trainer(spawner: Option<&str>, name: Option<&str>) -> bool {
     spawner.is_some_and(|s| s.to_ascii_lowercase().contains("trainer"))
         || name.is_some_and(|n| n.to_ascii_lowercase().contains("trainer"))
 }
 
 /// Trains any pending abilities when the player interacts with a picked class
 /// trainer NPC, deducting the training fee from `credits`.
-pub(crate) fn train_at_picked_trainer(game: &mut Game, credits: &mut i64) -> bool {
+pub fn train_at_picked_trainer(game: &mut Game, credits: &mut i64) -> bool {
     let Some(npc) = game.picked_npc.and_then(|i| game.npcs.get(i)) else {
         return false;
     };
     if !is_class_trainer(Some(npc.record.as_str()), npc.screen_name.as_deref()) {
         return false;
     }
-    let trained = crate::experience::train_pending_abilities(game, credits);
+    let trained = (openhero_state::hooks().train_pending_abilities)(game, credits);
     if trained.is_empty() {
         return false;
     }
-    crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
+    viewer::ui_sound::request("play_gui_interface_vendor_purchaseitem");
     true
 }
 
 /// Drives ambient crowd behaviors (idle emotes, NPC-to-NPC talking, cantina
 /// seat sitting, and shopping-area vendor chats) on active `SimPopNpc` entities.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_crowd_ambient(
+pub fn step_crowd_ambient(
     time: Res<Time>,
     game: Res<Game>,
     area_choice: Option<Res<AreaChoice>>,
@@ -1501,7 +1501,7 @@ pub(crate) fn step_crowd_ambient(
 }
 
 /// Syncs `SimPopCombat` positions and `PopBehavior` state machines with `sim::World`.
-pub(crate) fn step_pop_combat(
+pub fn step_pop_combat(
     mut game: ResMut<Game>,
     mut combat_q: Query<(&SimPopNpc, &mut SimPopCombat, &Transform)>,
 ) {
