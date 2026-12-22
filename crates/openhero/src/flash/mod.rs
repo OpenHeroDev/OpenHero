@@ -712,7 +712,11 @@ impl Plugin for FlashHudPlugin {
         };
         render_app.insert_resource(bridge).add_systems(
             Render,
-            render::swap_hud_gpu_texture.in_set(RenderSystems::Prepare),
+            render::swap_hud_gpu_texture
+                .in_set(RenderSystems::Prepare)
+                .after(bevy::render::render_asset::prepare_assets::<
+                    bevy::render::texture::GpuImage,
+                >),
         );
         app.world_mut().resource_mut::<render::SharedRenderGpu>().0 = Some(shared_gpu);
     }

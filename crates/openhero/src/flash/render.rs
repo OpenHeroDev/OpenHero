@@ -68,6 +68,10 @@ pub(super) struct SharedRenderGpu(pub(super) Option<flash_hud::SharedGpu>);
 pub(super) struct SharedHudGpuState {
     pub(super) image_id: Option<AssetId<Image>>,
     pub(super) nameplates_image_id: Option<AssetId<Image>>,
+    /// Current target physical size `(width, height)` requested by the window.
+    /// `swap_hud_gpu_texture` only publishes `draw_target` once the `GpuImage`
+    /// matches this size so a stale pre-resize texture is never published.
+    pub(super) expected_size: (u32, u32),
     /// The exact `GpuFrame` promoted by `show()` during this frame's `Update`,
     /// waiting for `swap_hud_gpu_texture` to copy it in `RenderSystems::Prepare`.
     pub(super) pending_frame: Option<flash_hud::GpuFrame>,
@@ -125,6 +129,7 @@ pub(super) fn swap_hud_gpu_texture(
     };
     let image_id = guard.image_id;
     let np_image_id = guard.nameplates_image_id;
+    let expected = guard.expected_size;
     // Publish the HUD image for the blit to draw into, so a frame lands in the
     // texture the UI samples and nothing has to be copied into it afterwards.
     if let Some(slot) = guard.draw_target.as_ref()
@@ -132,7 +137,9 @@ pub(super) fn swap_hud_gpu_texture(
         && let Some(gpu_image) = gpu_images.get(id)
     {
         let size = gpu_image.texture_descriptor.size;
-        if let Ok(mut target) = slot.lock() {
+        if (expected == (0, 0) || (size.width, size.height) == expected)
+            && let Ok(mut target) = slot.lock()
+        {
             let first = target.is_none();
             *target = Some(flash_hud::gpu_blit::DrawTarget {
                 texture: (*gpu_image.texture).clone(),
@@ -154,7 +161,9 @@ pub(super) fn swap_hud_gpu_texture(
         && let Some(gpu_image) = gpu_images.get(id)
     {
         let size = gpu_image.texture_descriptor.size;
-        if let Ok(mut target) = slot.lock() {
+        if (expected == (0, 0) || (size.width, size.height) == expected)
+            && let Ok(mut target) = slot.lock()
+        {
             let first = target.is_none();
             *target = Some(flash_hud::gpu_blit::DrawTarget {
                 texture: (*gpu_image.texture).clone(),
@@ -398,6 +407,7 @@ pub(super) fn start(
     if using_shared_gpu && let Ok(mut guard) = gpu_bridge.state.lock() {
         guard.image_id = Some(image.id());
         guard.nameplates_image_id = Some(nameplates_image.id());
+        guard.expected_size = size;
         guard.frames = Some(thread.gpu_frame_slot());
         guard.nameplate_frames = Some(thread.nameplate_gpu_frame_slot());
         guard.draw_target = Some(thread.draw_target_slot());
@@ -539,9 +549,24 @@ pub(super) fn blank(width: u32, height: u32, keep_pixels: bool) -> Image {
     image
 }
 
+/// Marks a [`PremultipliedHudMaterial`] modified so Bevy 0.19's `RenderAssetPlugin`
+/// rebuilds its GPU bind group after the underlying `Image` is reallocated.
+/// Note: `Assets::get_mut` returns an `AssetMut` with `changed = false` until
+/// `DerefMut` is invoked, so `let _ = hud_materials.get_mut(mat)` alone is a no-op.
+pub(super) fn mark_hud_material_changed(
+    hud_materials: &mut Assets<PremultipliedHudMaterial>,
+    handle: Option<&Handle<PremultipliedHudMaterial>>,
+) {
+    if let Some(mut mat) = handle.and_then(|h| hud_materials.get_mut(h)) {
+        let _ = &mut *mat;
+    }
+}
+
 pub(super) fn resize(
     mut overlay: ResMut<Overlay>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    mut images: ResMut<Assets<Image>>,
+    mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
     let (size, scale_factor) = window_size_and_scale(&windows);
@@ -558,7 +583,20 @@ pub(super) fn resize(
                     overlay.pending_resize = None;
                     overlay.size = size;
                     overlay.scale_factor = scale_factor;
+                    let using_shared_gpu =
+                        gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
+                    let _ = images.insert(&overlay.image, blank(size.0, size.1, !using_shared_gpu));
+                    let _ = images.insert(
+                        &overlay.nameplates_image,
+                        blank(size.0, size.1, !using_shared_gpu),
+                    );
+                    mark_hud_material_changed(&mut hud_materials, overlay.hud_material.as_ref());
+                    mark_hud_material_changed(
+                        &mut hud_materials,
+                        overlay.nameplates_material.as_ref(),
+                    );
                     if let Ok(mut guard) = gpu_bridge.state.lock() {
+                        guard.expected_size = size;
                         guard.pending_frame = None;
                         guard.pending_nameplates_frame = None;
                         if let Some(slot) = guard.draw_target.as_ref()
@@ -601,15 +639,21 @@ pub(super) fn show_nameplates(
     if using_shared_gpu {
         if let Some(np_frame) = overlay.thread.wait_nameplates_gpu_frame(WAIT) {
             let (w, h) = (np_frame.width, np_frame.height);
+            // Drop stale pre-resize nameplate frames so they never shrink
+            // `nameplates_image` back to the previous window size.
+            if (w, h) != overlay.size {
+                return;
+            }
             let handle = overlay.nameplates_image.clone();
             let fits = images
                 .get(&handle)
                 .is_some_and(|i| i.width() == w && i.height() == h);
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
-                if let Some(mat) = overlay.nameplates_material.as_ref() {
-                    let _ = hud_materials.get_mut(mat);
-                }
+                mark_hud_material_changed(
+                    &mut hud_materials,
+                    overlay.nameplates_material.as_ref(),
+                );
             }
             if !np_frame.in_image
                 && let Ok(mut guard) = gpu_bridge.state.lock()
@@ -664,9 +708,14 @@ pub(super) fn show(
     if using_shared_gpu {
         let mut pending = None;
         if let Some(frame) = overlay.thread.take_gpu_frame() {
+            let (w, h) = (frame.width, frame.height);
+            // Drop stale pre-resize HUD frames so they never overwrite
+            // `overlay.image` back to the previous window size right after `resize()`.
+            if (w, h) != overlay.size {
+                return;
+            }
             overlay.frame_age_ms += frame.drawn_at.elapsed().as_secs_f32() * 1000.0;
             overlay.frame_age_count += 1;
-            let (w, h) = (frame.width, frame.height);
             overlay.frame_dock = frame.dock;
             overlay.frame_size = (w, h);
             let handle = overlay.image.clone();
@@ -679,9 +728,7 @@ pub(super) fn show(
             // one.
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
-                if let Some(mat) = overlay.hud_material.as_ref() {
-                    let _ = hud_materials.get_mut(mat);
-                }
+                mark_hud_material_changed(&mut hud_materials, overlay.hud_material.as_ref());
             }
             pending = Some(frame);
             if !overlay.shown {
@@ -884,6 +931,12 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         scale_factor,
         ..
     } = old;
+    if let Some(bridge) = world.get_resource::<SharedHudGpuBridge>()
+        && let Ok(mut guard) = bridge.state.lock()
+    {
+        guard.pending_frame = None;
+        guard.pending_nameplates_frame = None;
+    }
     thread.change_root(root);
     if let Some(game) = world.get_resource::<crate::Game>() {
         prime(&thread, game, size);
@@ -898,4 +951,50 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         scale_factor,
     ));
     eprintln!("flash hud: now {root}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_hud_material_changed_emits_asset_modified_event() {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.init_asset::<PremultipliedHudMaterial>();
+
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(blank(16, 16, false));
+        let mat = app
+            .world_mut()
+            .resource_mut::<Assets<PremultipliedHudMaterial>>()
+            .add(PremultipliedHudMaterial { texture: image });
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<PremultipliedHudMaterial>>>()
+            .drain()
+            .for_each(drop);
+
+        {
+            let mut materials = app
+                .world_mut()
+                .resource_mut::<Assets<PremultipliedHudMaterial>>();
+            mark_hud_material_changed(&mut materials, Some(&mat));
+        }
+        app.update();
+
+        let modified = app
+            .world_mut()
+            .resource_mut::<Messages<AssetEvent<PremultipliedHudMaterial>>>()
+            .drain()
+            .filter(|e| e.is_modified(mat.id()))
+            .count();
+        assert_eq!(
+            modified, 1,
+            "mark_hud_material_changed must emit AssetEvent::Modified so Bevy rebuilds the GPU bind group"
+        );
+    }
 }

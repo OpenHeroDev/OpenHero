@@ -896,6 +896,13 @@ impl World {
 
     /// The strongest slow an aura puts on `who`, in percent of its speed.
     pub fn aura_slow(&self, who: EntityId) -> Option<u32> {
+        if self.rules.action
+            && self
+                .unit(who)
+                .is_some_and(|u| self.now < u.slow_immune_until)
+        {
+            return None;
+        }
         if !self.unit_has_auras(who) {
             return None;
         }
@@ -1789,6 +1796,9 @@ impl World {
         if p > 100 {
             base = base * p as i32 / 100;
         }
+        if self.rules.action && u.action_sprinting {
+            base = base * (100 + crate::action::ACTION_SPRINT_BONUS_PCT) / 100;
+        }
         match self.aura_slow(who) {
             Some(p) => base.min(u.speed * p as i32 / 100),
             None => base,
@@ -1873,6 +1883,10 @@ impl World {
             let u = self.unit_mut(who).unwrap();
             u.knocked_down_until = until;
             u.blocking = false;
+            u.dodge = None;
+            u.action_sprinting = false;
+            u.heavy_charge_started_at = None;
+            u.light_recovery_until = 0;
             u.caster.break_off(now, swtor_prep::combat::Break::Held)
         };
         self.fill_resolve(who, ms, false);

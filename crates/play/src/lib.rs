@@ -11,6 +11,8 @@
 //! So the sim never knows which was used, co-op stays in step, and the
 //! rotation can do nothing a player couldn't.
 
+pub mod attack;
+pub mod bar;
 pub mod camera;
 pub mod interact;
 pub mod motion;
@@ -58,6 +60,28 @@ pub enum Intent {
     },
     /// Start (true) or stop (false) blocking.
     Block(bool),
+    /// Start (true) or stop (false) Action Mode combat sprint.
+    Sprint(bool),
+    /// Interrupt bash while blocking or via dedicated Bash keybind.
+    Bash,
+    /// Escape active stun, knockdown, or mezz in Action Mode.
+    BreakFree,
+    /// Quick light attack tap in Action Mode.
+    LightAttack {
+        ability: AbilityId,
+        aim: Aim,
+    },
+    /// Begin charging a Heavy Attack in Action Mode.
+    HeavyChargeStart,
+    /// Release a charged Medium or Full Heavy Attack in Action Mode.
+    HeavyAttack {
+        ability: AbilityId,
+        aim: Aim,
+        charge_ms: u64,
+        full: bool,
+    },
+    /// Cancel an active Heavy Attack charge (for example on defensive cancel).
+    HeavyChargeCancel,
     Jump,
     Interact(EntityId),
 }

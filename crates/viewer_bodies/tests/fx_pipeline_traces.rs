@@ -1561,3 +1561,53 @@ fn trace_5_creature_ability_fallback_and_fx() {
     caster_action_finished(creature_id, true);
     set_ability_scripts(abl_id, Vec::new());
 }
+
+#[test]
+fn trace_6_humanoid_roll_dodge_clips() {
+    let _guard = TEST_SERIAL.lock().unwrap();
+    let env = live_env();
+    let mut bank = ClipBank::default();
+    let clips = bank.folder_clips(&env.install, "bfnnew");
+    let matching: Vec<&String> = clips
+        .iter()
+        .filter(|c| {
+            let l = c.to_ascii_lowercase();
+            l.contains("roll")
+                || l.contains("scamper")
+                || l.contains("exfiltrate")
+                || l.contains("tumble")
+                || l.contains("dive")
+                || l.contains("evade")
+                || l.contains("dodge")
+                || l.starts_with("ev_")
+        })
+        .collect();
+    eprintln!("[trace 6] bfnnew roll/dodge matching clips ({}): {:?}", matching.len(), matching);
+    for w in Weapon::ALL {
+        for dir in [
+            viewer_bodies::action_anim::RollDir::Forward,
+            viewer_bodies::action_anim::RollDir::Back,
+            viewer_bodies::action_anim::RollDir::Left,
+            viewer_bodies::action_anim::RollDir::Right,
+        ] {
+            let picked = viewer_bodies::action_anim::find_dodge_clip(&clips, w, dir)
+                .expect("expected live dive-roll clip");
+            assert!(
+                picked.contains("dive_roll"),
+                "expected dive_roll clip for {w:?}/{dir:?}, got {picked}"
+            );
+        }
+    }
+    let set = body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew")
+        .expect("bfnnew set");
+    for w in Weapon::ALL {
+        let picked = viewer_bodies::action_anim::find_dodge_clip(
+            &clips,
+            w,
+            viewer_bodies::action_anim::RollDir::Forward,
+        )
+        .unwrap();
+        let loaded = bank.clip(&env.install, "bfnnew", &set.skeleton, &picked);
+        assert!(loaded.is_some(), "failed to load {picked} from .tor");
+    }
+}

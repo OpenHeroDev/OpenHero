@@ -34,6 +34,8 @@ pub(crate) enum HoverKind {
     Neutral,
     Friendly,
     Focus,
+    /// ESO-style Action Mode Target Focus (`Tab` / `Action::LockTarget`): bright white outline.
+    TargetFocus,
     LootCorpse,
     Interactable,
 }
@@ -45,6 +47,7 @@ pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
         HoverKind::Neutral => LinearRgba::new(1.0, 0.84, 0.18, 0.95),
         HoverKind::Friendly => LinearRgba::new(0.24, 0.96, 0.36, 0.95),
         HoverKind::Focus => LinearRgba::new(0.22, 0.80, 1.0, 0.95),
+        HoverKind::TargetFocus => LinearRgba::new(1.0, 1.0, 1.0, 1.0),
         HoverKind::LootCorpse => LinearRgba::new(1.0, 0.86, 0.28, 0.95),
         HoverKind::Interactable => LinearRgba::new(0.45, 0.42, 1.0, 0.95),
     }
@@ -216,7 +219,11 @@ fn mark(
             .iter()
             .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
             .map(|(e, _, _)| {
-                let kind = if game.focus_target == Some(id) {
+                let kind = if game.rig.mode == play::camera::Mode::Action
+                    && game.soft.focus == Some(id)
+                {
+                    HoverKind::TargetFocus
+                } else if game.focus_target == Some(id) {
                     HoverKind::Focus
                 } else if let Some(u) = game.world.unit(id) {
                     if u.hostile {
@@ -249,7 +256,20 @@ fn mark(
                 .map(|(e, _)| (e, HoverKind::Friendly))
         }),
         _ => None,
-    };
+    }
+    .or_else(|| {
+        if game.rig.mode != play::camera::Mode::Action {
+            return None;
+        }
+        let fid = game.soft.focus?;
+        if !game.world.unit(fid).is_some_and(|u| u.alive()) {
+            return None;
+        }
+        bodies
+            .iter()
+            .find(|(_, b, _)| b.is_some_and(|b| b.0 == fid))
+            .map(|(e, _, _)| (e, HoverKind::TargetFocus))
+    });
     let root = picked.map(|(e, _)| e);
     if let Some((_, kind)) = picked {
         let want = rim_color(kind);

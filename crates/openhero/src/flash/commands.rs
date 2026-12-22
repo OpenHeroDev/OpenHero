@@ -1156,6 +1156,77 @@ pub(super) fn drain_hud_commands(
                         game.menu.action_style = action;
                         crate::set_style(game, action, true);
                     }
+                    "openhero_action_shoulder_offset" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            game.menu.gameplay.action_shoulder_offset = v.clamp(-1.0, 1.0);
+                            crate::config::save_gameplay(game);
+                        }
+                    }
+                    "openhero_action_vertical_offset" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            game.menu.gameplay.action_vertical_offset = v.clamp(-0.5, 0.75);
+                            crate::config::save_gameplay(game);
+                        }
+                    }
+                    "openhero_action_shoulder_left" => {
+                        game.menu.gameplay.action_shoulder_left = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_dynamic_fov" => {
+                        game.menu.gameplay.action_dynamic_fov = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_free_orbit_ooc" => {
+                        game.menu.gameplay.action_free_orbit_ooc = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_quick_cast_ground" => {
+                        game.menu.gameplay.quick_cast_ground =
+                            match val.trim().to_ascii_lowercase().as_str() {
+                                "automatic" | "auto" | "1" => {
+                                    input::options::QuickCastGround::Automatic
+                                }
+                                "on" | "instant" | "2" => input::options::QuickCastGround::On,
+                                _ => input::options::QuickCastGround::Off,
+                            };
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_double_tap_dodge" => {
+                        game.menu.gameplay.action_double_tap_dodge = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_hold_repeat_light" => {
+                        game.menu.gameplay.action_hold_repeat_light = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_bar_style" => {
+                        game.menu.gameplay.action_bar_style =
+                            match val.trim().to_ascii_lowercase().as_str() {
+                                "eso" | "esodual5plus1" | "eso_dual_5_plus_1" | "dual" | "1" => {
+                                    input::options::ActionBarStyle::EsoDual5Plus1
+                                }
+                                _ => input::options::ActionBarStyle::FullSwtor,
+                            };
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_reticle_opacity" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            game.menu.gameplay.action_reticle_opacity = v.clamp(0.1, 1.0);
+                            crate::config::save_gameplay(game);
+                        }
+                    }
+                    "openhero_action_interact_prompt" => {
+                        game.menu.gameplay.action_interact_prompt = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_minimal_hud" => {
+                        game.menu.gameplay.action_minimal_hud = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_action_top_compass" => {
+                        game.menu.gameplay.action_top_compass = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_loadout" => {
                         if let Some(idx) = input::options::LOADOUTS
                             .iter()

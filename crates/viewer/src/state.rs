@@ -18,6 +18,64 @@ use play::targeting::Soft;
 use play::{EntityId, Intent};
 use sim::World;
 
+/// Tracks recent directional key taps (W/A/S/D) for optional ESO-style
+/// double-tap Roll Dodge.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DoubleTapDodge {
+    last_dir: Option<(i8, i8)>,
+    last_tap_ms: u64,
+}
+
+impl DoubleTapDodge {
+    /// Maximum interval between two taps of the same direction, in milliseconds.
+    pub const WINDOW_MS: u64 = 250;
+
+    /// Records a directional tap `(dx, dy)` where each component is `-1`, `0`, or `1`.
+    /// Returns `Some((dx as f32, dy as f32))` when the same direction is tapped
+    /// twice within [`Self::WINDOW_MS`].
+    pub fn tap(&mut self, dir: (i8, i8), now_ms: u64) -> Option<(f32, f32)> {
+        if dir == (0, 0) {
+            return None;
+        }
+        if self.last_dir == Some(dir) && now_ms.saturating_sub(self.last_tap_ms) <= Self::WINDOW_MS
+        {
+            self.last_dir = None;
+            self.last_tap_ms = 0;
+            return Some((dir.0 as f32, dir.1 as f32));
+        }
+        self.last_dir = Some(dir);
+        self.last_tap_ms = now_ms;
+        None
+    }
+
+    pub fn reset(&mut self) {
+        self.last_dir = None;
+        self.last_tap_ms = 0;
+    }
+}
+
+/// Telegraph cue category rendered by `target_ring` in Action Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionTelegraphKind {
+    YellowSparks,
+    RedSparks,
+    GroundArea,
+    ConeArea,
+}
+
+/// Active enemy telegraph tracked for ground ring/wedge fill and spark cues.
+#[derive(Debug, Clone, Copy)]
+pub struct ActionTelegraph {
+    pub by: EntityId,
+    pub ability: play::AbilityId,
+    pub kind: ActionTelegraphKind,
+    pub center: [i32; 3],
+    pub radius_cm: i32,
+    pub started_ms: u64,
+    pub until_ms: u64,
+    pub yaw: f32,
+}
+
 #[derive(Resource)]
 pub struct Game {
     pub world: World,
@@ -236,6 +294,34 @@ pub struct Game {
     /// The character creator is open ([`creator::CreatorScreen`]): its own
     /// system takes the keys, and the player stands still.
     pub creating: bool,
+    /// Action Mode Light/Heavy Attack state machine (`play::attack`).
+    pub attack_charge: play::attack::AttackCharge,
+    /// Action Mode Dual 5+1 Action Bars (`play::bar`).
+    pub action_bars: play::bar::ActionBars,
+    /// Classified ability metadata for Dual 5+1 starter templates and umbrella slots.
+    pub action_bar_pool: Vec<play::bar::AbilityMeta>,
+    /// Smoothed vertical FOV kick for Action Sprint (+4°) and Roll Dodge (+5°).
+    pub action_fov_kick: play::camera::FovKick,
+    /// Damped micro-camera shake amplitude in degrees (1.5° kick on Perfect Block, Bash interrupt, Full Heavy on Off-Balance).
+    pub action_camera_shake: f32,
+    /// Phase accumulator for the damped camera kick oscillation.
+    pub action_camera_shake_phase: f32,
+    /// Remaining 35 ms animation hitstop timer in seconds.
+    pub action_hitstop_secs: f32,
+    /// Light-attack reticle expand pulse (0.0..=1.0, decays quickly).
+    pub action_reticle_pulse: f32,
+    /// Smooth soft-aim target yaw on ability cast (turns character without jerking camera).
+    pub action_soft_aim_yaw: Option<f32>,
+    /// Whether the player's weapon is currently drawn (for OOC free-orbit).
+    pub action_weapon_drawn: bool,
+    /// Optional double-tap W/A/S/D Roll Dodge detector.
+    pub action_double_tap: DoubleTapDodge,
+    /// Held ground-ability slot `(slot_idx, ability)` for `QuickCastGround::Automatic` press-and-release.
+    pub action_ground_held: Option<(u8, play::AbilityId)>,
+    /// Active enemy telegraphs for rising ground/cone fill rings and yellow/red cues.
+    pub action_telegraphs: Vec<ActionTelegraph>,
+    /// Sim timestamp until which an enemy is suspicious of the stealthed player (half-open eye).
+    pub action_suspicious_until: u64,
 }
 
 /// The area's collision, and the player's capsule in it. With no geometry

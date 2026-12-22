@@ -118,6 +118,7 @@ use viewer_music::*;
 use viewer_talk::*;
 
 mod area_exits;
+mod action_hud;
 mod area_stream;
 mod alloc_probe;
 mod area_switch;
@@ -721,6 +722,7 @@ fn main() {
     .add_systems(Startup, cursor_art::setup)
     .add_plugins(hover_glow::HoverGlowPlugin)
     .add_plugins(target_ring::TargetRingPlugin)
+    .add_plugins(action_hud::ActionHudPlugin)
     .add_plugins(loot::LootPlugin)
     .add_systems(Update, sit::sit.after(read_input).before(sync))
     .add_systems(

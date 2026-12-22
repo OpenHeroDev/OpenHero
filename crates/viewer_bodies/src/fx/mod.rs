@@ -4,6 +4,7 @@
 //! (groups, dummies, particle emitters, models, ground and character projectors,
 //! point/spot lights, lightning beams, trails, and 3D-attenuated sound events).
 
+mod action_fx;
 mod appearance;
 mod attach;
 mod graph;
@@ -19,6 +20,9 @@ mod script;
 mod spawn_nodes;
 mod step;
 
+pub use action_fx::{
+    ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events, step_action_fx,
+};
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, mirror_body_ids, spawn_actor_fx, spawn_actor_fx_at,

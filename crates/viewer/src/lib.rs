@@ -141,15 +141,37 @@ pub fn camera_pose(rig: &Rig, feet: Vec3) -> (Vec3, Vec3) {
 /// How much room the camera keeps from walls, in metres.
 pub const CAMERA_RADIUS: f32 = 0.25;
 
+/// Boom distance (metres) where collision-aware horizontal shoulder compression begins.
+pub const SHOULDER_COMPRESS_START: f32 = 2.0;
+
+/// Boom distance (metres) where horizontal shoulder offset reaches 0.0 m.
+pub const SHOULDER_COMPRESS_END: f32 = 0.7;
+
+/// Linearly scales `shoulder` down to `0.0` as `boom_dist` shrinks from `start`
+/// (`2.0` m) down to `end` (`0.7` m). At or beyond `start`, returns `shoulder`
+/// unchanged; at or below `end`, returns `0.0`.
+pub fn compressed_shoulder(shoulder: f32, boom_dist: f32, start: f32, end: f32) -> f32 {
+    if shoulder == 0.0 || start <= end || boom_dist >= start {
+        return shoulder;
+    }
+    if boom_dist <= end {
+        return 0.0;
+    }
+    let t = (boom_dist - end) / (start - end);
+    shoulder * t.clamp(0.0, 1.0)
+}
+
 /// Where the camera stands and what it looks at, in Bevy space, and whether
 /// it is in the character's head.
 ///
 /// The frame is [`play::camera::orbit`]'s, not this function's: where the
 /// boom starts and which way it looks are read back out of `camera_pose`'s
 /// own answer, and only the boom is shortened (to the first wall behind the
-/// character, by [`collision::Collision::camera`]). With no room left it
-/// becomes a first-person view from the head. Uncollided, this is exactly
-/// `camera_pose`.
+/// character, by [`collision::Collision::camera`]). When wall collision shortens
+/// the boom inside `2.0` m, the horizontal shoulder offset compresses linearly
+/// down to `0.0` m at `0.7` m so tight corridors and first-person transitions
+/// stay centered. With no room left it becomes a first-person view from the
+/// head. Uncollided (at `distance >= 2.0` m), this is exactly `camera_pose`.
 pub fn camera_view(rig: &Rig, feet: Vec3, collision: &collision::Collision) -> (Vec3, Vec3, bool) {
     let (eye, look) = camera_pose(rig, feet);
     let forward = (look - eye).normalize_or_zero();
@@ -174,7 +196,25 @@ pub fn camera_view(rig: &Rig, feet: Vec3, collision: &collision::Collision) -> (
         (head, head + forward, true)
     } else {
         let at = |v: V3| Vec3::new(v.x, v.y, v.z);
-        (at(shot.eye), at(shot.look), false)
+        let eye_v = at(shot.eye);
+        let avail = (eye_v - line).length();
+        let eff_shoulder = compressed_shoulder(
+            rig.shoulder,
+            avail,
+            SHOULDER_COMPRESS_START,
+            SHOULDER_COMPRESS_END,
+        );
+        if (eff_shoulder - rig.shoulder).abs() > 1e-4 {
+            let eff_line = pulled(eff_shoulder);
+            let eff_shot = collision.camera(to(eff_line), to(forward), avail, CAMERA_RADIUS);
+            if eff_shot.first_person {
+                (head, head + forward, true)
+            } else {
+                (at(eff_shot.eye), at(eff_shot.look), false)
+            }
+        } else {
+            (eye_v, at(shot.look), false)
+        }
     }
 }
 
@@ -221,7 +261,18 @@ pub fn camera_view_smoothed(
     if dist < collision::FIRST_PERSON {
         (head, head + forward, true)
     } else {
-        let pos = line - forward * dist;
+        let eff_shoulder = compressed_shoulder(
+            rig.shoulder,
+            dist,
+            SHOULDER_COMPRESS_START,
+            SHOULDER_COMPRESS_END,
+        );
+        let eff_line = if (eff_shoulder - rig.shoulder).abs() > 1e-4 {
+            pulled(eff_shoulder)
+        } else {
+            line
+        };
+        let pos = eff_line - forward * dist;
         (pos, pos + forward, false)
     }
 }
@@ -550,6 +601,45 @@ mod tests {
         assert!(
             line.contains("15 maps decoded in 2 looks, 34.7 ms in all (last 4.3 ms)"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn shoulder_compresses_linearly_between_2m_and_0_7m() {
+        assert!((compressed_shoulder(0.55, 3.0, 2.0, 0.7) - 0.55).abs() < 1e-6);
+        assert!((compressed_shoulder(0.55, 2.0, 2.0, 0.7) - 0.55).abs() < 1e-6);
+        assert!((compressed_shoulder(0.55, 1.35, 2.0, 0.7) - 0.275).abs() < 1e-5);
+        assert!((compressed_shoulder(-0.55, 1.35, 2.0, 0.7) + 0.275).abs() < 1e-5);
+        assert_eq!(compressed_shoulder(0.55, 0.7, 2.0, 0.7), 0.0);
+        assert_eq!(compressed_shoulder(0.55, 0.3, 2.0, 0.7), 0.0);
+    }
+
+    #[test]
+    fn camera_view_compresses_shoulder_against_close_wall() {
+        use collision::Triangle;
+        let wall = |z: f32| {
+            let v = |x: f32, y: f32| V3::new(x, y, z);
+            [
+                Triangle::new(v(-4.0, 0.0), v(4.0, 0.0), v(4.0, 3.0)),
+                Triangle::new(v(-4.0, 0.0), v(4.0, 3.0), v(-4.0, 3.0)),
+            ]
+        };
+        let rig = Rig {
+            distance: 4.5,
+            shoulder: 0.6,
+            ..Rig::default()
+        };
+        // Open space: full shoulder offset (x == 0.6).
+        let (eye_open, _, head_open) = camera_view(&rig, Vec3::ZERO, &collision::Collision::default());
+        assert!(!head_open);
+        assert!((eye_open.x - 0.6).abs() < 1e-4, "open shoulder: {eye_open:?}");
+        // Wall at z = 1.5 m -> boom stops around 1.25 m (< 2.0 m), compressing shoulder.
+        let close = collision::Collision::from_triangles(wall(1.5));
+        let (eye_close, _, head_close) = camera_view(&rig, Vec3::ZERO, &close);
+        assert!(!head_close);
+        assert!(
+            eye_close.x < 0.55 && eye_close.x > 0.0,
+            "shoulder compressed between 0 and 0.6: {eye_close:?}"
         );
     }
 

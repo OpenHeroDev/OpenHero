@@ -122,6 +122,16 @@ pub(super) fn step_aside(
     mut np_node: Query<&mut Visibility, (With<NameplateOverlayNode>, Without<OverlayNode>)>,
 ) {
     if !overlay.shown {
+        for mut v in &mut node {
+            if *v != Visibility::Hidden {
+                *v = Visibility::Hidden;
+            }
+        }
+        for mut v in &mut np_node {
+            if *v != Visibility::Hidden {
+                *v = Visibility::Hidden;
+            }
+        }
         return;
     }
     // SWTOR's own creator is this HUD.

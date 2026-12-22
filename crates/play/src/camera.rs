@@ -12,14 +12,41 @@ pub enum Mode {
     Action,
 }
 
+/// Default horizontal over-the-shoulder offset in Action Mode (metres right).
+pub const DEFAULT_SHOULDER_OFFSET: f32 = 0.55;
+/// Minimum configurable horizontal shoulder offset (metres).
+pub const MIN_SHOULDER_OFFSET: f32 = -1.0;
+/// Maximum configurable horizontal shoulder offset (metres).
+pub const MAX_SHOULDER_OFFSET: f32 = 1.0;
+/// Default vertical offset above `EYE_HEIGHT` in Action Mode (metres).
+pub const DEFAULT_VERTICAL_OFFSET: f32 = 0.15;
+/// Smooth easing rate (per second) when toggling modes or swapping shoulders.
+pub const DEFAULT_SHOULDER_SWAP_RATE: f32 = 10.0;
+/// Boom distance (metres) where collision-aware shoulder compression begins.
+pub const COLLISION_COMPRESS_START_M: f32 = 2.0;
+/// Boom distance (metres) where horizontal shoulder offset compresses to zero.
+pub const COLLISION_COMPRESS_END_M: f32 = 0.7;
+/// Default FOV kick easing duration in seconds.
+pub const DEFAULT_FOV_EASE_SECS: f32 = 0.25;
+/// Vertical FOV kick in degrees during Action Sprint.
+pub const SPRINT_FOV_KICK_DEG: f32 = 4.0;
+/// Vertical FOV kick in degrees during Roll Dodge.
+pub const DODGE_FOV_KICK_DEG: f32 = 5.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Rig {
     pub mode: Mode,
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
-    /// Over-the-shoulder offset in the action camera (metres right).
+    /// Current eased over-the-shoulder offset in metres right.
     pub shoulder: f32,
+    /// Configured target horizontal shoulder offset in Action Mode (`-1.0..=1.0`).
+    pub shoulder_offset: f32,
+    /// Configured vertical offset above `EYE_HEIGHT` in Action Mode (metres).
+    pub vertical_offset: f32,
+    /// Easing rate (per second) for `shoulder` transitions.
+    pub shoulder_swap_rate: f32,
     /// The cursor is free (classic, or `ShowCursor` held in action mode).
     pub cursor_free: bool,
     /// The player freed the cursor in action mode with `FreeCursor`, and it
@@ -35,6 +62,9 @@ impl Default for Rig {
             pitch: -0.38,
             distance: 6.5,
             shoulder: 0.0,
+            shoulder_offset: DEFAULT_SHOULDER_OFFSET,
+            vertical_offset: DEFAULT_VERTICAL_OFFSET,
+            shoulder_swap_rate: DEFAULT_SHOULDER_SWAP_RATE,
             cursor_free: true,
             cursor_released: false,
         }
@@ -153,6 +183,45 @@ impl BoomState {
     }
 }
 
+/// Smoothly eases temporary FOV kicks (sprint, roll dodge, hitstop) back to base FOV.
+#[derive(Debug, Clone, Copy)]
+pub struct FovKick {
+    pub offset_deg: f32,
+    pub ease_secs: f32,
+}
+
+impl Default for FovKick {
+    fn default() -> Self {
+        Self {
+            offset_deg: 0.0,
+            ease_secs: DEFAULT_FOV_EASE_SECS,
+        }
+    }
+}
+
+impl FovKick {
+    /// Advances `offset_deg` toward `target_deg` over `dt` seconds.
+    pub fn update(&mut self, target_deg: f32, dt: f32) -> f32 {
+        if dt <= 0.0 || self.ease_secs <= 0.0 {
+            self.offset_deg = target_deg;
+            return self.offset_deg;
+        }
+        // Rate of 4.0 / ease_secs reaches ~98% of target within ease_secs.
+        let rate = 4.0 / self.ease_secs;
+        let k = 1.0 - (-rate * dt).exp();
+        self.offset_deg += (target_deg - self.offset_deg) * k;
+        if (target_deg - self.offset_deg).abs() < 1e-4 {
+            self.offset_deg = target_deg;
+        }
+        self.offset_deg
+    }
+
+    /// Returns `base_fov + offset_deg` clamped to `[1.0, FOV_Y_MAX]`.
+    pub fn current_fov(&self, base_fov: f32) -> f32 {
+        (base_fov + self.offset_deg).clamp(1.0, FOV_Y_MAX)
+    }
+}
+
 impl Rig {
     pub fn toggle(&mut self) {
         self.mode = match self.mode {
@@ -161,7 +230,54 @@ impl Rig {
         };
         self.cursor_free = self.mode == Mode::Classic;
         self.cursor_released = false;
-        self.shoulder = if self.mode == Mode::Action { 0.6 } else { 0.0 };
+    }
+
+    /// Sets the configured Action Mode horizontal shoulder offset, clamped to `[-1.0, 1.0]`.
+    pub fn set_shoulder_offset(&mut self, offset: f32) {
+        self.shoulder_offset = offset.clamp(MIN_SHOULDER_OFFSET, MAX_SHOULDER_OFFSET);
+    }
+
+    /// Mirrors the Action Mode shoulder offset between right and left shoulder.
+    pub fn swap_shoulder(&mut self) {
+        self.shoulder_offset = -self
+            .shoulder_offset
+            .clamp(MIN_SHOULDER_OFFSET, MAX_SHOULDER_OFFSET);
+    }
+
+    /// Target horizontal shoulder offset for the current mode.
+    pub fn target_shoulder(&self) -> f32 {
+        if self.mode == Mode::Action {
+            self.shoulder_offset
+                .clamp(MIN_SHOULDER_OFFSET, MAX_SHOULDER_OFFSET)
+        } else {
+            0.0
+        }
+    }
+
+    /// Smoothly eases `shoulder` toward `target_shoulder()` at `shoulder_swap_rate` per second.
+    pub fn update_shoulder(&mut self, dt: f32) -> f32 {
+        let target = self.target_shoulder();
+        if dt <= 0.0 || self.shoulder_swap_rate <= 0.0 {
+            self.shoulder = target;
+            return self.shoulder;
+        }
+        let k = 1.0 - (-self.shoulder_swap_rate * dt).exp();
+        self.shoulder += (target - self.shoulder) * k;
+        if (target - self.shoulder).abs() < 1e-4 {
+            self.shoulder = target;
+        }
+        self.shoulder
+    }
+
+    /// Returns `shoulder` scaled down linearly to `0.0` as `boom_distance` compresses
+    /// from `COLLISION_COMPRESS_START_M` (2.0 m) down to `COLLISION_COMPRESS_END_M` (0.7 m).
+    pub fn effective_shoulder(&self, boom_distance: f32) -> f32 {
+        let span = COLLISION_COMPRESS_START_M - COLLISION_COMPRESS_END_M;
+        if span <= 0.0 {
+            return self.shoulder;
+        }
+        let t = ((boom_distance - COLLISION_COMPRESS_END_M) / span).clamp(0.0, 1.0);
+        self.shoulder * t
     }
 
     /// Applies a frame's look. In classic mode the mouse only looks while
@@ -194,6 +310,28 @@ impl Rig {
     /// Whether the character should turn to face the camera's yaw now.
     pub fn character_follows(&self, moving: bool) -> bool {
         self.mode == Mode::Action || moving
+    }
+
+    /// Extended facing check supporting Action Mode's optional out-of-combat free orbit.
+    ///
+    /// When `free_orbit_ooc` is enabled, out of combat with weapons holstered and no
+    /// combat action pressed, standing still lets the camera orbit freely without
+    /// turning the character, and moving turns the character toward movement instead
+    /// of locking to the camera yaw.
+    pub fn character_follows_ex(
+        &self,
+        moving: bool,
+        in_combat: bool,
+        weapon_drawn: bool,
+        free_orbit_ooc: bool,
+        combat_action_pressed: bool,
+    ) -> bool {
+        match self.mode {
+            Mode::Classic => moving,
+            Mode::Action => {
+                !free_orbit_ooc || in_combat || weapon_drawn || combat_action_pressed
+            }
+        }
     }
 }
 
@@ -229,12 +367,16 @@ pub const WINDOW_HEIGHT: u32 = (WINDOW_WIDTH as f32 / ASPECT) as u32;
 
 /// Where the orbit camera stands and what it looks at, in `play`'s space
 /// (metres, x right, y forward, z up): the character's feet, raised to eye
-/// height, are the focus; the camera sits `distance` behind it and
-/// `shoulder` to its right. The renderer only has to turn this into its own
-/// axes, so the camera's maths is tested without one.
+/// height (plus `vertical_offset` in Action Mode), are the focus; the camera
+/// sits `distance` behind it and `shoulder` to its right.
 pub fn orbit(rig: &Rig, feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let forward = rig.forward();
-    let focus = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
+    let extra_z = if rig.mode == Mode::Action {
+        rig.vertical_offset
+    } else {
+        0.0
+    };
+    let focus = [feet[0], feet[1], feet[2] + EYE_HEIGHT + extra_z];
     // right = forward × up, with up straight up, flattened: a camera looking
     // straight down still has a right.
     let mut right = [forward[1], -forward[0], 0.0];
@@ -277,6 +419,80 @@ mod tests {
         r.look(0.5, 10.0, false, false);
         assert!(r.yaw > before && r.pitch == -PITCH_LIMIT);
     }
+
+    #[test]
+    fn shoulder_swap_and_smoothing() {
+        let mut r = Rig::default();
+        assert_eq!(r.shoulder_offset, DEFAULT_SHOULDER_OFFSET);
+        assert_eq!(r.vertical_offset, DEFAULT_VERTICAL_OFFSET);
+        assert_eq!(r.target_shoulder(), 0.0);
+
+        r.toggle();
+        assert_eq!(r.mode, Mode::Action);
+        // Toggle does not snap shoulder immediately.
+        assert_eq!(r.shoulder, 0.0);
+        assert!((r.target_shoulder() - 0.55).abs() < 1e-6);
+
+        let s1 = r.update_shoulder(0.05);
+        assert!(s1 > 0.0 && s1 < 0.55, "eased shoulder: {s1}");
+
+        for _ in 0..50 {
+            r.update_shoulder(0.02);
+        }
+        assert!((r.shoulder - 0.55).abs() < 1e-3);
+
+        r.swap_shoulder();
+        assert!((r.target_shoulder() + 0.55).abs() < 1e-6);
+        let s2 = r.update_shoulder(0.05);
+        assert!(s2 < 0.55 && s2 > -0.55, "easing toward left shoulder: {s2}");
+    }
+
+    #[test]
+    fn shoulder_compression_near_walls() {
+        let mut r = Rig {
+            mode: Mode::Action,
+            shoulder: 0.55,
+            ..Rig::default()
+        };
+        assert!((r.effective_shoulder(3.0) - 0.55).abs() < 1e-5);
+        assert!((r.effective_shoulder(2.0) - 0.55).abs() < 1e-5);
+        assert!((r.effective_shoulder(1.35) - 0.275).abs() < 1e-4);
+        assert_eq!(r.effective_shoulder(0.7), 0.0);
+        assert_eq!(r.effective_shoulder(0.3), 0.0);
+
+        r.set_shoulder_offset(2.5);
+        assert_eq!(r.shoulder_offset, MAX_SHOULDER_OFFSET);
+        r.set_shoulder_offset(-2.5);
+        assert_eq!(r.shoulder_offset, MIN_SHOULDER_OFFSET);
+    }
+
+    #[test]
+    fn fov_kick_eases_and_clamps() {
+        let mut fk = FovKick::default();
+        assert_eq!(fk.current_fov(FOV_Y), FOV_Y);
+        let k1 = fk.update(SPRINT_FOV_KICK_DEG, 0.05);
+        assert!(k1 > 0.0 && k1 < SPRINT_FOV_KICK_DEG);
+        for _ in 0..20 {
+            fk.update(0.0, 0.025);
+        }
+        assert!(fk.offset_deg.abs() < 0.1);
+        fk.offset_deg = 60.0;
+        assert_eq!(fk.current_fov(FOV_Y), FOV_Y_MAX);
+    }
+
+    #[test]
+    fn ooc_free_orbit_respects_combat_and_weapon_state() {
+        let mut r = Rig::default();
+        assert!(!r.character_follows_ex(false, false, false, true, false));
+        assert!(r.character_follows_ex(true, false, false, true, false));
+
+        r.toggle();
+        assert!(!r.character_follows_ex(false, false, false, true, false));
+        assert!(r.character_follows_ex(false, true, false, true, false));
+        assert!(r.character_follows_ex(false, false, true, true, false));
+        assert!(r.character_follows_ex(false, false, false, true, true));
+        assert!(r.character_follows_ex(false, false, false, false, false));
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +510,21 @@ mod frame_tests {
         };
         let (eye, _) = orbit(&rig, [1.0, 2.0, 3.0]);
         assert_eq!(eye, [1.0, 2.0, 3.0 + EYE_HEIGHT]);
+    }
+
+    #[test]
+    fn action_mode_adds_vertical_offset_classic_does_not() {
+        let mut rig = Rig {
+            distance: 0.0,
+            shoulder: 0.0,
+            ..Rig::default()
+        };
+        let (classic_eye, _) = orbit(&rig, [0.0, 0.0, 0.0]);
+        assert_eq!(classic_eye[2], EYE_HEIGHT);
+
+        rig.toggle();
+        let (action_eye, _) = orbit(&rig, [0.0, 0.0, 0.0]);
+        assert!((action_eye[2] - (EYE_HEIGHT + DEFAULT_VERTICAL_OFFSET)).abs() < 1e-6);
     }
 }
 

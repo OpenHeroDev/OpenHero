@@ -543,6 +543,7 @@ mod tests {
                 on: player,
                 ability: ab,
                 amount: 3_000,
+                perfect: false,
             },
             Event::Interrupted {
                 who: enemy,

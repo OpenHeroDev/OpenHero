@@ -117,6 +117,28 @@ pub(crate) fn read_input(
     }
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
+        // Optional ESO-style double-tap W/A/S/D Roll Dodge in Action Mode.
+        if g.rig.mode == Mode::Action
+            && g.world.rules.action
+            && g.menu.gameplay.action_double_tap_dodge
+        {
+            let dir = match k {
+                KeyCode::KeyW => Some((0i8, 1i8)),
+                KeyCode::KeyS => Some((0, -1)),
+                KeyCode::KeyA => Some((-1, 0)),
+                KeyCode::KeyD => Some((1, 0)),
+                _ => None,
+            };
+            if let Some(d) = dir
+                && let Some((dx, dy)) = g.action_double_tap.tap(d, g.world.now)
+            {
+                if g.attack_charge.cancel().is_some() {
+                    g.queued.push(Intent::HeavyChargeCancel);
+                }
+                let (x, y) = camera_relative(dx, dy, g.rig.yaw);
+                g.queued.push(Intent::Dodge { x, y });
+            }
+        }
     }
     for k in keys.get_just_released() {
         g.mapper.release(Source::Key(key_name(*k)));
@@ -1333,7 +1355,7 @@ pub(crate) fn click_target(
             .take()
             .is_some_and(|travel| travel <= CLICK_SLOP);
     if g.hud_pointer
-        || g.rig.mode != Mode::Classic
+        || (g.rig.mode == Mode::Action && g.rig.cursor_free)
         || g.menu.open
         || g.flash_prefs_open
         || g.talk.is_some()
@@ -1352,7 +1374,13 @@ pub(crate) fn click_target(
         .ok()
         .and_then(|p| *p)
         .map(|f| f * Vec2::new(window.width(), window.height()));
-    let Some(cursor) = scripted.or_else(|| window.cursor_position()) else {
+    let Some(cursor) = scripted.or_else(|| {
+        if g.rig.mode == Mode::Action {
+            Some(Vec2::new(window.width() * 0.5, window.height() * 0.5))
+        } else {
+            window.cursor_position()
+        }
+    }) else {
         return;
     };
     let Ok(ray) = camera.viewport_to_world(at, cursor) else {
@@ -1526,7 +1554,7 @@ pub(crate) fn click_target(
         Pick::Interactable(i) => play::interact::resolve_hover(player_pos, &g.interactables[i]),
     });
 
-    if !left_clicked && !right_clicked {
+    if g.rig.mode == Mode::Action || (!left_clicked && !right_clicked) {
         return;
     }
 
@@ -2263,6 +2291,79 @@ pub(crate) fn interact(
     if game.menu.open || game.flash_prefs_open || game.talk.is_some() {
         return;
     }
+    // Action Mode reticle-first interact execution: prioritize the entity
+    // currently highlighted by the center-screen reticle before falling back
+    // to nearest-in-reach proximity interaction.
+    if game.rig.mode == Mode::Action && !game.rig.cursor_free {
+        if let Some(pick) = hovered() {
+            let player_pos = walk.feet(&game.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+            match pick {
+                Pick::Corpse(id) => {
+                    let reach = play::interact::DEFAULT_INTERACT_REACH_M;
+                    if game.hover.is_some_and(|h| h.distance_m <= reach) {
+                        game.loot_request = Some(id);
+                        return;
+                    }
+                }
+                Pick::Npc(i) => {
+                    let reach = viewer::tune::Talk::current().interact_reach;
+                    if game.hover.is_some_and(|h| h.distance_m <= reach) {
+                        game.picked_npc = Some(i);
+                    }
+                }
+                Pick::Interactable(i) => {
+                    if let Some(item) = game.interactables.get(i) {
+                        let hover = play::interact::resolve_hover(player_pos, item);
+                        if hover.state == play::interact::CursorState::Valid {
+                            let (id, name, record, pos, channel_ms, kind) = (
+                                item.id,
+                                item.name.clone(),
+                                item.record.clone(),
+                                item.position,
+                                item.channel_ms,
+                                item.kind,
+                            );
+                            if let (Some(install), Some(catalog)) =
+                                (shared_install.as_deref(), shared_catalog.as_deref())
+                            {
+                                let area_id = current_area_id();
+                                crate::object_scripts::run_on_interact(
+                                    &record,
+                                    &area_id,
+                                    &install.0,
+                                    &catalog.0,
+                                    Some(pos),
+                                );
+                            }
+                            if channel_ms > 0 {
+                                game.interact_channel = Some(
+                                    play::interact::InteractChannel::start(
+                                        id,
+                                        game.world.now,
+                                        channel_ms,
+                                        player_pos,
+                                    ),
+                                );
+                                game.log.push(format!("activating {name}..."));
+                                info!("interact: using {name} for {channel_ms} ms");
+                            } else if kind == play::interact::InteractableKind::Door {
+                                toggle_door_at(&mut game, &mut walk, i, door_colliders.as_deref());
+                                game.used_object = Some(id);
+                            } else if kind == play::interact::InteractableKind::Taxi {
+                                #[cfg(feature = "flash_hud")]
+                                crate::taxi::use_pad(pos);
+                                game.log.push(format!("used {name}"));
+                            } else {
+                                game.used_object = Some(id);
+                            }
+                            return;
+                        }
+                    }
+                }
+                Pick::Unit(_) => {}
+            }
+        }
+    }
     // A taxi's droid opens the taxi window, as using its pad does: the
     // clicked one first, else one in reach when nobody there talks.
     #[cfg(feature = "flash_hud")]
@@ -2407,13 +2508,167 @@ pub(crate) fn interact(
     }
 }
 
+/// Whether the player's basic attack is ranged (> 4.5 m reach), used to select
+/// melee (1200 ms) vs ranged (1400 ms) Full Heavy Attack charge duration.
+fn is_ranged_basic(g: &Game) -> bool {
+    g.world.ability(g.basic).is_some_and(|d| d.range > 450)
+}
+
+/// Whether the player is currently hard crowd-controlled (stunned, knocked down,
+/// or staggered) and eligible for Break Free.
+fn player_is_cced(g: &Game) -> bool {
+    let Some(me) = g.world.unit(PLAYER) else {
+        return false;
+    };
+    let now = g.world.now;
+    me.stunned_until > now
+        || me.knocked_down_until > now
+        || me.staggered_until > now
+        || g.world.auras_on(PLAYER).any(|a| a.def.stun)
+}
+
+/// Classifies the player's loaded abilities into `play::bar::UmbrellaRole`s and
+/// builds a starter Dual 5+1 layout whenever the bar pool is empty or stale.
+pub(crate) fn ensure_action_bars_populated(g: &mut Game) {
+    let want_ids: Vec<AbilityId> = g.bar.iter().copied().collect();
+    if !g.action_bar_pool.is_empty()
+        && g.action_bar_pool.len() == want_ids.len()
+        && g.action_bar_pool
+            .iter()
+            .zip(&want_ids)
+            .all(|(m, id)| m.id == *id)
+    {
+        return;
+    }
+    let mut pool = Vec::with_capacity(want_ids.len());
+    for (idx, &id) in want_ids.iter().enumerate() {
+        let Some(def) = g.world.ability(id) else {
+            continue;
+        };
+        let lower_name = name_of(id).to_ascii_lowercase();
+        let is_execute = lower_name.contains("dispatch")
+            || lower_name.contains("vicious throw")
+            || lower_name.contains("takedown")
+            || lower_name.contains("quickdraw")
+            || lower_name.contains("assassinate")
+            || lower_name.contains("spinning strike");
+        let role = if def.interrupts > 0 {
+            Some(play::bar::UmbrellaRole::Interrupt)
+        } else if def.guard.is_some()
+            || def.heal.is_some()
+            || def.damage == 0 && def.cooldown >= 15_000
+        {
+            Some(play::bar::UmbrellaRole::Defensive)
+        } else if !matches!(def.aoe, sim::AoE::None) || is_ground_ability(def) {
+            Some(play::bar::UmbrellaRole::AreaDamage)
+        } else if def.leap {
+            Some(play::bar::UmbrellaRole::Mobility)
+        } else if is_execute {
+            Some(play::bar::UmbrellaRole::Execute)
+        } else {
+            Some(play::bar::UmbrellaRole::SingleTargetBurst)
+        };
+        let priority = (255usize.saturating_sub(idx * 4)).min(255) as u8;
+        pool.push(play::bar::AbilityMeta { id, role, priority });
+    }
+    let discipline = g.menu.gameplay.discipline_key();
+    let mut bars = play::bar::starter_template(discipline, &pool);
+    bars.swap_cooldown_ms = viewer::tune::ActionMode::current().bar_swap_cooldown_ms as u64;
+    g.action_bars = bars;
+    g.action_bar_pool = pool;
+}
+
+struct SimUmbrellaCtx<'a> {
+    world: &'a World,
+}
+
+impl play::bar::UmbrellaContext for SimUmbrellaCtx<'_> {
+    fn ready(&self, ability: AbilityId) -> bool {
+        let target = self.world.unit(PLAYER).and_then(|u| u.target);
+        !matches!(
+            self.world.check(PLAYER, ability, target),
+            Err(Refusal::Cooling | Refusal::Locked | Refusal::Cost | Refusal::Stacks)
+        )
+    }
+
+    fn in_range(&self, ability: AbilityId) -> bool {
+        let target = self.world.unit(PLAYER).and_then(|u| u.target);
+        !matches!(
+            self.world.check(PLAYER, ability, target),
+            Err(
+                Refusal::OutOfRange
+                    | Refusal::TooClose
+                    | Refusal::OutOfArc
+                    | Refusal::NoLineOfSight
+            )
+        )
+    }
+
+    fn target_health_pct(&self) -> Option<f32> {
+        let t = self.world.unit(PLAYER)?.target?;
+        let u = self.world.unit(t)?;
+        (u.max_hp > 0).then(|| (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0))
+    }
+}
+
+/// Syncs `AttackCharge` thresholds from `data/tuning/action.txt`.
+fn sync_attack_charge_tunables(g: &mut Game) {
+    let t = viewer::tune::ActionMode::current();
+    g.attack_charge.tap_threshold_ms = t.light_tap_threshold_ms as u64;
+    g.attack_charge.light_cooldown_ms = t.light_attack_cooldown_ms as u64;
+    g.attack_charge.medium_min_ms = t.medium_attack_min_ms as u64;
+    g.attack_charge.melee_full_ms = t.heavy_melee_charge_ms as u64;
+    g.attack_charge.ranged_full_ms = t.heavy_ranged_charge_ms as u64;
+}
+
 /// A frame's actions, as intents and camera changes.
 pub(crate) fn act(g: &mut Game, f: &Frame) {
     g.bar_keys.clear();
+    let action_mode = g.rig.mode == Mode::Action && g.world.rules.action;
+    let eso_dual_bar = action_mode
+        && g.menu.gameplay.action_bar_style == input::options::ActionBarStyle::EsoDual5Plus1;
+    if eso_dual_bar {
+        ensure_action_bars_populated(g);
+    }
     for a in &f.pressed {
         match *a {
             // The action camera belongs to the action style.
             Action::ToggleActionCamera if g.world.rules.action => g.rig.toggle(),
+            Action::SwapShoulder if g.rig.mode == Mode::Action => {
+                g.menu.gameplay.action_shoulder_left = !g.menu.gameplay.action_shoulder_left;
+                g.rig.swap_shoulder();
+            }
+            Action::BarSwap if action_mode => {
+                ensure_action_bars_populated(g);
+                g.action_bars.swap_cooldown_ms =
+                    viewer::tune::ActionMode::current().bar_swap_cooldown_ms as u64;
+                if g.action_bars.swap(g.world.now) {
+                    if g.attack_charge.cancel().is_some() {
+                        g.queued.push(Intent::HeavyChargeCancel);
+                    }
+                    if let (Some(ui_ev), _) = crate::ui_sound::action_cue_events(
+                        crate::ui_sound::ActionSoundCue::BarSwapShift,
+                    ) {
+                        crate::ui_sound::request(ui_ev);
+                    }
+                    let side = match g.action_bars.active {
+                        play::bar::BarSide::Front => "Front Bar",
+                        play::bar::BarSide::Back => "Back Bar",
+                    };
+                    g.log.push(format!("bar swap: {side}"));
+                }
+            }
+            Action::Bash if action_mode => {
+                g.action_weapon_drawn = true;
+                if g.attack_charge.cancel().is_some() {
+                    g.queued.push(Intent::HeavyChargeCancel);
+                }
+                g.queued.push(Intent::Bash);
+            }
+            Action::BreakFree if action_mode => {
+                g.action_weapon_drawn = true;
+                g.queued.push(Intent::BreakFree);
+            }
             Action::FreeCursor if g.rig.mode == Mode::Action => {
                 g.rig.cursor_released = !g.rig.cursor_released;
             }
@@ -2425,23 +2680,99 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                     g.menu.toggle();
                 }
             }
-            Action::Rotation => press(g, Press::Rotation),
-            Action::Attack => g.repeat.press(),
-            Action::Slot { bar, slot } => {
-                // Keyboard bar 0 has 12 slots; the pad's bars have 4 each.
-                let i = if bar == 0 {
-                    slot as usize
+            Action::Rotation => {
+                if eso_dual_bar {
+                    g.action_weapon_drawn = true;
+                    let ctx = SimUmbrellaCtx { world: &g.world };
+                    if let Some(id) = g.action_bars.resolve_slot(5, &g.action_bar_pool, &ctx) {
+                        if g.world.ability(id).is_some_and(is_ground_ability)
+                            && g.menu.gameplay.quick_cast_ground
+                                == input::options::QuickCastGround::Automatic
+                        {
+                            g.action_ground_held = Some((5, id));
+                        }
+                        press(g, Press::Ability(id));
+                    }
                 } else {
-                    bar as usize * 4 + slot as usize
-                };
-                if bar == 0 {
-                    g.bar_keys.push((slot + 1, true));
+                    press(g, Press::Rotation);
                 }
-                if let Some(id) = g.bar.get(i).copied() {
-                    press(g, Press::Ability(id));
+            }
+            Action::Attack => {
+                if action_mode {
+                    g.action_weapon_drawn = true;
+                    if f.held.contains(&Action::Block) {
+                        if player_is_cced(g) {
+                            g.queued.push(Intent::BreakFree);
+                        } else {
+                            if g.attack_charge.cancel().is_some() {
+                                g.queued.push(Intent::HeavyChargeCancel);
+                            }
+                            g.queued.push(Intent::Bash);
+                        }
+                    } else if g.menu.gameplay.action_hold_repeat_light {
+                        g.repeat.press();
+                    } else {
+                        sync_attack_charge_tunables(g);
+                        g.attack_charge.press(g.world.now, is_ranged_basic(g));
+                    }
+                } else {
+                    g.repeat.press();
+                }
+            }
+            Action::Slot { bar, slot } => {
+                g.action_weapon_drawn = true;
+                if eso_dual_bar && bar == 0 && (slot as usize) < play::bar::SLOTS_PER_BAR {
+                    // ESO gamepad chord: LeftBumper (slot 3) + RightBumper (slot 4)
+                    // fires the 6th Ultimate/Signature slot (local slot 5).
+                    let lb_rb_chord = f.last_device == Device::Gamepad
+                        && ((slot == 3
+                            && f.held.contains(&Action::Slot { bar: 0, slot: 4 }))
+                            || (slot == 4
+                                && f.held.contains(&Action::Slot { bar: 0, slot: 3 })));
+                    let local_slot = if lb_rb_chord { 5 } else { slot as usize };
+                    g.bar_keys.push((local_slot as u8 + 1, true));
+                    let ctx = SimUmbrellaCtx { world: &g.world };
+                    if let Some(id) =
+                        g.action_bars
+                            .resolve_slot(local_slot, &g.action_bar_pool, &ctx)
+                    {
+                        if g.world.ability(id).is_some_and(is_ground_ability)
+                            && g.menu.gameplay.quick_cast_ground
+                                == input::options::QuickCastGround::Automatic
+                        {
+                            g.action_ground_held = Some((slot, id));
+                        }
+                        press(g, Press::Ability(id));
+                    }
+                } else {
+                    // Keyboard bar 0 has 12 slots; the pad's bars have 4 each.
+                    let i = if bar == 0 {
+                        slot as usize
+                    } else {
+                        bar as usize * 4 + slot as usize
+                    };
+                    if bar == 0 {
+                        g.bar_keys.push((slot + 1, true));
+                    }
+                    if let Some(id) = g.bar.get(i).copied() {
+                        if action_mode
+                            && g.world.ability(id).is_some_and(is_ground_ability)
+                            && g.menu.gameplay.quick_cast_ground
+                                == input::options::QuickCastGround::Automatic
+                        {
+                            g.action_ground_held = Some((slot, id));
+                        }
+                        press(g, Press::Ability(id));
+                    }
                 }
             }
             Action::TargetNext | Action::TargetPrevious | Action::TargetNearest => {
+                // In Action Mode, Tab (`TargetNext`) assigns/toggles ESO-style
+                // Target Focus on the soft-targeted enemy if one is under the reticle.
+                if action_mode && *a == Action::TargetNext && g.soft.current.is_some() {
+                    g.soft.toggle_focus(g.soft.current);
+                    continue;
+                }
                 let me = g
                     .world
                     .unit(PLAYER)
@@ -2509,14 +2840,24 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                     .into(),
                 );
             }
-            Action::LockTarget => g.soft.toggle_lock(),
+            Action::LockTarget => {
+                if action_mode {
+                    g.soft.toggle_focus(g.soft.current);
+                } else {
+                    g.soft.toggle_lock();
+                }
+            }
             Action::ClearTarget => {
                 g.soft.current = None;
+                g.soft.focus = None;
                 g.soft.locked = false;
                 g.picked_npc = None;
                 g.queued.push(Intent::SetTarget(None));
             }
             Action::Dodge => {
+                if action_mode && g.attack_charge.cancel().is_some() {
+                    g.queued.push(Intent::HeavyChargeCancel);
+                }
                 let (x, y) = if g.movement == (0.0, 0.0) {
                     camera_relative(0.0, -1.0, g.rig.yaw)
                 } else {
@@ -2524,8 +2865,26 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                 };
                 g.queued.push(Intent::Dodge { x, y });
             }
-            Action::Jump => g.queued.push(Intent::Jump),
-            Action::Holster => g.holster = true,
+            Action::Jump => {
+                // ESO gamepad chord: LeftTrigger (Block) + South (Jump) -> Roll Dodge.
+                if action_mode && f.held.contains(&Action::Block) {
+                    if g.attack_charge.cancel().is_some() {
+                        g.queued.push(Intent::HeavyChargeCancel);
+                    }
+                    let (x, y) = if g.movement == (0.0, 0.0) {
+                        camera_relative(0.0, -1.0, g.rig.yaw)
+                    } else {
+                        g.movement
+                    };
+                    g.queued.push(Intent::Dodge { x, y });
+                } else {
+                    g.queued.push(Intent::Jump);
+                }
+            }
+            Action::Holster => {
+                g.holster = true;
+                g.action_weapon_drawn = !g.action_weapon_drawn;
+            }
             Action::Sit => g.sit = true,
             Action::FreeCursor => {}
             Action::Walk => {
@@ -2534,29 +2893,112 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                     .push(if g.walking { "walk on" } else { "walk off" }.into());
             }
             Action::Sprint => {
-                g.sprinting = !g.sprinting;
-                g.log.push(
-                    if g.sprinting {
-                        "sprint on"
-                    } else {
-                        "sprint off"
-                    }
-                    .into(),
-                );
+                if action_mode {
+                    g.queued.push(Intent::Sprint(true));
+                } else {
+                    g.sprinting = !g.sprinting;
+                    g.log.push(
+                        if g.sprinting {
+                            "sprint on"
+                        } else {
+                            "sprint off"
+                        }
+                        .into(),
+                    );
+                }
             }
             // In the classic camera the right mouse button orbits; it only
             // blocks in the action camera (Q blocks in both).
             Action::Block if !(g.rig.mode == Mode::Classic && g.orbit) => {
-                g.queued.push(Intent::Block(true))
+                if action_mode {
+                    g.action_weapon_drawn = true;
+                    if g.attack_charge.cancel().is_some() {
+                        g.queued.push(Intent::HeavyChargeCancel);
+                    }
+                    if player_is_cced(g) && f.held.contains(&Action::Attack) {
+                        g.queued.push(Intent::BreakFree);
+                    } else {
+                        g.queued.push(Intent::Block(true));
+                    }
+                } else {
+                    g.queued.push(Intent::Block(true));
+                }
             }
             _ => {}
         }
     }
     for a in &f.released {
         match *a {
-            Action::Attack => g.repeat.release(),
+            Action::Attack => {
+                if action_mode && !g.menu.gameplay.action_hold_repeat_light {
+                    let basic = g.basic;
+                    let attack_aim = aim_for(g, basic);
+                    if let Some(ev) = g.attack_charge.release(g.world.now) {
+                        match ev {
+                            play::attack::AttackEvent::LightAttack => {
+                                g.action_reticle_pulse = 1.0;
+                                g.queued.push(Intent::LightAttack {
+                                    ability: basic,
+                                    aim: attack_aim,
+                                });
+                            }
+                            play::attack::AttackEvent::MediumAttack { charge_ms, .. } => {
+                                g.queued.push(Intent::HeavyAttack {
+                                    ability: basic,
+                                    aim: attack_aim,
+                                    charge_ms,
+                                    full: false,
+                                });
+                            }
+                            play::attack::AttackEvent::FullHeavyAttack { charge_ms } => {
+                                g.queued.push(Intent::HeavyAttack {
+                                    ability: basic,
+                                    aim: attack_aim,
+                                    charge_ms,
+                                    full: true,
+                                });
+                            }
+                            play::attack::AttackEvent::HeavyChargeCancelled => {
+                                g.queued.push(Intent::HeavyChargeCancel);
+                            }
+                            play::attack::AttackEvent::HeavyChargeStart => {}
+                        }
+                    }
+                }
+                g.repeat.release();
+            }
             Action::Block => g.queued.push(Intent::Block(false)),
-            Action::Slot { bar: 0, slot } => g.bar_keys.push((slot + 1, false)),
+            Action::Sprint if action_mode => g.queued.push(Intent::Sprint(false)),
+            Action::Rotation if eso_dual_bar => {
+                if let Some((5, ability)) = g.action_ground_held
+                    && g.ground_aim == Some(ability)
+                    && let Some(pt) = g.ground_point
+                {
+                    g.action_ground_held = None;
+                    g.ground_aim = None;
+                    g.ground_point = None;
+                    g.queued.push(Intent::Use {
+                        ability,
+                        aim: ground_aim_at(pt),
+                    });
+                }
+            }
+            Action::Slot { bar: 0, slot } => {
+                g.bar_keys.push((slot + 1, false));
+                if let Some((held_slot, ability)) = g.action_ground_held
+                    && held_slot == slot
+                    && g.ground_aim == Some(ability)
+                    && let Some(pt) = g.ground_point
+                {
+                    g.action_ground_held = None;
+                    g.ground_aim = None;
+                    g.ground_point = None;
+                    g.queued.push(Intent::Use {
+                        ability,
+                        aim: ground_aim_at(pt),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -2584,6 +3026,18 @@ pub(crate) fn steer(g: &mut Game, f: &Frame, dt: f32) {
         return;
     }
     let tuned = viewer::tune::Movement::current();
+    // Sync Action Mode shoulder/vertical offsets and ease the horizontal shoulder smoothly.
+    let action_tuned = viewer::tune::ActionMode::current();
+    let raw_off = g.menu.gameplay.action_shoulder_offset.abs();
+    let signed_off = if g.menu.gameplay.action_shoulder_left {
+        -raw_off
+    } else {
+        raw_off
+    };
+    g.rig.set_shoulder_offset(signed_off);
+    g.rig.vertical_offset = g.menu.gameplay.action_vertical_offset;
+    g.rig.shoulder_swap_rate = action_tuned.shoulder_swap_rate;
+    g.rig.update_shoulder(dt);
     // The camera eases to the distance the wheel asked for.
     let k = if tuned.camera_zoom_rate > 0.0 {
         1.0 - (-tuned.camera_zoom_rate * dt).exp()
@@ -2781,6 +3235,43 @@ fn default_ground_point(g: &Game) -> Option<[f32; 3]> {
     Some([pt.x, p.y, pt.z])
 }
 
+/// Clamps a world ground point (Bevy metres) horizontally to `ability`'s
+/// `[min_range, max_range]` relative to the player's current position.
+fn clamp_ground_point_to_ability(g: &Game, ability: AbilityId, mut pt: [f32; 3]) -> [f32; 3] {
+    let Some(me) = g.world.unit(PLAYER) else {
+        return pt;
+    };
+    let feet = viewer::to_bevy(me.position);
+    let (min_m, max_m) = g.world.ability(ability).map_or((0.0, 30.0), |d| {
+        let min_r = (d.min_range.max(0) as f32) / 100.0;
+        let max_r = if d.range > 0 {
+            d.range as f32 / 100.0
+        } else {
+            30.0
+        };
+        (min_r, max_r.max(min_r))
+    });
+    let dx = pt[0] - feet.x;
+    let dz = pt[2] - feet.z;
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist > max_m && dist > 1e-4 {
+        let scale = max_m / dist;
+        pt[0] = feet.x + dx * scale;
+        pt[2] = feet.z + dz * scale;
+    } else if min_m > 0.0 && dist < min_m {
+        if dist > 1e-4 {
+            let scale = min_m / dist;
+            pt[0] = feet.x + dx * scale;
+            pt[2] = feet.z + dz * scale;
+        } else {
+            let (s, c) = g.rig.yaw.sin_cos();
+            pt[0] = feet.x + s * min_m;
+            pt[2] = feet.z - c * min_m;
+        }
+    }
+    pt
+}
+
 pub(crate) fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
@@ -2793,6 +3284,26 @@ pub(crate) fn fire(g: &mut Game, p: Press) {
         .is_some_and(is_ground_ability);
     if ground {
         let now = g.world.now;
+        // Action Mode QuickCastGround:
+        // - On: instant cast at the reticle's ground point, clamped to [min_range, max_range].
+        // - Automatic: arm on press, cast immediately on key release (handled in `act`).
+        // - Off: classic two-step placement.
+        if g.rig.mode == Mode::Action
+            && g.menu.gameplay.quick_cast_ground == input::options::QuickCastGround::On
+        {
+            let raw_pt = g
+                .ground_point
+                .or_else(|| default_ground_point(g))
+                .unwrap_or([0.0; 3]);
+            let pt = clamp_ground_point_to_ability(g, ability, raw_pt);
+            g.ground_aim = None;
+            g.ground_point = None;
+            g.queued.push(Intent::Use {
+                ability,
+                aim: ground_aim_at(pt),
+            });
+            return;
+        }
         let double = g.ground_last_press.is_some_and(|(a, t)| {
             a == ability && now.saturating_sub(t) <= 450
         });
@@ -2837,11 +3348,22 @@ pub(crate) fn fire(g: &mut Game, p: Press) {
         g.queued.push(Intent::SetTarget(Some(t)));
     }
     let aim = aim_for(g, ability);
+    // Automatic soft-aim assist in Action Mode: smoothly orient the character
+    // toward the active soft target or Target Focus without jerking camera yaw.
+    if g.rig.mode == Mode::Action
+        && let Aim::Target(tid) = aim
+        && let (Some(me), Some(tu)) = (g.world.unit(PLAYER), g.world.unit(tid))
+    {
+        let to = |p: [i32; 3]| p.map(|v| v as f32);
+        g.action_soft_aim_yaw = Some(targeting::face_yaw(to(me.position), to(tu.position)));
+    }
     g.queued.push(Intent::Use { ability, aim });
 }
 
-/// Follows the mouse with the ground reticle while a ground ability is armed,
-/// and confirms it on the next left click or cancels it on Escape.
+/// Follows the mouse or center-screen reticle with the ground reticle while a
+/// ground ability is armed (or tracks the live reticle floor point when
+/// `QuickCastGround::On` is active in Action Mode), confirming on left click
+/// and cancelling on right click or Escape.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ground_aim(
     mut game: ResMut<Game>,
@@ -2852,21 +3374,36 @@ pub(crate) fn ground_aim(
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
     let g = &mut *game;
-    let Some(ability) = g.ground_aim else { return };
+    let instant_track = g.rig.mode == Mode::Action
+        && !g.rig.cursor_free
+        && g.menu.gameplay.quick_cast_ground == input::options::QuickCastGround::On;
+    let armed_ability = g.ground_aim;
+    if armed_ability.is_none() && !instant_track {
+        return;
+    }
     if g.talk.is_some() || g.menu.open || g.flash_prefs_open || g.creating {
         g.ground_aim = None;
         g.ground_point = None;
+        g.action_ground_held = None;
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    if armed_ability.is_some()
+        && (keys.just_pressed(KeyCode::Escape)
+            || (mouse.just_pressed(MouseButton::Right) && !g.hud_pointer))
+    {
         g.ground_aim = None;
         g.ground_point = None;
+        g.action_ground_held = None;
         return;
     }
-    if mouse.just_pressed(MouseButton::Left) && !g.hud_pointer {
+    if let Some(ability) = armed_ability
+        && mouse.just_pressed(MouseButton::Left)
+        && !g.hud_pointer
+    {
         if let Some(pt) = g.ground_point {
             g.ground_aim = None;
             g.ground_point = None;
+            g.action_ground_held = None;
             g.queued.push(Intent::Use {
                 ability,
                 aim: ground_aim_at(pt),
@@ -2895,24 +3432,55 @@ pub(crate) fn ground_aim(
     let origin = ray.origin;
     let dir = Vec3::from(ray.direction);
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
-    if dir.y.abs() < 1e-4 {
-        return;
+    // When tracking live reticle floor for `QuickCastGround::On` (no armed
+    // ability), keep the floor point unclamped up to 35 m so `fire()` clamps
+    // to the actual ground ability's `[min_range, max_range]`.
+    let (min_m, max_m) = armed_ability
+        .and_then(|ab| g.world.ability(ab))
+        .map_or((0.0, 35.0), |d| {
+            let min_r = (d.min_range.max(0) as f32) / 100.0;
+            let max_r = if d.range > 0 {
+                d.range as f32 / 100.0
+            } else {
+                35.0
+            };
+            (min_r, max_r.max(min_r))
+        });
+    // Intersect the floor plane when looking downward; if aiming at the sky or
+    // past max_range, project along the horizontal look ray at max_range and
+    // snap to the nearest walkable floor height via `walk.collision.floor_y_near`.
+    let mut hit = if dir.y < -1e-4 {
+        let t = (feet.y - origin.y) / dir.y;
+        if t > 0.0 {
+            origin + dir * t
+        } else {
+            let horiz = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+            feet + horiz * max_m
+        }
+    } else {
+        let horiz = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+        feet + horiz * max_m
+    };
+    let horiz_delta = Vec3::new(hit.x - feet.x, 0.0, hit.z - feet.z);
+    let dist = horiz_delta.length();
+    if dist > max_m && dist > 1e-4 {
+        let clamped = horiz_delta * (max_m / dist);
+        hit.x = feet.x + clamped.x;
+        hit.z = feet.z + clamped.z;
+    } else if min_m > 0.0 && dist < min_m && dist > 1e-4 {
+        let clamped = horiz_delta * (min_m / dist);
+        hit.x = feet.x + clamped.x;
+        hit.z = feet.z + clamped.z;
     }
-    let t = (feet.y - origin.y) / dir.y;
-    if t <= 0.0 {
-        return;
-    }
-    let mut hit = origin + dir * t;
-    if let Some(fy) = walk.collision.floor_y_near(bevy_to_area(hit), 3.0) {
+    if let Some(fy) = walk.collision.floor_y_near(bevy_to_area(hit), 6.0) {
         hit.y = fy;
     }
     g.ground_point = Some([hit.x, hit.y, hit.z]);
 }
 
 /// Where an ability goes. The classic camera: the current target. The
-/// action camera: a locked target, or the reticle's target if it is in the
-/// ability's reach, else straight ahead, where it may strike something on
-/// the way or nothing at all.
+/// action camera: Target Focus / locked target, or the reticle's soft target
+/// if it is in the ability's reach, else full 3D free-aim along `rig.forward()`.
 pub(crate) fn aim_for(g: &Game, ability: AbilityId) -> Aim {
     if g.rig.mode == Mode::Classic {
         return Aim::None;
@@ -2926,48 +3494,72 @@ pub(crate) fn aim_for(g: &Game, ability: AbilityId) -> Aim {
         let d: i64 = (0..3)
             .map(|i| ((me.position[i] - u.position[i]) as i64).pow(2))
             .sum();
-        u.alive() && d <= reach * reach
+        u.alive() && (reach <= 0 || d <= reach * reach)
     };
     match g.soft.current {
         Some(t) if g.soft.locked => Aim::Target(t),
         Some(t) if in_reach(t) => Aim::Target(t),
-        _ => {
-            let (s, c) = g.rig.yaw.sin_cos();
-            Aim::Facing([s, c, 0.0])
-        }
+        _ => Aim::Facing(g.rig.forward()),
     }
 }
 
 pub(crate) fn candidates(w: &World) -> Vec<Candidate> {
+    let eye = w.unit(PLAYER).map(|me| {
+        [
+            me.position[0],
+            me.position[1],
+            me.position[2].saturating_add(150),
+        ]
+    });
     w.units
         .iter()
         .filter(|u| u.alive())
-        .map(|u| Candidate {
-            id: u.id,
-            // The chest, not the feet: what the reticle is aimed at.
-            position: [
-                u.position[0] as f32,
-                u.position[1] as f32,
-                u.position[2] as f32 + 100.0,
-            ],
-            hostile: u.hostile,
-            visible: true,
+        .map(|u| {
+            let chest = [
+                u.position[0],
+                u.position[1],
+                u.position[2].saturating_add(100),
+            ];
+            let visible = match (eye, w.sight.as_ref()) {
+                (Some(from), Some(sight)) if u.id != PLAYER => {
+                    use sim::Sight as _;
+                    !sight.blocked(from, chest)
+                }
+                _ => true,
+            };
+            Candidate {
+                id: u.id,
+                // The chest, not the feet: what the reticle is aimed at.
+                position: [chest[0] as f32, chest[1] as f32, chest[2] as f32],
+                hostile: u.hostile,
+                visible,
+            }
         })
         .collect()
 }
 
-/// The action camera's reticle picks the target, every frame.
+/// The action camera's reticle picks the target, every frame (2-stage capsule
+/// raycast + magnetism cone with sticky decay and Target Focus priority).
 pub(crate) fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
     let g = &mut *game;
     if g.rig.mode != Mode::Action {
         return;
     }
+    let tuned = viewer::tune::ActionMode::current();
+    g.soft.cone = tuned.magnetism_cone_rad;
+    g.soft.grace_ms = tuned.soft_target_grace_ms as u64;
+    g.soft.focus_cone = tuned.target_focus_cone_deg.to_radians();
+    g.soft.capsule_radius = (tuned.capsule_width * 0.5) * 100.0;
+    g.soft.capsule_height = tuned.capsule_height * 100.0;
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
     let (eye, _, _) = camera_view(&g.rig, feet, &walk.collision);
     let before = g.soft.current;
-    let now = g
-        .soft
-        .update(from_bevy(eye), g.rig.forward(), &candidates(&g.world));
+    let now = g.soft.update_at(
+        from_bevy(eye),
+        g.rig.forward(),
+        &candidates(&g.world),
+        g.world.now,
+    );
     if now != before {
         g.queued.push(Intent::SetTarget(now));
     }
@@ -3554,9 +4146,12 @@ pub(crate) fn step(
     ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
-    mut fx_cues: ResMut<viewer_bodies::fx::FxCues>,
-    mut fx_stops: ResMut<viewer_bodies::fx::FxStops>,
-    mut fx_look_stops: ResMut<viewer_bodies::fx::FxLookStops>,
+    (mut fx_cues, mut fx_stops, mut fx_look_stops, action_fx): (
+        ResMut<viewer_bodies::fx::FxCues>,
+        ResMut<viewer_bodies::fx::FxStops>,
+        ResMut<viewer_bodies::fx::FxLookStops>,
+        Option<ResMut<viewer_bodies::fx::ActionFxQueue>>,
+    ),
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     (locked, mut index): (Res<driven::PlayerLocked>, ResMut<QuestIndex>),
     #[cfg(feature = "flash_hud")]
@@ -3661,6 +4256,36 @@ pub(crate) fn step(
         g.queued.clear();
     }
     let basic = g.basic;
+    // Action Mode Light/Heavy Attack charge tick (holds > 250 ms enter Heavy Charge;
+    // reaching 1200 ms melee / 1400 ms ranged auto-fires Full Heavy Attack).
+    if g.world.rules.action
+        && g.rig.mode == Mode::Action
+        && !g.menu.gameplay.action_hold_repeat_light
+        && !defeated
+        && let Some(ev) = g.attack_charge.tick(now)
+    {
+        match ev {
+            play::attack::AttackEvent::HeavyChargeStart => {
+                intents.push((PLAYER, Intent::HeavyChargeStart));
+            }
+            play::attack::AttackEvent::FullHeavyAttack { charge_ms } => {
+                let attack_aim = aim_for(g, basic);
+                intents.push((
+                    PLAYER,
+                    Intent::HeavyAttack {
+                        ability: basic,
+                        aim: attack_aim,
+                        charge_ms,
+                        full: true,
+                    },
+                ));
+            }
+            play::attack::AttackEvent::HeavyChargeCancelled => {
+                intents.push((PLAYER, Intent::HeavyChargeCancel));
+            }
+            _ => {}
+        }
+    }
     // A button press this tick goes first; the held attack waits for the next GCD.
     let pressed_use = intents.iter().any(|(_, i)| matches!(i, Intent::Use { .. }));
     if g.repeat.is_held() && !pressed_use && !defeated {
@@ -4061,6 +4686,9 @@ pub(crate) fn step(
             || viewer_bodies::fx::ability_launches_projectile(a)
     });
     driven::asks_from_events_at(&shown_now, now, &mut asks);
+    if let Some(mut queue) = action_fx {
+        viewer_bodies::fx::push_action_fx_events(&shown_now, g.world.rules.action, &mut queue);
+    }
     for h in &mut held {
         let mut reactions = driven::Asks::default();
         driven::asks_from_events_at(&h.events, now, &mut reactions);
@@ -4071,13 +4699,22 @@ pub(crate) fn step(
         asks.0
             .push((PLAYER, driven::Ask::Holster, driven::Wait::Seconds(0.0)));
     }
+    // Prune expired or cancelled enemy telegraphs each tick.
+    g.action_telegraphs.retain(|t| {
+        t.until_ms > now && g.world.unit(t.by).is_some_and(|u| u.alive())
+    });
+    let action_tuned = viewer::tune::ActionMode::current();
     for e in &g.world.events {
         match *e {
             Event::CastBroken { by, ability } => {
                 fx_stops.0.push((by, Some(ability)));
+                g.action_telegraphs
+                    .retain(|t| !(t.by == by && t.ability == ability));
             }
             Event::Interrupted { who, ability, .. } => {
                 fx_stops.0.push((who, Some(ability)));
+                g.action_telegraphs
+                    .retain(|t| !(t.by == who && t.ability == ability));
                 if let Some(u) = g.world.unit(who) {
                     combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
                         swtor_world::combat_audio::SHIELD_ABSORB,
@@ -4085,6 +4722,139 @@ pub(crate) fn step(
                         0.55,
                     ));
                 }
+            }
+            Event::Blocked { on, perfect, .. } if g.world.rules.action => {
+                let pos = g
+                    .world
+                    .unit(on)
+                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                if perfect {
+                    crate::ui_sound::play_action_cue(
+                        crate::ui_sound::ActionSoundCue::PerfectBlockChime,
+                        pos,
+                        &mut combat_sounds,
+                    );
+                    if on == PLAYER {
+                        g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
+                        g.action_camera_shake = action_tuned.hitstop_camera_kick_deg;
+                        g.action_camera_shake_phase = 0.0;
+                    }
+                } else {
+                    crate::ui_sound::play_action_cue(
+                        crate::ui_sound::ActionSoundCue::BlockClash,
+                        pos,
+                        &mut combat_sounds,
+                    );
+                }
+            }
+            Event::Bashed {
+                by,
+                on,
+                interrupted,
+            } if g.world.rules.action => {
+                let pos = g
+                    .world
+                    .unit(on)
+                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                if interrupted {
+                    crate::ui_sound::play_action_cue(
+                        crate::ui_sound::ActionSoundCue::BashInterruptChime,
+                        pos,
+                        &mut combat_sounds,
+                    );
+                    if by == PLAYER {
+                        g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
+                        g.action_camera_shake = action_tuned.hitstop_camera_kick_deg;
+                        g.action_camera_shake_phase = 0.0;
+                    }
+                } else {
+                    crate::ui_sound::play_action_cue(
+                        crate::ui_sound::ActionSoundCue::BashHit,
+                        pos,
+                        &mut combat_sounds,
+                    );
+                }
+            }
+            Event::HeavyImpact {
+                by,
+                off_balance_exploit,
+                ..
+            } if g.world.rules.action && off_balance_exploit && by == PLAYER => {
+                g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
+                g.action_camera_shake = action_tuned.hitstop_camera_kick_deg;
+                g.action_camera_shake_phase = 0.0;
+            }
+            Event::Dodged { who, .. } if g.world.rules.action && who == PLAYER => {
+                let pos = g
+                    .world
+                    .unit(who)
+                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                crate::ui_sound::play_action_cue(
+                    crate::ui_sound::ActionSoundCue::RollDodgeWhoosh,
+                    pos,
+                    &mut combat_sounds,
+                );
+            }
+            Event::ActionStaminaLow { who } if g.world.rules.action && who == PLAYER => {
+                let pos = g
+                    .world
+                    .unit(who)
+                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                crate::ui_sound::play_action_cue(
+                    crate::ui_sound::ActionSoundCue::StaminaLowThud,
+                    pos,
+                    &mut combat_sounds,
+                );
+            }
+            Event::BrokeFree { who, .. } if g.world.rules.action && who == PLAYER => {
+                let pos = g
+                    .world
+                    .unit(who)
+                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                crate::ui_sound::play_action_cue(
+                    crate::ui_sound::ActionSoundCue::BreakFreeShatter,
+                    pos,
+                    &mut combat_sounds,
+                );
+            }
+            Event::Telegraph {
+                by,
+                ability,
+                kind,
+                center,
+                radius_cm,
+                until,
+            } if g.world.rules.action => {
+                let mapped_kind = match kind {
+                    sim::TelegraphKind::YellowSparks => viewer::ActionTelegraphKind::YellowSparks,
+                    sim::TelegraphKind::RedSparks => viewer::ActionTelegraphKind::RedSparks,
+                    sim::TelegraphKind::GroundArea => viewer::ActionTelegraphKind::GroundArea,
+                    sim::TelegraphKind::ConeArea => viewer::ActionTelegraphKind::ConeArea,
+                };
+                let yaw = g
+                    .world
+                    .unit(by)
+                    .and_then(|u| {
+                        let tgt = u.target.and_then(|t| g.world.unit(t))?;
+                        let to = |p: [i32; 3]| p.map(|v| v as f32);
+                        Some(targeting::face_yaw(to(u.position), to(tgt.position)))
+                    })
+                    .unwrap_or(0.0);
+                g.action_telegraphs
+                    .retain(|t| !(t.by == by && t.ability == ability));
+                g.action_telegraphs.push(viewer::ActionTelegraph {
+                    by,
+                    ability,
+                    kind: mapped_kind,
+                    center,
+                    radius_cm,
+                    started_ms: now,
+                    until_ms: until,
+                    yaw,
+                });
+            }
+            Event::Suspicious { of, .. } if of == PLAYER => {
+                g.action_suspicious_until = now.saturating_add(3_000);
             }
             Event::Resisted { on, .. } => {
                 if let Some(u) = g.world.unit(on) {
@@ -4442,17 +5212,58 @@ pub(crate) fn step(
             Event::Telegraph {
                 by,
                 ability,
+                kind,
                 center,
                 radius_cm,
                 until,
             } => format!(
-                "#{} telegraphs {} at [{}, {}] radius {} for {:.1} s",
+                "#{} telegraphs {:?} {} at [{}, {}] radius {} for {:.1} s",
                 by.0,
+                kind,
                 name_of(ability),
                 center[0],
                 center[1],
                 radius_cm,
                 until.saturating_sub(now) as f32 / 1000.0
+            ),
+            Event::Avoided { on, ability, .. } => {
+                format!("#{} DODGED {}", on.0, name_of(ability))
+            }
+            Event::GuardBroken { who, .. } => format!("#{} GUARD BROKEN", who.0),
+            Event::Dodged { who, .. } => format!("#{} roll dodged", who.0),
+            Event::Bashed {
+                by,
+                on,
+                interrupted,
+            } => format!(
+                "#{} BASHED #{}{}",
+                by.0,
+                on.0,
+                if interrupted { " (INTERRUPTED)" } else { "" }
+            ),
+            Event::BrokeFree { who, .. } => format!("#{} BROKE FREE", who.0),
+            Event::OffBalance { who, until, .. } => format!(
+                "#{} OFF-BALANCE for {:.1} s",
+                who.0,
+                until.saturating_sub(now) as f32 / 1000.0
+            ),
+            Event::ActionStaminaLow { who } => format!("#{} not enough resource", who.0),
+            Event::HeavyImpact {
+                by,
+                on,
+                full,
+                off_balance_exploit,
+                ..
+            } => format!(
+                "#{} {} heavy impact on #{}{}",
+                by.0,
+                if full { "full" } else { "medium" },
+                on.0,
+                if off_balance_exploit {
+                    " (OFF-BALANCE EXPLOIT)"
+                } else {
+                    ""
+                }
             ),
             Event::Slowed {
                 who,
@@ -5549,15 +6360,51 @@ pub(crate) fn sync(
     >,
 ) {
     let g = &mut *game;
+    let dt = time.delta_secs();
+    g.action_reticle_pulse = (g.action_reticle_pulse - dt * 5.0).max(0.0);
+    g.action_hitstop_secs = (g.action_hitstop_secs - dt).max(0.0);
+    if g.action_camera_shake > 0.001 {
+        g.action_camera_shake *= (-dt * 18.0).exp();
+        g.action_camera_shake_phase += dt * 42.0;
+    } else {
+        g.action_camera_shake = 0.0;
+    }
     let moving = g.movement != (0.0, 0.0);
+    let in_combat = g.world.in_combat(PLAYER);
+    if in_combat {
+        g.action_weapon_drawn = true;
+    }
+    let blocking = g.world.unit(PLAYER).is_some_and(|u| u.blocking);
     if g.talk.is_none() && !g.steered && !g.creating {
-        if g.rig.character_follows(moving) && g.rig.mode == Mode::Action {
-            g.facing = g.rig.yaw;
+        if g.rig.mode == Mode::Action {
+            let follows = g.rig.character_follows_ex(
+                moving,
+                in_combat,
+                g.action_weapon_drawn,
+                blocking,
+                g.menu.gameplay.action_free_orbit_ooc,
+            );
+            if let Some(target_yaw) = g.action_soft_aim_yaw {
+                // Smooth soft-aim assist toward target without jerking camera yaw.
+                use std::f32::consts::{PI, TAU};
+                let delta = (target_yaw - g.facing + PI).rem_euclid(TAU) - PI;
+                let step = (14.0 * dt).min(delta.abs());
+                if delta.abs() <= 0.03 {
+                    g.facing = target_yaw;
+                    g.action_soft_aim_yaw = None;
+                } else {
+                    g.facing = (g.facing + delta.signum() * step).rem_euclid(TAU);
+                }
+            } else if follows {
+                g.facing = g.rig.yaw;
+            } else if moving {
+                g.facing = g.movement.0.atan2(g.movement.1);
+            }
         } else if moving {
             g.facing = g.movement.0.atan2(g.movement.1);
         }
     }
-    update_body_yaw(g, time.delta_secs());
+    update_body_yaw(g, dt);
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
     // A conversation films itself from its cutscene director's camera shot
     // (or the older stage fallback when no director shot exists), and the
@@ -5701,8 +6548,28 @@ pub(crate) fn sync(
         }
         fov = shot_fov;
     } else if let Ok(mut c) = camera.single_mut() {
-        *c = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        let mut cam_tf = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        if g.action_camera_shake > 0.005 {
+            let kick_rad = (g.action_camera_shake * g.action_camera_shake_phase.sin()).to_radians();
+            cam_tf.rotation *= Quat::from_euler(EulerRot::YXZ, 0.0, kick_rad, kick_rad * 0.45);
+        }
+        *c = cam_tf;
         fov = crate::charselect::lens();
+        if fov <= 1.0 && g.rig.mode == Mode::Action && g.world.rules.action {
+            let action_tuned = viewer::tune::ActionMode::current();
+            g.action_fov_kick.ease_secs = action_tuned.fov_ease_seconds;
+            let target_kick = if !g.menu.gameplay.action_dynamic_fov {
+                0.0
+            } else if g.world.unit(PLAYER).is_some_and(|u| u.dodge.is_some()) {
+                action_tuned.dodge_fov_offset
+            } else if g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting) {
+                action_tuned.sprint_fov_offset
+            } else {
+                0.0
+            };
+            g.action_fov_kick.update(target_kick, dt);
+            fov = g.action_fov_kick.current_fov(action_tuned.base_fov_degrees);
+        }
     }
     if let Ok(mut p) = projection.single_mut() {
         set_fov(&mut p, fov);

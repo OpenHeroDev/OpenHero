@@ -569,7 +569,20 @@ pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
     g.mapper.profiles = load_profiles(action, &mut log);
     g.log.extend(log);
     g.queued.push(Intent::Block(false));
+    g.queued.push(Intent::Sprint(false));
+    g.queued.push(Intent::HeavyChargeCancel);
     g.repeat.release();
+    g.attack_charge.cancel();
+    g.action_ground_held = None;
+    g.action_camera_shake = 0.0;
+    g.action_fov_kick.offset_deg = 0.0;
+    g.action_soft_aim_yaw = None;
+    g.action_reticle_pulse = 0.0;
+    if !action {
+        g.soft.focus = None;
+        g.soft.locked = false;
+        g.action_telegraphs.clear();
+    }
     if (g.rig.mode == Mode::Action) != action {
         g.rig.toggle();
     }
@@ -626,10 +639,13 @@ pub(crate) fn new_game(scripted: bool) -> Game {
             }
             r
         },
-        // The sim measures in centimetres: a 30 m reach.
-        soft: Soft {
-            range: 3_000.0,
-            ..Soft::default()
+        // The sim measures in centimetres: a 30 m reach, 0.8 m width (40 cm radius), 1.9 m height.
+        soft: {
+            let mut s = Soft::default();
+            s.range = 3_000.0;
+            s.capsule_radius = 40.0;
+            s.capsule_height = 190.0;
+            s
         },
         repeat: Repeater::default(),
         queue: Queue::default(),
@@ -720,5 +736,19 @@ pub(crate) fn new_game(scripted: bool) -> Game {
             hud_scale: load_hud_scale(),
             ..Menu::default()
         },
+        attack_charge: play::attack::AttackCharge::default(),
+        action_bars: play::bar::ActionBars::default(),
+        action_bar_pool: Vec::new(),
+        action_fov_kick: play::camera::FovKick::default(),
+        action_camera_shake: 0.0,
+        action_camera_shake_phase: 0.0,
+        action_hitstop_secs: 0.0,
+        action_reticle_pulse: 0.0,
+        action_soft_aim_yaw: None,
+        action_weapon_drawn: false,
+        action_double_tap: viewer::DoubleTapDodge::default(),
+        action_ground_held: None,
+        action_telegraphs: Vec::new(),
+        action_suspicious_until: 0,
     }
 }
