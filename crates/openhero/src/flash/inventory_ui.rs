@@ -854,6 +854,13 @@ impl PlayerInventory {
             .flatten()
     }
 
+    /// Clears the seeded marker so the next sync re-reads `gear.txt` from disk.
+    pub(crate) fn clear_seed(&mut self) {
+        self.seeded_class = None;
+        self.seeded_with_catalog = false;
+        self.dirty = true;
+    }
+
     /// Fills the gear slots and the bag once per character: with the
     /// install, the character's saved gear or a new character's real
     /// starter items ([`resolve_seed`]); without one (tests), made-up gear

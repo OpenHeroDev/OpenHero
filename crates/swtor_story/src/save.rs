@@ -935,8 +935,11 @@ pub fn create_save_slot(
 
     for file_name in SLOT_CHAR_FILES {
         let src = src_dir.join(file_name);
+        let dst = dst_dir.join(file_name);
         if src.is_file() {
-            atomic_copy(&src, &dst_dir.join(file_name))?;
+            atomic_copy(&src, &dst)?;
+        } else if file_name != "character.txt" && dst.is_file() {
+            std::fs::remove_file(&dst)?;
         }
     }
     atomic_write_str(&slot_meta_path(settings_dir, char_id, &safe_id), &stored.to_text())?;
@@ -962,8 +965,11 @@ pub fn restore_save_slot(
 
     for file_name in SLOT_CHAR_FILES {
         let src = src_dir.join(file_name);
+        let dst = dst_dir.join(file_name);
         if src.is_file() {
-            atomic_copy(&src, &dst_dir.join(file_name))?;
+            atomic_copy(&src, &dst)?;
+        } else if file_name != "character.txt" && dst.is_file() {
+            std::fs::remove_file(&dst)?;
         }
     }
     Ok(meta)
@@ -1690,6 +1696,40 @@ mod tests {
         let listed_after = list_save_slots(&dir, "7");
         assert_eq!(listed_after.len(), 1);
         assert_eq!(listed_after[0].label, "Save 2 — Updated");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_save_slot_removes_newer_absent_files() {
+        let dir = temp_dir("restore_removes_stale");
+        let profile = SaveProfile::new("8", "jedi_knight", "Hero");
+        profile.save(&dir).expect("save initial profile");
+
+        let slot1 = SaveSlotMeta {
+            slot_id: "slot_early".into(),
+            label: "Early Save".into(),
+            saved_at: 1_700_000_000,
+            area_id: "tython".into(),
+            area_name: "Tython".into(),
+            pos: [0.0, 0.0, 0.0],
+            yaw: 0.0,
+            level: 1,
+            xp: 0,
+            credits: DEFAULT_CREDITS,
+        };
+        create_save_slot(&dir, "8", &slot1).expect("create early slot");
+
+        // Later progress creates quests.txt and gear.txt that were absent in slot_early.
+        save_quests_text(&dir, "8", "1001 2\n").expect("write later quests");
+        atomic_write_str(&gear_path(&dir, "8"), "equipped 1 itm.test\n").expect("write later gear");
+        assert!(quests_path(&dir, "8").is_file());
+        assert!(gear_path(&dir, "8").is_file());
+
+        restore_save_slot(&dir, "8", "slot_early").expect("restore early slot");
+        assert!(!quests_path(&dir, "8").exists());
+        assert!(!gear_path(&dir, "8").exists());
+        assert!(character_path(&dir, "8").is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

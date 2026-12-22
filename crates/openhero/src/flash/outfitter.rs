@@ -299,6 +299,11 @@ impl Default for Outfits {
 const FALLBACK_UNLOCKABLE: usize = 50;
 
 impl Outfits {
+    /// Clears the loaded marker so the next sync re-reads `gear.txt` and `outfits.txt`.
+    pub(crate) fn clear_loaded(&mut self) {
+        self.loaded_for = None;
+        self.hud_dirty = true;
+    }
     /// A new character's outfits: as many unlocked as the expansion list
     /// gives free (its leading zero prices), all empty.
     pub fn new(expansion_costs: Vec<i64>, stamp_costs: Vec<i64>) -> Self {

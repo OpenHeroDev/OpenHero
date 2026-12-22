@@ -558,6 +558,9 @@ fn save_current_to_slot(
     });
     profile.level = u32::from(game.player_level.max(1));
     profile.xp = game.player_xp;
+    let (light, dark) = game.world.quests.alignment();
+    profile.light_points = light;
+    profile.dark_points = dark;
     if let Some(t) = taxis {
         profile.credits = t.credits();
     }
@@ -580,7 +583,7 @@ fn save_current_to_slot(
                 .map(|u| viewer::to_bevy(u.position).to_array())
         })
         .unwrap_or([0.0, 0.0, 0.0]);
-    let yaw = 0.0f32;
+    let yaw = game.rig.yaw;
     let area_id = area.map_or_else(String::new, |a| a.id.clone());
     let area_name = area.map_or_else(|| "Area".to_string(), area_display_name);
 
@@ -626,9 +629,16 @@ fn load_slot_into_session(
         }
     }
 
-    if let Some(quests_txt) = load_quests_text(&dir, &cid) {
-        game.world.quests = sim::quests::Log::from_text(&quests_txt).0;
+    game.world.quests = match load_quests_text(&dir, &cid) {
+        Some(quests_txt) => sim::quests::Log::from_text(&quests_txt).0,
+        None => sim::quests::Log::default(),
+    };
+    if let Some(me) = game.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
+        me.hp = me.max_hp;
+        me.target = None;
     }
+    game.queued.clear();
+    game.defeat = None;
 
     if let Some(q) = qt {
         q.state = load_travel_state(&dir, &cid);
@@ -636,22 +646,19 @@ fn load_slot_into_session(
         q.last_sync_hash = 0;
     }
 
-    let same_area = area.is_some_and(|a| !meta.area_id.is_empty() && a.id == meta.area_id);
-    if same_area {
-        if let Some(w) = walk {
-            let placed = Vec3::from_array(meta.pos);
-            let settled = viewer::area_to_bevy(
-                w.collision.spawn_feet(&w.body, viewer::bevy_to_area(placed)),
-            );
-            w.motion = viewer::collision::Motion {
-                feet: viewer::bevy_to_area(settled),
-                ..Default::default()
-            };
-            if let Some(u) = game.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
-                u.position = viewer::from_bevy(settled).map(|v| v.round() as i32);
-            }
+    commands.queue(|world: &mut World| {
+        if let Some(mut inv) = world.get_resource_mut::<crate::flash::inventory_ui::PlayerInventory>() {
+            inv.clear_seed();
         }
-    } else if !meta.area_id.is_empty() {
+        if let Some(mut outfits) = world.get_resource_mut::<crate::flash::outfitter::Outfits>() {
+            outfits.clear_loaded();
+        }
+        if let Some(mut companion) = world.get_resource_mut::<crate::companions::ActiveCompanion>() {
+            companion.spec_id = None;
+        }
+    });
+
+    if !meta.area_id.is_empty() {
         let target_id = meta.area_id.clone();
         let target_name = meta.area_name.clone();
         let spawn = swtor_world::areas::TaxiPoint {
@@ -673,7 +680,20 @@ fn load_slot_into_session(
                 Some(target_name),
             );
         });
+    } else if let Some(w) = walk {
+        let placed = Vec3::from_array(meta.pos);
+        let settled = viewer::area_to_bevy(
+            w.collision.spawn_feet(&w.body, viewer::bevy_to_area(placed)),
+        );
+        w.motion = viewer::collision::Motion {
+            feet: viewer::bevy_to_area(settled),
+            ..Default::default()
+        };
+        if let Some(u) = game.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
+            u.position = viewer::from_bevy(settled).map(|v| v.round() as i32);
+        }
     }
+    let _ = area;
 
     Ok(meta)
 }
