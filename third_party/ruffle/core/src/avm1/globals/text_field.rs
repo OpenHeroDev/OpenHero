@@ -83,7 +83,7 @@ const LAZY_PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     // NOTE: `tabEnabled` is not a built-in property of TextField.
     "tabIndex" => property(tf_getter!(tab_index), tf_setter!(set_tab_index));
     "autoSize" => property(tf_getter!(auto_size), tf_setter!(set_auto_size));
-    "verticalAutoSize" => property(tf_getter!(auto_size), tf_setter!(set_vertical_auto_size));
+    "verticalAutoSize" => property(tf_getter!(vertical_auto_size), tf_setter!(set_vertical_auto_size));
     "text" => property(tf_getter!(text), tf_setter!(set_text));
     "type" => property(tf_getter!(get_type), tf_setter!(set_type));
     "htmlText" => property(tf_getter!(html_text), tf_setter!(set_html_text));
@@ -659,36 +659,20 @@ pub fn auto_size<'gc>(
     Ok(autosize.into())
 }
 
+pub fn vertical_auto_size<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    Ok(AvmString::new_utf8(activation.gc(), this.vertical_auto_size_str()).into())
+}
+
 pub fn set_vertical_auto_size<'gc>(
     this: EditText<'gc>,
     activation: &mut Activation<'_, 'gc>,
     value: Value<'gc>,
 ) -> Result<(), Error<'gc>> {
     let mode = value.coerce_to_string(activation)?;
-    if mode.eq_ignore_case(WStr::from_units(b"top"))
-        || mode.eq_ignore_case(WStr::from_units(b"center"))
-        || mode.eq_ignore_case(WStr::from_units(b"bottom"))
-    {
-        // Scaleform's verticalAutoSize expands height while preserving the
-        // authored width. Only enable autosize when horizontal autoSize is
-        // None so we do not override Left/Right alignment on wheel labels.
-        if this.autosize() == AutoSizeMode::None {
-            if !this.is_word_wrap() {
-                this.set_word_wrap(true, activation.context);
-            }
-            this.set_autosize(AutoSizeMode::Left, activation.context);
-        }
-        // The edge that stays put as the height changes: a nameplate's name
-        // (`bottom`) grows up from the health bar under it.
-        let anchor = if mode.eq_ignore_case(WStr::from_units(b"bottom")) {
-            2
-        } else if mode.eq_ignore_case(WStr::from_units(b"center")) {
-            1
-        } else {
-            0
-        };
-        this.set_vertical_anchor(anchor, activation.context);
-    }
+    this.set_vertical_auto_size_str(&mode, activation.context);
     Ok(())
 }
 
@@ -971,12 +955,7 @@ fn vertical_align<'gc>(
     this: EditText<'gc>,
     activation: &mut Activation<'_, 'gc>,
 ) -> Result<Value<'gc>, Error<'gc>> {
-    let name = match this.vertical_align() {
-        1 => "center",
-        2 => "bottom",
-        _ => "top",
-    };
-    Ok(AvmString::new_utf8(activation.gc(), name).into())
+    Ok(AvmString::new_utf8(activation.gc(), this.vertical_align_str()).into())
 }
 
 fn set_vertical_align<'gc>(
@@ -985,14 +964,7 @@ fn set_vertical_align<'gc>(
     value: Value<'gc>,
 ) -> Result<(), Error<'gc>> {
     let mode = value.coerce_to_string(activation)?;
-    let align = if mode.eq_ignore_case(WStr::from_units(b"center")) {
-        1
-    } else if mode.eq_ignore_case(WStr::from_units(b"bottom")) {
-        2
-    } else {
-        0
-    };
-    this.set_vertical_align(align);
+    this.set_vertical_align_str(&mode);
     Ok(())
 }
 

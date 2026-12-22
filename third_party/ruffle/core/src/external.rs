@@ -429,6 +429,8 @@ pub struct ExternalInterface<'gc> {
     /// Per-movie creation timestamp used by `_root.getTimerExt`.
     #[collect(require_static)]
     movie_start: std::time::Instant,
+    /// O(1) lookup table for custom menu widgets: `menu_id -> (widget_id -> Avm1Object)`.
+    custom_menu_widgets: BTreeMap<String, BTreeMap<String, Avm1Object<'gc>>>,
 }
 
 impl<'gc> ExternalInterface<'gc> {
@@ -444,6 +446,7 @@ impl<'gc> ExternalInterface<'gc> {
             text_translator: None,
             image_provider: None,
             movie_start: std::time::Instant::now(),
+            custom_menu_widgets: BTreeMap::new(),
         }
     }
 
@@ -484,6 +487,74 @@ impl<'gc> ExternalInterface<'gc> {
             list.retain(|e| e.is_alive());
             !list.is_empty()
         });
+    }
+
+    /// Dispose and prune any `img://rtt_*` `BitmapData` instances owned by `root_clip`
+    /// or any of its descendants.
+    pub fn dispose_rtt_bitmaps_for_clip(
+        &mut self,
+        mc: &gc_arena::Mutation<'gc>,
+        root_clip: crate::display_object::DisplayObject<'gc>,
+    ) {
+        fn is_descendant_or_self<'gc>(
+            dobj: crate::display_object::DisplayObject<'gc>,
+            ancestor: crate::display_object::DisplayObject<'gc>,
+        ) -> bool {
+            let mut cur = Some(dobj);
+            while let Some(node) = cur {
+                if crate::display_object::DisplayObject::ptr_eq(node, ancestor) {
+                    return true;
+                }
+                cur = node.parent();
+            }
+            false
+        }
+
+        self.rtt_bitmaps.retain(|_, list| {
+            list.retain(|e| {
+                if let Some(owner) = e.owner
+                    && is_descendant_or_self(owner, root_clip)
+                {
+                    e.bitmap.dispose(mc);
+                    return false;
+                }
+                e.is_alive()
+            });
+            !list.is_empty()
+        });
+    }
+
+    pub fn register_custom_menu_widget(
+        &mut self,
+        menu_id: &str,
+        widget_id: &str,
+        obj: Avm1Object<'gc>,
+    ) {
+        self.custom_menu_widgets
+            .entry(menu_id.to_string())
+            .or_default()
+            .insert(widget_id.to_string(), obj);
+    }
+
+    pub fn get_custom_menu_widget(
+        &self,
+        menu_id: &str,
+        widget_id: &str,
+    ) -> Option<Avm1Object<'gc>> {
+        self.custom_menu_widgets
+            .get(menu_id)
+            .and_then(|m| m.get(widget_id).copied())
+    }
+
+    pub fn custom_menu_widgets_for(&self, menu_id: &str) -> Vec<Avm1Object<'gc>> {
+        self.custom_menu_widgets
+            .get(menu_id)
+            .map(|m| m.values().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn remove_custom_menu_widgets(&mut self, menu_id: &str) {
+        self.custom_menu_widgets.remove(menu_id);
     }
 
     /// The lookup key of an `img://rtt_*` address: lower case, without its
@@ -4125,50 +4196,86 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
     walk(root, &mut activation, custom_win_key);
 }
 
-fn call_openhero_save_menu<'gc>(
+fn call_openhero_game_options_button<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
-    mode: &str,
+    id: &str,
 ) -> Avm1Value<'gc> {
     if let Some(ext) = avm1_object_at_path(activation, "flash.external.ExternalInterface") {
         let call_k = AvmString::new_utf8(activation.gc(), "call");
-        let cmd_k = AvmString::new_utf8(activation.gc(), "cmdOpenHeroSaveMenu");
-        let mode_k = AvmString::new_utf8(activation.gc(), mode);
-        let _ = ext.call_method(
-            call_k,
-            &[Avm1Value::String(cmd_k), Avm1Value::String(mode_k)],
-            activation,
-            crate::avm1::ExecutionReason::Special,
-        );
+        if id == "save" || id == "load" {
+            let cmd_k = AvmString::new_utf8(activation.gc(), "cmdOpenHeroSaveMenu");
+            let mode_k = AvmString::new_utf8(activation.gc(), id);
+            let _ = ext.call_method(
+                call_k,
+                &[Avm1Value::String(cmd_k), Avm1Value::String(mode_k)],
+                activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+        } else {
+            let cmd_k = AvmString::new_utf8(activation.gc(), "cmdOpenHeroCustomEvent");
+            let menu_k = AvmString::new_utf8(activation.gc(), "game_options");
+            let widget_k = AvmString::new_utf8(activation.gc(), id);
+            let kind_k = AvmString::new_utf8(activation.gc(), "click");
+            let _ = ext.call_method(
+                call_k,
+                &[
+                    Avm1Value::String(cmd_k),
+                    Avm1Value::String(menu_k),
+                    Avm1Value::String(widget_k),
+                    Avm1Value::String(kind_k),
+                    Avm1Value::Null,
+                ],
+                activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+        }
     }
     Avm1Value::Undefined
 }
 
-fn game_options_save_on_release<'gc>(
+fn game_options_button_on_release<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
-    _this: Avm1Object<'gc>,
+    this: Avm1Object<'gc>,
     _args: &[Avm1Value<'gc>],
 ) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
-    Ok(call_openhero_save_menu(activation, "save"))
+    let id_k = AvmString::new_utf8(activation.gc(), "__ohBtnId");
+    let id = this
+        .get(id_k, activation)
+        .ok()
+        .and_then(|v| v.coerce_to_string(activation).ok())
+        .map(|s| s.to_utf8_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(call_openhero_game_options_button(activation, &id))
 }
 
-fn game_options_load_on_release<'gc>(
-    activation: &mut Avm1Activation<'_, 'gc>,
-    _this: Avm1Object<'gc>,
-    _args: &[Avm1Value<'gc>],
-) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
-    Ok(call_openhero_save_menu(activation, "load"))
-}
-
-/// Injects `SAVE GAME` and `LOAD GAME` buttons directly into SWTOR's Escape
-/// (`GameOptions`) menu above `CANCEL` and expands the window background and
-/// layout to fit.
+/// Injects `SAVE GAME` and `LOAD GAME` buttons into SWTOR's Escape (`GameOptions`) menu.
+/// Kept as a thin wrapper around [`inject_game_options_buttons`] for backward compatibility.
 pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool {
+    inject_game_options_buttons(
+        context,
+        &[
+            ("save".to_string(), "SAVE GAME".to_string()),
+            ("load".to_string(), "LOAD GAME".to_string()),
+        ],
+    )
+}
+
+/// Injects a dynamic list of `(id, label)` buttons into SWTOR's Escape
+/// (`GameOptions`) menu above `CANCEL` and expands the window background and
+/// layout to fit (`FA-33` / `AV-01`).
+pub fn inject_game_options_buttons(
+    context: &mut UpdateContext<'_>,
+    buttons: &[(String, String)],
+) -> bool {
+    if buttons.is_empty() {
+        return false;
+    }
     let Some(base_clip) = context.stage.root_clip() else {
         return false;
     };
     let mut activation = Avm1Activation::from_nothing(
         context,
-        Avm1ActivationIdentifier::root("[InjectGameOptionsSave]"),
+        Avm1ActivationIdentifier::root("[InjectGameOptionsButtons]"),
         base_clip,
     );
     let Some(go_cls) =
@@ -4201,10 +4308,17 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
     let Some(mc) = mc_val.coerce_to_object(&mut activation).ok().flatten() else {
         return false;
     };
-    let injected_k = AvmString::new_utf8(activation.gc(), "__openhero_save_injected");
+    let injected_k = AvmString::new_utf8(activation.gc(), "__openhero_btns_sig");
+    let sig: String = buttons
+        .iter()
+        .map(|(id, label)| format!("{id}:{label}"))
+        .collect::<Vec<_>>()
+        .join("|");
     let already_injected = mc
         .get(injected_k, &mut activation)
-        .is_ok_and(|v| v.as_bool(activation.swf_version()));
+        .ok()
+        .and_then(|v| v.coerce_to_string(&mut activation).ok())
+        .is_some_and(|s| s.to_utf8_lossy() == sig);
 
     let Ok(cancel_mc_val) = mc.get(
         AvmString::new_utf8(activation.gc(), "mc_cancelBtn"),
@@ -4228,10 +4342,30 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
         return false;
     };
 
+    let orig_cancel_y_k = AvmString::new_utf8(activation.gc(), "__openhero_orig_cancel_y");
+    let base_cancel_y = match mc
+        .get(orig_cancel_y_k, &mut activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+        .filter(|n| n.is_finite())
+    {
+        Some(y) => y,
+        None => {
+            let _ = mc.set(
+                orig_cancel_y_k,
+                Avm1Value::Number(cancel_y),
+                &mut activation,
+            );
+            cancel_y
+        }
+    };
+
     if already_injected {
-        let load_y = mc
+        let last_id = &buttons[buttons.len() - 1].0;
+        let last_mc_name = format!("mc_oh_{last_id}Btn");
+        let last_y = mc
             .get(
-                AvmString::new_utf8(activation.gc(), "mc_loadGameBtn"),
+                AvmString::new_utf8(activation.gc(), &last_mc_name),
                 &mut activation,
             )
             .ok()
@@ -4242,8 +4376,69 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
             })
             .and_then(|v| v.coerce_to_f64(&mut activation).ok())
             .filter(|n| n.is_finite());
-        if load_y.is_some_and(|ly| cancel_y > ly) {
+        if last_y.is_some_and(|ly| cancel_y > ly) {
             return false;
+        }
+    }
+
+    // Remove/hide any previously injected `mc_oh_*Btn` clips that are no longer
+    // in `buttons`.
+    let prev_ids_k = AvmString::new_utf8(activation.gc(), "__openhero_btn_ids");
+    let prev_ids_str = mc
+        .get(prev_ids_k, &mut activation)
+        .ok()
+        .and_then(|v| v.coerce_to_string(&mut activation).ok())
+        .map(|s| s.to_utf8_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            mc.get(injected_k, &mut activation)
+                .ok()
+                .and_then(|v| v.coerce_to_string(&mut activation).ok())
+                .map(|s| {
+                    s.to_utf8_lossy()
+                        .split('|')
+                        .filter_map(|entry| entry.split_once(':').map(|(id, _)| id))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+        })
+        .unwrap_or_default();
+    if !prev_ids_str.is_empty() {
+        for old_id in prev_ids_str.split('|').filter(|s| !s.is_empty()) {
+            if buttons.iter().any(|(id, _)| id == old_id) {
+                continue;
+            }
+            let old_field = format!("m_oh_{old_id}Btn");
+            let old_field_k = AvmString::new_utf8(activation.gc(), &old_field);
+            if let Ok(old_btn_val) = go.get(old_field_k, &mut activation)
+                && let Ok(Some(old_btn)) = old_btn_val.coerce_to_object(&mut activation)
+            {
+                let _ = old_btn.call_method(
+                    AvmString::new_utf8(activation.gc(), "sleep"),
+                    &[],
+                    &mut activation,
+                    crate::avm1::ExecutionReason::Special,
+                );
+            }
+            let _ = go.delete(&mut activation, old_field_k);
+
+            let old_mc_name = format!("mc_oh_{old_id}Btn");
+            let old_mc_k = AvmString::new_utf8(activation.gc(), &old_mc_name);
+            if let Ok(old_mc_val) = mc.get(old_mc_k, &mut activation)
+                && let Some(old_mc) = old_mc_val.as_object(&mut activation)
+            {
+                let _ = old_mc.set(
+                    AvmString::new_utf8(activation.gc(), "_visible"),
+                    Avm1Value::Bool(false),
+                    &mut activation,
+                );
+                let _ = old_mc.call_method(
+                    AvmString::new_utf8(activation.gc(), "removeMovieClip"),
+                    &[],
+                    &mut activation,
+                    crate::avm1::ExecutionReason::Special,
+                );
+            }
         }
     }
 
@@ -4299,81 +4494,39 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
         .filter(|n| n.is_finite())
         .unwrap_or(16.0);
 
-    let mut created_btns: Vec<Avm1Object<'_>> = Vec::with_capacity(2);
-    if already_injected {
-        for field_name in ["m_saveGameBtn", "m_loadGameBtn"] {
-            let Ok(btn_val) = go.get(
-                AvmString::new_utf8(activation.gc(), field_name),
-                &mut activation,
-            ) else {
-                return false;
-            };
-            let Some(btn) = btn_val.coerce_to_object(&mut activation).ok().flatten() else {
-                return false;
-            };
-            let _ = btn.call_method(
-                AvmString::new_utf8(activation.gc(), "awake"),
-                &[],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-            created_btns.push(btn);
-        }
-    } else {
-        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
-        let fn_proto = activation.resolve_prototype([fn_key]);
-        let save_fn = crate::avm1::FunctionObject::native(game_options_save_on_release).build(
-            activation.strings(),
-            fn_proto,
-            None,
-        );
-        let load_fn = crate::avm1::FunctionObject::native(game_options_load_on_release).build(
-            activation.strings(),
-            fn_proto,
-            None,
-        );
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    let release_fn = crate::avm1::FunctionObject::native(game_options_button_on_release).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
 
-        for (mc_name, field_name, label, handler_fn) in [
-            ("mc_saveGameBtn", "m_saveGameBtn", "SAVE GAME", save_fn),
-            ("mc_loadGameBtn", "m_loadGameBtn", "LOAD GAME", load_fn),
-        ] {
-            let depth = mc
-                .call_method(
-                    AvmString::new_utf8(activation.gc(), "getNextHighestDepth"),
-                    &[],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                )
-                .unwrap_or(Avm1Value::Number(100.0));
-            let dup_name = AvmString::new_utf8(activation.gc(), mc_name);
-            let dup_val = cancel_mc
-                .call_method(
-                    AvmString::new_utf8(activation.gc(), "duplicateMovieClip"),
-                    &[Avm1Value::String(dup_name), depth],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                )
-                .ok()
-                .filter(|v| v.as_object(&mut activation).is_some())
-                .or_else(|| mc.get(dup_name, &mut activation).ok());
-            let Some(dup_val) = dup_val.filter(|v| v.as_object(&mut activation).is_some()) else {
-                return false;
-            };
-
-            let Ok(btn_val) = btn_cls.construct(&mut activation, &[]) else {
-                return false;
-            };
-            let Some(btn) = btn_val.coerce_to_object(&mut activation).ok().flatten() else {
-                return false;
-            };
-            let _ = btn.set(
-                AvmString::new_utf8(activation.gc(), "m_context"),
-                go_val,
+    let mut created_btns: Vec<Avm1Object<'_>> = Vec::with_capacity(buttons.len() + 1);
+    for (id, label) in buttons {
+        let mc_name = format!("mc_oh_{id}Btn");
+        let field_name = format!("m_oh_{id}Btn");
+        let existing_btn = go
+            .get(
+                AvmString::new_utf8(activation.gc(), &field_name),
                 &mut activation,
-            );
-            let _ = btn.set(
-                AvmString::new_utf8(activation.gc(), "onRelease"),
-                Avm1Value::Object(handler_fn),
+            )
+            .ok()
+            .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten());
+        let existing_mc = mc
+            .get(
+                AvmString::new_utf8(activation.gc(), &mc_name),
+                &mut activation,
+            )
+            .ok()
+            .and_then(|v| v.as_object(&mut activation));
+
+        if let Some(btn) = existing_btn
+            && let Some(btn_mc) = existing_mc
+        {
+            let _ = btn_mc.set(
+                AvmString::new_utf8(activation.gc(), "_visible"),
+                Avm1Value::Bool(true),
                 &mut activation,
             );
             let _ = btn.call_method(
@@ -4386,42 +4539,105 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
                 crate::avm1::ExecutionReason::Special,
             );
             let _ = btn.call_method(
-                AvmString::new_utf8(activation.gc(), "setStyle"),
-                &[style_blue],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-            let _ = btn.call_method(
-                AvmString::new_utf8(activation.gc(), "setMinimumWidth"),
-                &[Avm1Value::Number(btn_width)],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-            let _ = btn.call_method(
-                AvmString::new_utf8(activation.gc(), "initializeUsingMovieClip"),
-                &[dup_val, Avm1Value::Bool(true)],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-            let _ = btn.call_method(
                 AvmString::new_utf8(activation.gc(), "awake"),
                 &[],
                 &mut activation,
                 crate::avm1::ExecutionReason::Special,
             );
-            let _ = go.set(
-                AvmString::new_utf8(activation.gc(), field_name),
-                btn_val,
-                &mut activation,
-            );
             created_btns.push(btn);
+            continue;
         }
+
+        let depth = mc
+            .call_method(
+                AvmString::new_utf8(activation.gc(), "getNextHighestDepth"),
+                &[],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            )
+            .unwrap_or(Avm1Value::Number(100.0));
+        let dup_name = AvmString::new_utf8(activation.gc(), &mc_name);
+        let dup_val = cancel_mc
+            .call_method(
+                AvmString::new_utf8(activation.gc(), "duplicateMovieClip"),
+                &[Avm1Value::String(dup_name), depth],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            )
+            .ok()
+            .filter(|v| v.as_object(&mut activation).is_some())
+            .or_else(|| mc.get(dup_name, &mut activation).ok());
+        let Some(dup_val) = dup_val.filter(|v| v.as_object(&mut activation).is_some()) else {
+            return false;
+        };
+
+        let Ok(btn_val) = btn_cls.construct(&mut activation, &[]) else {
+            return false;
+        };
+        let Some(btn) = btn_val.coerce_to_object(&mut activation).ok().flatten() else {
+            return false;
+        };
+        let _ = btn.set(
+            AvmString::new_utf8(activation.gc(), "m_context"),
+            go_val,
+            &mut activation,
+        );
+        let _ = btn.set(
+            AvmString::new_utf8(activation.gc(), "__ohBtnId"),
+            Avm1Value::String(AvmString::new_utf8(activation.gc(), id)),
+            &mut activation,
+        );
+        let _ = btn.set(
+            AvmString::new_utf8(activation.gc(), "onRelease"),
+            Avm1Value::Object(release_fn),
+            &mut activation,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setText"),
+            &[Avm1Value::String(AvmString::new_utf8(
+                activation.gc(),
+                label,
+            ))],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setStyle"),
+            &[style_blue],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setMinimumWidth"),
+            &[Avm1Value::Number(btn_width)],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "initializeUsingMovieClip"),
+            &[dup_val, Avm1Value::Bool(true)],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "awake"),
+            &[],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = go.set(
+            AvmString::new_utf8(activation.gc(), &field_name),
+            btn_val,
+            &mut activation,
+        );
+        created_btns.push(btn);
     }
+    created_btns.push(cancel_btn);
 
     let r2 = btn_width + side_buffer;
     let r4 = (r2 - btn_width) * 0.5;
-    let mut y = cancel_y;
-    for btn in [created_btns[0], created_btns[1], cancel_btn] {
+    let mut y = base_cancel_y;
+    for btn in created_btns {
         let _ = btn.call_method(
             AvmString::new_utf8(activation.gc(), "setXPosition"),
             &[Avm1Value::Number(r4)],
@@ -4488,6 +4704,20 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
         );
     }
 
-    let _ = mc.set(injected_k, Avm1Value::Bool(true), &mut activation);
+    let _ = mc.set(
+        injected_k,
+        Avm1Value::String(AvmString::new_utf8(activation.gc(), &sig)),
+        &mut activation,
+    );
+    let ids_str: String = buttons
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect::<Vec<_>>()
+        .join("|");
+    let _ = mc.set(
+        prev_ids_k,
+        Avm1Value::String(AvmString::new_utf8(activation.gc(), &ids_str)),
+        &mut activation,
+    );
     true
 }

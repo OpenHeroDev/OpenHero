@@ -780,6 +780,63 @@ impl Player {
         })
     }
 
+    /// Creates `_root.openheroMenuHost` if absent and loads `manifest_url` via
+    /// `MovieClipLoader.loadClip`, returning `true` once loaded and ready.
+    pub fn ensure_custom_menu_host(&mut self, manifest_url: &str) -> bool {
+        self.mutate_with_update_context(|context| {
+            crate::custom_menu::ensure_custom_menu_host(context, manifest_url)
+        })
+    }
+
+    /// Mounts a custom menu from a `Value::Object` `MenuSpec` and returns its
+    /// stage bounds `[x0, y0, x1, y1]`.
+    pub fn mount_custom_menu(
+        &mut self,
+        spec: crate::external::Value,
+    ) -> Result<[f32; 4], String> {
+        self.mutate_with_update_context(|context| {
+            crate::custom_menu::mount_custom_menu(context, spec)
+        })
+    }
+
+    /// Applies `MenuPatch` items (`Value::List`) to a mounted custom menu in O(1).
+    pub fn patch_custom_menu(
+        &mut self,
+        menu_id: &str,
+        patches: crate::external::Value,
+    ) -> usize {
+        self.mutate_with_update_context(|context| {
+            crate::custom_menu::patch_custom_menu(context, menu_id, patches)
+        })
+    }
+
+    /// Shows or hides a mounted custom menu, clearing `onEnterFrame` handlers when
+    /// hidden, and returning stage bounds when visible.
+    pub fn set_custom_menu_visible(
+        &mut self,
+        menu_id: &str,
+        visible: bool,
+    ) -> Option<[f32; 4]> {
+        self.mutate_with_update_context(|context| {
+            crate::custom_menu::set_custom_menu_visible(context, menu_id, visible)
+        })
+    }
+
+    /// Unmounts a custom menu, disposing `img://rtt_*` bitmaps, removing from
+    /// `DepthManager`, calling `removeMovieClip()`, and clearing lookup entries.
+    pub fn unmount_custom_menu(&mut self, menu_id: &str) -> bool {
+        self.mutate_with_update_context(|context| {
+            crate::custom_menu::unmount_custom_menu(context, menu_id)
+        })
+    }
+
+    /// Injects dynamic `(id, label)` buttons into SWTOR's Escape (`GameOptions`) menu.
+    pub fn inject_game_options_buttons(&mut self, buttons: &[(String, String)]) -> bool {
+        self.mutate_with_update_context(|context| {
+            crate::external::inject_game_options_buttons(context, buttons)
+        })
+    }
+
     pub fn mouse_in_stage(&self) -> bool {
         self.mouse_in_stage
     }

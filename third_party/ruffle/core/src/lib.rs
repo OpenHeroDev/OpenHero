@@ -21,6 +21,7 @@ pub mod bitmap;
 mod character;
 pub mod context;
 pub mod context_menu;
+pub mod custom_menu;
 mod drawing;
 mod ecma_conversions;
 pub mod events;
