@@ -1033,12 +1033,20 @@ impl World {
         }) {
             return;
         }
-        // Talents lengthen what an ability leaves (`STAT_eff_time_duration`).
-        let duration = if def.permanent() {
+        // Talents lengthen what an ability leaves (`STAT_eff_time_duration`),
+        // and alacrity shortens periodic ticking auras (DoTs and HoTs) unless
+        // `effIgnoreAlacrity` freezes their base duration and tick interval.
+        let base_duration = if def.permanent() {
             def.duration
         } else {
             (def.duration as i64 + i64::from(self.meta(by, def.from, MetaStat::Duration))).max(0)
                 as Ms
+        };
+        let duration = if def.permanent() || base_duration == 0 || def.tick.is_none() || def.ignore_alacrity {
+            base_duration
+        } else {
+            let pace = self.effective_pace(by);
+            swtor_prep::combat::paced(base_duration, pace).max(crate::TICK)
         };
         let ends = if def.permanent() {
             PERMANENT
@@ -1076,6 +1084,7 @@ impl World {
             }
         }
         let initial_charges = def.charges.map_or(0, |(initial, _)| initial);
+        let cap = def.max_stacks.max(1);
         let total_before = self.aura_stack_total(def, on, by, now);
         let existing = self.auras.iter().position(|a| {
             a.def.id == def.id
@@ -1083,10 +1092,50 @@ impl World {
                 && a.ends > now
                 && (!def.stacking.by_caster || a.source == by)
         });
+        if existing.is_none() && total_before >= cap {
+            if def.stacking.multi_target {
+                let st = &def.stacking;
+                let oldest = self
+                    .auras
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.ends > now)
+                    .filter(|(_, a)| {
+                        if st.by_tag && !st.tags.is_empty() {
+                            a.def.tags.iter().any(|t| st.tags.contains(t))
+                        } else {
+                            a.def.id == def.id
+                        }
+                    })
+                    .filter(|(_, a)| !st.by_caster || a.source == by)
+                    .min_by_key(|(_, a)| (a.started, a.ends))
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = oldest {
+                    if self.auras[idx].stacks > 1 {
+                        self.auras[idx].stacks -= 1;
+                    } else {
+                        self.auras[idx].ends = now;
+                        self.auras[idx].cut = true;
+                        self.expire_auras(now);
+                    }
+                }
+            } else if def.stacking.by_tag && !def.stacking.tags.is_empty() {
+                for a in &mut self.auras {
+                    if a.target == on
+                        && a.ends > now
+                        && a.def.tags.iter().any(|t| def.stacking.tags.contains(t))
+                        && (!def.stacking.by_caster || a.source == by)
+                        && a.ends < ends
+                    {
+                        a.ends = ends;
+                    }
+                }
+                return;
+            }
+        }
         let stacks = match existing {
             Some(i) => {
                 let a = &mut self.auras[i];
-                let cap = def.max_stacks.max(1);
                 if total_before < cap {
                     a.stacks = (a.stacks + 1).min(cap);
                 }
@@ -1304,11 +1353,24 @@ impl World {
         let get = |stat: MetaStat| self.meta(by, def.from, stat);
         if let Some(t) = def.tick {
             let change = get(MetaStat::TickTime);
-            if change != 0 {
-                let a = out.get_or_insert_with(|| def.clone());
-                if let Some(tick) = a.tick.as_mut() {
-                    tick.every = (t.every as i64 + i64::from(change))
-                        .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64) as Ms;
+            let pace = if def.ignore_alacrity {
+                100
+            } else {
+                self.effective_pace(by)
+            };
+            if change != 0 || pace != 100 {
+                let base_every = (t.every as i64 + i64::from(change))
+                    .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64) as Ms;
+                let every = if pace != 100 {
+                    swtor_prep::combat::paced(base_every, pace).max(crate::TICK)
+                } else {
+                    base_every
+                };
+                if every != t.every {
+                    let a = out.get_or_insert_with(|| def.clone());
+                    if let Some(tick) = a.tick.as_mut() {
+                        tick.every = every;
+                    }
                 }
             }
         }

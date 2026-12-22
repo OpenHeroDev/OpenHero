@@ -186,6 +186,97 @@ fn aura_stack_by_caster_and_tag() {
 }
 
 #[test]
+fn aura_stack_by_tag_and_multi_target_caps_new_applications() {
+    let target = FOE;
+    let other = EntityId(3);
+    let third = EntityId(4);
+
+    // By tag with cap 2: a third distinct ability sharing the tag cannot push
+    // total stacks past 2.
+    let tag_aura = |name: &str| {
+        let mut a = AuraDef::new(ability(name), 10_000);
+        a.max_stacks = 2;
+        a.tags = vec![99];
+        a.stacking.by_tag = true;
+        a.stacking.tags = vec![99];
+        a
+    };
+    let mut w = world(vec![]);
+    w.apply_aura(ME, target, &tag_aura("t.tag_a"));
+    w.apply_aura(ME, target, &tag_aura("t.tag_b"));
+    w.apply_aura(ME, target, &tag_aura("t.tag_c"));
+    let total: u32 = w.auras_on(target).map(|a| a.stacks).sum();
+    assert_eq!(total, 2, "distinct tagged aura must not exceed by_tag cap");
+    assert!(
+        !w.auras_on(target).any(|a| a.def.id == ability("t.tag_c")),
+        "capped third tagged aura should not be added"
+    );
+
+    // Multi-target with cap 2: applying to a third target evicts the oldest
+    // target's instance so total stacks across all targets remain 2.
+    let mut multi = AuraDef::new(ability("t.multi_cap"), 10_000);
+    multi.max_stacks = 2;
+    multi.stacking.multi_target = true;
+    let mut w2 = world(vec![]);
+    w2.units.push(Unit::new(other, 100_000, [100, 0, 0], false));
+    w2.units.push(Unit::new(third, 100_000, [200, 0, 0], false));
+    w2.apply_aura(ME, target, &multi);
+    w2.now += 100;
+    w2.apply_aura(ME, other, &multi);
+    w2.now += 100;
+    w2.apply_aura(ME, third, &multi);
+    let active_targets: Vec<EntityId> = w2
+        .auras
+        .iter()
+        .filter(|a| a.def.id == ability("t.multi_cap") && a.ends > w2.now)
+        .map(|a| a.target)
+        .collect();
+    assert_eq!(active_targets.len(), 2, "multi_target cap holds at 2");
+    assert!(!active_targets.contains(&target), "oldest target evicted");
+    assert!(active_targets.contains(&other));
+    assert!(active_targets.contains(&third));
+}
+
+#[test]
+fn alacrity_scales_ticking_aura_unless_ignore_alacrity_is_set() {
+    let mut dot = AuraDef::new(ability("t.dot_paced"), 6_000);
+    dot.tick = Some(AuraTick {
+        every: 2_000,
+        amount: 1_000,
+        heal: false,
+        attack: Attack::Force,
+        damage_type: DamageType::Internal,
+        can_crit: false,
+        lifesteal: 0,
+        max_health_share: 0,
+    });
+
+    let mut frozen = dot.clone();
+    frozen.id = ability("t.dot_frozen");
+    frozen.from = frozen.id;
+    frozen.ignore_alacrity = true;
+
+    let mut w = world(vec![]);
+    w.unit_mut(ME).unwrap().pace = 125; // +25% alacrity -> 0.8x time
+    w.apply_aura(ME, FOE, &dot);
+    w.apply_aura(ME, FOE, &frozen);
+
+    let paced_aura = w
+        .auras_on(FOE)
+        .find(|a| a.def.id == ability("t.dot_paced"))
+        .expect("paced dot applied");
+    assert_eq!(paced_aura.ends - paced_aura.started, 4_800);
+    assert_eq!(paced_aura.def.tick.unwrap().every, 1_600);
+
+    let frozen_aura = w
+        .auras_on(FOE)
+        .find(|a| a.def.id == ability("t.dot_frozen"))
+        .expect("frozen dot applied");
+    assert_eq!(frozen_aura.ends - frozen_aura.started, 6_000);
+    assert_eq!(frozen_aura.def.tick.unwrap().every, 2_000);
+}
+
+#[test]
 fn cleanse_by_debuff_category() {
     let mut phys = AuraDef::new(ability("t.phys"), 10_000);
     phys.positive = false;
