@@ -84,11 +84,22 @@ pub(super) fn active_info(
     ]))
 }
 
-/// Populates `input::options` from the install's `ClassRoster` while
-/// keeping the existing loadout and discipline index order for saved settings.
-fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
+/// Normalizes an install discipline key to its options/loadout key
+/// (`dis.powertech.firebug` -> `pyrotech`).
+fn options_discipline_key<'a>(adv_key: &str, roster_key: &'a str) -> &'a str {
+    match (adv_key, roster_key) {
+        ("powertech", "firebug") => "pyrotech",
+        (_, other) => other,
+    }
+}
+
+/// Builds `input::options::RosterLoadout` entries from the install's
+/// `ClassRoster` while keeping saved loadout and discipline index order.
+fn build_options_roster(
+    roster: &swtor_world::classes::ClassRoster,
+) -> Vec<input::options::RosterLoadout> {
     if roster.base_classes.is_empty() || roster.advanced_classes.is_empty() {
-        return;
+        return Vec::new();
     }
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     let mut entries = Vec::new();
@@ -129,13 +140,15 @@ fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
                 .filter(|d| d.fqn.starts_with(&prefix))
                 .collect();
             list.sort_by_key(|d| {
+                let d_key = options_discipline_key(adv_key, &d.key);
                 fallback_dis
                     .iter()
-                    .position(|o| o.advanced == adv_key && o.key == d.key)
+                    .position(|o| o.advanced == adv_key && o.key == d_key)
                     .unwrap_or(usize::MAX)
             });
             for d in list {
-                let d_name = if adv_key == "shadow" && d.key == "combat" && d.display_name == "Combat" {
+                let d_key = options_discipline_key(adv_key, &d.key);
+                let d_name = if adv_key == "shadow" && d_key == "combat" && d.display_name == "Combat" {
                     "Kinetic Combat"
                 } else {
                     d.display_name.as_str()
@@ -143,7 +156,7 @@ fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
                 disciplines.push(input::options::Discipline {
                     advanced: leak(adv_key.to_string()),
                     advanced_name: adv_name,
-                    key: leak(d.key.clone()),
+                    key: leak(d_key.to_string()),
                     name: leak(d_name.to_string()),
                 });
             }
@@ -164,7 +177,16 @@ fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
         let opt_key = swtor_world::classes::ClassRoster::options_story_key(&b.key);
         push_base(opt_key, &b.display_name);
     }
-    input::options::set_roster(entries);
+    entries
+}
+
+/// Populates `input::options` from the install's `ClassRoster` while
+/// keeping the existing loadout and discipline index order for saved settings.
+fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
+    let entries = build_options_roster(roster);
+    if !entries.is_empty() {
+        input::options::set_roster(entries);
+    }
 }
 
 /// The class roster once its background read has finished.
@@ -1086,5 +1108,96 @@ mod tests {
         assert_eq!(all[1 + 12 + 1], Value::Number(1.0));
         assert_eq!(all[1 + 12 + 2], Value::String("Sorc Heals".into()));
         assert_eq!(all[1 + 24 + 1], Value::Number(4.0));
+    }
+
+    #[test]
+    fn build_options_roster_normalizes_firebug_and_shadow_combat() {
+        use swtor_world::classes::{AdvancedClass, BaseClass, ClassRoster, Discipline};
+        let base = |id: u64, key: &str, name: &str| BaseClass {
+            id,
+            fqn: format!("class.pc.{key}"),
+            key: key.to_string(),
+            display_name: name.to_string(),
+            prefer_ranged: false,
+        };
+        let adv = |id: u64, key: &str, name: &str, story: &str| AdvancedClass {
+            id,
+            fqn: format!("class.pc.advanced.{key}"),
+            key: key.to_string(),
+            display_name: name.to_string(),
+            story_class_id: 0,
+            story_class_key: story.to_string(),
+            pool_package_id: None,
+            weapon_lockbox: None,
+            is_tank: false,
+            is_healer: false,
+            is_dps: true,
+            mirror_advanced_class_id: None,
+            mirror_advanced_class_key: String::new(),
+            class_image: None,
+            requirements: vec![],
+        };
+        let dis = |id: u64, adv_key: &str, key: &str, name: &str| Discipline {
+            id,
+            fqn: format!("dis.{adv_key}.{key}"),
+            key: key.to_string(),
+            display_name: name.to_string(),
+            tab_name: String::new(),
+            ui_icon: None,
+            role: None,
+            ability_package_ids: vec![],
+            is_ranged: false,
+            uses_tech: false,
+            utility_package_id: None,
+            unlock_level_to_utility_choices: Default::default(),
+            utility_bit_to_unlocked_asset: Default::default(),
+            unlocked_asset_to_utility_bit: Default::default(),
+            utility_bit_to_unlock_level: Default::default(),
+            unlock_level_to_default_utility_bit: Default::default(),
+            upgraded_ability_ids: vec![],
+            off_role: None,
+            role_details_id: None,
+        };
+        let roster = ClassRoster {
+            base_classes: vec![
+                base(1, "bounty_hunter", "Bounty Hunter"),
+                base(2, "jedi_wizard", "Jedi Consular"),
+            ],
+            advanced_classes: vec![
+                adv(10, "powertech", "Powertech", "bounty_hunter"),
+                adv(11, "shadow", "Shadow", "jedi_wizard"),
+            ],
+            disciplines: vec![
+                dis(100, "powertech", "advanced_prototype", "Advanced Prototype"),
+                dis(101, "powertech", "firebug", "Pyrotech"),
+                dis(102, "powertech", "shield_tech", "Shield Tech"),
+                dis(200, "shadow", "combat", "Combat"),
+                dis(201, "shadow", "infiltration", "Infiltration"),
+                dis(202, "shadow", "balance", "Serenity"),
+            ],
+        };
+        let entries = build_options_roster(&roster);
+        let bh = entries
+            .iter()
+            .find(|e| e.key == "bounty_hunter")
+            .expect("bounty_hunter");
+        let pyro = bh
+            .disciplines
+            .iter()
+            .find(|d| d.advanced == "powertech" && d.name == "Pyrotech")
+            .expect("pyrotech");
+        assert_eq!(pyro.key, "pyrotech");
+        assert_eq!(bh.disciplines[1].key, "pyrotech");
+
+        let jc = entries
+            .iter()
+            .find(|e| e.key == "jedi_consular")
+            .expect("jedi_consular");
+        let kc = jc
+            .disciplines
+            .iter()
+            .find(|d| d.advanced == "shadow" && d.key == "combat")
+            .expect("kinetic combat");
+        assert_eq!(kc.name, "Kinetic Combat");
     }
 }
