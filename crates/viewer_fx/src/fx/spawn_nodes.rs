@@ -7,7 +7,7 @@ use swtor_world::fx::{ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel,
 use viewer::state::SharedInstall;
 
 use super::*;
-use crate::SkinnedBody;
+use viewer_bodies::SkinnedBody;
 
 pub(super) struct FxCustomShaderMaterials<'w> {
     pub(super) vfx: Option<&'w mut Assets<viewer::animated_vfx::AnimatedVfxMaterial>>,

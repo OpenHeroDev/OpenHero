@@ -13,7 +13,7 @@ use swtor_world::fx::{FX_TO_METRES, ResolvedLightning};
 use viewer::state::SharedInstall;
 
 use super::*;
-use crate::{Body, SkinnedBody};
+use viewer_bodies::{Body, SkinnedBody};
 
 /// The most ribbon segments one bolt draws in a frame.
 const MAX_SEGMENTS: usize = 250;

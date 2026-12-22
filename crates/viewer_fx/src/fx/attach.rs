@@ -6,13 +6,7 @@ pub(super) fn rot_deg_yxz(deg: [f32; 3]) -> Quat {
     crate::fx_eval::rot_deg_yxz(deg)
 }
 
-/// How high above a character's feet the viewer draws its nameplate, in
-/// metres (the HUD's floating name and health bar).
-pub const NAMEPLATE_HEIGHT: f32 = 2.15;
-
-/// How far above the nameplate an effect on the `nameplate` bone hangs: SWTOR
-/// draws its mission markers there, over the name.
-pub const ABOVE_NAMEPLATE: f32 = 0.75;
+pub use viewer_bodies::fx::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 
 pub(super) fn fx_hash_f32(seed: u32, salt: u32) -> f32 {
     let mut x = seed ^ salt.wrapping_mul(0x9e37_79b9);

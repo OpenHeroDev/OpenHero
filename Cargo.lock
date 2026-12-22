@@ -4369,6 +4369,7 @@ name = "movie"
 version = "0.2.0"
 dependencies = [
  "image",
+ "memmap2",
 ]
 
 [[package]]
@@ -5141,6 +5142,7 @@ dependencies = [
  "tuning",
  "viewer",
  "viewer_bodies",
+ "viewer_fx",
  "viewer_hud",
  "viewer_lighting",
  "viewer_music",
@@ -7052,6 +7054,22 @@ dependencies = [
  "tor_vfs",
  "tuning",
  "viewer",
+]
+
+[[package]]
+name = "viewer_fx"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "fmt_swtor",
+ "play",
+ "sim",
+ "swtor_prep",
+ "swtor_world",
+ "tor_vfs",
+ "tuning",
+ "viewer",
+ "viewer_bodies",
 ]
 
 [[package]]

@@ -21,7 +21,7 @@ use play::EntityId;
 use swtor_world::fx::{NodeMover, NodeRef, Placement};
 
 use super::*;
-use crate::SkinnedBody;
+use viewer_bodies::SkinnedBody;
 
 /// What an effect's `CASTER` or `TARGET` stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -849,7 +849,7 @@ mod tests {
         assert!(((tf2.rotation * Vec3::Z) - Vec3::X).length() < 1e-4);
     }
 
-    fn test_animation_set(bone_names: &[&str]) -> std::sync::Arc<crate::AnimationSet> {
+    fn test_animation_set(bone_names: &[&str]) -> std::sync::Arc<viewer_bodies::AnimationSet> {
         use fmt_swtor::gr2::{Bone, Kind, Mat4, Model};
         use fmt_swtor::jba::{Jba, RootMotion};
         use std::sync::Arc;
@@ -890,7 +890,7 @@ mod tests {
             &skeleton, &clip, &map, 0.0,
         ));
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
-        Arc::new(crate::AnimationSet {
+        Arc::new(viewer_bodies::AnimationSet {
             folder: "test".into(),
             anim_path: None,
             actions: None,
@@ -912,7 +912,7 @@ mod tests {
     }
 
     fn test_skinned_body(
-        set: std::sync::Arc<crate::AnimationSet>,
+        set: std::sync::Arc<viewer_bodies::AnimationSet>,
         joints: Vec<Entity>,
         helper_joint: Option<Entity>,
     ) -> SkinnedBody {

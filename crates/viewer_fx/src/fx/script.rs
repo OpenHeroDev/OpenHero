@@ -174,7 +174,7 @@ impl FxScripts {
             target_is_caster: target == Some(caster),
             caster_weapons: self.runs[i].plan.caster_weapons.clone(),
             target_weapons: target
-                .map(crate::driven::body_weapon_slots)
+                .map(viewer_bodies::driven::body_weapon_slots)
                 .unwrap_or_default(),
             random: self.random(),
             same_appearance_played: same,
@@ -366,7 +366,7 @@ impl FxScripts {
             if log_on() {
                 println!("hit of ability {} by #{} lands as {blows} flurry blows", cue.ability.0, cue.caster.0);
             }
-            crate::driven::push_flurry_hit(crate::driven::FlurryHit {
+            viewer_bodies::driven::push_flurry_hit(viewer_bodies::driven::FlurryHit {
                 who: cue.caster,
                 ability: cue.ability,
                 blows,
@@ -564,7 +564,7 @@ fn apply(
                 }
                 use fmt_swtor::gom::epp::Who;
                 if a.who == Who::Caster && !a.overlay {
-                    crate::driven::push_script_action(crate::driven::ScriptAction {
+                    viewer_bodies::driven::push_script_action(viewer_bodies::driven::ScriptAction {
                         who: r.caster,
                         ability: r.ability,
                         action: a.action.clone(),
@@ -572,8 +572,8 @@ fn apply(
                     });
                     continue;
                 }
-                match crate::driven::target_action(a, r.caster, r.target, r.ability, r.run.result().0) {
-                    Ok(t) => crate::driven::push_target_action(t),
+                match viewer_bodies::driven::target_action(a, r.caster, r.target, r.ability, r.run.result().0) {
+                    Ok(t) => viewer_bodies::driven::push_target_action(t),
                     Err(why_not) => {
                         if log_on() {
                             println!("script {} {why}: {} plays nothing: {why_not}", r.plan.name, a.action);

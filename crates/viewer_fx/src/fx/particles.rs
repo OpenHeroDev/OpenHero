@@ -3,9 +3,7 @@ use fmt_swtor::fxspec::Curve;
 
 use super::*;
 
-/// Marker for scene-graph node entities owned by an [`FxInstance`].
-#[derive(Component)]
-pub struct FxNode;
+pub use viewer_bodies::fx::FxNode;
 
 /// An active 3D `.gr2` effect model or ground projector animation.
 #[derive(Component)]

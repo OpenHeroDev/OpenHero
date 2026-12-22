@@ -8,101 +8,10 @@
 use bevy::prelude::*;
 use play::EntityId;
 
-use crate::{Body, SkinnedBody};
-
-/// Kind of character-attached spark telegraph in Action Mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionTelegraphKind {
-    YellowSparks,
-    RedSparks,
-}
-
-/// Queued Action Mode VFX trigger drained each frame by [`step_action_fx`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionFxTrigger {
-    BlockSparks {
-        defender: EntityId,
-        attacker: EntityId,
-        perfect: bool,
-    },
-    StartTelegraph {
-        who: EntityId,
-        kind: ActionTelegraphKind,
-        until_ms: u64,
-    },
-    StopTelegraph {
-        who: EntityId,
-    },
-    BreakFreeBurst {
-        who: EntityId,
-    },
-}
-
-/// Queue of Action Mode VFX triggers.
-#[derive(Resource, Default)]
-pub struct ActionFxQueue(pub Vec<ActionFxTrigger>);
-
-/// Translates simulation events into Action Mode VFX triggers when
-/// `rules_action` is true. Leaves `queue` untouched when Action Mode is off.
-pub fn push_action_fx_events(
-    events: &[sim::Event],
-    rules_action: bool,
-    queue: &mut ActionFxQueue,
-) {
-    if !rules_action {
-        return;
-    }
-    for e in events {
-        match *e {
-            sim::Event::Blocked {
-                by,
-                on,
-                perfect,
-                ..
-            } => {
-                queue.0.push(ActionFxTrigger::BlockSparks {
-                    defender: on,
-                    attacker: by,
-                    perfect,
-                });
-            }
-            sim::Event::Telegraph {
-                by,
-                kind: sim::TelegraphKind::YellowSparks,
-                until,
-                ..
-            } => {
-                queue.0.push(ActionFxTrigger::StartTelegraph {
-                    who: by,
-                    kind: ActionTelegraphKind::YellowSparks,
-                    until_ms: until,
-                });
-            }
-            sim::Event::Telegraph {
-                by,
-                kind: sim::TelegraphKind::RedSparks,
-                until,
-                ..
-            } => {
-                queue.0.push(ActionFxTrigger::StartTelegraph {
-                    who: by,
-                    kind: ActionTelegraphKind::RedSparks,
-                    until_ms: until,
-                });
-            }
-            sim::Event::Interrupted { who, .. }
-            | sim::Event::CastBroken { by: who, .. }
-            | sim::Event::Died { who }
-            | sim::Event::Stunned { who, .. } => {
-                queue.0.push(ActionFxTrigger::StopTelegraph { who });
-            }
-            sim::Event::BrokeFree { who, .. } => {
-                queue.0.push(ActionFxTrigger::BreakFreeBurst { who });
-            }
-            _ => {}
-        }
-    }
-}
+use viewer_bodies::{Body, SkinnedBody};
+pub use viewer_bodies::fx::{
+    ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events,
+};
 
 #[derive(Component)]
 pub struct ActionTelegraphEmitter {

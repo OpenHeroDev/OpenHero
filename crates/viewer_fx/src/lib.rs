@@ -1,0 +1,289 @@
+//! Combat and world visual effects for the OpenHero program.
+//!
+//! [`FxPlugin`] registers the FX materials, resources, and update/post-update
+//! systems that execute `.fxspec` node graphs, particle emitters, lightning
+//! beams, ground/character projectors, blaster bolt batches, and distortion
+//! overlays.
+
+pub mod accum_trails;
+pub mod blaster;
+pub mod distortion;
+pub mod fx;
+pub mod fx_batches;
+pub mod fx_budget;
+pub mod fx_eval;
+pub mod projectile_oracle;
+
+use bevy::prelude::*;
+use viewer::*;
+
+/// Adds the resources, materials, and systems that run visual effects.
+pub struct FxPlugin;
+
+impl Plugin for FxPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "soft_particle.wgsl");
+        bevy::asset::embedded_asset!(app, "projector_decal.wgsl");
+        bevy::asset::embedded_asset!(app, "blaster_bolt.wgsl");
+        bevy::asset::embedded_asset!(app, "post_accum_blend.wgsl");
+        bevy::asset::embedded_asset!(app, "distortion.wgsl");
+        app.add_plugins(MaterialPlugin::<fx::SoftParticleMaterial>::default())
+            .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
+            .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
+            .add_plugins(MaterialPlugin::<accum_trails::PostAccumBlendMaterial>::default())
+            .add_plugins(MaterialPlugin::<distortion::DistortionMaterial>::default())
+            .init_resource::<blaster::BlasterBatchSystem>()
+            .init_resource::<fx_batches::FxAccumTrailState>()
+            .init_resource::<fx_budget::FxRelevanceBudget>()
+            .init_resource::<projectile_oracle::ProjectileOracle>()
+            .init_resource::<viewer_bodies::held_hits::HeldHits>()
+            .init_resource::<fx::FxCues>()
+            .init_resource::<fx::FxStops>()
+            .init_resource::<fx::FxLookStops>()
+            .init_resource::<fx::FxAppearances>()
+            .init_resource::<fx::FxScripts>()
+            .init_resource::<fx::FxCameraShake>()
+            .init_resource::<fx::FxAreaWind>()
+            .init_resource::<fx::FxSoundQueue>()
+            .init_resource::<fx::FxTextureCache>()
+            .init_resource::<fx::ActionFxQueue>()
+            .add_systems(
+                Update,
+                (
+                    release_held_hits,
+                    fx::spawn_fx,
+                    fx::watch_activations,
+                )
+                    .chain()
+                    .in_set(Stage::Animation)
+                    .after(viewer_bodies::attach_drivers)
+                    .before(viewer_bodies::animate_skinned_bodies),
+            )
+            .add_systems(
+                Update,
+                (fly_bolts, fx::end_appearances, fx::step_scripts)
+                    .chain()
+                    .in_set(Stage::Animation)
+                    .after(viewer_bodies::holster_weapons),
+            )
+            .add_systems(
+                PostUpdate,
+                fx::apply_camera_shake.before(bevy::transform::TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    fx::mirror_body_ids,
+                    fx::materialize_pending_fx_spawns,
+                    fx::step_fx_instances,
+                    fx::sync_stealth_and_interact_vfx,
+                    fx::step_action_fx,
+                    fx::step_fx,
+                    fx::step_particle_systems,
+                    fx::step_decal_shells,
+                    fx::step_projector_fresnel,
+                    accum_trails::sync_post_accum_blend,
+                )
+                    .chain()
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            );
+    }
+}
+
+/// Lets go of the held hits whose projectile landed this frame: their hit
+/// scripts start, their bodies react and their damage numbers show. Runs
+/// before [`fx::spawn_fx`] and the bodies, so all three start in the frame
+/// the projectile lands.
+pub fn release_held_hits(
+    time: Res<Time>,
+    mut hits: ResMut<viewer_bodies::held_hits::HeldHits>,
+    mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
+    appearances: Res<fx::FxAppearances>,
+    mut cues: ResMut<fx::FxCues>,
+    mut asks: ResMut<viewer_bodies::driven::Asks>,
+    mut sounds: ResMut<viewer_bodies::driven::CombatSoundQueue>,
+) {
+    let landed = oracle.drain_impacts();
+    if hits.is_empty() && !hits.has_arrivals() && landed.is_empty() {
+        return;
+    }
+    let now = time.elapsed_secs();
+    let landed_tuples: Vec<(
+        play::EntityId,
+        play::AbilityId,
+        Option<play::EntityId>,
+    )> = landed
+        .iter()
+        .map(|ev| (ev.caster, ev.ability, ev.target))
+        .collect();
+    let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
+        appearances.awaits_projectile(now, by, ability)
+            || targets
+                .iter()
+                .any(|t| oracle.has_active_for(by, *t, ability))
+    });
+    for h in out {
+        cues.0.extend(h.cues);
+        sounds.0.extend(h.sounds);
+        asks.0.extend(
+            h.asks
+                .into_iter()
+                .map(|(who, ask, wait)| (who, ask, viewer_bodies::held_hits::reaction_now(wait))),
+        );
+    }
+}
+
+/// Spawns the bolts the guns fired this frame and moves the ones in flight,
+/// removing each when it reaches its target.
+#[allow(clippy::too_many_arguments)]
+pub fn fly_bolts(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut bolts: ResMut<viewer_bodies::driven::Bolts>,
+    mut blaster_sys: ResMut<blaster::BlasterBatchSystem>,
+    mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
+    install: Option<Res<SharedInstall>>,
+    places: Query<&GlobalTransform>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<blaster::BlasterBoltMaterial>>,
+) {
+    let hue_table = install.as_deref().map(|i| fx::hue_table(&i.0));
+    for req in bolts.0.drain(..) {
+        let config_id = if req.crystal_color.is_some() || req.projectile_name.is_some() {
+            blaster_sys.config_for_crystal(
+                req.crystal_color.as_deref(),
+                req.projectile_name.as_deref(),
+                req.speed_m,
+                hue_table,
+            )
+        } else {
+            req.config_id
+        };
+        let oracle_meta = req.caster.map(|c| {
+            (
+                c,
+                req.target,
+                req.ability.unwrap_or(play::AbilityId(0)),
+                1.5f32,
+            )
+        });
+        blaster_sys.fire_bolt(
+            config_id,
+            req.muzzle,
+            req.fallback_from,
+            req.to,
+            req.wait_secs,
+            Some(req.speed_m.unwrap_or(viewer_bodies::driven::BOLT_SPEED)),
+            oracle_meta,
+            Some(&mut oracle),
+        );
+    }
+    blaster_sys.step(
+        time.delta_secs(),
+        &places,
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+    );
+}
+
+#[cfg(test)]
+mod held_hits_oracle_tests {
+    use super::*;
+    use crate::projectile_oracle::{ProjectileOracle, ProjectileTriggerKind};
+    use play::{AbilityId, EntityId};
+    use sim::Event;
+    use viewer_bodies::held_hits::{HeldHits, split_events};
+
+    const A: EntityId = EntityId(1);
+    const B: EntityId = EntityId(2);
+    const BOLT: AbilityId = AbilityId(10);
+
+    #[test]
+    fn flight_impact_matches_oracle_transaction() {
+        let mut w = sim::World::default();
+        let mut bolt = sim::AbilityDef::instant(BOLT, 100, 3_000);
+        bolt.travel = Some(sim::Travel {
+            ms: 300,
+            cm_per_s: 0,
+        });
+        w.abilities = vec![bolt];
+        w.units.push(sim::Unit::new(A, 100_000, [0, 0, 0], false));
+        w.units
+            .push(sim::Unit::new(B, 100_000, [1_000, 0, 0], true));
+        let mut oracle = ProjectileOracle::default();
+        let mut hits = HeldHits::default();
+        oracle.register(
+            A,
+            Some(B),
+            BOLT,
+            "bolt",
+            Vec3::ZERO,
+            Vec3::new(10.0, 0.0, 0.0),
+            20.0,
+            0.0,
+            5.0,
+        );
+        let dt = sim::TICK as f32 / 1000.0;
+        let mut landed_sim = None;
+        let mut shown = None;
+        for tick in 0..40 {
+            let intents = if tick == 0 {
+                vec![(
+                    A,
+                    play::Intent::Use {
+                        ability: BOLT,
+                        aim: play::Aim::Target(B),
+                    },
+                )]
+            } else {
+                Vec::new()
+            };
+            w.step(&intents);
+            let (_, held) = split_events(&w.events, |a| a == BOLT);
+            for h in held {
+                landed_sim.get_or_insert(tick);
+                hits.hold(w.now, h);
+            }
+            oracle.step(dt, |_| None);
+            let _ = oracle.drain_events();
+            let landed = oracle.drain_impacts();
+            let landed_tuples: Vec<_> = landed
+                .iter()
+                .map(|ev| (ev.caster, ev.ability, ev.target))
+                .collect();
+            let now = tick as f32 * dt;
+            let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
+                targets
+                    .iter()
+                    .any(|t| oracle.has_active_for(by, *t, ability))
+            });
+            if !out.is_empty() {
+                assert!(
+                    out[0]
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, Event::Hit { on, .. } if *on == B))
+                );
+                assert!(
+                    landed
+                        .iter()
+                        .any(|l| l.kind == ProjectileTriggerKind::Collide),
+                    "the hit shows on the bolt's collision"
+                );
+                shown = Some(tick);
+                break;
+            }
+        }
+        let (landed_sim, shown) = (
+            landed_sim.expect("the sim landed the bolt"),
+            shown.expect("the hit showed"),
+        );
+        assert!(
+            landed_sim < shown,
+            "the sim lands first ({landed_sim}), the hit shows later ({shown})"
+        );
+        assert!((19..=21).contains(&shown), "shown at step {shown}");
+    }
+}

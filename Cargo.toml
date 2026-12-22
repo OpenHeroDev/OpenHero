@@ -27,6 +27,7 @@ viewer = { path = "crates/viewer" }
 viewer_lighting = { path = "crates/viewer_lighting" }
 viewer_music = { path = "crates/viewer_music" }
 viewer_bodies = { path = "crates/viewer_bodies" }
+viewer_fx = { path = "crates/viewer_fx" }
 viewer_talk = { path = "crates/viewer_talk" }
 viewer_hud = { path = "crates/viewer_hud" }
 blake3 = "1"

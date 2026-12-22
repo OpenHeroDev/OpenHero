@@ -360,6 +360,7 @@ fn main() {
     .add_plugins(LightingPlugin)
     .add_plugins(MusicPlugin)
     .add_plugins(BodiesPlugin)
+    .add_plugins(viewer_fx::FxPlugin)
     .add_plugins(TalkPlugin)
     .add_plugins(HudPlugin)
     .add_plugins(portrait::PortraitPlugin)
@@ -737,7 +738,9 @@ fn main() {
     )
     .add_systems(
         Update,
-        animate_materials.in_set(Stage::Animation).after(fly_bolts),
+        animate_materials
+            .in_set(Stage::Animation)
+            .after(viewer_fx::fly_bolts),
     )
     .add_systems(
         FixedUpdate,

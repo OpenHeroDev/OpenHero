@@ -13,8 +13,8 @@ use viewer::animated_flipbook::{AnimatedFlipbookExt, AnimatedFlipbookKey, Animat
 use viewer::animated_uv::{AnimatedUvExt, AnimatedUvKey, AnimatedUvUniform};
 use viewer::animated_vfx::{AnimatedVfxExt, AnimatedVfxKey, AnimatedVfxUniform};
 use viewer::materials::sync_double_sided_cull_mode;
-use viewer_bodies::blaster::BlasterBoltExt;
-use viewer_bodies::fx::{
+use viewer_fx::blaster::BlasterBoltExt;
+use viewer_fx::fx::{
     ProjectorDecalExt, ProjectorDecalUniform, SoftParticleExt, SoftParticleUniform,
 };
 
@@ -472,8 +472,8 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
     cache.set_shader(
         proj_id,
         Shader::from_wgsl(
-            include_str!("../../viewer_bodies/src/projector_decal.wgsl"),
-            "viewer_bodies/projector_decal.wgsl",
+            include_str!("../../viewer_fx/src/projector_decal.wgsl"),
+            "viewer_fx/projector_decal.wgsl",
         ),
     );
     cache
@@ -484,8 +484,8 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
     cache.set_shader(
         soft_id,
         Shader::from_wgsl(
-            include_str!("../../viewer_bodies/src/soft_particle.wgsl"),
-            "viewer_bodies/soft_particle.wgsl",
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+            "viewer_fx/soft_particle.wgsl",
         ),
     );
     for defs in [
@@ -504,8 +504,8 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
     cache.set_shader(
         bolt_id,
         Shader::from_wgsl(
-            include_str!("../../viewer_bodies/src/blaster_bolt.wgsl"),
-            "viewer_bodies/blaster_bolt.wgsl",
+            include_str!("../../viewer_fx/src/blaster_bolt.wgsl"),
+            "viewer_fx/blaster_bolt.wgsl",
         ),
     );
     cache
@@ -541,15 +541,15 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
     let u_soft = SoftParticleUniform::from(&soft_add_one);
     assert_eq!(u_soft.is_additive, 1);
 
-    let proj_wgsl = include_str!("../../viewer_bodies/src/projector_decal.wgsl");
+    let proj_wgsl = include_str!("../../viewer_fx/src/projector_decal.wgsl");
     assert!(proj_wgsl.contains("fn eval_hue_4stop("));
     assert!(proj_wgsl.contains("let layer0_alpha = out.color.a * geom0;"));
     assert!(proj_wgsl.contains("n_proj_raw / n_proj_len"));
 
-    let soft_wgsl = include_str!("../../viewer_bodies/src/soft_particle.wgsl");
+    let soft_wgsl = include_str!("../../viewer_fx/src/soft_particle.wgsl");
     assert!(soft_wgsl.contains("if soft_ext.is_additive == 1u"));
 
-    let bolt_wgsl = include_str!("../../viewer_bodies/src/blaster_bolt.wgsl");
+    let bolt_wgsl = include_str!("../../viewer_fx/src/blaster_bolt.wgsl");
     assert!(bolt_wgsl.contains("base = vec4<f32>(base.rgb * base.a, base.a);"));
 
     let bolt_ext = BlasterBoltExt {

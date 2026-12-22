@@ -50,7 +50,7 @@ impl From<&DistortionExt> for DistortionUniform {
 
 impl MaterialExtension for DistortionExt {
     fn fragment_shader() -> ShaderRef {
-        "embedded://viewer_bodies/distortion.wgsl".into()
+        "embedded://viewer_fx/distortion.wgsl".into()
     }
 
     fn enable_prepass() -> bool {

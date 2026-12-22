@@ -11,17 +11,10 @@
 //! [`BodiesPlugin`] adds the resources the bodies need and puts the body
 //! systems in the animation stage, and lip sync in the audio stage.
 
-pub mod accum_trails;
 pub mod action_anim;
-pub mod blaster;
-pub mod distortion;
 pub mod driven;
 pub mod fx;
-pub mod fx_batches;
-pub mod fx_budget;
-pub mod fx_eval;
 pub mod held_hits;
-pub mod projectile_oracle;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -46,37 +39,20 @@ pub struct BodiesPlugin;
 
 impl Plugin for BodiesPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "soft_particle.wgsl");
-        bevy::asset::embedded_asset!(app, "projector_decal.wgsl");
-        bevy::asset::embedded_asset!(app, "blaster_bolt.wgsl");
-        bevy::asset::embedded_asset!(app, "post_accum_blend.wgsl");
-        bevy::asset::embedded_asset!(app, "distortion.wgsl");
-        app.add_plugins(MaterialPlugin::<fx::SoftParticleMaterial>::default())
-            .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
-            .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
-            .add_plugins(MaterialPlugin::<accum_trails::PostAccumBlendMaterial>::default())
-            .add_plugins(MaterialPlugin::<distortion::DistortionMaterial>::default())
-            .insert_resource(LookPreview::from_env())
+        app.insert_resource(LookPreview::from_env())
             .init_resource::<driven::ClipBank>()
             .init_resource::<driven::Asks>()
             .init_resource::<driven::DefeatRagdolls>()
             .init_resource::<driven::PlayerLocked>()
             .init_resource::<driven::Bolts>()
             .init_resource::<driven::CombatSoundQueue>()
-            .init_resource::<blaster::BlasterBatchSystem>()
-            .init_resource::<fx_batches::FxAccumTrailState>()
-            .init_resource::<fx_budget::FxRelevanceBudget>()
-            .init_resource::<projectile_oracle::ProjectileOracle>()
             .init_resource::<held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
             .init_resource::<fx::FxLookStops>()
-            .init_resource::<fx::FxAppearances>()
-            .init_resource::<fx::FxScripts>()
             .init_resource::<fx::FxCameraShake>()
             .init_resource::<fx::FxAreaWind>()
             .init_resource::<fx::FxSoundQueue>()
-            .init_resource::<fx::FxTextureCache>()
             .init_resource::<fx::ActionFxQueue>()
             .init_resource::<ClipClock>()
             .init_resource::<GestureCache>()
@@ -86,43 +62,13 @@ impl Plugin for BodiesPlugin {
                     spin,
                     animate_bodies,
                     attach_drivers,
-                    // The script runner starts a use's scripts before the
-                    // bodies take the use, so each body plays the caster
-                    // animation its scripts asked for in the same frame.
-                    held_hits::release_held_hits,
-                    fx::spawn_fx,
-                    fx::watch_activations,
                     animate_skinned_bodies,
                     saber_blades,
                     stow_weapons,
                     holster_weapons,
-                    fly_bolts,
-                    fx::end_appearances,
-                    fx::step_scripts,
                 )
                     .chain()
                     .in_set(Stage::Animation),
-            )
-            .add_systems(
-                PostUpdate,
-                fx::apply_camera_shake.before(bevy::transform::TransformSystems::Propagate),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    fx::mirror_body_ids,
-                    fx::step_fx_instances,
-                    fx::sync_stealth_and_interact_vfx,
-                    fx::step_action_fx,
-                    fx::step_fx,
-                    fx::step_particle_systems,
-                    fx::step_decal_shells,
-                    fx::step_projector_fresnel,
-                    accum_trails::sync_post_accum_blend,
-                )
-                    .chain()
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
             .add_systems(Update, lip_sync.in_set(Stage::Audio))
             .add_systems(
@@ -6508,7 +6454,7 @@ pub fn animate_skinned_bodies(
                             fallback_from: start,
                             to,
                             wait_secs: fire,
-                            config_id: blaster::DEFAULT_BLASTER_CONFIG_ID,
+                            config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
                             speed_m,
                             crystal_color,
                             projectile_name,
@@ -8559,61 +8505,6 @@ pub fn saber_blades(
             }
         }
     }
-}
-
-/// Spawns the bolts the guns fired this frame and moves the ones in flight,
-/// removing each when it reaches its target.
-// Bevy system parameters are resources, not one argument list.
-#[allow(clippy::too_many_arguments)]
-pub fn fly_bolts(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut bolts: ResMut<driven::Bolts>,
-    mut blaster_sys: ResMut<blaster::BlasterBatchSystem>,
-    mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
-    install: Option<Res<SharedInstall>>,
-    places: Query<&GlobalTransform>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<blaster::BlasterBoltMaterial>>,
-) {
-    let hue_table = install.as_deref().map(|i| fx::hue_table(&i.0));
-    for req in bolts.0.drain(..) {
-        let config_id = if req.crystal_color.is_some() || req.projectile_name.is_some() {
-            blaster_sys.config_for_crystal(
-                req.crystal_color.as_deref(),
-                req.projectile_name.as_deref(),
-                req.speed_m,
-                hue_table,
-            )
-        } else {
-            req.config_id
-        };
-        let oracle_meta = req.caster.map(|c| {
-            (
-                c,
-                req.target,
-                req.ability.unwrap_or(play::AbilityId(0)),
-                1.5f32,
-            )
-        });
-        blaster_sys.fire_bolt(
-            config_id,
-            req.muzzle,
-            req.fallback_from,
-            req.to,
-            req.wait_secs,
-            Some(req.speed_m.unwrap_or(driven::BOLT_SPEED)),
-            oracle_meta,
-            Some(&mut oracle),
-        );
-    }
-    blaster_sys.step(
-        time.delta_secs(),
-        &places,
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-    );
 }
 
 /// Moves a driven body's weapon between its hands and its sockets: in hand

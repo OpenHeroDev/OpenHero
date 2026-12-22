@@ -1,0 +1,644 @@
+//! Lightweight shared FX interface types, queues, and spawn helpers.
+//!
+//! These definitions live in `viewer_bodies` so `viewer_bodies`, `viewer_talk`,
+//! and UI modules can queue cues, sounds, camera shakes, and world/actor FX
+//! spawns without depending on the full `viewer_fx` runtime crate.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use bevy::prelude::*;
+use play::{AbilityId, EntityId};
+
+use crate::Body;
+
+/// Default blaster bolt configuration id used when no weapon crystal or
+/// projectile name override is present.
+pub const DEFAULT_BLASTER_CONFIG_ID: u64 = 1;
+
+/// How high above a character's feet the viewer draws its nameplate, in
+/// metres (the HUD's floating name and health bar).
+pub const NAMEPLATE_HEIGHT: f32 = 2.15;
+
+/// How far above the nameplate an effect on the `nameplate` bone hangs: SWTOR
+/// draws its mission markers there, over the name.
+pub const ABOVE_NAMEPLATE: f32 = 0.75;
+
+/// Returns the cached `fxhuecolors.tbl` hue table loaded from `install`.
+pub fn hue_table(install: &tor_vfs::Install) -> &'static swtor_world::fx_hue::FxHueTable {
+    static TABLE: std::sync::OnceLock<swtor_world::fx_hue::FxHueTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| swtor_world::fx_hue::FxHueTable::load(install))
+}
+
+/// Marker for scene-graph node entities owned by an `FxInstance`.
+#[derive(Component)]
+pub struct FxNode;
+
+/// The id an effect finds a body by: every [`Body`]'s sim id, and one a
+/// cutscene gives an actor the sim does not hold, so its effects can sit on
+/// its bones and follow it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FxId(pub EntityId);
+
+/// Marks a running effect to end on its next step, as its timeout would:
+/// a cutscene's `Stop Character VFX`, or the scene closing.
+#[derive(Component)]
+pub struct FxStopNow;
+
+/// Deferred FX spawn request materialized into an `FxInstance` by `viewer_fx`.
+#[derive(Component)]
+pub struct PendingFxSpawn {
+    pub spec: Arc<swtor_world::fx::ResolvedFx>,
+    pub caster: EntityId,
+    pub target: Option<EntityId>,
+    pub ability: AbilityId,
+    pub ground_pos: Option<Vec3>,
+    pub anchor_override: Option<Vec3>,
+    pub target_entity: Option<Entity>,
+    pub takes_caster_scale: bool,
+    pub is_weapon: bool,
+}
+
+/// Ids for cutscene actors the sim does not hold, counted down from the
+/// top so they never meet a sim unit's.
+static NEXT_ACTOR_ID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(u32::MAX - 1);
+
+/// The [`FxId`] effects use for `actor`: its body's sim id when it has one,
+/// else a fresh one given to it now.
+pub fn actor_fx_id(commands: &mut Commands, actor: Entity, body: Option<&Body>) -> EntityId {
+    match body {
+        Some(body) => body.0,
+        None => {
+            let id = EntityId(NEXT_ACTOR_ID.fetch_sub(1, std::sync::atomic::Ordering::Relaxed));
+            commands.entity(actor).insert(FxId(id));
+            id
+        }
+    }
+}
+
+/// Starts a world-space effect at `at` that runs until stopped or timed out.
+pub fn spawn_world_fx(
+    commands: &mut Commands,
+    fx: swtor_world::fx::ResolvedFx,
+    at: Vec3,
+) -> Entity {
+    commands
+        .spawn(PendingFxSpawn {
+            spec: Arc::new(fx),
+            caster: EntityId(u32::MAX),
+            target: None,
+            ability: AbilityId(0),
+            ground_pos: Some(at),
+            anchor_override: Some(at),
+            target_entity: None,
+            takes_caster_scale: false,
+            is_weapon: false,
+        })
+        .id()
+}
+
+/// Starts an effect on an actor, as a cutscene's `Play VFX` does: its nodes
+/// sit on the actor's bones and move with it.
+pub fn spawn_actor_fx(
+    commands: &mut Commands,
+    fx: swtor_world::fx::ResolvedFx,
+    actor: EntityId,
+) -> Entity {
+    spawn_actor_fx_at_inner(commands, fx, actor, None, false)
+}
+
+/// Starts an effect a room places, on the marker that stands for it: turned
+/// and scaled as the marker is.
+pub fn spawn_room_fx(
+    commands: &mut Commands,
+    fx: swtor_world::fx::ResolvedFx,
+    marker: EntityId,
+) -> Entity {
+    spawn_actor_fx_at_inner(commands, fx, marker, None, true)
+}
+
+/// Starts an effect on an actor aimed at `target` (another [`FxId`]).
+pub fn spawn_actor_fx_at(
+    commands: &mut Commands,
+    fx: swtor_world::fx::ResolvedFx,
+    actor: EntityId,
+    target: EntityId,
+) -> Entity {
+    spawn_actor_fx_at_inner(commands, fx, actor, Some(target), false)
+}
+
+fn spawn_actor_fx_at_inner(
+    commands: &mut Commands,
+    fx: swtor_world::fx::ResolvedFx,
+    actor: EntityId,
+    target: Option<EntityId>,
+    takes_caster_scale: bool,
+) -> Entity {
+    commands
+        .spawn(PendingFxSpawn {
+            spec: Arc::new(fx),
+            caster: actor,
+            target,
+            ability: AbilityId(0),
+            ground_pos: None,
+            anchor_override: None,
+            target_entity: None,
+            takes_caster_scale,
+            is_weapon: false,
+        })
+        .id()
+}
+
+/// Starts a weapon `.fxspec` (such as `all_lightsaber_dynamic`) anchored on
+/// `anchor`, resolving its `fxhuecolors.tbl` gradient and passing the
+/// weapon-script condition values (`ON`, `OFF`, `TRAILS`, `WEAPONHAND`).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_weapon_fx(
+    commands: &mut Commands,
+    install: &tor_vfs::Install,
+    hue_table: &swtor_world::fx_hue::FxHueTable,
+    fx_spec: &str,
+    hue_name: Option<&str>,
+    params: &[(String, String)],
+    caster: EntityId,
+    anchor: Entity,
+) -> Option<Entity> {
+    let hue = hue_name.and_then(|name| hue_table.get(name));
+    let spec = Arc::new(swtor_world::fx::resolve_with_hue(
+        install, fx_spec, true, params, hue,
+    )?);
+    let id = commands
+        .spawn(PendingFxSpawn {
+            spec,
+            caster,
+            target: Some(caster),
+            ability: AbilityId(0),
+            ground_pos: None,
+            anchor_override: None,
+            target_entity: Some(anchor),
+            takes_caster_scale: false,
+            is_weapon: true,
+        })
+        .id();
+    Some(id)
+}
+
+/// Ends an effect [`spawn_world_fx`] started (see [`FxStopNow`]). Unlike
+/// despawning it, its pieces and looping sounds end with it.
+pub fn stop_world_fx(commands: &mut Commands, effect: Entity) {
+    commands.entity(effect).try_insert(FxStopNow);
+}
+
+/// Active area wind velocity in metres per second applied to particles with
+/// `.WindMultiplier != 0.0`.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct FxAreaWind(pub Vec3);
+
+/// Pending stop requests for active channeled FX (on `CastBroken` or `Died`).
+#[derive(Resource, Default)]
+pub struct FxStops(pub Vec<(EntityId, Option<AbilityId>)>);
+
+/// Pending releases of an ability's lasting looks for `(caster, target, ability)`
+/// when range changes or the ward aura comes off.
+#[derive(Resource, Default)]
+pub struct FxLookStops(pub Vec<(EntityId, EntityId, AbilityId)>);
+
+/// Active camera shake instances driven by the `0xd000f534bd0c832d` algorithm
+/// (continuous 3D random-jitter decay and frequency-stepped 2D target lerp).
+#[derive(Resource, Default)]
+pub struct FxCameraShake {
+    pub active: Vec<ActiveShake>,
+    pub last_offset: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveShake {
+    pub age: f32,
+    pub duration: f32,
+    /// Authored amplitude in HeroEngine 10 m units (`0.005` = `5 cm`).
+    pub magnitude: f32,
+    /// Current decaying magnitude in HeroEngine 10 m units.
+    pub current_mag: f32,
+    /// Linear magnitude decay rate (`magnitude / duration`).
+    pub decay_rate: f32,
+    /// Frequency in Hz (`0.0` = continuous 3D random-jitter decay mode;
+    /// `> 0.0` = frequency-stepped 2D target-lerp mode).
+    pub frequency: f32,
+    /// Elapsed time within the current frequency step.
+    pub step_elapsed: f32,
+    /// Previous and current interpolated offset targets in metres.
+    pub prev_target: Vec3,
+    pub cur_target: Vec3,
+    pub current_offset: Vec3,
+    /// Actor scope (`2 = Global`, `3 = Caster`, `4 = Target`).
+    pub actor: u8,
+    /// Deterministic LCG state for per-frame random jitter draws.
+    pub rng_state: u32,
+}
+
+impl ActiveShake {
+    pub fn new(magnitude: f32, duration: f32, frequency: f32, actor: u8, seed: u32) -> Self {
+        let dur = duration.clamp(0.05, 5.0);
+        let mag = magnitude.clamp(0.0005, 0.05);
+        Self {
+            age: 0.0,
+            duration: dur,
+            magnitude: mag,
+            current_mag: mag,
+            decay_rate: mag / dur,
+            frequency: frequency.max(0.0),
+            step_elapsed: 0.0,
+            prev_target: Vec3::ZERO,
+            cur_target: Vec3::ZERO,
+            current_offset: Vec3::ZERO,
+            actor,
+            rng_state: seed.wrapping_mul(1664525).wrapping_add(1013904223),
+        }
+    }
+
+    #[inline]
+    fn next_rand_unit(&mut self) -> f32 {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(0x0003_43fd)
+            .wrapping_add(0x0026_9ec3);
+        let bits = (self.rng_state >> 16) & 0x7fff;
+        (bits as f32) / 32767.0
+    }
+}
+
+/// Steps one [`ActiveShake`] instance by `dt` seconds using the exact
+/// `0xd000f534bd0c832d` continuous 3D decay or frequency-stepped 2D mode.
+pub fn step_shake_instance(s: &mut ActiveShake, dt: f32) -> Vec3 {
+    const HE_TO_METRES: f32 = 10.0;
+    s.age += dt;
+    s.current_mag = (s.current_mag - s.decay_rate * dt).max(0.0);
+    let amp_m = s.current_mag * HE_TO_METRES;
+    if s.frequency <= 0.001 {
+        let jitter = Vec3::new(
+            (s.next_rand_unit() - 0.5) * amp_m,
+            (s.next_rand_unit() - 0.5) * amp_m,
+            (s.next_rand_unit() - 0.5) * amp_m,
+        );
+        let t = (dt * 24.0).clamp(0.0, 1.0);
+        s.current_offset = s.current_offset.lerp(jitter, t);
+    } else {
+        let period = (1.0 / s.frequency).max(0.005);
+        s.step_elapsed += dt;
+        if s.step_elapsed >= period || s.cur_target == Vec3::ZERO {
+            s.step_elapsed %= period;
+            s.prev_target = s.cur_target;
+            if s.age + period >= s.duration {
+                s.cur_target = Vec3::ZERO;
+            } else {
+                s.cur_target = Vec3::new(
+                    (s.next_rand_unit() - 0.5) * amp_m,
+                    (s.next_rand_unit() - 0.5) * amp_m,
+                    0.0,
+                );
+            }
+        }
+        let frac = (s.step_elapsed / period).clamp(0.0, 1.0);
+        s.current_offset = s.prev_target.lerp(s.cur_target, frac);
+    }
+    s.current_offset
+}
+
+/// 3D-attenuated sound cues emitted by `_fx3DSoundList`, `_fxSoundList`,
+/// `PlaySound`, `PlayGrunt`, and `PlayBark`.
+#[derive(Resource, Default)]
+pub struct FxSoundQueue(pub Vec<AttenuatedSoundEvent>);
+
+#[derive(Debug, Clone)]
+pub struct AttenuatedSoundEvent {
+    pub start_event: String,
+    pub stop_event: String,
+    pub gain: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub is_3d: bool,
+    pub world_pos: Option<Vec3>,
+    pub source_entity: Option<EntityId>,
+    pub min_distance: f32,
+    pub max_distance: f32,
+    pub cutoff_distance: f32,
+    pub volume_outside_cones: f32,
+    pub delay: f32,
+    pub always_play: bool,
+}
+
+impl AttenuatedSoundEvent {
+    pub fn stop_only(stop_event: String, fade_out: f32) -> Self {
+        Self::stop_only_for(stop_event, fade_out, None)
+    }
+
+    pub fn stop_only_for(
+        stop_event: String,
+        fade_out: f32,
+        source_entity: Option<EntityId>,
+    ) -> Self {
+        Self {
+            start_event: String::new(),
+            stop_event,
+            gain: 0.0,
+            fade_in: 0.0,
+            fade_out,
+            is_3d: false,
+            world_pos: None,
+            source_entity,
+            min_distance: 0.0,
+            max_distance: 0.0,
+            cutoff_distance: 0.0,
+            volume_outside_cones: 1.0,
+            delay: 0.0,
+            always_play: false,
+        }
+    }
+}
+
+/// Pending visual-effect triggers queued from simulation events.
+#[derive(Resource, Default)]
+pub struct FxCues(pub Vec<FxCue>);
+
+/// A single visual-effect cue from an ability use or hit.
+#[derive(Clone, Copy)]
+pub struct FxCue {
+    pub caster: EntityId,
+    pub target: Option<EntityId>,
+    pub ability: AbilityId,
+    pub on_hit: bool,
+    pub ground_pos: Option<Vec3>,
+    pub result: Option<i64>,
+    pub part: HitPart,
+}
+
+/// The two parts of a hit cue. A hit carried by a projectile gives its
+/// result to the scripts of its use at once, and starts its own hit scripts
+/// only when the projectile lands (see [`crate::held_hits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HitPart {
+    #[default]
+    Whole,
+    Result,
+    Effects,
+    Looks,
+}
+
+/// Kind of character-attached spark telegraph in Action Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionTelegraphKind {
+    YellowSparks,
+    RedSparks,
+}
+
+/// Queued Action Mode VFX trigger drained each frame by `viewer_fx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionFxTrigger {
+    BlockSparks {
+        defender: EntityId,
+        attacker: EntityId,
+        perfect: bool,
+    },
+    StartTelegraph {
+        who: EntityId,
+        kind: ActionTelegraphKind,
+        until_ms: u64,
+    },
+    StopTelegraph {
+        who: EntityId,
+    },
+    BreakFreeBurst {
+        who: EntityId,
+    },
+}
+
+/// Queue of Action Mode VFX triggers.
+#[derive(Resource, Default)]
+pub struct ActionFxQueue(pub Vec<ActionFxTrigger>);
+
+/// Translates simulation events into Action Mode VFX triggers when
+/// `rules_action` is true. Leaves `queue` untouched when Action Mode is off.
+pub fn push_action_fx_events(
+    events: &[sim::Event],
+    rules_action: bool,
+    queue: &mut ActionFxQueue,
+) {
+    if !rules_action {
+        return;
+    }
+    for e in events {
+        match *e {
+            sim::Event::Blocked {
+                by,
+                on,
+                perfect,
+                ..
+            } => {
+                queue.0.push(ActionFxTrigger::BlockSparks {
+                    defender: on,
+                    attacker: by,
+                    perfect,
+                });
+            }
+            sim::Event::Telegraph {
+                by,
+                kind: sim::TelegraphKind::YellowSparks,
+                until,
+                ..
+            } => {
+                queue.0.push(ActionFxTrigger::StartTelegraph {
+                    who: by,
+                    kind: ActionTelegraphKind::YellowSparks,
+                    until_ms: until,
+                });
+            }
+            sim::Event::Telegraph {
+                by,
+                kind: sim::TelegraphKind::RedSparks,
+                until,
+                ..
+            } => {
+                queue.0.push(ActionFxTrigger::StartTelegraph {
+                    who: by,
+                    kind: ActionTelegraphKind::RedSparks,
+                    until_ms: until,
+                });
+            }
+            sim::Event::Interrupted { who, .. }
+            | sim::Event::CastBroken { by: who, .. }
+            | sim::Event::Died { who }
+            | sim::Event::Stunned { who, .. } => {
+                queue.0.push(ActionFxTrigger::StopTelegraph { who });
+            }
+            sim::Event::BrokeFree { who, .. } => {
+                queue.0.push(ActionFxTrigger::BreakFreeBurst { who });
+            }
+            _ => {}
+        }
+    }
+}
+
+static ABILITY_SCRIPTS: Mutex<
+    Option<HashMap<AbilityId, Vec<Arc<swtor_world::appearance_script::ScriptPlan>>>>,
+> = Mutex::new(None);
+
+static PENDING_PREWARM_PLANS: Mutex<Vec<Vec<Arc<swtor_world::appearance_script::ScriptPlan>>>> =
+    Mutex::new(Vec::new());
+
+/// Records the appearance scripts an ability plays. An ability with scripts
+/// plays its effects through the script runner, not through its use and hit
+/// lists.
+pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_world::appearance_script::ScriptPlan>) {
+    let plans: Vec<Arc<swtor_world::appearance_script::ScriptPlan>> =
+        plans.into_iter().map(Arc::new).collect();
+    if !plans.is_empty() {
+        PENDING_PREWARM_PLANS.lock().unwrap().push(plans.clone());
+    }
+    let mut guard = ABILITY_SCRIPTS.lock().unwrap();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if plans.is_empty() {
+        map.remove(&id);
+    } else {
+        map.insert(id, plans);
+    }
+}
+
+/// Drains newly registered ability script plans queued for background FX
+/// texture/model prewarming in `viewer_fx`.
+pub fn take_prewarm_plans() -> Vec<Vec<Arc<swtor_world::appearance_script::ScriptPlan>>> {
+    std::mem::take(&mut *PENDING_PREWARM_PLANS.lock().unwrap())
+}
+
+pub fn ability_scripts(
+    id: AbilityId,
+) -> Vec<Arc<swtor_world::appearance_script::ScriptPlan>> {
+    ABILITY_SCRIPTS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&id))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether a use of `id` launches a projectile from its own appearance
+/// scripts: a `PlayProjectile` step with a speed or a constant flight time.
+pub fn ability_launches_projectile(id: AbilityId) -> bool {
+    ability_scripts(id).iter().any(|p| {
+        p.start == swtor_world::appearance_script::Start::Use
+            && p.script
+                .effects
+                .iter()
+                .any(|e| e.projectile_speed.is_some() || e.projectile_constant_time.is_some())
+    })
+}
+
+/// Animation notes the bodies reached this frame, by body.
+static BODY_NOTES: Mutex<Vec<(EntityId, u32)>> = Mutex::new(Vec::new());
+
+/// The body `who` reached these animation notes this frame.
+pub fn push_body_notes(who: EntityId, notes: &[u32]) {
+    if notes.is_empty() {
+        return;
+    }
+    let mut q = BODY_NOTES.lock().unwrap();
+    if q.len() > 4096 {
+        q.clear();
+    }
+    q.extend(notes.iter().map(|&n| (who, n)));
+}
+
+pub fn take_body_notes() -> Vec<(EntityId, u32)> {
+    std::mem::take(&mut *BODY_NOTES.lock().unwrap())
+}
+
+/// Extracted `PlayProjectile` metadata for an ability script.
+#[derive(Debug, Clone, Default)]
+pub struct AbilityProjectileMeta {
+    pub name: Option<String>,
+    pub speed_m: Option<f32>,
+    pub hue: Option<String>,
+}
+
+/// Returns projectile metadata (`projectile_name`, `projectile_speed * 10.0`,
+/// and explicit hue override) from an ability's registered scripts, if any.
+pub fn ability_projectile_meta(id: AbilityId) -> Option<AbilityProjectileMeta> {
+    let guard = ABILITY_SCRIPTS.lock().unwrap();
+    let plans = guard.as_ref()?.get(&id)?;
+    for plan in plans {
+        for cmd in &plan.script.effects {
+            if cmd.projectile_speed.is_some() || cmd.projectile_name.is_some() {
+                let hue = cmd
+                    .params
+                    .iter()
+                    .find(|(k, _)| {
+                        k.eq_ignore_ascii_case("fxHueOverride")
+                            || k.eq_ignore_ascii_case("dynFxHueOverride")
+                            || k.eq_ignore_ascii_case("fxHueColor")
+                            || k.eq_ignore_ascii_case("HueColor")
+                            || k.eq_ignore_ascii_case("WEAPONCOLOR")
+                    })
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty() && !v.starts_with('$') && !v.starts_with('@'));
+                return Some(AbilityProjectileMeta {
+                    name: cmd.projectile_name.clone(),
+                    speed_m: cmd
+                        .projectile_speed
+                        .map(|s| s * swtor_world::fx::FX_TO_METRES),
+                    hue,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The ability animation each caster is playing.
+static PLAYING: Mutex<Option<HashMap<EntityId, AbilityId>>> = Mutex::new(None);
+/// Ability animations that ended: the caster, the ability, and whether the
+/// effects end at once.
+static ENDED: Mutex<Vec<(EntityId, AbilityId, bool)>> = Mutex::new(Vec::new());
+
+/// The body of `caster` started the animation of `ability`.
+pub fn caster_action_started(caster: EntityId, ability: AbilityId) {
+    let mut playing = PLAYING.lock().unwrap();
+    let map = playing.get_or_insert_with(HashMap::new);
+    if let Some(prev) = map.insert(caster, ability)
+        && prev != ability
+    {
+        ENDED.lock().unwrap().push((caster, prev, true));
+    }
+}
+
+/// The ability animation of `caster` ended. `at_once` is set when something
+/// cut it short (a death, a stun or a knockdown).
+pub fn caster_action_finished(caster: EntityId, at_once: bool) {
+    let mut playing = PLAYING.lock().unwrap();
+    if let Some(prev) = playing.as_mut().and_then(|m| m.remove(&caster)) {
+        ENDED.lock().unwrap().push((caster, prev, at_once));
+    }
+}
+
+/// Whether `caster` is playing an ability animation.
+pub fn caster_action_playing(caster: EntityId) -> bool {
+    PLAYING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|m| m.contains_key(&caster))
+}
+
+/// The ability animation `caster` is currently playing, if any.
+pub fn caster_action(caster: EntityId) -> Option<AbilityId> {
+    PLAYING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&caster).copied())
+}
+
+/// Drains ended caster ability animations for `viewer_fx::fx::appearance`.
+pub fn take_caster_action_ended() -> Vec<(EntityId, AbilityId, bool)> {
+    std::mem::take(&mut *ENDED.lock().unwrap())
+}

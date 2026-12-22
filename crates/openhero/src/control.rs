@@ -473,15 +473,15 @@ fn check_wait_condition(cond: WaitCondition, game: &Game, loading: bool) -> bool
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct FxInspect<'w, 's> {
-    instances: Query<'w, 's, &'static viewer_bodies::fx::FxInstance>,
-    meshes: Query<'w, 's, (), With<viewer_bodies::fx::FxTimedMesh>>,
-    lights: Query<'w, 's, (), With<viewer_bodies::fx::FxPointLight>>,
-    beams: Query<'w, 's, (), With<viewer_bodies::fx::FxBeam>>,
-    particle_systems: Query<'w, 's, &'static viewer_bodies::fx::FxParticleSystem>,
-    budget: Res<'w, viewer_bodies::fx_budget::FxRelevanceBudget>,
-    blasters: Res<'w, viewer_bodies::blaster::BlasterBatchSystem>,
-    oracle: Res<'w, viewer_bodies::projectile_oracle::ProjectileOracle>,
-    accum_trails: Res<'w, viewer_bodies::fx_batches::FxAccumTrailState>,
+    instances: Query<'w, 's, &'static viewer_fx::fx::FxInstance>,
+    meshes: Query<'w, 's, (), With<viewer_fx::fx::FxTimedMesh>>,
+    lights: Query<'w, 's, (), With<viewer_fx::fx::FxPointLight>>,
+    beams: Query<'w, 's, (), With<viewer_fx::fx::FxBeam>>,
+    particle_systems: Query<'w, 's, &'static viewer_fx::fx::FxParticleSystem>,
+    budget: Res<'w, viewer_fx::fx_budget::FxRelevanceBudget>,
+    blasters: Res<'w, viewer_fx::blaster::BlasterBatchSystem>,
+    oracle: Res<'w, viewer_fx::projectile_oracle::ProjectileOracle>,
+    accum_trails: Res<'w, viewer_fx::fx_batches::FxAccumTrailState>,
 }
 
 #[allow(clippy::too_many_arguments)]

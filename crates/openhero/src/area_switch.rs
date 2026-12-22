@@ -164,7 +164,7 @@ pub(crate) fn unload_area(world: &mut World) -> usize {
     // `FxInstance` controller entities have no `GlobalTransform` or
     // `AudioPlayer`, so despawn them and their owned children explicitly.
     let fx_entities: Vec<Entity> = world
-        .query::<(Entity, &viewer_bodies::fx::FxInstance)>()
+        .query::<(Entity, &viewer_fx::fx::FxInstance)>()
         .iter(world)
         .filter(|(e, _)| !base.entities.contains(e))
         .flat_map(|(e, inst)| {

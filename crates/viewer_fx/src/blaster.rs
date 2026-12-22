@@ -25,7 +25,7 @@ use play::{AbilityId, EntityId};
 use crate::projectile_oracle::{ProjectileOracle, ProjectileTransactionId};
 
 /// Default visual configuration ID for standard red blaster bolts.
-pub const DEFAULT_BLASTER_CONFIG_ID: u64 = 1;
+pub use viewer_bodies::fx::DEFAULT_BLASTER_CONFIG_ID;
 /// Visual configuration ID for blue/ion/Republic blaster bolts.
 pub const BLUE_BLASTER_CONFIG_ID: u64 = 2;
 /// Visual configuration ID for green/toxic blaster bolts.
@@ -75,7 +75,7 @@ impl From<&BlasterBoltExt> for BlasterBoltUniform {
 
 impl MaterialExtension for BlasterBoltExt {
     fn fragment_shader() -> ShaderRef {
-        "embedded://viewer_bodies/blaster_bolt.wgsl".into()
+        "embedded://viewer_fx/blaster_bolt.wgsl".into()
     }
 
     fn enable_prepass() -> bool {

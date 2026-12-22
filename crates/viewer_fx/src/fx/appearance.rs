@@ -18,12 +18,14 @@
 //! See `docs/FX-PARITY-AUDIT.md`, unknown 5, and `docs/FX-G1-PLAN.md`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
 use swtor_world::fx::AppearanceHold;
 use viewer::state::Game;
+pub use viewer_bodies::fx::{
+    caster_action, caster_action_finished, caster_action_playing, caster_action_started,
+};
 
 use super::*;
 
@@ -41,52 +43,6 @@ const BUFF_GRACE: f32 = 0.5;
 /// OpenHero's upper bound on any hold, so a lost signal cannot keep an
 /// effect forever.
 const HOLD_LIMIT: f32 = 120.0;
-
-/// The ability animation each caster is playing.
-static PLAYING: Mutex<Option<HashMap<EntityId, AbilityId>>> = Mutex::new(None);
-/// Ability animations that ended: the caster, the ability, and whether the
-/// effects end at once.
-static ENDED: Mutex<Vec<(EntityId, AbilityId, bool)>> = Mutex::new(Vec::new());
-
-/// The body of `caster` started the animation of `ability`. The animation
-/// of another ability it was still playing ends at once. A later animation
-/// of the same ability, such as a channel's loop after its start, continues
-/// the same hold.
-pub fn caster_action_started(caster: EntityId, ability: AbilityId) {
-    let mut playing = PLAYING.lock().unwrap();
-    let map = playing.get_or_insert_with(HashMap::new);
-    if let Some(prev) = map.insert(caster, ability)
-        && prev != ability
-    {
-        ENDED.lock().unwrap().push((caster, prev, true));
-    }
-}
-
-/// The ability animation of `caster` ended. `at_once` is set when something
-/// cut it short (a death, a stun or a knockdown).
-pub fn caster_action_finished(caster: EntityId, at_once: bool) {
-    let mut playing = PLAYING.lock().unwrap();
-    if let Some(prev) = playing.as_mut().and_then(|m| m.remove(&caster)) {
-        ENDED.lock().unwrap().push((caster, prev, at_once));
-    }
-}
-
-/// Whether `caster` is playing an ability animation.
-pub fn caster_action_playing(caster: EntityId) -> bool {
-    PLAYING
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|m| m.contains_key(&caster))
-}
-
-pub(super) fn caster_action(caster: EntityId) -> Option<AbilityId> {
-    PLAYING
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|m| m.get(&caster).copied())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
@@ -317,7 +273,7 @@ impl FxAppearances {
         unstarted: &std::collections::HashSet<u64>,
     ) -> Vec<(u64, bool)> {
         let ended: Vec<(EntityId, AbilityId, bool)> =
-            std::mem::take(&mut *ENDED.lock().unwrap());
+            viewer_bodies::fx::take_caster_action_ended();
         for (caster, ability, at_once) in ended {
             for a in self.map.values_mut() {
                 if a.caster == caster && a.ability == ability && a.animation == Hold::Held {
@@ -377,7 +333,7 @@ pub fn watch_activations(
     time: Res<Time>,
     game: Option<Res<Game>>,
     mut last: Local<HashMap<EntityId, AbilityId>>,
-    mut asks: ResMut<crate::driven::Asks>,
+    mut asks: ResMut<viewer_bodies::driven::Asks>,
     mut appearances: ResMut<FxAppearances>,
 ) {
     let Some(game) = game else { return };
@@ -394,8 +350,8 @@ pub fn watch_activations(
         if current.get(&who) != Some(&ability) {
             asks.0.push((
                 who,
-                crate::driven::Ask::Stop,
-                crate::driven::Wait::Seconds(0.0),
+                viewer_bodies::driven::Ask::Stop,
+                viewer_bodies::driven::Wait::Seconds(0.0),
             ));
             appearances.activation_ended(now, who, ability);
         }

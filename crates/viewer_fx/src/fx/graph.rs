@@ -10,7 +10,11 @@ use swtor_world::fx::{
 use viewer::state::{Game, SharedInstall, Walk};
 
 use super::*;
-use crate::{Body, SkinnedBody};
+use viewer_bodies::{Body, SkinnedBody};
+pub use viewer_bodies::fx::{
+    FxId, FxStopNow, actor_fx_id, spawn_actor_fx, spawn_actor_fx_at, spawn_room_fx,
+    spawn_weapon_fx, spawn_world_fx, stop_world_fx,
+};
 
 pub(super) enum FxEvent {
     FxStart,
@@ -916,84 +920,78 @@ pub(super) fn spawn_cue_effect(
         .id()
 }
 
-/// Spawns a weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on an anchor
-/// entity (`fx_saber`), resolving its `fxhuecolors.tbl` gradient and passing
-/// the weapon-script condition values (`ON`, `OFF`, `TRAILS`, `WEAPONHAND`).
-pub fn spawn_weapon_fx(
-    commands: &mut Commands,
-    install: &tor_vfs::Install,
-    hue_table: &swtor_world::fx_hue::FxHueTable,
-    fx_spec: &str,
-    hue_name: Option<&str>,
-    params: &[(String, String)],
-    caster: EntityId,
-    anchor: Entity,
-) -> Option<Entity> {
-    let hue = hue_name.and_then(|name| hue_table.get(name));
-    let spec = Arc::new(swtor_world::fx::resolve_with_hue(
-        install, fx_spec, true, params, hue,
-    )?);
-    let group_names = build_group_names(&spec);
-    let mut initial_events = vec![FxEvent::FxStart];
-    if !spec.master_name.is_empty() {
-        initial_events.push(FxEvent::Started(spec.master_name.clone()));
+/// Converts deferred [`viewer_bodies::fx::PendingFxSpawn`] requests queued by
+/// `viewer_bodies`, `viewer_talk`, or `openhero` into live [`FxInstance`]
+/// components on the same entity before [`step_fx_instances`] runs.
+pub fn materialize_pending_fx_spawns(
+    mut commands: Commands,
+    pending: Query<(Entity, &viewer_bodies::fx::PendingFxSpawn)>,
+) {
+    for (entity, req) in &pending {
+        let group_names = build_group_names(&req.spec);
+        let mut initial_events = vec![FxEvent::FxStart];
+        if !req.spec.master_name.is_empty() {
+            initial_events.push(FxEvent::Started(req.spec.master_name.clone()));
+        }
+        let mut overrides = FxInstanceOverrides::default();
+        overrides.takes_caster_scale = req.takes_caster_scale;
+        commands
+            .entity(entity)
+            .remove::<viewer_bodies::fx::PendingFxSpawn>()
+            .insert(FxInstance {
+                spec: req.spec.clone(),
+                owner_caster: req.caster,
+                caster: req.caster,
+                target: req.target,
+                extra_targets: Vec::new(),
+                ability: req.ability,
+                appearance: None,
+                saw_arrival: false,
+                anchor_override: req.anchor_override,
+                ground_pos: req.ground_pos,
+                age: 0.0,
+                master_next_fire: f32::NAN,
+                tick_count: 0,
+                oneshot_fired: false,
+                sounds_started: HashSet::new(),
+                start_delay: 0.0,
+                started: true,
+                implicit_applied: true,
+                lost_target_fired: false,
+                max_age: f32::INFINITY,
+                effect_scale: Vec3::ONE,
+                target_bone_override: None,
+                target_entity: req.target_entity,
+                nodes: HashMap::new(),
+                caster_bone_override: None,
+                carrier: None,
+                carrier_flight: None,
+                launch: None,
+                spawn_world: HashMap::new(),
+                node_emitters: HashMap::new(),
+                node_materials: HashMap::new(),
+                fired: HashSet::new(),
+                group_names,
+                events: initial_events,
+                group_timeouts: Vec::new(),
+                group_fire: Vec::new(),
+                groups_stopped: HashSet::new(),
+                master_stop_fired: false,
+                master_stopped: false,
+                master_destroy_at: None,
+                master_timed_out: false,
+                remove_once_started: false,
+                pending: Vec::new(),
+                movers: Vec::new(),
+                transformers: Vec::new(),
+                arcs: Vec::new(),
+                faders: Vec::new(),
+                owned: Vec::new(),
+                fx_model_nodes: Vec::new(),
+                fx_model_projectors: Vec::new(),
+                overrides,
+            });
     }
-    let id = commands
-        .spawn(FxInstance {
-            spec,
-            owner_caster: caster,
-            caster,
-            target: Some(caster),
-            extra_targets: Vec::new(),
-            ability: play::AbilityId(0),
-            appearance: None,
-            saw_arrival: false,
-            anchor_override: None,
-            ground_pos: None,
-            age: 0.0,
-            master_next_fire: f32::NAN,
-            tick_count: 0,
-            oneshot_fired: false,
-            sounds_started: HashSet::new(),
-            start_delay: 0.0,
-            started: true,
-            implicit_applied: true,
-            lost_target_fired: false,
-            max_age: f32::INFINITY,
-            effect_scale: Vec3::ONE,
-            target_bone_override: None,
-            target_entity: Some(anchor),
-            nodes: HashMap::new(),
-            caster_bone_override: None,
-            carrier: None,
-            carrier_flight: None,
-            launch: None,
-            spawn_world: HashMap::new(),
-            node_emitters: HashMap::new(),
-            node_materials: HashMap::new(),
-            fired: HashSet::new(),
-            group_names,
-            events: initial_events,
-            group_timeouts: Vec::new(),
-            group_fire: Vec::new(),
-            groups_stopped: HashSet::new(),
-            master_stop_fired: false,
-            master_stopped: false,
-            master_destroy_at: None,
-            master_timed_out: false,
-            remove_once_started: false,
-            pending: Vec::new(),
-            movers: Vec::new(),
-            transformers: Vec::new(),
-            arcs: Vec::new(),
-            faders: Vec::new(),
-            owned: Vec::new(),
-            fx_model_nodes: Vec::new(),
-            fx_model_projectors: Vec::new(),
-            overrides: FxInstanceOverrides::default(),
-        })
-        .id();
-    Some(id)
 }
 
 /// Steps all active [`FxInstance`] node graphs (events, dummies, movers,
@@ -2714,25 +2712,6 @@ pub fn step_fx_instances(
 /// ([`stop_world_fx`]): the holocom's loop and a ship's engine wash play
 /// for as long as the scene keeps them. One with a timeout is destroyed
 /// when the timeout passes.
-pub fn spawn_world_fx(commands: &mut Commands, fx: ResolvedFx, at: Vec3) -> Entity {
-    let run_time = f32::INFINITY;
-    spawn_fx_instance(
-        commands,
-        Arc::new(fx),
-        EntityId(u32::MAX),
-        None,
-        AbilityId(0),
-        at,
-        run_time,
-    )
-}
-
-/// The id an effect finds a body by: every [`Body`]'s sim id
-/// ([`mirror_body_ids`]), and one a cutscene gives an actor the sim does not
-/// hold, so its effects can sit on its bones and follow it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FxId(pub EntityId);
-
 /// Keeps each body's [`FxId`] the same as its [`Body`], as a body is dressed
 /// or the player's moves to another model.
 pub fn mirror_body_ids(
@@ -2748,92 +2727,6 @@ pub fn mirror_body_ids(
     for (entity, body) in &changed {
         commands.entity(entity).insert(FxId(body.0));
     }
-}
-
-/// Ids for cutscene actors the sim does not hold, counted down from the
-/// top so they never meet a sim unit's.
-static NEXT_ACTOR_ID: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(u32::MAX - 1);
-
-/// The [`FxId`] effects use for `actor`: its body's sim id when it has one,
-/// else a fresh one given to it now.
-pub fn actor_fx_id(commands: &mut Commands, actor: Entity, body: Option<&Body>) -> EntityId {
-    match body {
-        Some(body) => body.0,
-        None => {
-            let id = EntityId(NEXT_ACTOR_ID.fetch_sub(1, std::sync::atomic::Ordering::Relaxed));
-            commands.entity(actor).insert(FxId(id));
-            id
-        }
-    }
-}
-
-/// Starts an effect on an actor, as a cutscene's `Play VFX` does: its
-/// nodes sit on the actor's bones and move with it. Runs as long as
-/// [`spawn_world_fx`] says.
-pub fn spawn_actor_fx(commands: &mut Commands, fx: ResolvedFx, actor: EntityId) -> Entity {
-    spawn_on_actor(commands, fx, actor, None)
-}
-
-/// Starts an effect a room places, on the marker that stands for it: turned
-/// and scaled as the marker is. Runs as long as [`spawn_world_fx`] says.
-pub fn spawn_room_fx(commands: &mut Commands, fx: ResolvedFx, marker: EntityId) -> Entity {
-    let entity = spawn_on_actor(commands, fx, marker, None);
-    commands.entity(entity).queue(|mut e: EntityWorldMut| {
-        if let Some(mut inst) = e.get_mut::<FxInstance>() {
-            inst.overrides.takes_caster_scale = true;
-        }
-    });
-    entity
-}
-
-/// Starts an effect on an actor aimed at `target` (another [`FxId`]): what
-/// the effect places on its target, such as the end of a lightning arc,
-/// lands there. A character creator's style preview casts at a point in
-/// front of the character this way.
-pub fn spawn_actor_fx_at(
-    commands: &mut Commands,
-    fx: ResolvedFx,
-    actor: EntityId,
-    target: EntityId,
-) -> Entity {
-    spawn_on_actor(commands, fx, actor, Some(target))
-}
-
-fn spawn_on_actor(
-    commands: &mut Commands,
-    fx: ResolvedFx,
-    actor: EntityId,
-    target: Option<EntityId>,
-) -> Entity {
-    let run_time = f32::INFINITY;
-    let entity = spawn_fx_instance(
-        commands,
-        Arc::new(fx),
-        actor,
-        target,
-        AbilityId(0),
-        Vec3::ZERO,
-        run_time,
-    );
-    commands.entity(entity).queue(|mut e: EntityWorldMut| {
-        if let Some(mut inst) = e.get_mut::<FxInstance>() {
-            inst.anchor_override = None;
-            inst.ground_pos = None;
-        }
-    });
-    entity
-}
-
-/// Marks a running effect to end on its next step, as its timeout would:
-/// a cutscene's `Stop Character VFX`, or the scene closing.
-#[derive(Component)]
-pub struct FxStopNow;
-
-/// Ends an effect [`spawn_world_fx`] started (see [`FxStopNow`]). Unlike
-/// despawning it, its pieces and looping sounds end with it.
-pub fn stop_world_fx(commands: &mut Commands, effect: Entity) {
-    commands.entity(effect).try_insert(FxStopNow);
 }
 
 /// Stops an effect instance's root group now. The client stops a nested

@@ -558,6 +558,9 @@ impl FxTextureCache {
         images: &mut Assets<Image>,
         meshes: &mut Assets<Mesh>,
     ) {
+        for plans in viewer_bodies::fx::take_prewarm_plans() {
+            enqueue_prewarm_plans(&plans);
+        }
         if let Some(shared) = install
             && !self.install_attached
         {
@@ -911,7 +914,7 @@ impl MaterialExtension for SoftParticleExt {
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://viewer_bodies/soft_particle.wgsl".into()
+        "embedded://viewer_fx/soft_particle.wgsl".into()
     }
 
     fn specialize(
@@ -1111,7 +1114,7 @@ impl MaterialExtension for ProjectorDecalExt {
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://viewer_bodies/projector_decal.wgsl".into()
+        "embedded://viewer_fx/projector_decal.wgsl".into()
     }
 
     /// Replaces Bevy's additive blend state with the one the client uses.

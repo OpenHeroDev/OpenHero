@@ -5,7 +5,7 @@ use swtor_world::fx::{ResolvedLight, ResolvedProjector};
 use viewer::state::{SharedInstall, Walk};
 
 use super::*;
-use crate::SkinnedBody;
+use viewer_bodies::SkinnedBody;
 
 /// Builds an 8x8 subdivided ground projector mesh draped onto the live area
 /// collision/terrain surface so AoE telegraphs conform to hills, ramps, and stairs.
