@@ -1610,6 +1610,7 @@ fn spawn_from_template(
                 bevy::light::NotShadowCaster,
                 bevy::camera::visibility::NoFrustumCulling,
                 super::FxNode,
+                FxParticleTrail,
             ))
             .id();
         TrailDraw {
@@ -1748,6 +1749,7 @@ pub(super) fn spawn_particle_system(
                 bevy::light::NotShadowCaster,
                 bevy::camera::visibility::NoFrustumCulling,
                 super::FxNode,
+                FxParticleTrail,
             ))
             .id();
         inst.owned.push(entity);
@@ -1953,6 +1955,16 @@ fn billboard_material_for(
 #[derive(Component)]
 pub struct FxModelParticleRoot;
 
+/// Marker for child-emitter node entities so `step_particle_systems` can
+/// update their transform directly via `Query` without per-frame `Commands`.
+#[derive(Component)]
+pub struct FxChildEmitterNode;
+
+/// Marker for particle-trail mesh entities so `step_particle_systems` can
+/// toggle their visibility directly via `Query` without per-frame `Commands`.
+#[derive(Component)]
+pub struct FxParticleTrail;
+
 /// Steps every particle system, draws its particles and starts or stops its
 /// nested effects.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1968,9 +1980,35 @@ pub fn step_particle_systems(
         ),
         With<Camera3d>,
     >,
-    nodes: Query<&GlobalTransform, Without<FxParticleSystem>>,
-    mut systems: Query<(Entity, &mut FxParticleSystem)>,
-    mut model_roots: Query<(&mut Transform, &mut Visibility), (With<FxModelParticleRoot>, Without<FxParticleSystem>)>,
+    mut node_xfs: ParamSet<(
+        Query<&GlobalTransform, Without<FxParticleSystem>>,
+        Query<
+            (&mut Transform, &mut GlobalTransform),
+            (
+                With<FxChildEmitterNode>,
+                Without<FxParticleSystem>,
+                Without<FxModelParticleRoot>,
+                Without<Camera3d>,
+            ),
+        >,
+    )>,
+    mut systems: Query<(Entity, &mut FxParticleSystem, Option<&mut Visibility>)>,
+    mut model_roots: Query<
+        (&mut Transform, &mut Visibility),
+        (
+            With<FxModelParticleRoot>,
+            Without<FxParticleSystem>,
+            Without<FxParticleTrail>,
+        ),
+    >,
+    mut trail_vis: Query<
+        &mut Visibility,
+        (
+            With<FxParticleTrail>,
+            Without<FxParticleSystem>,
+            Without<FxModelParticleRoot>,
+        ),
+    >,
     mut instances: Query<(&mut super::FxInstance, Option<&mut FxParticleEffect>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1994,13 +2032,13 @@ pub fn step_particle_systems(
         })
         .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
     orphan_scratch.clear();
-    orphan_scratch.extend(systems.iter().filter_map(|(child_ent, s)| {
+    orphan_scratch.extend(systems.iter().filter_map(|(child_ent, s, _)| {
         s.parent_system
             .filter(|parent_ent| !systems.contains(*parent_ent))
             .map(|_| child_ent)
     }));
     for &child_ent in orphan_scratch.iter() {
-        if let Ok((_, mut child_sys)) = systems.get_mut(child_ent) {
+        if let Ok((_, mut child_sys, _)) = systems.get_mut(child_ent) {
             child_sys.stopped = true;
         }
     }
@@ -2017,29 +2055,33 @@ pub fn step_particle_systems(
         let fy = viewer::area_to_bevy(swtor_prep::math::V3::new(area_p.x, fy_area, area_p.z)).y;
         Some((Vec3::new(pos_m.x, fy, pos_m.z), Vec3::Y))
     };
-    for (entity, mut sys) in &mut systems {
+    for (entity, mut sys, mut sys_vis) in &mut systems {
         let sys = &mut *sys;
         // A removed node stops its emitter where it was.
-        let mut frame = match nodes.get(sys.node) {
-            Ok(g) => Frame::from_world(g),
-            Err(_) => {
-                sys.stopped = true;
-                Frame {
-                    pos: sys.sim.last_pos,
-                    rot: Quat::IDENTITY,
-                    scale: Vec3::ONE,
+        let (mut frame, chase_pos_fx) = {
+            let nodes = node_xfs.p0();
+            let frame = match nodes.get(sys.node) {
+                Ok(g) => Frame::from_world(g),
+                Err(_) => {
+                    sys.stopped = true;
+                    Frame {
+                        pos: sys.sim.last_pos,
+                        rot: Quat::IDENTITY,
+                        scale: Vec3::ONE,
+                    }
                 }
-            }
+            };
+            let chase = sys
+                .chase_target
+                .and_then(|t| nodes.get(t).ok())
+                .map(|xf| xf.translation() / FX_TO_METRES);
+            (frame, chase)
         };
         if sys.sim.emitter().link_to_camera {
             frame.pos = cam_pos / FX_TO_METRES;
             frame.rot = cam_rot;
             frame.scale = Vec3::ONE;
         }
-        let chase_pos_fx = sys
-            .chase_target
-            .and_then(|t| nodes.get(t).ok())
-            .map(|xf| xf.translation() / FX_TO_METRES);
         sys.sim.update_with_env(
             dt,
             clock,
@@ -2124,6 +2166,7 @@ pub fn step_particle_systems(
                         GlobalTransform::from_translation(pos_m),
                         Visibility::Visible,
                         super::FxNode,
+                        FxChildEmitterNode,
                     ))
                     .id();
                 let csys = spawn_from_template(
@@ -2201,6 +2244,7 @@ pub fn step_particle_systems(
         }
         if !sys.child_emitters_live.is_empty() {
             let link = sys.sim.emitter().link_children;
+            let mut child_nodes = node_xfs.p1();
             for part in &sys.sim.parts {
                 if let Some((cnode, _)) = sys.child_emitters_live.get(&part.id) {
                     let w_m = (if link {
@@ -2208,9 +2252,18 @@ pub fn step_particle_systems(
                     } else {
                         part.pos
                     }) * FX_TO_METRES;
-                    commands
-                        .entity(*cnode)
-                        .try_insert((Transform::from_translation(w_m), GlobalTransform::from_translation(w_m)));
+                    let next_tr = Transform::from_translation(w_m);
+                    let next_gt = GlobalTransform::from_translation(w_m);
+                    if let Ok((mut tr, mut gt)) = child_nodes.get_mut(*cnode) {
+                        if *tr != next_tr {
+                            *tr = next_tr;
+                        }
+                        if *gt != next_gt {
+                            *gt = next_gt;
+                        }
+                    } else {
+                        commands.entity(*cnode).try_insert((next_tr, next_gt));
+                    }
                 }
             }
         }
@@ -2257,17 +2310,25 @@ pub fn step_particle_systems(
         if let Some(t) = &mut sys.trail {
             if draw_culled {
                 if t.was_visible {
-                    commands.entity(t.entity).try_insert(Visibility::Hidden);
+                    if let Ok(mut vis) = trail_vis.get_mut(t.entity) {
+                        if *vis != Visibility::Hidden {
+                            *vis = Visibility::Hidden;
+                        }
+                    } else {
+                        commands.entity(t.entity).try_insert(Visibility::Hidden);
+                    }
                     t.was_visible = false;
                 }
             } else {
                 if !built_trails {
                     sys.sim.draw_trails(clock, &mut scratch);
                 }
+                let mut t_vis = trail_vis.get_mut(t.entity).ok();
                 upload_ribbon(
                     &mut commands,
                     &mut meshes,
                     t.entity,
+                    t_vis.as_deref_mut(),
                     &t.mesh,
                     &mut t.vert_count,
                     &mut t.was_visible,
@@ -2310,7 +2371,13 @@ pub fn step_particle_systems(
         }
         if draw_culled {
             if sys.was_visible {
-                commands.entity(entity).try_insert(Visibility::Hidden);
+                if let Some(vis) = sys_vis.as_deref_mut() {
+                    if *vis != Visibility::Hidden {
+                        *vis = Visibility::Hidden;
+                    }
+                } else {
+                    commands.entity(entity).try_insert(Visibility::Hidden);
+                }
                 sys.was_visible = false;
             }
             continue;
@@ -2321,6 +2388,7 @@ pub fn step_particle_systems(
             &mut commands,
             &mut meshes,
             entity,
+            sys_vis.as_deref_mut(),
             &sys.mesh,
             &mut sys.vert_count,
             &mut sys.was_visible,
@@ -2331,7 +2399,7 @@ pub fn step_particle_systems(
         spawn_from_template(&mut commands, &tpl, node, one_shot, one_shot, None, &mut meshes);
     }
     for csys in stop_child_systems {
-        if let Ok((_, mut child_sys)) = systems.get_mut(csys) {
+        if let Ok((_, mut child_sys, _)) = systems.get_mut(csys) {
             child_sys.stopped = true;
         }
     }
@@ -2351,10 +2419,12 @@ pub fn step_particle_systems(
 /// Updates an entity's pre-allocated ribbon mesh in place, or hides the
 /// entity when the ribbon is empty. The `Handle<Mesh>` `AssetId` stays
 /// persistent across vertex-count growth and shrinkage.
+#[allow(clippy::too_many_arguments)]
 fn upload_ribbon(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     entity: Entity,
+    vis: Option<&mut Visibility>,
     handle: &Handle<Mesh>,
     vert_count: &mut usize,
     was_visible: &mut bool,
@@ -2362,7 +2432,13 @@ fn upload_ribbon(
 ) {
     if ribbon.indices.is_empty() {
         if *was_visible {
-            commands.entity(entity).try_insert(Visibility::Hidden);
+            if let Some(v) = vis {
+                if *v != Visibility::Hidden {
+                    *v = Visibility::Hidden;
+                }
+            } else {
+                commands.entity(entity).try_insert(Visibility::Hidden);
+            }
             *was_visible = false;
         }
         *vert_count = 0;
@@ -2372,7 +2448,13 @@ fn upload_ribbon(
     if let Some(mut mesh) = meshes.get_mut(handle) {
         super::lightning::update_ribbon_mesh(&mut mesh, ribbon);
         if !*was_visible {
-            commands.entity(entity).try_insert(Visibility::Visible);
+            if let Some(v) = vis {
+                if *v != Visibility::Visible {
+                    *v = Visibility::Visible;
+                }
+            } else {
+                commands.entity(entity).try_insert(Visibility::Visible);
+            }
             *was_visible = true;
         }
     }
@@ -3841,6 +3923,7 @@ mod tests {
                         Mesh3d(trail_mesh.clone()),
                         Transform::IDENTITY,
                         Visibility::Hidden,
+                        FxParticleTrail,
                     ))
                     .id(),
                 trail_mesh,
