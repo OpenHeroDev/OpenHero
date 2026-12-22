@@ -1,8 +1,8 @@
-//! Compiled-pipeline acceptance trace suite for `viewer_bodies::fx` and `driven`.
+//! Compiled-pipeline acceptance trace suite for `viewer_fx::fx` and `driven`.
 //!
 //! Exercises 5 representative live-archive abilities/effects end to end through
 //! `tor_vfs::Install` -> `PrototypeCatalog` / `AppearanceScript` -> `swtor_combat_data::fx`
-//! -> `bevy::MinimalPlugins` + `viewer_bodies::fx` / `driven` systems and components.
+//! -> `bevy::MinimalPlugins` + `viewer_fx::fx` / `driven` systems and components.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,24 +30,25 @@ use viewer::animated_flipbook::AnimatedFlipbookMaterial;
 use viewer::animated_uv::AnimatedUvMaterial;
 use viewer::animated_vfx::AnimatedVfxMaterial;
 use viewer::state::SharedInstall;
-use viewer_bodies::blaster::BlasterBatchSystem;
-use viewer_bodies::distortion::DistortionMaterial;
 use viewer_bodies::driven::{
     Ask, Asks, Bolts, ClipBank, CombatSoundQueue, Driven, PlayerLocked,
 };
-use viewer_bodies::fx::{
+use viewer_bodies::held_hits::HeldHits;
+use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
+use viewer_fx::blaster::BlasterBatchSystem;
+use viewer_fx::distortion::DistortionMaterial;
+use viewer_fx::fx::{
     FxAppearances, FxAreaWind, FxBeam, FxCameraShake, FxCue, FxCues, FxDecalOverlay,
     FxDecalShell, FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem, FxProjectorFresnel,
     FxScripts, FxSoundQueue, FxStops, FxTextureCache, HitPart, ProjectorDecalMaterial,
     SoftParticleMaterial, caster_action_finished, caster_action_playing, caster_action_started,
-    end_appearances, hue_table, mirror_body_ids, push_body_notes, set_ability_scripts, spawn_fx,
+    end_appearances, hue_table, materialize_pending_fx_spawns, mirror_body_ids, push_body_notes,
+    set_ability_scripts, spawn_fx,
     spawn_weapon_fx, step_decal_shells, step_fx, step_fx_instances, step_particle_systems,
     step_projector_fresnel, step_scripts, watch_activations,
 };
-use viewer_bodies::fx_budget::FxRelevanceBudget;
-use viewer_bodies::held_hits::HeldHits;
-use viewer_bodies::projectile_oracle::ProjectileOracle;
-use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
+use viewer_fx::fx_budget::FxRelevanceBudget;
+use viewer_fx::projectile_oracle::ProjectileOracle;
 
 /// Global mutex to serialize tests that touch `viewer_bodies`'s process-wide
 /// statics (`ABILITY_SCRIPTS`, `PLAYING`, `ENDED`, `BODY_NOTES`, `SCRIPT_ACTIONS`).
@@ -123,6 +124,7 @@ fn build_fx_app(install: Arc<Install>) -> App {
         PostUpdate,
         (
             mirror_body_ids,
+            materialize_pending_fx_spawns,
             step_fx_instances,
             step_fx,
             step_particle_systems,
@@ -1059,7 +1061,7 @@ fn trace_3_particles_trails_and_sub_effects() {
     spawn_camera(&mut sub_app, Vec3::new(0.0, 2.0, 8.0));
     let emit_parent_ent = {
         let mut cmds = sub_app.world_mut().commands();
-        viewer_bodies::fx::spawn_world_fx(&mut cmds, (*emit_fx_res).clone(), Vec3::ZERO)
+        viewer_fx::fx::spawn_world_fx(&mut cmds, (*emit_fx_res).clone(), Vec3::ZERO)
     };
     sub_app.world_mut().flush();
     for _ in 0..20 {
@@ -1076,7 +1078,7 @@ fn trace_3_particles_trails_and_sub_effects() {
     );
     {
         let mut cmds = sub_app.world_mut().commands();
-        viewer_bodies::fx::stop_world_fx(&mut cmds, emit_parent_ent);
+        viewer_fx::fx::stop_world_fx(&mut cmds, emit_parent_ent);
     }
     sub_app.world_mut().flush();
     for _ in 0..10 {
@@ -1088,7 +1090,7 @@ fn trace_3_particles_trails_and_sub_effects() {
     spawn_camera(&mut child_app, Vec3::new(0.0, 2.0, 8.0));
     let child_parent_ent = {
         let mut cmds = child_app.world_mut().commands();
-        viewer_bodies::fx::spawn_world_fx(&mut cmds, (*child_em_res).clone(), Vec3::ZERO)
+        viewer_fx::fx::spawn_world_fx(&mut cmds, (*child_em_res).clone(), Vec3::ZERO)
     };
     child_app.world_mut().flush();
     let mut peak_ps = 0usize;
@@ -1104,7 +1106,7 @@ fn trace_3_particles_trails_and_sub_effects() {
     );
     {
         let mut cmds = child_app.world_mut().commands();
-        viewer_bodies::fx::stop_world_fx(&mut cmds, child_parent_ent);
+        viewer_fx::fx::stop_world_fx(&mut cmds, child_parent_ent);
     }
     child_app.world_mut().flush();
     // Advance long enough for stopped child emitters and master_destroy_at (5s) to finish and clean up.
@@ -1135,8 +1137,8 @@ fn trace_3_particles_trails_and_sub_effects() {
     let mover_ent = spawn_actor(&mut misc_app, mover_id, Vec3::ZERO);
     {
         let mut cmds = misc_app.world_mut().commands();
-        viewer_bodies::fx::spawn_world_fx(&mut cmds, (*alpha_ref_res).clone(), Vec3::ZERO);
-        viewer_bodies::fx::spawn_actor_fx(&mut cmds, (*trail_res).clone(), mover_id);
+        viewer_fx::fx::spawn_world_fx(&mut cmds, (*alpha_ref_res).clone(), Vec3::ZERO);
+        viewer_fx::fx::spawn_actor_fx(&mut cmds, (*trail_res).clone(), mover_id);
     }
     misc_app.world_mut().flush();
     let mut erode_values = Vec::new();
