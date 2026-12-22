@@ -347,6 +347,20 @@ pub fn player_weapon(
     }
 }
 
+/// Reads an equipped weapon item's damage range from its `itm.*` record name
+/// and the archive weapon table (`cbtWeaponPerLevelPrototype`).
+pub fn weapon_damage_for_record(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    record_name: &str,
+) -> Option<known::WeaponDamage> {
+    let fields = source.fields_by_name(record_name).ok()?;
+    let item = known::WeaponItem::from_fields(&fields)?;
+    tables
+        .weapon
+        .damage(item.spec, item.quality, item.item_level)
+}
+
 impl Weapon {
     /// Whether this weapon setup holds a second weapon in the off hand.
     pub fn dual_wielding(self) -> bool {
@@ -871,6 +885,22 @@ pub fn player_kit_with_utilities(
     level: u8,
     utility_slots: Option<&[u8; 8]>,
 ) -> Kit {
+    player_kit_with_weapon(source, tables, keys, kit, discipline, level, utility_slots, None)
+}
+
+/// [`player_kit_with_utilities`], optionally overriding the mainhand weapon
+/// damage with an equipped item's [`known::WeaponDamage`].
+#[allow(clippy::too_many_arguments)]
+pub fn player_kit_with_weapon(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    kit: ClassKit,
+    discipline: Option<&str>,
+    level: u8,
+    utility_slots: Option<&[u8; 8]>,
+    mainhand_weapon: Option<known::WeaponDamage>,
+) -> Kit {
     let mut out = Kit::default();
     let mut packages = vec![];
     let discipline_id = discipline.and_then(|key| {
@@ -938,7 +968,7 @@ pub fn player_kit_with_utilities(
             }
             Some((offered, picked))
         });
-    let weapon = player_weapon(source, tables, kit, level);
+    let weapon = mainhand_weapon.or_else(|| player_weapon(source, tables, kit, level));
     out.weapon = weapon;
     let caster = Caster {
         // A dual-wielder's off-hand weapon is the main hand's twin: the
@@ -1589,7 +1619,7 @@ pub fn npc_fight(
     let armour = tables
         .armor
         .set_rating(
-            sim::tuning::NPC_ARMOUR_WEIGHT,
+            sim::tuning::npc_armour_weight(record.toughness.unwrap_or(3).max(0) as u8),
             sim::tuning::NPC_ARMOUR_QUALITY,
             i64::from(level),
         )
@@ -2588,5 +2618,37 @@ mod tests {
         let open_elite = npc_fight(&src, &tables, &keys, &elite, &practice);
         let story_elite = npc_fight_scaled(&src, &tables, &keys, &elite, &practice, true);
         assert_eq!(story_elite.max_hp, open_elite.max_hp);
+    }
+
+    #[test]
+    fn player_kit_with_weapon_uses_equipped_weapon_damage() {
+        let tables = kit_tables();
+        let keys = Keys::default();
+        let knight = class_kit("jedi_knight");
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert(knight.base(), ability_fields(vec![]));
+        let by_id = std::collections::HashMap::new();
+        let src = KitSource { by_name, by_id };
+        let custom = known::WeaponDamage {
+            min: 420.0,
+            max: 680.0,
+            force_power: 1_500.0,
+            tech_power: 0.0,
+            energy: true,
+        };
+        let kit = player_kit_with_weapon(
+            &src,
+            &tables,
+            &keys,
+            knight,
+            None,
+            20,
+            None,
+            Some(custom),
+        );
+        let w = kit.weapon.expect("equipped weapon applied");
+        assert_eq!(w.min, 420.0);
+        assert_eq!(w.max, 680.0);
+        assert_eq!(w.force_power, 1_500.0);
     }
 }

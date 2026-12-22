@@ -38,6 +38,7 @@ enum Command {
     Item(crate::panels::ItemEntry),
     ItemSellValue(u32, u32),
     ItemArmorType(u32, String),
+    ItemShieldStats(u32, f64, f64),
     BuybackItems(HashSet<u32>),
     VendorEnabled(bool),
     EquippedSlots(Vec<(u8, crate::panels::ItemEntry)>),
@@ -704,6 +705,11 @@ impl HudThread {
         self.try_send_command(Command::ItemArmorType(id, armor_type));
     }
 
+    /// Record the shield chance and absorption percentages for `getsItemStats`.
+    pub fn set_item_shield_stats(&self, id: u32, chance_percent: f64, absorb_percent: f64) {
+        self.try_send_command(Command::ItemShieldStats(id, chance_percent, absorb_percent));
+    }
+
     /// Replace the active buyback item ID set for `getsItemIsBuyBack`.
     pub fn set_buyback_items(&self, ids: HashSet<u32>) {
         self.try_send_command(Command::BuybackItems(ids));
@@ -1336,6 +1342,9 @@ fn run(
                 }
                 Ok(Command::ItemArmorType(id, armor_type)) => {
                     hud.game().set_item_armor_type(id, armor_type);
+                }
+                Ok(Command::ItemShieldStats(id, chance, absorb)) => {
+                    hud.game().set_item_shield_stats(id, chance, absorb);
                 }
                 Ok(Command::BuybackItems(ids)) => {
                     hud.game().set_buyback_items(ids);

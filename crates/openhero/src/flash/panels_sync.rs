@@ -1582,6 +1582,11 @@ pub(super) fn sync_panels(
             None => true,
         };
         if inventory.dirty || level_changed || sheet_stale {
+            let mainhand_rec = inventory.equipped
+                [crate::flash::inventory_ui::SLOT_MAIN_HAND as usize - 1]
+                .as_ref()
+                .and_then(|it| inventory.item_records.get(&it.id).cloned());
+            crate::armory::set_equipped_mainhand_record(mainhand_rec);
             match (armory.as_deref(), install.as_deref(), catalog.as_deref()) {
                 (Some(armory), Some(install), Some(catalog)) => {
                     let gear = crate::armory::gear_of(

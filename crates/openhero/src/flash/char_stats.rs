@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn inputs_from_unit_reads_pace_as_alacrity() {
-        let mut unit = sim::Unit::new(sim::EntityId(1), 50_000, [0, 0, 0], false);
+        let mut unit = sim::Unit::new(play::EntityId(1), 50_000, [0, 0, 0], false);
         unit.pace = 112;
         let inputs = Inputs::from_unit(&unit, 75);
         assert!((inputs.alacrity - 12.0).abs() < 1e-9);

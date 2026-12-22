@@ -194,7 +194,7 @@ pub struct Armory {
     /// player only ever has one bar.
     pub player: std::sync::Mutex<
         std::collections::HashMap<
-            (&'static str, String, u8, [u8; 8]),
+            (&'static str, String, u8, [u8; 8], Option<String>),
             std::sync::Arc<swtor_combat_data::arsenal::Kit>,
         >,
     >,
@@ -295,11 +295,16 @@ impl Armory {
     ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
         // `255` in every tier marks the callers that keep every utility, so
         // they share one cache entry rather than colliding with a picked set.
+        let equipped_mainhand = EQUIPPED_MAINHAND_RECORD
+            .lock()
+            .ok()
+            .and_then(|rec| rec.clone());
         let key = (
             class.advanced,
             discipline.to_string(),
             level,
             utilities.unwrap_or([255; 8]),
+            equipped_mainhand.clone(),
         );
         if let Ok(kits) = self.player.lock()
             && let Some(kit) = kits.get(&key)
@@ -310,7 +315,10 @@ impl Armory {
             catalog: &self.catalog,
             install,
         };
-        let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_with_utilities(
+        let mainhand_weapon = equipped_mainhand.as_deref().and_then(|r| {
+            swtor_combat_data::arsenal::weapon_damage_for_record(&source, &self.tables, r)
+        });
+        let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_with_weapon(
             &source,
             &self.tables,
             &self.keys,
@@ -318,6 +326,7 @@ impl Armory {
             Some(discipline),
             level,
             utilities.as_ref(),
+            mainhand_weapon,
         ));
         register_aura_texts(install, &kit.aura_texts);
         let refs: Vec<_> = kit.name_refs.to_vec();
@@ -3370,7 +3379,7 @@ pub fn spawn_enemy(
     let health = max_hp;
     let mut unit = sim::Unit::new(id, health, sim_at, true);
     unit.level = level;
-    unit.stats = sim::resolve::Stats::for_npc(toughness, fight.armour);
+    unit.stats = sim::resolve::Stats::for_npc(toughness.max(0) as u8, fight.armour);
     unit.own_damage = own_damage(&kit);
     unit.dual_wielding = weapons.dual_wielding();
     unit.blade = blade_of_meshes(&weapons);
@@ -3655,7 +3664,7 @@ pub fn arm_area_enemies(
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
                 unit.blade = spec.blade;
-                unit.stats = sim::resolve::Stats::for_npc(spec.fight.toughness, spec.fight.armour);
+                unit.stats = sim::resolve::Stats::for_npc(spec.fight.toughness.max(0) as u8, spec.fight.armour);
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
                 let mut brain = sim::ai::Brain::swtor(
@@ -4185,6 +4194,16 @@ static PLAYER_SHEET: std::sync::Mutex<
     Option<(swtor_prep::stats::Ratings, swtor_prep::stats::Sheet)>,
 > = std::sync::Mutex::new(None);
 
+static EQUIPPED_MAINHAND_RECORD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Records the currently equipped mainhand item record FQN so `player_kit`
+/// reads weapon damage from the equipped item when available.
+pub fn set_equipped_mainhand_record(record: Option<String>) {
+    if let Ok(mut guard) = EQUIPPED_MAINHAND_RECORD.lock() {
+        *guard = record;
+    }
+}
+
 /// The player's ratings and sheet as last set by [`sync_player_gear`].
 pub fn player_sheet() -> Option<(swtor_prep::stats::Ratings, swtor_prep::stats::Sheet)> {
     PLAYER_SHEET.lock().ok().and_then(|s| *s)
@@ -4517,7 +4536,7 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             let group = u.brain.as_ref().and_then(|b| b.aggro_group);
             u.max_hp = health;
             u.hp = health;
-            u.stats = sim::resolve::Stats::for_npc(fight.toughness, fight.armour);
+            u.stats = sim::resolve::Stats::for_npc(fight.toughness.max(0) as u8, fight.armour);
             u.own_damage = own_damage(kit);
             u.dual_wielding = dual_wielding;
             u.blade = blade;

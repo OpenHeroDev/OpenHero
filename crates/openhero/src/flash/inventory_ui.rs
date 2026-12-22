@@ -525,8 +525,8 @@ pub(crate) fn items_with_meta_from_records(
                 flash_hud::ext::gets_item::armor_type_from_spec(record.armor_spec, equip_slot)
                     .to_string();
             remember_record_meta(fqn, sell_value, &armor_type);
-            if let Some(tier) = known::shield_item(&fields)
-                .and_then(|(spec, q)| shields.for_off_hand(spec, q))
+            if let Some(spec) = record.shield_spec
+                && let Some(tier) = shields.for_off_hand(spec, record.base_quality.unwrap_or(1))
             {
                 remember_record_shield(
                     fqn,
