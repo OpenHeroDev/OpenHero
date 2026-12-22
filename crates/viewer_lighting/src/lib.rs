@@ -285,6 +285,7 @@ impl Plugin for LightingPlugin {
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
             .init_resource::<CinematicLightData>()
+            .init_resource::<SwtorLocalLightsUploadState>()
             .add_systems(
                 Update,
                 (
@@ -293,6 +294,7 @@ impl Plugin for LightingPlugin {
                     sync_swtor_ramp,
                     shadow_near_lamps,
                     sync_swtor_local_lights,
+                    upload_swtor_local_lights.run_if(swtor_local_lights_pending_upload),
                     sync_skyscene,
                 )
                     .chain()
@@ -2024,7 +2026,7 @@ pub fn shadow_near_lamps(
         };
         if (fx.fade - target).abs() > 0.002 {
             fx.fade += (target - fx.fade) * step;
-        } else {
+        } else if fx.fade != target {
             fx.fade = target;
         }
         let visible = fx.fade > 0.004;
@@ -2063,16 +2065,36 @@ fn lamp_listed(flags: u32, range: f32, from_camera: Option<f32>) -> bool {
     flags & SWTOR_LIGHT_FLAG_DO_CHARACTERS != 0 && from_camera.is_none_or(|d| d <= range + 80.0)
 }
 
-/// Uploads every active SWTOR-native local light (`SwtorLocalLightSource` and
-/// `FxAreaLamp`) into `SwtorLocalLightsResource.lights` (`@binding(125)`) with
-/// direct SWTOR color, intensity, range, `Projected` basis, gobo/falloff/ramp
-/// atlas coords, `ShadowAngle`, `ShadowDeadZone`, per-light flags, packed Bevy
-/// shadow-light index hint, and the 32x32 XZ spatial light grid.
+/// Cached state for [`sync_swtor_local_lights`] and [`upload_swtor_local_lights`]
+/// so steady-state frames skip lamp iteration, spotlight sorting, and
+/// `ResMut<Assets<Image>>` locks.
+#[derive(Resource, Default)]
+pub struct SwtorLocalLightsUploadState {
+    gpu_lights: Vec<viewer::swtor_lights::GpuSwtorLocalLight>,
+    spot_order: Vec<Entity>,
+    last_uploaded: Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>,
+    prev_count: usize,
+    pending_upload: bool,
+    warned_overflow: bool,
+    prev_studio_active: bool,
+    prev_cam_pos: Option<Vec3>,
+    prev_intensity_scale: f32,
+    prev_image_id: Option<AssetId<Image>>,
+}
+
+/// Run condition for [`upload_swtor_local_lights`] so Bevy does not acquire
+/// `ResMut<Assets<Image>>` on steady-state frames.
+pub fn swtor_local_lights_pending_upload(state: Res<SwtorLocalLightsUploadState>) -> bool {
+    state.pending_upload
+}
+
+/// Gathers active SWTOR-native local lights (`SwtorLocalLightSource` and
+/// `FxAreaLamp`) into [`SwtorLocalLightsUploadState`] when camera movement,
+/// lamp state, or resource state changes.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_swtor_local_lights(
     studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
-    mut images: ResMut<Assets<Image>>,
     mut sources: Query<(
         Entity,
         &GlobalTransform,
@@ -2082,35 +2104,100 @@ pub fn sync_swtor_local_lights(
         Option<&PointLight>,
         &mut viewer::swtor_lights::SwtorLocalLightSource,
     )>,
+    changed_sources: Query<
+        (),
+        (
+            With<viewer::swtor_lights::SwtorLocalLightSource>,
+            Or<(
+                Changed<RoomLamp>,
+                Changed<FxAreaLamp>,
+                Changed<GlobalTransform>,
+                Changed<SpotLight>,
+                Changed<PointLight>,
+                Changed<viewer::swtor_lights::SwtorLocalLightSource>,
+            )>,
+        ),
+    >,
+    added_bevy_lights: Query<(), Or<(Added<SpotLight>, Added<PointLight>)>>,
+    mut removed_sources: RemovedComponents<viewer::swtor_lights::SwtorLocalLightSource>,
+    mut removed_spots: RemovedComponents<SpotLight>,
+    mut removed_points: RemovedComponents<PointLight>,
     point_lights: Query<(), With<PointLight>>,
     spot_lights: Query<Entity, With<SpotLight>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
-    mut warned_overflow: Local<bool>,
-    mut gpu_lights: Local<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>,
-    mut spot_order: Local<Vec<Entity>>,
-    mut last_uploaded: Local<Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>>,
-    mut prev_count: Local<usize>,
+    mut state: ResMut<SwtorLocalLightsUploadState>,
 ) {
-    if studio.as_deref().is_some_and(|s| s.active) {
-        if last_uploaded.as_ref().is_some_and(|v| !v.is_empty())
-            && let Some(res) = local_res
-            && let Some(mut image) = images.get_mut(&res.lights)
-        {
-            *last_uploaded = Some(Vec::new());
-            let data = image.data.get_or_insert_with(Vec::new);
-            viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(&[], *prev_count, data);
-            *prev_count = 0;
+    // Drain removal cursors every frame so stale events never accumulate.
+    let any_removed = removed_sources.read().next().is_some()
+        | removed_spots.read().next().is_some()
+        | removed_points.read().next().is_some();
+
+    let studio_active = studio.as_deref().is_some_and(|s| s.active);
+    let studio_changed = studio_active != state.prev_studio_active;
+    state.prev_studio_active = studio_active;
+
+    if studio_active {
+        if state.last_uploaded.as_ref().is_some_and(|v| !v.is_empty()) && local_res.is_some() {
+            state.gpu_lights.clear();
+            state.pending_upload = true;
+        } else {
+            state.pending_upload = false;
         }
         return;
     }
     let Some(local_res) = local_res else {
+        if state.prev_image_id.is_some() {
+            state.prev_image_id = None;
+            state.last_uploaded = None;
+            state.prev_count = 0;
+        }
+        state.pending_upload = false;
         return;
     };
-    let intensity_scale = lamp_light();
-    let height = local_res.falloff_ramp_height.max(1);
-    let cam_pos = camera.single().ok().map(|tf| tf.translation());
 
+    let image_id = local_res.lights.id();
+    let image_changed = state.prev_image_id != Some(image_id);
+    if image_changed {
+        state.prev_image_id = Some(image_id);
+        state.last_uploaded = None;
+        state.prev_count = 0;
+    }
+    let res_reset = local_res.is_changed() || image_changed || studio_changed;
+
+    let intensity_scale = lamp_light();
+    let intensity_changed = (intensity_scale - state.prev_intensity_scale).abs() > 1e-6;
+    let cam_pos = camera.single().ok().map(|tf| tf.translation());
+    let cam_moved = match (state.prev_cam_pos, cam_pos) {
+        (None, None) => false,
+        // 0.2m threshold (0.04 m^2) avoids rebuilding when the camera is still.
+        (Some(prev), Some(curr)) => prev.distance_squared(curr) >= 0.04,
+        _ => true,
+    };
+
+    let any_changed = res_reset
+        || intensity_changed
+        || cam_moved
+        || any_removed
+        || !changed_sources.is_empty()
+        || !added_bevy_lights.is_empty();
+    if !any_changed {
+        state.pending_upload = false;
+        return;
+    }
+
+    state.prev_cam_pos = cam_pos;
+    state.prev_intensity_scale = intensity_scale;
+
+    let height = local_res.falloff_ramp_height.max(1);
     let n_point_lights = point_lights.iter().len() as u32;
+    let SwtorLocalLightsUploadState {
+        gpu_lights,
+        spot_order,
+        last_uploaded,
+        warned_overflow,
+        ..
+    } = &mut *state;
+
     spot_order.clear();
     spot_order.extend(spot_lights.iter());
     spot_order.sort_unstable();
@@ -2172,24 +2259,41 @@ pub fn sync_swtor_local_lights(
             );
         }
     }
-    if last_uploaded.as_deref() != Some(gpu_lights.as_slice())
-        && let Some(mut image) = images.get_mut(&local_res.lights)
-    {
-        match last_uploaded.as_mut() {
-            Some(prev) => {
-                prev.clear();
-                prev.extend_from_slice(&gpu_lights);
-            }
-            None => *last_uploaded = Some(gpu_lights.clone()),
+    state.pending_upload = last_uploaded.as_deref() != Some(gpu_lights.as_slice());
+}
+
+/// Writes the gathered local light buffer into `SwtorLocalLightsResource.lights`
+/// only when [`sync_swtor_local_lights`] marks `pending_upload`.
+pub fn upload_swtor_local_lights(
+    local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<SwtorLocalLightsUploadState>,
+) {
+    let Some(local_res) = local_res else {
+        state.pending_upload = false;
+        return;
+    };
+    let Some(mut image) = images.get_mut(&local_res.lights) else {
+        return;
+    };
+    let SwtorLocalLightsUploadState {
+        gpu_lights,
+        last_uploaded,
+        prev_count,
+        pending_upload,
+        ..
+    } = &mut *state;
+    match last_uploaded.as_mut() {
+        Some(prev) => {
+            prev.clear();
+            prev.extend_from_slice(gpu_lights);
         }
-        let data = image.data.get_or_insert_with(Vec::new);
-        viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(
-            &gpu_lights,
-            *prev_count,
-            data,
-        );
-        *prev_count = gpu_lights.len();
+        None => *last_uploaded = Some(gpu_lights.clone()),
     }
+    let data = image.data.get_or_insert_with(Vec::new);
+    viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(gpu_lights, *prev_count, data);
+    *prev_count = gpu_lights.len();
+    *pending_upload = false;
 }
 
 /// Tracks which room zone the player stands in and smoothly blends ambient
@@ -3840,5 +3944,127 @@ mod tests {
         // Unloading the area clears the built flag so the next area rebuilds.
         assert!(!sync_cached_outdoor_rooms(None, false, &mut cached, &mut built));
         assert!(!built);
+    }
+
+    fn make_test_local_light_source(room: &str, fade: f32) -> viewer::swtor_lights::SwtorLocalLightSource {
+        let (dir, right, up) =
+            viewer::swtor_lights::SwtorLocalLightSource::projection_basis(Quat::IDENTITY);
+        viewer::swtor_lights::SwtorLocalLightSource {
+            light_type: viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI,
+            color: [1.0, 0.8, 0.6],
+            intensity: 2.0,
+            range: 10.0,
+            half_extents: Vec3::splat(10.0),
+            inv_rear_falloff: 1.0,
+            dir,
+            proj_right: right,
+            proj_up: up,
+            inner_angle: 0.5,
+            outer_angle: 0.8,
+            shadow_angle: 1.0,
+            shadow_dead_zone: 0.05,
+            shadow_depth_bias: 0.002,
+            flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_CHARACTERS
+                | viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_GRANNY,
+            gobo_uv_rect: [0.0; 4],
+            falloff_v: -1.0,
+            ramp_v: -1.0,
+            room: room.to_string(),
+            restrict_to_room: false,
+            fade,
+            target_fade: fade,
+        }
+    }
+
+    fn read_uploaded_light_count(app: &App, handle: &Handle<Image>) -> f32 {
+        let images = app.world().resource::<Assets<Image>>();
+        let image = images.get(handle).expect("lights image present");
+        let data = image.data.as_ref().expect("lights image bytes present");
+        let offset = 9 * viewer::swtor_lights::MAX_LOCAL_LIGHTS * 16;
+        f32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn local_lights_skip_steady_state_and_update_on_fx_spawn_and_despawn() {
+        let mut app = App::new();
+        let mut images = Assets::<Image>::default();
+        let lights_handle = images.add(viewer::swtor_lights::GpuSwtorLocalLights::empty_image());
+        let gobo_handle = images.add(Image::default());
+        let falloff_handle = images.add(Image::default());
+
+        app.insert_resource(images);
+        app.insert_resource(viewer::swtor_lights::SwtorLocalLightsResource {
+            lights: lights_handle.clone(),
+            gobo_atlas: gobo_handle,
+            falloff_ramp_atlas: falloff_handle,
+            gobo_rects: Default::default(),
+            falloff_rows: Default::default(),
+            ramp_rows: Default::default(),
+            falloff_ramp_height: 1,
+        });
+        app.init_resource::<StudioLighting>();
+        app.init_resource::<SwtorLocalLightsUploadState>();
+        app.add_systems(
+            Update,
+            (
+                sync_swtor_local_lights,
+                upload_swtor_local_lights.run_if(swtor_local_lights_pending_upload),
+            )
+                .chain(),
+        );
+
+        let cam = app
+            .world_mut()
+            .spawn((MainCamera, GlobalTransform::from_xyz(0.0, 2.0, 0.0)))
+            .id();
+
+        // First frame uploads empty list (0 lights) and clears pending_upload.
+        app.update();
+        assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
+        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+
+        // Steady-state frame: no changes, pending_upload remains false.
+        app.update();
+        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+
+        // Dynamic FxAreaLamp spawn updates the uploaded image on the same frame.
+        let fx_entity = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_xyz(1.0, 1.0, 1.0),
+                FxAreaLamp {
+                    room: "room_a".to_string(),
+                    base_intensity: 2.0,
+                    fade: 1.0,
+                },
+                make_test_local_light_source("room_a", 1.0),
+            ))
+            .id();
+        app.update();
+        assert_eq!(read_uploaded_light_count(&app, &lights_handle), 1.0);
+        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+
+        // Steady-state frame after spawn does not re-upload.
+        app.update();
+        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+
+        // Small camera jitter below 0.2m threshold does not trigger rebuild.
+        *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() =
+            GlobalTransform::from_xyz(0.05, 2.0, 0.0);
+        app.update();
+        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+
+        // StudioLighting activation clears uploaded lights; deactivation restores them.
+        app.world_mut().resource_mut::<StudioLighting>().active = true;
+        app.update();
+        assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
+        app.world_mut().resource_mut::<StudioLighting>().active = false;
+        app.update();
+        assert_eq!(read_uploaded_light_count(&app, &lights_handle), 1.0);
+
+        // Despawning the FxAreaLamp updates the uploaded image on the same frame.
+        app.world_mut().entity_mut(fx_entity).despawn();
+        app.update();
+        assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
     }
 }
