@@ -16,7 +16,7 @@
 //! The banks are read at start-up on a worker (`start_ui_banks`), because
 //! the character select screen needs them before any area has loaded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use bevy::audio::{AudioPlayer, AudioSink, AudioSource, PlaybackSettings, Volume};
@@ -141,17 +141,47 @@ struct CachedLayer {
     fade_in: f32,
 }
 
+/// Maximum number of UI sound events kept in [`UiSounds::by_event`] before
+/// LRU eviction drops older handles.
+const MAX_UI_EVENTS: usize = 64;
+
 /// What one event looks up as, once known.
 #[derive(Default, Resource)]
 pub(crate) struct UiSounds {
     /// Each event's layers. An empty list means the event plays nothing.
     by_event: HashMap<String, Vec<CachedLayer>>,
+    /// LRU order of `by_event` keys (oldest at front, newest at back).
+    lru: VecDeque<String>,
     /// Events being decoded now, with their layers' settings and whether to
     /// play them when done.
     #[allow(clippy::type_complexity)]
     pending: HashMap<String, (Task<Vec<Decoded>>, Vec<EventLayer>, Option<Instant>)>,
     last_played: HashMap<String, Instant>,
     prewarmed: bool,
+}
+
+impl UiSounds {
+    fn touch_event(&mut self, key: &str) {
+        if let Some(pos) = self.lru.iter().position(|k| k == key) {
+            self.lru.remove(pos);
+        }
+        self.lru.push_back(key.to_string());
+    }
+
+    fn insert_event(&mut self, key: String, layers: Vec<CachedLayer>) {
+        if !self.by_event.contains_key(&key) {
+            while self.by_event.len() >= MAX_UI_EVENTS {
+                if let Some(oldest) = self.lru.pop_front() {
+                    self.by_event.remove(&oldest);
+                    self.last_played.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.touch_event(&key);
+        self.by_event.insert(key, layers);
+    }
 }
 
 /// Starts reading the sound banks on a worker.
@@ -334,7 +364,7 @@ fn start_decode(
 ) -> bool {
     let plan = decode_plan(banks.0.event_layers(key));
     if plan.is_empty() {
-        sounds.by_event.insert(key.to_string(), Vec::new());
+        sounds.insert_event(key.to_string(), Vec::new());
         return false;
     }
     let refs: Vec<Vec<SoundRef>> = plan.iter().map(|l| l.choices.clone()).collect();
@@ -432,9 +462,11 @@ pub(crate) fn play_ui_sounds(
         }
         if let Some(layers) = sounds.by_event.get(&key) {
             if layers.is_empty() || count >= MOST_UI_SOUNDS {
+                sounds.touch_event(&key);
                 continue;
             }
             let layers = layers.clone();
+            sounds.touch_event(&key);
             count += play_layers(&mut commands, &layers, volume, app_now);
             sounds.last_played.insert(key, now);
             continue;
@@ -507,7 +539,7 @@ fn finish_decodes(
             *count += play_layers(commands, &layers, volume, app_now);
             sounds.last_played.insert(key.clone(), now);
         }
-        sounds.by_event.insert(key, layers);
+        sounds.insert_event(key, layers);
     }
 }
 

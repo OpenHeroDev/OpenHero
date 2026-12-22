@@ -91,6 +91,9 @@ impl CutscenePreloadState {
     }
 }
 
+type BankIndexResult =
+    Result<(std::collections::HashMap<String, (usize, usize)>, Vec<String>), ()>;
+
 /// Cached `.acb` voice-bank lookup table and in-flight background WEM->Ogg
 /// decode task for the active conversation.
 #[derive(Resource, Default)]
@@ -99,6 +102,8 @@ pub struct VoiceDecodeState {
     bank_index: std::collections::HashMap<String, (usize, usize)>,
     bank_samples: Vec<String>,
     bank_unreadable: bool,
+    #[allow(clippy::type_complexity)]
+    pending_index: Option<((String, usize), bevy::tasks::Task<BankIndexResult>)>,
     #[allow(clippy::type_complexity)]
     pending: Option<(i64, bevy::tasks::Task<Result<Vec<u8>, String>>)>,
 }
@@ -662,6 +667,7 @@ pub fn speak(
     let Some(t) = &mut g.talk else {
         stop_all(&mut commands);
         voice_decode.pending = None;
+        voice_decode.pending_index = None;
         if !voice_decode.bank_index.is_empty() || !voice_decode.bank_key.0.is_empty() {
             voice_decode.bank_key.0.clear();
             voice_decode.bank_key.1 = 0;
@@ -671,6 +677,27 @@ pub fn speak(
         }
         return;
     };
+    if let Some((key, mut task)) = voice_decode.pending_index.take() {
+        if let Some(result) =
+            bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
+        {
+            voice_decode.bank_key = key;
+            voice_decode.bank_index.clear();
+            voice_decode.bank_samples.clear();
+            match result {
+                Ok((index, samples)) => {
+                    voice_decode.bank_index = index;
+                    voice_decode.bank_samples = samples;
+                    voice_decode.bank_unreadable = false;
+                }
+                Err(()) => {
+                    voice_decode.bank_unreadable = true;
+                }
+            }
+        } else {
+            voice_decode.pending_index = Some((key, task));
+        }
+    }
     if std::mem::take(&mut t.stop_voice) {
         stop_all(&mut commands);
         voice_decode.pending = None;
@@ -756,29 +783,33 @@ pub fn speak(
         ),
     };
     let Some(bank) = bank else { return };
-    if voice_decode.bank_key.0 != bank_name || voice_decode.bank_key.1 != bank.len() {
-        voice_decode.bank_key = (bank_name, bank.len());
-        voice_decode.bank_index.clear();
-        voice_decode.bank_samples.clear();
-        voice_decode.bank_unreadable = false;
-        match fmt_swtor::acb::read(bank) {
-            Ok(sounds) => {
-                let base_ptr = bank.as_ptr() as usize;
-                voice_decode.bank_index.reserve(sounds.len());
+    let wanted_key = (bank_name, bank.len());
+    if voice_decode.bank_key != wanted_key {
+        let already_indexing = voice_decode
+            .pending_index
+            .as_ref()
+            .is_some_and(|(k, _)| *k == wanted_key);
+        if !already_indexing {
+            let bank_bytes = bank.clone();
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let sounds = fmt_swtor::acb::read(&bank_bytes).map_err(|_| ())?;
+                let base_ptr = bank_bytes.as_ptr() as usize;
+                let mut index = std::collections::HashMap::with_capacity(sounds.len());
+                let mut samples = Vec::new();
                 for (idx, s) in sounds.iter().enumerate() {
                     if idx < 2 {
-                        voice_decode.bank_samples.push(s.name.to_string());
+                        samples.push(s.name.to_string());
                     }
                     let offset = s.bytes.as_ptr() as usize - base_ptr;
-                    voice_decode
-                        .bank_index
-                        .insert(s.name.to_string(), (offset, s.bytes.len()));
+                    index.insert(s.name.to_string(), (offset, s.bytes.len()));
                 }
-            }
-            Err(_) => {
-                voice_decode.bank_unreadable = true;
-            }
+                Ok((index, samples))
+            });
+            voice_decode.pending_index = Some((wanted_key, task));
         }
+        // Leave `t.voiced` unset so the next frame retries once `pending_index` lands.
+        t.voiced = None;
+        return;
     }
     if voice_decode.bank_unreadable {
         println!("voice bank unreadable");

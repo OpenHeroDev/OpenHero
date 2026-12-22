@@ -77,6 +77,10 @@ pub struct CachedFxLayer {
     pub fade_in: f32,
 }
 
+/// Maximum number of non-core decoded ability/FX sound files kept in
+/// [`AbilitySounds::files`] before LRU eviction drops older handles.
+pub const MAX_ABILITY_SOUND_FILES: usize = 512;
+
 /// Each ability's sounds.
 #[derive(Resource, Default)]
 pub struct AbilitySounds {
@@ -91,8 +95,65 @@ pub struct AbilitySounds {
     pub by_event: std::collections::HashMap<String, Choices>,
     /// Each sound file already read, or `None` when it could not be.
     pub files: std::collections::HashMap<swtor_world::sfx::SoundRef, Option<Handle<AudioSource>>>,
+    /// Built-in combat/footstep sound refs preserved across area transitions.
+    pub core_files: std::collections::HashSet<swtor_world::sfx::SoundRef>,
+    /// LRU order of non-core `files` keys (oldest at front, newest at back).
+    file_lru: std::collections::VecDeque<swtor_world::sfx::SoundRef>,
     /// How many sound files could not be read.
     pub failed: usize,
+}
+
+impl AbilitySounds {
+    /// Marks `sref` as a core sound ref that is exempt from area-transition
+    /// clearing and LRU eviction.
+    pub fn mark_core_file(&mut self, sref: swtor_world::sfx::SoundRef) {
+        self.core_files.insert(sref);
+        self.file_lru.retain(|k| *k != sref);
+    }
+
+    /// Touches `sref` in the LRU queue if it is a cached non-core sound file.
+    pub fn touch_file(&mut self, sref: &swtor_world::sfx::SoundRef) {
+        if self.core_files.contains(sref) || !self.files.contains_key(sref) {
+            return;
+        }
+        if let Some(pos) = self.file_lru.iter().position(|k| k == sref) {
+            self.file_lru.remove(pos);
+        }
+        self.file_lru.push_back(*sref);
+    }
+
+    /// Inserts `handle` for `sref` into `files`, evicting the oldest non-core
+    /// entries when the non-core cache reaches [`MAX_ABILITY_SOUND_FILES`].
+    pub fn insert_file(
+        &mut self,
+        sref: swtor_world::sfx::SoundRef,
+        handle: Option<Handle<AudioSource>>,
+    ) {
+        self.files.insert(sref, handle);
+        if self.core_files.contains(&sref) {
+            return;
+        }
+        if let Some(pos) = self.file_lru.iter().position(|k| *k == sref) {
+            self.file_lru.remove(pos);
+        }
+        self.file_lru.push_back(sref);
+        while self.file_lru.len() > MAX_ABILITY_SOUND_FILES {
+            if let Some(oldest) = self.file_lru.pop_front() {
+                self.files.remove(&oldest);
+            }
+        }
+    }
+
+    /// Clears non-core ability/FX sound caches on area transition so old
+    /// area `AudioSource` handles are released while built-in `by_event` and
+    /// `core_files` remain resident.
+    pub fn clear_non_core(&mut self) {
+        self.layers.clear();
+        self.fx_layers.clear();
+        self.file_lru.clear();
+        let core = &self.core_files;
+        self.files.retain(|k, _| core.contains(k));
+    }
 }
 
 /// The sound banks, kept so an enemy placed later gets its sounds too.
@@ -237,5 +298,32 @@ mod tests {
         let gain = rtpc.0.evaluate_rtpc_gain(&curve);
         // Intensity = 2 * 25 = 50 -> -3 dB -> ~0.708
         assert!((gain - 10.0f32.powf(-3.0 / 20.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ability_sounds_lru_and_area_clear() {
+        let mut sounds = AbilitySounds::default();
+        let core_ref = swtor_world::sfx::SoundRef {
+            source: 999999,
+            media_bank: 0,
+            stream_type: 0,
+        };
+        sounds.mark_core_file(core_ref);
+        sounds.insert_file(core_ref, None);
+        for i in 0..(MAX_ABILITY_SOUND_FILES as u32 + 10) {
+            let sref = swtor_world::sfx::SoundRef {
+                source: i,
+                media_bank: 0,
+                stream_type: 0,
+            };
+            sounds.insert_file(sref, None);
+        }
+        assert!(sounds.files.contains_key(&core_ref));
+        assert_eq!(sounds.files.len(), MAX_ABILITY_SOUND_FILES + 1);
+        sounds.fx_layers.insert("test_fx".into(), Vec::new());
+        sounds.clear_non_core();
+        assert!(sounds.fx_layers.is_empty());
+        assert_eq!(sounds.files.len(), 1);
+        assert!(sounds.files.contains_key(&core_ref));
     }
 }

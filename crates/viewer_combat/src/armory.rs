@@ -622,8 +622,10 @@ pub fn finish_sounds_build(
         Ok(read) => read,
         Err(error) => return game.log.push(format!("sounds: {error}")),
     };
+    sounds.clear_non_core();
     for (s, ogg) in read.files {
         if sounds.files.contains_key(&s) {
+            sounds.touch_file(&s);
             continue;
         }
         let handle = match ogg {
@@ -633,7 +635,7 @@ pub fn finish_sounds_build(
                 None
             }
         };
-        sounds.files.insert(s, handle);
+        sounds.insert_file(s, handle);
     }
     for (key, layers) in read.events {
         if sounds.fx_layers.contains_key(&key) {
@@ -659,10 +661,13 @@ pub fn finish_sounds_build(
         sounds.fx_layers.insert(key, fx_layers);
     }
     for (ev_key, refs) in read.combat_events {
-        let handles: Vec<Handle<AudioSource>> = refs
-            .into_iter()
-            .filter_map(|s| sounds.files.get(&s).cloned().flatten())
-            .collect();
+        let mut handles = Vec::new();
+        for s in refs {
+            sounds.mark_core_file(s);
+            if let Some(h) = sounds.files.get(&s).cloned().flatten() {
+                handles.push(h);
+            }
+        }
         if !handles.is_empty() {
             sounds.by_event.insert(ev_key, handles);
         }
@@ -1652,6 +1657,9 @@ fn decode_acb_barks(install: &tor_vfs::Install, lang: &str, key: &str) -> AcbBar
     None
 }
 
+/// Maximum number of voice-set `.acb` bark tables kept in [`AcbBarkCache`].
+const MAX_ACB_BARK_SETS: usize = 32;
+
 /// Lazily decoded live `.acb` combat bark handles cached per voice-set key.
 #[derive(Default)]
 pub struct AcbBarkCache {
@@ -1662,6 +1670,8 @@ pub struct AcbBarkCache {
         String,
         Option<std::collections::HashMap<fmt_swtor::acb::CombatBarkKind, Vec<Handle<AudioSource>>>>,
     >,
+    /// LRU order of cached `voice_set` keys (oldest at front, newest at back).
+    lru: std::collections::VecDeque<String>,
     /// In-flight background `.acb` decode tasks keyed by lowercase `voice_set`.
     pending: std::collections::HashMap<
         String,
@@ -1707,6 +1717,21 @@ impl AcbBarkCache {
                 }
                 map
             });
+            if !self.sets.contains_key(&key) {
+                while self.sets.len() >= MAX_ACB_BARK_SETS {
+                    if let Some(oldest) = self.lru.pop_front() {
+                        self.sets.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+                self.lru.push_back(key.clone());
+            } else {
+                if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+                    self.lru.remove(pos);
+                }
+                self.lru.push_back(key.clone());
+            }
             self.sets.insert(key.clone(), entry);
             let Some(Some(map)) = self.sets.get(&key) else {
                 continue;
@@ -1764,7 +1789,12 @@ impl AcbBarkCache {
                 self.last_bark_at.insert(id, now);
             }
             let pick = viewer_music::sfx::fastrand_index(list.len());
-            return BarkResolve::Ready(list[pick].clone());
+            let handle = list[pick].clone();
+            if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+                self.lru.remove(pos);
+            }
+            self.lru.push_back(key);
+            return BarkResolve::Ready(handle);
         }
         let play = PendingBarkPlay {
             bark_kind: kind,
@@ -2348,7 +2378,9 @@ pub fn play_fx_sounds(
                                 None
                             }
                         };
-                        sounds.files.insert(sref, handle);
+                        sounds.insert_file(sref, handle);
+                    } else {
+                        sounds.touch_file(&sref);
                     }
                 } else {
                     still_running.push(task);
@@ -2391,10 +2423,11 @@ pub fn play_fx_sounds(
                     let mut choices = Vec::new();
                     for (sref, ogg_opt) in decoded_choices {
                         let handle = if let Some(existing) = sounds.files.get(&sref).cloned() {
+                            sounds.touch_file(&sref);
                             existing
                         } else {
                             let h = ogg_opt.map(|ogg| audio.add(AudioSource { bytes: ogg.into() }));
-                            sounds.files.insert(sref, h.clone());
+                            sounds.insert_file(sref, h.clone());
                             h
                         };
                         if let Some(h) = handle {
