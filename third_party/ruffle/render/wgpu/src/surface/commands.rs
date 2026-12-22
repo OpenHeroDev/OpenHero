@@ -14,7 +14,6 @@ use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
 use ruffle_render::commands::{CommandHandler, CommandList, RenderBlendMode};
 use ruffle_render::lines::{emulate_line, emulate_line_rect};
 use ruffle_render::matrix::Matrix;
-use ruffle_render::quality::StageQuality;
 use ruffle_render::transform::Transform;
 use std::mem;
 use swf::{BlendMode, Color, ColorTransform, Twips};
@@ -28,43 +27,43 @@ pub enum LayerRef<'a> {
     Parent(&'a CommandTarget),
 }
 
-/// Replaces every blend with a RenderBitmap, with the subcommands rendered out to a temporary texture
-/// Every complex blend will be its own item, but every other draw will be chunked together
+/// Streams blend and draw chunks directly to `target`, releasing temporary
+/// pooled textures as soon as each blend or alpha mask finishes.
 #[expect(clippy::too_many_arguments)]
-pub fn chunk_blends<'encoder, 'global: 'encoder>(
+pub fn execute_blends<'a, 'encoder, 'global: 'encoder>(
+    surface: &'a Surface,
+    target: &'a CommandTarget,
+    render_mask_state: &'a mut MaskState,
     commands: CommandList,
     descriptors: &'encoder Descriptors,
     staging_belt: &'encoder mut wgpu::util::StagingBelt,
     chunk_buffers: &'encoder mut ChunkBuffers,
     draw_encoder: &'encoder mut Scope<'global, wgpu::CommandEncoder>,
     meshes: &'encoder Vec<Mesh>,
-    quality: StageQuality,
-    width: u32,
-    height: u32,
-    nearest_layer: LayerRef,
+    nearest_layer: LayerRef<'a>,
     texture_pool: &'encoder mut TexturePool,
-) -> Vec<Chunk> {
+) {
     WgpuCommandHandler::new(
+        surface,
+        target,
+        render_mask_state,
         descriptors,
         staging_belt,
         chunk_buffers,
         draw_encoder,
         meshes,
-        quality,
-        width,
-        height,
         nearest_layer,
         texture_pool,
     )
-    .chunk_blends(commands)
+    .execute_blends(commands);
 }
 
-struct WgpuCommandHandler<'encoder, 'global: 'encoder> {
+struct WgpuCommandHandler<'a, 'encoder, 'global: 'encoder> {
+    surface: &'a Surface,
+    target: &'a CommandTarget,
+    render_mask_state: &'a mut MaskState,
     descriptors: &'encoder Descriptors,
-    quality: StageQuality,
-    width: u32,
-    height: u32,
-    nearest_layer: LayerRef<'encoder>,
+    nearest_layer: LayerRef<'a>,
     meshes: &'encoder Vec<Mesh>,
     staging_belt: &'encoder mut wgpu::util::StagingBelt,
     chunk_buffers: &'encoder mut ChunkBuffers,
@@ -72,25 +71,24 @@ struct WgpuCommandHandler<'encoder, 'global: 'encoder> {
     texture_pool: &'encoder mut TexturePool,
     emulate_lines: bool,
 
-    result: Vec<Chunk>,
     current: Vec<DrawCommand>,
     chunk_buffer_builder: ChunkBufferBuilder,
     needs_stencil: bool,
     mask_state: MaskState,
 }
 
-impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
+impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> {
     #[expect(clippy::too_many_arguments)]
     fn new(
+        surface: &'a Surface,
+        target: &'a CommandTarget,
+        render_mask_state: &'a mut MaskState,
         descriptors: &'encoder Descriptors,
         staging_belt: &'encoder mut wgpu::util::StagingBelt,
         chunk_buffers: &'encoder mut ChunkBuffers,
         draw_encoder: &'encoder mut Scope<'global, wgpu::CommandEncoder>,
         meshes: &'encoder Vec<Mesh>,
-        quality: StageQuality,
-        width: u32,
-        height: u32,
-        nearest_layer: LayerRef<'encoder>,
+        nearest_layer: LayerRef<'a>,
         texture_pool: &'encoder mut TexturePool,
     ) -> Self {
         let chunk_buffer_builder = ChunkBufferBuilder::new(chunk_buffers, &descriptors.limits);
@@ -101,10 +99,10 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
         let emulate_lines = descriptors.backend == Backend::Dx12;
 
         Self {
+            surface,
+            target,
+            render_mask_state,
             descriptors,
-            quality,
-            width,
-            height,
             nearest_layer,
             meshes,
             staging_belt,
@@ -113,7 +111,6 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
             texture_pool,
             emulate_lines,
 
-            result: vec![],
             current: vec![],
             chunk_buffer_builder,
             needs_stencil: false,
@@ -121,28 +118,37 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
         }
     }
 
-    /// Replaces every blend with a RenderBitmap, with the subcommands rendered out to a temporary texture
-    /// Every complex blend will be its own item, but every other draw will be chunked together
-    fn chunk_blends(&mut self, commands: CommandList) -> Vec<Chunk> {
-        commands.execute(self);
-
-        let current = mem::take(&mut self.current);
-        let mut result = mem::take(&mut self.result);
-        let needs_stencil = mem::take(&mut self.needs_stencil);
-        let chunk_buffer_builder = mem::replace(
-            &mut self.chunk_buffer_builder,
-            ChunkBufferBuilder::new(self.chunk_buffers, &self.descriptors.limits),
-        );
-
-        if !current.is_empty() {
-            result.push(Chunk::Draw {
-                chunk: current,
-                needs_stencil,
-                chunk_buffer_builder,
-            });
+    fn flush_current(&mut self) {
+        if self.current.is_empty() {
+            return;
         }
+        let chunk = Chunk::Draw {
+            chunk: mem::take(&mut self.current),
+            needs_stencil: self.needs_stencil,
+            chunk_buffer_builder: mem::replace(
+                &mut self.chunk_buffer_builder,
+                ChunkBufferBuilder::new(self.chunk_buffers, &self.descriptors.limits),
+            ),
+        };
+        self.needs_stencil = self.mask_state.count > 0;
+        self.surface.execute_chunk(
+            self.target,
+            chunk,
+            self.render_mask_state,
+            self.descriptors,
+            self.staging_belt,
+            self.chunk_buffers,
+            self.draw_encoder,
+            self.nearest_layer,
+            self.texture_pool,
+        );
+    }
 
-        result
+    /// Streams every command to `self.target`, flushing blends immediately so
+    /// temporary textures return to `self.texture_pool` right away.
+    fn execute_blends(&mut self, commands: CommandList) {
+        commands.execute(self);
+        self.flush_current();
     }
 
     fn push_command(&mut self, command: DrawCommand) {
@@ -179,14 +185,7 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
                 self.push_command(command_builder(offsets));
             }
             Err((_, vertices)) => {
-                self.result.push(Chunk::Draw {
-                    chunk: mem::take(&mut self.current),
-                    needs_stencil: self.needs_stencil,
-                    chunk_buffer_builder: mem::replace(
-                        &mut self.chunk_buffer_builder,
-                        ChunkBufferBuilder::new(self.chunk_buffers, &self.descriptors.limits),
-                    ),
-                });
+                self.flush_current();
                 // The transform may already have been written to the old builder, but it's not valid
                 // in the new one - so we must write it again.
                 let new_instance = self
@@ -204,35 +203,24 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
     }
 }
 
-impl CommandHandler for WgpuCommandHandler<'_, '_> {
+impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
     fn blend(&mut self, commands: CommandList, blend_mode: RenderBlendMode) {
         let surface = Surface::new(
             self.descriptors,
-            self.quality,
-            self.width,
-            self.height,
+            self.surface.quality(),
+            self.target.width(),
+            self.target.height(),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = &blend_mode {
             LayerRef::Current
         } else {
-            self.nearest_layer
+            match self.nearest_layer {
+                LayerRef::Current => LayerRef::Parent(self.target),
+                layer => layer,
+            }
         };
         let blend_type = BlendType::from(blend_mode);
-        let clear_color = blend_type.default_color();
-        let target = surface.draw_commands(
-            RenderTargetMode::FreshWithColor(clear_color),
-            self.descriptors,
-            self.meshes,
-            commands,
-            self.staging_belt,
-            self.chunk_buffers,
-            self.draw_encoder,
-            target_layer,
-            self.texture_pool,
-        );
-        target.ensure_cleared(self.draw_encoder);
-
         // We currently do not support shader blends in masks. In order not to
         // break other parts of the scene, we just fall back to a normal blend.
         //
@@ -245,15 +233,35 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
             blend_type
         };
 
+        if matches!(blend_type, BlendType::Complex(_) | BlendType::Shader(_))
+            || matches!(target_layer, LayerRef::Parent(_))
+        {
+            self.flush_current();
+        }
+
+        let clear_color = blend_type.default_color();
+        let sub_target = surface.draw_commands(
+            RenderTargetMode::FreshWithColor(clear_color),
+            self.descriptors,
+            self.meshes,
+            commands,
+            self.staging_belt,
+            self.chunk_buffers,
+            self.draw_encoder,
+            target_layer,
+            self.texture_pool,
+        );
+        sub_target.ensure_cleared(self.draw_encoder);
+
         match blend_type {
             BlendType::Trivial(blend_mode) => {
                 let transform = Transform {
-                    matrix: Matrix::scale(target.width() as f32, target.height() as f32),
+                    matrix: Matrix::scale(sub_target.width() as f32, sub_target.height() as f32),
                     tz: 0.0,
                     color_transform: Default::default(),
                     perspective_projection: None,
                 };
-                let texture = target.take_color_texture();
+                let texture = sub_target.take_color_texture();
                 let bind_group =
                     self.descriptors
                         .device
@@ -285,28 +293,31 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
                         render_stage3d: false,
                     },
                 );
+                self.flush_current();
             }
             blend_type => {
-                if !self.current.is_empty() {
-                    self.result.push(Chunk::Draw {
-                        chunk: mem::take(&mut self.current),
-                        needs_stencil: self.needs_stencil,
-                        chunk_buffer_builder: mem::replace(
-                            &mut self.chunk_buffer_builder,
-                            ChunkBufferBuilder::new(self.chunk_buffers, &self.descriptors.limits),
-                        ),
-                    });
-                }
+                self.flush_current();
                 let chunk_blend_mode = match blend_type {
                     BlendType::Complex(complex) => ChunkBlendMode::Complex(complex),
                     BlendType::Shader(shader) => ChunkBlendMode::Shader(shader),
                     _ => unreachable!(),
                 };
-                self.result.push(Chunk::Blend {
-                    texture: target.take_color_texture(),
+                let chunk = Chunk::Blend {
+                    texture: sub_target.take_color_texture(),
                     blend_mode: chunk_blend_mode,
                     needs_stencil: self.mask_state.count > 0,
-                });
+                };
+                self.surface.execute_chunk(
+                    self.target,
+                    chunk,
+                    self.render_mask_state,
+                    self.descriptors,
+                    self.staging_belt,
+                    self.chunk_buffers,
+                    self.draw_encoder,
+                    self.nearest_layer,
+                    self.texture_pool,
+                );
                 self.needs_stencil = self.mask_state.count > 0;
             }
         }
@@ -553,9 +564,9 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
     fn render_alpha_mask(&mut self, maskee_commands: CommandList, mask_commands: CommandList) {
         let surface = Surface::new(
             self.descriptors,
-            self.quality,
-            self.width,
-            self.height,
+            self.surface.quality(),
+            self.target.width(),
+            self.target.height(),
             wgpu::TextureFormat::Rgba8Unorm,
         );
 
@@ -628,5 +639,6 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
                 draw_offsets,
             },
         );
+        self.flush_current();
     }
 }

@@ -12,7 +12,7 @@ use crate::mesh::Mesh;
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
 pub use crate::surface::commands::LayerRef;
-use crate::surface::commands::chunk_blends;
+use crate::surface::commands::execute_blends;
 use crate::utils::run_copy_pipeline;
 use crate::utils::supported_sample_count;
 use crate::{Descriptors, Pipelines};
@@ -128,167 +128,145 @@ impl Surface {
         );
 
         let mut mask_state = MaskState::empty();
-        let chunks = chunk_blends(
+        execute_blends(
+            self,
+            &target,
+            &mut mask_state,
             commands,
             descriptors,
             staging_belt,
             chunk_buffers,
             draw_encoder,
             meshes,
-            self.quality,
-            target.width(),
-            target.height(),
-            match nearest_layer {
-                LayerRef::Current => LayerRef::Parent(&target),
-                layer => layer,
-            },
+            nearest_layer,
             texture_pool,
         );
 
-        for chunk in chunks {
-            match chunk {
-                Chunk::Draw {
-                    chunk,
-                    needs_stencil,
-                    chunk_buffer_builder,
-                } => {
-                    chunk_buffer_builder.copy_to(
-                        staging_belt,
-                        &descriptors.device,
-                        draw_encoder,
-                        chunk_buffers,
-                    );
-                    let mut render_pass = draw_encoder.scoped_render_pass(
-                        format!(
-                            "Chunked draw calls {}",
-                            if needs_stencil {
-                                "(with stencil)"
-                            } else {
-                                "(Stencilless)"
-                            }
-                        ),
-                        wgpu::RenderPassDescriptor {
-                            color_attachments: &[target.color_attachments()],
-                            depth_stencil_attachment: if needs_stencil {
-                                target.stencil_attachment(descriptors, texture_pool)
-                            } else {
-                                None
-                            },
-                            ..Default::default()
-                        },
-                    );
-                    render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
-                    render_pass.set_bind_group(1, &chunk_buffers.bind_group, &[]);
-                    let mut renderer = CommandRenderer::new(
-                        &self.pipelines,
-                        chunk_buffers,
-                        &mut mask_state,
-                        needs_stencil,
-                    );
+        // If nothing happened, ensure it's cleared so we don't operate on garbage data
+        target.ensure_cleared(draw_encoder);
 
-                    for command in &chunk {
-                        renderer.execute(&mut render_pass.scope(command.name()), command);
-                    }
-                }
-                Chunk::Blend {
-                    texture,
-                    blend_mode: ChunkBlendMode::Shader(shader),
-                    needs_stencil,
-                } => {
-                    assert!(!needs_stencil, "Shader blend mode not implemented in masks");
-                    let parent_blend_buffer =
-                        target.update_blend_buffer(descriptors, texture_pool, draw_encoder);
-                    run_pixelbender_shader_impl(
-                        descriptors,
-                        shader,
-                        ShaderMode::Filter,
-                        &[
-                            PixelBenderShaderArgument::ImageInput {
-                                index: 0,
-                                channels: 0xFF,
-                                name: "background".to_string(),
-                                texture: Some(ImageInputTexture::TextureRef(
-                                    parent_blend_buffer.texture(),
-                                )),
-                            },
-                            PixelBenderShaderArgument::ImageInput {
-                                index: 1,
-                                channels: 0xff,
-                                name: "foreground".to_string(),
-                                texture: Some(ImageInputTexture::TextureRef(texture.texture())),
-                            },
-                        ],
-                        parent_blend_buffer.texture(),
-                        draw_encoder,
-                        target.color_attachments(),
-                        target.sample_count(),
-                        &FilterSource::for_entire_texture(texture.texture()),
-                    )
-                    .expect("Failed to run PixelBender blend mode");
-                }
-                Chunk::Blend {
-                    texture,
-                    blend_mode: ChunkBlendMode::Complex(blend_mode),
-                    needs_stencil,
-                } => {
-                    let parent = match blend_mode {
-                        ComplexBlend::Alpha | ComplexBlend::Erase => {
-                            match nearest_layer {
-                                LayerRef::None => {
-                                    // An Alpha or Erase with no Layer above it should be ignored
-                                    continue;
-                                }
-                                LayerRef::Current => &target,
-                                LayerRef::Parent(layer) => layer,
-                            }
+        target
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn execute_chunk<'global>(
+        &self,
+        target: &CommandTarget,
+        chunk: Chunk,
+        mask_state: &mut MaskState,
+        descriptors: &Descriptors,
+        staging_belt: &mut wgpu::util::StagingBelt,
+        chunk_buffers: &mut ChunkBuffers,
+        draw_encoder: &mut Scope<'global, wgpu::CommandEncoder>,
+        nearest_layer: LayerRef<'_>,
+        texture_pool: &mut TexturePool,
+    ) {
+        match chunk {
+            Chunk::Draw {
+                chunk,
+                needs_stencil,
+                chunk_buffer_builder,
+            } => {
+                chunk_buffer_builder.copy_to(
+                    staging_belt,
+                    &descriptors.device,
+                    draw_encoder,
+                    chunk_buffers,
+                );
+                let mut render_pass = draw_encoder.scoped_render_pass(
+                    format!(
+                        "Chunked draw calls {}",
+                        if needs_stencil {
+                            "(with stencil)"
+                        } else {
+                            "(Stencilless)"
                         }
-                        _ => &target,
-                    };
+                    ),
+                    wgpu::RenderPassDescriptor {
+                        color_attachments: &[target.color_attachments()],
+                        depth_stencil_attachment: if needs_stencil {
+                            target.stencil_attachment(descriptors, texture_pool)
+                        } else {
+                            None
+                        },
+                        ..Default::default()
+                    },
+                );
+                render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
+                render_pass.set_bind_group(1, &chunk_buffers.bind_group, &[]);
+                let mut renderer = CommandRenderer::new(
+                    &self.pipelines,
+                    chunk_buffers,
+                    mask_state,
+                    needs_stencil,
+                );
 
-                    let parent_blend_buffer =
-                        parent.update_blend_buffer(descriptors, texture_pool, draw_encoder);
+                for command in &chunk {
+                    renderer.execute(&mut render_pass.scope(command.name()), command);
+                }
+            }
+            Chunk::Blend {
+                texture,
+                blend_mode: ChunkBlendMode::Shader(shader),
+                needs_stencil,
+            } => {
+                assert!(!needs_stencil, "Shader blend mode not implemented in masks");
+                let parent_blend_buffer =
+                    target.update_blend_buffer(descriptors, texture_pool, draw_encoder);
+                run_pixelbender_shader_impl(
+                    descriptors,
+                    shader,
+                    ShaderMode::Filter,
+                    &[
+                        PixelBenderShaderArgument::ImageInput {
+                            index: 0,
+                            channels: 0xFF,
+                            name: "background".to_string(),
+                            texture: Some(ImageInputTexture::TextureRef(
+                                parent_blend_buffer.texture(),
+                            )),
+                        },
+                        PixelBenderShaderArgument::ImageInput {
+                            index: 1,
+                            channels: 0xff,
+                            name: "foreground".to_string(),
+                            texture: Some(ImageInputTexture::TextureRef(texture.texture())),
+                        },
+                    ],
+                    parent_blend_buffer.texture(),
+                    draw_encoder,
+                    target.color_attachments(),
+                    target.sample_count(),
+                    &FilterSource::for_entire_texture(texture.texture()),
+                )
+                .expect("Failed to run PixelBender blend mode");
+            }
+            Chunk::Blend {
+                texture,
+                blend_mode: ChunkBlendMode::Complex(blend_mode),
+                needs_stencil,
+            } => {
+                let parent = match blend_mode {
+                    ComplexBlend::Alpha | ComplexBlend::Erase => match nearest_layer {
+                        LayerRef::None => {
+                            // An Alpha or Erase with no Layer above it should be ignored
+                            return;
+                        }
+                        LayerRef::Current => target,
+                        LayerRef::Parent(layer) => layer,
+                    },
+                    _ => target,
+                };
 
-                    let blend_bind_group =
-                        descriptors
-                            .device
-                            .create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: create_debug_label!(
-                                    "Complex blend binds {:?} {}",
-                                    blend_mode,
-                                    if needs_stencil {
-                                        "(with stencil)"
-                                    } else {
-                                        "(Stencilless)"
-                                    }
-                                )
-                                .as_deref(),
-                                layout: &descriptors.bind_layouts.blend,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            parent_blend_buffer.view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            texture.view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 2,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            descriptors.bitmap_samplers.get_sampler(false, false),
-                                        ),
-                                    },
-                                ],
-                            });
+                let parent_blend_buffer =
+                    parent.update_blend_buffer(descriptors, texture_pool, draw_encoder);
 
-                    let mut render_pass =
-                        draw_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let blend_bind_group =
+                    descriptors
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
                             label: create_debug_label!(
-                                "Complex blend {:?} {}",
+                                "Complex blend binds {:?} {}",
                                 blend_mode,
                                 if needs_stencil {
                                     "(with stencil)"
@@ -297,50 +275,77 @@ impl Surface {
                                 }
                             )
                             .as_deref(),
-                            color_attachments: &[target.color_attachments()],
-                            depth_stencil_attachment: if needs_stencil {
-                                target.stencil_attachment(descriptors, texture_pool)
-                            } else {
-                                None
-                            },
-                            ..Default::default()
+                            layout: &descriptors.bind_layouts.blend,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        parent_blend_buffer.view(),
+                                    ),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(texture.view()),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::Sampler(
+                                        descriptors.bitmap_samplers.get_sampler(false, false),
+                                    ),
+                                },
+                            ],
                         });
-                    render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
 
-                    if needs_stencil {
-                        mask_state.apply_stencil_reference(&mut render_pass);
-                        render_pass.set_pipeline(
-                            self.pipelines.complex_blends[blend_mode].pipeline_for(mask_state.mode),
-                        );
-                    } else {
-                        render_pass.set_pipeline(
-                            self.pipelines.complex_blends[blend_mode].stencilless_pipeline(),
-                        );
-                    }
+                let mut render_pass =
+                    draw_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: create_debug_label!(
+                            "Complex blend {:?} {}",
+                            blend_mode,
+                            if needs_stencil {
+                                "(with stencil)"
+                            } else {
+                                "(Stencilless)"
+                            }
+                        )
+                        .as_deref(),
+                        color_attachments: &[target.color_attachments()],
+                        depth_stencil_attachment: if needs_stencil {
+                            target.stencil_attachment(descriptors, texture_pool)
+                        } else {
+                            None
+                        },
+                        ..Default::default()
+                    });
+                render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
 
-                    render_pass.set_bind_group(2, &blend_bind_group, &[]);
-
-                    render_pass.set_vertex_buffer(
-                        0,
-                        descriptors
-                            .quad
-                            .vertex_buffer
-                            .slice(descriptors.quad.vertices_pos.clone()),
+                if needs_stencil {
+                    mask_state.apply_stencil_reference(&mut render_pass);
+                    render_pass.set_pipeline(
+                        self.pipelines.complex_blends[blend_mode].pipeline_for(mask_state.mode),
                     );
-                    render_pass.set_index_buffer(
-                        descriptors.quad.index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
+                } else {
+                    render_pass.set_pipeline(
+                        self.pipelines.complex_blends[blend_mode].stencilless_pipeline(),
                     );
-
-                    render_pass.draw_indexed(descriptors.quad.indices_quad.clone(), 0, 0..1);
                 }
+
+                render_pass.set_bind_group(2, &blend_bind_group, &[]);
+
+                render_pass.set_vertex_buffer(
+                    0,
+                    descriptors
+                        .quad
+                        .vertex_buffer
+                        .slice(descriptors.quad.vertices_pos.clone()),
+                );
+                render_pass.set_index_buffer(
+                    descriptors.quad.index_buffer.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
+
+                render_pass.draw_indexed(descriptors.quad.indices_quad.clone(), 0, 0..1);
             }
         }
-
-        // If nothing happened, ensure it's cleared so we don't operate on garbage data
-        target.ensure_cleared(draw_encoder);
-
-        target
     }
 
     pub fn quality(&self) -> StageQuality {
