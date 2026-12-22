@@ -13,6 +13,7 @@ play.workspace = true
 sim.workspace = true
 swtor_prep.workspace = true
 swtor_world.workspace = true
+swtor_combat_data.workspace = true
 tor_vfs.workspace = true
 tuning.workspace = true
 viewer.workspace = true

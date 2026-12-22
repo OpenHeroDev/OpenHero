@@ -19,7 +19,7 @@ pub fn run_sim(role_str: &str, stance_str: &str, influence_rank: u32, ticks: usi
         _ => CompanionStance::Follow,
     };
 
-    let scaling = swtor_world::companions::CompanionScaling::load(std::path::Path::new(
+    let scaling = swtor_combat_data::companions::CompanionScaling::load(std::path::Path::new(
         "data/combat/companions.txt",
     ));
     let stats = scaling.stats_for(role.into(), None, 50, influence_rank.max(1));

@@ -924,14 +924,14 @@ fn dds(install: &Install, path: &str) {
 /// `npc.…` record reads the package its class package names, and a package
 /// name is read as it is.
 fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Option<&str>) {
-    use swtor_world::{arsenal, loadout};
+    use swtor_combat_data::{arsenal, loadout};
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(install);
     let source = swtor_world::catalog::InstallSource {
         catalog: &catalog,
         install,
     };
     if sim {
-        let (tables, problems) = swtor_world::combat::Tables::read(&source);
+        let (tables, problems) = swtor_combat_data::combat::Tables::read(&source);
         for problem in problems {
             eprintln!("tables: {problem}");
         }
@@ -979,7 +979,7 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
             )
         };
         println!("{spec} ({rank}) at level {level}:");
-        let names = swtor_world::abilities::english_names(install, &kit.name_refs);
+        let names = swtor_combat_data::abilities::english_names(install, &kit.name_refs);
         for (def, name) in &kit.abilities {
             let role = if Some(def.id) == kit.basic {
                 "basic"
@@ -1056,7 +1056,7 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
         for t in &kit.talents {
             println!("  talent (level {}) {}", t.1, t.0);
         }
-        let glows = swtor_world::auras::proc_abilities(&kit);
+        let glows = swtor_combat_data::auras::proc_abilities(&kit);
         if !glows.is_empty() {
             let named: Vec<String> = glows
                 .iter()
@@ -1210,7 +1210,7 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
 fn ability(install: &Install, spec: &str, as_json: bool, print_actions: bool, with_fields: bool) {
     // The one walk that also indexes ability names; nothing else wants them.
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(install);
-    let a = match swtor_world::abilities::find(install, &catalog, spec) {
+    let a = match swtor_combat_data::abilities::find(install, &catalog, spec) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -1459,24 +1459,24 @@ fn print_aura_extras(a: &sim::aura::AuraDef, indent: &str) {
     }
 }
 
-/// The shipped [`Keys`](swtor_world::combat::Keys) setting, unless
+/// The shipped [`Keys`](swtor_combat_data::combat::Keys) setting, unless
 /// `$OPENHERO_STANDARD_KEYS` names another file: a broken one is reported and
 /// the shipped one used, as a broken settings file is elsewhere.
-fn standard_keys() -> swtor_world::combat::Keys {
+fn standard_keys() -> swtor_combat_data::combat::Keys {
     const SHIPPED: &str = include_str!("../../../data/combat/standard_keys.txt");
-    let shipped = || swtor_world::combat::Keys::parse(SHIPPED).unwrap_or_default();
+    let shipped = || swtor_combat_data::combat::Keys::parse(SHIPPED).unwrap_or_default();
     let Some(path) = std::env::var_os("OPENHERO_STANDARD_KEYS").map(std::path::PathBuf::from)
     else {
         return shipped();
     };
-    swtor_world::combat::Keys::load(&path).unwrap_or_else(|error| {
+    swtor_combat_data::combat::Keys::load(&path).unwrap_or_else(|error| {
         eprintln!("{error}; using the shipped standard-damage keys");
         shipped()
     })
 }
 
 /// `tor combat <ability> --definition`: the `sim::AbilityDef`
-/// `swtor_world::combat::definition` makes of the record, so the builder is
+/// `swtor_combat_data::combat::definition` makes of the record, so the builder is
 /// checked against a real ability before the sim runs it. Every number is the
 /// record's and the tables'; the shape (instant, on the GCD, not
 /// interruptible) is the builder's default, since no field names it yet
@@ -1564,12 +1564,12 @@ fn print_definition(name: &str, def: &sim::AbilityDef, as_json: bool) {
 /// tables, the key each kind of attacker reads them with, and where the
 /// alacrity tiers fall; with an ability named, the range its own numbers come
 /// to at the level it is trainable at. With `--definition`, the sim ability
-/// `swtor_world::combat::definition` builds from the record. Every number is
+/// `swtor_combat_data::combat::definition` builds from the record. Every number is
 /// the install's; the one setting that is ours says which key is whose, and
 /// the report prints every key so that can be settled by eye.
 fn combat(install: &Install, spec: Option<&str>, as_json: bool, as_definition: bool) {
-    use swtor_world::combat as numbers;
-    use swtor_world::combat::{Attacker, Kind};
+    use swtor_combat_data::combat as numbers;
+    use swtor_combat_data::combat::{Attacker, Kind};
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(install);
     let (tables, problems) = numbers::read_tables(install, &catalog);
     for problem in &problems {
@@ -1603,7 +1603,7 @@ fn combat(install: &Install, spec: Option<&str>, as_json: bool, as_definition: b
     ];
 
     if let Some(spec) = spec {
-        let a = match swtor_world::abilities::find(install, &catalog, spec) {
+        let a = match swtor_combat_data::abilities::find(install, &catalog, spec) {
             Ok(a) => a,
             Err(error) => {
                 eprintln!("{error}");
@@ -1885,7 +1885,7 @@ fn combat(install: &Install, spec: Option<&str>, as_json: bool, as_definition: b
             // does not index them.
             let shipped: &str = include_str!("../../../data/combat/loadout.txt");
             let (loadout, gear_problems) =
-                swtor_world::combat::read_loadout_from_install(install, shipped, level);
+                swtor_combat_data::combat::read_loadout_from_install(install, shipped, level);
             for problem in gear_problems {
                 eprintln!("loadout: {problem}");
             }
@@ -2075,15 +2075,15 @@ fn clip_survey(install: &Install, folder: &str, weapon: Option<&str>, list: Opti
 /// ability to its clips is checked on the install before the viewer uses it.
 fn plays(install: &Install, spec: &str, weapon: Option<&str>) {
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(install);
-    let a = match swtor_world::abilities::find(install, &catalog, spec) {
+    let a = match swtor_combat_data::abilities::find(install, &catalog, spec) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1)
         }
     };
-    let path = swtor_world::actions::HUMANOID_ACTIONS;
-    let table = match swtor_world::actions::table(install, path) {
+    let path = swtor_combat_data::actions::HUMANOID_ACTIONS;
+    let table = match swtor_combat_data::actions::table(install, path) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
@@ -2094,7 +2094,7 @@ fn plays(install: &Install, spec: &str, weapon: Option<&str>) {
     if a.scripts.is_empty() {
         println!("  its record names no effect script");
     }
-    for s in swtor_world::actions::plays(install, &catalog, &a.scripts, &table, weapon) {
+    for s in swtor_combat_data::actions::plays(install, &catalog, &a.scripts, &table, weapon) {
         println!("  {}", s.script);
         if let Some(e) = &s.error {
             println!("    not read: {e}");
@@ -2181,7 +2181,7 @@ fn motions(install: &Install, as_json: bool, all: bool) {
     // Abilities are named here, so this is the walk that indexes them.
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(install);
     let records = catalog.fields_starting_with(install, "abl.");
-    let animations = swtor_world::abilities::Animations::from_records(&records);
+    let animations = swtor_combat_data::abilities::Animations::from_records(&records);
     let mut vocabulary = vocabulary();
     animations.fill(&mut vocabulary);
     let abilities: usize = animations.groups.iter().map(|g| g.abilities.len()).sum();
@@ -2276,7 +2276,7 @@ fn companions(
         }
     });
     let catalog = swtor_world::catalog::PrototypeCatalog::new(install);
-    let roster = swtor_world::companions::read(install, &catalog, language);
+    let roster = swtor_combat_data::companions::read(install, &catalog, language);
     for warning in &roster.warnings {
         eprintln!("warning: {warning}");
     }
@@ -2290,9 +2290,9 @@ fn companions(
             .iter()
             .map(|c| {
                 let source = match c.class_source {
-                    swtor_world::companions::ClassSource::Table => "table",
-                    swtor_world::companions::ClassSource::FromName => "name",
-                    swtor_world::companions::ClassSource::None => "none",
+                    swtor_combat_data::companions::ClassSource::Table => "table",
+                    swtor_combat_data::companions::ClassSource::FromName => "name",
+                    swtor_combat_data::companions::ClassSource::None => "none",
                 };
                 let classes: Vec<String> = c.classes.iter().map(|x| json::str(x)).collect();
                 let saved_field = match saved.as_ref() {
@@ -2395,9 +2395,9 @@ fn companions(
 
 /// What `tor companions --check` reports: how much of the roster resolved, and
 /// one line for each row that did not.
-fn companions_check(roster: &swtor_world::companions::Roster) {
+fn companions_check(roster: &swtor_combat_data::companions::Roster) {
     let total = roster.companions.len();
-    let count = |f: &dyn Fn(&swtor_world::companions::Companion) -> bool| {
+    let count = |f: &dyn Fn(&swtor_combat_data::companions::Companion) -> bool| {
         roster.companions.iter().filter(|c| f(c)).count()
     };
     println!("{total} rows in chrCompanionInfo_Prototype");
@@ -2903,7 +2903,7 @@ fn main() {
             let install = open(flag("--names"));
             let lang = flag("--lang").unwrap_or("en-us");
             let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
-            let roster = swtor_world::classes::ClassRoster::load(&install, &catalog, lang);
+            let roster = swtor_combat_data::classes::ClassRoster::load(&install, &catalog, lang);
             println!(
                 "{} base classes, {} advanced classes, {} disciplines:",
                 roster.base_classes.len(),
@@ -3196,7 +3196,7 @@ fn main() {
                 banks.event_count(),
                 started.elapsed().as_secs_f32()
             );
-            let a = match swtor_world::abilities::find(&install, &catalog, spec) {
+            let a = match swtor_combat_data::abilities::find(&install, &catalog, spec) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("{e}");

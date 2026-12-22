@@ -20,7 +20,7 @@
 //! shape, the global cooldown, interruptibility — is the caller's setting.
 
 use crate::abilities::Ability;
-use crate::catalog::{PrototypeCatalog, PrototypeSource};
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known::{self, StandardTable};
 use std::path::Path;

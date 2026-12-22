@@ -2,11 +2,11 @@
 //! its spawners post — each spawner, the `npc.` record its rows name, its
 //! anchor in the sim's own space — with every room or spawner that could not
 //! be read, as a table or as JSON. The same walk
-//! `swtor_world::encounter::from_area` takes, so both sides can be checked
+//! `swtor_combat_data::encounter::from_area` takes, so both sides can be checked
 //! against an install without the viewer.
 
 use swtor_world::catalog::{InstallSource, PrototypeCatalog};
-use swtor_world::encounter::{Posting, arrival_position, postings};
+use swtor_combat_data::encounter::{Posting, arrival_position, postings};
 use swtor_world::spawners::area_spawners_with_problems;
 use tor_vfs::Install;
 

@@ -7,7 +7,7 @@ fn main() {
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     for fx in std::env::args().skip(1) {
-        match swtor_world::fx::resolve(&install, &fx, false) {
+        match swtor_combat_data::fx::resolve(&install, &fx, false) {
             Some(spec) => println!(
                 "{fx}: master {:?} timeout {:.2} s, {} emitters",
                 spec.master_name,

@@ -14,7 +14,7 @@ fn main() {
             println!("{name}: not found");
             continue;
         };
-        let ability = swtor_world::abilities::Ability::from_record(&name, &fields).with_effects(&source);
+        let ability = swtor_combat_data::abilities::Ability::from_record(&name, &fields).with_effects(&source);
         println!("== {name}");
         for src in &ability.appearances {
             println!("  {} from {:?}", src.script, src.origin);

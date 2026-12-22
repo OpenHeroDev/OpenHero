@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
-use swtor_world::fx::{
+use swtor_combat_data::fx::{
     AttachTarget, FxTimerType, FxTrigger, NodeRef, ResolvedArc, ResolvedFx, ResolvedModelFader,
     ResolvedTransformer,
 };
@@ -2320,7 +2320,7 @@ pub fn step_fx_instances(
                                 None if arc.target_loc == AttachTarget::Caster => NodeRef::Caster,
                                 None => NodeRef::Target,
                             };
-                            let bones = swtor_world::fx::bone_list(&arc.target_loc_bone);
+                            let bones = swtor_combat_data::fx::bone_list(&arc.target_loc_bone);
                             if let Some(w) =
                                 super::place::ref_world(&inst, &r, &bones, &bodies, &places)
                             {
@@ -2352,7 +2352,7 @@ pub fn step_fx_instances(
                         if let Some(&child_ent) = inst.nodes.get(child_key) {
                             let child_world = super::place::world_of(&inst, child_ent, &places);
                             let r = NodeRef::parse(att.attach_to.trim());
-                            let bones = swtor_world::fx::bone_list(&att.attach_bone);
+                            let bones = swtor_combat_data::fx::bone_list(&att.attach_bone);
                             let new_tf = if r == NodeRef::None {
                                 commands.entity(child_ent).remove_parent_in_place();
                                 None
@@ -2904,7 +2904,7 @@ mod timer_tests {
     fn step_fx_instances_never_forks_shared_resolved_fx_arc() {
         use fmt_swtor::fxspec::StartGate;
         use fmt_swtor::gom::epp::ImplicitVar;
-        use swtor_world::fx::{Placement, ResolvedDummy, ResolvedGroup, ResolvedTransformer};
+        use swtor_combat_data::fx::{Placement, ResolvedDummy, ResolvedGroup, ResolvedTransformer};
 
         let mut fx = ResolvedFx {
             name: "test_immutable_spec".into(),
@@ -2951,12 +2951,12 @@ mod timer_tests {
                 tolerance: 0.0,
                 move_speed: [0.0; 3],
                 move_mode_none: [false; 3],
-                move_modes: [swtor_world::fx::FollowAxisMode::VelocityFollow; 3],
+                move_modes: [swtor_combat_data::fx::FollowAxisMode::VelocityFollow; 3],
                 max_drift_distance: [0.0; 3],
                 drift_min: [0.0; 3],
                 drift_max: [0.0; 3],
                 rotation_mode_none: false,
-                rot_modes: [swtor_world::fx::FollowAxisMode::VelocityFollow; 3],
+                rot_modes: [swtor_combat_data::fx::FollowAxisMode::VelocityFollow; 3],
                 velocity_curve: None,
                 velocity_curves: [None; 3],
                 velocity_curve_radius: 0.0,
@@ -2991,7 +2991,7 @@ mod timer_tests {
                 duration: 99.0,
                 repeat_count: 1,
                 reverse: false,
-                forward_curve: swtor_world::fx::TransformCurve::Linear,
+                forward_curve: swtor_combat_data::fx::TransformCurve::Linear,
                 reverse_curve: None,
                 pos_curves: None,
                 rot_curves: None,
@@ -3257,7 +3257,7 @@ mod timer_tests {
     #[test]
     fn models_in_fx_only_gathers_all_models_tracks_world_to_proj_and_samples_angles() {
         use fmt_swtor::fxspec::{Curve, CurveLoopMode, Interp, Keyframe, StartGate};
-        use swtor_world::fx::{Placement, ResolvedModel, ResolvedProjector};
+        use swtor_combat_data::fx::{Placement, ResolvedModel, ResolvedProjector};
 
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
@@ -3315,7 +3315,7 @@ mod timer_tests {
             mask_texture: None,
             tint: [1.0; 4],
             uv_scroll: [0.0; 2],
-            blend: swtor_world::fx::ModelBlend::Additive,
+            blend: swtor_combat_data::fx::ModelBlend::Additive,
             materials: Vec::new(),
             attach_target: AttachTarget::Caster,
             attach_bone: String::new(),
@@ -3333,8 +3333,8 @@ mod timer_tests {
             fade_out_on_fx_stop: false,
             how_to_start: String::new(),
             how_to_stop: String::new(),
-            fade_in_curve: swtor_world::fx::TransformCurve::Linear,
-            fade_out_curve: swtor_world::fx::TransformCurve::Linear,
+            fade_in_curve: swtor_combat_data::fx::TransformCurve::Linear,
+            fade_out_curve: swtor_combat_data::fx::TransformCurve::Linear,
             duration: f32::INFINITY,
             offset: [0.0; 3],
             local_offset: [0.0; 3],
@@ -3602,7 +3602,7 @@ mod timer_tests {
     #[test]
     fn models_in_fx_only_tracks_parent_scale_animated_rotation_and_layer1_linear_color() {
         use fmt_swtor::fxspec::{Curve, CurveLoopMode, Interp, Keyframe, StartGate};
-        use swtor_world::fx::{
+        use swtor_combat_data::fx::{
             Placement, ResolvedModel, ResolvedProjector, ResolvedProjectorLayer,
         };
 
@@ -3684,7 +3684,7 @@ mod timer_tests {
                 mask_texture: None,
                 tint: [1.0; 4],
                 uv_scroll: [0.0; 2],
-                blend: swtor_world::fx::ModelBlend::Additive,
+                blend: swtor_combat_data::fx::ModelBlend::Additive,
                 materials: Vec::new(),
                 attach_target: AttachTarget::Caster,
                 attach_bone: String::new(),
@@ -3702,8 +3702,8 @@ mod timer_tests {
                 fade_out_on_fx_stop: false,
                 how_to_start: String::new(),
                 how_to_stop: String::new(),
-                fade_in_curve: swtor_world::fx::TransformCurve::Linear,
-                fade_out_curve: swtor_world::fx::TransformCurve::Linear,
+                fade_in_curve: swtor_combat_data::fx::TransformCurve::Linear,
+                fade_out_curve: swtor_combat_data::fx::TransformCurve::Linear,
                 duration: f32::INFINITY,
                 offset: [0.0; 3],
                 local_offset: [0.0; 3],
@@ -3928,7 +3928,7 @@ mod timer_tests {
     #[test]
     fn stop_group_fades_out_non_models_in_fx_only_projector_with_how_to_stop_fadeout() {
         use fmt_swtor::fxspec::{Curve, StartGate};
-        use swtor_world::fx::{Placement, ResolvedProjector};
+        use swtor_combat_data::fx::{Placement, ResolvedProjector};
 
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());

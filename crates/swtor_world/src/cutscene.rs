@@ -824,7 +824,7 @@ pub fn companion_cinematic_exclusions(
     catalog: &PrototypeCatalog,
 ) -> std::collections::HashSet<u64> {
     catalog
-        .fields_by_name(install, crate::companions::INFO_TABLE)
+        .fields_by_name(install, "chrCompanionInfo_Prototype")
         .map(|fields| companion_cinematic_exclusions_from_fields(&fields))
         .unwrap_or_default()
 }

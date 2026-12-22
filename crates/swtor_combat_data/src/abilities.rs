@@ -19,7 +19,7 @@
 //! `tor ability <name>` reads one ability this way, so a real install can
 //! check the whole chain before anything is built on it.
 
-use crate::catalog::{PrototypeCatalog, PrototypeSource};
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 use fmt_swtor::gom::fields::Fields;
 use fmt_swtor::gom::known::{self, Damage};
 use play::AbilityId;
@@ -838,11 +838,11 @@ pub fn find(
     if spec.len() == 16
         && let Ok(id) = u64::from_str_radix(spec, 16)
     {
-        let source = crate::catalog::InstallSource { catalog, install };
+        let source = swtor_world::catalog::InstallSource { catalog, install };
         let (name, fields) = catalog.fields_and_name_by_id(install, id)?;
         return Ok(Ability::from_record(&name, &fields).with_effects(&source));
     }
-    let source = crate::catalog::InstallSource { catalog, install };
+    let source = swtor_world::catalog::InstallSource { catalog, install };
     if spec.contains('.') {
         let fields = catalog.fields_by_name(install, spec)?;
         return Ok(Ability::from_record(spec, &fields).with_effects(&source));

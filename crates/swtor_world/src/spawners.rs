@@ -293,7 +293,7 @@ fn last_segment(fqn: &str) -> String {
     fqn.rsplit(['.', ':']).next().unwrap_or(fqn).to_string()
 }
 
-pub(crate) fn world_transform(
+pub fn world_transform(
     objects: &std::collections::HashMap<u64, &fmt_swtor::area::Instance>,
     id: u64,
 ) -> Option<(V3, Quat)> {

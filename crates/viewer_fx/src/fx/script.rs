@@ -7,15 +7,15 @@
 //! run then hears the caster's and the target's animation notes, the
 //! projectile events of its ability, and the end of its appearance (see
 //! [`super::appearance`]). The step rules are in
-//! `swtor_world::appearance_script`.
+//! `swtor_combat_data::appearance_script`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
-use swtor_world::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
-use swtor_world::effect_program::{EffectProgram, Play, Site, State};
+use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
+use swtor_combat_data::effect_program::{EffectProgram, Play, Site, State};
 use viewer::state::Game;
 
 use super::*;
@@ -138,7 +138,7 @@ fn is_range_gated_look(plan: &ScriptPlan) -> bool {
         .is_some_and(|sub| {
             sub.conditions
                 .iter()
-                .any(|c| c.kind == swtor_world::effect_program::kind::IN_RANGE)
+                .any(|c| c.kind == swtor_combat_data::effect_program::kind::IN_RANGE)
         })
 }
 
@@ -358,7 +358,7 @@ impl FxScripts {
                     .filter(|(k, _, _)| *k == key)
                     .map(|(_, s, n)| (*s, *n))
                     .collect();
-                swtor_world::effect_program::flurry_blows(&g.program, &sites)
+                swtor_combat_data::effect_program::flurry_blows(&g.program, &sites)
             })
             .max()
             .unwrap_or(1);
@@ -376,19 +376,19 @@ impl FxScripts {
 }
 
 trait Hold {
-    fn effects_hold(&self) -> swtor_world::fx::AppearanceHold;
+    fn effects_hold(&self) -> swtor_combat_data::fx::AppearanceHold;
 }
 
 impl Hold for ScriptPlan {
     /// What holds the script's appearance. Every resolved effect of a plan
     /// carries the same hold.
-    fn effects_hold(&self) -> swtor_world::fx::AppearanceHold {
+    fn effects_hold(&self) -> swtor_combat_data::fx::AppearanceHold {
         self.effects
             .iter()
             .flatten()
             .map(|e| e.appearance_hold)
             .next()
-            .unwrap_or(swtor_world::fx::AppearanceHold {
+            .unwrap_or(swtor_combat_data::fx::AppearanceHold {
                 known: true,
                 animation: self
                     .script
@@ -453,17 +453,17 @@ fn apply(
                 // own bones.
                 let is_projectile =
                     cmd.projectile_speed.is_some() || cmd.projectile_constant_time.is_some();
-                let to_m = swtor_world::fx::FX_TO_METRES;
+                let to_m = swtor_combat_data::fx::FX_TO_METRES;
                 let launch = is_projectile.then(|| super::place::LaunchOrder {
                     name: cmd.projectile_name.clone().unwrap_or_default(),
-                    caster_bones: swtor_world::fx::bone_list(
+                    caster_bones: swtor_combat_data::fx::bone_list(
                         cmd.caster_bone
                             .as_deref()
                             .filter(|b| !b.trim().is_empty())
                             .or_else(|| weapon_bone(cmd.fx_caster_role))
                             .unwrap_or(""),
                     ),
-                    target_bones: swtor_world::fx::bone_list(cmd.target_bone.as_deref().unwrap_or("")),
+                    target_bones: swtor_combat_data::fx::bone_list(cmd.target_bone.as_deref().unwrap_or("")),
                     speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
                     constant_time: cmd.projectile_constant_time,
                     start_offset: cmd.projectile_start_offset * to_m,
@@ -737,8 +737,8 @@ pub fn step_scripts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::appearance_script::Gate;
-    use swtor_world::effect_program::{Condition, Effect, EffectProgram, Site, SubEffect, kind};
+    use swtor_combat_data::appearance_script::Gate;
+    use swtor_combat_data::effect_program::{Condition, Effect, EffectProgram, Site, SubEffect, kind};
 
     fn dummy_plan(name: &str, start: Start, has_in_range: bool) -> Arc<ScriptPlan> {
         let mut sub0_conds = Vec::new();
@@ -765,7 +765,7 @@ mod tests {
                         triggers: Vec::new(),
                         conditions: sub0_conds,
                         logic: Vec::new(),
-                        actions: vec![swtor_world::effect_program::Action::Play(name.into())],
+                        actions: vec![swtor_combat_data::effect_program::Action::Play(name.into())],
                     },
                     SubEffect {
                         triggers: Vec::new(),
@@ -780,7 +780,7 @@ mod tests {
                             tags: Vec::new(),
                         }],
                         logic: Vec::new(),
-                        actions: vec![swtor_world::effect_program::Action::Play(
+                        actions: vec![swtor_combat_data::effect_program::Action::Play(
                             "epp.sibling_look".into(),
                         )],
                     },

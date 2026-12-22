@@ -54,7 +54,7 @@ fn main() {
                     .iter()
                     .map(|c| format!("c{}({:?})", c.kind, c.int_values))
                     .collect();
-                let res = swtor_world::fx::resolve(&install, &fx.fx, fx.on_projectile_hit);
+                let res = swtor_combat_data::fx::resolve(&install, &fx.fx, fx.on_projectile_hit);
                 match res {
                     Some(r) => {
                         println!(

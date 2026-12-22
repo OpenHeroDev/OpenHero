@@ -20,12 +20,12 @@
 //! those yet.
 
 use crate::abilities::Ability;
-use crate::catalog::{
+use swtor_world::catalog::{
     PrototypeSource, SPAWNED_FQN, SPAWNER_ROWS, as_text, field, object_field, rows,
     spawner_fields_from,
 };
 use crate::combat::{self, Caster, Keys, Shape, Tables};
-use crate::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
+use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
 use fmt_swtor::area::Area;
 use fmt_swtor::gom::known;
 use play::{AbilityId, EntityId};
@@ -380,8 +380,8 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID};
-    use crate::spawners::EncounterSlot;
+    use swtor_world::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID};
+    use swtor_world::spawners::EncounterSlot;
     use fmt_swtor::area::{Area, Path, PathPoint};
     use fmt_swtor::gom::fields::{Field, Fields, Value};
     use fmt_swtor::math::Quat;
@@ -938,8 +938,8 @@ mod tests {
         else {
             return;
         };
-        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = crate::catalog::InstallSource {
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,
             install: &install,
         };
@@ -958,7 +958,7 @@ mod tests {
         let practice = crate::arsenal::Practice::default();
 
         let classify = |area_id: &str| {
-            let spawners = crate::spawners::area_spawners(&install, area_id).unwrap();
+            let spawners = swtor_world::spawners::area_spawners(&install, area_id).unwrap();
             let mut friendly = 0usize;
             let mut hostile = Vec::new();
             let mut groups: std::collections::BTreeMap<u64, Vec<usize>> =

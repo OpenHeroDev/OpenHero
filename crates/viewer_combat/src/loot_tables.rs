@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use swtor_world::arsenal::rank_of_toughness;
+use swtor_combat_data::arsenal::rank_of_toughness;
 use swtor_world::item_catalog::{ItemCatalog, ItemCategory};
 
 /// The item quality values `as.HSLEnums.Enums` names (`ITM_QUALITY_*`).

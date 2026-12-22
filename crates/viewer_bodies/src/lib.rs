@@ -4432,7 +4432,7 @@ pub fn body_type_set(
         0.0,
     ));
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
-    let actions = swtor_world::actions::cached_table_for_body(install, body_type);
+    let actions = swtor_combat_data::actions::cached_table_for_body(install, body_type);
     Ok(AnimationSet {
         folder,
         anim_path: library.clone(),
@@ -6623,7 +6623,7 @@ pub fn animate_skinned_bodies(
             }
             for ev_id in notes {
                 if let Some((w_ev, gain)) =
-                    swtor_world::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
+                    swtor_combat_data::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
                 {
                     combat_sounds
                         .0
@@ -6672,16 +6672,16 @@ pub fn animate_skinned_bodies(
                             let sound = match ev_id {
                                 fmt_swtor::aam::FS_LEFT_TOE_RUN
                                 | fmt_swtor::aam::FS_RIGHT_TOE_RUN => {
-                                    Some((swtor_world::combat_audio::FOOTSTEP_RUN, 0.25))
+                                    Some((swtor_combat_data::combat_audio::FOOTSTEP_RUN, 0.25))
                                 }
                                 fmt_swtor::aam::FS_LEFT_TOE_WALK
                                 | fmt_swtor::aam::FS_RIGHT_TOE_WALK => Some(if motion.running {
-                                    (swtor_world::combat_audio::FOOTSTEP_RUN, 0.25)
+                                    (swtor_combat_data::combat_audio::FOOTSTEP_RUN, 0.25)
                                 } else {
-                                    (swtor_world::combat_audio::FOOTSTEP_WALK, 0.16)
+                                    (swtor_combat_data::combat_audio::FOOTSTEP_WALK, 0.16)
                                 }),
                                 fmt_swtor::aam::ARMOR_MOVEMENT_FOLEY => {
-                                    Some((swtor_world::combat_audio::ARMOR_FOLEY, 0.14))
+                                    Some((swtor_combat_data::combat_audio::ARMOR_FOLEY, 0.14))
                                 }
                                 _ => None,
                             };
@@ -6705,9 +6705,9 @@ pub fn animate_skinned_bodies(
                         };
                         if crossed(0.25) || crossed(0.75) {
                             let (ev, gain) = if motion.running {
-                                (swtor_world::combat_audio::FOOTSTEP_RUN, 0.25)
+                                (swtor_combat_data::combat_audio::FOOTSTEP_RUN, 0.25)
                             } else {
-                                (swtor_world::combat_audio::FOOTSTEP_WALK, 0.16)
+                                (swtor_combat_data::combat_audio::FOOTSTEP_WALK, 0.16)
                             };
                             combat_sounds
                                 .0
@@ -8558,7 +8558,7 @@ impl TestPlayers {
 fn drive_weapon_fx(
     commands: &mut Commands,
     install: &tor_vfs::Install,
-    hue_table: &swtor_world::fx_hue::FxHueTable,
+    hue_table: &swtor_combat_data::fx_hue::FxHueTable,
     anchor_ent: Entity,
     anchor: &mut driven::WeaponFxAnchor,
     on: bool,

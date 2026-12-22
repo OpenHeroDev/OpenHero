@@ -179,11 +179,11 @@ pub struct ActiveVoiceMeta {
 /// Shared Bevy resource holding live Wwise RTPC, State, and Switch values
 /// updated from combat simulation telemetry.
 #[derive(Resource, Debug, Clone)]
-pub struct CombatAudioRuntime(pub swtor_world::combat_audio::CombatAudioState);
+pub struct CombatAudioRuntime(pub swtor_combat_data::combat_audio::CombatAudioState);
 
 impl Default for CombatAudioRuntime {
     fn default() -> Self {
-        Self(swtor_world::combat_audio::CombatAudioState::new())
+        Self(swtor_combat_data::combat_audio::CombatAudioState::new())
     }
 }
 
@@ -247,7 +247,7 @@ pub fn fastrand_index(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::combat_audio::{
+    use swtor_combat_data::combat_audio::{
         AudioPriorityClass, CurveShape, RtpcCurve, RtpcCurvePoint, effective_priority,
     };
 
@@ -286,9 +286,9 @@ mod tests {
 
         // Runtime RTPC state evaluates volume gain curve cleanly.
         let mut rtpc = CombatAudioRuntime::default();
-        rtpc.0.update_combat_telemetry(0.5, true, 2, swtor_world::combat_audio::SurfaceMaterial::Water);
+        rtpc.0.update_combat_telemetry(0.5, true, 2, swtor_combat_data::combat_audio::SurfaceMaterial::Water);
         let curve = RtpcCurve {
-            rtpc_id: swtor_world::music::fnv1_32(swtor_world::combat_audio::RTPC_COMBAT_INTENSITY),
+            rtpc_id: swtor_world::music::fnv1_32(swtor_combat_data::combat_audio::RTPC_COMBAT_INTENSITY),
             param_id: 0,
             points: vec![
                 RtpcCurvePoint { x: 0.0, y: -6.0, shape: CurveShape::Linear },

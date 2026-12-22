@@ -9,7 +9,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxlightning::LightningSpec;
 use fmt_swtor::fxparam::{ColorParam, ScalarParam};
-use swtor_world::fx::{FX_TO_METRES, ResolvedLightning};
+use swtor_combat_data::fx::{FX_TO_METRES, ResolvedLightning};
 use viewer::state::SharedInstall;
 
 use super::*;
@@ -1212,7 +1212,7 @@ mod tests {
         install: &tor_vfs::Install,
         abl_name: &str,
         fx: &str,
-        resolved: &swtor_world::fx::ResolvedFx,
+        resolved: &swtor_combat_data::fx::ResolvedFx,
     ) -> usize {
         let mut nodes = 0;
         for z in &resolved.lightning {
@@ -1299,7 +1299,7 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut abilities: Vec<String> = [
             "abl.sith_inquisitor.force_lightning",
             "abl.sith_inquisitor.shock",
@@ -1325,15 +1325,15 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+            let abl = swtor_combat_data::abilities::Ability::from_record(abl_name, &fields)
                 .with_effects(&source);
             let scripts =
-                swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None);
+                swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None);
             let mut nodes = 0;
             for sc in &scripts {
                 for cmd in &sc.effects {
                     let Some(resolved) =
-                        swtor_world::fx::resolve_with_params(&install, &cmd.fx, false, &cmd.params)
+                        swtor_combat_data::fx::resolve_with_params(&install, &cmd.fx, false, &cmd.params)
                     else {
                         continue;
                     };
@@ -1349,7 +1349,7 @@ mod tests {
             }
         }
         for fx in ["abilities/sith_inquisitor/si_electrocute_target_01"] {
-            let resolved = swtor_world::fx::resolve(&install, fx, true)
+            let resolved = swtor_combat_data::fx::resolve(&install, fx, true)
                 .expect("resolve the Electrocute hit effect");
             let n = trace_nodes(&install, "electrocute hit effect", fx, &resolved);
             eprintln!(

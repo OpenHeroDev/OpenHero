@@ -3435,12 +3435,12 @@ mod tests {
             return;
         };
         let install = tor_vfs::Install::open(&root).expect("install");
-        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = crate::catalog::InstallSource {
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,
             install: &install,
         };
-        use crate::catalog::PrototypeSource;
+        use swtor_world::catalog::PrototypeSource;
         let fields = source
             .fields_by_name("abl.state.take_cover")
             .expect("take_cover record");

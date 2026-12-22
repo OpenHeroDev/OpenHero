@@ -1,7 +1,7 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
-use swtor_world::fx::{ResolvedLight, ResolvedProjector};
+use swtor_combat_data::fx::{ResolvedLight, ResolvedProjector};
 use viewer::state::{SharedInstall, Walk};
 
 use super::*;
@@ -448,7 +448,7 @@ pub(super) fn spawn_projector_node(
         Vec3::new(p.scale[0].max(0.01), p.scale[1].max(0.01), 1.0)
     };
     let parent_node_scale = if is_attached_volume
-        && matches!(&p.place.attach, swtor_world::fx::NodeRef::Node(_))
+        && matches!(&p.place.attach, swtor_combat_data::fx::NodeRef::Node(_))
     {
         Vec3::new(
             if p.place.scale[0].abs() > 1e-4 {
@@ -569,7 +569,7 @@ pub(super) fn spawn_projector_node(
     // `node_scale` for non-node attachments) back out so its own
     // `GlobalTransform` carries the true half-extents.
     let node_scale = placed.world.compute_transform().scale;
-    let div_scale = if matches!(&p.place.attach, swtor_world::fx::NodeRef::Node(_)) {
+    let div_scale = if matches!(&p.place.attach, swtor_combat_data::fx::NodeRef::Node(_)) {
         Vec3::from_array(p.place.scale)
     } else {
         node_scale
@@ -671,7 +671,7 @@ pub(super) fn spawn_projector_node(
         .id();
     if let Some(parent) = attached_parent {
         try_add_child(commands, parent, ent);
-    } else if p.place.attach != swtor_world::fx::NodeRef::None
+    } else if p.place.attach != swtor_combat_data::fx::NodeRef::None
         || !p.name.is_empty()
     {
         // Ground projectors stay world-aligned, so track `ent` separately in `owned`.

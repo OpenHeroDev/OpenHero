@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
-use swtor_world::fx::{ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel, TransformCurve};
+use swtor_combat_data::fx::{ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel, TransformCurve};
 use viewer::state::SharedInstall;
 
 use super::*;
@@ -178,7 +178,7 @@ fn build_anim_flipbook_ext(
 
 pub(super) fn register_anim_vfx(
     mat_id: AssetId<StandardMaterial>,
-    slot: &swtor_world::fx::ResolvedModelMaterial,
+    slot: &swtor_combat_data::fx::ResolvedModelMaterial,
     flat_colour: [f32; 4],
     cache: &mut FxTextureCache,
     install: Option<&SharedInstall>,
@@ -337,7 +337,7 @@ pub(super) fn spawn_model_node(
                          mask: Option<&str>,
                          tint: [f32; 4],
                          blend: ModelBlend,
-                         slot: Option<&swtor_world::fx::ResolvedModelMaterial>|
+                         slot: Option<&swtor_combat_data::fx::ResolvedModelMaterial>|
      -> Option<(BuiltSlotMaterial, bool, bool)> {
         let tex = cache.texture_masked(diffuse, mask, install, images);
         if tex.is_none() && blend != ModelBlend::Opaque {

@@ -236,11 +236,11 @@ impl BlasterVisualConfig {
     /// weapon crystal name (`saber_colour_from_name` / color bucket).
     pub fn from_crystal_or_hue(
         name: &str,
-        hue_table: Option<&swtor_world::fx_hue::FxHueTable>,
+        hue_table: Option<&swtor_combat_data::fx_hue::FxHueTable>,
         speed_m: Option<f32>,
     ) -> Self {
         let mut cfg = if let Some(curve) = hue_table.and_then(|t| t.get(name)) {
-            let stops = swtor_world::fx_hue::gradient_to_particle_hues(curve);
+            let stops = swtor_combat_data::fx_hue::gradient_to_particle_hues(curve);
             Self {
                 hue0: Vec4::from_array(stops[0]),
                 hue1: Vec4::from_array(stops[1]),
@@ -371,7 +371,7 @@ impl BlasterBatchSystem {
         crystal_or_hue: Option<&str>,
         projectile_name: Option<&str>,
         speed_m: Option<f32>,
-        hue_table: Option<&swtor_world::fx_hue::FxHueTable>,
+        hue_table: Option<&swtor_combat_data::fx_hue::FxHueTable>,
     ) -> u64 {
         self.ensure_default_configs();
         let speed_bits = speed_m

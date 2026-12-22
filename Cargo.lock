@@ -1997,6 +1997,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_physics",
  "swtor_prep",
  "swtor_world",
@@ -5139,7 +5140,7 @@ dependencies = [
  "sim",
  "store",
  "swtor_prep",
- "swtor_world",
+ "swtor_world_facade",
  "tor_vfs",
  "tuning",
  "viewer",
@@ -5163,6 +5164,7 @@ dependencies = [
  "input",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",
@@ -6437,6 +6439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "swtor_combat_data"
+version = "0.2.0"
+dependencies = [
+ "fmt_swtor",
+ "miniz_oxide 0.9.1",
+ "play",
+ "sim",
+ "swtor_prep",
+ "swtor_world",
+ "tor_vfs",
+]
+
+[[package]]
 name = "swtor_physics"
 version = "0.2.0"
 dependencies = [
@@ -6466,6 +6481,14 @@ dependencies = [
  "store",
  "swtor_prep",
  "tor_vfs",
+]
+
+[[package]]
+name = "swtor_world_facade"
+version = "0.2.0"
+dependencies = [
+ "swtor_combat_data",
+ "swtor_world",
 ]
 
 [[package]]
@@ -7080,6 +7103,7 @@ dependencies = [
  "openhero_state",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",
@@ -7101,6 +7125,7 @@ dependencies = [
  "input",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_physics",
  "swtor_prep",
  "swtor_world",
@@ -7119,6 +7144,7 @@ dependencies = [
  "openhero_state",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",
@@ -7141,6 +7167,7 @@ dependencies = [
  "fmt_swtor",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",
@@ -7176,6 +7203,7 @@ version = "0.2.0"
 dependencies = [
  "bevy",
  "play",
+ "swtor_combat_data",
  "swtor_world",
  "tuning",
  "viewer",
@@ -7190,6 +7218,7 @@ dependencies = [
  "input",
  "play",
  "sim",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",

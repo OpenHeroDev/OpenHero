@@ -6,7 +6,7 @@ use swtor_world::catalog::PrototypeCatalog;
 use swtor_world::companion_gear::{
     EquipmentContainer, EquippedSlotReport, read_companion_gear_info, read_equipment_container,
 };
-use swtor_world::companions::{Companion, Roster, read as read_roster};
+use swtor_combat_data::companions::{Companion, Roster, read as read_roster};
 use tor_vfs::Install;
 
 use crate::json;

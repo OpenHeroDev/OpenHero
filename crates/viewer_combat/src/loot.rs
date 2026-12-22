@@ -887,7 +887,7 @@ fn sparkle(
     mut commands: Commands,
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
-    mut specs: Local<HashMap<&'static str, Option<swtor_world::fx::ResolvedFx>>>,
+    mut specs: Local<HashMap<&'static str, Option<swtor_combat_data::fx::ResolvedFx>>>,
 ) {
     let loot = &mut *loot;
     let mut want: Vec<(EntityId, &'static str)> = Vec::new();
@@ -925,7 +925,7 @@ fn sparkle(
     };
     for (id, fx) in want {
         let resolved = specs.entry(fx).or_insert_with(|| {
-            let spec = swtor_world::fx::resolve(&install.0, fx, false);
+            let spec = swtor_combat_data::fx::resolve(&install.0, fx, false);
             if spec.is_none() {
                 warn!("loot: effect {fx} not found");
             }

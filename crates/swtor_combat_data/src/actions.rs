@@ -17,7 +17,7 @@
 use fmt_swtor::aam::{self, Action, ActionTable};
 use fmt_swtor::gom::epp::{self, Who};
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
 
 /// The action table every humanoid body type uses. Each body type's
 /// character spec names it (`AnimMetadataFqn=anim\humanoid\am_humanoid.xml`).
@@ -37,7 +37,7 @@ pub fn table(install: &tor_vfs::Install, path: &str) -> Result<ActionTable, Stri
 /// specification (`AnimMetadataFqn`), falling back to [`HUMANOID_ACTIONS`]
 /// when the spec is missing or names no readable action table.
 pub fn table_for_body(install: &tor_vfs::Install, body_type: &str) -> Result<ActionTable, String> {
-    let paths = crate::clips::character_spec(install, body_type)
+    let paths = swtor_world::clips::character_spec(install, body_type)
         .map(|s| s.anim_metadata_paths())
         .unwrap_or_default();
     let mut merged: Option<ActionTable> = None;

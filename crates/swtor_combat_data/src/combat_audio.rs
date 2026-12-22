@@ -11,8 +11,8 @@ pub use fmt_swtor::wwise::{
     AudioPriorityClass, CurveShape, RtpcCurve, RtpcCurvePoint, effective_priority,
 };
 
-use crate::clipset::Weapon;
-use crate::music::fnv1_32;
+use swtor_world::clipset::Weapon;
+use swtor_world::music::fnv1_32;
 
 /// Verified Wwise event names from SWTOR's logic sound banks.
 pub const SABER_CLASH: &str = "Play_damage_lightsaber_clash";

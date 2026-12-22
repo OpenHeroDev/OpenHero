@@ -7,7 +7,7 @@
 //! Each argument after the effect name is one play request, written as
 //! comma-separated pairs. With none, the effect is played with no values.
 
-use swtor_world::fx::ResolvedFx;
+use swtor_combat_data::fx::ResolvedFx;
 
 fn row(
     kind: &str,
@@ -66,9 +66,9 @@ fn main() {
         // Resolving with the values writes the `@` bindings into the fields
         // their nodes name, then stores the condition values.
         let resolved = match &disk {
-            Some(bytes) => swtor_world::fx::resolve_with_default_params(
+            Some(bytes) => swtor_combat_data::fx::resolve_with_default_params(
                 "loose/effect",
-                swtor_world::fx::AttachTarget::Caster,
+                swtor_combat_data::fx::AttachTarget::Caster,
                 &params,
                 |path| {
                     if path.ends_with("loose/effect.fxspec") {
@@ -81,7 +81,7 @@ fn main() {
                     }
                 },
             ),
-            None => swtor_world::fx::resolve_with_params(&install, &name, false, &params),
+            None => swtor_combat_data::fx::resolve_with_params(&install, &name, false, &params),
         };
         let Some(fx) = resolved else {
             let path = fmt_swtor::fxspec::normalize_fx_path(

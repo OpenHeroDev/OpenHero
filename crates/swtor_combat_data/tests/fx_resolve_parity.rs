@@ -7,9 +7,9 @@ use fmt_swtor::fxspec::{MultiTargetBehavior, parse_color_curve};
 use fmt_swtor::gom::epp::{
     ActorRole, ImplicitVar, PlayFx, ProjectileTrajectory, Script, SetVarCmd,
 };
-use swtor_world::appearance_script::{Context, Run};
-use swtor_world::fx::{FxTrigger, resolve_with};
-use swtor_world::fx_hue::{FxHueTable, gradient_light_rgb, gradient_to_particle_hues};
+use swtor_combat_data::appearance_script::{Context, Run};
+use swtor_combat_data::fx::{FxTrigger, resolve_with};
+use swtor_combat_data::fx_hue::{FxHueTable, gradient_light_rgb, gradient_to_particle_hues};
 use swtor_world::materials::{Alpha, Files, Library, ShaderKind};
 
 struct MemFiles(HashMap<String, Vec<u8>>);

@@ -18,7 +18,7 @@
 
 use bevy::prelude::*;
 use play::EntityId;
-use swtor_world::fx::{NodeMover, NodeRef, Placement};
+use swtor_combat_data::fx::{NodeMover, NodeRef, Placement};
 
 use super::*;
 use viewer_bodies::SkinnedBody;
@@ -164,7 +164,7 @@ fn bones_for<'a>(
         inst.caster_bone_override.as_deref()
     };
     match over.filter(|b| !b.trim().is_empty()) {
-        Some(b) => std::borrow::Cow::Owned(swtor_world::fx::bone_list(b)),
+        Some(b) => std::borrow::Cow::Owned(swtor_combat_data::fx::bone_list(b)),
         None => std::borrow::Cow::Borrowed(own),
     }
 }
@@ -1073,7 +1073,7 @@ mod tests {
     #[test]
     fn saber_blade_and_glow_prt_extend_upward_along_fx_saber_axis() {
         use std::sync::Arc;
-        use swtor_world::fx::ParticleTree;
+        use swtor_combat_data::fx::ParticleTree;
 
         let axis = Vec3::new(0.0, 0.0, 1.0);
         let rot = Quat::from_rotation_arc(Vec3::Y, axis);
@@ -1189,7 +1189,7 @@ mod tests {
         use std::collections::{HashMap, HashSet};
 
         use bevy::ecs::system::SystemState;
-        use swtor_world::fx::{NodeRef, Placement};
+        use swtor_combat_data::fx::{NodeRef, Placement};
 
         let mut world = World::new();
         let set = test_animation_set(&["Root", "Bip01"]);
@@ -1214,7 +1214,7 @@ mod tests {
             .entity_mut(root_ent)
             .insert((FxId(EntityId(42)), skinned));
 
-        let spec = std::sync::Arc::new(swtor_world::fx::ResolvedFx {
+        let spec = std::sync::Arc::new(swtor_combat_data::fx::ResolvedFx {
             name: "test_bip01".into(),
             ..Default::default()
         });

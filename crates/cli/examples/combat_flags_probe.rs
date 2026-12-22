@@ -199,13 +199,13 @@ fn params(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, k
 /// the fields the combat flags fill.
 fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, names: &[String]) {
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
-    let keys = swtor_world::combat::Keys::default();
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
+    let keys = swtor_combat_data::combat::Keys::default();
     // A level 75 premium lightsaber in each hand.
     let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
-    let caster = swtor_world::combat::Caster {
+    let caster = swtor_combat_data::combat::Caster {
         off_hand: saber,
-        attacker: swtor_world::combat::Attacker::Player,
+        attacker: swtor_combat_data::combat::Attacker::Player,
         level: 75,
         bonus_damage: 0.0,
         weapon: saber,
@@ -219,8 +219,8 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                 continue;
             }
         };
-        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        match swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) {
+        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
             Err(e) => println!("{name}: {e}"),
             Ok(d) => {
                 println!(
@@ -285,12 +285,12 @@ fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, 
     use play::{EntityId, Intent};
     use sim::{Unit, World};
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
-    let keys = swtor_world::combat::Keys::default();
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
+    let keys = swtor_combat_data::combat::Keys::default();
     let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
-    let caster = swtor_world::combat::Caster {
+    let caster = swtor_combat_data::combat::Caster {
         off_hand: saber,
-        attacker: swtor_world::combat::Attacker::Player,
+        attacker: swtor_combat_data::combat::Attacker::Player,
         level: 75,
         bonus_damage: 0.0,
         weapon: saber,
@@ -305,8 +305,8 @@ fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, 
                 continue;
             }
         };
-        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        let d = match swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) {
+        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
             Ok(d) => d,
             Err(e) => {
                 println!("{name}: {e}");
@@ -362,12 +362,12 @@ fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, 
 /// the player table keys 7 and 10, against the practice-based health; then
 /// the shipped level 80 loadout's sheet.
 fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
-    use swtor_world::arsenal;
+    use swtor_combat_data::arsenal;
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
     let practice = arsenal::Practice::default();
     for player_key in [7, 10] {
-        let keys = swtor_world::combat::Keys {
+        let keys = swtor_combat_data::combat::Keys {
             player: player_key,
             ..Default::default()
         };
@@ -382,7 +382,7 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
                 "key {player_key} level {level}: sheet health {:.0}, standard enemy health {}, standard healing {:?}, bonus damage {:.1}, crit {:.2}%, surge {:.2}%",
                 s.max_health,
                 arsenal::npc_base_health(&tables, &keys, &practice, level),
-                tables.at(swtor_world::combat::Kind::Healing, player_key, i64::from(level)),
+                tables.at(swtor_combat_data::combat::Kind::Healing, player_key, i64::from(level)),
                 s.bonus_damage,
                 s.crit_percent,
                 s.surge_percent,
@@ -392,7 +392,7 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     for key in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
         let row: Vec<_> = [10i64, 50, 75, 80]
             .iter()
-            .map(|l| tables.at(swtor_world::combat::Kind::Damage, key, *l))
+            .map(|l| tables.at(swtor_combat_data::combat::Kind::Damage, key, *l))
             .collect();
         println!("standard damage key {key} at levels 10, 50, 75, 80: {row:?}");
     }
@@ -412,15 +412,15 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     }
     let shipped = std::fs::read_to_string("data/combat/loadout.txt").unwrap_or_default();
     let (loadout, problems) =
-        swtor_world::combat::read_loadout_from_install(install, &shipped, 80);
+        swtor_combat_data::combat::read_loadout_from_install(install, &shipped, 80);
     println!("loadout problems: {problems:?}");
     let mut gear = Vec::new();
     for (_, item) in &loadout.items {
         if let Ok(f) = catalog.fields_by_name(install, item) {
-            gear.extend(swtor_world::combat::item_stats(&f));
+            gear.extend(swtor_combat_data::combat::item_stats(&f));
         }
     }
-    let keys = swtor_world::combat::Keys {
+    let keys = swtor_combat_data::combat::Keys {
         player: 7,
         ..Default::default()
     };
@@ -444,7 +444,7 @@ fn channels(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
         if name.contains('/') {
             continue;
         }
-        let a = swtor_world::abilities::Ability::from_record(name, fields);
+        let a = swtor_combat_data::abilities::Ability::from_record(name, fields);
         let Some(secs) = a.numbers.channeling_seconds.filter(|s| *s > 0.0) else {
             continue;
         };
@@ -584,7 +584,7 @@ fn pushback(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
         if name.contains('/') {
             continue;
         }
-        let a = swtor_world::abilities::Ability::from_record(name, fields);
+        let a = swtor_combat_data::abilities::Ability::from_record(name, fields);
         let cast = a.numbers.casting_seconds.unwrap_or(0.0) > 0.0;
         let channel = a.numbers.channeling_seconds.unwrap_or(0.0) > 0.0;
         let flag = fields
@@ -642,12 +642,12 @@ fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
         "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent.",
     ];
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
-    let keys = swtor_world::combat::Keys::default();
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
+    let keys = swtor_combat_data::combat::Keys::default();
     let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
-    let caster = swtor_world::combat::Caster {
+    let caster = swtor_combat_data::combat::Caster {
         off_hand: None,
-        attacker: swtor_world::combat::Attacker::Player,
+        attacker: swtor_combat_data::combat::Attacker::Player,
         level: 75,
         bonus_damage: 1_000.0,
         weapon: saber,
@@ -658,8 +658,8 @@ fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
         if name.contains('/') || !PLAYER.iter().any(|p| name.starts_with(p)) {
             continue;
         }
-        let a = swtor_world::abilities::Ability::from_record(name, fields).with_effects(&source);
-        let Ok(d) = swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) else {
+        let a = swtor_combat_data::abilities::Ability::from_record(name, fields).with_effects(&source);
+        let Ok(d) = swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) else {
             continue;
         };
         n += 1;
@@ -694,19 +694,19 @@ fn interrupt_trace(
     use play::{Aim, EntityId, Intent};
     use sim::{Event, Unit, World};
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
-    let keys = swtor_world::combat::Keys::default();
-    let caster = swtor_world::combat::Caster {
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
+    let keys = swtor_combat_data::combat::Keys::default();
+    let caster = swtor_combat_data::combat::Caster {
         off_hand: None,
-        attacker: swtor_world::combat::Attacker::Player,
+        attacker: swtor_combat_data::combat::Attacker::Player,
         level: 75,
         bonus_damage: 1_000.0,
         weapon: tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75),
     };
     let def_of = |name: &str| {
         let fields = catalog.fields_by_name(install, name).ok()?;
-        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        swtor_world::combat::definition_from_record(&a, &tables, &keys, caster).ok()
+        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster).ok()
     };
     const ME: EntityId = EntityId(1);
     const FOE: EntityId = EntityId(2);
@@ -780,12 +780,12 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
     use play::{Aim, EntityId, Intent};
     use sim::{Event, Unit, World};
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (tables, _) = swtor_world::combat::Tables::read(&source);
-    let keys = swtor_world::combat::Keys::default();
+    let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
+    let keys = swtor_combat_data::combat::Keys::default();
     let saber = tables.weapon.damage(0xe000_34eb_16dd_a0f6, 3, 75);
-    let caster = swtor_world::combat::Caster {
+    let caster = swtor_combat_data::combat::Caster {
         off_hand: None,
-        attacker: swtor_world::combat::Attacker::Player,
+        attacker: swtor_combat_data::combat::Attacker::Player,
         level: 75,
         bonus_damage: 1_000.0,
         weapon: saber,
@@ -800,8 +800,8 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
             println!("{name}: not found");
             continue;
         };
-        let a = swtor_world::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        let d = match swtor_world::combat::definition_from_record(&a, &tables, &keys, caster) {
+        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
             Ok(d) => d,
             Err(e) => {
                 println!("{name}: {e}");
@@ -923,15 +923,15 @@ fn main() {
                 println!("{name}: not found");
                 continue;
             };
-            let a = swtor_world::abilities::Ability::from_record(&name, &f);
+            let a = swtor_combat_data::abilities::Ability::from_record(&name, &f);
             let id = play::AbilityId(0);
             let Some(r) = a.name_ref.clone() else {
                 println!("{name}: no string ref");
                 continue;
             };
             let refs = vec![(id, r)];
-            let names = swtor_world::abilities::english_names(&install, &refs);
-            let descs = swtor_world::abilities::english_descriptions(&install, &refs);
+            let names = swtor_combat_data::abilities::english_names(&install, &refs);
+            let descs = swtor_combat_data::abilities::english_descriptions(&install, &refs);
             println!("{name}: {:?}: {:?}", names.get(&id), descs.get(&id));
         }
         return;
@@ -943,7 +943,7 @@ fn main() {
                     let ids: Vec<String> = f.fields.iter().map(|x| format!("{:x}", x.id)).collect();
                     println!(
                         "{name}: stats {:?}; fields {}",
-                        swtor_world::combat::item_stats(&f),
+                        swtor_combat_data::combat::item_stats(&f),
                         ids.join(" ")
                     );
                 }

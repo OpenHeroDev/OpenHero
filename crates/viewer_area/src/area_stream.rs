@@ -2149,7 +2149,7 @@ pub fn start_lighting_prefetch(
                     decoded.insert(key, value);
                 }
             }
-            let fx_lights = Some(swtor_world::lighting::area_fx_lights_from(&install, &parsed));
+            let fx_lights = Some(swtor_combat_data::fx::area_fx_lights_from(&install, &parsed));
             info!(
                 "perf: area {id} parsed and {} lighting textures decoded in {:.0} ms on a worker",
                 decoded.len(),
@@ -2666,7 +2666,7 @@ pub fn load_area_play(
     let portals = swtor_world::lighting::room_portals_from(&parsed);
     let portal_quads = swtor_world::lighting::room_portal_quads_from(&parsed);
     let fx_lights = prefetched_fx_lights(&id)
-        .unwrap_or_else(|| swtor_world::lighting::area_fx_lights_from(&install, &parsed));
+        .unwrap_or_else(|| swtor_combat_data::fx::area_fx_lights_from(&install, &parsed));
     commands.insert_resource(ParsedAreaCache(parsed));
     commands.insert_resource(AreaPlay { id, area });
     if let Some(lighting) = lighting {

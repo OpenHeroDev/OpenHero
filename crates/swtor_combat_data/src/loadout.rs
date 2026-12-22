@@ -33,7 +33,7 @@
 //! class that way.
 
 use crate::abilities::Ability;
-use crate::catalog::PrototypeSource;
+use swtor_world::catalog::PrototypeSource;
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known;
 

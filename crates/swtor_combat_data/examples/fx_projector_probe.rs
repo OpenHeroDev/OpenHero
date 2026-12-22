@@ -18,7 +18,7 @@ fn curve_at(c: &Option<fmt_swtor::fxspec::Curve<f32>>, at: f32, duration: f32) -
 fn main() {
     let path = std::env::args().nth(1).expect("usage: <file.fxspec>");
     let bytes = std::fs::read(&path).expect("read fxspec");
-    let spec = swtor_world::fx::resolve_with("probe", |_| Some(bytes.clone()))
+    let spec = swtor_combat_data::fx::resolve_with("probe", |_| Some(bytes.clone()))
         .expect("resolve fxspec");
     println!("{}: {} projector(s)", spec.name, spec.projectors.len());
     for p in &spec.projectors {

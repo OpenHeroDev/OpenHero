@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
-use swtor_world::fx::AppearanceHold;
+use swtor_combat_data::fx::AppearanceHold;
 use viewer::state::Game;
 pub use viewer_bodies::fx::{
     caster_action, caster_action_finished, caster_action_playing, caster_action_started,
@@ -448,7 +448,7 @@ pub(super) fn remove_instance(
             && !snd.audio_stop_event.is_empty()
         {
             let src_id = match snd.place.attach {
-                swtor_world::fx::NodeRef::Target => inst.target.unwrap_or(inst.caster),
+                swtor_combat_data::fx::NodeRef::Target => inst.target.unwrap_or(inst.caster),
                 _ => inst.caster,
             };
             sound_queue.0.push(AttenuatedSoundEvent::stop_only_for(

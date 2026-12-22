@@ -13,9 +13,9 @@ fn main() {
     let root = tor_vfs::Install::find().expect("install");
     let install = tor_vfs::Install::open(&root).unwrap();
     let table =
-        swtor_world::actions::table(&install, swtor_world::actions::HUMANOID_ACTIONS).unwrap();
+        swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
     let folder = "/resources/anim/humanoid/bmanew";
-    let mut inputs = swtor_world::actions::ActionInputs::default();
+    let mut inputs = swtor_combat_data::actions::ActionInputs::default();
     inputs
         .set("Weapon", &weapon)
         .set("Stance", "Combat")
@@ -32,7 +32,7 @@ fn main() {
         }
     }
     if let Ok(out) = std::env::var("DUMP_XML") {
-        let bytes = install.read(swtor_world::actions::HUMANOID_ACTIONS).unwrap().unwrap();
+        let bytes = install.read(swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap().unwrap();
         std::fs::write(out, &bytes[..]).unwrap();
     }
     if std::env::var("DUMP_INPUTS").is_ok() {
@@ -48,7 +48,7 @@ fn main() {
         );
     }
     let mut pick = |_: &[f32]| 0usize;
-    match swtor_world::actions::resolve_action(&install, folder, &table, &action, &inputs, &mut pick) {
+    match swtor_combat_data::actions::resolve_action(&install, folder, &table, &action, &inputs, &mut pick) {
         Ok(r) => println!("resolved: {} via {:?}", r.clip, r.network),
         Err(e) => println!("error: {e}"),
     }
@@ -66,7 +66,7 @@ fn main() {
     let Some(fqn) = table.network_for(&entry.provider, &value_of) else { return };
     let path = format!("{folder}/{}", fqn.replace('\\', "/").to_ascii_lowercase());
     println!("network: {path}");
-    let net = swtor_world::actions::cached_network(&install, &path).unwrap();
+    let net = swtor_combat_data::actions::cached_network(&install, &path).unwrap();
     let graph = net.graph.as_ref().unwrap();
     let control = |cp: &str| -> Option<f32> {
         if let Some(input) = cp.strip_prefix("input_") {

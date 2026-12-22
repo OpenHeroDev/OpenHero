@@ -25,9 +25,9 @@ pub const NAMEPLATE_HEIGHT: f32 = 2.15;
 pub const ABOVE_NAMEPLATE: f32 = 0.75;
 
 /// Returns the cached `fxhuecolors.tbl` hue table loaded from `install`.
-pub fn hue_table(install: &tor_vfs::Install) -> &'static swtor_world::fx_hue::FxHueTable {
-    static TABLE: std::sync::OnceLock<swtor_world::fx_hue::FxHueTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| swtor_world::fx_hue::FxHueTable::load(install))
+pub fn hue_table(install: &tor_vfs::Install) -> &'static swtor_combat_data::fx_hue::FxHueTable {
+    static TABLE: std::sync::OnceLock<swtor_combat_data::fx_hue::FxHueTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| swtor_combat_data::fx_hue::FxHueTable::load(install))
 }
 
 /// Marker for scene-graph node entities owned by an `FxInstance`.
@@ -48,7 +48,7 @@ pub struct FxStopNow;
 /// Deferred FX spawn request materialized into an `FxInstance` by `viewer_fx`.
 #[derive(Component)]
 pub struct PendingFxSpawn {
-    pub spec: Arc<swtor_world::fx::ResolvedFx>,
+    pub spec: Arc<swtor_combat_data::fx::ResolvedFx>,
     pub caster: EntityId,
     pub target: Option<EntityId>,
     pub ability: AbilityId,
@@ -80,7 +80,7 @@ pub fn actor_fx_id(commands: &mut Commands, actor: Entity, body: Option<&Body>) 
 /// Starts a world-space effect at `at` that runs until stopped or timed out.
 pub fn spawn_world_fx(
     commands: &mut Commands,
-    fx: swtor_world::fx::ResolvedFx,
+    fx: swtor_combat_data::fx::ResolvedFx,
     at: Vec3,
 ) -> Entity {
     commands
@@ -102,7 +102,7 @@ pub fn spawn_world_fx(
 /// sit on the actor's bones and move with it.
 pub fn spawn_actor_fx(
     commands: &mut Commands,
-    fx: swtor_world::fx::ResolvedFx,
+    fx: swtor_combat_data::fx::ResolvedFx,
     actor: EntityId,
 ) -> Entity {
     spawn_actor_fx_at_inner(commands, fx, actor, None, false)
@@ -112,7 +112,7 @@ pub fn spawn_actor_fx(
 /// and scaled as the marker is.
 pub fn spawn_room_fx(
     commands: &mut Commands,
-    fx: swtor_world::fx::ResolvedFx,
+    fx: swtor_combat_data::fx::ResolvedFx,
     marker: EntityId,
 ) -> Entity {
     spawn_actor_fx_at_inner(commands, fx, marker, None, true)
@@ -121,7 +121,7 @@ pub fn spawn_room_fx(
 /// Starts an effect on an actor aimed at `target` (another [`FxId`]).
 pub fn spawn_actor_fx_at(
     commands: &mut Commands,
-    fx: swtor_world::fx::ResolvedFx,
+    fx: swtor_combat_data::fx::ResolvedFx,
     actor: EntityId,
     target: EntityId,
 ) -> Entity {
@@ -130,7 +130,7 @@ pub fn spawn_actor_fx_at(
 
 fn spawn_actor_fx_at_inner(
     commands: &mut Commands,
-    fx: swtor_world::fx::ResolvedFx,
+    fx: swtor_combat_data::fx::ResolvedFx,
     actor: EntityId,
     target: Option<EntityId>,
     takes_caster_scale: bool,
@@ -157,7 +157,7 @@ fn spawn_actor_fx_at_inner(
 pub fn spawn_weapon_fx(
     commands: &mut Commands,
     install: &tor_vfs::Install,
-    hue_table: &swtor_world::fx_hue::FxHueTable,
+    hue_table: &swtor_combat_data::fx_hue::FxHueTable,
     fx_spec: &str,
     hue_name: Option<&str>,
     params: &[(String, String)],
@@ -165,7 +165,7 @@ pub fn spawn_weapon_fx(
     anchor: Entity,
 ) -> Option<Entity> {
     let hue = hue_name.and_then(|name| hue_table.get(name));
-    let spec = Arc::new(swtor_world::fx::resolve_with_hue(
+    let spec = Arc::new(swtor_combat_data::fx::resolve_with_hue(
         install, fx_spec, true, params, hue,
     )?);
     let id = commands
@@ -480,17 +480,17 @@ pub fn push_action_fx_events(
 }
 
 static ABILITY_SCRIPTS: Mutex<
-    Option<HashMap<AbilityId, Vec<Arc<swtor_world::appearance_script::ScriptPlan>>>>,
+    Option<HashMap<AbilityId, Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>>,
 > = Mutex::new(None);
 
-static PENDING_PREWARM_PLANS: Mutex<Vec<Vec<Arc<swtor_world::appearance_script::ScriptPlan>>>> =
+static PENDING_PREWARM_PLANS: Mutex<Vec<Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>> =
     Mutex::new(Vec::new());
 
 /// Records the appearance scripts an ability plays. An ability with scripts
 /// plays its effects through the script runner, not through its use and hit
 /// lists.
-pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_world::appearance_script::ScriptPlan>) {
-    let plans: Vec<Arc<swtor_world::appearance_script::ScriptPlan>> =
+pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_combat_data::appearance_script::ScriptPlan>) {
+    let plans: Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>> =
         plans.into_iter().map(Arc::new).collect();
     if !plans.is_empty() {
         PENDING_PREWARM_PLANS.lock().unwrap().push(plans.clone());
@@ -506,13 +506,13 @@ pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_world::appearance_scr
 
 /// Drains newly registered ability script plans queued for background FX
 /// texture/model prewarming in `viewer_fx`.
-pub fn take_prewarm_plans() -> Vec<Vec<Arc<swtor_world::appearance_script::ScriptPlan>>> {
+pub fn take_prewarm_plans() -> Vec<Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>> {
     std::mem::take(&mut *PENDING_PREWARM_PLANS.lock().unwrap())
 }
 
 pub fn ability_scripts(
     id: AbilityId,
-) -> Vec<Arc<swtor_world::appearance_script::ScriptPlan>> {
+) -> Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>> {
     ABILITY_SCRIPTS
         .lock()
         .unwrap()
@@ -526,7 +526,7 @@ pub fn ability_scripts(
 /// scripts: a `PlayProjectile` step with a speed or a constant flight time.
 pub fn ability_launches_projectile(id: AbilityId) -> bool {
     ability_scripts(id).iter().any(|p| {
-        p.start == swtor_world::appearance_script::Start::Use
+        p.start == swtor_combat_data::appearance_script::Start::Use
             && p.script
                 .effects
                 .iter()
@@ -585,7 +585,7 @@ pub fn ability_projectile_meta(id: AbilityId) -> Option<AbilityProjectileMeta> {
                     name: cmd.projectile_name.clone(),
                     speed_m: cmd
                         .projectile_speed
-                        .map(|s| s * swtor_world::fx::FX_TO_METRES),
+                        .map(|s| s * swtor_combat_data::fx::FX_TO_METRES),
                     hue,
                 });
             }

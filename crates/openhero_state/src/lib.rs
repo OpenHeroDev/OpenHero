@@ -338,7 +338,7 @@ pub enum ActionSoundCue {
 pub fn action_cue_events(
     cue: ActionSoundCue,
 ) -> (Option<&'static str>, Option<(&'static str, f32)>) {
-    use swtor_world::combat_audio as ca;
+    use swtor_combat_data::combat_audio as ca;
     match cue {
         ActionSoundCue::BlockClash => (None, Some((ca::SABER_CLASH, 0.70))),
         ActionSoundCue::PerfectBlockChime => (
@@ -496,8 +496,8 @@ pub struct OpenHeroHooks {
     pub set_player_first_person: fn(bool),
     pub charselect_lens: fn() -> f32,
     pub aura_slot_id: fn(play::AbilityId, play::EntityId, play::EntityId) -> u32,
-    pub refusal_message: fn(sim::Refusal, swtor_world::arsenal::Resource) -> &'static str,
-    pub set_proc_abilities_from_kit: fn(&swtor_world::arsenal::Kit),
+    pub refusal_message: fn(sim::Refusal, swtor_combat_data::arsenal::Resource) -> &'static str,
+    pub set_proc_abilities_from_kit: fn(&swtor_combat_data::arsenal::Kit),
     pub set_player_interrupt: fn(Option<play::AbilityId>),
     pub set_style: fn(&mut Game, bool, bool),
     pub save_gameplay: fn(&mut Game),
@@ -926,8 +926,8 @@ pub const PISTOL_LOOK: &str =
     "npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1";
 
 /// The record or weapon preset key the player carries for each loadout.
-pub fn weapon_record(class: swtor_world::arsenal::ClassKit) -> &'static str {
-    use swtor_world::arsenal::Weapon;
+pub fn weapon_record(class: swtor_combat_data::arsenal::ClassKit) -> &'static str {
+    use swtor_combat_data::arsenal::Weapon;
     match class.weapon {
         Weapon::Lightsaber if class.imperial() => FOE_LOOKS_MELEE[0],
         Weapon::Lightsaber => FOE_LOOKS_MELEE[1],

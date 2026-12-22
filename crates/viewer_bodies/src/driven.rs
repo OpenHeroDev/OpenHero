@@ -584,7 +584,7 @@ fn network_attack(action: &str) -> Option<Role> {
 /// looping clip loops only while the body's unit has a cast or channel
 /// running (see [`Driven::activating`]).
 fn script_clip(
-    choice: &swtor_world::appearance_script::ClipChoice,
+    choice: &swtor_combat_data::appearance_script::ClipChoice,
     name: String,
     length: f32,
     creature: bool,
@@ -607,7 +607,7 @@ pub struct ScriptAction {
     pub ability: play::AbilityId,
     /// The action's name, as the script writes it.
     pub action: String,
-    pub choices: Vec<swtor_world::appearance_script::ClipChoice>,
+    pub choices: Vec<swtor_combat_data::appearance_script::ClipChoice>,
 }
 
 /// The weapon each body holds, as the bodies last saw it. The script runner
@@ -860,8 +860,8 @@ pub fn reaction_inputs(
     weapon: Weapon,
     stunned: bool,
     bearing: f32,
-) -> swtor_world::actions::ActionInputs {
-    let mut inputs = swtor_world::actions::ActionInputs::default();
+) -> swtor_combat_data::actions::ActionInputs {
+    let mut inputs = swtor_combat_data::actions::ActionInputs::default();
     inputs
         .set("Weapon", weapon.table_value())
         .set("Stance", "Combat")
@@ -896,8 +896,8 @@ pub fn caster_inputs(
     weapon: Weapon,
     bearing: f32,
     swing: u32,
-) -> swtor_world::actions::ActionInputs {
-    let mut inputs = swtor_world::actions::ActionInputs::default();
+) -> swtor_combat_data::actions::ActionInputs {
+    let mut inputs = swtor_combat_data::actions::ActionInputs::default();
     let two_weapons = matches!(weapon, Weapon::DualSaber | Weapon::DualPistol);
     inputs
         .set("Weapon", weapon.table_value())
@@ -968,10 +968,10 @@ pub fn clip_fits(name: &str, weapon: Weapon) -> bool {
 /// The first choice that fits `weapon` and that `has` finds, with its
 /// length.
 pub fn pick_clip(
-    choices: &[swtor_world::appearance_script::ClipChoice],
+    choices: &[swtor_combat_data::appearance_script::ClipChoice],
     weapon: Weapon,
     mut has: impl FnMut(&str) -> Option<f32>,
-) -> Option<(swtor_world::appearance_script::ClipChoice, f32)> {
+) -> Option<(swtor_combat_data::appearance_script::ClipChoice, f32)> {
     choices
         .iter()
         .filter(|c| clip_fits(&c.clip, weapon))
@@ -1166,7 +1166,7 @@ mod reaction_side_tests {
 
     #[test]
     fn a_body_swings_at_the_side_its_target_stands_on_and_changes_stroke_and_hand() {
-        let value = |i: &swtor_world::actions::ActionInputs, k: &str| {
+        let value = |i: &swtor_combat_data::actions::ActionInputs, k: &str| {
             i.values.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap()
         };
         // A target in front is the forward quadrant, not the network's
@@ -1341,7 +1341,7 @@ mod tests {
         let empty = std::collections::BTreeSet::new();
         let mut sets = Sets::from_clips(&empty, Weapon::Unarmed);
         sets.creature = true;
-        let basic_npc = ability(swtor_world::arsenal::NPC_MELEE_BASIC);
+        let basic_npc = ability(swtor_combat_data::arsenal::NPC_MELEE_BASIC);
         let generic = ability("creature.generic_ability");
         let heal_id = ability("creature.heal");
         let buff_id = ability("creature.buff");
@@ -1596,8 +1596,8 @@ fn creature_attack_fallback(
     if !creature || !matches!(ask, Ask::Ability(_)) {
         return false;
     }
-    let is_basic_npc = id == ability(swtor_world::arsenal::NPC_MELEE_BASIC)
-        || id == ability(swtor_world::arsenal::NPC_RANGED_BASIC);
+    let is_basic_npc = id == ability(swtor_combat_data::arsenal::NPC_MELEE_BASIC)
+        || id == ability(swtor_combat_data::arsenal::NPC_RANGED_BASIC);
     if let Some(&known) = offensive_abilities.get(&id) {
         return known;
     }
@@ -2116,7 +2116,7 @@ impl Driven {
             return;
         };
         let inputs = reaction_inputs(self.driver.weapon, false, 0.0);
-        if !swtor_world::actions::changes_with_blows(install, anim_path, table, &action, &inputs) {
+        if !swtor_combat_data::actions::changes_with_blows(install, anim_path, table, &action, &inputs) {
             if driver_log_enabled() {
                 eprintln!(
                     "driver #{}: {action} lands {} blows in its one clip",
@@ -2128,7 +2128,7 @@ impl Driven {
         let random = FLURRY_RANDOM.load(std::sync::atomic::Ordering::Relaxed);
         let mut order = flurry_order(hit.blows, random, &mut self.seed);
         let spacing =
-            swtor_world::effect_program::flurry_spacing_ms(hit.blows) as f32 / 1000.0;
+            swtor_combat_data::effect_program::flurry_spacing_ms(hit.blows) as f32 / 1000.0;
         let first = order.remove(0);
         if driver_log_enabled() {
             eprintln!(
@@ -2226,7 +2226,7 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
         lengths: &mut impl FnMut(&str) -> Option<f32>,
-    ) -> Option<(swtor_world::appearance_script::ClipChoice, f32)> {
+    ) -> Option<(swtor_combat_data::appearance_script::ClipChoice, f32)> {
         let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
         else {
             return None;
@@ -2240,7 +2240,7 @@ impl Driven {
             inputs.set("ChainCounter", &n.to_string());
         }
         let mut pick = weighted_pick(&mut self.seed);
-        let resolved = swtor_world::actions::resolve_action(
+        let resolved = swtor_combat_data::actions::resolve_action(
             install, anim_path, table, action, &inputs, &mut pick,
         )
         .inspect_err(|e| {
@@ -2261,7 +2261,7 @@ impl Driven {
         let e = &resolved.action;
         let full = e.full_body || e.locked;
         Some((
-            swtor_world::appearance_script::ClipChoice {
+            swtor_combat_data::appearance_script::ClipChoice {
                 clip: resolved.clip,
                 full_body: full,
                 locked: full,
@@ -2276,7 +2276,7 @@ impl Driven {
     /// Plays a target action an appearance script asked for: a defence, a
     /// damage overlay or another reaction. The clip comes from the body's
     /// own action table and animation networks (see
-    /// [`swtor_world::actions::resolve_action`]), for `bearing`, the
+    /// [`swtor_combat_data::actions::resolve_action`]), for `bearing`, the
     /// attacker's direction in degrees from where the body faces, positive
     /// to the left. A random switch in the network picks by its weights.
     /// Returns the clip that plays.
@@ -2314,7 +2314,7 @@ impl Driven {
         self.ask(Ask::Fight, bank, install, set);
         let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
         let mut pick = weighted_pick(&mut self.seed);
-        let resolved = match swtor_world::actions::resolve_action(
+        let resolved = match swtor_combat_data::actions::resolve_action(
             install,
             anim_path,
             table,

@@ -14,7 +14,7 @@
 //! `tor companions` prints what one install holds, and `tor companions --check`
 //! reports every row that did not resolve.
 
-use crate::catalog::{InstallSource, PrototypeCatalog, PrototypeSource};
+use swtor_world::catalog::{InstallSource, PrototypeCatalog, PrototypeSource};
 use crate::combat::{Attacker, Caster, Keys, Tables, definition_from_record};
 use crate::loadout;
 use fmt_swtor::cnv;

@@ -3542,7 +3542,7 @@ fn use_animation(
                 .unwrap_or(false);
             if first {
                 let table = TABLE.get_or_init(|| {
-                    swtor_world::actions::table(&install.0, swtor_world::actions::HUMANOID_ACTIONS)
+                    swtor_combat_data::actions::table(&install.0, swtor_combat_data::actions::HUMANOID_ACTIONS)
                         .ok()
                 });
                 let source = swtor_world::catalog::InstallSource {
@@ -3626,31 +3626,31 @@ fn resolve_ability_def(
         .fields_by_name(install, abl_record)
         .ok()
         .and_then(|fields| {
-            let ability = swtor_world::abilities::Ability::from_record(abl_record, &fields)
+            let ability = swtor_combat_data::abilities::Ability::from_record(abl_record, &fields)
                 .with_effects(&source);
-            let caster = swtor_world::combat::Caster {
+            let caster = swtor_combat_data::combat::Caster {
                 off_hand: None,
-                attacker: swtor_world::combat::Attacker::Player,
+                attacker: swtor_combat_data::combat::Attacker::Player,
                 level: level.max(1),
                 bonus_damage: 0.0,
                 weapon: None,
             };
-            let def = swtor_world::combat::definition_from_record(
+            let def = swtor_combat_data::combat::definition_from_record(
                 &ability,
                 &armory.tables,
                 &armory.keys,
                 caster,
             )
             .ok()?;
-            crate::armory::register_aura_texts(install, &swtor_world::auras::texts(&ability));
+            crate::armory::register_aura_texts(install, &swtor_combat_data::auras::texts(&ability));
             let label = ability
                 .name_ref
                 .as_ref()
                 .and_then(|r| {
-                    swtor_world::abilities::english_names(install, &[(def.id, r.clone())])
+                    swtor_combat_data::abilities::english_names(install, &[(def.id, r.clone())])
                         .remove(&def.id)
                 })
-                .unwrap_or_else(|| swtor_world::arsenal::display_name(abl_record));
+                .unwrap_or_else(|| swtor_combat_data::arsenal::display_name(abl_record));
             crate::armory::remember_name(def.id, label);
             Some(def)
         });
@@ -3769,7 +3769,7 @@ fn apply_kolto_fallback_heal(
     let heal_points = (me.max_hp / 2).max(100);
     me.hp = (me.hp + heal_points).min(me.max_hp);
     let amount = me.hp - before;
-    crate::armory::remember_name(ability, swtor_world::arsenal::display_name(abl_record));
+    crate::armory::remember_name(ability, swtor_combat_data::arsenal::display_name(abl_record));
     world.events.push(Event::Healed {
         by: PLAYER,
         on: PLAYER,
@@ -4493,7 +4493,7 @@ pub fn step(
                     .retain(|t| !(t.by == who && t.ability == ability));
                 if let Some(u) = g.world.unit(who) {
                     combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
-                        swtor_world::combat_audio::SHIELD_ABSORB,
+                        swtor_combat_data::combat_audio::SHIELD_ABSORB,
                         to_bevy(u.position),
                         0.55,
                     ));
@@ -4635,7 +4635,7 @@ pub fn step(
             Event::Resisted { on, .. } => {
                 if let Some(u) = g.world.unit(on) {
                     let sound = driven::CombatSoundEvent::one_shot(
-                        swtor_world::combat_audio::DEFLECTION_CAST,
+                        swtor_combat_data::combat_audio::DEFLECTION_CAST,
                         to_bevy(u.position),
                         0.45,
                     );
@@ -4648,7 +4648,7 @@ pub fn step(
             Event::CoverChanged { who, .. } | Event::StealthChanged { who, .. } => {
                 if let Some(u) = g.world.unit(who) {
                     combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
-                        swtor_world::combat_audio::ARMOR_FOLEY,
+                        swtor_combat_data::combat_audio::ARMOR_FOLEY,
                         to_bevy(u.position),
                         0.35,
                     ));
@@ -5620,7 +5620,7 @@ pub fn consume_hydra_commands(
                 let world_pos = pos.map(Vec3::from).or(resolved_pos);
                 let mut spawned_entity = None;
                 if let Some(install) = shared_install.as_deref()
-                    && let Some(resolved) = swtor_world::fx::resolve(&install.0, &vfx, false)
+                    && let Some(resolved) = swtor_combat_data::fx::resolve(&install.0, &vfx, false)
                 {
                     let e = match (ent_id, world_pos) {
                         (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),
@@ -5654,7 +5654,7 @@ pub fn consume_hydra_commands(
                 let (ent_id, resolved_pos) =
                     resolve_hydra_actor_entity(&game, target.as_deref().or(source.as_deref()));
                 if let Some(install) = shared_install.as_deref()
-                    && let Some(resolved) = swtor_world::fx::resolve(&install.0, &vfx, true)
+                    && let Some(resolved) = swtor_combat_data::fx::resolve(&install.0, &vfx, true)
                 {
                     let e = match (ent_id, resolved_pos) {
                         (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),

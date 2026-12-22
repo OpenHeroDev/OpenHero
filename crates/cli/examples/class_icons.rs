@@ -7,7 +7,7 @@ fn main() {
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
-    let roster = swtor_world::classes::ClassRoster::load(&install, &catalog, "en-us");
+    let roster = swtor_combat_data::classes::ClassRoster::load(&install, &catalog, "en-us");
     for c in &roster.base_classes {
         println!("base {c:?}");
     }

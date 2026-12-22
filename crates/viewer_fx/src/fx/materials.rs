@@ -16,8 +16,8 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use fmt_swtor::fxspec::Curve;
-use swtor_world::appearance_script::ScriptPlan;
-use swtor_world::fx::ResolvedFx;
+use swtor_combat_data::appearance_script::ScriptPlan;
+use swtor_combat_data::fx::ResolvedFx;
 use viewer::state::SharedInstall;
 
 /// Cached `.dds` effect textures (including hue-baked and masked variants) and `.gr2` meshes.
@@ -785,7 +785,7 @@ pub fn bloom_hdr_weight(bloom_mode: u8, bloom_enabled: bool) -> f32 {
 }
 
 /// Packs a hue ramp into the four `ParticleHue` shader stops using
-/// `swtor_world::fx_hue::gradient_to_particle_hues`.
+/// `swtor_combat_data::fx_hue::gradient_to_particle_hues`.
 pub(super) fn client_hue_stops(ramp: Option<&fmt_swtor::fxparam::ColorParam>) -> [Vec4; 4] {
     let Some(fmt_swtor::fxparam::ColorParam::Tv(tv)) = ramp else {
         return [
@@ -800,13 +800,13 @@ pub(super) fn client_hue_stops(ramp: Option<&fmt_swtor::fxparam::ColorParam>) ->
         loop_mode: tv.mode,
         cycle_duration: (tv.cycle > 0.0).then_some(tv.cycle),
     };
-    swtor_world::fx_hue::gradient_to_particle_hues(&curve).map(Vec4::from_array)
+    swtor_combat_data::fx_hue::gradient_to_particle_hues(&curve).map(Vec4::from_array)
 }
 
 /// Packs a four-component colour curve into four GPU hue-ramp stops
 /// (`xyz` = RGB colour, `w` = authored luminance stop position).
 pub(super) fn curve_to_four_hue_stops(ramp: &Curve<[f32; 4]>) -> [Vec4; 4] {
-    swtor_world::fx_hue::gradient_to_particle_hues(ramp).map(Vec4::from_array)
+    swtor_combat_data::fx_hue::gradient_to_particle_hues(ramp).map(Vec4::from_array)
 }
 
 /// A `StandardMaterial` extended with per-pixel depth-buffer soft particle fading,
@@ -1565,8 +1565,8 @@ mod tests {
 
         // Prewarm queue deduplicates repeated texture/model keys across specs.
         let mut fx = ResolvedFx::default();
-        fx.projectors.push(swtor_world::fx::ResolvedProjector {
-            place: swtor_world::fx::Placement::default(),
+        fx.projectors.push(swtor_combat_data::fx::ResolvedProjector {
+            place: swtor_combat_data::fx::Placement::default(),
             name: "p".into(),
             gate: fmt_swtor::fxspec::StartGate::default(),
             owner_name: String::new(),
@@ -1584,12 +1584,12 @@ mod tests {
             project_on_characters: false,
             project_on_objects: false,
             project_on_heightmaps: false,
-            attach_target: swtor_world::fx::AttachTarget::Caster,
+            attach_target: swtor_combat_data::fx::AttachTarget::Caster,
             attach_bone: String::new(),
             attach_to_node: None,
-            when_to_start: swtor_world::fx::FxTrigger::OnFxStart,
+            when_to_start: swtor_combat_data::fx::FxTrigger::OnFxStart,
             start_fx_name: String::new(),
-            when_to_stop: swtor_world::fx::FxTrigger::Never,
+            when_to_stop: swtor_combat_data::fx::FxTrigger::Never,
             stop_fx_name: String::new(),
             start_delay: 0.0,
             stop_delay: 0.0,
@@ -1628,7 +1628,7 @@ mod tests {
         let fx_arc = Arc::new(fx);
         let plan = Arc::new(ScriptPlan {
             name: "test_plan".into(),
-            start: swtor_world::appearance_script::Start::Use,
+            start: swtor_combat_data::appearance_script::Start::Use,
             script: fmt_swtor::gom::epp::Script::default(),
             effects: vec![Some(fx_arc.clone()), Some(fx_arc)],
             voices: Vec::new(),

@@ -3,44 +3,29 @@
 //! head a record resolves to. The viewer and the `tor` command both use it,
 //! so a report and a running game agree on what the files say.
 
-pub mod abilities;
-pub mod actions;
 pub mod appearance;
-pub mod appearance_script;
 pub mod arealist;
 pub mod areas;
-pub mod arsenal;
 pub mod assembly;
 pub mod atlas;
-pub mod auras;
 pub mod camera_table;
 pub mod catalog;
-pub mod classes;
 pub mod clips;
 pub mod clipset;
 pub mod collision;
-pub mod combat;
-pub mod combat_audio;
 pub mod companion_gear;
-pub mod companions;
-pub mod conditions;
 pub mod crafting;
 pub mod creator;
 pub mod cutscene;
 pub mod designer_catalog;
 pub mod detail;
-pub mod effect_program;
 pub mod elevators;
-pub mod encounter;
 pub mod face;
-pub mod fx;
-pub mod fx_hue;
 pub mod hydra;
 pub mod item_catalog;
 pub mod lighting;
 pub mod lights;
 pub mod loading;
-pub mod loadout;
 pub mod looks;
 pub mod mail;
 pub mod map_notes;

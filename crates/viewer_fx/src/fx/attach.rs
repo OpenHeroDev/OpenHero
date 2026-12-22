@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use swtor_world::fx::EmitterShape;
+use swtor_combat_data::fx::EmitterShape;
 
 
 pub(super) fn rot_deg_yxz(deg: [f32; 3]) -> Quat {

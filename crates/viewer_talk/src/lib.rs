@@ -948,7 +948,7 @@ fn scene_sound(event: &str, stop: bool) -> viewer_bodies::fx::AttenuatedSoundEve
 /// A sound dummy that a cutscene plays on no actor and no mark. Its sounds
 /// play without a position, as the scene's own sound commands do, so they
 /// are heard wherever the camera is.
-fn unplaced_sound(mut spec: swtor_world::fx::ResolvedFx) -> swtor_world::fx::ResolvedFx {
+fn unplaced_sound(mut spec: swtor_combat_data::fx::ResolvedFx) -> swtor_combat_data::fx::ResolvedFx {
     for sound in &mut spec.sounds {
         sound.is_3d = false;
     }
@@ -2432,9 +2432,9 @@ pub fn film(
                 // graph, so it plays as an effect that holds only its sound
                 // node. Stopping the effect plays the node's stop event.
                 let spec = if swtor_world::sfx::is_sound_dummy(&fx) {
-                    swtor_world::fx::resolve_sound_dummy(&area.install, &fx, false, &[])
+                    swtor_combat_data::fx::resolve_sound_dummy(&area.install, &fx, false, &[])
                 } else {
-                    swtor_world::fx::resolve(&area.install, &fx, false)
+                    swtor_combat_data::fx::resolve(&area.install, &fx, false)
                 };
                 if let Some(spec) = spec {
                     let effect = match (on, at) {
@@ -3017,14 +3017,14 @@ pub fn film(
                     // as an effect that holds only its sound node, with the
                     // dummy's distances, delays and stop event.
                     let spec = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                        swtor_world::fx::resolve_sound_dummy(
+                        swtor_combat_data::fx::resolve_sound_dummy(
                             &area.install,
                             &fx.fx,
                             false,
                             &fx.params,
                         )
                     } else {
-                        swtor_world::fx::resolve_with_params(
+                        swtor_combat_data::fx::resolve_with_params(
                             &area.install,
                             &fx.fx,
                             false,

@@ -28,7 +28,7 @@
 
 use fmt_swtor::gom::fields::{Field, Value};
 
-use crate::catalog::PrototypeSource;
+use swtor_world::catalog::PrototypeSource;
 
 const SUB_EFFECTS: u64 = 0x4000_0004_e251_d1b2;
 const ACTIONS: u64 = 0x4000_0004_e251_d1bb;

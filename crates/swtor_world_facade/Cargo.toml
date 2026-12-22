@@ -1,0 +1,11 @@
+[package]
+name = "swtor_world_facade"
+description = "Compatibility facade re-exporting swtor_world and its split sibling crates for openhero."
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swtor_world.workspace = true
+swtor_combat_data.workspace = true

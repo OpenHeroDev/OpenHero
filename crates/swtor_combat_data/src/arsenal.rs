@@ -9,7 +9,7 @@
 //! ability is a class's interrupt.
 
 use crate::abilities::Ability;
-use crate::catalog::PrototypeSource;
+use swtor_world::catalog::PrototypeSource;
 use crate::combat::{self, Attacker, Caster, Keys, Tables};
 use crate::loadout;
 use fmt_swtor::gom::fields::Fields;
@@ -1811,8 +1811,8 @@ mod tests {
             return;
         };
         let install = tor_vfs::Install::open(&root).expect("install");
-        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = crate::catalog::InstallSource {
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,
             install: &install,
         };

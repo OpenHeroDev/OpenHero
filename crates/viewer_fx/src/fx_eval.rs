@@ -6,7 +6,7 @@
 //! zero ad-hoc heuristics.
 
 use bevy::prelude::*;
-use swtor_world::fx::{
+use swtor_combat_data::fx::{
     CollisionResponse, EmitterShape, OrientationAxis, TransformCurve,
 };
 

@@ -1,7 +1,7 @@
 //! Compiled-pipeline acceptance trace suite for `viewer_bodies::fx` and `driven`.
 //!
 //! Exercises 5 representative live-archive abilities/effects end to end through
-//! `tor_vfs::Install` -> `PrototypeCatalog` / `AppearanceScript` -> `swtor_world::fx`
+//! `tor_vfs::Install` -> `PrototypeCatalog` / `AppearanceScript` -> `swtor_combat_data::fx`
 //! -> `bevy::MinimalPlugins` + `viewer_bodies::fx` / `driven` systems and components.
 
 use std::collections::HashSet;
@@ -17,12 +17,12 @@ use fmt_swtor::aam::ActionTable;
 use fmt_swtor::fxparticle::ParticleType;
 use fmt_swtor::gom::epp::{self, ActorRole, ProjectileTrajectory, Who};
 use play::{AbilityId, EntityId};
-use swtor_world::abilities::{Ability, AppearanceOrigin};
-use swtor_world::appearance_script::{ClipChoice, Gate, ScriptPlan, Start, weapon_slots};
+use swtor_combat_data::abilities::{Ability, AppearanceOrigin};
+use swtor_combat_data::appearance_script::{ClipChoice, Gate, ScriptPlan, Start, weapon_slots};
 use swtor_world::catalog::{InstallSource, PrototypeCatalog};
 use swtor_world::clipset::{Role, Weapon};
-use swtor_world::effect_program::{EffectProgram, Phase};
-use swtor_world::fx::{AppearanceHold, AttachTarget, ParticleTree, ResolvedFx};
+use swtor_combat_data::effect_program::{EffectProgram, Phase};
+use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ParticleTree, ResolvedFx};
 use swtor_world::sfx::{Repeat, SoundBanks};
 use tor_vfs::Install;
 use viewer::MainCamera;
@@ -70,7 +70,7 @@ fn live_env() -> &'static LiveEnv {
         let catalog = PrototypeCatalog::with_abilities(&install);
         let sound_banks = SoundBanks::load(&root).expect("load Wwise SoundBanks");
         let humanoid_table =
-            swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+            swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         LiveEnv {
             install,
             catalog,
@@ -270,14 +270,14 @@ fn load_ability_plans(
             };
             let default_on_target = start != Start::Use;
             let resolved = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                swtor_world::fx::resolve_sound_dummy(
+                swtor_combat_data::fx::resolve_sound_dummy(
                     &env.install,
                     &fx.fx,
                     default_on_target,
                     &fx.params,
                 )
             } else {
-                swtor_world::fx::resolve_with_params(
+                swtor_combat_data::fx::resolve_with_params(
                     &env.install,
                     &fx.fx,
                     default_on_target,
@@ -286,7 +286,7 @@ fn load_ability_plans(
             }
             .or_else(|| {
                 fx.projectile_speed.map(|spd| {
-                    swtor_world::fx::resolve_projectile_fallback(
+                    swtor_combat_data::fx::resolve_projectile_fallback(
                         &fx.fx,
                         caster_bone.unwrap_or("fx_muzzle"),
                         target_bone.unwrap_or("vfx_aim01"),
@@ -825,7 +825,7 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
         "play_weapon_melee_righthand_activeloop must resolve Repeat::Forever"
     );
     assert!(
-        has_repeat_forever(&env.sound_banks, swtor_world::combat_audio::SABER_HUM_LOOP),
+        has_repeat_forever(&env.sound_banks, swtor_combat_data::combat_audio::SABER_HUM_LOOP),
         "SABER_HUM_LOOP must resolve Repeat::Forever"
     );
 
@@ -981,7 +981,7 @@ fn trace_3_particles_trails_and_sub_effects() {
                     continue;
                 }
                 let Some(resolved) =
-                    swtor_world::fx::resolve_with_params(&env.install, &cmd.fx, false, &cmd.params)
+                    swtor_combat_data::fx::resolve_with_params(&env.install, &cmd.fx, false, &cmd.params)
                 else {
                     continue;
                 };
@@ -1042,7 +1042,7 @@ fn trace_3_particles_trails_and_sub_effects() {
 
     if alpha_ref_sample.is_none() {
         let fx_path = "operations/iokath/boss/scyva/fx_boss_scyva_death_blast";
-        if let Some(resolved) = swtor_world::fx::resolve_with_params(&env.install, fx_path, false, &[]) {
+        if let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&env.install, fx_path, false, &[]) {
             alpha_ref_sample = Some((fx_path.to_string(), Arc::new(resolved)));
         }
     }
@@ -1416,12 +1416,12 @@ fn trace_5_creature_ability_fallback_and_fx() {
             let l = n.to_ascii_lowercase();
             l.contains("acklay") && !l.contains("placeable")
         });
-    let mut chosen_abl_name = swtor_world::arsenal::NPC_MELEE_BASIC.to_string();
+    let mut chosen_abl_name = swtor_combat_data::arsenal::NPC_MELEE_BASIC.to_string();
     if let Some(npc_name) = creature_npc_name.as_deref()
         && let Ok(npc_fields) = env.catalog.fields_by_name(&env.install, npc_name)
-        && let Ok((_, pkg)) = swtor_world::loadout::npc_package(&source, &npc_fields)
+        && let Ok((_, pkg)) = swtor_combat_data::loadout::npc_package(&source, &npc_fields)
     {
-        let (abilities, _) = swtor_world::loadout::read_package(&source, &pkg);
+        let (abilities, _) = swtor_combat_data::loadout::read_package(&source, &pkg);
         for (a, _) in abilities {
             if !a.scripts.is_empty() {
                 chosen_abl_name = a.name;

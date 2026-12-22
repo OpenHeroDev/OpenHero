@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use fmt_swtor::fxparticle::{Collision, Orientation, ParticleSpec, Shape};
 use fmt_swtor::fxspec::lcg_next;
-use swtor_world::fx::{CollisionResponse, OrientationAxis, ParticleTree};
+use swtor_combat_data::fx::{CollisionResponse, OrientationAxis, ParticleTree};
 
 use super::lightning::Ribbon;
 use super::particle_trail::{ParticleState, Trail};
@@ -1498,7 +1498,7 @@ struct ModelParts {
 /// What a nested-effect particle system starts.
 #[derive(Clone)]
 struct EffectParts {
-    fx: Arc<swtor_world::fx::ResolvedFx>,
+    fx: Arc<swtor_combat_data::fx::ResolvedFx>,
     caster: play::EntityId,
     target: Option<play::EntityId>,
     ability: play::AbilityId,
@@ -1588,7 +1588,7 @@ fn model_alpha_mode(src: u32, dst: u32) -> AlphaMode {
 #[allow(clippy::too_many_arguments)]
 fn build_tree_template(
     inst: &super::FxInstance,
-    e: &swtor_world::fx::ResolvedEmitter,
+    e: &swtor_combat_data::fx::ResolvedEmitter,
     tree: &Arc<ParticleTree>,
     weapon_color: Option<&str>,
     life_mod: f32,
@@ -1819,7 +1819,7 @@ fn spawn_from_template(
 pub(super) fn spawn_particle_system(
     commands: &mut Commands,
     inst: &mut super::FxInstance,
-    e: &swtor_world::fx::ResolvedEmitter,
+    e: &swtor_combat_data::fx::ResolvedEmitter,
     tree: &Arc<ParticleTree>,
     node: Entity,
     initial_world: &GlobalTransform,
@@ -2917,7 +2917,7 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut fxs: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for abl_name in [
             "abl.jedi_knight.force_leap",
@@ -2935,9 +2935,9 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+            let abl = swtor_combat_data::abilities::Ability::from_record(abl_name, &fields)
                 .with_effects(&source);
-            for p in swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
+            for p in swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
                 }
@@ -2947,7 +2947,7 @@ mod tests {
         fxs.dedup();
         let mut trailed = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params)
+            let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
             else {
                 continue;
             };
@@ -3119,7 +3119,7 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_world::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut fxs: Vec<(String, Vec<(String, String)>)> = vec![(
             "abilities/sith_inquisitor/si_electrocute_target_01".into(),
             Vec::new(),
@@ -3135,9 +3135,9 @@ mod tests {
                 eprintln!("{abl_name}: not in the catalog");
                 continue;
             };
-            let abl = swtor_world::abilities::Ability::from_record(abl_name, &fields)
+            let abl = swtor_combat_data::abilities::Ability::from_record(abl_name, &fields)
                 .with_effects(&source);
-            for p in swtor_world::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
+            for p in swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
                 }
@@ -3145,7 +3145,7 @@ mod tests {
         }
         let mut drawn = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_world::fx::resolve_with_params(&install, fx, false, params)
+            let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
             else {
                 eprintln!("{fx}: does not resolve");
                 continue;

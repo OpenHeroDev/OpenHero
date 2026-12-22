@@ -23,7 +23,7 @@ store.workspace = true
 swtor_prep.workspace = true
 tor_vfs.workspace = true
 fmt_swtor.workspace = true
-swtor_world.workspace = true
+swtor_world = { package = "swtor_world_facade", path = "../swtor_world_facade" }
 tuning.workspace = true
 viewer.workspace = true
 viewer_lighting.workspace = true

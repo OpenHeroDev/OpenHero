@@ -3907,8 +3907,8 @@ mod tests {
             return;
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
-        let catalog = crate::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = crate::catalog::InstallSource {
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
             install: &install,
             catalog: &catalog,
         };
@@ -4412,4 +4412,83 @@ mod tests {
         let zero = resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 0.0, 0.1);
         assert!((zero.dummies[0].speed - 10.0).abs() < 1e-5);
     }
+}
+
+/// Resolves dynamic `_fxLightList` point lights from `\engine\fxplaceable.fxp`
+/// instances in `parsed`, caching each unique `.fxspec` once.
+pub fn area_fx_lights_from(
+    install: &tor_vfs::Install,
+    parsed: &swtor_world::areas::ParsedArea,
+) -> Vec<swtor_world::lighting::FxAreaLight> {
+    use fmt_swtor::area;
+    use swtor_world::lighting::{FX_PLACEABLE_ASSET, FX_PLACEABLE_SPEC, FxAreaLight};
+    use swtor_world::spawners::{GR2_TO_METRES, world_transform};
+
+    let mut out = Vec::new();
+    let mut spec_cache: std::collections::HashMap<String, Vec<ResolvedLight>> =
+        std::collections::HashMap::new();
+    let assets = parsed.area.asset_map();
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        let objects: std::collections::HashMap<u64, &area::Instance> =
+            instances.iter().map(|i| (i.id, i)).collect();
+        for inst in instances {
+            let Some(&asset) = assets.get(&inst.asset) else {
+                continue;
+            };
+            if !asset.eq_ignore_ascii_case(FX_PLACEABLE_ASSET) {
+                continue;
+            }
+            let spec_name = inst
+                .props
+                .iter()
+                .find(|(k, _)| *k == FX_PLACEABLE_SPEC)
+                .and_then(|(_, v)| match v {
+                    area::Prop::Str(text) if !text.trim().is_empty() => {
+                        Some(text.trim().to_string())
+                    }
+                    _ => None,
+                });
+            let Some(spec_name) = spec_name else {
+                continue;
+            };
+            let spec_key = spec_name.trim().to_ascii_lowercase();
+            if spec_key.is_empty() {
+                continue;
+            }
+            let fx_lights = spec_cache.entry(spec_key).or_insert_with(|| {
+                resolve(install, spec_name.trim(), false)
+                    .map(|fx| fx.lights)
+                    .unwrap_or_default()
+            });
+            if fx_lights.is_empty() {
+                continue;
+            }
+            let Some((world_pos, _)) = world_transform(&objects, inst.id) else {
+                continue;
+            };
+            let pos = [
+                world_pos.x * GR2_TO_METRES,
+                world_pos.y * GR2_TO_METRES,
+                world_pos.z * GR2_TO_METRES,
+            ];
+            for l in fx_lights {
+                let intensity = l.intensity.sample(0.5);
+                if intensity <= 0.01 || l.range_he <= 0.1 {
+                    continue;
+                }
+                let color = l.color.sample(0.5);
+                out.push(FxAreaLight {
+                    room: room.to_ascii_lowercase(),
+                    position: pos,
+                    colour: [color[0], color[1], color[2]],
+                    intensity,
+                    range: (l.range_he * GR2_TO_METRES).clamp(2.0, 35.0),
+                });
+            }
+        }
+    }
+    out
 }

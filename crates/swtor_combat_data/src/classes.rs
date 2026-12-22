@@ -7,7 +7,7 @@ use fmt_swtor::gom::known::{AdvancedClassRequirement, ClassRecord, DisciplineRec
 use fmt_swtor::stb;
 use tor_vfs::Install;
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
 
 /// A playable base story class (such as Jedi Knight or Imperial Agent).
 #[derive(Debug, Clone, PartialEq, Eq)]

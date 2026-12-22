@@ -15,7 +15,7 @@ fn main() {
         catalog: &catalog,
         install: &install,
     };
-    let roster = swtor_world::classes::ClassRoster::load(&install, &catalog, "en-us");
+    let roster = swtor_combat_data::classes::ClassRoster::load(&install, &catalog, "en-us");
     for d in &roster.disciplines {
         if !filter.is_empty() && !filter.iter().any(|f| d.fqn == *f) {
             continue;
@@ -40,7 +40,7 @@ fn main() {
             }
         }
         let adv = d.fqn.split('.').nth(1).unwrap_or("");
-        let fqn = swtor_world::conditions::discipline_record(adv, d.key.as_str());
+        let fqn = swtor_combat_data::conditions::discipline_record(adv, d.key.as_str());
         println!("  record key {fqn}");
         let ut = catalog.names_starting_with("apc.");
         let utility: Vec<_> = ut
@@ -54,7 +54,7 @@ fn main() {
             .collect();
         for u in utility {
             if let Ok(fields) = source.fields_by_name(u) {
-                let entries = swtor_world::loadout::entries(&fields);
+                let entries = swtor_combat_data::loadout::entries(&fields);
                 println!("  utility package {u}: {} entries", entries.len());
                 for e in entries.iter().take(30) {
                     let name = source.fields_and_name_by_id(e.id).ok().map(|(n, _)| n);

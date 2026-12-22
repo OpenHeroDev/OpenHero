@@ -72,7 +72,7 @@ fn main() {
             let info = fx_cache
                 .entry(e.fx.to_ascii_lowercase())
                 .or_insert_with(|| {
-                    swtor_world::fx::resolve(&install, &e.fx, false)
+                    swtor_combat_data::fx::resolve(&install, &e.fx, false)
                         .map(|r| (r.master_timeout > 0.0, format!("{:?}", r.master_timer_type)))
                 })
                 .clone();

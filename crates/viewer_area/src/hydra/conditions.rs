@@ -532,7 +532,7 @@ fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool>
     } else {
         catalog.id_by_name(install, cnd_name)?
     };
-    let mut pctx = swtor_world::conditions::PlayerContext {
+    let mut pctx = swtor_combat_data::conditions::PlayerContext {
         level: ctx.level,
         area_id: ctx.area_id.parse::<u64>().ok(),
         faction: ctx.republic.map(|r| if r { 1 } else { 2 }),
@@ -570,7 +570,7 @@ fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool>
             pctx.abilities.push(id);
         }
     }
-    let base = swtor_world::conditions::evaluate_by_id(install, catalog, cond_id, &pctx)?;
+    let base = swtor_combat_data::conditions::evaluate_by_id(install, catalog, cond_id, &pctx)?;
     let (_, root_fields) = catalog.fields_and_name_by_id(install, cond_id).ok()?;
     let comp = evaluate_companion_cnd_fields(
         &root_fields,
