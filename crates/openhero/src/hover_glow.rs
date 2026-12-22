@@ -341,6 +341,13 @@ fn follow(
     *p = lens.clone();
 }
 
+/// Converts logical window rect `(left, top, width, height)` to Bevy UI
+/// `Val::Px` coordinates by dividing out `UiScale`.
+fn ui_rect_px(left: f32, top: f32, width: f32, height: f32, ui_scale: f32) -> (f32, f32, f32, f32) {
+    let scale = ui_scale.max(0.001);
+    (left / scale, top / scale, width / scale, height / scale)
+}
+
 /// Projects the hovered entity's world bounds to a tight screen-space UI `Node`
 /// rect so the rim fragment shader only runs over the character's bounding box.
 #[allow(clippy::too_many_arguments)]
@@ -348,6 +355,7 @@ fn project_glow_rect(
     glow: Res<Glow>,
     main: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
     bounds: Query<(&GlobalTransform, Option<&Aabb>)>,
     mut nodes: Query<(&mut Node, &MaterialNode<GlowMaterial>)>,
     mut materials: ResMut<Assets<GlowMaterial>>,
@@ -441,11 +449,12 @@ fn project_glow_rect(
         }
     };
 
+    let (ui_left, ui_top, ui_width, ui_height) = ui_rect_px(left, top, width, height, ui_scale.0);
     if let Ok((mut node, mat_node)) = nodes.get_mut(glow.node) {
-        let new_left = Val::Px(left);
-        let new_top = Val::Px(top);
-        let new_width = Val::Px(width);
-        let new_height = Val::Px(height);
+        let new_left = Val::Px(ui_left);
+        let new_top = Val::Px(ui_top);
+        let new_width = Val::Px(ui_width);
+        let new_height = Val::Px(ui_height);
         if node.left != new_left
             || node.top != new_top
             || node.width != new_width
@@ -484,5 +493,14 @@ mod tests {
         assert!(focus.blue > focus.red && focus.green > 0.5);
         assert_ne!(loot, interactable);
         assert_ne!(hostile, friendly);
+    }
+
+    #[test]
+    fn ui_rect_px_divides_out_ui_scale() {
+        let (l, t, w, h) = ui_rect_px(960.0, 540.0, 120.0, 240.0, 1.5);
+        assert!((l - 640.0).abs() < 1e-4);
+        assert!((t - 360.0).abs() < 1e-4);
+        assert!((w - 80.0).abs() < 1e-4);
+        assert!((h - 160.0).abs() < 1e-4);
     }
 }
