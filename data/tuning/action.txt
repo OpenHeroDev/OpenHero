@@ -1,0 +1,94 @@
+# Action Mode tuning parameters (Elder Scrolls Online style).
+#
+# Every line is `<name> <value>`. A line that starts with `#` is a comment.
+# The viewer reads this file again within half a second of a change and
+# logs every value that changed. A missing line keeps its built-in value.
+
+# Camera offsets, smoothing, and field of view.
+shoulder_offset 0.55
+vertical_offset 0.15
+shoulder_swap_rate 10.0
+collision_compress_start 2.0
+collision_compress_end 0.7
+base_fov_degrees 50.0
+sprint_fov_offset 4.0
+dodge_fov_offset 5.0
+fov_ease_seconds 0.25
+
+# Reticle interaction, targeting cones, grace timer, and melee cleave.
+interact_reach 6.0
+interact_near_reach 4.0
+capsule_width 0.8
+capsule_height 1.9
+magnetism_cone_rad 0.18
+soft_target_grace_ms 400
+target_focus_cone_deg 25.0
+melee_cleave_arc_deg 90.0
+melee_cleave_max_targets 3
+melee_cleave_reach_cm 400
+melee_cleave_secondary_pct 50
+melee_vertical_tolerance_cm 250
+ranged_aim_cone_deg 8.0
+
+# Class resource regeneration and Focus/Rage baseline in Action Mode.
+resource_regen_delay_ms 500
+focus_rage_baseline 400
+focus_rage_regen_per_sec 50
+
+# Directional blocking and timed Perfect Block.
+block_arc_deg 180.0
+block_weapon_mitigation_pct 50
+block_force_tech_mitigation_pct 35
+block_hit_cost_pct 18
+block_hit_cooldown_ms 250
+perfect_block_window_ms 250
+perfect_block_cost_pct 9
+perfect_block_mitigation_pct 75
+block_move_speed_pct 50
+
+# Timed Roll Dodge, invulnerability frames, and Dodge Fatigue.
+dodge_duration_ms 500
+dodge_distance_cm 450
+dodge_iframes_ms 400
+dodge_slow_immunity_ms 1000
+dodge_cost_pct 28
+dodge_fatigue_window_ms 4000
+dodge_fatigue_step_pct 33
+
+# Bash interrupt, Break Free, and combat Action Sprint.
+bash_cost_pct 16
+bash_cooldown_ms 600
+bash_range_cm 350
+break_free_cost_pct 40
+break_free_cc_immunity_ms 4000
+sprint_speed_bonus_pct 35
+sprint_cost_pct_per_sec 11
+
+# Scaled Focus/Rage costs in centi-units (100 = 1 Focus/Rage).
+focus_rage_block_hit_cost 200
+focus_rage_perfect_block_cost 100
+focus_rage_dodge_cost 200
+focus_rage_bash_cost 100
+focus_rage_break_free_cost 300
+focus_rage_sprint_cost_per_sec 100
+
+# Light and Heavy Attack timings and resource restoration.
+light_tap_threshold_ms 250
+light_attack_cooldown_ms 900
+medium_attack_min_ms 400
+heavy_melee_charge_ms 1200
+heavy_ranged_charge_ms 1400
+heavy_resource_restore_pct 18
+heavy_rage_focus_restore 3
+heavy_heat_vent 18
+
+# Off-Balance counterplay durations and bonuses.
+off_balance_duration_ms 5000
+off_balance_immunity_ms 15000
+off_balance_heavy_bonus_pct 40
+off_balance_knockdown_ms 2000
+
+# Dual 5+1 bar swap cooldown and hitstop feedback.
+bar_swap_cooldown_ms 250
+hitstop_ms 35
+hitstop_camera_kick_deg 1.5

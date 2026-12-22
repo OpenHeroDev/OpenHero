@@ -105,6 +105,14 @@ pub enum Action {
     Holster,
     /// Sits on the ground, or stands back up (SWTOR's X).
     Sit,
+    /// In action camera: mirrors the over-the-shoulder camera between right and left.
+    SwapShoulder,
+    /// In action mode: interrupts an enemy cast or channel in a frontal cone.
+    Bash,
+    /// In action mode: escapes stun, knockdown, or mez with temporary CC immunity.
+    BreakFree,
+    /// In action mode with Dual 5+1 bars: swaps between Front Bar and Back Bar.
+    BarSwap,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -267,7 +275,11 @@ impl Profile {
             .bind(Source::Key("KeyB".into()), none, Action::FreeCursor)
             .bind(Source::Key("ShiftLeft".into()), none, Action::Dodge)
             // Right Shift runs, because Shift is the dodge key here.
-            .bind(Source::Key("ShiftRight".into()), none, Action::Sprint);
+            .bind(Source::Key("ShiftRight".into()), none, Action::Sprint)
+            .bind(Source::Mouse(2), none, Action::Bash)
+            .bind(Source::Key("KeyG".into()), none, Action::BreakFree)
+            .bind(Source::Key("KeyH".into()), none, Action::SwapShoulder)
+            .bind(Source::Key("Backquote".into()), none, Action::BarSwap);
         p
     }
 
@@ -308,46 +320,58 @@ impl Profile {
         p
     }
 
-    /// The action-camera scheme, after Dragon Age: Inquisition's: hold the
-    /// right trigger to keep attacking, four face-button abilities, the
-    /// left trigger held for four more, a sticky soft target you can lock
-    /// (right stick click), and the left bumper held to block.
-    /// Fewer slots than `gamepad()` (8 against 16), traded for a free right
-    /// trigger; the rotation button covers the rest of a long rotation.
+    /// The Elder Scrolls Online inspired action-camera gamepad scheme:
+    /// right trigger attacks (tap light, hold heavy), left trigger blocks,
+    /// `West`/`North`/`East`/`LeftBumper`/`RightBumper` fire the five active
+    /// bar slots (`LeftBumper + RightBumper` for the 6th Ultimate slot in
+    /// `play`), `South` jumps (`LeftTrigger + South` dodges), `DPadLeft` swaps
+    /// bars, `DPadDown` interacts, `DPadRight` swaps shoulder, `LeftStick`
+    /// sprints, and `RightStick` sets Target Focus.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
             dead_zone: 0.15,
             look_speed: 3.0,
             chord_triggers: Modifiers {
-                lt: true,
+                lt: false,
                 rt: false,
             },
             ..Default::default()
         };
-        for (bar, lt) in [(0u8, false), (1, true)] {
-            for (slot, b) in [South, East, West, North].iter().enumerate() {
-                p.bind(
-                    Source::Pad(*b),
-                    Modifiers { lt, rt: false },
-                    Action::Slot {
-                        bar,
-                        slot: slot as u8,
-                    },
-                );
-            }
-        }
         let none = Modifiers::default();
         p.bind(Source::Pad(RightTrigger), none, Action::Attack)
-            .bind(Source::Pad(LeftBumper), none, Action::Block)
-            .bind(Source::Pad(RightBumper), none, Action::Dodge)
-            .bind(Source::Pad(DPadLeft), none, Action::TargetPrevious)
-            .bind(Source::Pad(DPadRight), none, Action::TargetNext)
-            .bind(Source::Pad(DPadUp), none, Action::Rotation)
+            .bind(Source::Pad(LeftTrigger), none, Action::Block)
+            .bind(
+                Source::Pad(West),
+                none,
+                Action::Slot { bar: 0, slot: 0 },
+            )
+            .bind(
+                Source::Pad(North),
+                none,
+                Action::Slot { bar: 0, slot: 1 },
+            )
+            .bind(
+                Source::Pad(East),
+                none,
+                Action::Slot { bar: 0, slot: 2 },
+            )
+            .bind(
+                Source::Pad(LeftBumper),
+                none,
+                Action::Slot { bar: 0, slot: 3 },
+            )
+            .bind(
+                Source::Pad(RightBumper),
+                none,
+                Action::Slot { bar: 0, slot: 4 },
+            )
+            .bind(Source::Pad(South), none, Action::Jump)
+            .bind(Source::Pad(DPadLeft), none, Action::BarSwap)
             .bind(Source::Pad(DPadDown), none, Action::Interact)
+            .bind(Source::Pad(DPadUp), none, Action::Rotation)
+            .bind(Source::Pad(DPadRight), none, Action::SwapShoulder)
             .bind(Source::Pad(LeftStick), none, Action::Sprint)
-            // Clicking the right stick locks on, as in most action games.
-            // Jump has no button here: the combat doesn't need it.
             .bind(Source::Pad(RightStick), none, Action::LockTarget)
             .bind(Source::Pad(Start), none, Action::Menu)
             .bind(Source::Pad(Select), none, Action::ToggleActionCamera);
@@ -395,7 +419,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 26] = [
+const SIMPLE_ACTIONS: [(Action, &str); 30] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -422,6 +446,10 @@ const SIMPLE_ACTIONS: [(Action, &str); 26] = [
     (Action::Inventory, "inventory"),
     (Action::Holster, "holster"),
     (Action::Sit, "sit"),
+    (Action::SwapShoulder, "swap_shoulder"),
+    (Action::Bash, "bash"),
+    (Action::BreakFree, "break_free"),
+    (Action::BarSwap, "bar_swap"),
 ];
 
 impl Action {
@@ -642,6 +670,10 @@ impl HeldActions {
             Action::Holster => 71,
             Action::Sit => 72,
             Action::FreeCursor => 73,
+            Action::SwapShoulder => 74,
+            Action::Bash => 75,
+            Action::BreakFree => 76,
+            Action::BarSwap => 77,
         };
         Some(1u128 << idx)
     }
@@ -976,26 +1008,32 @@ mod tests {
     }
 
     #[test]
-    fn action_scheme_attacks_on_the_right_trigger() {
+    fn action_scheme_eso_triggers_and_slots() {
         let mut m = Mapper::new(vec![Profile::gamepad_action()]);
         m.axis(PadAxis::RightTrigger, 0.9);
+        m.axis(PadAxis::LeftTrigger, 0.9);
         let f = m.finish(0.016);
-        assert_eq!(f.pressed, vec![Action::Attack]);
-        assert!(!f.modifiers.rt, "the right trigger is no modifier here");
+        assert_eq!(f.pressed, vec![Action::Attack, Action::Block]);
+        assert!(!f.modifiers.rt && !f.modifiers.lt, "triggers are ordinary buttons in ESO action scheme");
         m.press(Source::Pad(West));
         assert_eq!(
             m.finish(0.016).pressed,
-            vec![Action::Slot { bar: 0, slot: 2 }]
+            vec![Action::Slot { bar: 0, slot: 0 }]
         );
         m.release(Source::Pad(West));
-        m.axis(PadAxis::LeftTrigger, 1.0);
-        m.press(Source::Pad(West));
+        m.press(Source::Pad(RightBumper));
         assert_eq!(
             m.finish(0.016).pressed,
-            vec![Action::Slot { bar: 1, slot: 2 }]
+            vec![Action::Slot { bar: 0, slot: 4 }]
         );
+        m.release(Source::Pad(RightBumper));
+        m.press(Source::Pad(DPadLeft));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::BarSwap]);
+        m.release(Source::Pad(DPadLeft));
         m.axis(PadAxis::RightTrigger, 0.1);
-        assert_eq!(m.finish(0.016).released, vec![Action::Attack]);
+        m.axis(PadAxis::LeftTrigger, 0.1);
+        let released = m.finish(0.016).released;
+        assert!(released.contains(&Action::Attack) && released.contains(&Action::Block));
     }
 
     #[test]
@@ -1052,7 +1090,7 @@ mod tests {
     fn release_all_lets_go() {
         let mut m = Mapper::new(vec![Profile::gamepad_action()]);
         m.axis(PadAxis::RightTrigger, 1.0);
-        m.press(Source::Pad(LeftBumper));
+        m.axis(PadAxis::LeftTrigger, 1.0);
         m.finish(0.016);
         m.release_all();
         let f = m.finish(0.016);
@@ -1076,10 +1114,10 @@ mod tests {
         let mut p = Profile::gamepad_action();
         let old = p.rebind(
             Action::Rotation,
-            Source::Pad(RightBumper),
+            Source::Pad(DPadLeft),
             Modifiers::default(),
         );
-        assert_eq!(old, Some(Action::Dodge), "dodge lost its button");
+        assert_eq!(old, Some(Action::BarSwap), "bar swap lost its button");
         assert_eq!(
             p.binds.values().filter(|a| **a == Action::Rotation).count(),
             1

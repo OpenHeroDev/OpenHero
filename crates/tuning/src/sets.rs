@@ -223,6 +223,160 @@ crate::tunables! {
     }
 }
 
+crate::tunables! {
+    /// Elder Scrolls Online inspired Action Mode camera, targeting, stamina,
+    /// defensive maneuvers, light/heavy attack, and HUD timings.
+    pub struct ActionMode in "action.txt" {
+        /// Horizontal over-the-shoulder camera offset in metres (`-1.0` to `+1.0`).
+        shoulder_offset: f32 = 0.55,
+        /// Vertical camera offset above `EYE_HEIGHT` in metres.
+        vertical_offset: f32 = 0.15,
+        /// How fast the active shoulder offset eases toward the target side, per second.
+        shoulder_swap_rate: f32 = 10.0,
+        /// Boom distance in metres where wall collision begins compressing the shoulder offset.
+        collision_compress_start: f32 = 2.0,
+        /// Boom distance in metres where shoulder offset reaches `0.0`.
+        collision_compress_end: f32 = 0.7,
+        /// Base vertical field of view in Action Mode, in degrees.
+        base_fov_degrees: f32 = 50.0,
+        /// Additional vertical field of view during Action Sprint, in degrees.
+        sprint_fov_offset: f32 = 4.0,
+        /// Additional vertical field of view during Roll Dodge, in degrees.
+        dodge_fov_offset: f32 = 5.0,
+        /// Duration over which dynamic field-of-view kicks ease back to base, in seconds.
+        fov_ease_seconds: f32 = 0.25,
+
+        /// Maximum distance in metres for reticle-driven world interaction highlights.
+        interact_reach: f32 = 6.0,
+        /// Distance in metres within which reticle-driven interaction is at full reach.
+        interact_near_reach: f32 = 4.0,
+        /// Enemy bounding capsule width in metres for Stage 1 reticle raycasts.
+        capsule_width: f32 = 0.8,
+        /// Enemy bounding capsule height in metres for Stage 1 reticle raycasts.
+        capsule_height: f32 = 1.9,
+        /// Stage 2 soft-target magnetism cone half-angle, in radians.
+        magnetism_cone_rad: f32 = 0.18,
+        /// Grace window in milliseconds before a soft target drops after leaving the cone.
+        soft_target_grace_ms: usize = 400,
+        /// Priority cone half-angle in degrees for the hard-focused Target Focus enemy.
+        target_focus_cone_deg: f32 = 25.0,
+        /// Frontal cleave arc in degrees for untargeted Action Mode melee swings.
+        melee_cleave_arc_deg: f32 = 90.0,
+        /// Maximum enemies hit by an untargeted Action Mode melee cleave.
+        melee_cleave_max_targets: usize = 3,
+        /// Reach in centimetres for untargeted Action Mode melee cleaves.
+        melee_cleave_reach_cm: usize = 400,
+        /// Percentage of primary damage dealt to secondary targets in a melee cleave.
+        melee_cleave_secondary_pct: usize = 50,
+        /// Vertical elevation tolerance in centimetres for Action Mode melee free-aim.
+        melee_vertical_tolerance_cm: usize = 250,
+        /// Ranged single-target free-aim cone width in degrees.
+        ranged_aim_cone_deg: f32 = 8.0,
+
+        /// Delay in milliseconds before class resource regeneration resumes after an Action Mode spend.
+        resource_regen_delay_ms: usize = 500,
+        /// Passive Focus/Rage baseline in centi-units (`400` = 4 points) when Action Mode is active.
+        focus_rage_baseline: usize = 400,
+        /// Passive Focus/Rage regeneration rate below baseline, in centi-units per second.
+        focus_rage_regen_per_sec: usize = 50,
+
+        /// Frontal block arc in degrees (`180.0` covers `±90` degrees).
+        block_arc_deg: f32 = 180.0,
+        /// Percentage of blockable weapon damage mitigated by a standard block.
+        block_weapon_mitigation_pct: usize = 50,
+        /// Percentage of non-telegraphed Force/Tech single-target damage mitigated by a standard block.
+        block_force_tech_mitigation_pct: usize = 35,
+        /// Percentage of max class resource spent per blocked hit.
+        block_hit_cost_pct: usize = 18,
+        /// Internal cooldown in milliseconds between block resource deductions.
+        block_hit_cooldown_ms: usize = 250,
+        /// Initial window in milliseconds after raising block that counts as a Perfect Block.
+        perfect_block_window_ms: usize = 250,
+        /// Percentage of max class resource spent for a Perfect Block.
+        perfect_block_cost_pct: usize = 9,
+        /// Percentage of damage mitigated by a Perfect Block.
+        perfect_block_mitigation_pct: usize = 75,
+        /// Movement speed percentage retained while blocking.
+        block_move_speed_pct: usize = 50,
+
+        /// Duration of a Roll Dodge in milliseconds.
+        dodge_duration_ms: usize = 500,
+        /// Distance covered by a Roll Dodge in centimetres.
+        dodge_distance_cm: usize = 450,
+        /// Active invulnerability frame duration at the start of a Roll Dodge, in milliseconds.
+        dodge_iframes_ms: usize = 400,
+        /// Slow immunity duration granted by a Roll Dodge, in milliseconds.
+        dodge_slow_immunity_ms: usize = 1000,
+        /// Base percentage of max class resource spent for a Roll Dodge.
+        dodge_cost_pct: usize = 28,
+        /// Duration in milliseconds before Dodge Fatigue stacks expire.
+        dodge_fatigue_window_ms: usize = 4000,
+        /// Percentage cost increase added per active Dodge Fatigue stack.
+        dodge_fatigue_step_pct: usize = 33,
+
+        /// Percentage of max class resource spent for a Bash interrupt.
+        bash_cost_pct: usize = 16,
+        /// Cooldown of Bash in milliseconds.
+        bash_cooldown_ms: usize = 600,
+        /// Frontal cone reach of Bash in centimetres.
+        bash_range_cm: usize = 350,
+        /// Percentage of max class resource spent for Break Free.
+        break_free_cost_pct: usize = 40,
+        /// Hard crowd-control immunity duration granted by Break Free, in milliseconds.
+        break_free_cc_immunity_ms: usize = 4000,
+        /// Movement speed bonus percentage while Action Sprinting in combat.
+        sprint_speed_bonus_pct: usize = 35,
+        /// Percentage of max class resource spent per second while Action Sprinting.
+        sprint_cost_pct_per_sec: usize = 11,
+
+        /// Focus/Rage cost per blocked hit in centi-units (`200` = 2 points).
+        focus_rage_block_hit_cost: usize = 200,
+        /// Focus/Rage cost for a Perfect Block in centi-units (`100` = 1 point).
+        focus_rage_perfect_block_cost: usize = 100,
+        /// Base Focus/Rage cost for a Roll Dodge in centi-units (`200` = 2 points).
+        focus_rage_dodge_cost: usize = 200,
+        /// Focus/Rage cost for a Bash interrupt in centi-units (`100` = 1 point).
+        focus_rage_bash_cost: usize = 100,
+        /// Focus/Rage cost for Break Free in centi-units (`300` = 3 points).
+        focus_rage_break_free_cost: usize = 300,
+        /// Focus/Rage cost per second while Action Sprinting in centi-units (`100` = 1 point/s).
+        focus_rage_sprint_cost_per_sec: usize = 100,
+
+        /// Maximum tap hold time in milliseconds for a Light Attack.
+        light_tap_threshold_ms: usize = 250,
+        /// Dedicated Light Attack cooldown in milliseconds (independent of GCD).
+        light_attack_cooldown_ms: usize = 900,
+        /// Minimum hold time in milliseconds for a Medium Attack release.
+        medium_attack_min_ms: usize = 400,
+        /// Full Heavy Attack charge duration for melee weapons, in milliseconds.
+        heavy_melee_charge_ms: usize = 1200,
+        /// Full Heavy Attack charge duration for ranged weapons, in milliseconds.
+        heavy_ranged_charge_ms: usize = 1400,
+        /// Percentage of primary SWTOR resource restored on a Fully Charged Heavy Attack.
+        heavy_resource_restore_pct: usize = 18,
+        /// Rage or Focus built on a Fully Charged Heavy Attack.
+        heavy_rage_focus_restore: usize = 3,
+        /// Heat vented on a Fully Charged Heavy Attack.
+        heavy_heat_vent: usize = 18,
+
+        /// Duration of the Off-Balance status in milliseconds.
+        off_balance_duration_ms: usize = 5000,
+        /// Immunity window in milliseconds after Off-Balance expires.
+        off_balance_immunity_ms: usize = 15000,
+        /// Bonus damage percentage when hitting an Off-Balance enemy with a Full Heavy Attack.
+        off_balance_heavy_bonus_pct: usize = 40,
+        /// Knockdown duration in milliseconds when exploiting Off-Balance with a Full Heavy Attack.
+        off_balance_knockdown_ms: usize = 2000,
+
+        /// Cooldown in milliseconds between Dual 5+1 bar swaps.
+        bar_swap_cooldown_ms: usize = 250,
+        /// Animation hitstop pause duration in milliseconds on impactful counters.
+        hitstop_ms: usize = 35,
+        /// Damped camera kick angle in degrees on impactful counters.
+        hitstop_camera_kick_deg: f32 = 1.5,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +412,14 @@ mod tests {
         complete::<Talk>();
         complete::<Music>();
         complete::<Movement>();
+        complete::<ActionMode>();
+    }
+
+    #[test]
+    fn action_mode_defaults_match_checked_in_file() {
+        let defaults = ActionMode::default();
+        let (checked_in_values, _) = checked_in::<ActionMode>();
+        assert_eq!(defaults, checked_in_values);
     }
 
     #[test]

@@ -82,6 +82,32 @@ pub enum Row {
     CharacterUpscale2x,
     /// Skin normal map strength multiplier (`Off`, `2x`, `4x`).
     SkinNormalStrength,
+    /// Action camera horizontal shoulder offset in metres (`0.0` to `1.0`).
+    ActionShoulderOffset,
+    /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
+    ActionVerticalOffset,
+    /// Which shoulder the Action camera sits over (`Right` or `Left`).
+    ActionShoulderSide,
+    /// Whether Action Sprint and Roll Dodge widen vertical FOV dynamically.
+    ActionDynamicFov,
+    /// Whether out-of-combat movement turns the character while standing still orbits.
+    ActionFreeOrbitOoc,
+    /// Ground-targeted ability placement in Action Mode (`Off`, `Automatic`, `On`).
+    QuickCastGround,
+    /// Whether double-tapping WASD performs Roll Dodge in Action Mode.
+    ActionDoubleTapDodge,
+    /// Whether holding Attack repeats Light Attacks instead of charging Heavy Attacks.
+    ActionHoldRepeatLight,
+    /// Action bar layout (`Full SWTOR Bars` or `ESO Dual 5+1 Bars`).
+    ActionBarStyle,
+    /// Action Mode center reticle opacity (`10%` to `100%`).
+    ActionReticleOpacity,
+    /// Whether Action Mode shows the contextual interact prompt near the reticle.
+    ActionInteractPrompt,
+    /// Whether the optional minimal ESO-style Action HUD overlay is shown.
+    ActionMinimalHud,
+    /// Whether the top-center compass bar is shown in Action Mode.
+    ActionTopCompass,
     /// A binding: the action on the keyboard, the action on the pad
     /// (bars are numbered differently on each), and its label.
     Bind(Action, Action, &'static str),
@@ -123,9 +149,26 @@ pub const ROWS: &[Row] = &[
     Row::ConversationSharpen,
     Row::CharacterUpscale2x,
     Row::SkinNormalStrength,
+    Row::ActionShoulderOffset,
+    Row::ActionVerticalOffset,
+    Row::ActionShoulderSide,
+    Row::ActionDynamicFov,
+    Row::ActionFreeOrbitOoc,
+    Row::QuickCastGround,
+    Row::ActionDoubleTapDodge,
+    Row::ActionHoldRepeatLight,
+    Row::ActionBarStyle,
+    Row::ActionReticleOpacity,
+    Row::ActionInteractPrompt,
+    Row::ActionMinimalHud,
+    Row::ActionTopCompass,
     Row::Bind(Action::Attack, Action::Attack, "Attack (hold)"),
     Row::Bind(Action::Block, Action::Block, "Block (hold)"),
     Row::Bind(Action::Dodge, Action::Dodge, "Dodge"),
+    Row::Bind(Action::Bash, Action::Bash, "Bash"),
+    Row::Bind(Action::BreakFree, Action::BreakFree, "Break free"),
+    Row::Bind(Action::SwapShoulder, Action::SwapShoulder, "Swap shoulder"),
+    Row::Bind(Action::BarSwap, Action::BarSwap, "Bar swap"),
     Row::Bind(Action::Rotation, Action::Rotation, "One-button rotation"),
     Row::Bind(slot(0, 0), slot(0, 0), "Ability 1"),
     Row::Bind(slot(0, 1), slot(0, 1), "Ability 2"),
@@ -579,6 +622,94 @@ pub const DEFAULT_SHADOW_DISTANCE: u32 = 140;
 /// The Ability Tree utility slot that keeps the game's default choice.
 pub const UTILITY_DEFAULT: u8 = 255;
 
+/// Ground-targeted ability placement mode in Action Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickCastGround {
+    /// Classic two-step: press to arm ground reticle, press again or click to cast.
+    #[default]
+    Off,
+    /// Hold to preview ground reticle at camera ray, release to cast.
+    Automatic,
+    /// Instant cast at the reticle's walkable ground intersection.
+    On,
+}
+
+impl QuickCastGround {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Automatic => "automatic",
+            Self::On => "on",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Automatic => "Automatic",
+            Self::On => "On",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" => Some(Self::Off),
+            "automatic" | "auto" | "1" => Some(Self::Automatic),
+            "on" | "2" | "true" => Some(Self::On),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Off, true) | (Self::On, false) => Self::Automatic,
+            (Self::Automatic, true) | (Self::Off, false) => Self::On,
+            (Self::On, true) | (Self::Automatic, false) => Self::Off,
+        }
+    }
+}
+
+/// Action bar layout preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActionBarStyle {
+    /// Classic full SWTOR quickbars.
+    #[default]
+    FullSwtor,
+    /// Elder Scrolls Online inspired Front/Back 5+1 swappable bars.
+    EsoDual5Plus1,
+}
+
+impl ActionBarStyle {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::FullSwtor => "full_swtor",
+            Self::EsoDual5Plus1 => "eso_dual_5_plus_1",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FullSwtor => "Full SWTOR Bars",
+            Self::EsoDual5Plus1 => "ESO Dual 5+1 Bars",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "full_swtor" | "swtor" | "full" => Some(Self::FullSwtor),
+            "eso_dual_5_plus_1" | "eso" | "dual" => Some(Self::EsoDual5Plus1),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::FullSwtor => Self::EsoDual5Plus1,
+            Self::EsoDual5Plus1 => Self::FullSwtor,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
@@ -622,6 +753,32 @@ pub struct Gameplay {
     /// Every wardrobe appearance can be used, collected or not (a testing
     /// option).
     pub unlock_all_appearances: bool,
+    /// Action camera horizontal shoulder offset in metres (`0.0` to `1.0`).
+    pub action_shoulder_offset: f32,
+    /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
+    pub action_vertical_offset: f32,
+    /// When true, the Action camera sits over the left shoulder instead of the right.
+    pub action_shoulder_left: bool,
+    /// When true, Action Sprint and Roll Dodge widen vertical FOV dynamically.
+    pub action_dynamic_fov: bool,
+    /// When true, out-of-combat movement turns the character while standing still orbits.
+    pub action_free_orbit_ooc: bool,
+    /// Ground-targeted ability placement mode in Action Mode.
+    pub quick_cast_ground: QuickCastGround,
+    /// When true, double-tapping WASD performs Roll Dodge in Action Mode.
+    pub action_double_tap_dodge: bool,
+    /// When true, holding Attack repeats Light Attacks instead of charging Heavy Attacks.
+    pub action_hold_repeat_light: bool,
+    /// Action bar layout preference.
+    pub action_bar_style: ActionBarStyle,
+    /// Action Mode center reticle opacity (`0.1` to `1.0`).
+    pub action_reticle_opacity: f32,
+    /// When true, Action Mode displays a contextual interact prompt near the reticle.
+    pub action_interact_prompt: bool,
+    /// When true, Action Mode displays the minimal ESO-style Action HUD overlay.
+    pub action_minimal_hud: bool,
+    /// When true, Action Mode displays the top-center compass bar.
+    pub action_top_compass: bool,
     /// The Graphics page's renderer settings.
     pub graphics: Graphics,
 }
@@ -647,6 +804,19 @@ impl Default for Gameplay {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
+            action_shoulder_offset: 0.55,
+            action_vertical_offset: 0.15,
+            action_shoulder_left: false,
+            action_dynamic_fov: true,
+            action_free_orbit_ooc: false,
+            quick_cast_ground: QuickCastGround::Off,
+            action_double_tap_dodge: false,
+            action_hold_repeat_light: false,
+            action_bar_style: ActionBarStyle::FullSwtor,
+            action_reticle_opacity: 0.9,
+            action_interact_prompt: true,
+            action_minimal_hud: false,
+            action_top_compass: true,
             graphics: Graphics::default(),
         }
     }
@@ -821,7 +991,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -840,7 +1010,20 @@ impl Gameplay {
             u8::from(self.god_mode),
             u8::from(self.autoplay),
             u8::from(self.random_flurry),
-            u8::from(self.unlock_all_appearances)
+            u8::from(self.unlock_all_appearances),
+            self.action_shoulder_offset.clamp(0.0, 1.0),
+            self.action_vertical_offset.clamp(-0.5, 0.5),
+            u8::from(self.action_shoulder_left),
+            u8::from(self.action_dynamic_fov),
+            u8::from(self.action_free_orbit_ooc),
+            self.quick_cast_ground.key(),
+            u8::from(self.action_double_tap_dodge),
+            u8::from(self.action_hold_repeat_light),
+            self.action_bar_style.key(),
+            self.action_reticle_opacity.clamp(0.1, 1.0),
+            u8::from(self.action_interact_prompt),
+            u8::from(self.action_minimal_hud),
+            u8::from(self.action_top_compass),
         ) + &self.graphics.to_text()
     }
 
@@ -934,6 +1117,61 @@ impl Gameplay {
                     out.unlock_all_appearances = value == "1" || value == "true";
                 }
                 "random_flurry" => out.random_flurry = value == "1" || value == "true",
+                "action_shoulder_offset" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.action_shoulder_offset = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                    }
+                }
+                "action_vertical_offset" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.action_vertical_offset = (v.clamp(-0.5, 0.5) * 100.0).round() / 100.0;
+                    }
+                }
+                "action_shoulder_left" => {
+                    out.action_shoulder_left = value == "1" || value == "true";
+                }
+                "action_dynamic_fov" => {
+                    out.action_dynamic_fov = value == "1" || value == "true";
+                }
+                "action_free_orbit_ooc" => {
+                    out.action_free_orbit_ooc = value == "1" || value == "true";
+                }
+                "quick_cast_ground" => {
+                    if let Some(q) = QuickCastGround::from_key(value) {
+                        out.quick_cast_ground = q;
+                    }
+                }
+                "action_double_tap_dodge" => {
+                    out.action_double_tap_dodge = value == "1" || value == "true";
+                }
+                "action_hold_repeat_light" => {
+                    out.action_hold_repeat_light = value == "1" || value == "true";
+                }
+                "action_bar_style" => {
+                    if let Some(s) = ActionBarStyle::from_key(value) {
+                        out.action_bar_style = s;
+                    }
+                }
+                "action_reticle_opacity" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.action_reticle_opacity = (v.clamp(0.1, 1.0) * 100.0).round() / 100.0;
+                    }
+                }
+                "action_interact_prompt" => {
+                    out.action_interact_prompt = value == "1" || value == "true";
+                }
+                "action_minimal_hud" => {
+                    out.action_minimal_hud = value == "1" || value == "true";
+                }
+                "action_top_compass" => {
+                    out.action_top_compass = value == "1" || value == "true";
+                }
                 _ => {}
             }
         }
@@ -1469,6 +1707,133 @@ impl Menu {
                             self.subtitle.skin_normal_strength_name()
                         );
                     }
+                    Row::ActionShoulderOffset => {
+                        step(&mut self.gameplay.action_shoulder_offset, 0.05 * sign, 0.0, 1.0);
+                        self.note = format!(
+                            "Action shoulder offset: {:.2} m.",
+                            self.gameplay.action_shoulder_offset
+                        );
+                    }
+                    Row::ActionVerticalOffset => {
+                        step(&mut self.gameplay.action_vertical_offset, 0.05 * sign, -0.5, 0.5);
+                        self.note = format!(
+                            "Action vertical offset: {:.2} m.",
+                            self.gameplay.action_vertical_offset
+                        );
+                    }
+                    Row::ActionShoulderSide => {
+                        self.gameplay.action_shoulder_left = !self.gameplay.action_shoulder_left;
+                        self.note = format!(
+                            "Action camera shoulder: {}.",
+                            if self.gameplay.action_shoulder_left {
+                                "Left"
+                            } else {
+                                "Right"
+                            }
+                        );
+                    }
+                    Row::ActionDynamicFov => {
+                        self.gameplay.action_dynamic_fov = !self.gameplay.action_dynamic_fov;
+                        self.note = format!(
+                            "Action dynamic FOV: {}.",
+                            if self.gameplay.action_dynamic_fov {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::ActionFreeOrbitOoc => {
+                        self.gameplay.action_free_orbit_ooc = !self.gameplay.action_free_orbit_ooc;
+                        self.note = format!(
+                            "Action out-of-combat free orbit: {}.",
+                            if self.gameplay.action_free_orbit_ooc {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::QuickCastGround => {
+                        self.gameplay.quick_cast_ground =
+                            self.gameplay.quick_cast_ground.cycle(sign > 0.0);
+                        self.note = format!(
+                            "Quick cast ground abilities: {}.",
+                            self.gameplay.quick_cast_ground.name()
+                        );
+                    }
+                    Row::ActionDoubleTapDodge => {
+                        self.gameplay.action_double_tap_dodge =
+                            !self.gameplay.action_double_tap_dodge;
+                        self.note = format!(
+                            "Double-tap to dodge: {}.",
+                            if self.gameplay.action_double_tap_dodge {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::ActionHoldRepeatLight => {
+                        self.gameplay.action_hold_repeat_light =
+                            !self.gameplay.action_hold_repeat_light;
+                        self.note = format!(
+                            "Hold to repeat light attack: {}.",
+                            if self.gameplay.action_hold_repeat_light {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::ActionBarStyle => {
+                        self.gameplay.action_bar_style = self.gameplay.action_bar_style.toggle();
+                        self.note = format!(
+                            "Action bar style: {}.",
+                            self.gameplay.action_bar_style.name()
+                        );
+                    }
+                    Row::ActionReticleOpacity => {
+                        step(&mut self.gameplay.action_reticle_opacity, 0.1 * sign, 0.1, 1.0);
+                        self.note = format!(
+                            "Reticle opacity: {:.0}%.",
+                            self.gameplay.action_reticle_opacity * 100.0
+                        );
+                    }
+                    Row::ActionInteractPrompt => {
+                        self.gameplay.action_interact_prompt =
+                            !self.gameplay.action_interact_prompt;
+                        self.note = format!(
+                            "Contextual interact prompt: {}.",
+                            if self.gameplay.action_interact_prompt {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::ActionMinimalHud => {
+                        self.gameplay.action_minimal_hud = !self.gameplay.action_minimal_hud;
+                        self.note = format!(
+                            "Minimal Action HUD: {}.",
+                            if self.gameplay.action_minimal_hud {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
+                    Row::ActionTopCompass => {
+                        self.gameplay.action_top_compass = !self.gameplay.action_top_compass;
+                        self.note = format!(
+                            "Top compass bar: {}.",
+                            if self.gameplay.action_top_compass {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
                     _ => return Outcome::Stay,
                 }
                 self.dirty = true;
@@ -1498,7 +1863,17 @@ impl Menu {
                 | Row::Autoplay
                 | Row::ConversationSharpen
                 | Row::CharacterUpscale2x
-                | Row::SkinNormalStrength => {
+                | Row::SkinNormalStrength
+                | Row::ActionShoulderSide
+                | Row::ActionDynamicFov
+                | Row::ActionFreeOrbitOoc
+                | Row::QuickCastGround
+                | Row::ActionDoubleTapDodge
+                | Row::ActionHoldRepeatLight
+                | Row::ActionBarStyle
+                | Row::ActionInteractPrompt
+                | Row::ActionMinimalHud
+                | Row::ActionTopCompass => {
                     return self.nav(Nav::Right, profiles);
                 }
                 Row::PlayerModel if !self.players.is_empty() => {
@@ -1691,6 +2066,63 @@ impl Menu {
             Row::SkinNormalStrength => (
                 "Skin normal strength".into(),
                 self.subtitle.skin_normal_strength_name().into(),
+            ),
+            Row::ActionShoulderOffset => (
+                "Action shoulder offset".into(),
+                format!("{:.2} m", self.gameplay.action_shoulder_offset),
+            ),
+            Row::ActionVerticalOffset => (
+                "Action vertical offset".into(),
+                format!("{:.2} m", self.gameplay.action_vertical_offset),
+            ),
+            Row::ActionShoulderSide => (
+                "Action shoulder side".into(),
+                if self.gameplay.action_shoulder_left {
+                    "Left"
+                } else {
+                    "Right"
+                }
+                .into(),
+            ),
+            Row::ActionDynamicFov => (
+                "Action dynamic FOV".into(),
+                on_off(self.gameplay.action_dynamic_fov).into(),
+            ),
+            Row::ActionFreeOrbitOoc => (
+                "Action OOC free orbit".into(),
+                on_off(self.gameplay.action_free_orbit_ooc).into(),
+            ),
+            Row::QuickCastGround => (
+                "Quick cast ground".into(),
+                self.gameplay.quick_cast_ground.name().into(),
+            ),
+            Row::ActionDoubleTapDodge => (
+                "Double-tap to dodge".into(),
+                on_off(self.gameplay.action_double_tap_dodge).into(),
+            ),
+            Row::ActionHoldRepeatLight => (
+                "Hold to repeat light".into(),
+                on_off(self.gameplay.action_hold_repeat_light).into(),
+            ),
+            Row::ActionBarStyle => (
+                "Action bar style".into(),
+                self.gameplay.action_bar_style.name().into(),
+            ),
+            Row::ActionReticleOpacity => (
+                "Reticle opacity".into(),
+                format!("{:.0}%", self.gameplay.action_reticle_opacity * 100.0),
+            ),
+            Row::ActionInteractPrompt => (
+                "Interact prompt".into(),
+                on_off(self.gameplay.action_interact_prompt).into(),
+            ),
+            Row::ActionMinimalHud => (
+                "Minimal Action HUD".into(),
+                on_off(self.gameplay.action_minimal_hud).into(),
+            ),
+            Row::ActionTopCompass => (
+                "Top compass bar".into(),
+                on_off(self.gameplay.action_top_compass).into(),
             ),
             Row::HudLayout => ("HUD layout".into(), self.hud_layout_name().into()),
             Row::HudScale => (
@@ -1988,18 +2420,15 @@ mod tests {
         assert_eq!(m.awaiting, Some(block));
         assert!(m.capture(Source::Key("KeyE".into()), Modifiers::default(), &mut p));
         assert_eq!(bound(&p[KEYBOARD], Action::Block), "E");
-        // A pad button with the left trigger held binds the chord.
+        // A pad button replaces what it was bound to.
         m.nav(Nav::Select, &mut p);
         m.capture(
             Source::Pad(PadButton::North),
-            Modifiers {
-                lt: true,
-                rt: false,
-            },
+            Modifiers::default(),
             &mut p,
         );
-        assert_eq!(bound(&p[PAD], Action::Block), "LT+Y");
-        // That chord was ability 8's (LT+Y): it is now unbound, and the note says so.
+        assert_eq!(bound(&p[PAD], Action::Block), "Y");
+        // Y was ability 2 (slot 0 1): it is now unbound, and the note says so.
         assert!(m.note.contains("unbound"));
     }
 
@@ -2017,10 +2446,11 @@ mod tests {
         assert_eq!(m.nav(Nav::Back, &mut p), Outcome::Closed);
     }
 
-    /// Ability 5 is bar 0 slot 4 on the keyboard but bar 1 slot 0 on the pad.
+    /// Ability 5 is bar 0 slot 4 on the keyboard but bar 1 slot 0 on the classic pad.
     #[test]
     fn rows_know_each_devices_action() {
-        let mut p = profiles();
+        let (k, pad) = defaults(false);
+        let mut p = vec![k, pad];
         let cursor = bind_row(Action::Slot { bar: 0, slot: 4 });
         let mut m = Menu {
             open: true,
@@ -2269,5 +2699,50 @@ mod tests {
         assert_eq!(m.nav(Nav::Left, &mut p), Outcome::ShadowQualityChanged);
         assert_eq!(m.gameplay.shadow_quality, 1);
         assert_eq!(m.gameplay.shadow_quality_name(), "Medium");
+    }
+
+    #[test]
+    fn action_mode_preferences_round_trip_and_cycle_in_menu() {
+        let g = Gameplay {
+            action_shoulder_offset: 0.75,
+            action_vertical_offset: -0.1,
+            action_shoulder_left: true,
+            action_dynamic_fov: false,
+            action_free_orbit_ooc: true,
+            quick_cast_ground: QuickCastGround::Automatic,
+            action_double_tap_dodge: true,
+            action_hold_repeat_light: true,
+            action_bar_style: ActionBarStyle::EsoDual5Plus1,
+            action_reticle_opacity: 0.6,
+            action_interact_prompt: false,
+            action_minimal_hud: true,
+            action_top_compass: false,
+            ..Gameplay::default()
+        };
+        assert_eq!(Gameplay::from_text(&g.to_text()), g);
+
+        let mut p = profiles();
+        let qc_idx = ROWS
+            .iter()
+            .position(|r| *r == Row::QuickCastGround)
+            .unwrap();
+        let mut m = Menu {
+            open: true,
+            cursor: qc_idx,
+            ..Default::default()
+        };
+        assert_eq!(m.gameplay.quick_cast_ground, QuickCastGround::Off);
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.gameplay.quick_cast_ground, QuickCastGround::Automatic);
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.gameplay.quick_cast_ground, QuickCastGround::On);
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.gameplay.quick_cast_ground, QuickCastGround::Off);
+
+        let bar_idx = ROWS.iter().position(|r| *r == Row::ActionBarStyle).unwrap();
+        m.cursor = bar_idx;
+        assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::FullSwtor);
+        m.nav(Nav::Select, &mut p);
+        assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::EsoDual5Plus1);
     }
 }
