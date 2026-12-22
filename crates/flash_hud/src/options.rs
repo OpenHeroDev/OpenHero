@@ -1,7 +1,117 @@
 //! OpenHero options mirrored into SWTOR's Preferences window and GUI profile XML helpers.
 
+use std::sync::{Arc, OnceLock, RwLock};
+
 use crate::Value;
 use crate::game::{self, GameData};
+
+/// Control kind and value bounds for a custom [`PreferencesWindow`] option.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionControlKind {
+    Bool {
+        default_val: bool,
+        current_val: bool,
+    },
+    Float {
+        default_val: f64,
+        current_val: f64,
+        min_val: f64,
+        max_val: f64,
+        step: f64,
+    },
+    Enum {
+        default_val: String,
+        current_val: String,
+        items: Vec<String>,
+    },
+}
+
+/// One option entry on a custom [`PreferencesWindow`] page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomOptionDef {
+    pub id: String,
+    pub name: String,
+    pub tip: String,
+    pub kind: OptionControlKind,
+}
+
+/// One custom page appended to `option_description_data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomOptionPage {
+    pub tab: String,
+    pub page: String,
+    pub options: Vec<CustomOptionDef>,
+}
+
+/// Provider of custom [`PreferencesWindow`] pages and option change callbacks.
+pub trait OptionPageProvider: Send + Sync {
+    /// Option ID prefix owned by this provider (e.g. `"mymod_"`).
+    fn id_prefix(&self) -> &str;
+
+    /// Custom pages to append to `getsOptionDescriptionData`.
+    fn pages(&self) -> Vec<CustomOptionPage>;
+
+    /// Handle `cmdSetOptionValue` (`pre_change == false`) or
+    /// `cmdOptionPreChangeCallback` (`pre_change == true`) for an option ID
+    /// matching [`Self::id_prefix`]. Return `true` if handled.
+    fn on_option_change(&self, pre_change: bool, id: &str, value: &Value) -> bool;
+}
+
+/// Registry of [`OptionPageProvider`]s for custom preference pages.
+#[derive(Default)]
+pub struct OptionPageRegistry {
+    providers: Vec<Arc<dyn OptionPageProvider>>,
+}
+
+impl OptionPageRegistry {
+    pub fn global() -> &'static RwLock<Self> {
+        static REGISTRY: OnceLock<RwLock<OptionPageRegistry>> = OnceLock::new();
+        REGISTRY.get_or_init(|| RwLock::new(OptionPageRegistry::default()))
+    }
+
+    pub fn register(&mut self, provider: Arc<dyn OptionPageProvider>) {
+        self.providers.push(provider);
+    }
+
+    pub fn providers(&self) -> &[Arc<dyn OptionPageProvider>] {
+        &self.providers
+    }
+
+    pub fn route_command(&self, command: &str, args: &[Value]) -> bool {
+        let pre_change = match command {
+            "cmdSetOptionValue" => false,
+            "cmdOptionPreChangeCallback" => true,
+            _ => return false,
+        };
+        let Some(Value::String(id)) = args.first() else {
+            return false;
+        };
+        let value = args.get(1).unwrap_or(&Value::Null);
+        for provider in &self.providers {
+            if id.starts_with(provider.id_prefix())
+                && provider.on_option_change(pre_change, id, value)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Register a custom [`OptionPageProvider`] in the global registry.
+pub fn register_option_page_provider(provider: Arc<dyn OptionPageProvider>) {
+    if let Ok(mut reg) = OptionPageRegistry::global().write() {
+        reg.register(provider);
+    }
+}
+
+/// Route `cmdSetOptionValue` / `cmdOptionPreChangeCallback` to a matching
+/// [`OptionPageProvider`] by option ID prefix. Returns `true` if handled.
+pub fn route_option_command(command: &str, args: &[Value]) -> bool {
+    OptionPageRegistry::global()
+        .read()
+        .is_ok_and(|reg| reg.route_command(command, args))
+}
 
 /// Live OpenHero option values mirrored into SWTOR's `PreferencesWindow`
 /// `OpenHero` tab.
@@ -42,6 +152,15 @@ pub struct OpenHeroOptions {
     pub cnv_sharpen: bool,
     pub char_upscale: bool,
     pub skin_normal_strength: String,
+    pub nameplate_show_self: bool,
+    pub nameplate_show_friendly_npcs: bool,
+    pub nameplate_show_enemy_npcs: bool,
+    pub nameplate_show_companion: bool,
+    pub nameplate_always_show: bool,
+    pub nameplate_scale_with_distance: bool,
+    pub nameplate_friendly_health_bar: bool,
+    pub nameplate_enemy_health_bar: bool,
+    pub nameplate_health_only_damaged: bool,
 }
 
 impl Default for OpenHeroOptions {
@@ -78,6 +197,15 @@ impl Default for OpenHeroOptions {
             cnv_sharpen: false,
             char_upscale: false,
             skin_normal_strength: "Off".to_string(),
+            nameplate_show_self: false,
+            nameplate_show_friendly_npcs: true,
+            nameplate_show_enemy_npcs: true,
+            nameplate_show_companion: true,
+            nameplate_always_show: true,
+            nameplate_scale_with_distance: true,
+            nameplate_friendly_health_bar: false,
+            nameplate_enemy_health_bar: true,
+            nameplate_health_only_damaged: false,
         }
     }
 }
@@ -782,6 +910,16 @@ pub(crate) fn option_description_data_with_root(
         false,
         false,
     );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "OpenHero_Testing_GrantStarterCompanion",
+        "Grant Starter Companion",
+        "Unlock and summon the starter companion for your current class story.",
+        false,
+        false,
+    );
 
     // Graphics page
     for record in graphics_records(opts) {
@@ -920,6 +1058,98 @@ pub(crate) fn option_description_data_with_root(
         &["Off", "2x", "4x"],
     );
 
+    // Nameplates page (matches retail SWTOR nameplate visibility options)
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_self",
+        "Nameplate on Self",
+        "Display your own nameplate above your character.",
+        false,
+        opts.nameplate_show_self,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_friendly_npcs",
+        "Friendly NPC Nameplates",
+        "Display nameplates above friendly non-player characters.",
+        true,
+        opts.nameplate_show_friendly_npcs,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_enemy_npcs",
+        "Enemy NPC Nameplates",
+        "Display nameplates above hostile and neutral enemy characters.",
+        true,
+        opts.nameplate_show_enemy_npcs,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_companion",
+        "Companion Nameplate",
+        "Display the nameplate above your active companion.",
+        true,
+        opts.nameplate_show_companion,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_always_show",
+        "Always Show Nameplates",
+        "When off, nameplates show only for your current target, damaged units, or units in combat.",
+        true,
+        opts.nameplate_always_show,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_scale_distance",
+        "Scale Nameplates with Distance",
+        "Scale nameplate size based on distance from the camera.",
+        true,
+        opts.nameplate_scale_with_distance,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_friendly_health",
+        "Health Bar on Friendly NPCs",
+        "Show health bars on friendly NPC, companion, and self nameplates.",
+        false,
+        opts.nameplate_friendly_health_bar,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_enemy_health",
+        "Health Bar on Enemy NPCs",
+        "Show health bars on enemy NPC nameplates.",
+        true,
+        opts.nameplate_enemy_health_bar,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_health_only_damaged",
+        "Health Bar Only When Damaged",
+        "Hide nameplate health bars while a unit is at full health.",
+        false,
+        opts.nameplate_health_only_damaged,
+    );
+
     // Menubar page (docked Bevy drag-and-drop panel covers this area)
     push_bool(
         &mut out,
@@ -931,6 +1161,70 @@ pub(crate) fn option_description_data_with_root(
         false,
         false,
     );
+
+    if let Ok(reg) = OptionPageRegistry::global().read() {
+        for provider in reg.providers() {
+            for page in provider.pages() {
+                for opt in &page.options {
+                    let kind = match &opt.kind {
+                        OptionControlKind::Bool { .. } => 1.0,
+                        OptionControlKind::Float { .. } => 2.0,
+                        OptionControlKind::Enum { .. } => 4.0,
+                    };
+                    count += 1;
+                    out.push(Value::Number(kind));
+                    out.push(Value::String(opt.id.clone()));
+                    out.push(Value::String(opt.name.clone()));
+                    out.push(Value::String(page.page.clone()));
+                    out.push(Value::String(page.tab.clone()));
+                    out.push(Value::String(opt.tip.clone()));
+                    out.push(Value::String(opt.name.clone()));
+                    out.push(Value::Null);
+                    out.push(Value::Null);
+                    out.push(Value::Bool(true));
+                    out.push(Value::Bool(true));
+                    out.push(Value::Number(0.0));
+                    match &opt.kind {
+                        OptionControlKind::Bool {
+                            default_val,
+                            current_val,
+                        } => {
+                            out.push(Value::Bool(*default_val));
+                            out.push(Value::Bool(*current_val));
+                            out.push(Value::Bool(*current_val));
+                        }
+                        OptionControlKind::Float {
+                            default_val,
+                            current_val,
+                            min_val,
+                            max_val,
+                            step,
+                        } => {
+                            out.push(Value::Number(*default_val));
+                            out.push(Value::Number(*current_val));
+                            out.push(Value::Number(*current_val));
+                            out.push(Value::Number(*min_val));
+                            out.push(Value::Number(*max_val));
+                            out.push(Value::Number(*step));
+                        }
+                        OptionControlKind::Enum {
+                            default_val,
+                            current_val,
+                            items,
+                        } => {
+                            out.push(Value::String(default_val.clone()));
+                            out.push(Value::String(current_val.clone()));
+                            out.push(Value::String(current_val.clone()));
+                            out.push(Value::Number(items.len() as f64));
+                            for item in items {
+                                out.push(Value::String(item.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     out[0] = Value::Number(count as f64);
     Value::List(out)

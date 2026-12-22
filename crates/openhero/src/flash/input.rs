@@ -271,6 +271,15 @@ pub(super) fn pointer(
         &mut inventory,
         &mut cmd_ctx,
     );
+    if o.world_drop_due.is_some_and(|t| std::time::Instant::now() >= t) {
+        o.world_drop_due = None;
+        // Still carrying: nobody answered the drop.
+        if let Some((src, src_target)) = o.drag_source.take() {
+            super::destroy::request(src_target, src, &inventory);
+            o.thread.invoke("setDragger", vec![Value::Null]);
+            o.thread.invoke("onGameClick", vec![]);
+        }
+    }
     if o.synthetic_mouse_until
         .is_some_and(|t| std::time::Instant::now() < t)
     {
@@ -294,18 +303,22 @@ pub(super) fn pointer(
         return;
     };
     let dock = o.thread.prefs_dock();
-    let in_menubar_dock = dock.open
+    let modal_open = o.modal_open();
+    let in_menubar_dock = !modal_open
+        && dock.open
         && dock.menubar_page_active
         && dock.rect.is_some_and(|[x0, y0, x1, y1]| {
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_issue_dock = dock.open
+    let in_issue_dock = !modal_open
+        && dock.open
         && dock.testing_page_active
         && dock.rect.is_some_and(|rect| {
             let [x0, y0, x1, y1] = menubar_ui::issue_button_rect(rect, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_bevy_char_sheet = o.bevy_char_sheet_enabled
+    let in_bevy_char_sheet = !modal_open
+        && o.bevy_char_sheet_enabled
         && dock.char_sheet_open
         && dock.char_sheet_rect.is_some_and(|rect| {
             let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
@@ -324,13 +337,20 @@ pub(super) fn pointer(
     let in_dock =
         in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_wardrobe || in_save_menu;
     if in_dock && !o.held {
+        if !mouse.pressed(MouseButton::Left)
+            && !mouse.pressed(MouseButton::Right)
+            && !mouse.pressed(MouseButton::Middle)
+        {
+            o.held = false;
+        }
         if o.cursor.take().is_some() {
             o.thread.mouse(flash_hud::Mouse::Leave);
         }
         game.hud_pointer = true;
         return;
     }
-    if o.cursor != Some((x, y)) {
+    let cursor_moved = o.cursor != Some((x, y));
+    if cursor_moved {
         o.thread.mouse(flash_hud::Mouse::Move { x, y });
         o.cursor = Some((x, y));
     }
@@ -350,16 +370,35 @@ pub(super) fn pointer(
                     .is_some_and(|&a| a >= SOLID_ALPHA)
         })
     };
-    let mut over = solid || o.held;
-    // A press is decided by the movie's own pick, asked at the moment of the
-    // press. The cached answer is one frame old, and that frame is the one a
-    // window opened on, so a click just after an open used to fall through
-    // to the world.
     let pressing = mouse.just_pressed(MouseButton::Left)
         || mouse.just_pressed(MouseButton::Right)
         || mouse.just_pressed(MouseButton::Middle);
+    // If a mouse button is already held from a 3D world camera drag (!o.held),
+    // the world keeps ownership of the pointer until the button is released.
+    let world_drag = !o.held
+        && !pressing
+        && (mouse.pressed(MouseButton::Left)
+            || mouse.pressed(MouseButton::Right)
+            || mouse.pressed(MouseButton::Middle));
+    let mut over = if world_drag { false } else { solid || o.held };
+    // A press is decided by the lock-free Z-ordered hit-test rect list
+    // published after each frame, falling back to `hits_stage()` when a
+    // newly opened panel may not have published its bounds yet or when the
+    // cached `cursor_over()` may be stale from the previous cursor position.
     if pressing && !o.held {
-        over = o.thread.hits_stage();
+        let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
+        let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
+        if o.thread.hit_test_rects(lx, ly) {
+            over = true;
+        } else if o.panel_sync_due.is_some() || (using_shared_gpu && solid && cursor_moved) {
+            over = o.thread.hits_stage();
+        }
+    } else if wheel.delta.y != 0.0 && !o.held && !world_drag && using_shared_gpu && solid && cursor_moved {
+        let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
+        let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
+        if !o.thread.hit_test_rects(lx, ly) {
+            over = o.thread.hits_stage();
+        }
     }
     // A click in the world while the HUD listens for them: SWTOR's
     // `onGameClick` (an icon carried by the dragger is let go on nothing).
@@ -394,15 +433,6 @@ pub(super) fn pointer(
             }
         }
     }
-    if o.world_drop_due.is_some_and(|t| std::time::Instant::now() >= t) {
-        o.world_drop_due = None;
-        // Still carrying: nobody answered the drop.
-        if let Some((src, src_target)) = o.drag_source.take() {
-            super::destroy::request(src_target, src, &inventory);
-            o.thread.invoke("setDragger", vec![Value::Null]);
-            o.thread.invoke("onGameClick", vec![]);
-        }
-    }
     if over && mouse.just_pressed(MouseButton::Middle) {
         o.thread.mouse(flash_hud::Mouse::MiddleDown { x, y });
         o.held = true;
@@ -435,7 +465,8 @@ pub(super) fn window_open(
     rewards: Option<Res<super::mission_reward::PendingRewards>>,
 ) {
     let o = &*overlay;
-    let open = o.game_options_open
+    let open = o.windows.any_frees_cursor()
+        || o.game_options_open
         || o.char_sheet_open
         || o.inventory_open
         || o.mission_log_open
@@ -480,7 +511,7 @@ pub(super) fn escape(
     }
     let o = &mut *overlay;
     let g = &mut *game;
-    let mut closed = false;
+    let mut closed = o.windows.close_all_on_escape(&o.thread);
     let mut shut = |open: &mut bool, invoke: &str| {
         if std::mem::take(open) {
             o.thread.invoke(invoke, vec![Value::Bool(false)]);
@@ -594,7 +625,7 @@ pub(super) fn forward_keyboard(
                 _ => {}
             }
         }
-        if pressed {
+        if pressed && overlay.typing() {
             match ev.key_code {
                 KeyCode::Backspace => {
                     overlay.thread.key(flash_hud::KeyInput::Control(
@@ -636,24 +667,14 @@ pub(super) fn forward_keyboard(
                 }
             }
         }
-        let desc = match ev.key_code {
-            KeyCode::Enter | KeyCode::NumpadEnter => Some(flash_hud::KeyDescriptor {
-                physical_key: flash_hud::PhysicalKey::Enter,
-                logical_key: flash_hud::LogicalKey::Named(flash_hud::NamedKey::Enter),
-                key_location: flash_hud::KeyLocation::Standard,
-            }),
-            KeyCode::Escape => Some(flash_hud::KeyDescriptor {
-                physical_key: flash_hud::PhysicalKey::Escape,
-                logical_key: flash_hud::LogicalKey::Named(flash_hud::NamedKey::Escape),
-                key_location: flash_hud::KeyLocation::Standard,
-            }),
-            KeyCode::Tab => Some(flash_hud::KeyDescriptor {
-                physical_key: flash_hud::PhysicalKey::Tab,
-                logical_key: flash_hud::LogicalKey::Named(flash_hud::NamedKey::Tab),
-                key_location: flash_hud::KeyLocation::Standard,
-            }),
-            _ => None,
-        };
+        let focus_active = overlay.typing() || game.flash_prefs_open;
+        let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
+            focus_active
+                || matches!(
+                    ev.key_code,
+                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Tab
+                )
+        });
         if let Some(d) = desc {
             overlay.thread.key(if pressed {
                 flash_hud::KeyInput::Down(d)
@@ -662,4 +683,137 @@ pub(super) fn forward_keyboard(
             });
         }
     }
+}
+
+/// Map a Bevy `KeyCode` to a Ruffle `KeyDescriptor`.
+fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
+    use flash_hud::{KeyDescriptor, KeyLocation, LogicalKey, NamedKey, PhysicalKey};
+
+    let kd = |physical_key, logical_key, key_location| KeyDescriptor {
+        physical_key,
+        logical_key,
+        key_location,
+    };
+    let named = |physical_key, name, key_location| {
+        kd(physical_key, LogicalKey::Named(name), key_location)
+    };
+    let ch = |physical_key, c, key_location| {
+        kd(physical_key, LogicalKey::Character(c), key_location)
+    };
+
+    Some(match key {
+        KeyCode::Enter => named(PhysicalKey::Enter, NamedKey::Enter, KeyLocation::Standard),
+        KeyCode::NumpadEnter => named(PhysicalKey::NumpadEnter, NamedKey::Enter, KeyLocation::Numpad),
+        KeyCode::Escape => named(PhysicalKey::Escape, NamedKey::Escape, KeyLocation::Standard),
+        KeyCode::Tab => named(PhysicalKey::Tab, NamedKey::Tab, KeyLocation::Standard),
+        KeyCode::Backspace => named(PhysicalKey::Backspace, NamedKey::Backspace, KeyLocation::Standard),
+        KeyCode::Delete => named(PhysicalKey::Delete, NamedKey::Delete, KeyLocation::Standard),
+        KeyCode::Insert => named(PhysicalKey::Insert, NamedKey::Insert, KeyLocation::Standard),
+        KeyCode::Home => named(PhysicalKey::Home, NamedKey::Home, KeyLocation::Standard),
+        KeyCode::End => named(PhysicalKey::End, NamedKey::End, KeyLocation::Standard),
+        KeyCode::PageUp => named(PhysicalKey::PageUp, NamedKey::PageUp, KeyLocation::Standard),
+        KeyCode::PageDown => named(PhysicalKey::PageDown, NamedKey::PageDown, KeyLocation::Standard),
+        KeyCode::ArrowUp => named(PhysicalKey::ArrowUp, NamedKey::ArrowUp, KeyLocation::Standard),
+        KeyCode::ArrowDown => named(PhysicalKey::ArrowDown, NamedKey::ArrowDown, KeyLocation::Standard),
+        KeyCode::ArrowLeft => named(PhysicalKey::ArrowLeft, NamedKey::ArrowLeft, KeyLocation::Standard),
+        KeyCode::ArrowRight => named(PhysicalKey::ArrowRight, NamedKey::ArrowRight, KeyLocation::Standard),
+        KeyCode::Space => ch(PhysicalKey::Space, ' ', KeyLocation::Standard),
+
+        KeyCode::ShiftLeft => named(PhysicalKey::ShiftLeft, NamedKey::Shift, KeyLocation::Left),
+        KeyCode::ShiftRight => named(PhysicalKey::ShiftRight, NamedKey::Shift, KeyLocation::Right),
+        KeyCode::ControlLeft => named(PhysicalKey::ControlLeft, NamedKey::Control, KeyLocation::Left),
+        KeyCode::ControlRight => named(PhysicalKey::ControlRight, NamedKey::Control, KeyLocation::Right),
+        KeyCode::AltLeft => named(PhysicalKey::AltLeft, NamedKey::Alt, KeyLocation::Left),
+        KeyCode::AltRight => named(PhysicalKey::AltRight, NamedKey::Alt, KeyLocation::Right),
+        KeyCode::SuperLeft => named(PhysicalKey::SuperLeft, NamedKey::Super, KeyLocation::Left),
+        KeyCode::SuperRight => named(PhysicalKey::SuperRight, NamedKey::Super, KeyLocation::Right),
+        KeyCode::CapsLock => named(PhysicalKey::CapsLock, NamedKey::CapsLock, KeyLocation::Standard),
+        KeyCode::NumLock => named(PhysicalKey::NumLock, NamedKey::NumLock, KeyLocation::Numpad),
+        KeyCode::ScrollLock => named(PhysicalKey::ScrollLock, NamedKey::ScrollLock, KeyLocation::Standard),
+        KeyCode::PrintScreen => named(PhysicalKey::PrintScreen, NamedKey::PrintScreen, KeyLocation::Standard),
+        KeyCode::Pause => named(PhysicalKey::Pause, NamedKey::Pause, KeyLocation::Standard),
+        KeyCode::ContextMenu => named(PhysicalKey::ContextMenu, NamedKey::ContextMenu, KeyLocation::Standard),
+
+        KeyCode::F1 => named(PhysicalKey::F1, NamedKey::F1, KeyLocation::Standard),
+        KeyCode::F2 => named(PhysicalKey::F2, NamedKey::F2, KeyLocation::Standard),
+        KeyCode::F3 => named(PhysicalKey::F3, NamedKey::F3, KeyLocation::Standard),
+        KeyCode::F4 => named(PhysicalKey::F4, NamedKey::F4, KeyLocation::Standard),
+        KeyCode::F5 => named(PhysicalKey::F5, NamedKey::F5, KeyLocation::Standard),
+        KeyCode::F6 => named(PhysicalKey::F6, NamedKey::F6, KeyLocation::Standard),
+        KeyCode::F7 => named(PhysicalKey::F7, NamedKey::F7, KeyLocation::Standard),
+        KeyCode::F8 => named(PhysicalKey::F8, NamedKey::F8, KeyLocation::Standard),
+        KeyCode::F9 => named(PhysicalKey::F9, NamedKey::F9, KeyLocation::Standard),
+        KeyCode::F10 => named(PhysicalKey::F10, NamedKey::F10, KeyLocation::Standard),
+        KeyCode::F11 => named(PhysicalKey::F11, NamedKey::F11, KeyLocation::Standard),
+        KeyCode::F12 => named(PhysicalKey::F12, NamedKey::F12, KeyLocation::Standard),
+
+        KeyCode::KeyA => ch(PhysicalKey::KeyA, 'a', KeyLocation::Standard),
+        KeyCode::KeyB => ch(PhysicalKey::KeyB, 'b', KeyLocation::Standard),
+        KeyCode::KeyC => ch(PhysicalKey::KeyC, 'c', KeyLocation::Standard),
+        KeyCode::KeyD => ch(PhysicalKey::KeyD, 'd', KeyLocation::Standard),
+        KeyCode::KeyE => ch(PhysicalKey::KeyE, 'e', KeyLocation::Standard),
+        KeyCode::KeyF => ch(PhysicalKey::KeyF, 'f', KeyLocation::Standard),
+        KeyCode::KeyG => ch(PhysicalKey::KeyG, 'g', KeyLocation::Standard),
+        KeyCode::KeyH => ch(PhysicalKey::KeyH, 'h', KeyLocation::Standard),
+        KeyCode::KeyI => ch(PhysicalKey::KeyI, 'i', KeyLocation::Standard),
+        KeyCode::KeyJ => ch(PhysicalKey::KeyJ, 'j', KeyLocation::Standard),
+        KeyCode::KeyK => ch(PhysicalKey::KeyK, 'k', KeyLocation::Standard),
+        KeyCode::KeyL => ch(PhysicalKey::KeyL, 'l', KeyLocation::Standard),
+        KeyCode::KeyM => ch(PhysicalKey::KeyM, 'm', KeyLocation::Standard),
+        KeyCode::KeyN => ch(PhysicalKey::KeyN, 'n', KeyLocation::Standard),
+        KeyCode::KeyO => ch(PhysicalKey::KeyO, 'o', KeyLocation::Standard),
+        KeyCode::KeyP => ch(PhysicalKey::KeyP, 'p', KeyLocation::Standard),
+        KeyCode::KeyQ => ch(PhysicalKey::KeyQ, 'q', KeyLocation::Standard),
+        KeyCode::KeyR => ch(PhysicalKey::KeyR, 'r', KeyLocation::Standard),
+        KeyCode::KeyS => ch(PhysicalKey::KeyS, 's', KeyLocation::Standard),
+        KeyCode::KeyT => ch(PhysicalKey::KeyT, 't', KeyLocation::Standard),
+        KeyCode::KeyU => ch(PhysicalKey::KeyU, 'u', KeyLocation::Standard),
+        KeyCode::KeyV => ch(PhysicalKey::KeyV, 'v', KeyLocation::Standard),
+        KeyCode::KeyW => ch(PhysicalKey::KeyW, 'w', KeyLocation::Standard),
+        KeyCode::KeyX => ch(PhysicalKey::KeyX, 'x', KeyLocation::Standard),
+        KeyCode::KeyY => ch(PhysicalKey::KeyY, 'y', KeyLocation::Standard),
+        KeyCode::KeyZ => ch(PhysicalKey::KeyZ, 'z', KeyLocation::Standard),
+
+        KeyCode::Digit0 => ch(PhysicalKey::Digit0, '0', KeyLocation::Standard),
+        KeyCode::Digit1 => ch(PhysicalKey::Digit1, '1', KeyLocation::Standard),
+        KeyCode::Digit2 => ch(PhysicalKey::Digit2, '2', KeyLocation::Standard),
+        KeyCode::Digit3 => ch(PhysicalKey::Digit3, '3', KeyLocation::Standard),
+        KeyCode::Digit4 => ch(PhysicalKey::Digit4, '4', KeyLocation::Standard),
+        KeyCode::Digit5 => ch(PhysicalKey::Digit5, '5', KeyLocation::Standard),
+        KeyCode::Digit6 => ch(PhysicalKey::Digit6, '6', KeyLocation::Standard),
+        KeyCode::Digit7 => ch(PhysicalKey::Digit7, '7', KeyLocation::Standard),
+        KeyCode::Digit8 => ch(PhysicalKey::Digit8, '8', KeyLocation::Standard),
+        KeyCode::Digit9 => ch(PhysicalKey::Digit9, '9', KeyLocation::Standard),
+
+        KeyCode::Numpad0 => ch(PhysicalKey::Numpad0, '0', KeyLocation::Numpad),
+        KeyCode::Numpad1 => ch(PhysicalKey::Numpad1, '1', KeyLocation::Numpad),
+        KeyCode::Numpad2 => ch(PhysicalKey::Numpad2, '2', KeyLocation::Numpad),
+        KeyCode::Numpad3 => ch(PhysicalKey::Numpad3, '3', KeyLocation::Numpad),
+        KeyCode::Numpad4 => ch(PhysicalKey::Numpad4, '4', KeyLocation::Numpad),
+        KeyCode::Numpad5 => ch(PhysicalKey::Numpad5, '5', KeyLocation::Numpad),
+        KeyCode::Numpad6 => ch(PhysicalKey::Numpad6, '6', KeyLocation::Numpad),
+        KeyCode::Numpad7 => ch(PhysicalKey::Numpad7, '7', KeyLocation::Numpad),
+        KeyCode::Numpad8 => ch(PhysicalKey::Numpad8, '8', KeyLocation::Numpad),
+        KeyCode::Numpad9 => ch(PhysicalKey::Numpad9, '9', KeyLocation::Numpad),
+        KeyCode::NumpadAdd => ch(PhysicalKey::NumpadAdd, '+', KeyLocation::Numpad),
+        KeyCode::NumpadSubtract => ch(PhysicalKey::NumpadSubtract, '-', KeyLocation::Numpad),
+        KeyCode::NumpadMultiply => ch(PhysicalKey::NumpadMultiply, '*', KeyLocation::Numpad),
+        KeyCode::NumpadDivide => ch(PhysicalKey::NumpadDivide, '/', KeyLocation::Numpad),
+        KeyCode::NumpadDecimal => ch(PhysicalKey::NumpadDecimal, '.', KeyLocation::Numpad),
+        KeyCode::NumpadComma => ch(PhysicalKey::NumpadComma, ',', KeyLocation::Numpad),
+
+        KeyCode::Backquote => ch(PhysicalKey::Backquote, '`', KeyLocation::Standard),
+        KeyCode::Minus => ch(PhysicalKey::Minus, '-', KeyLocation::Standard),
+        KeyCode::Equal => ch(PhysicalKey::Equal, '=', KeyLocation::Standard),
+        KeyCode::BracketLeft => ch(PhysicalKey::BracketLeft, '[', KeyLocation::Standard),
+        KeyCode::BracketRight => ch(PhysicalKey::BracketRight, ']', KeyLocation::Standard),
+        KeyCode::Backslash => ch(PhysicalKey::Backslash, '\\', KeyLocation::Standard),
+        KeyCode::Semicolon => ch(PhysicalKey::Semicolon, ';', KeyLocation::Standard),
+        KeyCode::Quote => ch(PhysicalKey::Quote, '\'', KeyLocation::Standard),
+        KeyCode::Comma => ch(PhysicalKey::Comma, ',', KeyLocation::Standard),
+        KeyCode::Period => ch(PhysicalKey::Period, '.', KeyLocation::Standard),
+        KeyCode::Slash => ch(PhysicalKey::Slash, '/', KeyLocation::Standard),
+
+        _ => return None,
+    })
 }

@@ -31,13 +31,52 @@ pub fn should_forward_command(name: &str) -> bool {
     name.starts_with("cmd") || name == "OnCancelChangeOptionValues"
 }
 
+/// Coerce argument `idx` into a finite `f64`, accepting both numbers and
+/// numeric strings.
+pub(crate) fn arg_f64(args: &[Value], idx: usize) -> Option<f64> {
+    match args.get(idx) {
+        Some(Value::Number(n)) if n.is_finite() => Some(*n),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite()),
+        _ => None,
+    }
+}
+
+/// Coerce argument `idx` into a `u32`, validating finite numbers in
+/// `[0.0, u32::MAX]` and parsing numeric strings cleanly.
+pub(crate) fn arg_u32(args: &[Value], idx: usize) -> Option<u32> {
+    match args.get(idx) {
+        Some(Value::Number(n))
+            if n.is_finite() && *n >= 0.0 && *n <= f64::from(u32::MAX) =>
+        {
+            Some(n.trunc() as u32)
+        }
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if let Ok(u) = trimmed.parse::<u32>() {
+                return Some(u);
+            }
+            let n = trimmed.parse::<f64>().ok()?;
+            if n.is_finite() && n >= 0.0 && n <= f64::from(u32::MAX) {
+                Some(n.trunc() as u32)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Dispatch any `as.GetsItem`, `as.GetsAbility`, `as.GetsEffect`, Character Sheet,
 /// World/Codex/Currency, or fallback `ui_hud.swf` query.
 pub fn dispatch_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
-    if let Some(v) = companion::handle_query(name, args) {
+    if let Some(v) = companion::handle_query(game, name, args) {
         return Some(v);
     }
-    if let Some(v) = alliance::handle_query(name, args) {
+    if let Some(v) = alliance::handle_query(game, name, args) {
         return Some(v);
     }
     if let Some(v) = gets_collections::handle(game, name, args) {

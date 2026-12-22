@@ -372,6 +372,93 @@ pub struct ScaleRequest(pub f32);
 #[derive(Resource, Default)]
 pub(super) struct SavedProfiles(pub(super) Vec<flash_hud::game::SavedProfile>);
 
+/// Dynamic registry entry for custom or host-tracked Flash windows.
+#[derive(Clone, Debug)]
+pub(crate) struct WindowSpec {
+    pub(crate) id: String,
+    pub(crate) open: bool,
+    pub(crate) toggle_event: Option<String>,
+    pub(crate) close_aliases: Vec<String>,
+    pub(crate) frees_cursor: bool,
+    pub(crate) closes_on_escape: bool,
+}
+
+/// Dynamic window registry replacing hardcoded panel-boolean checks for custom
+/// menus, cursor freeing, and the Escape close stack.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WindowRegistry {
+    entries: Vec<WindowSpec>,
+}
+
+impl WindowRegistry {
+    #[allow(dead_code)]
+    pub(crate) fn register(&mut self, spec: WindowSpec) {
+        if let Some(existing) = self.entries.iter_mut().find(|w| w.id == spec.id) {
+            *existing = spec;
+        } else {
+            self.entries.push(spec);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_open(&self, id: &str) -> bool {
+        self.entries.iter().any(|w| w.id == id && w.open)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_open(&mut self, id: &str, open: bool) -> bool {
+        if let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) {
+            entry.open = open;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, id: &str, thread: &HudThread) -> Option<bool> {
+        let entry = self.entries.iter_mut().find(|w| w.id == id)?;
+        entry.open = !entry.open;
+        if let Some(ref event) = entry.toggle_event {
+            thread.invoke(event, vec![flash_hud::Value::Bool(entry.open)]);
+        }
+        Some(entry.open)
+    }
+
+    pub(crate) fn close_by_alias(&mut self, alias: &str) -> bool {
+        let mut closed = false;
+        for entry in &mut self.entries {
+            if entry.id.eq_ignore_ascii_case(alias)
+                || entry
+                    .close_aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(alias))
+            {
+                entry.open = false;
+                closed = true;
+            }
+        }
+        closed
+    }
+
+    pub(crate) fn any_frees_cursor(&self) -> bool {
+        self.entries.iter().any(|w| w.open && w.frees_cursor)
+    }
+
+    pub(crate) fn close_all_on_escape(&mut self, thread: &HudThread) -> bool {
+        let mut closed = false;
+        for entry in &mut self.entries {
+            if entry.open && entry.closes_on_escape {
+                entry.open = false;
+                if let Some(ref event) = entry.toggle_event {
+                    thread.invoke(event, vec![flash_hud::Value::Bool(false)]);
+                }
+                closed = true;
+            }
+        }
+        closed
+    }
+}
+
 #[derive(Resource)]
 pub(crate) struct Overlay {
     pub(crate) thread: HudThread,
@@ -388,6 +475,7 @@ pub(crate) struct Overlay {
     /// has not changed on screen is neither sent nor drawn again.
     pub(super) nameplates: Vec<flash_hud::nameplates::NameplateEntry>,
     pub(crate) shown: bool,
+    pub(super) applied_initial_scale: bool,
     pub(super) nameplates_shown: bool,
     pub(super) reported: bool,
     /// When the HUD's cost was last written to the log.
@@ -525,12 +613,16 @@ pub(crate) struct Overlay {
     pub(super) last_discipline_loadout: Option<usize>,
     /// Quantized hash of last pushed map markers so stationary units do not spam Ruffle.
     pub(super) last_map_notes_hash: u64,
+    /// True on frames where `sync_nameplates` pushed new entries to the nameplate thread.
+    pub(super) nameplates_sent_this_frame: bool,
     /// While set and in the future, `pointer()` skips forwarding the OS cursor
     /// so control-socket `ui_click`/`ui_hover`/`ui_drag` events are not overwritten.
     pub(crate) synthetic_mouse_until: Option<std::time::Instant>,
     /// Panel open and close events held back until their data is sent.
     pub(super) pending_panel_events: Vec<(&'static str, Vec<flash_hud::Value>)>,
     /// How old the HUD frames were when the host took them, summed in ms.
+    /// Dynamic registry of custom and host-tracked windows.
+    pub(crate) windows: WindowRegistry,
     pub(super) frame_age_ms: f32,
     /// How many frames that sum covers.
     pub(super) frame_age_count: u32,
@@ -559,6 +651,12 @@ impl Overlay {
         let now = std::time::Instant::now();
         self.panel_sync_due = Some(now + std::time::Duration::from_millis(80));
         self.panel_sync_follow_up = Some(now + std::time::Duration::from_millis(350));
+    }
+
+    /// Whether a Flash modal (game options, dialog, or defeat window) is open
+    /// above docked Bevy panels.
+    pub(crate) fn modal_open(&self) -> bool {
+        self.game_options_open || self.last_dialog_active || self.death_window_open
     }
 
     /// Whether a text field of the HUD or the wardrobe takes the keys.
@@ -597,7 +695,12 @@ impl Plugin for FlashHudPlugin {
                     flytext_ui::setup_flytext.after(render::load_game_ui_font),
                 ),
             )
-            .add_systems(Update, flytext_ui::update_flytext.in_set(FlashSet))
+            .add_systems(
+                PostUpdate,
+                flytext_ui::update_flytext
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .in_set(FlashSet),
+            )
             .add_systems(PostUpdate, apply_game_ui_font);
         if render::flash_hud_disabled() {
             return;
@@ -642,20 +745,23 @@ impl Plugin for FlashHudPlugin {
                 Update,
                 (
                     render::resize,
-                    sync::send,
-                    panels_sync::sync_panels,
-                    death_window::sync,
-                    holocom::sync,
-                    loot_ui::sync,
-                    vendor::sync,
-                    mission_reward::sync,
-                    portraits::update_portraits,
+                    (
+                        sync::send,
+                        panels_sync::sync_panels,
+                        death_window::sync,
+                        holocom::sync,
+                        loot_ui::sync,
+                        vendor::sync,
+                        mission_reward::sync,
+                        portraits::update_portraits,
+                    ),
                     render::show,
-                    docks::menubar_dock,
-                    docks::issue_dock,
-                    bevy_char_sheet::update_dock,
-                    docks::hide_own_combat_panels,
-                    docks::step_aside,
+                    (
+                        docks::menubar_dock,
+                        docks::issue_dock,
+                        bevy_char_sheet::update_dock,
+                        docks::step_aside,
+                    ),
                 )
                     .chain()
                     .in_set(FlashSet),

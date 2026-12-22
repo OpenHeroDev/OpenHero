@@ -307,8 +307,6 @@ pub fn handle_default(name: &str) -> Option<Value> {
         | "getsScaledQuestDifficulty"
         | "getsSchematicCost"
         | "getsSchematicSkillRequirement"
-        | "getsScreenHeight"
-        | "getsScreenWidth"
         | "getsStrongholdBonus"
         | "getsSubscriptionRestrictedFlashpointAccessValues"
         | "getsSubscriptionRestrictedOperationAccessValues"

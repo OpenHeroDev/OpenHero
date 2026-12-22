@@ -327,8 +327,10 @@ pub(crate) fn update_flytext(
     mut held: Option<ResMut<viewer_bodies::held_hits::HeldHits>>,
     game: Res<crate::Game>,
     overlay: Option<Res<Overlay>>,
+    walk: Option<Res<viewer::Walk>>,
     creating: Option<Res<crate::creator::CreatorScreen>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
     // The player's view: portraits and the character sheet film with 3D
     // cameras of their own, so "the one 3D camera" would find none.
     cameras: Query<(&Camera, &GlobalTransform), With<viewer::MainCamera>>,
@@ -369,10 +371,16 @@ pub(crate) fn update_flytext(
     }
 
     let unit_pos = |id: play::EntityId| -> Option<[f32; 3]> {
-        game.world.unit(id).map(|u| {
-            let p = crate::to_bevy(u.position) + Vec3::Y * FLYTEXT_HEIGHT_OFFSET;
-            [p.x, p.y, p.z]
-        })
+        let feet = if id != crate::PLAYER {
+            walk.as_deref()
+                .and_then(|w| w.foes.get(&id))
+                .map(|fw| viewer::area_to_bevy(fw.motion.feet))
+                .or_else(|| game.world.unit(id).map(|u| crate::to_bevy(u.position)))
+        } else {
+            game.world.unit(id).map(|u| crate::to_bevy(u.position))
+        }?;
+        let p = feet + Vec3::Y * FLYTEXT_HEIGHT_OFFSET;
+        Some([p.x, p.y, p.z])
     };
 
     // Only ingest `game.world.events` when the simulation clock actually moved
@@ -434,9 +442,10 @@ pub(crate) fn update_flytext(
         .single()
         .map(|w| (w.width(), w.height()))
         .unwrap_or((1920.0, 1080.0));
+    let inv_ui_scale = 1.0 / ui_scale.0.max(0.01);
 
-    let evaluated = state.queue.evaluate();
     let scale = state.scale.clamp(0.5, 2.0);
+    let evaluated = state.queue.evaluate();
     let mut visible_items = Vec::with_capacity(evaluated.len().min(MAX_FLYTEXT_SLOTS));
     // Iterate newest-first when more than MAX_FLYTEXT_SLOTS exist so fresh hits stay visible.
     let start = evaluated.len().saturating_sub(MAX_FLYTEXT_SLOTS);
@@ -447,11 +456,14 @@ pub(crate) fn update_flytext(
         if !vp.x.is_finite() || !vp.y.is_finite() {
             continue;
         }
-        let sx = vp.x + item.screen_offset_x;
-        let sy = vp.y + item.screen_offset_y;
-        if sx < -SLOT_WIDTH || sx > win_w + SLOT_WIDTH || sy < -80.0 || sy > win_h + 80.0 {
+        if vp.x < -SLOT_WIDTH || vp.x > win_w + SLOT_WIDTH || vp.y < -80.0 || vp.y > win_h + 80.0 {
             continue;
         }
+        // `world_to_viewport` returns logical window coordinates, while Bevy UI
+        // multiplies `Val::Px` by `UiScale`. Divide by `UiScale` so labels
+        // project onto the exact enemy world position at any UI scale.
+        let sx = vp.x * inv_ui_scale + item.screen_offset_x;
+        let sy = vp.y * inv_ui_scale + item.screen_offset_y;
         visible_items.push((item, sx, sy));
     }
 
@@ -661,7 +673,7 @@ mod tests {
             player,
             &settings,
         );
-        let texts: Vec<String> = q.evaluate().into_iter().map(|e| e.text).collect();
+        let texts: Vec<String> = q.evaluate().iter().map(|e| e.text.clone()).collect();
         assert_eq!(texts, vec!["100", "Resolve Full"]);
     }
 }

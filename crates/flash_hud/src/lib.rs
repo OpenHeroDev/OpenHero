@@ -42,14 +42,15 @@ mod options;
 #[cfg(test)]
 mod tests;
 
-pub use gpu_blit::{GpuFrame, SharedGpu};
+pub use gpu_blit::{DrawTarget, GpuFrame, SharedGpu};
 pub use ruffle_core::events::{
     KeyDescriptor, KeyLocation, LogicalKey, NamedKey, PhysicalKey, TextControlCode,
 };
 pub use ruffle_core::external::{PrefsDockState, Value};
+pub use ruffle_core::{ScaleformConfig, SwfFontCache, WindowHitRect};
 pub use ruffle_render_wgpu::wgpu;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -74,12 +75,512 @@ pub use front_end::{
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
-pub use options::{GraphicsOptions, OpenHeroOptions};
+pub use options::{
+    CustomOptionDef, CustomOptionPage, GraphicsOptions, OpenHeroOptions, OptionControlKind,
+    OptionPageProvider, OptionPageRegistry, register_option_page_provider,
+};
 pub use thread::{Frame, HudThread, Status};
 
-use backends::{Log, SwtorFsCommands, SwtorUiBackend};
+use backends::{ClipboardBridge, Log, SwtorFsCommands, SwtorUiBackend};
 use bridge::{Bridge, Game};
 use options::{find_user_profile_path, initial_profile_xml};
+
+/// Logical (DPI-independent) stage pixels.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct LogicalPx(pub f32);
+
+impl LogicalPx {
+    pub const ZERO: Self = Self(0.0);
+
+    pub const fn new(value: f32) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+
+    pub fn to_physical(self, scale_factor: f64) -> PhysicalPx {
+        let sf = sanitize_scale_factor(scale_factor) as f32;
+        PhysicalPx(self.0 * sf)
+    }
+}
+
+/// Physical (device/framebuffer) pixels.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct PhysicalPx(pub f32);
+
+impl PhysicalPx {
+    pub const ZERO: Self = Self(0.0);
+
+    pub const fn new(value: f32) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+
+    pub fn to_logical(self, scale_factor: f64) -> LogicalPx {
+        let sf = sanitize_scale_factor(scale_factor) as f32;
+        LogicalPx(self.0 / sf)
+    }
+}
+
+/// Returns a shared `Arc<Descriptors>` for `gpu` so all `Player` instances on
+/// the host's GPU device share one descriptor set and pipeline cache.
+pub fn shared_descriptors(gpu: &SharedGpu) -> Arc<Descriptors> {
+    static CACHE: Mutex<Option<(wgpu::Device, Arc<Descriptors>)>> = Mutex::new(None);
+    if let Ok(mut guard) = CACHE.lock() {
+        if let Some((dev, desc)) = guard.as_ref()
+            && *dev == gpu.device
+        {
+            return desc.clone();
+        }
+        let desc = Arc::new(Descriptors::new(
+            gpu.instance.clone(),
+            gpu.adapter.clone(),
+            gpu.device.clone(),
+            gpu.queue.clone(),
+        ));
+        *guard = Some((gpu.device.clone(), desc.clone()));
+        return desc;
+    }
+    Arc::new(Descriptors::new(
+        gpu.instance.clone(),
+        gpu.adapter.clone(),
+        gpu.device.clone(),
+        gpu.queue.clone(),
+    ))
+}
+
+/// Builds a `WgpuRenderBackend<TextureTarget>` and optional `GpuBlitter` using
+/// `shared_descriptors` when a `SharedGpu` is provided.
+pub(crate) fn build_renderer(
+    width: u32,
+    height: u32,
+    shared_gpu: Option<SharedGpu>,
+    label: &str,
+) -> Result<
+    (
+        WgpuRenderBackend<TextureTarget>,
+        Option<gpu_blit::GpuBlitter>,
+    ),
+    String,
+> {
+    let (descriptors, target, gpu_blitter) = if let Some(gpu) = shared_gpu {
+        let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
+        let descriptors = shared_descriptors(&gpu);
+        let target = TextureTarget::new_gpu_only(&descriptors.device, (width, height))
+            .map_err(|e| e.to_string())?;
+        (descriptors, target, Some(blitter))
+    } else {
+        let instance = create_wgpu_instance(
+            wgpu::Backends::PRIMARY,
+            wgpu::BackendOptions::default(),
+            None,
+        );
+        let (adapter, device, queue) = futures::executor::block_on(request_adapter_and_device(
+            wgpu::Backends::PRIMARY,
+            &instance,
+            None,
+            wgpu::PowerPreference::HighPerformance,
+        ))
+        .map_err(|e| format!("no GPU device for {label}: {e}"))?;
+        let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
+        let target =
+            TextureTarget::new(&descriptors.device, (width, height)).map_err(|e| e.to_string())?;
+        (descriptors, target, None)
+    };
+    let renderer = WgpuRenderBackend::new(descriptors, target).map_err(|e| e.to_string())?;
+    Ok((renderer, gpu_blitter))
+}
+
+/// Builds per-`Player` zero-copy `LOCAL_FILES`, `TEXT_TRANSLATOR`, and
+/// `IMAGE_PROVIDER` hooks backed by `game`.
+pub(crate) fn make_player_hooks(
+    game: &Arc<GameData>,
+) -> (
+    ruffle_core::backend::navigator::LocalFileProvider,
+    ruffle_core::external::TextTranslator,
+    ruffle_core::external::ImageProvider,
+) {
+    let files = game.clone();
+    let local_files: ruffle_core::backend::navigator::LocalFileProvider =
+        Arc::new(move |path: &std::path::Path| {
+            let full = path.to_string_lossy();
+            if let Some(idx) = full.find("/gfx/")
+                && let Some(bytes) = files.movie(&full[idx..])
+            {
+                return Some(Arc::from(bytes.as_slice()));
+            }
+            let name = path.file_name()?.to_str()?;
+            files.movie(name).map(|bytes| Arc::from(bytes.as_slice()))
+        });
+
+    let translator_game = game.clone();
+    let translator: ruffle_core::external::TextTranslator =
+        Arc::new(move |text: &str| translator_game.translate(text));
+
+    let pictures = game.clone();
+    let image_provider: ruffle_core::external::ImageProvider = Arc::new(move |address: &str| {
+        pictures
+            .image(address)
+            .map(|image| ruffle_core::external::HostImage {
+                width: image.width,
+                height: image.height,
+                rgba: Arc::from(image.rgba.as_slice()),
+            })
+    });
+
+    (local_files, translator, image_provider)
+}
+
+/// Shared host wrapper for secondary Scaleform movies (`NameplateMovie`,
+/// `SpaceOverlayMovie`, `ScaleformQuadMovie`, and custom SWFs).
+pub struct MovieHost {
+    pub(crate) player: Arc<Mutex<Player>>,
+    pub(crate) executor: NullExecutor,
+    pub(crate) gpu_blitter: Option<gpu_blit::GpuBlitter>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale_factor: f64,
+}
+
+pub struct MovieHostBuilder {
+    external_interface: Option<Box<dyn ruffle_core::external::ExternalInterfaceProvider>>,
+    fs_commands: Option<Box<dyn ruffle_core::external::FsCommandProvider>>,
+    stage_align: StageAlign,
+    scale_mode: StageScaleMode,
+    scaleform_config: ScaleformConfig,
+    font_cache: Option<Arc<SwfFontCache>>,
+    font_swf: Option<Vec<u8>>,
+    trace: bool,
+}
+
+impl Default for MovieHostBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MovieHostBuilder {
+    pub fn new() -> Self {
+        Self {
+            external_interface: None,
+            fs_commands: None,
+            stage_align: StageAlign::TOP | StageAlign::LEFT,
+            scale_mode: StageScaleMode::NoScale,
+            scaleform_config: ScaleformConfig {
+                load_order: true,
+                ..ScaleformConfig::default()
+            },
+            font_cache: None,
+            font_swf: None,
+            trace: std::env::var_os("OPENHERO_FLASH_TRACE").is_some(),
+        }
+    }
+
+    pub fn with_external_interface(
+        mut self,
+        provider: Box<dyn ruffle_core::external::ExternalInterfaceProvider>,
+    ) -> Self {
+        self.external_interface = Some(provider);
+        self
+    }
+
+    pub fn with_fs_commands(
+        mut self,
+        provider: Box<dyn ruffle_core::external::FsCommandProvider>,
+    ) -> Self {
+        self.fs_commands = Some(provider);
+        self
+    }
+
+    pub fn with_stage_align(mut self, align: StageAlign) -> Self {
+        self.stage_align = align;
+        self
+    }
+
+    pub fn with_scale_mode(mut self, mode: StageScaleMode) -> Self {
+        self.scale_mode = mode;
+        self
+    }
+
+    pub fn with_scaleform_config(mut self, config: ScaleformConfig) -> Self {
+        self.scaleform_config = config;
+        self
+    }
+
+    pub fn with_font_cache(mut self, cache: Option<Arc<SwfFontCache>>) -> Self {
+        self.font_cache = cache;
+        self
+    }
+
+    pub fn with_font_swf(mut self, swf: Option<&[u8]>) -> Self {
+        self.font_swf = swf.map(|b| b.to_vec());
+        self
+    }
+
+    pub fn build(
+        self,
+        game: &Arc<GameData>,
+        movie_path: &str,
+        stem: &str,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Result<MovieHost, String> {
+        let (width, height) = (width.max(1), height.max(1));
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        let (renderer, gpu_blitter) = build_renderer(width, height, shared_gpu, stem)?;
+        let base = movie_folder()?;
+        let executor = NullExecutor::new();
+        let (local_files, translator, image_provider) = make_player_hooks(game);
+        let navigator = NullNavigatorBackend::with_base_path(&base, &executor)
+            .map_err(|e| e.to_string())?
+            .with_local_files(local_files);
+        let swf = game
+            .movie(movie_path)
+            .ok_or_else(|| format!("{movie_path} is not in the install"))?;
+        let url = format!("file://{}/{stem}.swf", base.display());
+        let movie = ruffle_core::tag_utils::SwfMovieData::from_data(&swf, url, None, None)
+            .map_err(|e| format!("{stem} did not read: {e}"))?;
+
+        let mut builder = PlayerBuilder::new()
+            .with_renderer(renderer)
+            .with_navigator(navigator)
+            .with_log(Log(self.trace))
+            .with_text_translator(translator)
+            .with_image_provider(image_provider)
+            .with_scaleform_config(self.scaleform_config)
+            .with_movie(movie)
+            .with_viewport_dimensions(width, height, scale_factor)
+            .with_scale_mode(self.scale_mode, true)
+            .with_align(self.stage_align, true)
+            .with_autoplay(true);
+        if let Some(ei) = self.external_interface {
+            builder = builder.with_external_interface(ei);
+        }
+        if let Some(fs) = self.fs_commands {
+            builder = builder.with_fs_commands(fs);
+        }
+        let player = builder.build();
+        {
+            let mut guard = player
+                .lock()
+                .map_err(|_| format!("{stem} player is poisoned"))?;
+            guard.set_window_mode("transparent");
+            if let Some(cache) = self.font_cache.as_ref() {
+                let _ = guard.register_swf_font_cache(cache);
+            } else if let Some(bytes) = self.font_swf.as_deref() {
+                let _ = register_font_library(&mut guard, bytes);
+            } else if let Some(bytes) = game.font_library() {
+                let _ = register_font_library(&mut guard, &bytes);
+            }
+        }
+        Ok(MovieHost {
+            player,
+            executor,
+            gpu_blitter,
+            width,
+            height,
+            scale_factor,
+        })
+    }
+}
+
+impl MovieHost {
+    pub fn tick(&mut self, dt: Duration) {
+        self.executor.run();
+        if let Ok(mut player) = self.player.lock() {
+            player.tick(FloatDuration::from_std(dt));
+        }
+        self.executor.run();
+    }
+
+    pub fn mouse(&mut self, input: Mouse) {
+        use ruffle_core::events::{MouseButton, MouseWheelDelta, PlayerEvent};
+        let event = match input {
+            Mouse::Move { x, y } => PlayerEvent::MouseMove { x, y },
+            Mouse::Down { x, y, right } => PlayerEvent::MouseDown {
+                x,
+                y,
+                button: if right {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                },
+                index: None,
+            },
+            Mouse::Up { x, y, right } => PlayerEvent::MouseUp {
+                x,
+                y,
+                button: if right {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                },
+            },
+            Mouse::MiddleDown { x, y } => PlayerEvent::MouseDown {
+                x,
+                y,
+                button: MouseButton::Middle,
+                index: None,
+            },
+            Mouse::MiddleUp { x, y } => PlayerEvent::MouseUp {
+                x,
+                y,
+                button: MouseButton::Middle,
+            },
+            Mouse::Wheel(lines) => PlayerEvent::MouseWheel {
+                delta: MouseWheelDelta::Lines(lines),
+            },
+            Mouse::Leave => PlayerEvent::MouseLeave,
+        };
+        if let Ok(mut player) = self.player.lock() {
+            player.handle_event(event);
+        }
+    }
+
+    pub fn key(&mut self, input: KeyInput) {
+        use ruffle_core::events::PlayerEvent;
+        let event = match input {
+            KeyInput::Down(key) => PlayerEvent::KeyDown { key },
+            KeyInput::Up(key) => PlayerEvent::KeyUp { key },
+            KeyInput::Text(codepoint) => PlayerEvent::TextInput { codepoint },
+            KeyInput::Control(code) => PlayerEvent::TextControl { code },
+            KeyInput::Focus(true) => PlayerEvent::FocusGained,
+            KeyInput::Focus(false) => PlayerEvent::FocusLost,
+        };
+        if let Ok(mut player) = self.player.lock() {
+            player.handle_event(event);
+        }
+    }
+
+    pub fn invoke(&mut self, name: &str, args: Vec<Value>) -> Option<Value> {
+        self.call(
+            INVOKES,
+            "dispatchInvokeEvent",
+            vec![Value::String(name.into()), Value::List(args)],
+        )
+    }
+
+    pub fn call(&mut self, path: &str, method: &str, args: Vec<Value>) -> Option<Value> {
+        let mut player = self.player.lock().ok()?;
+        player.mutate_with_update_context(|ctx| {
+            ruffle_core::external::call_avm1_path(ctx, path, method, args)
+        })
+    }
+
+    pub fn set(&mut self, path: &str, name: &str, value: Value) -> bool {
+        let Ok(mut player) = self.player.lock() else {
+            return false;
+        };
+        player.mutate_with_update_context(|ctx| {
+            ruffle_core::external::set_avm1_path(ctx, path, name, value)
+        })
+    }
+
+    pub fn call_external_callback(&mut self, name: &str, args: Vec<Value>) -> Option<Value> {
+        let mut player = self.player.lock().ok()?;
+        player.call_external_callback(name, args)
+    }
+
+    pub fn resize_with_scale(&mut self, width: u32, height: u32, scale_factor: f64) -> bool {
+        let (w, h) = (width.max(1), height.max(1));
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        if (w, h) == (self.width, self.height) && (scale_factor - self.scale_factor).abs() < 1e-4 {
+            return false;
+        }
+        self.width = w;
+        self.height = h;
+        self.scale_factor = scale_factor;
+        if let Ok(mut player) = self.player.lock() {
+            player.set_viewport_dimensions(ViewportDimensions {
+                width: w,
+                height: h,
+                scale_factor,
+            });
+        }
+        true
+    }
+
+    pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+        self.render_to_gpu_with_force(false)
+    }
+
+    pub(crate) fn render_to_gpu_with_force(
+        &mut self,
+        force: bool,
+    ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+        let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = self.player.lock().ok()?;
+        if !force && !player.needs_render() {
+            return None;
+        }
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        let target = renderer.target();
+        let (w, h) = (target.size.width, target.size.height);
+        let (tex, view) = blitter.blit(&target.texture, w, h);
+        Some((w, h, tex, view))
+    }
+
+    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+        self.render_to_gpu_into_target_with_force(target, false)
+    }
+
+    pub(crate) fn render_to_gpu_into_target_with_force(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+        force: bool,
+    ) -> Option<(u32, u32)> {
+        let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = self.player.lock().ok()?;
+        if !force && !player.needs_render() {
+            return None;
+        }
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        let target_src = renderer.target();
+        let (w, h) = (target_src.size.width, target_src.size.height);
+        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && target.width == w
+            && target.height == h
+        {
+            blitter.copy_into(&target_src.texture, &target.texture, w, h);
+        } else {
+            blitter.blit_into(&target_src.texture, &target.view);
+        }
+        Some((w, h))
+    }
+
+    pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+        self.render_into_with_force(out, false)
+    }
+
+    pub(crate) fn render_into_with_force(
+        &mut self,
+        out: &mut Vec<u8>,
+        force: bool,
+    ) -> Option<(u32, u32)> {
+        let mut player = self.player.lock().ok()?;
+        if !force && !player.needs_render() {
+            return None;
+        }
+        player.render();
+        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+            player.renderer_mut(),
+        )?;
+        renderer.capture_frame_into(out, false)
+    }
+}
 
 /// Pictures of the character sheet's 3D preview the HUD has taken in, and
 /// frames the HUD has drawn, since start (for the preview's frame rate).
@@ -138,6 +639,22 @@ pub fn load_game_ttf_and_swf(
     Ok((ttf, swf))
 }
 
+/// Read SWTOR's shared font library from `install` once and encode both
+/// Regular and Bold TrueType (`.ttf`) bytes for `family`, returning
+/// `(regular_ttf, bold_ttf, converted_swtor_fonts_swf)`.
+pub fn load_game_ttf_pair_and_swf(
+    install: &tor_vfs::Install,
+    family: &str,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    let raw = install
+        .read(FONT_LIBRARY)
+        .ok_or_else(|| format!("{FONT_LIBRARY} is not in the install"))?
+        .map_err(|e| format!("{FONT_LIBRARY} did not read: {e}"))?;
+    let (swf, _) = convert::convert(&raw, |_| None)?;
+    let (regular, bold) = ttf::extract_ttf_pair(&swf, family)?;
+    Ok((regular, bold, swf))
+}
+
 /// Read SWTOR's shared font library from `install` and encode the named face
 /// (such as `"SWTOREuro"`) as TrueType (`.ttf`) bytes for Bevy's UI.
 pub fn load_game_ttf(
@@ -167,7 +684,7 @@ const GROUP_MODE_SOLO: f64 = 0.0;
 /// Frames to wait after the last component loads before the profile is
 /// replayed. The HUD builds its window layouts in the frame after the load
 /// completes.
-const SETTLE_FRAMES: u32 = 5;
+const SETTLE_FRAMES: u32 = 6;
 
 /// The client's starting values for HUD settings (`as.UI.GUIOptions` keys).
 const DEFAULT_GUI_OPTIONS: &[(&str, bool)] = &[("GUI_TrackerQuestVisible", true)];
@@ -248,11 +765,12 @@ const PANEL_FIXUP_PATIENCE: Duration = Duration::from_secs(4);
 
 /// SWTOR's HUD, playing.
 /// The panels that build a window of their own, and the event that opens each.
-static PANEL_EVENTS: [(&str, &str); 4] = [
+static PANEL_EVENTS: [(&str, &str); 5] = [
     ("onChangedCharacterSheetEnabled", "character sheet"),
     ("onChangedGuiInventoryEnabled", "inventory"),
     ("onChangedMissionLogEnabled", "mission log"),
     ("onChangedAbilityPageEnabled", "abilities"),
+    ("showWorldMap", "world map"),
 ];
 
 /// Log how long a panel took to reach the screen, once for each ask.
@@ -280,15 +798,22 @@ fn sanitize_scale_factor(scale_factor: f64) -> f64 {
     }
 }
 
+enum QueuedCommand {
+    Invoke(String, Vec<Value>),
+    Function(String, Vec<Value>),
+    Call(String, String, Vec<Value>),
+    Set(String, String, Value),
+}
+
 pub struct FlashHud {
     player: Arc<Mutex<Player>>,
     executor: NullExecutor,
     bridge: Rc<RefCell<Bridge>>,
     game: Arc<GameData>,
     stage: Stage,
-    /// Game calls made before the HUD was ready: (is a direct function
-    /// call, name, arguments). They run in order once it is.
-    queued: VecDeque<(bool, String, Vec<Value>)>,
+    /// Game calls, direct calls, and variable sets made before the HUD was
+    /// ready. They run in order once `Stage::Ready` is reached.
+    queued: VecDeque<QueuedCommand>,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -308,8 +833,6 @@ pub struct FlashHud {
     panel_open_at: Option<(&'static str, Instant)>,
     /// The panel opened for the settle-time warm-up, closed on the next tick.
     warming: Option<&'static str>,
-    /// Draws left before the stretched-text repair walks the tree again.
-    fixup_draws: u8,
     /// Whether `_root.onCustomFunctionsReady()` has already been invoked.
     custom_functions_ready: bool,
     /// The mission tracker was sent missions while it slept and must
@@ -325,10 +848,24 @@ pub struct FlashHud {
     /// Where the left button went down, and whether the dragger already
     /// carried an icon then (one picked up by a click).
     left_press: Option<(f64, f64, bool)>,
+    /// First `Player` mutex poison error observed on this instance, surfaced to
+    /// `HudThread::status().failed`.
+    poison_error: Option<String>,
+    /// One-shot trigger to inject `GameOptions` save buttons after
+    /// `onChangedGameOptionsEnabled(true)` is dispatched.
+    inject_game_options_pending: bool,
+    /// Dynamic stage quality tracking (RP-01): lowers MSAA during continuous
+    /// motion when `OPENHERO_HUD_QUALITY` is not explicitly set.
+    quality_overridden: bool,
+    motion_frames: u8,
+    last_motion_at: Instant,
+    low_quality_active: bool,
 }
 
 /// How long held mouse input waits for the host's `setDragger`.
 const DRAGGER_WAIT: Duration = Duration::from_millis(400);
+
+static LAST_GAME: Mutex<Option<Arc<GameData>>> = Mutex::new(None);
 
 impl FlashHud {
     /// Start the HUD on its own GPU device, `width` by `height` pixels.
@@ -343,13 +880,15 @@ impl FlashHud {
         font_swf: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         Self::new_internal(
-            Some(install),
+            Some(GameData::new(install)),
             width,
             height,
             1.0,
+            None,
             font_swf,
             None,
             front_end::chosen_root(),
+            ClipboardBridge::new(),
         )
     }
 
@@ -363,7 +902,17 @@ impl FlashHud {
         font_swf: Option<Vec<u8>>,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(Some(install), width, height, 1.0, font_swf, None, root)
+        Self::new_internal(
+            Some(GameData::new(install)),
+            width,
+            height,
+            1.0,
+            None,
+            font_swf,
+            None,
+            root,
+            ClipboardBridge::new(),
+        )
     }
 
     /// [`FlashHud::new_root`] on the host's shared `wgpu` device.
@@ -375,7 +924,17 @@ impl FlashHud {
         gpu: SharedGpu,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(Some(install), width, height, 1.0, font_swf, Some(gpu), root)
+        Self::new_internal(
+            Some(GameData::new(install)),
+            width,
+            height,
+            1.0,
+            None,
+            font_swf,
+            Some(gpu),
+            root,
+            ClipboardBridge::new(),
+        )
     }
 
     /// Another root movie in a process that has started one already (the
@@ -401,7 +960,70 @@ impl FlashHud {
         gpu: Option<SharedGpu>,
         root: &str,
     ) -> Result<Self, String> {
-        Self::new_internal(None, width, height, scale_factor, font_swf, gpu, root)
+        Self::new_internal(
+            None,
+            width,
+            height,
+            scale_factor,
+            None,
+            font_swf,
+            gpu,
+            root,
+            ClipboardBridge::new(),
+        )
+    }
+
+    /// Reopen another root movie reusing an existing `Arc<GameData>`,
+    /// `Arc<SwfFontCache>`, and `ClipboardBridge`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reopen_root_with_game(
+        game: Arc<GameData>,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_cache: Option<Arc<SwfFontCache>>,
+        font_swf: Option<Vec<u8>>,
+        gpu: Option<SharedGpu>,
+        root: &str,
+        clipboard: ClipboardBridge,
+    ) -> Result<Self, String> {
+        Self::new_internal(
+            Some(game),
+            width,
+            height,
+            scale_factor,
+            font_cache,
+            font_swf,
+            gpu,
+            root,
+            clipboard,
+        )
+    }
+
+    /// Start the HUD using an existing `Arc<GameData>`, shared font cache, and
+    /// clipboard bridge.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_game(
+        game: Arc<GameData>,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_cache: Option<Arc<SwfFontCache>>,
+        font_swf: Option<Vec<u8>>,
+        shared_gpu: Option<SharedGpu>,
+        clipboard: ClipboardBridge,
+    ) -> Result<Self, String> {
+        Self::new_internal(
+            Some(game),
+            width,
+            height,
+            scale_factor,
+            font_cache,
+            font_swf,
+            shared_gpu,
+            front_end::chosen_root(),
+            clipboard,
+        )
     }
 
     /// Start the HUD on a host-provided shared `wgpu` device so rendered
@@ -427,13 +1049,15 @@ impl FlashHud {
         gpu: SharedGpu,
     ) -> Result<Self, String> {
         Self::new_internal(
-            Some(install),
+            Some(GameData::new(install)),
             width,
             height,
             scale_factor,
+            None,
             font_swf,
             Some(gpu),
             front_end::chosen_root(),
+            ClipboardBridge::new(),
         )
     }
 
@@ -447,79 +1071,58 @@ impl FlashHud {
         font_swf: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         Self::new_internal(
-            Some(install),
+            Some(GameData::new(install)),
             width,
             height,
             scale_factor,
+            None,
             font_swf,
             None,
             front_end::chosen_root(),
+            ClipboardBridge::new(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_internal(
-        install: Option<tor_vfs::Install>,
+        game: Option<Arc<GameData>>,
         width: u32,
         height: u32,
         scale_factor: f64,
+        font_cache: Option<Arc<SwfFontCache>>,
         font_swf: Option<Vec<u8>>,
         shared_gpu: Option<SharedGpu>,
         root_name: &str,
+        clipboard: ClipboardBridge,
     ) -> Result<Self, String> {
-        // The player's file, text and picture hooks are process-wide, so a
-        // second root (character select, then the HUD) shares the first
-        // one's game data rather than failing.
-        static HOOKED: std::sync::OnceLock<Arc<GameData>> = std::sync::OnceLock::new();
-        let game = match HOOKED.get() {
-            Some(game) => game.clone(),
-            None => {
-                let install = install.ok_or("no HUD has started yet to share its game data")?;
-                let game = GameData::new(install);
-                install_hooks(&game)?;
-                let _ = HOOKED.set(game.clone());
-                game
+        let game = match game {
+            Some(g) => {
+                if let Ok(mut last) = LAST_GAME.lock() {
+                    *last = Some(g.clone());
+                }
+                g
             }
+            None => LAST_GAME
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or("no HUD has started yet to share its game data")?,
         };
-        front_end::scaleform_switches(root_name);
+        let scaleform_config = front_end::scaleform_config(root_name);
 
         let (width, height) = (width.max(1), height.max(1));
         let scale_factor = sanitize_scale_factor(scale_factor);
-        let (descriptors, target, gpu_blitter, live_blitter) = if let Some(gpu) = shared_gpu {
-            let blitter = gpu_blit::GpuBlitter::new(gpu.device.clone(), gpu.queue.clone());
-            let live = live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone());
-            let descriptors = Arc::new(Descriptors::new(
-                gpu.instance,
-                gpu.adapter,
-                gpu.device,
-                gpu.queue,
-            ));
-            let target = TextureTarget::new_gpu_only(&descriptors.device, (width, height))
-                .map_err(|e| e.to_string())?;
-            (descriptors, target, Some(blitter), Some(live))
-        } else {
-            let instance = create_wgpu_instance(
-                wgpu::Backends::PRIMARY,
-                wgpu::BackendOptions::default(),
-                None,
-            );
-            let (adapter, device, queue) = futures::executor::block_on(request_adapter_and_device(
-                wgpu::Backends::PRIMARY,
-                &instance,
-                None,
-                wgpu::PowerPreference::HighPerformance,
-            ))
-            .map_err(|e| format!("no GPU device for the HUD: {e}"))?;
-            let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
-            let target = TextureTarget::new(&descriptors.device, (width, height))
-                .map_err(|e| e.to_string())?;
-            (descriptors, target, None, None)
-        };
-        let renderer = WgpuRenderBackend::new(descriptors, target).map_err(|e| e.to_string())?;
+        let live_blitter = shared_gpu
+            .as_ref()
+            .map(|gpu| live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone()));
+        let (renderer, gpu_blitter) = build_renderer(width, height, shared_gpu, root_name)?;
 
         let base = movie_folder()?;
         let executor = NullExecutor::new();
-        let navigator =
-            NullNavigatorBackend::with_base_path(&base, &executor).map_err(|e| e.to_string())?;
+        let (local_files, translator, image_provider) = make_player_hooks(&game);
+        let navigator = NullNavigatorBackend::with_base_path(&base, &executor)
+            .map_err(|e| e.to_string())?
+            .with_local_files(local_files);
         let root = game
             .movie(root_name)
             .ok_or_else(|| format!("{root_name} is not in the install"))?;
@@ -527,39 +1130,24 @@ impl FlashHud {
         let movie = ruffle_core::tag_utils::SwfMovieData::from_data(&root, url, None, None)
             .map_err(|e| format!("{root_name} did not read: {e}"))?;
 
-        let bridge = Rc::new(RefCell::new(Bridge {
-            game: game.clone(),
-            options: OpenHeroOptions::default(),
-            colours: None,
-            in_conversation: false,
-            profile_edits: std::collections::BTreeMap::new(),
-            pending_gui_options: Vec::new(),
-            pending_profile_saved: None,
-            pending_profile_load: None,
-            language: "en-us".to_string(),
-            nameplates_screen_scale: 1.0,
-            cached_vars: HashMap::new(),
-            pending_var_sets: Vec::new(),
-            fs_commands: Vec::new(),
-            to_load: None,
-            loaded: 0,
-            calls: HashMap::new(),
-            commands: Vec::new(),
-            drag_begun: false,
-            game_mouse_interest: false,
-            drag_ended: false,
-        }));
+        let mut bridge_val = Bridge::new(game.clone());
+        bridge_val.set_viewport_size(width, height);
+        let bridge = Rc::new(RefCell::new(bridge_val));
         let trace_enabled = std::env::var_os("OPENHERO_FLASH_TRACE").is_some();
+        let quality_overridden = std::env::var_os("OPENHERO_HUD_QUALITY").is_some();
         let player = PlayerBuilder::new()
             .with_renderer(renderer)
             .with_navigator(navigator)
-            .with_ui(SwtorUiBackend::new())
+            .with_ui(SwtorUiBackend::new(clipboard))
             .with_log(Log(trace_enabled))
             .with_external_interface(Box::new(Game(bridge.clone())))
             .with_fs_commands(Box::new(SwtorFsCommands {
                 bridge: bridge.clone(),
                 trace: trace_enabled,
             }))
+            .with_text_translator(translator)
+            .with_image_provider(image_provider)
+            .with_scaleform_config(scaleform_config)
             .with_movie(movie)
             .with_viewport_dimensions(width, height, scale_factor)
             .with_quality(hud_quality())
@@ -571,9 +1159,15 @@ impl FlashHud {
         {
             let mut guard = player.lock().map_err(|_| "the HUD player is poisoned")?;
             guard.set_window_mode("transparent");
-            if let Some(swf_bytes) = font_swf.or_else(|| game.font_library()) {
-                match register_font_library(&mut guard, &swf_bytes) {
-                    Ok(count) => eprintln!("flash hud: registered {count} fonts from swtor_fonts"),
+            if let Some(cache) = font_cache.or_else(|| game.swf_font_cache()) {
+                let count = guard.register_swf_font_cache(&cache);
+                eprintln!("flash hud: registered {count} fonts from shared SwfFontCache");
+            } else if let Some(swf_bytes) = font_swf.or_else(|| game.font_library()) {
+                match SwfFontCache::from_swf_bytes(&swf_bytes) {
+                    Ok(cache) => {
+                        let count = guard.register_swf_font_cache(&cache);
+                        eprintln!("flash hud: registered {count} fonts from swtor_fonts");
+                    }
                     Err(error) => eprintln!("flash hud: swtor_fonts did not load: {error}"),
                 }
             }
@@ -607,16 +1201,61 @@ impl FlashHud {
             holocom_cadence: 0,
             panel_open_at: None,
             warming: None,
-            fixup_draws: 0,
             custom_functions_ready,
             tracker_stale: false,
+            poison_error: None,
+            inject_game_options_pending: false,
+            quality_overridden,
+            motion_frames: 0,
+            last_motion_at: Instant::now(),
+            low_quality_active: false,
         })
+    }
+}
+
+fn lock_player_slot<'a>(
+    player: &'a Arc<Mutex<Player>>,
+    poison_error: &mut Option<String>,
+) -> Option<std::sync::MutexGuard<'a, Player>> {
+    match player.lock() {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            if poison_error.is_none() {
+                *poison_error = Some("FlashHud player mutex poisoned".to_string());
+            }
+            None
+        }
+    }
+}
+
+impl FlashHud {
+    /// Returns and clears any `Player` mutex poison error recorded on this HUD.
+    pub fn take_poison_error(&mut self) -> Option<String> {
+        self.poison_error.take()
+    }
+
+    /// Z-ordered (front-to-back) visible top-level window bounding rectangles
+    /// in logical stage coordinates, for lock-free host hit-testing.
+    pub fn visible_window_rects(&mut self) -> Vec<WindowHitRect> {
+        lock_player_slot(&self.player, &mut self.poison_error)
+            .map(|mut p| p.visible_window_rects())
+            .unwrap_or_default()
+    }
+
+    /// Returns the active frame's Scaleform multiply tint (`[r, g, b]`) when
+    /// `multiply_to_host` is enabled on this `Player`.
+    pub fn scaleform_multiply_tint(&self) -> Option<[f32; 3]> {
+        self.player.lock().ok()?.scaleform_multiply_tint()
+    }
+
+    /// Invoke an `ExternalInterface.addCallback` handler registered by ActionScript.
+    pub fn call_external_callback(&mut self, name: &str, args: Vec<Value>) -> Option<Value> {
+        lock_player_slot(&self.player, &mut self.poison_error)?.call_external_callback(name, args)
     }
 
     /// Whether the current mouse position hits a visible Flash HUD element.
     pub fn mouse_hits_stage(&mut self) -> bool {
-        self.player
-            .lock()
+        lock_player_slot(&self.player, &mut self.poison_error)
             .map(|mut p| p.mouse_hits_stage())
             .unwrap_or(false)
     }
@@ -637,8 +1276,28 @@ impl FlashHud {
     /// Run the HUD forward by `dt`.
     pub fn tick(&mut self, dt: Duration) {
         self.executor.run();
-        if let Ok(mut player) = self.player.lock() {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.tick(FloatDuration::from_std(dt));
+            if self.stage == Stage::Ready && !self.quality_overridden {
+                use ruffle_render::quality::StageQuality;
+                if player.needs_render() {
+                    self.motion_frames = self.motion_frames.saturating_add(1);
+                    self.last_motion_at = Instant::now();
+                    if self.motion_frames >= 3 && !self.low_quality_active {
+                        player.set_quality(StageQuality::Low);
+                        self.low_quality_active = true;
+                    }
+                } else if self.low_quality_active
+                    && self.last_motion_at.elapsed() >= Duration::from_millis(150)
+                {
+                    player.set_quality(StageQuality::High);
+                    player.request_render();
+                    self.low_quality_active = false;
+                    self.motion_frames = 0;
+                } else if !self.low_quality_active {
+                    self.motion_frames = 0;
+                }
+            }
         }
         self.executor.run();
         self.advance();
@@ -664,7 +1323,7 @@ impl FlashHud {
     fn advance(&mut self) {
         let pending_vars: Vec<_> = std::mem::take(&mut self.bridge.borrow_mut().pending_var_sets);
         if !pending_vars.is_empty()
-            && let Ok(mut player) = self.player.lock()
+            && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
         {
             player.mutate_with_update_context(|ctx| {
                 for (path, val) in pending_vars {
@@ -673,7 +1332,7 @@ impl FlashHud {
             });
         }
         if !self.custom_functions_ready
-            && let Ok(mut player) = self.player.lock()
+            && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
         {
             let mut ready_now = false;
             player.mutate_with_update_context(|ctx| {
@@ -692,7 +1351,7 @@ impl FlashHud {
             // frames for the layouts. It was counted in ticks when the HUD
             // ticked at 62.5 Hz.
             Stage::Settling(n) if n >= SETTLE_FRAMES => {
-                if let Ok(mut player) = self.player.lock() {
+                if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
                     let already_ready = self.custom_functions_ready;
                     let mut ready_now = already_ready;
                     player.mutate_with_update_context(|ctx| {
@@ -710,11 +1369,18 @@ impl FlashHud {
                 self.enable_movable_windows();
                 self.hide_empty_party_frames();
                 self.send_default_gui_options();
-                while let Some((direct, name, args)) = self.queued.pop_front() {
-                    if direct {
-                        self.call(INVOKE_FUNCTIONS, &name, args);
-                    } else {
-                        self.dispatch(&name, args);
+                while let Some(cmd) = self.queued.pop_front() {
+                    match cmd {
+                        QueuedCommand::Invoke(name, args) => self.dispatch(&name, args),
+                        QueuedCommand::Function(name, args) => {
+                            self.call_now(INVOKE_FUNCTIONS, &name, args);
+                        }
+                        QueuedCommand::Call(path, method, args) => {
+                            self.call_now(&path, &method, args);
+                        }
+                        QueuedCommand::Set(path, name, value) => {
+                            self.set_now(&path, &name, value);
+                        }
                     }
                 }
                 self.game.clear_startup_caches();
@@ -732,7 +1398,7 @@ impl FlashHud {
             // game wakes it; bound to its own click handler once each.
             self.holocom_cadence = self.holocom_cadence.wrapping_add(1);
             if self.holocom_cadence % 15 == 0
-                && let Ok(mut player) = self.player.lock()
+                && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
             {
                 let bound =
                     player.mutate_with_update_context(ruffle_core::external::bind_holocom_buttons);
@@ -740,10 +1406,13 @@ impl FlashHud {
                     eprintln!("SWTOR HUD holocom: {bound} call button(s) ready");
                 }
             }
-            if let Ok(mut player) = self.player.lock() {
-                player.mutate_with_update_context(
-                    ruffle_core::external::inject_game_options_save_buttons,
-                );
+            if self.inject_game_options_pending {
+                self.inject_game_options_pending = false;
+                if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+                    player.mutate_with_update_context(
+                        ruffle_core::external::inject_game_options_save_buttons,
+                    );
+                }
             }
             // For a stretch of time rather than for a number of ticks: the
             // HUD now ticks at the movie's own 30 fps, where four ticks would
@@ -760,7 +1429,8 @@ impl FlashHud {
                         false
                     };
                     if sweep
-                        && let Ok(mut player) = self.player.lock()
+                        && let Some(mut player) =
+                            lock_player_slot(&self.player, &mut self.poison_error)
                     {
                         // The walk reports how many windows it just filled, so
                         // the wait from asking for a panel to having its
@@ -800,6 +1470,11 @@ impl FlashHud {
                         Value::Bool(false),
                     ],
                 );
+            }
+            let pending_hud_opts: Vec<_> =
+                std::mem::take(&mut self.bridge.borrow_mut().pending_hud_options);
+            if !pending_hud_opts.is_empty() {
+                self.dispatch("onChangedGUIOptions", vec![Value::List(pending_hud_opts)]);
             }
             let pending_saved = self.bridge.borrow_mut().pending_profile_saved.take();
             if let Some(name) = pending_saved {
@@ -1004,7 +1679,7 @@ impl FlashHud {
 
     /// Update the HUD's `GlobalScale` option (`1.0` = 100%).
     pub fn set_global_scale(&mut self, scale: f64) {
-        self.call(
+        self.call_now(
             PROFILE_MANAGER,
             "handleGUIOptionChange",
             vec![
@@ -1033,10 +1708,13 @@ impl FlashHud {
                 changed.extend(record);
             }
         }
-        // Before the HUD is ready the window has not read its options yet,
-        // and it reads the new ones when it does.
-        if !changed.is_empty() && self.stage == Stage::Ready {
-            self.dispatch("refreshOption", changed);
+        if !changed.is_empty() {
+            if self.stage == Stage::Ready {
+                self.dispatch("refreshOption", changed);
+            } else {
+                self.queued
+                    .push_back(QueuedCommand::Invoke("refreshOption".to_string(), changed));
+            }
         }
     }
 
@@ -1153,29 +1831,33 @@ impl FlashHud {
     /// Apply `config` to `as.Menubar` (hiding disabled icons and rebuilding
     /// dropdown entries). Returns `false` if `as.Menubar` is not loaded yet.
     pub fn apply_menubar(&mut self, config: &menubar::MenubarConfig) -> bool {
-        let specs: Vec<ruffle_core::external::MenubarCategorySpec> = menubar::MenubarCategory::ALL
-            .iter()
+        let Ok(reg) = menubar::MenubarRegistry::global().read() else {
+            return false;
+        };
+        let specs: Vec<ruffle_core::external::MenubarCategorySpec> = reg
+            .categories()
+            .into_iter()
             .map(|cat| {
-                let i = *cat as usize;
-                let entries = config.items[i]
+                let entries = config
+                    .category_items(&cat.key)
                     .iter()
-                    .filter_map(|id| menubar::find_item(id))
+                    .filter_map(|id| reg.find_item(id))
                     .map(|def| ruffle_core::external::MenubarEntrySpec {
-                        id: def.id.to_string(),
-                        label: def.label.to_string(),
+                        id: def.id.clone(),
+                        label: def.label.clone(),
                         is_custom: def.is_custom,
-                        const_name: def.const_name.map(str::to_string),
+                        const_name: def.const_name.clone(),
                     })
                     .collect();
                 ruffle_core::external::MenubarCategorySpec {
-                    field: cat.as2_field().to_string(),
-                    handler: cat.as2_select_handler().to_string(),
-                    enabled: config.enabled[i],
+                    field: cat.as2_field.clone(),
+                    handler: cat.as2_select_handler.clone(),
+                    enabled: config.is_enabled(&cat.key),
                     entries,
                 }
             })
             .collect();
-        let Ok(mut player) = self.player.lock() else {
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
             return false;
         };
         player.mutate_with_update_context(|ctx| {
@@ -1201,7 +1883,7 @@ impl FlashHud {
                 .borrow_mut()
                 .profile_edits
                 .insert((option.bucket.clone(), option.option.clone()), serialized);
-            self.call(
+            self.call_now(
                 PROFILE_MANAGER,
                 "handleGUIOptionChange",
                 vec![
@@ -1223,7 +1905,7 @@ impl FlashHud {
             ("Global".to_string(), "EnableMovableWindows".to_string()),
             "true".to_string(),
         );
-        self.call(
+        self.call_now(
             PROFILE_MANAGER,
             "handleGUIOptionChange",
             vec![
@@ -1233,7 +1915,7 @@ impl FlashHud {
                 Value::Bool(false),
             ],
         );
-        if let Ok(mut player) = self.player.lock() {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.mutate_with_update_context(|ctx| {
                 ruffle_core::external::set_avm1_windows_movable(ctx, true);
             });
@@ -1259,10 +1941,12 @@ impl FlashHud {
             .chain([
                 Value::String("GUI_MiniMapGutterIconLimit".to_string()),
                 Value::Number(DEFAULT_MINIMAP_GUTTER_ICONS),
+                Value::String("GUI_MiniMapZoom".to_string()),
+                Value::Number(1.0),
             ])
             .collect();
         // Its instance listens for the event; the HUD makes it on first use.
-        self.call("as.UI.GUIOptions", "getGUIOptions", Vec::new());
+        self.call_now("as.UI.GUIOptions", "getGUIOptions", Vec::new());
         self.dispatch("onChangedGUIOptions", vec![Value::List(options)]);
     }
 
@@ -1413,34 +2097,54 @@ impl FlashHud {
     /// addresses, on the GPU, and asks for the stage to be drawn with them.
     /// Answers how many bitmaps were written.
     pub fn draw_live_images(&mut self, live: &[live_image::LiveImage]) -> usize {
+        if live.is_empty() || self.live_blitter.is_none() {
+            return 0;
+        }
+        let mut resolved: Vec<(&wgpu::Texture, Vec<wgpu::Texture>)> = Vec::with_capacity(live.len());
+        let mut written = 0usize;
+        let mut csheet_updated = false;
+        {
+            let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+                return 0;
+            };
+            for image in live {
+                let targets: Vec<wgpu::Texture> = player.mutate_with_update_context(|ctx| {
+                    let list = ctx.external_interface.rtt_bitmap_list(&image.address);
+                    list.iter()
+                        .map(|bitmap| {
+                            let handle = bitmap.bitmap_handle(ctx.gc_context, &mut *ctx.renderer);
+                            ruffle_render_wgpu::as_texture(&handle)
+                                .wgpu_texture()
+                                .clone()
+                        })
+                        .collect()
+                });
+                if !targets.is_empty() {
+                    written += targets.len();
+                    if image.address.contains("rtt_csheet") {
+                        csheet_updated = true;
+                    }
+                    resolved.push((&image.texture, targets));
+                }
+            }
+            if written > 0 {
+                player.request_render();
+            }
+        }
+        if written == 0 {
+            return 0;
+        }
+        if csheet_updated {
+            PREVIEW_IMAGES_IN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let Some(blitter) = self.live_blitter.as_mut() else {
             return 0;
         };
-        let Ok(mut player) = self.player.lock() else {
-            return 0;
-        };
-        let mut written = 0;
-        for image in live {
-            let targets: Vec<wgpu::Texture> = player.mutate_with_update_context(|ctx| {
-                let list = ctx.external_interface.rtt_bitmap_list(&image.address);
-                list.iter()
-                    .map(|bitmap| {
-                        let handle = bitmap.bitmap_handle(ctx.gc_context, &mut *ctx.renderer);
-                        ruffle_render_wgpu::as_texture(&handle)
-                            .wgpu_texture()
-                            .clone()
-                    })
-                    .collect()
-            });
-            blitter.draw(&image.texture, &targets);
-            written += targets.len();
-            if !targets.is_empty() && image.address.contains("rtt_csheet") {
-                PREVIEW_IMAGES_IN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-        if written > 0 {
-            player.request_render();
-        }
+        let batch: Vec<(&wgpu::Texture, &[wgpu::Texture])> = resolved
+            .iter()
+            .map(|(src, targets)| (*src, targets.as_slice()))
+            .collect();
+        blitter.draw_batch(&batch);
         written
     }
 
@@ -1475,7 +2179,7 @@ impl FlashHud {
     fn mouse_now(&mut self, input: Mouse) {
         match input {
             Mouse::Down { x, y, right: false } => {
-                let carried = self.dragger_carries();
+                let carried = self.bridge.borrow().is_dragging() && self.dragger_carries();
                 self.left_press = Some((x, y, carried));
             }
             Mouse::Up { right: false, .. } => self.bridge.borrow_mut().drag_ended = false,
@@ -1490,6 +2194,7 @@ impl FlashHud {
             && let Some((px, py, carried)) = self.left_press.take()
             && !self.bridge.borrow().drag_ended
             && (carried || (x - px).hypot(y - py) > 4.0)
+            && self.bridge.borrow().is_dragging()
             && self.dragger_carries()
         {
             self.call("as.Dragger", "handleDroppedOntoSelf", Vec::new());
@@ -1563,8 +2268,8 @@ impl FlashHud {
                 });
             }
             // A drop on an Outfitter slot the movie's own lookup left
-            // unplaced.
-            if left_release {
+            // unplaced (IN-03: gated on Bridge's active drag flag).
+            if left_release && self.bridge.borrow().is_dragging() {
                 player.mutate_with_update_context(|ctx| {
                     ruffle_core::external::finish_swtor_outfit_drop(ctx);
                 });
@@ -1729,7 +2434,8 @@ impl FlashHud {
         if self.stage == Stage::Ready {
             self.dispatch(name, args);
         } else {
-            self.queued.push_back((false, name.to_string(), args));
+            self.queued
+                .push_back(QueuedCommand::Invoke(name.to_string(), args));
         }
     }
 
@@ -1739,9 +2445,10 @@ impl FlashHud {
     /// themselves. Calls made before the HUD is ready wait for it.
     pub fn invoke_function(&mut self, name: &str, args: Vec<Value>) {
         if self.stage == Stage::Ready {
-            self.call(INVOKE_FUNCTIONS, name, args);
+            self.call_now(INVOKE_FUNCTIONS, name, args);
         } else {
-            self.queued.push_back((true, name.to_string(), args));
+            self.queued
+                .push_back(QueuedCommand::Function(name.to_string(), args));
         }
     }
 
@@ -1765,8 +2472,12 @@ impl FlashHud {
         {
             self.start_panel_fixup();
         }
+        if name == "onChangedGameOptionsEnabled" && matches!(args.first(), Some(Value::Bool(true)))
+        {
+            self.inject_game_options_pending = true;
+        }
         let dragger = name == "setDragger";
-        self.call(
+        self.call_now(
             INVOKES,
             "dispatchInvokeEvent",
             vec![Value::String(name.into()), Value::List(args)],
@@ -1776,14 +2487,32 @@ impl FlashHud {
         }
     }
 
-    /// Call `method` on the ActionScript object at `path`.
+    /// Call `method` on the ActionScript object at `path`. Queued until
+    /// `Stage::Ready` when called during loading/settling.
     pub fn call(&mut self, path: &str, method: &str, args: Vec<Value>) -> Option<Value> {
+        if self.stage != Stage::Ready {
+            self.queued.push_back(QueuedCommand::Call(
+                path.to_string(),
+                method.to_string(),
+                args,
+            ));
+            return None;
+        }
+        self.call_now(path, method, args)
+    }
+
+    fn call_now(&mut self, path: &str, method: &str, args: Vec<Value>) -> Option<Value> {
+        if method == "onChangedGameOptionsEnabled"
+            && matches!(args.first(), Some(Value::Bool(true)))
+        {
+            self.inject_game_options_pending = true;
+        }
         if matches!(args.first(), Some(Value::Bool(true)))
             && let Some(label) = panel_label(method)
         {
             self.panel_open_at = Some((label, Instant::now()));
         }
-        let mut player = self.player.lock().ok()?;
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         player.mutate_with_update_context(|ctx| {
             ruffle_core::external::call_avm1_path(ctx, path, method, args)
         })
@@ -1801,9 +2530,22 @@ impl FlashHud {
         }
     }
 
-    /// Set a variable the HUD watches, such as one of `api.vars`.
+    /// Set a variable the HUD watches, such as one of `api.vars`. Queued until
+    /// `Stage::Ready` when called during loading/settling.
     pub fn set(&mut self, path: &str, name: &str, value: Value) -> bool {
-        let Ok(mut player) = self.player.lock() else {
+        if self.stage != Stage::Ready {
+            self.queued.push_back(QueuedCommand::Set(
+                path.to_string(),
+                name.to_string(),
+                value,
+            ));
+            return true;
+        }
+        self.set_now(path, name, value)
+    }
+
+    fn set_now(&mut self, path: &str, name: &str, value: Value) -> bool {
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
             return false;
         };
         player.mutate_with_update_context(|ctx| {
@@ -1856,6 +2598,7 @@ impl FlashHud {
         self.width = width;
         self.height = height;
         self.scale_factor = scale_factor;
+        self.bridge.borrow_mut().set_viewport_size(width, height);
         self.start_panel_fixup();
         if let Ok(mut player) = self.player.lock() {
             player.set_viewport_dimensions(ViewportDimensions {
@@ -1873,13 +2616,21 @@ impl FlashHud {
     /// has nothing to load.
     fn warm_panel(&mut self, tick: u32) {
         if let Some(event) = self.warming.take() {
-            self.call(INVOKE_FUNCTIONS, event, vec![Value::Bool(false)]);
+            if invoke_table::mutates_variables(event) {
+                self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(false)]);
+            } else {
+                self.dispatch(event, vec![Value::Bool(false)]);
+            }
         }
         if !self.custom_functions_ready {
             return;
         }
         if let Some((event, _)) = PANEL_EVENTS.get(tick as usize) {
-            self.call(INVOKE_FUNCTIONS, event, vec![Value::Bool(true)]);
+            if invoke_table::mutates_variables(event) {
+                self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(true)]);
+            } else {
+                self.dispatch(event, vec![Value::Bool(true)]);
+            }
             self.warming = Some(*event);
         }
     }
@@ -1891,34 +2642,16 @@ impl FlashHud {
         self.panel_fixup_cadence = 0;
     }
 
-    /// Whether this draw also repairs stretched panel text. The repair walks
-    /// the whole display tree, so it runs every fourth draw only while a
-    /// panel fixup window is active (`self.panel_fixup_until.is_some()`).
-    fn take_fixup_slot(&mut self) -> bool {
-        if self.panel_fixup_until.is_none() {
-            return false;
-        }
-        if self.fixup_draws == 0 {
-            self.fixup_draws = 3;
-            true
-        } else {
-            self.fixup_draws -= 1;
-            false
-        }
-    }
-
     /// Draw the HUD directly onto the shared GPU device and blit it into a
     /// straight-alpha `Rgba8UnormSrgb` texture ready for the host UI.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
-        let fix_up = self.take_fixup_slot();
-        let blitter = self.gpu_blitter.as_mut()?;
-        let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if self.gpu_blitter.is_none() {
             return None;
         }
-        if fix_up {
-            player.mutate_with_update_context(ruffle_core::external::fix_stretched_edit_texts);
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        if !player.needs_render() {
+            return None;
         }
         player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
@@ -1926,7 +2659,10 @@ impl FlashHud {
         )?;
         let target = renderer.target();
         let (w, h) = (target.size.width, target.size.height);
-        let (texture, view) = blitter.blit(&target.texture, w, h);
+        let src_tex = target.texture.clone();
+        drop(player);
+        let blitter = self.gpu_blitter.as_mut()?;
+        let (texture, view) = blitter.blit(&src_tex, w, h);
         log_panel_drawn(&mut self.panel_open_at);
         Some((w, h, texture, view))
     }
@@ -1936,14 +2672,12 @@ impl FlashHud {
     /// Ruffle's premultiplied output directly without a fullscreen render pass.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
-        let fix_up = self.take_fixup_slot();
-        let blitter = self.gpu_blitter.as_mut()?;
-        let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if self.gpu_blitter.is_none() {
             return None;
         }
-        if fix_up {
-            player.mutate_with_update_context(ruffle_core::external::fix_stretched_edit_texts);
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        if !player.needs_render() {
+            return None;
         }
         player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
@@ -1952,6 +2686,8 @@ impl FlashHud {
         let source = renderer.target();
         let (w, h) = (source.size.width, source.size.height);
         let texture = source.texture.clone();
+        drop(player);
+        let blitter = self.gpu_blitter.as_mut()?;
         if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
             && target.width == w
             && target.height == h
@@ -1968,14 +2704,12 @@ impl FlashHud {
     /// answer the size drawn. There is nothing to copy afterwards.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
-        let fix_up = self.take_fixup_slot();
-        let blitter = self.gpu_blitter.as_mut()?;
-        let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if self.gpu_blitter.is_none() {
             return None;
         }
-        if fix_up {
-            player.mutate_with_update_context(ruffle_core::external::fix_stretched_edit_texts);
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        if !player.needs_render() {
+            return None;
         }
         player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
@@ -1984,6 +2718,8 @@ impl FlashHud {
         let source = renderer.target();
         let (w, h) = (source.size.width, source.size.height);
         let texture = source.texture.clone();
+        drop(player);
+        let blitter = self.gpu_blitter.as_mut()?;
         blitter.blit_into(&texture, target);
         log_panel_drawn(&mut self.panel_open_at);
         Some((w, h))
@@ -1992,13 +2728,9 @@ impl FlashHud {
     /// Draw the HUD and read it back into `out`, returning `(width, height)`.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_into(&mut self, out: &mut Vec<u8>, premultiplied: bool) -> Option<(u32, u32)> {
-        let fix_up = self.take_fixup_slot();
-        let mut player = self.player.lock().ok()?;
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() {
             return None;
-        }
-        if fix_up {
-            player.mutate_with_update_context(ruffle_core::external::fix_stretched_edit_texts);
         }
         player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
@@ -2064,40 +2796,6 @@ pub(crate) fn movie_folder() -> Result<std::path::PathBuf, String> {
     let dir = std::env::temp_dir().join("openhero-flash-hud");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     dir.canonicalize().map_err(|e| e.to_string())
-}
-
-/// Ruffle's process-wide hooks: movies served from the install, the `loc:`
-/// text translator, and `img://` pictures. They can be set once per process.
-fn install_hooks(game: &Arc<GameData>) -> Result<(), String> {
-    ruffle_core::loader::SCALEFORM_LOAD_ORDER.store(true, std::sync::atomic::Ordering::Relaxed);
-    let files = game.clone();
-    let translator = game.clone();
-    let served = ruffle_core::backend::navigator::LOCAL_FILES.set(Box::new(move |path| {
-        let full = path.to_string_lossy();
-        if let Some(idx) = full.find("/gfx/")
-            && let Some(bytes) = files.movie(&full[idx..])
-        {
-            return Some(bytes.as_ref().clone());
-        }
-        let name = path.file_name()?.to_str()?;
-        files.movie(name).map(|bytes| bytes.as_ref().clone())
-    }));
-    let translated = ruffle_core::external::TEXT_TRANSLATOR
-        .set(Box::new(move |text| translator.translate(text)));
-    let pictures = game.clone();
-    let pictured = ruffle_core::external::IMAGE_PROVIDER.set(Box::new(move |address| {
-        pictures
-            .image(address)
-            .map(|image| ruffle_core::external::HostImage {
-                width: image.width,
-                height: image.height,
-                rgba: image.rgba.clone(),
-            })
-    }));
-    if served.is_err() || translated.is_err() || pictured.is_err() {
-        return Err("a flash HUD already runs in this process".into());
-    }
-    Ok(())
 }
 
 /// The HUD's Flash quality: how smoothly its text and shapes are drawn.

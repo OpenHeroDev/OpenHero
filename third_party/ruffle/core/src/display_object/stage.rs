@@ -151,6 +151,15 @@ pub struct StageData<'gc> {
 
     /// Whether to show default context menu items
     show_menu: Cell<bool>,
+
+    /// Per-Player Scaleform GFx compatibility settings (FA-41).
+    scaleform_config: std::cell::RefCell<crate::config::ScaleformConfig>,
+
+    /// In-progress frame multiply tint factor when `multiply_to_host` is enabled (FA-41).
+    scaleform_multiply_pending: Cell<Option<[f32; 3]>>,
+
+    /// Last completed frame multiply tint factor when `multiply_to_host` is enabled (FA-41).
+    scaleform_multiply_tint: Cell<Option<[f32; 3]>>,
 }
 
 impl<'gc> Stage<'gc> {
@@ -190,6 +199,9 @@ impl<'gc> Stage<'gc> {
                 viewport_matrix: Cell::new(Matrix::IDENTITY),
                 letterbox_matrix: Cell::new(Matrix::IDENTITY),
                 focus_tracker: FocusTracker::new(gc_context),
+                scaleform_config: std::cell::RefCell::new(crate::config::ScaleformConfig::default()),
+                scaleform_multiply_pending: Cell::new(None),
+                scaleform_multiply_tint: Cell::new(None),
             },
         ));
         stage.set_is_root(true);
@@ -306,6 +318,43 @@ impl<'gc> Stage<'gc> {
     /// when they have focus.
     pub fn set_stage_focus_rect(self, value: bool) {
         self.0.stage_focus_rect.set(value);
+    }
+
+    /// Update this stage's per-Player Scaleform compatibility config (FA-41).
+    pub fn set_scaleform_config(self, config: crate::config::ScaleformConfig) {
+        *self.0.scaleform_config.borrow_mut() = config;
+    }
+
+    pub fn scaleform_load_order(self) -> bool {
+        self.0.scaleform_config.borrow().load_order
+            || crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn scaleform_additive_groups(self) -> bool {
+        self.0.scaleform_config.borrow().additive_groups
+            || crate::loader::SCALEFORM_ADDITIVE_GROUPS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn scaleform_multiply_to_host(self) -> bool {
+        self.0.scaleform_config.borrow().multiply_to_host
+            || crate::loader::SCALEFORM_MULTIPLY_TO_HOST.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn measures_visible_only(self, name: Option<&ruffle_wstr::WStr>) -> bool {
+        self.0.scaleform_config.borrow().measures_visible_only(name)
+            || crate::loader::measures_visible_only(name)
+    }
+
+    pub fn accumulate_scaleform_multiply(self, colour: [f32; 3], alpha: f32) {
+        let mut factor = self.0.scaleform_multiply_pending.get().unwrap_or([1.0; 3]);
+        for (f, c) in factor.iter_mut().zip(colour) {
+            *f *= 1.0 + (c - 1.0) * alpha;
+        }
+        self.0.scaleform_multiply_pending.set(Some(factor));
+    }
+
+    pub fn scaleform_multiply_tint(self) -> Option<[f32; 3]> {
+        self.0.scaleform_multiply_tint.get()
     }
 
     /// Get the size of the stage.
@@ -622,11 +671,10 @@ impl<'gc> Stage<'gc> {
     /// You can easily observe the difference between render_viewport and render
     /// in FP by checking which stuff can be rendered using `BitmapData.draw`.
     pub fn render_viewport(self, context: &mut RenderContext<'_, 'gc>) {
-        // Each frame gathers its own multiply factor afresh.
-        let multiply =
-            crate::loader::SCALEFORM_MULTIPLY_TO_HOST.load(std::sync::atomic::Ordering::Relaxed);
-        if multiply && let Ok(mut pending) = crate::loader::SCALEFORM_MULTIPLY_PENDING.lock() {
-            *pending = None;
+        // Each frame gathers its own multiply factor afresh (per-Player FA-41).
+        let multiply = self.scaleform_multiply_to_host();
+        if multiply {
+            self.0.scaleform_multiply_pending.set(None);
         }
         context.transform_stack.push(&Transform {
             matrix: self.0.viewport_matrix.get(),
@@ -658,13 +706,16 @@ impl<'gc> Stage<'gc> {
 
         context.transform_stack.pop();
 
-        if multiply
-            && let (Ok(pending), Ok(mut tint)) = (
-                crate::loader::SCALEFORM_MULTIPLY_PENDING.lock(),
-                crate::loader::SCALEFORM_MULTIPLY_TINT.lock(),
-            )
-        {
-            *tint = *pending;
+        if multiply {
+            let pending = self.0.scaleform_multiply_pending.get();
+            self.0.scaleform_multiply_tint.set(pending);
+            // Backwards-compat mirror when the legacy static switch is active.
+            if crate::loader::SCALEFORM_MULTIPLY_TO_HOST
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && let Ok(mut tint) = crate::loader::SCALEFORM_MULTIPLY_TINT.lock()
+            {
+                *tint = pending;
+            }
         }
     }
 

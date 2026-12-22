@@ -987,17 +987,15 @@ pub fn render_base<'gc>(
     // scene as a normal tint. With `SCALEFORM_ADDITIVE_GROUPS`, a cached
     // group whose content is all additive is composited additively.
     if blend_mode == ExtendedBlendMode::Normal
-        && crate::loader::SCALEFORM_ADDITIVE_GROUPS.load(std::sync::atomic::Ordering::Relaxed)
+        && context.stage.scaleform_additive_groups()
         && this.is_bitmap_cached()
         && additive_group(this)
     {
         blend_mode = ExtendedBlendMode::Add;
     }
-    if blend_mode == ExtendedBlendMode::Multiply
-        && crate::loader::SCALEFORM_MULTIPLY_TO_HOST.load(std::sync::atomic::Ordering::Relaxed)
-    {
+    if blend_mode == ExtendedBlendMode::Multiply && context.stage.scaleform_multiply_to_host() {
         // Handed to the host to multiply the scene with (see
-        // `SCALEFORM_MULTIPLY_TO_HOST`), not drawn here.
+        // `ScaleformConfig::multiply_to_host`), not drawn here.
         let ct = context.transform_stack.transform().color_transform;
         let channel = |mul: f32, add: i16| (mul + f32::from(add) / 255.0).clamp(0.0, 1.0);
         let colour = [
@@ -1006,14 +1004,8 @@ pub fn render_base<'gc>(
             channel(ct.b_multiply.to_f32(), ct.b_add),
         ];
         let alpha = channel(ct.a_multiply.to_f32(), ct.a_add);
-        if alpha > 0.0
-            && let Ok(mut tint) = crate::loader::SCALEFORM_MULTIPLY_PENDING.lock()
-        {
-            let mut factor = tint.unwrap_or([1.0; 3]);
-            for (f, c) in factor.iter_mut().zip(colour) {
-                *f *= 1.0 + (c - 1.0) * alpha;
-            }
-            *tint = Some(factor);
+        if alpha > 0.0 {
+            context.stage.accumulate_scaleform_multiply(colour, alpha);
         }
         if options.apply_transform {
             context.transform_stack.pop();
@@ -1793,7 +1785,22 @@ pub trait TDisplayObject<'gc>:
 
         if let Some(ctr) = self.as_container() {
             let name = self.name();
-            let visible_only = crate::loader::measures_visible_only(name.as_deref());
+            let stage = {
+                let mut cur = self.parent();
+                let mut found = None;
+                while let Some(p) = cur {
+                    if let Some(s) = p.as_stage() {
+                        found = Some(s);
+                        break;
+                    }
+                    cur = p.parent();
+                }
+                found
+            };
+            let visible_only = match stage {
+                Some(s) => s.measures_visible_only(name.as_deref()),
+                None => crate::loader::measures_visible_only(name.as_deref()),
+            };
             for child in ctr.iter_render_list() {
                 if visible_only && !child.visible() {
                     continue;

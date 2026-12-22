@@ -2,6 +2,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ruffle_core::backend::log::LogBackend;
 use ruffle_core::backend::ui::FontDefinition;
@@ -60,17 +62,136 @@ impl FsCommandProvider for SwtorFsCommands {
     }
 }
 
+#[derive(Default)]
+struct ClipboardState {
+    text: String,
+    pending_write: Option<String>,
+}
+
+/// Non-blocking clipboard bridge shared between `SwtorUiBackend` and `HudThread`.
+///
+/// Never blocks the HUD thread on subprocesses; OS clipboard synchronization
+/// (if enabled) runs asynchronously on a single bounded background worker.
+#[derive(Clone, Default)]
+pub struct ClipboardBridge {
+    state: Arc<Mutex<ClipboardState>>,
+    tx: Option<std::sync::mpsc::SyncSender<ClipboardJob>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+enum ClipboardJob {
+    Copy(String),
+    Refresh,
+}
+
+impl ClipboardBridge {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts a single bounded background worker for Wayland clipboard sync
+    /// (`wl-paste` / `wl-copy`) without ever blocking the caller.
+    pub fn with_wayland_worker() -> Self {
+        let state = Arc::new(Mutex::new(ClipboardState::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<ClipboardJob>(4);
+        let worker_state = state.clone();
+        let worker_shutdown = shutdown.clone();
+        let _ = std::thread::Builder::new()
+            .name("openhero-clipboard".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    if worker_shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match job {
+                        ClipboardJob::Copy(content) => {
+                            if let Ok(mut child) = std::process::Command::new("wl-copy")
+                                .stdin(std::process::Stdio::piped())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                            {
+                                use std::io::Write as _;
+                                if let Some(mut stdin) = child.stdin.take() {
+                                    let _ = stdin.write_all(content.as_bytes());
+                                }
+                                let _ = child.wait();
+                            }
+                        }
+                        ClipboardJob::Refresh => {
+                            if let Ok(output) = std::process::Command::new("wl-paste")
+                                .arg("--no-newline")
+                                .stdout(std::process::Stdio::piped())
+                                .stderr(std::process::Stdio::null())
+                                .output()
+                                && output.status.success()
+                                && let Ok(text) = String::from_utf8(output.stdout)
+                                && let Ok(mut s) = worker_state.lock()
+                            {
+                                s.text = text;
+                            }
+                        }
+                    }
+                }
+            });
+        let _ = tx.try_send(ClipboardJob::Refresh);
+        Self {
+            state,
+            tx: Some(tx),
+            shutdown,
+        }
+    }
+
+    /// Signals the background clipboard worker to exit at its next wakeup.
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+    }
+
+    /// Updates the cached clipboard text from the host without blocking.
+    pub fn set_text(&self, text: String) {
+        if let Ok(mut s) = self.state.lock() {
+            s.text = text;
+        }
+    }
+
+    /// Drains any clipboard text written by ActionScript for host consumption.
+    pub fn take_pending_write(&self) -> Option<String> {
+        self.state.lock().ok()?.pending_write.take()
+    }
+
+    fn read_nonblocking(&self) -> String {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(ClipboardJob::Refresh);
+        }
+        self.state
+            .lock()
+            .map(|s| s.text.clone())
+            .unwrap_or_default()
+    }
+
+    fn write_nonblocking(&self, content: String) {
+        if let Ok(mut s) = self.state.lock() {
+            s.text = content.clone();
+            s.pending_write = Some(content.clone());
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(ClipboardJob::Copy(content));
+        }
+    }
+}
+
 /// Scaleform `SF_GFx_TextClipboard` bridge via Ruffle's `UiBackend`.
 pub(crate) struct SwtorUiBackend {
     inner: ruffle_core::backend::ui::NullUiBackend,
-    clipboard: String,
+    clipboard: ClipboardBridge,
 }
 
 impl SwtorUiBackend {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(clipboard: ClipboardBridge) -> Self {
         Self {
             inner: ruffle_core::backend::ui::NullUiBackend::new(),
-            clipboard: String::new(),
+            clipboard,
         }
     }
 }
@@ -86,58 +207,10 @@ impl ruffle_core::backend::ui::UiBackend for SwtorUiBackend {
         self.inner.set_mouse_cursor(cursor);
     }
     fn clipboard_content(&mut self) -> String {
-        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
-        if let Ok(mut child) = std::process::Command::new("wl-paste")
-            .arg("--no-newline")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            && let Some(mut stdout) = child.stdout.take()
-        {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
-            let _ = std::thread::Builder::new()
-                .name("openhero-wl-paste".into())
-                .spawn(move || {
-                    use std::io::Read as _;
-                    let mut buf = Vec::new();
-                    if stdout.read_to_end(&mut buf).is_ok() {
-                        let _ = tx.send(buf);
-                    }
-                });
-            match rx.recv_timeout(PASTE_TIMEOUT) {
-                Ok(buf) => {
-                    if child.wait().is_ok_and(|status| status.success())
-                        && let Ok(text) = String::from_utf8(buf)
-                    {
-                        self.clipboard = text;
-                    }
-                }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
-        self.clipboard.clone()
+        self.clipboard.read_nonblocking()
     }
     fn set_clipboard_content(&mut self, content: String) {
-        self.clipboard = content.clone();
-        let _ = std::thread::Builder::new()
-            .name("openhero-wl-copy".into())
-            .spawn(move || {
-                if let Ok(mut child) = std::process::Command::new("wl-copy")
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    use std::io::Write as _;
-                    if let Some(mut stdin) = child.stdin.take() {
-                        let _ = stdin.write_all(content.as_bytes());
-                    }
-                    let _ = child.wait();
-                }
-            });
+        self.clipboard.write_nonblocking(content);
     }
     fn set_fullscreen(
         &mut self,

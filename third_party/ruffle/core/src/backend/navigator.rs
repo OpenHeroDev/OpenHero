@@ -350,6 +350,11 @@ pub trait NavigatorBackend: Any {
         receiver: Receiver<Vec<u8>>,
         sender: Sender<SocketAction>,
     );
+
+    /// Optional per-navigator local file provider (FA-14 / AS-03).
+    fn local_file_provider(&self) -> Option<LocalFileProvider> {
+        None
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -430,6 +435,9 @@ pub struct NullNavigatorBackend {
 
     /// The base path for all relative fetches.
     relative_base_path: PathBuf,
+
+    /// Optional per-Player local file provider (FA-14 / AS-03).
+    local_files: Option<LocalFileProvider>,
 }
 
 impl NullNavigatorBackend {
@@ -438,6 +446,7 @@ impl NullNavigatorBackend {
         Self {
             spawner: executor.spawner(),
             relative_base_path: PathBuf::new(),
+            local_files: None,
         }
     }
 
@@ -445,7 +454,19 @@ impl NullNavigatorBackend {
         Ok(Self {
             spawner: executor.spawner(),
             relative_base_path: path.canonicalize()?,
+            local_files: None,
         })
+    }
+
+    /// Attach a per-Player zero-copy local file provider (FA-14 / AS-03).
+    pub fn with_local_files(mut self, provider: LocalFileProvider) -> Self {
+        self.local_files = Some(provider);
+        self
+    }
+
+    /// Replace or clear the per-Player local file provider (FA-14 / AS-03).
+    pub fn set_local_files(&mut self, provider: Option<LocalFileProvider>) {
+        self.local_files = provider;
     }
 }
 
@@ -492,6 +513,10 @@ impl NavigatorBackend for NullNavigatorBackend {
         sender
             .try_send(SocketAction::Connect(handle, ConnectionState::Failed))
             .expect("working channel send");
+    }
+
+    fn local_file_provider(&self) -> Option<LocalFileProvider> {
+        self.local_files.clone()
     }
 }
 
@@ -577,15 +602,38 @@ pub fn resolve_url_with_relative_base_path<NavigatorType: NavigatorBackend>(
 /// A host can serve local files itself, from memory or an archive, instead of
 /// the file system: it gets the path a local fetch resolved to and returns the
 /// bytes, or `None` to fall through to the disk. (OpenHero patch.)
+/// Per-Player zero-copy local file provider hook (FA-14 / AS-03).
+pub type LocalFileProvider =
+    std::sync::Arc<dyn Fn(&Path) -> Option<std::sync::Arc<[u8]>> + Send + Sync>;
+
+/// Process-wide fallback local file provider (kept for backwards compatibility;
+/// prefer `NullNavigatorBackend::with_local_files`).
 pub static LOCAL_FILES: std::sync::OnceLock<Box<dyn Fn(&Path) -> Option<Vec<u8>> + Send + Sync>> =
     std::sync::OnceLock::new();
 
-/// Read a local file through the host's provider, then the disk.
+/// Read a local file through the global host provider, then the disk.
 pub fn read_local_file(path: &Path) -> std::io::Result<Vec<u8>> {
     if let Some(bytes) = LOCAL_FILES.get().and_then(|provider| provider(path)) {
         return Ok(bytes);
     }
     std::fs::read(path)
+}
+
+/// Read a local file through the per-navigator provider first (zero-copy `Arc<[u8]>`),
+/// then the global `LOCAL_FILES` fallback, then disk (FA-14 / AS-03).
+pub fn read_local_file_with(
+    navigator: &dyn NavigatorBackend,
+    path: &Path,
+) -> std::io::Result<std::sync::Arc<[u8]>> {
+    if let Some(provider) = navigator.local_file_provider()
+        && let Some(bytes) = provider(path)
+    {
+        return Ok(bytes);
+    }
+    if let Some(bytes) = LOCAL_FILES.get().and_then(|provider| provider(path)) {
+        return Ok(std::sync::Arc::from(bytes));
+    }
+    std::fs::read(path).map(std::sync::Arc::from)
 }
 
 pub fn fetch_path<NavigatorType: NavigatorBackend>(
@@ -602,6 +650,30 @@ pub fn fetch_path<NavigatorType: NavigatorBackend>(
         status: u16,
         redirected: bool,
         served_from_provider: bool,
+        local_files: Option<LocalFileProvider>,
+    }
+
+    impl LocalResponse {
+        fn read_from_providers(&self) -> Option<Vec<u8>> {
+            if let Some(provider) = &self.local_files
+                && let Some(bytes) = provider(&self.path)
+            {
+                return Some(bytes.to_vec());
+            }
+            LOCAL_FILES.get().and_then(|provider| provider(&self.path))
+        }
+
+        fn provider_len(&self) -> Option<u64> {
+            if let Some(provider) = &self.local_files
+                && let Some(bytes) = provider(&self.path)
+            {
+                return Some(bytes.len() as u64);
+            }
+            LOCAL_FILES
+                .get()
+                .and_then(|provider| provider(&self.path))
+                .map(|bytes| bytes.len() as u64)
+        }
     }
 
     impl SuccessResponse for LocalResponse {
@@ -615,7 +687,10 @@ pub fn fetch_path<NavigatorType: NavigatorBackend>(
 
         fn body(self: Box<Self>) -> OwnedFuture<Vec<u8>, Error> {
             Box::pin(async move {
-                read_local_file(&self.path).map_err(|e| Error::FetchError(e.to_string()))
+                if let Some(bytes) = self.read_from_providers() {
+                    return Ok(bytes);
+                }
+                std::fs::read(&self.path).map_err(|e| Error::FetchError(e.to_string()))
             })
         }
 
@@ -633,11 +708,11 @@ pub fn fetch_path<NavigatorType: NavigatorBackend>(
 
         fn next_chunk(&mut self) -> OwnedFuture<Option<Vec<u8>>, Error> {
             // A host-provided file comes back whole in one chunk.
-            if let Some(provider) = LOCAL_FILES.get() {
+            if self.local_files.is_some() || LOCAL_FILES.get().is_some() {
                 if self.served_from_provider {
                     return Box::pin(async move { Ok(None) });
                 }
-                if let Some(bytes) = provider(&self.path) {
+                if let Some(bytes) = self.read_from_providers() {
                     self.served_from_provider = true;
                     return Box::pin(async move { Ok(Some(bytes)) });
                 }
@@ -669,14 +744,16 @@ pub fn fetch_path<NavigatorType: NavigatorBackend>(
         }
 
         fn expected_length(&self) -> Result<Option<u64>, Error> {
-            if let Some(bytes) = LOCAL_FILES.get().and_then(|provider| provider(&self.path)) {
-                return Ok(Some(bytes.len() as u64));
+            if let Some(len) = self.provider_len() {
+                return Ok(Some(len));
             }
             Ok(Some(
                 std::fs::File::open(self.path.clone())?.metadata()?.len(),
             ))
         }
     }
+
+    let local_files = navigator.local_file_provider();
 
     let url = match navigator.resolve_url(url) {
         Ok(url) => url,
@@ -725,6 +802,7 @@ pub fn fetch_path<NavigatorType: NavigatorBackend>(
             status: 0,
             redirected: false,
             served_from_provider: false,
+            local_files,
         });
 
         Ok(response)

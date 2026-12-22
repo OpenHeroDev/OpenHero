@@ -42,6 +42,9 @@ pub struct GpuFrame {
     /// Whether the frame landed straight in the host's image, leaving it
     /// nothing to copy.
     pub in_image: bool,
+    /// Monotonic generation of the `DrawTarget` this frame was drawn into (`0`
+    /// when drawn into the fallback ping-pong buffer).
+    pub target_generation: u64,
 }
 
 /// The host's HUD image on the shared device: where a frame is copied when the
@@ -53,6 +56,9 @@ pub struct DrawTarget {
     pub view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
+    /// Monotonic generation incremented by the host whenever the target image
+    /// or its dimensions change.
+    pub generation: u64,
 }
 
 struct OutputSlot {

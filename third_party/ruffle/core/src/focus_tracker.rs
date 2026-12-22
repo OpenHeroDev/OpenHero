@@ -6,7 +6,7 @@ use crate::context::{RenderContext, UpdateContext};
 pub use crate::display_object::{
     BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer, TextSelection,
 };
-use crate::display_object::{EditText, InteractiveObject, TInteractiveObject};
+use crate::display_object::{EditText, InteractiveObject, MovieClip, TInteractiveObject};
 use crate::events::{ClipEvent, KeyCode};
 use either::Either;
 use gc_arena::barrier::unlock;
@@ -21,10 +21,10 @@ use swf::{Color, Rectangle, Twips};
 #[collect(no_drop)]
 pub struct FocusTrackerData<'gc> {
     focus: Lock<Option<InteractiveObject<'gc>>>,
-    /// Text fields their clips' timelines took away, and whether each had the
-    /// focus, until those that stand in their places are found
-    /// ([`FocusTracker::settle_moved`]).
-    moved: RefLock<Vec<(EditText<'gc>, bool)>>,
+    /// Text fields their clips' timelines took away, along with their owning
+    /// parent `MovieClip` instance and whether each had the focus, until those
+    /// that stand in their places are found ([`FocusTracker::settle_moved`]) (FA-42).
+    moved: RefLock<Vec<(EditText<'gc>, MovieClip<'gc>, bool)>>,
     highlight: Cell<Highlight>,
 }
 
@@ -245,15 +245,18 @@ impl<'gc> FocusTracker<'gc> {
     /// going away is noted here; [`Self::settle_moved`] follows.
     pub fn field_removed(self, field: EditText<'gc>, context: &mut UpdateContext<'gc>) {
         let focused = field.has_focus();
-        let timeline = field
+        let parent_mc = field
             .parent()
-            .is_some_and(|p| p.as_movie_clip().is_some_and(|c| c.header_frames() > 1));
-        if field.movie().is_action_script_3() || field.name().is_none() || !timeline {
+            .and_then(|p| p.as_movie_clip())
+            .filter(|c| c.header_frames() > 1);
+        let Some(parent_mc) = parent_mc.filter(|_| {
+            !field.movie().is_action_script_3() && field.name().is_some()
+        }) else {
             if focused {
                 self.set(None, context);
             }
             return;
-        }
+        };
         if !focused && !field.transformed_by_script() {
             return;
         }
@@ -263,12 +266,13 @@ impl<'gc> FocusTracker<'gc> {
         }
         unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved)
             .borrow_mut()
-            .push((field, focused));
+            .push((field, parent_mc, focused));
     }
 
     /// Finds the fields now in the place of those their timelines took away
-    /// and gives them their place, size and focus, quietly. A focused field
-    /// with none in its place (at the `last` chance) is told to the movie.
+    /// within the exact same parent `MovieClip` instance, and gives them their
+    /// place, size and focus, quietly. A focused field with none in its place
+    /// (at the `last` chance) is told to the movie (FA-42).
     pub fn settle_moved(self, context: &mut UpdateContext<'gc>, last: bool) {
         if self.0.moved.borrow().is_empty() {
             return;
@@ -276,20 +280,23 @@ impl<'gc> FocusTracker<'gc> {
         let moved = std::mem::take(
             &mut *unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved).borrow_mut(),
         );
-        for (old, focused) in moved {
-            let stand_in = old
-                .parent()
-                .filter(|p| !p.avm1_removed())
-                .and_then(|p| p.as_container())
-                .zip(old.name())
-                .and_then(|(p, name)| p.child_by_name(&name, true))
+        for (old, parent_mc, focused) in moved {
+            let parent_obj: DisplayObject<'gc> = parent_mc.into();
+            let stand_in = (!parent_mc.avm1_removed())
+                .then(|| old.name())
+                .flatten()
+                .and_then(|name| parent_mc.child_by_name(&name, true))
                 .and_then(|d| d.as_edit_text())
-                .filter(|f| !DisplayObject::ptr_eq(f.as_displayobject(), old.as_displayobject()));
+                .filter(|f| {
+                    !DisplayObject::ptr_eq(f.as_displayobject(), old.as_displayobject())
+                        && f.parent()
+                            .is_some_and(|p| DisplayObject::ptr_eq(p, parent_obj))
+                });
             let Some(field) = stand_in else {
                 if !last {
                     unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, moved)
                         .borrow_mut()
-                        .push((old, focused));
+                        .push((old, parent_mc, focused));
                 } else if focused && self.get().is_none() {
                     // As if it had the focus until now.
                     unlock!(Gc::write(context.gc(), self.0), FocusTrackerData, focus)
@@ -310,6 +317,11 @@ impl<'gc> FocusTracker<'gc> {
                 self.update_virtual_keyboard(context);
             }
         }
+    }
+
+    /// Clear any unmatched `moved` entries at the end of a tick (FA-42).
+    pub fn clear_unmatched_moved(self, context: &mut UpdateContext<'gc>) {
+        self.settle_moved(context, true);
     }
 
     fn update_edittext_selection(self) {

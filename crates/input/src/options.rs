@@ -779,6 +779,24 @@ pub struct Gameplay {
     pub action_minimal_hud: bool,
     /// When true, Action Mode displays the top-center compass bar.
     pub action_top_compass: bool,
+    /// Show the player's own nameplate above their head.
+    pub nameplate_show_self: bool,
+    /// Show nameplates above friendly NPCs.
+    pub nameplate_show_friendly_npcs: bool,
+    /// Show nameplates above enemy NPCs.
+    pub nameplate_show_enemy_npcs: bool,
+    /// Show the active companion's nameplate.
+    pub nameplate_show_companion: bool,
+    /// Always show enabled nameplates rather than only on targets/damaged/combat units.
+    pub nameplate_always_show: bool,
+    /// Scale nameplates with distance from the camera.
+    pub nameplate_scale_with_distance: bool,
+    /// Show health bars on friendly NPC, companion, and self nameplates.
+    pub nameplate_friendly_health_bar: bool,
+    /// Show health bars on enemy NPC nameplates.
+    pub nameplate_enemy_health_bar: bool,
+    /// Show nameplate health bars only when the unit is below full health.
+    pub nameplate_health_only_damaged: bool,
     /// The Graphics page's renderer settings.
     pub graphics: Graphics,
 }
@@ -817,6 +835,15 @@ impl Default for Gameplay {
             action_interact_prompt: true,
             action_minimal_hud: false,
             action_top_compass: true,
+            nameplate_show_self: false,
+            nameplate_show_friendly_npcs: true,
+            nameplate_show_enemy_npcs: true,
+            nameplate_show_companion: true,
+            nameplate_always_show: true,
+            nameplate_scale_with_distance: true,
+            nameplate_friendly_health_bar: false,
+            nameplate_enemy_health_bar: true,
+            nameplate_health_only_damaged: false,
             graphics: Graphics::default(),
         }
     }
@@ -991,7 +1018,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -1024,6 +1051,15 @@ impl Gameplay {
             u8::from(self.action_interact_prompt),
             u8::from(self.action_minimal_hud),
             u8::from(self.action_top_compass),
+            u8::from(self.nameplate_show_self),
+            u8::from(self.nameplate_show_friendly_npcs),
+            u8::from(self.nameplate_show_enemy_npcs),
+            u8::from(self.nameplate_show_companion),
+            u8::from(self.nameplate_always_show),
+            u8::from(self.nameplate_scale_with_distance),
+            u8::from(self.nameplate_friendly_health_bar),
+            u8::from(self.nameplate_enemy_health_bar),
+            u8::from(self.nameplate_health_only_damaged),
         ) + &self.graphics.to_text()
     }
 
@@ -1171,6 +1207,33 @@ impl Gameplay {
                 }
                 "action_top_compass" => {
                     out.action_top_compass = value == "1" || value == "true";
+                }
+                "nameplate_show_self" => {
+                    out.nameplate_show_self = value == "1" || value == "true";
+                }
+                "nameplate_show_friendly_npcs" => {
+                    out.nameplate_show_friendly_npcs = value == "1" || value == "true";
+                }
+                "nameplate_show_enemy_npcs" => {
+                    out.nameplate_show_enemy_npcs = value == "1" || value == "true";
+                }
+                "nameplate_show_companion" => {
+                    out.nameplate_show_companion = value == "1" || value == "true";
+                }
+                "nameplate_always_show" => {
+                    out.nameplate_always_show = value == "1" || value == "true";
+                }
+                "nameplate_scale_with_distance" => {
+                    out.nameplate_scale_with_distance = value == "1" || value == "true";
+                }
+                "nameplate_friendly_health_bar" => {
+                    out.nameplate_friendly_health_bar = value == "1" || value == "true";
+                }
+                "nameplate_enemy_health_bar" => {
+                    out.nameplate_enemy_health_bar = value == "1" || value == "true";
+                }
+                "nameplate_health_only_damaged" => {
+                    out.nameplate_health_only_damaged = value == "1" || value == "true";
                 }
                 _ => {}
             }

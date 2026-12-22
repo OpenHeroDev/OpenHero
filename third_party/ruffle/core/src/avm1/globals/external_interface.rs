@@ -92,11 +92,9 @@ pub fn call<'gc>(
 
     let result =
         ExternalInterface::call_method(activation.context, &name.to_utf8_lossy(), &external_args);
-    if crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed) {
-        Ok(result.into_avm1_direct(activation))
-    } else {
-        Ok(result.into_avm1(activation))
-    }
+    // FA-02: always route through `into_avm1_direct` so blank/whitespace strings
+    // never coerce to `"null"` on SWF < 9 movies.
+    Ok(result.into_avm1_direct(activation))
 }
 
 pub fn init_js<'gc>(

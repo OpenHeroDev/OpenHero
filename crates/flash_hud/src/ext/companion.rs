@@ -3,9 +3,8 @@
 //! Answers the companion party frame, companion sheet, and companion vanity
 //! queries from the active companion's state, level, influence, and role.
 
-use std::sync::{OnceLock, RwLock};
-
 use crate::Value;
+use crate::game::GameData;
 use crate::panels::{ItemEntry, item_slot_tuple};
 
 /// Live companion snapshot pushed from the simulation/viewer into `flash_hud`.
@@ -72,35 +71,6 @@ impl Default for CompanionHudState {
     }
 }
 
-static STATE: OnceLock<RwLock<CompanionHudState>> = OnceLock::new();
-
-fn store() -> &'static RwLock<CompanionHudState> {
-    STATE.get_or_init(|| RwLock::new(CompanionHudState::default()))
-}
-
-pub fn get_state() -> CompanionHudState {
-    store()
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default()
-}
-
-pub fn set_state(next: CompanionHudState) {
-    if let Ok(mut guard) = store().write() {
-        *guard = next;
-    }
-}
-
-/// Toggles or explicitly sets the companion quickbar expanded state and returns
-/// the new boolean value for `cmdToggleCompanionQuickbar`.
-pub fn toggle_quickbar(set_opt: Option<bool>) -> bool {
-    let Ok(mut guard) = store().write() else {
-        return false;
-    };
-    guard.quickbar_expanded = set_opt.unwrap_or(!guard.quickbar_expanded);
-    guard.quickbar_expanded
-}
-
 /// Normalizes a `chrCompanionInfo_Portrait` (`_Portrait`) string into a
 /// `img://gfx/portraits/...` address suitable for `BitmapData.loadBitmap`.
 pub fn normalize_portrait_address(raw: &str) -> String {
@@ -117,9 +87,9 @@ pub fn normalize_portrait_address(raw: &str) -> String {
     }
 }
 
-/// Answer companion-related `ExternalInterface` queries from [`CompanionHudState`].
-pub fn handle_query(name: &str, _args: &[Value]) -> Option<Value> {
-    let s = get_state();
+/// Answer companion-related `ExternalInterface` queries from [`GameData`]'s [`CompanionHudState`].
+pub fn handle_query(game: &GameData, name: &str, _args: &[Value]) -> Option<Value> {
+    let s = game.companion_state();
     let val = match name {
         "getsCompanionDamageStat" => Value::List(vec![
             Value::String("DAMAGE".into()),
@@ -166,10 +136,19 @@ pub fn handle_query(name: &str, _args: &[Value]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn test_game() -> Arc<GameData> {
+        let dir = std::env::temp_dir().join("openhero_ext_companion_test");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let install = tor_vfs::Install::open(&dir).expect("empty test install");
+        GameData::new(install)
+    }
 
     #[test]
     fn unsummoned_companion_reports_inactive_and_zero_stats() {
-        set_state(CompanionHudState {
+        let game = test_game();
+        game.set_companion_state(CompanionHudState {
             active: false,
             summonable: true,
             damage_stat: "115".into(),
@@ -178,22 +157,22 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            handle_query("getsIsCompanionActive", &[]),
+            handle_query(&game, "getsIsCompanionActive", &[]),
             Some(Value::Bool(false))
         );
         assert_eq!(
-            handle_query("getsHasShipCompanions", &[]),
+            handle_query(&game, "getsHasShipCompanions", &[]),
             Some(Value::Bool(true))
         );
         assert_eq!(
-            handle_query("getsCompanionDamageStat", &[]),
+            handle_query(&game, "getsCompanionDamageStat", &[]),
             Some(Value::List(vec![
                 Value::String("DAMAGE".into()),
                 Value::String("0".into()),
             ]))
         );
         assert_eq!(
-            handle_query("getsCompanionSurvivabilityStat", &[]),
+            handle_query(&game, "getsCompanionSurvivabilityStat", &[]),
             Some(Value::List(vec![
                 Value::String("SURVIVABILITY".into()),
                 Value::String("0".into()),
@@ -203,7 +182,8 @@ mod tests {
 
     #[test]
     fn active_companion_answers_live_stats_influence_and_portrait() {
-        set_state(CompanionHudState {
+        let game = test_game();
+        game.set_companion_state(CompanionHudState {
             active: true,
             summonable: true,
             spec_id: 0xe000_1111_2222_3333,
@@ -221,30 +201,30 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            handle_query("getsIsCompanionActive", &[]),
+            handle_query(&game, "getsIsCompanionActive", &[]),
             Some(Value::Bool(true))
         );
         assert_eq!(
-            handle_query("getsCompanionDamageStat", &[]),
+            handle_query(&game, "getsCompanionDamageStat", &[]),
             Some(Value::List(vec![
                 Value::String("DAMAGE".into()),
                 Value::String("122".into()),
             ]))
         );
         assert_eq!(
-            handle_query("getsCompanionInfluence", &[]),
+            handle_query(&game, "getsCompanionInfluence", &[]),
             Some(Value::Number(40_000.0))
         );
         assert_eq!(
-            handle_query("getsCompanionInfluenceLevel", &[]),
+            handle_query(&game, "getsCompanionInfluenceLevel", &[]),
             Some(Value::Number(5.0))
         );
         assert_eq!(
-            handle_query("getsCompanionInfluenceLevelMax", &[]),
+            handle_query(&game, "getsCompanionInfluenceLevelMax", &[]),
             Some(Value::Number(50.0))
         );
         assert_eq!(
-            get_state().portrait,
+            game.companion_state().portrait,
             "img://gfx/portraits/companions/kira_carsen.dds"
         );
     }

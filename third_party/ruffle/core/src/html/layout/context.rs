@@ -30,6 +30,11 @@ pub trait LayoutContext<'gc> {
         is_bold: bool,
         is_italic: bool,
     ) -> Vec<Font<'gc>>;
+
+    /// Whether Scaleform load-order / leading behavior is enabled on this stage (FA-41).
+    fn scaleform_load_order(&self) -> bool {
+        crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl<'gc> LayoutContext<'gc> for UpdateContext<'gc> {
@@ -81,6 +86,10 @@ impl<'gc> LayoutContext<'gc> for UpdateContext<'gc> {
             self.gc_context,
         )
     }
+
+    fn scaleform_load_order(&self) -> bool {
+        self.stage.scaleform_load_order()
+    }
 }
 
 impl<'gc> LayoutContext<'gc> for RenderContext<'_, 'gc> {
@@ -131,5 +140,9 @@ impl<'gc> LayoutContext<'gc> for RenderContext<'_, 'gc> {
             self.renderer,
             self.gc_context,
         )
+    }
+
+    fn scaleform_load_order(&self) -> bool {
+        self.stage.scaleform_load_order()
     }
 }

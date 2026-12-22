@@ -389,6 +389,10 @@ impl<'gc> LoadManager<'gc> {
                             .expect("Could not load movie");
 
                             let movie = SwfMovie::new(uc.gc(), movie);
+                            // FA-17: record explicit ImportAssets dependency edge.
+                            uc.library
+                                .library_for_movie_mut(importer_movie.movie())
+                                .register_imported_movie(movie);
 
                             let clip = MovieClip::new_import_assets(uc, movie, importer_movie);
 
@@ -2247,7 +2251,7 @@ impl<'gc> MovieLoader<'gc> {
                 // Scaleform builds a loaded movie's first frame before it
                 // calls onLoadComplete, and SWTOR's interface looks its
                 // children up by name in that handler. (OpenHero patch.)
-                if SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)
+                if uc.stage.scaleform_load_order()
                     && let Some(mc) = target_clip.as_movie_clip()
                     && !mc.movie().is_action_script_3()
                 {
@@ -3055,6 +3059,9 @@ pub fn upload_file<'gc>(
         })
     })
 }
+
+/// Re-exported per-Player Scaleform configuration (FA-41).
+pub use crate::config::ScaleformConfig;
 
 /// When set, a movie loaded into an AVM1 clip runs its first frame, with its
 /// children's constructors, `onLoad`s and frame scripts, before

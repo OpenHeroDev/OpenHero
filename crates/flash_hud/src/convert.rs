@@ -67,7 +67,9 @@ pub fn convert(
         let (code, data, whole, next) = next_tag(&body, at)?;
         at = next;
         match code {
-            1000 | 9 => {}
+            // Strip Scaleform-only metadata/font/exporter tags (1000, 1002..=1007, 1010)
+            // and background colour (9) so Ruffle does not emit parse warnings.
+            1000 | 1002..=1007 | 1010 | 9 => {}
             1009 => {
                 if let Some((id, name, width, height)) = external_image(data) {
                     images.insert(id, (name, width, height));

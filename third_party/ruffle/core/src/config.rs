@@ -82,3 +82,40 @@ pub enum NetworkingAccessMode {
     #[cfg_attr(feature = "serde", serde(rename = "none"))]
     None,
 }
+
+/// Per-Player Scaleform GFx compatibility switches (FA-41).
+/// Replaces process-wide `SCALEFORM_*` statics so concurrent `Player` instances
+/// (such as character select, HUD, nameplates, and custom menus) never interfere.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScaleformConfig {
+    /// Run a loaded AVM1 movie's first frame before `onLoadComplete` (Scaleform load order).
+    pub load_order: bool,
+    /// Exclude invisible children from `_width` / `_height` bounds measurement globally.
+    pub visible_bounds: bool,
+    /// Instance names measured with visible-only bounds when `visible_bounds` is false.
+    pub visible_bounds_clips: Vec<String>,
+    /// Composite cached filtered groups whose content is all-additive using Add blend.
+    pub additive_groups: bool,
+    /// Capture Multiply-blended shapes/clips into the per-Player multiply tint instead of drawing them.
+    pub multiply_to_host: bool,
+    /// Preserve destination alpha on `BlendMode::Add` draws (passed to `RenderBackend`).
+    pub add_keeps_alpha: bool,
+}
+
+impl ScaleformConfig {
+    /// Returns whether a clip of `name` should exclude invisible children from bounds.
+    pub fn measures_visible_only(&self, name: Option<&ruffle_wstr::WStr>) -> bool {
+        if self.visible_bounds {
+            return true;
+        }
+        if self.visible_bounds_clips.is_empty() {
+            return false;
+        }
+        let Some(name) = name else {
+            return false;
+        };
+        self.visible_bounds_clips
+            .iter()
+            .any(|n| name == ruffle_wstr::WStr::from_units(n.as_bytes()))
+    }
+}

@@ -14,13 +14,7 @@ use crate::hsl_enums::{
 };
 use crate::panels::ItemEntry;
 
-fn arg_u32(args: &[Value], idx: usize) -> Option<u32> {
-    match args.get(idx) {
-        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => Some(*n as u32),
-        Some(Value::String(s)) => s.parse::<u32>().ok(),
-        _ => None,
-    }
-}
+use super::arg_u32;
 
 fn slot_display_name(slot: u8) -> &'static str {
     match slot {
@@ -120,51 +114,53 @@ fn item_stats(item: &ItemEntry, compared: Option<&ItemEntry>) -> Vec<Value> {
 /// Handle any of the 98 `as.GetsItem` ExternalInterface queries.
 /// Returns `None` if `name` does not belong to `as.GetsItem`.
 pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
-    let id = arg_u32(args, 0);
-    let item = id.and_then(|i| game.item(i));
+    let id = || arg_u32(args, 0);
+    let item = || id().and_then(|i| game.item_arc(i));
 
     let val = match name {
         // Core item identity, stats, and equipment queries.
-        "getsItemName" => Value::String(item.map_or_else(String::new, |it| it.name)),
+        "getsItemName" => Value::String(item().map_or_else(String::new, |it| it.name.clone())),
         // `IconButtonIdItem.updateOwner` reads `[owner name, owned by the
         // player]`; an item not the player's shows "Companions do not gain
         // any statistical bonuses from equipment". Every item is the
         // player's: there are no companions.
         "getsItemOwner" => Value::List(vec![Value::String(String::new()), Value::Bool(true)]),
-        "getsItemRating" => Value::Number(item.map_or(0.0, |it| f64::from(it.item_rating))),
-        "getsItemArmorRating" => Value::Number(item.map_or(0.0, |it| f64::from(it.armor_rating))),
-        "getsItemQuality" => Value::Number(item.map_or(1.0, |it| f64::from(it.quality))),
-        "getsItemMaxQuantity" => Value::Number(match item {
+        "getsItemRating" => Value::Number(item().map_or(0.0, |it| f64::from(it.item_rating))),
+        "getsItemArmorRating" => Value::Number(item().map_or(0.0, |it| f64::from(it.armor_rating))),
+        "getsItemQuality" => Value::Number(item().map_or(1.0, |it| f64::from(it.quality))),
+        "getsItemMaxQuantity" => Value::Number(match item() {
             Some(it) if it.is_consumable => 99.0,
             _ => 1.0,
         }),
         "getsItemDurabilityCurrent" | "getsItemDurabilityMax" => Value::Number(100.0),
         "getsItemIsTypeEquipable" => {
-            Value::Bool(item.as_ref().is_some_and(|it| it.equip_slot.is_some()))
+            Value::Bool(item().as_ref().is_some_and(|it| it.equip_slot.is_some()))
         }
         "getsItemIsEquipped" => Value::Bool(
-            id.is_some_and(|want| game.equipped_slots().iter().any(|(_, it)| it.id == want)),
+            id().is_some_and(|want| game.equipped_slots().iter().any(|(_, it)| it.id == want)),
         ),
         "getsItemIsArmor" => Value::Bool(
-            item.as_ref()
+            item()
+                .as_ref()
                 .and_then(|it| it.equip_slot)
                 .is_some_and(is_armor_slot),
         ),
         "getsItemIsWeapon" => Value::Bool(
-            item.as_ref()
+            item()
+                .as_ref()
                 .and_then(|it| it.equip_slot)
                 .is_some_and(is_weapon_slot),
         ),
         // `IconButtonIdItem` joins `[text, usable, text, usable, ...]` pairs
         // with spaces into the tooltip's slot line.
-        "getsItemSlotDisplayName" => match item.as_ref().and_then(|it| it.equip_slot) {
+        "getsItemSlotDisplayName" => match item().as_ref().and_then(|it| it.equip_slot) {
             Some(slot) if !slot_display_name(slot).is_empty() => Value::List(vec![
                 Value::String(slot_display_name(slot).to_string()),
                 Value::Bool(true),
             ]),
             _ => Value::List(Vec::new()),
         },
-        "getsEquipSlots" => match item.as_ref().and_then(|it| it.equip_slot) {
+        "getsEquipSlots" => match item().as_ref().and_then(|it| it.equip_slot) {
             Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2) => Value::List(vec![
                 Value::Number(f64::from(EQUIP_SLOT_IMPLANT_1)),
                 Value::Number(f64::from(EQUIP_SLOT_IMPLANT_2)),
@@ -176,7 +172,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             Some(slot) => Value::List(vec![Value::Number(f64::from(slot))]),
             None => Value::List(Vec::new()),
         },
-        "getsItemSlotPossiblePositions" => match item.as_ref().and_then(|it| it.equip_slot) {
+        "getsItemSlotPossiblePositions" => match item().as_ref().and_then(|it| it.equip_slot) {
             Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2) => Value::List(vec![
                 Value::Number(f64::from(EQUIP_SLOT_IMPLANT_1)),
                 Value::Number(f64::from(EQUIP_SLOT_IMPLANT_2)),
@@ -189,10 +185,10 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             None => Value::List(Vec::new()),
         },
         "getsItemArmorType" => Value::String(
-            id.and_then(|i| game.item_armor_type(i))
-                .unwrap_or_else(|| default_armor_type(item.as_ref())),
+            id().and_then(|i| game.item_armor_type(i))
+                .unwrap_or_else(|| default_armor_type(item().as_deref())),
         ),
-        "getsItemDescription" => Value::String(match item {
+        "getsItemDescription" => Value::String(match item() {
             Some(it) if it.is_consumable => {
                 let lower = it.name.to_ascii_lowercase();
                 if lower.contains("stim") {
@@ -221,13 +217,14 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         }),
         // `GetsItem.getsItemStats(item, tier, mods, owner, compared item, ..)`:
         // what the tooltip lists, the difference to the compared item beside it.
-        "getsItemStats" => item.map_or(Value::List(Vec::new()), |it| {
-            let compared = arg_u32(args, 4).and_then(|id| game.item(id));
-            Value::List(item_stats(&it, compared.as_ref()))
+        "getsItemStats" => item().map_or(Value::List(Vec::new()), |it| {
+            let compared = arg_u32(args, 4).and_then(|cid| game.item_arc(cid));
+            Value::List(item_stats(&it, compared.as_deref()))
         }),
         "getsItemWeaponDmgType" => Value::String(
-            item.and_then(|it| it.weapon)
-                .map_or_else(String::new, |w| w.damage_type),
+            item()
+                .and_then(|it| it.weapon.as_ref().map(|w| w.damage_type.clone()))
+                .unwrap_or_default(),
         ),
         "getsItemStatDescription" => Value::List(Vec::new()),
         // No item is bound to one kind of character (`ITM_REQUIRED_CHARACTER_TYPE_NONE`).
@@ -235,7 +232,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         // `[this rank, the last rank]` of an item the upgrade window takes.
         "getItemUpgradeCurrentState" => Value::List(vec![Value::Number(0.0), Value::Number(0.0)]),
         "getsItemLevel" | "getsItemRequiredLevel" => Value::Number(1.0),
-        "getsItemCost" => match (id, item.as_ref()) {
+        "getsItemCost" => match (id(), item()) {
             (Some(item_id), Some(it)) => {
                 let sell_price = game
                     .item_sell_value(item_id)
@@ -250,7 +247,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         },
         "getsItemBindInformation" => Value::String("Bound".to_string()),
 
-        "getsItemIsBuyBack" => Value::Bool(id.is_some_and(|i| game.is_buyback_item(i))),
+        "getsItemIsBuyBack" => Value::Bool(id().is_some_and(|i| game.is_buyback_item(i))),
 
         // Boolean item capability/flag queries.
         "getsEnhancementIsArmorEnhancement"

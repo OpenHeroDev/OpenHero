@@ -374,6 +374,15 @@ pub(super) fn build_options(
         cnv_sharpen: g.menu.subtitle.conversation_sharpen,
         char_upscale: g.menu.subtitle.character_upscale_2x,
         skin_normal_strength: g.menu.subtitle.skin_normal_strength_name().to_string(),
+        nameplate_show_self: g.menu.gameplay.nameplate_show_self,
+        nameplate_show_friendly_npcs: g.menu.gameplay.nameplate_show_friendly_npcs,
+        nameplate_show_enemy_npcs: g.menu.gameplay.nameplate_show_enemy_npcs,
+        nameplate_show_companion: g.menu.gameplay.nameplate_show_companion,
+        nameplate_always_show: g.menu.gameplay.nameplate_always_show,
+        nameplate_scale_with_distance: g.menu.gameplay.nameplate_scale_with_distance,
+        nameplate_friendly_health_bar: g.menu.gameplay.nameplate_friendly_health_bar,
+        nameplate_enemy_health_bar: g.menu.gameplay.nameplate_enemy_health_bar,
+        nameplate_health_only_damaged: g.menu.gameplay.nameplate_health_only_damaged,
     }
 }
 
@@ -748,13 +757,19 @@ fn map_markers_output_hash(
     if hash == 0 { 1 } else { hash }
 }
 
+type MapPictureKey = (String, usize);
+
 #[derive(Default)]
 pub(super) struct SyncPanelsLocals {
     icons_task: Option<bevy::tasks::Task<inventory_ui::GearIcons>>,
     npc_icons: (Option<u64>, Vec<panel_data::MapMarker>),
-    map_pictures: Option<bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>>,
+    map_pictures:
+        Option<(MapPictureKey, bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>)>,
+    scaled_map_cache:
+        std::collections::VecDeque<(MapPictureKey, flash_hud::game::Image, flash_hud::game::Image)>,
     codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
+    minimap_scratch: Vec<u8>,
 }
 
 pub(super) fn sync_panels(
@@ -1212,24 +1227,41 @@ pub(super) fn sync_panels(
             .area_map
             .as_ref()
             .zip(overlay.map_page)
-            .and_then(|(cached, i)| cached.page(i));
+            .and_then(|(cached, i)| cached.page(i).map(|v| (i, v)));
         match &page {
             // The page's two pictures are scaled on a worker (150-180 ms
-            // on the main thread) and sent when they are done, below.
-            Some(view) => {
-                let (image, min_xz, max_xz) = (view.image.clone(), view.min_xz, view.max_xz);
-                locals.map_pictures =
-                    Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                        let view = super::maps::MapPageView {
-                            image: &image,
-                            min_xz,
-                            max_xz,
-                        };
-                        (
-                            render_area_worldmap(&view, SMALLMAP_SIZE),
-                            render_area_worldmap(&view, WORLDMAP_SIZE),
-                        )
-                    }));
+            // on the main thread) and cached in a 4-entry LRU for instant
+            // re-opens and page switches.
+            Some((page_idx, view)) => {
+                let key = (overlay.last_map_info.area_id.clone(), *page_idx);
+                if let Some(pos) = locals.scaled_map_cache.iter().position(|(k, _, _)| *k == key)
+                    && let Some(entry) = locals.scaled_map_cache.remove(pos)
+                {
+                    overlay
+                        .thread
+                        .set_dynamic_image("img://rtt_smallmap", entry.1.clone());
+                    overlay
+                        .thread
+                        .set_dynamic_image("img://rtt_worldmap", entry.2.clone());
+                    locals.scaled_map_cache.push_back(entry);
+                    locals.map_pictures = None;
+                } else {
+                    let (image, min_xz, max_xz) = (view.image.clone(), view.min_xz, view.max_xz);
+                    locals.map_pictures = Some((
+                        key,
+                        bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                            let view = super::maps::MapPageView {
+                                image: &image,
+                                min_xz,
+                                max_xz,
+                            };
+                            (
+                                render_area_worldmap(&view, SMALLMAP_SIZE),
+                                render_area_worldmap(&view, WORLDMAP_SIZE),
+                            )
+                        }),
+                    ));
+                }
             }
             None => {
                 locals.map_pictures = None;
@@ -1244,7 +1276,7 @@ pub(super) fn sync_panels(
         // The HUD's map data keeps one rectangle for every map but the
         // minimap (`MapDataProvider.setWorldMapBounds(minX, minY, maxX,
         // maxY)`, where its "y" is the world's z).
-        if let Some(view) = &page {
+        if let Some((_, view)) = &page {
             overlay.thread.invoke(
                 "onSetWorldMapBounds",
                 vec![
@@ -1257,16 +1289,21 @@ pub(super) fn sync_panels(
         }
     }
 
-    if let Some(task) = locals.map_pictures.as_mut()
+    if let Some((key, task)) = locals.map_pictures.as_mut()
         && let Some((smallmap, worldmap)) = bevy::tasks::block_on(bevy::tasks::poll_once(task))
     {
+        let key = key.clone();
         locals.map_pictures = None;
         overlay
             .thread
-            .set_dynamic_image("img://rtt_smallmap", smallmap);
+            .set_dynamic_image("img://rtt_smallmap", smallmap.clone());
         overlay
             .thread
-            .set_dynamic_image("img://rtt_worldmap", worldmap);
+            .set_dynamic_image("img://rtt_worldmap", worldmap.clone());
+        if locals.scaled_map_cache.len() >= 4 {
+            locals.scaled_map_cache.pop_front();
+        }
+        locals.scaled_map_cache.push_back((key, smallmap, worldmap));
     }
     marks.0.mark("map");
     // The HUD's minimap (`Map`, `img://rtt_minimap`): the engine draws the
@@ -1279,22 +1316,30 @@ pub(super) fn sync_panels(
     // minimap. The old limits were 5 cm and half a degree, which is most
     // frames while the player walks or turns.
     let texel = (2.0 * range / MINIMAP_SIZE as f32).max(0.05);
-    let state = (player_feet, facing, overlay.map_page, overlay.minimap_zoom);
     let redraw = match overlay.last_minimap {
         None => true,
-        Some((feet, f, page, zoom)) => {
-            // Vertical movement does not show on the minimap.
+        Some((feet, _, page, zoom)) => {
+            // Vertical movement does not show on the minimap, and the minimap
+            // is north-up so pure facing changes only rotate the arrow.
             let moved = Vec2::new(feet.x - player_feet.x, feet.z - player_feet.z).length();
             moved >= texel
-                || (f - facing).abs() >= 1.0_f32.to_radians()
                 || page != overlay.map_page
                 || zoom != overlay.minimap_zoom
                 || area_changed
                 || map_loaded
         }
     };
+    let rotated = overlay
+        .last_minimap
+        .is_none_or(|(_, f, _, _)| (f - facing).abs() >= 1.0_f32.to_radians());
     if redraw {
-        overlay.last_minimap = Some(state);
+        let prev_facing = overlay.last_minimap.map_or(facing, |(_, f, _, _)| f);
+        overlay.last_minimap = Some((
+            player_feet,
+            if rotated { facing } else { prev_facing },
+            overlay.map_page,
+            overlay.minimap_zoom,
+        ));
         let page = overlay
             .area_map
             .as_ref()
@@ -1305,7 +1350,13 @@ pub(super) fn sync_panels(
             .as_ref()
             .zip(overlay.map_page)
             .and_then(|(cached, i)| cached.mini_window(i, player_feet, range));
-        let image = render_minimap(page.as_ref(), mini.as_ref(), player_feet, range);
+        let image = render_minimap(
+            page.as_ref(),
+            mini.as_ref(),
+            player_feet,
+            range,
+            &mut locals.minimap_scratch,
+        );
         overlay.thread.set_dynamic_image("img://rtt_minimap", image);
         let (min_x, min_z) = (player_feet.x - range, player_feet.z - range);
         let (max_x, max_z) = (player_feet.x + range, player_feet.z + range);
@@ -1333,6 +1384,10 @@ pub(super) fn sync_panels(
                 Value::Number(f64::from(max_z)),
             ],
         );
+    } else if rotated && let Some((feet, _, page, zoom)) = overlay.last_minimap {
+        overlay.last_minimap = Some((feet, facing, page, zoom));
+    }
+    if redraw || rotated {
         // The arrow's turn. The HUD's `MapContainer.setPlayerRotationY`
         // turns the arrow by minus the angle it is given (the game's yaw
         // turns the other way from screen clockwise), so the facing yaw (0

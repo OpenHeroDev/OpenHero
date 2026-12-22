@@ -826,30 +826,54 @@ impl<'gc> MovieClip<'gc> {
         if let Ok(url) = context.navigator.resolve_url(&asset_url)
             && url.scheme() == "file"
             && let Ok(path) = url.to_file_path()
-            && let Ok(body) = crate::backend::navigator::read_local_file(&path)
-            && matches!(ContentType::sniff(&body), ContentType::Swf)
-            && let Ok(data) =
-                SwfMovieData::from_data(&body, url.to_string(), Some(url.to_string()), None)
         {
-            tracing::info!("Importing local movie at once: {}", url);
-            let movie = SwfMovie::new(context.gc(), data);
-            let clip = MovieClip::new_import_assets(context, movie, self);
-            clip.set_cur_preload_frame(0);
-            context.library.library_for_movie_mut(clip.movie());
-            let mut execution_limit = ExecutionLimit::none();
-            // Each nested import ends a preload pass, so run passes until the
-            // imported movie reaches its end. The cap guards a broken file.
-            for _ in 0..100_000 {
-                if clip.preload(context, &mut execution_limit) {
-                    break;
-                }
+            let url_key = url.as_str().to_ascii_lowercase();
+            if !context.library.begin_import(&url_key) {
+                tracing::warn!("Breaking cyclic local ImportAssets: {}", url);
+                context
+                    .library
+                    .library_for_movie_mut(self.movie())
+                    .clear_imports();
+                self.finish_importing();
+                return Ok(true);
             }
-            context
-                .library
-                .library_for_movie_mut(self.movie())
-                .clear_imports();
-            self.finish_importing();
-            return Ok(true);
+            if let Ok(body) =
+                crate::backend::navigator::read_local_file_with(context.navigator, &path)
+                && matches!(ContentType::sniff(&body), ContentType::Swf)
+                && let Ok(data) =
+                    SwfMovieData::from_data(&body, url.to_string(), Some(url.to_string()), None)
+            {
+                tracing::info!("Importing local movie at once: {}", url);
+                let movie = SwfMovie::new(context.gc(), data);
+                // FA-17: record the explicit ImportAssets dependency edge on this
+                // movie's library without sharing SwfMovie instances by URL
+                // (sharing broke multi-frame bwaui_lib_icons.swf symbols, see 99269e5).
+                context
+                    .library
+                    .library_for_movie_mut(self.movie())
+                    .register_imported_movie(movie);
+                let clip = MovieClip::new_import_assets(context, movie, self);
+                clip.set_cur_preload_frame(0);
+                context.library.library_for_movie_mut(clip.movie());
+                let mut execution_limit = ExecutionLimit::none();
+                // Each nested import ends a preload pass, so run passes until the
+                // imported movie reaches its end or stalls on an async import.
+                for _ in 0..100_000 {
+                    if clip.preload(context, &mut execution_limit)
+                        || clip.0.shared.get().preload_progress.awaiting_import.get()
+                    {
+                        break;
+                    }
+                }
+                context.library.end_import(&url_key);
+                context
+                    .library
+                    .library_for_movie_mut(self.movie())
+                    .clear_imports();
+                self.finish_importing();
+                return Ok(true);
+            }
+            context.library.end_import(&url_key);
         }
 
         let request = Request::get(asset_url);

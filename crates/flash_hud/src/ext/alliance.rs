@@ -4,9 +4,8 @@
 //! `as.UI.Window.AllianceWindow.AllianceContactData.parseAllianceData` and
 //! `AllianceAlertData.parseAlertData`.
 
-use std::sync::{OnceLock, RwLock};
-
 use crate::Value;
+use crate::game::GameData;
 
 /// One contact row for `getsAllianceContacts` / `AllianceContactData.parseAllianceData`.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,22 +111,6 @@ pub struct AllianceHudState {
     pub active_contact_fqn: String,
 }
 
-static STATE: OnceLock<RwLock<AllianceHudState>> = OnceLock::new();
-
-fn store() -> &'static RwLock<AllianceHudState> {
-    STATE.get_or_init(|| RwLock::new(AllianceHudState::default()))
-}
-
-pub fn get_state() -> AllianceHudState {
-    store().read().map(|s| s.clone()).unwrap_or_default()
-}
-
-pub fn set_state(next: AllianceHudState) {
-    if let Ok(mut guard) = store().write() {
-        *guard = next;
-    }
-}
-
 fn arg_u64(v: &Value) -> Option<u64> {
     match v {
         Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
@@ -136,9 +119,9 @@ fn arg_u64(v: &Value) -> Option<u64> {
     }
 }
 
-/// Answer Alliance / Contact window `ExternalInterface` queries.
-pub fn handle_query(name: &str, args: &[Value]) -> Option<Value> {
-    let s = get_state();
+/// Answer Alliance / Contact window `ExternalInterface` queries from [`GameData`].
+pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
+    let s = game.alliance_state();
     let val = match name {
         "getsAllianceContacts" => {
             let mut out = Vec::with_capacity(s.contacts.len() * 27);
@@ -254,13 +237,17 @@ mod tests {
             description: "Investigate Yuun on Zakuul.".into(),
         };
 
-        set_state(AllianceHudState {
+        let dir = std::env::temp_dir().join("openhero_ext_alliance_test");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let install = tor_vfs::Install::open(&dir).expect("empty test install");
+        let game = GameData::new(install);
+        game.set_alliance_state(AllianceHudState {
             contacts: vec![contact],
             alerts: vec![alert],
             active_contact_fqn: "nco.companions_original.jedi_knight.kira_carsen".into(),
         });
 
-        let Some(Value::List(contacts_flat)) = handle_query("getsAllianceContacts", &[]) else {
+        let Some(Value::List(contacts_flat)) = handle_query(&game, "getsAllianceContacts", &[]) else {
             panic!("expected contacts list");
         };
         // 18 base + 4 statusOverride (with null deeplink) + 5 follower = 27 elements.
@@ -271,7 +258,7 @@ mod tests {
         assert_eq!(contacts_flat[22], Value::Bool(true)); // is_summoned
         assert_eq!(contacts_flat[24], Value::Number(4.0)); // companion_role
 
-        let Some(Value::List(alerts_flat)) = handle_query("getsAllianceAlerts", &[]) else {
+        let Some(Value::List(alerts_flat)) = handle_query(&game, "getsAllianceAlerts", &[]) else {
             panic!("expected alerts list");
         };
         assert_eq!(alerts_flat.len(), 6);
@@ -280,7 +267,7 @@ mod tests {
         assert_eq!(alerts_flat[2], Value::String("To Find a Findsman".into()));
 
         let Some(Value::List(ext_alert)) =
-            handle_query("getsExtendedAlertData", &[Value::Number(2001.0), Value::Number(1001.0)])
+            handle_query(&game, "getsExtendedAlertData", &[Value::Number(2001.0), Value::Number(1001.0)])
         else {
             panic!("expected extended alert data");
         };
@@ -293,6 +280,7 @@ mod tests {
         );
         assert_eq!(
             handle_query(
+                &game,
                 "getsIsContactFQNActiveCompanion",
                 &[Value::String("nco.companions_original.jedi_knight.kira_carsen".into())]
             ),

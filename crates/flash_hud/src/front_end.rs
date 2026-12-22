@@ -82,7 +82,7 @@ pub fn set_answers_batch(entries: impl IntoIterator<Item = (String, Value)>) {
 /// A host function asked first for every call, on the HUD's own thread,
 /// as the movie makes it: for answers that follow what the movie just did,
 /// such as the creator's styles after it picks a class.
-type Answerer = Box<dyn FnMut(&str, &[Value]) -> Option<Value> + Send>;
+pub(crate) type Answerer = Box<dyn FnMut(&str, &[Value]) -> Option<Value> + Send>;
 static ANSWERER: std::sync::Mutex<Option<Answerer>> = std::sync::Mutex::new(None);
 
 /// Sets the host function asked before anything else answers a call.
@@ -99,6 +99,41 @@ pub fn clear_answerer() {
     }
 }
 
+/// Clears all process-wide front-end answer overrides (`ANSWERS` and `ANSWERER`).
+/// Called when `ChangeRoot` switches to [`HUD_ROOT`] so stale character-select
+/// or creator answers never shadow `GameData`.
+pub fn clear_front_end_overrides() {
+    if let Ok(mut slot) = ANSWERS.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = ANSWERER.lock() {
+        *slot = None;
+    }
+}
+
+pub(crate) fn lookup_answer_map(
+    map: &HashMap<String, Value>,
+    name: &str,
+    args: &[Value],
+) -> Option<Value> {
+    let key = |v: Option<&Value>| match v {
+        Some(Value::Number(n)) => Some(format!("{n}")),
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Bool(b)) => Some(format!("{b}")),
+        _ => None,
+    };
+    let (first, second) = (key(args.first()), key(args.get(1)));
+    // `name:first:second` (`getsTaxiRoute:1:3`), then `name:first`, then
+    // the name alone.
+    first
+        .as_ref()
+        .zip(second.as_ref())
+        .and_then(|(f, s)| map.get(&format!("{name}:{f}:{s}")))
+        .or_else(|| first.as_ref().and_then(|f| map.get(&format!("{name}:{f}"))))
+        .or_else(|| map.get(name))
+        .cloned()
+}
+
 /// The host's answer to a call, if it has one: its answerer's, else one it
 /// set, else character select's own (`getsLegacySurname`, ...).
 pub(crate) fn host_answer(name: &str, args: &[Value]) -> Option<Value> {
@@ -107,25 +142,10 @@ pub(crate) fn host_answer(name: &str, args: &[Value]) -> Option<Value> {
     {
         return Some(answer);
     }
-    let set = ANSWERS.lock().ok().and_then(|slot| {
-        let map = slot.as_ref()?;
-        let key = |v: Option<&Value>| match v {
-            Some(Value::Number(n)) => Some(format!("{n}")),
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(Value::Bool(b)) => Some(format!("{b}")),
-            _ => None,
-        };
-        let (first, second) = (key(args.first()), key(args.get(1)));
-        // `name:first:second` (`getsTaxiRoute:1:3`), then `name:first`, then
-        // the name alone.
-        first
-            .as_ref()
-            .zip(second.as_ref())
-            .and_then(|(f, s)| map.get(&format!("{name}:{f}:{s}")))
-            .or_else(|| first.as_ref().and_then(|f| map.get(&format!("{name}:{f}"))))
-            .or_else(|| map.get(name))
-            .cloned()
-    });
+    let set = ANSWERS
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(|m| lookup_answer_map(m, name, args)));
     set.or_else(|| select_answer(name, args))
 }
 
@@ -247,38 +267,22 @@ pub(crate) fn chosen_root() -> &'static str {
     ROOT.lock().map(|r| *r).unwrap_or(HUD_ROOT)
 }
 
-/// Sets the Scaleform behaviours the front end's movies are drawn with,
-/// for the root about to start.
-pub(crate) fn scaleform_switches(root: &str) {
-    use std::sync::atomic::Ordering::Relaxed;
+/// Build a per-`Player` [`ruffle_core::ScaleformConfig`] for `root` (FA-41).
+pub fn scaleform_config(root: &str) -> ruffle_core::ScaleformConfig {
     let select = root == CHARACTER_SELECT_ROOT;
     let create = root == CHARACTER_CREATE_ROOT;
-    // The front end's glows are additive pictures that are opaque black
-    // around their light (the creator's gender buttons); Scaleform adds
-    // their light without covering what is under the HUD.
-    ruffle_render_wgpu::SCALEFORM_ADD_KEEPS_ALPHA.store(select || create, Relaxed);
-    // Character select is laid out by Scaleform's measure of a clip, which
-    // leaves hidden children out: the selected row's collapsed status
-    // window would otherwise count its hidden 320-pixel text and stretch
-    // the row's end cap far to the left. The in-game HUD keeps Flash's.
-    ruffle_core::loader::SCALEFORM_VISIBLE_BOUNDS.store(select, Relaxed);
-    // Except the mission log's rewards box: it sizes its background and
-    // scroll bar by its icon rows' height, and Flash's measure counts the
-    // spare icon slots it hides, so a box SWTOR shows without a scroll bar
-    // grew one.
-    ruffle_core::loader::set_scaleform_visible_bounds_clips(&[
-        "mc_contRewards",
-        "mc_contAllRewardIcons",
-        "mc_contSelectRewardIcons",
-    ]);
-    // Its selected row's glow is additive inside a filtered group, and
-    // Scaleform lets it brighten the name and icon under it; the creator's
-    // gender buttons glow the same way.
-    ruffle_core::loader::SCALEFORM_ADDITIVE_GROUPS.store(select || create, Relaxed);
-    // The creator's faction page tints the scene with a full-screen
-    // multiply (`mc_factionSelect.screenTint`): the host applies it
-    // ([`multiply_tint`]).
-    ruffle_core::loader::SCALEFORM_MULTIPLY_TO_HOST.store(create, Relaxed);
+    ruffle_core::ScaleformConfig {
+        load_order: true,
+        visible_bounds: select,
+        visible_bounds_clips: vec![
+            "mc_contRewards".to_string(),
+            "mc_contAllRewardIcons".to_string(),
+            "mc_contSelectRewardIcons".to_string(),
+        ],
+        additive_groups: select || create,
+        multiply_to_host: create,
+        add_keeps_alpha: select || create,
+    }
 }
 
 /// Typing for the HUD's text fields, such as the character creator's

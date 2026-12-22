@@ -148,6 +148,7 @@ pub struct CommandRenderer<'encoder> {
     pipelines: &'encoder Pipelines,
     mask_state: &'encoder mut MaskState,
     needs_stencil: bool,
+    add_keeps_alpha: bool,
     chunk_buffers: &'encoder ChunkBuffers,
     current_pipeline: Option<&'encoder wgpu::RenderPipeline>,
     current_index_buffer: Option<&'encoder wgpu::Buffer>,
@@ -159,11 +160,13 @@ impl<'encoder> CommandRenderer<'encoder> {
         chunk_buffers: &'encoder ChunkBuffers,
         mask_state: &'encoder mut MaskState,
         needs_stencil: bool,
+        add_keeps_alpha: bool,
     ) -> Self {
         Self {
             pipelines,
             mask_state,
             needs_stencil,
+            add_keeps_alpha,
             chunk_buffers,
             current_pipeline: None,
             current_index_buffer: None,
@@ -257,6 +260,11 @@ impl<'encoder> CommandRenderer<'encoder> {
         render_stage3d: bool,
         draw_offsets: &'encoder DrawOffsets,
     ) {
+        let blend_mode = if blend_mode == TrivialBlend::Add && self.add_keeps_alpha {
+            TrivialBlend::AddKeepAlpha
+        } else {
+            blend_mode
+        };
         match (self.needs_stencil, render_stage3d) {
             (true, true) => {
                 self.set_pipeline(render_pass, &self.pipelines.bitmap_opaque_dummy_stencil);

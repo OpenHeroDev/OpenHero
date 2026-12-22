@@ -223,7 +223,7 @@ pub fn rebuild_dock_ui(
             })
             .with_children(|cols| {
                 for cat in MenubarCategory::ALL {
-                    let enabled = cfg.enabled[cat as usize];
+                    let enabled = cfg.is_enabled(cat.key());
                     let col_bg = if enabled {
                         Color::srgba(0.07, 0.11, 0.17, 0.92)
                     } else {
@@ -288,7 +288,7 @@ pub fn rebuild_dock_ui(
                         });
 
                         // Items in this category
-                        for (idx, id) in cfg.items[cat as usize].iter().enumerate() {
+                        for (idx, id) in cfg.category_items(cat.key()).iter().enumerate() {
                             let Some(def) = find_item(id) else {
                                 continue;
                             };
@@ -490,8 +490,8 @@ pub fn update_dock(
     for (inter, toggle) in &toggles {
         if *inter == Interaction::Pressed {
             crate::ui_sound::request("play_gui_interface_buttonclick");
-            let i = toggle.0 as usize;
-            state.config.enabled[i] = !state.config.enabled[i];
+            let next = !state.config.is_enabled(toggle.0.key());
+            state.config.set_enabled(toggle.0.key(), next);
             changed = true;
         }
     }
@@ -534,7 +534,7 @@ pub fn update_dock(
                 && let Some(cat) = row.category
                 && row.id != dragged_id
             {
-                state.config.move_item(&dragged_id, cat, row.index);
+                state.config.move_item(&dragged_id, cat.key(), row.index);
                 dropped = true;
                 changed = true;
                 break;
@@ -543,7 +543,7 @@ pub fn update_dock(
         if !dropped {
             for (inter, col) in &cols {
                 if *inter != Interaction::None {
-                    state.config.move_item(&dragged_id, col.0, None);
+                    state.config.move_item(&dragged_id, col.0.key(), None);
                     changed = true;
                     break;
                 }
@@ -561,7 +561,7 @@ pub fn update_dock(
             g_node.top = Val::Percent((pos.y + 8.0) / win.height().max(1.0) * 100.0);
             if *g_vis == Visibility::Hidden {
                 *g_vis = Visibility::Visible;
-                let label = find_item(id).map_or(id.as_str(), |d| d.label);
+                let label = find_item(id).map_or_else(|| id.clone(), |d| d.label);
                 let tf = match &font_handle {
                     Some(f) => TextFont {
                         font: f.clone().into(),

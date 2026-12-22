@@ -95,6 +95,8 @@ pub struct MovieLibrary<'gc> {
     characters: HashMap<CharacterId, Character<'gc>>,
     export_characters: Avm1PropertyMap<'gc, CharacterId>,
     imported_assets: HashMap<AvmString<'gc>, CharacterId>,
+    /// Explicit `ImportAssets`/`ImportAssets2` target movies for scoped export resolution (FA-17).
+    imported_movies: Vec<SwfMovie<'gc>>,
     jpeg_tables: Option<SwfSlice>,
     fonts: FontMap<'gc>,
     avm2_domain: Option<Avm2Domain<'gc>>,
@@ -106,11 +108,23 @@ impl<'gc> MovieLibrary<'gc> {
             swf,
             characters: HashMap::new(),
             imported_assets: HashMap::new(),
+            imported_movies: Vec::new(),
             export_characters: Avm1PropertyMap::new(),
             jpeg_tables: None,
             fonts: Default::default(),
             avm2_domain: None,
         }
+    }
+
+    /// Record an imported `SwfMovie` edge without deduplicating `SwfMovie` instances by URL (FA-17).
+    pub fn register_imported_movie(&mut self, movie: SwfMovie<'gc>) {
+        if !self.imported_movies.iter().any(|m| SwfMovie::ptr_eq(m, &movie)) {
+            self.imported_movies.push(movie);
+        }
+    }
+
+    pub fn imported_movies(&self) -> &[SwfMovie<'gc>] {
+        &self.imported_movies
     }
 
     /// Registers a character; returns `true` if successful, or `false` if a character with
@@ -433,6 +447,10 @@ pub struct Library<'gc> {
     /// A list of the symbols associated with specific AVM2 constructor
     /// prototypes.
     avm2_class_registry: Avm2ClassRegistry<'gc>,
+
+    /// Stack of currently-preloading local `ImportAssets` URLs to break cycles.
+    #[collect(require_static)]
+    in_progress_imports: Vec<String>,
 }
 
 impl<'gc> Library<'gc> {
@@ -446,11 +464,62 @@ impl<'gc> Library<'gc> {
             default_font_names: Default::default(),
             default_font_cache: Default::default(),
             avm2_class_registry: Default::default(),
+            in_progress_imports: Vec::new(),
+        }
+    }
+
+    /// Marks `url_key` as actively importing. Returns `false` if it is already
+    /// on the active import stack (cycle detected).
+    pub fn begin_import(&mut self, url_key: &str) -> bool {
+        if self.in_progress_imports.iter().any(|u| u == url_key) {
+            return false;
+        }
+        self.in_progress_imports.push(url_key.to_string());
+        true
+    }
+
+    pub fn end_import(&mut self, url_key: &str) {
+        if let Some(pos) = self.in_progress_imports.iter().rposition(|u| u == url_key) {
+            self.in_progress_imports.remove(pos);
         }
     }
 
     pub fn library_for_movie(&self, movie: SwfMovie<'gc>) -> Option<&MovieLibrary<'gc>> {
         self.movie_libraries.get(movie)
+    }
+
+    /// Search a movie's explicit `ImportAssets`/`ImportAssets2` chain (BFS) for
+    /// an exported symbol before falling back to global library search (FA-17).
+    pub fn instantiate_by_export_name_in_imports(
+        &self,
+        origin: SwfMovie<'gc>,
+        export_name: &WStr,
+        mc: &Mutation<'gc>,
+    ) -> Option<DisplayObject<'gc>> {
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited: Vec<SwfMovie<'gc>> = vec![origin];
+        if let Some(lib) = self.movie_libraries.get(origin) {
+            for &imp in lib.imported_movies() {
+                if !visited.iter().any(|v| SwfMovie::ptr_eq(v, &imp)) {
+                    visited.push(imp);
+                    queue.push_back(imp);
+                }
+            }
+        }
+        while let Some(movie) = queue.pop_front() {
+            if let Some(lib) = self.movie_libraries.get(movie) {
+                if lib.character_by_export_name(export_name).is_some() {
+                    return lib.instantiate_by_export_name(export_name, mc);
+                }
+                for &imp in lib.imported_movies() {
+                    if !visited.iter().any(|v| SwfMovie::ptr_eq(v, &imp)) {
+                        visited.push(imp);
+                        queue.push_back(imp);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Search all loaded movie libraries for an exported symbol name and
@@ -641,6 +710,23 @@ impl<'gc> Library<'gc> {
     pub fn set_default_font(&mut self, font: DefaultFont, names: Vec<String>) {
         self.default_font_names.insert(font, names);
         self.default_font_cache.clear();
+    }
+
+    /// Register all pre-parsed device fonts from a shared [`SwfFontCache`] (AS-02).
+    pub fn register_swf_font_cache(
+        &mut self,
+        gc_context: &Mutation<'gc>,
+        renderer: &mut dyn RenderBackend,
+        cache: &crate::font::SwfFontCache,
+    ) -> usize {
+        let mut count = 0;
+        for cached in cache.fonts() {
+            let font = Font::from_cached_swf(gc_context, renderer, cached, FontType::Device);
+            self.device_fonts.register(font);
+            count += 1;
+        }
+        self.default_font_cache.clear();
+        count
     }
 
     pub fn register_device_font(

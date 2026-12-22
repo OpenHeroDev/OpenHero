@@ -132,7 +132,9 @@ impl Value {
             Avm1Value::Bool(value) => value.into(),
             Avm1Value::Number(value) => value.into(),
             Avm1Value::String(value) => Value::String(value.to_string()),
-            Avm1Value::MovieClip(_) => Value::Null,
+            // FA-01: preserve MovieClip references as their target path string
+            // instead of silently dropping them to Value::Null.
+            Avm1Value::MovieClip(mc) => Value::String(mc.path().to_string()),
             Avm1Value::Object(object) if object.is_native_array() => {
                 let length = object.length(activation)?;
                 let values: Result<Vec<_>, Avm1Error<'gc>> = (0..length)
@@ -318,7 +320,8 @@ impl<'gc> Callback<'gc> {
                     );
                     let args: Vec<Avm1Value> = args
                         .into_iter()
-                        .map(|v| v.into_avm1(&mut activation))
+                        // FA-02: preserve empty/whitespace strings in AVM1 callbacks.
+                        .map(|v| v.into_avm1_direct(&mut activation))
                         .collect();
                     let name = AvmString::new_utf8(activation.gc(), name);
                     if let Ok(result) = method
@@ -386,6 +389,27 @@ pub trait ExternalInterfaceProvider {
 
 pub struct NullExternalInterfaceProvider;
 
+#[derive(Collect, Clone)]
+#[collect(no_drop)]
+struct RttBitmapEntry<'gc> {
+    bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
+    owner: Option<crate::display_object::DisplayObject<'gc>>,
+}
+
+impl<'gc> RttBitmapEntry<'gc> {
+    fn is_alive(&self) -> bool {
+        if self.bitmap.disposed() {
+            return false;
+        }
+        if let Some(owner) = self.owner {
+            if owner.avm1_removed() || owner.parent().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct ExternalInterface<'gc> {
@@ -395,7 +419,13 @@ pub struct ExternalInterface<'gc> {
     #[collect(require_static)]
     fs_commands: Box<dyn FsCommandProvider>,
     /// Live `img://rtt_*` BitmapData handles keyed by lowercase base address (before `:w,h`).
-    rtt_bitmaps: BTreeMap<String, Vec<crate::bitmap::bitmap_data::BitmapData<'gc>>>,
+    rtt_bitmaps: BTreeMap<String, Vec<RttBitmapEntry<'gc>>>,
+    /// Per-Player text translator hook (FA-14). Falls back to `TEXT_TRANSLATOR` if `None`.
+    #[collect(require_static)]
+    text_translator: Option<TextTranslator>,
+    /// Per-Player `img://` image provider hook (FA-14 / AS-03). Falls back to `IMAGE_PROVIDER` if `None`.
+    #[collect(require_static)]
+    image_provider: Option<ImageProvider>,
     /// Per-movie creation timestamp used by `_root.getTimerExt`.
     #[collect(require_static)]
     movie_start: std::time::Instant,
@@ -411,8 +441,26 @@ impl<'gc> ExternalInterface<'gc> {
             callbacks: Default::default(),
             fs_commands,
             rtt_bitmaps: BTreeMap::new(),
+            text_translator: None,
+            image_provider: None,
             movie_start: std::time::Instant::now(),
         }
+    }
+
+    pub fn set_text_translator(&mut self, translator: Option<TextTranslator>) {
+        self.text_translator = translator;
+    }
+
+    pub fn text_translator(&self) -> Option<&TextTranslator> {
+        self.text_translator.as_ref()
+    }
+
+    pub fn set_image_provider(&mut self, provider: Option<ImageProvider>) {
+        self.image_provider = provider;
+    }
+
+    pub fn image_provider(&self) -> Option<&ImageProvider> {
+        self.image_provider.as_ref()
     }
 
     pub fn elapsed_ms_f64(&self) -> f64 {
@@ -423,10 +471,19 @@ impl<'gc> ExternalInterface<'gc> {
         &mut self,
         base_address: String,
         bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
+        owner: Option<crate::display_object::DisplayObject<'gc>>,
     ) {
         let entry = self.rtt_bitmaps.entry(base_address).or_default();
-        entry.retain(|b| !b.disposed());
-        entry.push(bitmap);
+        entry.retain(|e| e.is_alive());
+        entry.push(RttBitmapEntry { bitmap, owner });
+    }
+
+    /// Prune disposed or unloaded-owner `img://rtt_*` bitmap entries (FA-18).
+    pub fn prune_rtt_bitmaps(&mut self) {
+        self.rtt_bitmaps.retain(|_, list| {
+            list.retain(|e| e.is_alive());
+            !list.is_empty()
+        });
     }
 
     /// The lookup key of an `img://rtt_*` address: lower case, without its
@@ -455,8 +512,8 @@ impl<'gc> ExternalInterface<'gc> {
         let Some(list) = self.rtt_bitmaps.get_mut(&Self::rtt_key(base_address)) else {
             return Vec::new();
         };
-        list.retain(|b| !b.disposed());
-        list.clone()
+        list.retain(|e| e.is_alive());
+        list.iter().map(|e| e.bitmap).collect()
     }
 
     pub fn update_rtt_bitmap(
@@ -471,11 +528,12 @@ impl<'gc> ExternalInterface<'gc> {
         let Some(list) = self.rtt_bitmaps.get_mut(&key) else {
             return false;
         };
-        list.retain(|b| !b.disposed());
+        list.retain(|e| e.is_alive());
         if list.is_empty() {
             return false;
         }
-        for bmp in list.iter() {
+        for entry in list.iter() {
+            let bmp = entry.bitmap;
             let dst_w = bmp.width();
             let dst_h = bmp.height();
             if dst_w == width && dst_h == height {
@@ -557,31 +615,61 @@ impl<'gc> ExternalInterface<'gc> {
     }
 }
 
-/// Walk a dotted path from `_global` (or `_root` when the path starts with
-/// `_root`) to an AVM1 object. Used by hosts that drive a movie's own
-/// ActionScript, the way Scaleform's Invoke and SetVariable do.
+/// Unified AVM1 dotted-path resolver (FA-03).
+/// Handles `_root`, `_level0`, and `_global` prefixes consistently.
+/// When `default_root` is true, unprefixed paths start at `_root`; otherwise `_global`.
+/// When `create_missing` is true, missing intermediate segments are created as plain AVM1 Objects.
+pub(crate) fn resolve_avm1_path_object<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    segments: &[&str],
+    default_root: bool,
+    create_missing: bool,
+) -> Option<Avm1Object<'gc>> {
+    let (mut object, rest) = match segments.first().copied() {
+        Some("_root") | Some("_level0") => {
+            let root = activation.context.stage.root_clip()?;
+            (root.object1()?, &segments[1..])
+        }
+        Some("_global") => (activation.global_object(), &segments[1..]),
+        _ if default_root => {
+            let root = activation.context.stage.root_clip()?;
+            (root.object1()?, segments)
+        }
+        _ => (activation.global_object(), segments),
+    };
+    for &part in rest {
+        let name = AvmString::new_utf8(activation.gc(), part);
+        match object
+            .get(name, activation)
+            .ok()
+            .and_then(|v| v.as_object(activation))
+        {
+            Some(next) => object = next,
+            None if create_missing => {
+                let fresh = Avm1Object::new(
+                    &activation.context.strings,
+                    Some(activation.prototypes().object),
+                );
+                object
+                    .set(name, Avm1Value::Object(fresh), activation)
+                    .ok()?;
+                object = fresh;
+            }
+            None => return None,
+        }
+    }
+    Some(object)
+}
+
+/// Walk a dotted path from `_global` (or `_root`/`_level0` when the path starts
+/// with `_root` or `_level0`) to an AVM1 object. Used by hosts that drive a
+/// movie's own ActionScript, the way Scaleform's Invoke and SetVariable do.
 pub(crate) fn avm1_object_at_path<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     path: &str,
 ) -> Option<Avm1Object<'gc>> {
-    let mut parts = path.split('.').filter(|p| !p.is_empty());
-    let mut object = match parts.clone().next() {
-        Some("_root") => {
-            parts.next();
-            let root = activation.context.stage.root_clip()?;
-            root.object1()?
-        }
-        Some("_global") => {
-            parts.next();
-            activation.global_object()
-        }
-        _ => activation.global_object(),
-    };
-    for part in parts {
-        let name = AvmString::new_utf8(activation.gc(), part);
-        object = object.get(name, activation).ok()?.as_object(activation)?;
-    }
-    Some(object)
+    let parts: Vec<&str> = path.split('.').filter(|p| !p.is_empty()).collect();
+    resolve_avm1_path_object(activation, &parts, false, false)
 }
 
 /// Scaleform's aux button events, which Flash does not have: a right
@@ -1336,7 +1424,13 @@ fn localize_with_tokens_fn<'gc>(
     } else {
         format!("loc:{id}:{table}")
     };
-    let Some(template) = TEXT_TRANSLATOR.get().and_then(|f| f(&key)) else {
+    let Some(template) = activation
+        .context
+        .external_interface
+        .text_translator()
+        .and_then(|f| f(&key))
+        .or_else(|| TEXT_TRANSLATOR.get().and_then(|f| f(&key)))
+    else {
         return Ok(Avm1Value::String(AvmString::new_utf8(activation.gc(), "")));
     };
     let mut tokens = Vec::with_capacity(args.len().saturating_sub(2));
@@ -1877,8 +1971,10 @@ pub fn apply_set_var_and_cache(context: &mut UpdateContext<'_>, args: &str) -> b
     set_avm1_variable_path(context, var_path, val)
 }
 
-/// Set a dot-separated AVM1 variable path (such as `_root.foo.bar` or
-/// `as.Vars.myFlag`) on the movie, used by `fscommand("setVarAndCache", ...)`.
+/// Set a dot-separated AVM1 variable path (such as `_root.foo.bar`,
+/// `_level0.foo.bar`, `_global.foo.bar`, or `as.Vars.myFlag`) on the movie,
+/// used by `fscommand("setVarAndCache", ...)`. Missing intermediate objects
+/// are created automatically (FA-03).
 pub fn set_avm1_variable_path(context: &mut UpdateContext<'_>, path: &str, value: Value) -> bool {
     let Some(base_clip) = context.stage.root_clip() else {
         return false;
@@ -1887,35 +1983,19 @@ pub fn set_avm1_variable_path(context: &mut UpdateContext<'_>, path: &str, value
     if trimmed.is_empty() {
         return false;
     }
+    let parts: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
     let mut activation = Avm1Activation::from_nothing(
         context,
         Avm1ActivationIdentifier::root("[SetAvm1VariablePath]"),
         base_clip,
     );
-    let Some(mut cur) = base_clip.object1_or_undef().as_object(&mut activation) else {
+    let parent_segments = &parts[..parts.len() - 1];
+    let Some(cur) = resolve_avm1_path_object(&mut activation, parent_segments, true, true) else {
         return false;
     };
-    let parts: Vec<&str> = trimmed
-        .strip_prefix("_root.")
-        .or_else(|| trimmed.strip_prefix("_level0."))
-        .unwrap_or(trimmed)
-        .split('.')
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return false;
-    }
-    for segment in &parts[..parts.len() - 1] {
-        let key = AvmString::new_utf8(activation.gc(), *segment);
-        let next = cur
-            .get(key, &mut activation)
-            .ok()
-            .and_then(|v| v.as_object(&mut activation));
-        match next {
-            Some(obj) => cur = obj,
-            None => return false,
-        }
-    }
     let leaf = AvmString::new_utf8(activation.gc(), parts[parts.len() - 1]);
     let avm1_val = value.into_avm1_direct(&mut activation);
     cur.set(leaf, avm1_val, &mut activation).is_ok()
@@ -2497,7 +2577,13 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             );
             let _ = c.set(close_wired_key, Avm1Value::Bool(true), &mut activation);
         }
-        if let Ok(hit_val) = c.get(hit_key, &mut activation)
+        let has_hit = win
+            .get(hit_key, &mut activation)
+            .ok()
+            .and_then(|v| v.as_object(&mut activation))
+            .is_some();
+        if !has_hit
+            && let Ok(hit_val) = c.get(hit_key, &mut activation)
             && hit_val.as_object(&mut activation).is_some()
         {
             let _ = win.set(hit_key, hit_val, &mut activation);
@@ -2562,37 +2648,28 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
         let win_key_prop = AvmString::new_utf8(activation.gc(), "_ohWindowKey");
         let notify_prop = AvmString::new_utf8(activation.gc(), "_ohNotifyClosed");
         let notify_val = Avm1Value::String(notify_prop);
-        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
-        let fn_proto = activation.resolve_prototype([fn_key]);
-        let notify_fn = crate::avm1::FunctionObject::native(panel_window_on_close).build(
-            activation.strings(),
-            fn_proto,
-            None,
-        );
+        let mut notify_fn_cache: Option<Avm1Object<'_>> = None;
+        let mut wm_cache: Option<Option<Avm1Object<'_>>> = None;
         let centered_key = AvmString::new_utf8(activation.gc(), "_ohCentered");
         let size_key = AvmString::new_utf8(activation.gc(), "m_dynamic_window_size");
         let x_key = AvmString::new_utf8(activation.gc(), "x");
         let y_key = AvmString::new_utf8(activation.gc(), "y");
         let layout_key = AvmString::new_utf8(activation.gc(), "layoutWindow");
-        let wm = avm1_object_at_path(&mut activation, "as.UI.Window.WindowManager.WindowManager")
-            .and_then(|cls| {
-                let get_wm = AvmString::new_utf8(activation.gc(), "getWindowManager");
-                cls.call_method(
-                    get_wm,
-                    &[],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                )
-                .ok()
-            })
-            .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten());
         let keys = new_windows.get_keys(&mut activation, false);
+        let custom_win_key = AvmString::new_utf8(activation.gc(), "__ohCustomWindow");
         for k in keys {
             if let Some(w) = new_windows
                 .get(k, &mut activation)
                 .ok()
                 .and_then(|v| v.as_object(&mut activation))
             {
+                // FA-32: never mutate anchors or properties of custom injected windows.
+                if matches!(
+                    w.get(custom_win_key, &mut activation),
+                    Ok(Avm1Value::Bool(true))
+                ) {
+                    continue;
+                }
                 // Always ensure `w.m_dragAreaMC` is wired to `window.content.hit`
                 // and `window` close events reach `w.onCloseButtonReleased`.
                 if let Some(win) = w
@@ -2678,6 +2755,15 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                         &mut activation,
                         crate::avm1::ExecutionReason::Special,
                     );
+                    let notify_fn = *notify_fn_cache.get_or_insert_with(|| {
+                        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+                        let fn_proto = activation.resolve_prototype([fn_key]);
+                        crate::avm1::FunctionObject::native(panel_window_on_close).build(
+                            activation.strings(),
+                            fn_proto,
+                            None,
+                        )
+                    });
                     let _ = w.set(win_key_prop, Avm1Value::String(k), &mut activation);
                     let _ = w.set(notify_prop, Avm1Value::Object(notify_fn), &mut activation);
                     let _ = win.call_method(
@@ -2708,7 +2794,23 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                     )
                     && let Some(d) = win.as_display_object()
                     && let Ok(Avm1Value::Object(size)) = w.get(size_key, &mut activation)
-                    && let Some(wm) = wm
+                    && let Some(wm) = *wm_cache.get_or_insert_with(|| {
+                        avm1_object_at_path(
+                            &mut activation,
+                            "as.UI.Window.WindowManager.WindowManager",
+                        )
+                        .and_then(|cls| {
+                            let get_wm = AvmString::new_utf8(activation.gc(), "getWindowManager");
+                            cls.call_method(
+                                get_wm,
+                                &[],
+                                &mut activation,
+                                crate::avm1::ExecutionReason::Special,
+                            )
+                            .ok()
+                        })
+                        .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
+                    })
                 {
                     let (width, height) = (d.width(), d.height());
                     if width > 200.0 && height > 150.0 {
@@ -3248,17 +3350,34 @@ pub fn apply_avm1_menubar(
 
     let mut active_pds: Vec<Avm1Value<'_>> = Vec::new();
 
-    // Lazily inject `m_pulldownDebug` onto `as.Menubar` if requested and not yet created.
-    if categories.iter().any(|c| c.field == "m_pulldownDebug") {
-        let debug_k = AvmString::new_utf8(activation.gc(), "m_pulldownDebug");
-        let has_debug = mb
-            .get(debug_k, &mut activation)
+    // Lazily inject any custom pulldown categories (such as `m_pulldownDebug`
+    // or custom menu categories) onto `as.Menubar` with dynamically allocated
+    // category IDs starting at 99 (FA-33).
+    let by_cat_opt = mb
+        .get(
+            AvmString::new_utf8(activation.gc(), "m_pulldownsByCategory"),
+            &mut activation,
+        )
+        .ok()
+        .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten());
+    let mut next_custom_cat_id: u32 = 99;
+    for cat in categories {
+        let cat_k = AvmString::new_utf8(activation.gc(), &cat.field);
+        let has_pd = mb
+            .get(cat_k, &mut activation)
             .ok()
             .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
             .is_some();
-        if !has_debug
-            && let Some(pd_cls) =
-                avm1_object_at_path(&mut activation, "as.UI.Component.PullDown.MenuBarPulldown")
+        if has_pd {
+            continue;
+        }
+        // Only dynamically synthesize pulldowns for non-vanilla custom fields
+        // (such as `m_pulldownDebug` or `m_pulldownCustom*`).
+        if cat.field != "m_pulldownDebug" && !cat.field.starts_with("m_pulldownCustom") {
+            continue;
+        }
+        if let Some(pd_cls) =
+            avm1_object_at_path(&mut activation, "as.UI.Component.PullDown.MenuBarPulldown")
             && let Ok(opt_val) = mb.get(
                 AvmString::new_utf8(activation.gc(), "m_pulldownOptions"),
                 &mut activation,
@@ -3271,12 +3390,26 @@ pub fn apply_avm1_menubar(
                     o.get(k, &mut activation).ok()
                 })
                 .unwrap_or(Avm1Value::Number(0.0));
-            // Give Debug its own unique `m_pulldownType` (99) and register it
-            // in `mb.m_pulldownsByCategory[99]` so `onPulldownHoverCallback`
-            // opens the Debug pulldown instead of the Options pulldown.
-            let debug_type = Avm1Value::Number(99.0);
-            if let Ok(debug_val) = pd_cls.construct(&mut activation, &[style, debug_type, mb_val])
-                && let Ok(Some(debug_pd)) = debug_val.coerce_to_object(&mut activation)
+            // Allocate a unique category ID (preserving 99 for `m_pulldownDebug`
+            // when available, and incrementing past any occupied IDs).
+            if let Some(by_cat) = by_cat_opt {
+                while by_cat
+                    .get(
+                        AvmString::new_utf8(activation.gc(), next_custom_cat_id.to_string()),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
+                    .is_some()
+                {
+                    next_custom_cat_id += 1;
+                }
+            }
+            let assigned_id = next_custom_cat_id;
+            next_custom_cat_id += 1;
+            let cat_type = Avm1Value::Number(f64::from(assigned_id));
+            if let Ok(custom_val) = pd_cls.construct(&mut activation, &[style, cat_type, mb_val])
+                && let Ok(Some(custom_pd)) = custom_val.coerce_to_object(&mut activation)
             {
                 let roll_over_k = AvmString::new_utf8(activation.gc(), "m_onRollOverCallback");
                 let roll_out_k = AvmString::new_utf8(activation.gc(), "m_onRollOutCallback");
@@ -3284,13 +3417,13 @@ pub fn apply_avm1_menubar(
                     AvmString::new_utf8(activation.gc(), "onPulldownHoverCallback"),
                     &mut activation,
                 ) {
-                    let _ = debug_pd.set(roll_over_k, cb, &mut activation);
+                    let _ = custom_pd.set(roll_over_k, cb, &mut activation);
                 }
                 if let Ok(cb) = mb.get(
                     AvmString::new_utf8(activation.gc(), "onPulldownHoverOutCallback"),
                     &mut activation,
                 ) {
-                    let _ = debug_pd.set(roll_out_k, cb, &mut activation);
+                    let _ = custom_pd.set(roll_out_k, cb, &mut activation);
                 }
                 for prop in [
                     "m_pulldownWindowXOffset",
@@ -3299,7 +3432,7 @@ pub fn apply_avm1_menubar(
                 ] {
                     let k = AvmString::new_utf8(activation.gc(), prop);
                     if let Ok(v) = opt_pd.get(k, &mut activation) {
-                        let _ = debug_pd.set(k, v, &mut activation);
+                        let _ = custom_pd.set(k, v, &mut activation);
                     }
                 }
                 if let Ok(w) = opt_pd.get(
@@ -3307,7 +3440,7 @@ pub fn apply_avm1_menubar(
                     &mut activation,
                 ) {
                     let set_w = AvmString::new_utf8(activation.gc(), "setWidth");
-                    let _ = debug_pd.call_method(
+                    let _ = custom_pd.call_method(
                         set_w,
                         &[w],
                         &mut activation,
@@ -3319,7 +3452,7 @@ pub fn apply_avm1_menubar(
                     &mut activation,
                 ) {
                     let set_bg_w = AvmString::new_utf8(activation.gc(), "setBackgroundWidth");
-                    let _ = debug_pd.call_method(
+                    let _ = custom_pd.call_method(
                         set_bg_w,
                         &[bg_w],
                         &mut activation,
@@ -3332,16 +3465,25 @@ pub fn apply_avm1_menubar(
                         &mut activation,
                     )
                     .unwrap_or(Avm1Value::Undefined);
-                let title_str = AvmString::new_utf8(activation.gc(), "DEBUG");
+                let title_text = if cat.field == "m_pulldownDebug" {
+                    "DEBUG".to_string()
+                } else {
+                    cat.field
+                        .strip_prefix("m_pulldownCustom")
+                        .unwrap_or(&cat.field)
+                        .trim_start_matches('_')
+                        .to_ascii_uppercase()
+                };
+                let title_str = AvmString::new_utf8(activation.gc(), title_text);
                 let set_title = AvmString::new_utf8(activation.gc(), "setPulldownTitle");
-                let _ = debug_pd.call_method(
+                let _ = custom_pd.call_method(
                     set_title,
                     &[Avm1Value::String(title_str), title_font],
                     &mut activation,
                     crate::avm1::ExecutionReason::Special,
                 );
                 // Duplicate `mc_optionPulldown` on `mb.m_movieClip` so the new
-                // Debug tab gets a real MovieClip with an icon and hover hotspot.
+                // tab gets a real MovieClip with an icon and hover hotspot.
                 if let Ok(mb_mc_val) = mb.get(
                     AvmString::new_utf8(activation.gc(), "m_movieClip"),
                     &mut activation,
@@ -3360,7 +3502,12 @@ pub fn apply_avm1_menubar(
                             crate::avm1::ExecutionReason::Special,
                         )
                         .unwrap_or(Avm1Value::Number(100.0));
-                    let dup_name = AvmString::new_utf8(activation.gc(), "mc_debugPulldown");
+                    let dup_clip_name = if cat.field == "m_pulldownDebug" {
+                        "mc_debugPulldown".to_string()
+                    } else {
+                        format!("mc_{}", cat.field)
+                    };
+                    let dup_name = AvmString::new_utf8(activation.gc(), dup_clip_name);
                     let dup_val = opt_mc
                         .call_method(
                             AvmString::new_utf8(activation.gc(), "duplicateMovieClip"),
@@ -3372,7 +3519,7 @@ pub fn apply_avm1_menubar(
                         .filter(|v| v.as_object(&mut activation).is_some())
                         .or_else(|| mb_mc.get(dup_name, &mut activation).ok());
                     if let Some(mc_val) = dup_val {
-                        let _ = debug_pd.call_method(
+                        let _ = custom_pd.call_method(
                             AvmString::new_utf8(activation.gc(), "initializeUsingMovieClip"),
                             &[mc_val, Avm1Value::Bool(true)],
                             &mut activation,
@@ -3381,21 +3528,17 @@ pub fn apply_avm1_menubar(
                     }
                 }
                 let awake_k = AvmString::new_utf8(activation.gc(), "awake");
-                let _ = debug_pd.call_method(
+                let _ = custom_pd.call_method(
                     awake_k,
                     &[],
                     &mut activation,
                     crate::avm1::ExecutionReason::Special,
                 );
-                if let Ok(by_cat_val) = mb.get(
-                    AvmString::new_utf8(activation.gc(), "m_pulldownsByCategory"),
-                    &mut activation,
-                ) && let Ok(Some(by_cat)) = by_cat_val.coerce_to_object(&mut activation)
-                {
-                    let cat_k = AvmString::new_utf8(activation.gc(), "99");
-                    let _ = by_cat.set(cat_k, debug_val, &mut activation);
+                if let Some(by_cat) = by_cat_opt {
+                    let id_k = AvmString::new_utf8(activation.gc(), assigned_id.to_string());
+                    let _ = by_cat.set(id_k, custom_val, &mut activation);
                 }
-                let _ = mb.set(debug_k, debug_val, &mut activation);
+                let _ = mb.set(cat_k, custom_val, &mut activation);
             }
         }
     }
@@ -3654,21 +3797,37 @@ pub fn get_avm1_path(context: &mut UpdateContext<'_>, path: &str, name: &str) ->
 }
 
 /// A picture the host hands a movie: `width` by `height` pixels of RGBA8,
-/// row by row from the top, with alpha not premultiplied. (OpenHero patch.)
+/// row by row from the top, with alpha not premultiplied. Uses `Arc<[u8]>` for
+/// zero-copy sharing (AS-03). (OpenHero patch.)
+#[derive(Clone)]
 pub struct HostImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
-/// The image source a host can install, as Scaleform's image loader: it is
-/// given every `BitmapData.loadBitmap` name that starts with `img://`, such
-/// as `img://gfx/icons/forceleap.dds:62,62`, and returns the picture, or
-/// `None` to leave the call to the movie's own library. SWTOR loads ability
-/// icons and portraits this way. (OpenHero patch.)
+/// Per-Player text translator hook type (FA-14).
+pub type TextTranslator = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Per-Player `img://` image provider hook type (FA-14 / AS-03).
+pub type ImageProvider = std::sync::Arc<dyn Fn(&str) -> Option<HostImage> + Send + Sync>;
+
+/// Process-wide fallback image source (kept for backwards compatibility; prefer
+/// `PlayerBuilder::with_image_provider` / `Player::set_image_provider`).
 pub static IMAGE_PROVIDER: std::sync::OnceLock<
     Box<dyn Fn(&str) -> Option<HostImage> + Send + Sync>,
 > = std::sync::OnceLock::new();
+
+fn validate_host_image(image: HostImage) -> Option<HostImage> {
+    if image.width > 0
+        && image.height > 0
+        && image.rgba.len() == (image.width as usize).saturating_mul(image.height as usize).saturating_mul(4)
+    {
+        Some(image)
+    } else {
+        None
+    }
+}
 
 /// Ask the installed image source for `name`, when one is installed and
 /// the name is an `img://` address.
@@ -3677,24 +3836,159 @@ pub fn host_image(name: &str) -> Option<HostImage> {
         return None;
     }
     let provider = IMAGE_PROVIDER.get()?;
-    provider(name).filter(|image| {
-        image.width > 0
-            && image.height > 0
-            && image.rgba.len() == (image.width * image.height * 4) as usize
-    })
+    provider(name).and_then(validate_host_image)
 }
 
-/// The text translator a host can install, as Scaleform's Translator: it is
-/// given every text a text field is set to and returns a replacement, or
-/// `None` to keep the text. SWTOR writes `loc:<id>:<table>` keys this way.
+/// Ask the per-Player image provider first, falling back to `IMAGE_PROVIDER` (FA-14 / AS-03).
+pub fn host_image_with(context: &UpdateContext<'_>, name: &str) -> Option<HostImage> {
+    if !name.starts_with("img://") {
+        return None;
+    }
+    if let Some(provider) = context.external_interface.image_provider() {
+        return provider(name).and_then(validate_host_image);
+    }
+    host_image(name)
+}
+
+/// Process-wide fallback text translator (kept for backwards compatibility; prefer
+/// `PlayerBuilder::with_text_translator` / `Player::set_text_translator`).
 pub static TEXT_TRANSLATOR: std::sync::OnceLock<Box<dyn Fn(&str) -> Option<String> + Send + Sync>> =
     std::sync::OnceLock::new();
 
-/// Run the installed translator over `text`, when one is installed.
+/// Run the installed global translator over `text`, when one is installed.
 pub fn translate_text(text: &crate::string::WStr) -> Option<crate::string::WString> {
     let translator = TEXT_TRANSLATOR.get()?;
     let utf8 = text.to_utf8_lossy();
     translator(&utf8).map(|t| crate::string::WString::from_utf8(&t))
+}
+
+/// Run the per-Player text translator first, falling back to `TEXT_TRANSLATOR` (FA-14).
+pub fn translate_text_with(
+    context: &UpdateContext<'_>,
+    text: &crate::string::WStr,
+) -> Option<crate::string::WString> {
+    if let Some(translator) = context.external_interface.text_translator() {
+        let utf8 = text.to_utf8_lossy();
+        return translator(&utf8).map(|t| crate::string::WString::from_utf8(&t));
+    }
+    translate_text(text)
+}
+
+/// Wire a non-`_newWindows` panel window's drag handle (`m_dragAreaMC`) and
+/// close button (`btnClose` / `closeWindow`) without mutating anchors on clips
+/// tagged with `__ohCustomWindow == true` (FA-32).
+pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str) -> bool {
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[RegisterPanelWindow]"),
+        base_clip,
+    );
+    let Some(w) = avm1_object_at_path(&mut activation, window_path) else {
+        return false;
+    };
+    let win_key = AvmString::new_utf8(activation.gc(), "window");
+    let content_key = AvmString::new_utf8(activation.gc(), "content");
+    let hit_key = AvmString::new_utf8(activation.gc(), "hit");
+    let btn_close_key = AvmString::new_utf8(activation.gc(), "btnClose");
+    let drag_area_key = AvmString::new_utf8(activation.gc(), "m_dragAreaMC");
+    let update_drag_key = AvmString::new_utf8(activation.gc(), "updateDrag");
+    let add_ev_key = AvmString::new_utf8(activation.gc(), "addEventListener");
+    let click_val = Avm1Value::String(AvmString::new_utf8(activation.gc(), "click"));
+    let on_click_close_val =
+        Avm1Value::String(AvmString::new_utf8(activation.gc(), "onClickBtnClose"));
+    let close_win_val = Avm1Value::String(AvmString::new_utf8(activation.gc(), "closeWindow"));
+    let on_close_rel_val = Avm1Value::String(AvmString::new_utf8(
+        activation.gc(),
+        "onCloseButtonReleased",
+    ));
+    let win = w
+        .get(win_key, &mut activation)
+        .ok()
+        .and_then(|v| v.as_object(&mut activation))
+        .unwrap_or(w);
+    let content = win
+        .get(content_key, &mut activation)
+        .ok()
+        .and_then(|v| v.as_object(&mut activation))
+        .unwrap_or(win);
+
+    if let Ok(hit_val) = content.get(hit_key, &mut activation)
+        && hit_val.as_object(&mut activation).is_some()
+    {
+        let _ = w.set(drag_area_key, hit_val, &mut activation);
+        let _ = w.call_method(
+            update_drag_key,
+            &[],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+    }
+    if let Ok(btn_val) = content.get(btn_close_key, &mut activation)
+        && let Some(btn_obj) = btn_val.as_object(&mut activation)
+    {
+        let _ = win.set(btn_close_key, btn_val, &mut activation);
+        let _ = btn_obj.call_method(
+            add_ev_key,
+            &[click_val, Avm1Value::Object(win), on_click_close_val],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+    }
+    let _ = win.call_method(
+        add_ev_key,
+        &[close_win_val, Avm1Value::Object(w), on_close_rel_val],
+        &mut activation,
+        crate::avm1::ExecutionReason::Special,
+    );
+    true
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Returns whether `dobj` appears to be a `Button` or `SWTORButtonBar` tab header
+/// text field so `fix_stretched_edit_texts` leaves unrelated labels untouched (FA-43).
+fn is_button_or_tab_header<'gc>(dobj: crate::display_object::DisplayObject<'gc>) -> bool {
+    if let Some(name) = dobj.name() {
+        let s = name.to_utf8_lossy();
+        if s.eq_ignore_ascii_case("textfield")
+            || contains_ascii_ci(&s, "tab")
+            || contains_ascii_ci(&s, "btn")
+        {
+            return true;
+        }
+    }
+    let mut cur = dobj.parent();
+    for _ in 0..4 {
+        let Some(p) = cur else {
+            break;
+        };
+        if let Some(name) = p.name() {
+            let s = name.to_utf8_lossy();
+            if contains_ascii_ci(&s, "btn")
+                || contains_ascii_ci(&s, "button")
+                || contains_ascii_ci(&s, "tab")
+                || contains_ascii_ci(&s, "bar")
+                || contains_ascii_ci(&s, "panelgroup")
+                || contains_ascii_ci(&s, "header")
+            {
+                return true;
+            }
+        }
+        cur = p.parent();
+    }
+    false
 }
 
 /// Counter-scale any visible `EditText` whose parent button or tab clip has
@@ -3702,25 +3996,60 @@ pub fn translate_text(text: &crate::string::WStr) -> Option<crate::string::WStri
 /// `SWTORButtonBar` tab headers when a frame change replaces `textField` or
 /// `Constraints.update` lags behind `_width` changes). Preserves the exact
 /// on-screen text box width while restoring a 1:1 glyph aspect ratio.
-/// (OpenHero patch.)
+/// Skips clips under `__ohCustomWindow == true`, tags already-fixed `EditText`s,
+/// restricts repairs to `Button`/`SWTORButtonBar` tab headers, and iterates
+/// `iter_render_list()` directly without collecting (FA-43 / AV-02).
 pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
     use crate::display_object::TDisplayObjectContainer as _;
+    let Some(base_clip) = context.stage.root_clip() else {
+        return;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[FixStretchedEditTexts]"),
+        base_clip,
+    );
+    let custom_win_key = AvmString::new_utf8(activation.gc(), "__ohCustomWindow");
+
     fn walk<'gc>(
         dobj: crate::display_object::DisplayObject<'gc>,
-        context: &mut UpdateContext<'gc>,
+        activation: &mut Avm1Activation<'_, 'gc>,
+        custom_win_key: AvmString<'gc>,
     ) {
         if !dobj.visible() {
             return;
         }
+        // FA-43: skip entire subtrees rooted at `__ohCustomWindow == true`.
+        if let Some(obj) = dobj.object1()
+            && matches!(
+                obj.get_local_stored(custom_win_key, activation),
+                Some(Avm1Value::Bool(true))
+            )
+        {
+            return;
+        }
         if let Some(et) = dobj.as_edit_text() {
-            let align = et.new_text_format().align;
+            if et.stretched_fix_applied() {
+                return;
+            }
             let m = dobj.local_to_global_matrix();
             if m.b.abs() < 0.01 && m.c.abs() < 0.01 && m.a > 0.02 && m.d > 0.02 {
                 let ratio = f64::from(m.a) / f64::from(m.d);
+                let is_stretched = (ratio - 1.0).abs() > 0.02 && (0.08..=12.0).contains(&ratio);
+                if !is_stretched && et.text_fit_checked() {
+                    return;
+                }
+                if !is_button_or_tab_header(dobj) {
+                    if !is_stretched {
+                        et.set_text_fit_checked(true);
+                    }
+                    return;
+                }
+                let align = et.new_text_format().align;
                 let bounds = et.self_bounds(crate::display_object::BoundsMode::Script);
                 let local_w = bounds.width().to_pixels();
                 let x_min = bounds.x_min.to_pixels();
-                if (ratio - 1.0).abs() > 0.02 && (0.08..=12.0).contains(&ratio) {
+                if is_stretched {
                     let old_scale_x = dobj.scale_x().unit();
                     if old_scale_x > 0.01 && local_w > 1.0 {
                         let new_scale_x = old_scale_x / ratio;
@@ -3731,7 +4060,7 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
                         // text under the old squeeze (SWTOR's tab labels,
                         // `_width = textWidth + 5`) would cut its last
                         // letters. (OpenHero patch.)
-                        let (measured_w, _) = et.measure_text(context);
+                        let (measured_w, _) = et.measure_text(activation.context);
                         let needed = if et.is_multiline() || et.is_word_wrap() {
                             0.0
                         } else {
@@ -3751,43 +4080,49 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
                             _ => 0.0,
                         };
                         dobj.set_x(swf::Twips::from_pixels(old_x + x_shift + align_shift));
-                        et.set_width(context, new_w);
+                        et.set_width(activation.context, new_w);
+                        et.set_stretched_fix_applied(true);
+                        et.set_text_fit_checked(true);
                     }
-                } else if !et.is_editable()
-                    && !et.is_multiline()
-                    && !et.is_word_wrap()
-                    && local_w > 10.0
-                    && et.text_length() >= 6
-                {
-                    let (measured_w, _) = et.measure_text(context);
-                    let text_w = measured_w.to_pixels();
-                    if text_w > local_w + 1.0 && text_w <= local_w + 64.0 {
-                        let grow = (text_w - local_w) + 6.0;
-                        let old_x = dobj.x().to_pixels();
-                        let scale_x = dobj.scale_x().unit();
-                        let align_shift = match align {
-                            Some(swf::TextAlign::Center) => -(grow * 0.5) * scale_x,
-                            Some(swf::TextAlign::Right) => -grow * scale_x,
-                            _ => 0.0,
-                        };
-                        if align_shift.abs() > 0.01 {
-                            dobj.set_x(swf::Twips::from_pixels(old_x + align_shift));
+                } else {
+                    et.set_text_fit_checked(true);
+                    if !et.is_editable()
+                        && !et.is_multiline()
+                        && !et.is_word_wrap()
+                        && local_w > 10.0
+                        && et.text_length() >= 6
+                    {
+                        let (measured_w, _) = et.measure_text(activation.context);
+                        let text_w = measured_w.to_pixels();
+                        if text_w > local_w + 1.0 && text_w <= local_w + 64.0 {
+                            let grow = (text_w - local_w) + 6.0;
+                            let old_x = dobj.x().to_pixels();
+                            let scale_x = dobj.scale_x().unit();
+                            let align_shift = match align {
+                                Some(swf::TextAlign::Center) => -(grow * 0.5) * scale_x,
+                                Some(swf::TextAlign::Right) => -grow * scale_x,
+                                _ => 0.0,
+                            };
+                            if align_shift.abs() > 0.01 {
+                                dobj.set_x(swf::Twips::from_pixels(old_x + align_shift));
+                            }
+                            et.set_width(activation.context, local_w + grow);
+                            et.set_stretched_fix_applied(true);
                         }
-                        et.set_width(context, local_w + grow);
                     }
                 }
             }
             return;
         }
         if let Some(container) = dobj.as_container() {
-            let children: Vec<_> = container.iter_render_list().collect();
-            for child in children {
-                walk(child, context);
+            // AV-02: iterate `iter_render_list()` directly without allocating a `Vec`.
+            for child in container.iter_render_list() {
+                walk(child, activation, custom_win_key);
             }
         }
     }
-    let root: crate::display_object::DisplayObject<'gc> = context.stage.into();
-    walk(root, context);
+    let root: crate::display_object::DisplayObject<'gc> = activation.context.stage.into();
+    walk(root, &mut activation, custom_win_key);
 }
 
 fn call_openhero_save_menu<'gc>(

@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Safely sweep stale artifacts from target-box/release without triggering rebuilds.
+
+Runs OpenHero's active release build targets with --message-format=json to
+collect every live output path and metadata hash, aborts immediately if Cargo
+attempts to compile any outside crate, and removes only unreferenced deps/,
+older incremental/ sessions per crate, and stale examples/. Never runs cargo clean.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+WORKSPACE_CRATES = {
+    "openhero",
+    "viewer",
+    "viewer_lighting",
+    "viewer_music",
+    "viewer_bodies",
+    "viewer_talk",
+    "viewer_hud",
+    "flash_hud",
+    "physics",
+    "sim",
+    "play",
+    "swtor_world",
+    "swtor_prep",
+    "fmt_swtor",
+    "tor_vfs",
+    "cli",
+    "ruffle_core",
+    "ruffle_render",
+    "ruffle_render_wgpu",
+    "ruffle_render_common_tess",
+    "ruffle_render_tessellator",
+    "ruffle_macros",
+    "ruffle_video",
+    "ruffle_video_software",
+    "ruffle_web_common",
+    "ruffle_wstr",
+}
+
+QUICK_CONFIG_FLAGS = [
+    "--config", "profile.release.package.openhero.incremental=true",
+    "--config", "profile.release.package.viewer.incremental=true",
+    "--config", "profile.release.package.viewer_lighting.incremental=true",
+    "--config", "profile.release.package.viewer_music.incremental=true",
+    "--config", "profile.release.package.viewer_bodies.incremental=true",
+    "--config", "profile.release.package.viewer_talk.incremental=true",
+    "--config", "profile.release.package.viewer_hud.incremental=true",
+    "--config", "profile.release.package.physics.incremental=true",
+]
+
+
+def in_container() -> bool:
+    return Path("/run/.containerenv").exists() or bool(os.environ.get("CONTAINER_ID"))
+
+
+def wrap_cargo_cmd(args: list[str]) -> list[str]:
+    if in_container():
+        return args
+    return ["distrobox", "enter", "kjk-dev", "--", "env", "CARGO_TARGET_DIR=target-box", *args]
+
+
+def check_cargo_lock(release_dir: Path) -> None:
+    lock_file = release_dir / ".cargo-lock"
+    if not lock_file.exists():
+        return
+    try:
+        import fcntl
+        with lock_file.open("r+b") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except BlockingIOError:
+                print(
+                    f"Error: {lock_file} is locked by another Cargo process. Aborting.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+    except OSError as exc:
+        print(f"Warning: could not probe {lock_file}: {exc}", file=sys.stderr)
+
+
+def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
+    """Run active release targets with --message-format=json and collect live paths/hashes."""
+    commands = [
+        ["cargo", "build", "--release", "-p", "openhero", *QUICK_CONFIG_FLAGS, "--message-format=json"],
+        ["cargo", "build", "--release", "-p", "openhero", "--message-format=json"],
+        ["cargo", "build", "--release", "-p", "cli", "--message-format=json"],
+    ]
+    live_paths: set[Path] = set()
+    live_hashes: set[str] = set()
+    env = os.environ.copy()
+    env["CARGO_TARGET_DIR"] = "target-box"
+
+    for cargo_args in commands:
+        cmd = wrap_cargo_cmd(cargo_args)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=repo_root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        for line in proc.stdout:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("reason") != "compiler-artifact":
+                continue
+            pkg_id = str(msg.get("package_id", ""))
+            crate_name = msg.get("target", {}).get("name", "")
+            # Abort if Cargo starts compiling a non-workspace crate from scratch.
+            if not msg.get("fresh", True) and crate_name not in WORKSPACE_CRATES:
+                proc.terminate()
+                proc.wait(timeout=5)
+                print(
+                    f"Error: Cargo started compiling outside crate '{crate_name}' ({pkg_id}). "
+                    "Aborted immediately to protect target-box/release.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            for fn in msg.get("filenames", []):
+                p = Path(fn)
+                live_paths.add(p.resolve())
+                stem = p.name.split("-")[1].split(".")[0] if "-" in p.name else ""
+                if len(stem) == 16:
+                    live_hashes.add(stem)
+
+        stderr_text = proc.stderr.read()
+        rc = proc.wait()
+        if rc != 0:
+            print(
+                f"Error: command {' '.join(cargo_args)} failed with exit code {rc}:\n{stderr_text}",
+                file=sys.stderr,
+            )
+            sys.exit(rc)
+
+    return live_paths, live_hashes
+
+
+def path_size(path: Path) -> int:
+    if path.is_symlink() or not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            fp = Path(root) / f
+            if not fp.is_symlink():
+                try:
+                    total += fp.stat().st_size
+                except FileNotFoundError:
+                    pass
+    return total
+
+
+def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
+    """Keep only the newest incremental session directory per crate."""
+    inc_dir = release_dir / "incremental"
+    if not inc_dir.is_dir():
+        return 0, 0
+    by_crate: dict[str, list[Path]] = {}
+    for entry in inc_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        crate_prefix = entry.name.rsplit("-", 1)[0] if "-" in entry.name else entry.name
+        by_crate.setdefault(crate_prefix, []).append(entry)
+
+    removed = 0
+    freed = 0
+    for entries in by_crate.values():
+        if len(entries) <= 1:
+            continue
+        entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in entries[1:]:
+            freed += path_size(stale)
+            removed += 1
+            if not dry_run:
+                shutil.rmtree(stale)
+    return removed, freed
+
+
+def sweep_deps_and_examples(
+    release_dir: Path,
+    live_paths: set[Path],
+    live_hashes: set[str],
+    dry_run: bool,
+) -> tuple[int, int]:
+    """Remove unreferenced deps/ files and stale examples/ entries."""
+    top_inodes: set[int] = set()
+    for p in release_dir.iterdir():
+        if p.is_file():
+            try:
+                top_inodes.add(p.stat().st_ino)
+            except FileNotFoundError:
+                pass
+
+    removed = 0
+    freed = 0
+
+    deps_dir = release_dir / "deps"
+    if deps_dir.is_dir():
+        for entry in deps_dir.iterdir():
+            resolved = entry.resolve()
+            if resolved in live_paths:
+                continue
+            if entry.is_file():
+                try:
+                    if entry.stat().st_ino in top_inodes:
+                        continue
+                except FileNotFoundError:
+                    continue
+            if any(h in entry.name for h in live_hashes):
+                continue
+            freed += path_size(entry)
+            removed += 1
+            if not dry_run:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink(missing_ok=True)
+
+    examples_dir = release_dir / "examples"
+    if examples_dir.is_dir():
+        for entry in examples_dir.iterdir():
+            if entry.resolve() in live_paths:
+                continue
+            freed += path_size(entry)
+            removed += 1
+            if not dry_run:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink(missing_ok=True)
+
+    return removed, freed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be deleted without modifying target-box/release.",
+    )
+    parser.add_argument(
+        "--incremental-only",
+        action="store_true",
+        help="Sweep only older incremental/ session directories per crate.",
+    )
+    args = parser.parse_args()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    release_dir = repo_root / "target-box" / "release"
+    if not release_dir.is_dir():
+        print(f"Nothing to sweep: {release_dir} does not exist.")
+        return
+
+    check_cargo_lock(release_dir)
+
+    inc_removed, inc_freed = sweep_incremental(release_dir, args.dry_run)
+    deps_removed = 0
+    deps_freed = 0
+
+    if not args.incremental_only:
+        live_paths, live_hashes = collect_active_outputs(repo_root)
+        deps_removed, deps_freed = sweep_deps_and_examples(
+            release_dir, live_paths, live_hashes, args.dry_run
+        )
+
+    total_freed_gib = (inc_freed + deps_freed) / (1024**3)
+    mode = "Dry run" if args.dry_run else "Swept"
+    print(
+        f"{mode}: removed {inc_removed} stale incremental dirs and {deps_removed} "
+        f"stale deps/examples entries ({total_freed_gib:.2f} GiB)."
+    )
+
+
+if __name__ == "__main__":
+    main()

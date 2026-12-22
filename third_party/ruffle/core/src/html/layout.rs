@@ -370,9 +370,7 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         // text is one leading shorter than Flash Player's, which gives the
         // first line its leading even when no line follows. SWTOR's buttons
         // and windows size themselves from that height.
-        if self.current_line_index == 0
-            && !crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if self.current_line_index == 0 && !self.context.scaleform_load_order() {
             // The very first line always gets the leading.
             line_size_bounds += Size::from((Twips::ZERO, self.max_leading));
         }

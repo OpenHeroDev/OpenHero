@@ -337,21 +337,54 @@ pub(super) fn load_area_map_cache(
     };
     // The area's own map pages, textures and floor triggers.
     if let Some(maps) = swtor_world::minimap::AreaMaps::load(install, gom, area_num) {
-        // Large open areas carry dozens of pages; keep their memory in check.
+        // Large open areas carry dozens of pages; decode page textures in
+        // parallel (capped at 4 workers) and keep memory in check.
         let side = if maps.pages.len() > 8 { 512 } else { 1024 };
-        let images: Vec<Option<flash_hud::game::Image>> = maps
-            .pages
-            .iter()
-            .map(|p| {
-                let bytes = install.read(&p.texture)?.ok()?;
-                let d = fmt_swtor::dds::read_capped(&bytes, side).ok()?;
-                Some(flash_hud::game::Image {
-                    width: d.width,
-                    height: d.height,
-                    rgba: d.rgba,
-                })
-            })
-            .collect();
+        let page_count = maps.pages.len();
+        let workers = page_count.clamp(1, 4);
+        let mut images: Vec<Option<flash_hud::game::Image>> = vec![None; page_count];
+        if workers <= 1 {
+            for (slot, p) in images.iter_mut().zip(maps.pages.iter()) {
+                *slot = install
+                    .read(&p.texture)
+                    .and_then(|r| r.ok())
+                    .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
+                    .map(|d| flash_hud::game::Image {
+                        width: d.width,
+                        height: d.height,
+                        rgba: d.rgba,
+                    });
+            }
+        } else {
+            let next_idx = std::sync::atomic::AtomicUsize::new(0);
+            let decoded_slots: Vec<std::sync::Mutex<Option<flash_hud::game::Image>>> =
+                (0..page_count).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= page_count {
+                            break;
+                        }
+                        let img = install
+                            .read(&maps.pages[i].texture)
+                            .and_then(|r| r.ok())
+                            .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
+                            .map(|d| flash_hud::game::Image {
+                                width: d.width,
+                                height: d.height,
+                                rgba: d.rgba,
+                            });
+                        if let Ok(mut guard) = decoded_slots[i].lock() {
+                            *guard = img;
+                        }
+                    });
+                }
+            });
+            for (dst, src) in images.iter_mut().zip(decoded_slots) {
+                *dst = src.into_inner().unwrap_or(None);
+            }
+        }
         if images.iter().any(Option::is_some) {
             info!(
                 "minimap: {} map pages, {} floor triggers",
@@ -492,9 +525,12 @@ fn sample_bilinear(img: &flash_hud::game::Image, fx: f32, fy: f32) -> [u8; 4] {
 fn page_pixels(cached: &MapPageView<'_>, out: u32) -> Vec<u8> {
     #[allow(non_snake_case)]
     let OUT = out.clamp(1, 4096);
-    let mut rgba = vec![0u8; (OUT * OUT * 4) as usize];
     let img = cached.image;
     let (sw, sh) = (img.width.max(1), img.height.max(1));
+    if sw == OUT && sh == OUT && img.rgba.len() == (OUT * OUT * 4) as usize {
+        return img.rgba.clone();
+    }
+    let mut rgba = vec![0u8; (OUT * OUT * 4) as usize];
     if sw >= OUT * 2 && sh >= OUT * 2 {
         // Box filter: each output pixel is the mean of its source block.
         let (kx, ky) = (sw / OUT, sh / OUT);
@@ -555,11 +591,15 @@ pub(super) fn render_minimap(
     mini: Option<&MiniWindow>,
     player_feet: Vec3,
     range: f32,
+    rgba: &mut Vec<u8>,
 ) -> flash_hud::game::Image {
     const OFF_MAP: [u8; 4] = [10, 22, 36, 220];
     let size = MINIMAP_SIZE;
     let half = size as f32 * 0.5;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let byte_len = (size * size * 4) as usize;
+    if rgba.len() != byte_len {
+        rgba.resize(byte_len, 0);
+    }
     for y in 0..size {
         let wz = player_feet.z + ((y as f32 + 0.5 - half) / half) * range;
         for x in 0..size {
@@ -598,7 +638,7 @@ pub(super) fn render_minimap(
     flash_hud::game::Image {
         width: size,
         height: size,
-        rgba,
+        rgba: rgba.clone(),
     }
 }
 
