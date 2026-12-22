@@ -214,23 +214,28 @@ impl SoundBanks {
         if !archive_flags.iter().any(|&(_, is_media)| is_media) {
             return Err("no media bank archive could be opened".into());
         }
-        let bank_map: HashMap<u64, (bool, bool)> = install
+        let mut filtered: Vec<(u16, u64, u64, bool, bool)> = install
             .iter()
             .filter_map(|(&hash, loc)| {
-                let flags = archive_flags[loc.archive];
-                (flags.0 || flags.1).then_some((hash, flags))
+                let (is_logic, is_media) = archive_flags[usize::from(loc.archive)];
+                (is_logic || is_media).then_some((
+                    loc.archive,
+                    loc.entry.offset,
+                    hash,
+                    is_logic,
+                    is_media,
+                ))
             })
             .collect();
+        filtered.sort_unstable_by_key(|&(archive, offset, hash, _, _)| (archive, offset, hash));
         let mut logic_hashes = Vec::new();
         let mut media_hashes = Vec::new();
-        for hash in install.sweep_order() {
-            if let Some(&(is_logic, is_media)) = bank_map.get(&hash) {
-                if is_logic {
-                    logic_hashes.push(hash);
-                }
-                if is_media {
-                    media_hashes.push(hash);
-                }
+        for (_, _, hash, is_logic, is_media) in filtered {
+            if is_logic {
+                logic_hashes.push(hash);
+            }
+            if is_media {
+                media_hashes.push(hash);
             }
         }
         let workers = std::thread::available_parallelism()
@@ -247,13 +252,7 @@ impl SoundBanks {
                         tor_vfs::priority::inherit(prio);
                         let mut local = SoundBanks::default();
                         for &hash in chunk {
-                            let Ok(head) = install
-                                .read_hash_prefix(hash, 4)
-                                .unwrap_or_else(|| Err(tor_vfs::myp::Error::Unsupported(0)))
-                            else {
-                                continue;
-                            };
-                            if head.as_ref() != b"BKHD" {
+                            if install.read_hash_magic(hash) != Some(*b"BKHD") {
                                 continue;
                             }
                             if let Some(Ok(data)) = install.read_hash(hash) {
@@ -279,6 +278,9 @@ impl SoundBanks {
                         tor_vfs::priority::inherit(prio);
                         let mut local = Vec::new();
                         for &hash in chunk {
+                            if install.read_hash_magic(hash) != Some(*b"BKHD") {
+                                continue;
+                            }
                             if let Some(Ok(head)) = install.read_hash_prefix(hash, 16)
                                 && head.len() >= 16
                                 && &head[0..4] == b"BKHD"
