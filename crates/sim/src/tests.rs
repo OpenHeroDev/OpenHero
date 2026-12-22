@@ -1486,10 +1486,10 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     let mut w = world();
     w.unit_mut(ME).unwrap().position = [0, 0, 0];
     w.unit_mut(FOE).unwrap().position = [1_200, 0, 0];
-    // Natural cover point 6 m east, facing east (0 deg) toward FOE.
+    // Natural cover point 6 m east (+X = 90 deg bearing), facing east toward FOE.
     w.cover_points.push(CoverPoint {
         position: [600, 0, 0],
-        facing_deg: 0,
+        facing_deg: 90,
         half_length_cm: 150,
     });
 
@@ -1497,7 +1497,7 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     let me = w.unit(ME).unwrap();
     assert!(me.in_cover);
     assert_eq!(me.cover_point, Some(0));
-    assert_eq!(me.cover_facing_deg, Some(0));
+    assert_eq!(me.cover_facing_deg, Some(90));
     assert!(me.leaping.is_some(), "rolling to natural cover starts a leap");
 
     // Step until the roll finishes at the cover point.
@@ -1508,12 +1508,12 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     assert_eq!(me.position, [600, 0, 0]);
     assert!(me.in_cover);
 
-    // FOE is east of ME (0 deg): inside the frontal +/-90 deg arc -> protected.
+    // FOE is east of ME (+X = 90 deg): inside the frontal +/-90 deg arc -> protected.
     assert!(w.cover_protects_against(FOE, ME, false));
     // `ignores_cover` bypasses natural cover.
     assert!(!w.cover_protects_against(FOE, ME, true));
 
-    // Move FOE behind ME (west, 180 deg): outside the frontal arc -> not protected.
+    // Move FOE behind ME (west, -X = 270 deg): outside the frontal arc -> not protected.
     w.unit_mut(FOE).unwrap().position = [-200, 0, 0];
     assert!(!w.cover_protects_against(FOE, ME, false));
 

@@ -1586,7 +1586,21 @@ pub(super) fn sync_panels(
                 [crate::flash::inventory_ui::SLOT_MAIN_HAND as usize - 1]
                 .as_ref()
                 .and_then(|it| inventory.item_records.get(&it.id).cloned());
-            crate::armory::set_equipped_mainhand_record(mainhand_rec);
+            let mainhand_changed = crate::armory::set_equipped_mainhand_record(mainhand_rec);
+            if mainhand_changed
+                && let (Some(armory), Some(install)) = (armory.as_deref(), install.as_deref())
+            {
+                let loadout_idx = game.menu.gameplay.loadout;
+                let dis_key = game.menu.gameplay.discipline_key().to_string();
+                crate::armory::arm_player(
+                    &mut game,
+                    armory,
+                    &install.0,
+                    loadout_idx,
+                    &dis_key,
+                    Some(combat_level),
+                );
+            }
             match (armory.as_deref(), install.as_deref(), catalog.as_deref()) {
                 (Some(armory), Some(install), Some(catalog)) => {
                     let gear = crate::armory::gear_of(

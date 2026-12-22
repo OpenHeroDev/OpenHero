@@ -2069,7 +2069,7 @@ impl World {
         if dx * dx + dy * dy < 1.0 {
             return true;
         }
-        let incoming_deg = dy.atan2(dx).to_degrees().rem_euclid(360.0).round() as i32;
+        let incoming_deg = dx.atan2(dy).to_degrees().rem_euclid(360.0).round() as i32;
         let diff = (incoming_deg - cover_deg.rem_euclid(360)).abs();
         let angular_diff = diff.min(360 - diff);
         angular_diff <= COVER_ARC_HALF_DEG

@@ -4197,11 +4197,16 @@ static PLAYER_SHEET: std::sync::Mutex<
 static EQUIPPED_MAINHAND_RECORD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Records the currently equipped mainhand item record FQN so `player_kit`
-/// reads weapon damage from the equipped item when available.
-pub fn set_equipped_mainhand_record(record: Option<String>) {
+/// reads weapon damage from the equipped item when available. Returns `true`
+/// when the equipped mainhand record changed.
+pub fn set_equipped_mainhand_record(record: Option<String>) -> bool {
     if let Ok(mut guard) = EQUIPPED_MAINHAND_RECORD.lock() {
-        *guard = record;
+        if *guard != record {
+            *guard = record;
+            return true;
+        }
     }
+    false
 }
 
 /// The player's ratings and sheet as last set by [`sync_player_gear`].
@@ -4329,8 +4334,11 @@ pub fn arm_player(
     discipline: &str,
     level: Option<u8>,
 ) {
-    let loadouts = &input::options::LOADOUTS;
-    let class = kit_of(loadouts[loadout.min(loadouts.len() - 1)].0, discipline);
+    let loadouts = input::options::loadouts();
+    let class = kit_of(
+        loadouts[loadout.min(loadouts.len().saturating_sub(1))].0,
+        discipline,
+    );
     // In an area or story the character fights at their own level; the
     // practice arena keeps its own.
     let level = level.unwrap_or(armory.practice.level);
