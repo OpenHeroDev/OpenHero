@@ -22,6 +22,7 @@ pub const SABER_DEFLECT_2: &str = "Play_impact_saberdeflect_layer2";
 pub const SABER_IGNITE: &str = "Play_cine_lightsaberactivate_normal_oneoff_01";
 pub const SABER_EXTINGUISH: &str = "Play_cine_lightsaberdeactivate_normal_oneoff_01";
 pub const SABER_HUM_LOOP: &str = "Play_cine_lightsaberhum_normal_loop_01";
+pub const SABER_ACTIVE_LOOP: &str = "play_weapon_melee_righthand_activeloop";
 pub const SABER_SWING_RIGHT: &str = "play_weapon_melee_righthand_swing_normal";
 pub const SABER_SWING_LEFT: &str = "play_weapon_melee_lefthand_swing_normal";
 pub const SABER_WHOOSH_RIGHT: &str = "play_weapon_lightsaber_awesomeness_right";
@@ -48,6 +49,7 @@ pub const ALL_COMBAT_EVENTS: &[&str] = &[
     SABER_IGNITE,
     SABER_EXTINGUISH,
     SABER_HUM_LOOP,
+    SABER_ACTIVE_LOOP,
     SABER_SWING_RIGHT,
     SABER_SWING_LEFT,
     SABER_WHOOSH_RIGHT,

@@ -687,6 +687,155 @@ impl SwitchContainer {
             .first()
             .map_or(&[], |m| m.child_ids.as_slice())
     }
+
+    /// Resolves the child object IDs trying each candidate switch in
+    /// `active_switches` in priority order (skipping empty mappings only if a
+    /// candidate has no entry at all), falling back to `default_switch` and
+    /// then the first non-empty mapping.
+    pub fn resolve_children_candidates(&self, active_switches: &[u32]) -> &[u32] {
+        for &sw in active_switches {
+            if let Some(m) = self
+                .mappings
+                .iter()
+                .find(|m| m.switch_id == sw && !m.child_ids.is_empty())
+            {
+                return &m.child_ids;
+            }
+        }
+        if let Some(m) = self
+            .mappings
+            .iter()
+            .find(|m| m.switch_id == self.default_switch && !m.child_ids.is_empty())
+        {
+            return &m.child_ids;
+        }
+        self.mappings
+            .iter()
+            .find(|m| !m.child_ids.is_empty())
+            .map_or(&[], |m| m.child_ids.as_slice())
+    }
+}
+
+/// Parses a Wwise HIRC kind 6 (`SwitchContainer`) object payload by skipping
+/// `NodeBaseParams` and decoding the group ID, default switch, child list, and
+/// switch-to-children mappings.
+pub fn parse_hirc_switch_container(payload: &[u8]) -> Option<SwitchContainer> {
+    let num_fx = *payload.get(1)? as usize;
+    let mut at = 2 + if num_fx > 0 { 1 + 7 * num_fx } else { 0 } + 10;
+    let num_props = *payload.get(at)? as usize;
+    at += 1 + 5 * num_props;
+    let num_ranged = *payload.get(at)? as usize;
+    at += 1 + 9 * num_ranged;
+
+    let u32_at = |pos: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(payload.get(pos..pos + 4)?.try_into().ok()?))
+    };
+
+    let scan_end = payload.len().min(at + 128);
+    for start in at..scan_end {
+        let Some(&group_type) = payload.get(start) else {
+            break;
+        };
+        if group_type > 1 {
+            continue;
+        }
+        let Some(group_id) = u32_at(start + 1) else {
+            break;
+        };
+        if group_id < 0x10000 {
+            continue;
+        }
+        let Some(default_switch) = u32_at(start + 5) else {
+            break;
+        };
+        let Some(&is_continuous) = payload.get(start + 9) else {
+            break;
+        };
+        if is_continuous > 1 {
+            continue;
+        }
+        let Some(children_count) = u32_at(start + 10).map(|v| v as usize) else {
+            break;
+        };
+        if children_count == 0 || children_count > 1024 {
+            continue;
+        }
+        let children_start = start + 14;
+        let Some(switch_count_pos) = children_start.checked_add(children_count * 4) else {
+            continue;
+        };
+        let Some(switch_count) = u32_at(switch_count_pos).map(|v| v as usize) else {
+            continue;
+        };
+        if switch_count == 0 || switch_count > 1024 {
+            continue;
+        }
+        let mut valid_children = true;
+        for i in 0..children_count {
+            let Some(cid) = u32_at(children_start + i * 4) else {
+                valid_children = false;
+                break;
+            };
+            if cid == 0 {
+                valid_children = false;
+                break;
+            }
+        }
+        if !valid_children {
+            continue;
+        }
+
+        let mut p = switch_count_pos + 4;
+        let mut mappings = Vec::with_capacity(switch_count);
+        let mut ok = true;
+        for _ in 0..switch_count {
+            let Some(switch_id) = u32_at(p) else {
+                ok = false;
+                break;
+            };
+            let Some(cnt) = u32_at(p + 4).map(|v| v as usize) else {
+                ok = false;
+                break;
+            };
+            if cnt > 1024 {
+                ok = false;
+                break;
+            }
+            p += 8;
+            let mut child_ids = Vec::with_capacity(cnt);
+            for _ in 0..cnt {
+                let Some(cid) = u32_at(p) else {
+                    ok = false;
+                    break;
+                };
+                if cid == 0 {
+                    ok = false;
+                    break;
+                }
+                child_ids.push(cid);
+                p += 4;
+            }
+            if !ok {
+                break;
+            }
+            mappings.push(SwitchMapping {
+                switch_id,
+                child_ids,
+            });
+        }
+        if !ok || !mappings.iter().any(|m| !m.child_ids.is_empty()) {
+            continue;
+        }
+        // After switch mappings comes `num_switch_params: u32` (at least 4 bytes left).
+        if p + 4 <= payload.len() {
+            return Some(SwitchContainer {
+                group_id,
+                default_switch,
+                mappings,
+            });
+        }
+    }
+    None
 }
 
 /// Parses a compact Wwise switch-container table (`u32 group_id`,

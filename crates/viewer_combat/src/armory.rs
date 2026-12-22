@@ -490,6 +490,7 @@ pub fn finish_clips_build(mut commands: Commands, build: Option<ResMut<ClipsBuil
 /// not be read).
 pub struct SoundsRead {
     pub banks: std::sync::Arc<swtor_world::sfx::SoundBanks>,
+    pub item_sound_types: swtor_world::sfx::ItemSoundTypes,
     pub events: Vec<(String, Vec<swtor_world::sfx::EventLayer>)>,
     pub combat_events: Vec<(String, Vec<swtor_world::sfx::SoundRef>)>,
     pub files: Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>,
@@ -601,8 +602,10 @@ pub fn start_sounds_build(
                 combat_events.push((ev_name.to_ascii_lowercase(), refs));
             }
         }
+        let item_sound_types = swtor_world::sfx::ItemSoundTypes::load(&install, &catalog);
         Ok(SoundsRead {
             banks,
+            item_sound_types,
             events,
             combat_events,
             files,
@@ -669,6 +672,7 @@ pub fn finish_sounds_build(
             .collect();
         sounds.fx_layers.insert(key, fx_layers);
     }
+    sounds.item_sound_types = read.item_sound_types;
     for (ev_key, refs) in read.combat_events {
         let mut handles = Vec::new();
         for s in refs {
@@ -1926,10 +1930,37 @@ pub struct PendingKitSound {
 #[derive(Component)]
 pub struct PendingFxSound {
     pub event_key: String,
+    pub switches: Vec<(u32, u32)>,
     pub ev: viewer_bodies::fx::AttenuatedSoundEvent,
     pub plan: Vec<swtor_world::sfx::EventLayer>,
     #[allow(clippy::type_complexity)]
     pub task: bevy::tasks::Task<Vec<Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>>>,
+}
+
+fn entity_audio_switches(
+    entity_id: Option<EntityId>,
+    skinned_bodies: &Query<(&Body, &viewer_bodies::SkinnedBody)>,
+    sound_types: &swtor_world::sfx::ItemSoundTypes,
+    rtpc: Option<&viewer_music::sfx::CombatAudioRuntime>,
+) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    if let Some(eid) = entity_id
+        && let Some((_, sk)) = skinned_bodies.iter().find(|(b, _)| b.0 == eid)
+    {
+        out.extend(sound_types.switches_for_weapons(
+            sk.melee_sound_type.as_deref(),
+            sk.melee_offhand_sound_type.as_deref(),
+            sk.ranged_sound_type.as_deref(),
+            sk.ranged_offhand_sound_type.as_deref(),
+        ));
+    }
+    if let Some(rtpc) = rtpc {
+        out.push((
+            swtor_world::music::fnv1_32(swtor_combat_data::combat_audio::SWITCH_GROUP_SURFACE),
+            rtpc.0.surface.wwise_switch_id(),
+        ));
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2284,7 +2315,12 @@ pub fn play_fx_sounds(
     install: Option<Res<viewer::SharedInstall>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     sounds: Option<ResMut<viewer_music::sfx::AbilitySounds>>,
-    world_ctx: (Option<Res<Game>>, Option<Res<viewer::Walk>>),
+    world_ctx: (
+        Option<Res<Game>>,
+        Option<Res<viewer::Walk>>,
+        Option<Res<viewer_music::sfx::CombatAudioRuntime>>,
+        Query<(&Body, &viewer_bodies::SkinnedBody)>,
+    ),
     mut audio: ResMut<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     cameras: Query<&GlobalTransform, With<MainCamera>>,
@@ -2306,7 +2342,7 @@ pub fn play_fx_sounds(
 ) {
     let _slow = SlowSystem::new("play_fx_sounds");
     let (mut delayed, mut pending, mut pending_kits) = pending_q;
-    let (game, walk) = world_ctx;
+    let (game, walk, audio_rtpc, skinned_bodies) = world_ctx;
     let dt = time.delta_secs();
     let app_now = time.elapsed_secs_f64();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
@@ -2477,7 +2513,14 @@ pub fn play_fx_sounds(
                         player_id,
                     );
                 }
-                sounds.fx_layers.insert(p.event_key.clone(), cached_layers);
+                if p.switches.is_empty() {
+                    sounds.fx_layers.insert(p.event_key.clone(), cached_layers);
+                } else {
+                    sounds.insert_switched_fx_layers(
+                        (p.event_key.clone(), p.switches.clone()),
+                        cached_layers,
+                    );
+                }
                 commands.entity(ent).try_despawn();
             }
         }
@@ -2596,7 +2639,18 @@ pub fn play_fx_sounds(
                     }
                 }
             }
-            if let Some(layers) = sounds.fx_layers.get(&key).cloned() {
+            let switches = entity_audio_switches(
+                ev.source_entity,
+                &skinned_bodies,
+                &sounds.item_sound_types,
+                audio_rtpc.as_deref(),
+            );
+            if !switches.is_empty()
+                && let Some(layers) = sounds
+                    .switched_fx_layers
+                    .get(&(key.clone(), switches.clone()))
+                    .cloned()
+            {
                 if !layers.is_empty() {
                     spawn_fx_layers(
                         &mut commands,
@@ -2616,72 +2670,103 @@ pub fn play_fx_sounds(
                 }
                 continue;
             }
-            // Legacy/preloaded fallback for events stored only in `sounds.layers` or `sounds.by_event`.
-            if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
-                for choices in layers {
-                    if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
-                        break;
-                    }
-                    let pick = viewer_music::sfx::fastrand_index(choices.len());
-                    if let Some(ent) = spawn_fx_sound_entity_with_meta(
+            if switches.is_empty()
+                && let Some(layers) = sounds.fx_layers.get(&key).cloned()
+            {
+                if !layers.is_empty() {
+                    spawn_fx_layers(
                         &mut commands,
-                        choices[pick].clone(),
-                        &[],
+                        &layers,
                         &ev,
                         tune.effects_volume,
-                        0.0,
-                        false,
+                        app_now,
+                        &mut count,
+                        &mut active_voices,
                         cam_pos,
                         &bodies,
                         &audio,
                         &mut scaled_audio,
                         collision,
-                        priority,
-                        app_now,
-                        is_player,
-                    ) {
-                        active_voices.push((ent, priority, incoming_gain, app_now, false));
-                        count += 1;
-                    }
+                        player_id,
+                    );
                 }
                 continue;
             }
-            if let Some(choices) = sounds.by_event.get(&key) {
-                if !choices.is_empty() {
-                    let pick = viewer_music::sfx::fastrand_index(choices.len());
-                    if let Some(ent) = spawn_fx_sound_entity_with_meta(
-                        &mut commands,
-                        choices[pick].clone(),
-                        &[],
-                        &ev,
-                        tune.effects_volume,
-                        0.0,
-                        false,
-                        cam_pos,
-                        &bodies,
-                        &audio,
-                        &mut scaled_audio,
-                        collision,
-                        priority,
-                        app_now,
-                        is_player,
-                    ) {
-                        active_voices.push((ent, priority, incoming_gain, app_now, false));
-                        count += 1;
+            if switches.is_empty() {
+                // Legacy/preloaded fallback for events stored only in `sounds.layers` or `sounds.by_event`.
+                if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
+                    for choices in layers {
+                        if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
+                            break;
+                        }
+                        let pick = viewer_music::sfx::fastrand_index(choices.len());
+                        if let Some(ent) = spawn_fx_sound_entity_with_meta(
+                            &mut commands,
+                            choices[pick].clone(),
+                            &[],
+                            &ev,
+                            tune.effects_volume,
+                            0.0,
+                            false,
+                            cam_pos,
+                            &bodies,
+                            &audio,
+                            &mut scaled_audio,
+                            collision,
+                            priority,
+                            app_now,
+                            is_player,
+                        ) {
+                            active_voices.push((ent, priority, incoming_gain, app_now, false));
+                            count += 1;
+                        }
                     }
+                    continue;
                 }
-                continue;
+                if let Some(choices) = sounds.by_event.get(&key) {
+                    if !choices.is_empty() {
+                        let pick = viewer_music::sfx::fastrand_index(choices.len());
+                        if let Some(ent) = spawn_fx_sound_entity_with_meta(
+                            &mut commands,
+                            choices[pick].clone(),
+                            &[],
+                            &ev,
+                            tune.effects_volume,
+                            0.0,
+                            false,
+                            cam_pos,
+                            &bodies,
+                            &audio,
+                            &mut scaled_audio,
+                            collision,
+                            priority,
+                            app_now,
+                            is_player,
+                        ) {
+                            active_voices.push((ent, priority, incoming_gain, app_now, false));
+                            count += 1;
+                        }
+                    }
+                    continue;
+                }
             }
-            let plan = decode_fx_plan(banks.0.event_layers(&ev.start_event));
+            let plan = decode_fx_plan(banks.0.event_layers_with_switches(&ev.start_event, &switches));
             if plan.is_empty() {
                 if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") && stops.is_empty() {
                     eprintln!("fx sound {key}: no such event in the banks");
                 }
-                sounds.fx_layers.insert(key, Vec::new());
+                if switches.is_empty() {
+                    sounds.fx_layers.insert(key, Vec::new());
+                } else {
+                    sounds.insert_switched_fx_layers((key, switches), Vec::new());
+                }
                 continue;
             }
-            // Skip duplicate in-flight decode for the same event key.
-            if pending.iter().any(|(_, p)| p.event_key == key) {
+            // Skip duplicate in-flight decode for the same event key + switches.
+            if pending
+                .iter()
+                .any(|(_, p)| p.event_key == key && p.switches == switches)
+            {
                 continue;
             }
             let refs: Vec<Vec<swtor_world::sfx::SoundRef>> =
@@ -2700,6 +2785,7 @@ pub fn play_fx_sounds(
             });
             commands.spawn(PendingFxSound {
                 event_key: key,
+                switches,
                 ev,
                 plan,
                 task,
@@ -2900,11 +2986,18 @@ pub fn play_combat_sounds(
     mut commands: Commands,
     time: Res<Time>,
     mut queue: ResMut<viewer_bodies::driven::CombatSoundQueue>,
-    sounds: Option<Res<viewer_music::sfx::AbilitySounds>>,
-    world_ctx: (Option<Res<Game>>, Option<Res<viewer::Walk>>, Option<Res<Armory>>),
+    mut sounds: Option<ResMut<viewer_music::sfx::AbilitySounds>>,
+    world_ctx: (
+        Option<Res<Game>>,
+        Option<Res<viewer::Walk>>,
+        Option<Res<Armory>>,
+        Option<Res<viewer::SharedInstall>>,
+        Option<Res<viewer_music::sfx::SfxBanks>>,
+        Query<(&Body, &viewer_bodies::SkinnedBody)>,
+    ),
     mut music: Option<ResMut<viewer_music::MusicPlayer>>,
     mut audio_rtpc: Option<ResMut<viewer_music::sfx::CombatAudioRuntime>>,
-    audio_sources: Res<Assets<AudioSource>>,
+    mut audio_sources: ResMut<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     playing: Query<(Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>), With<viewer_music::sfx::AbilitySound>>,
@@ -2913,7 +3006,7 @@ pub fn play_combat_sounds(
     mut bags: Local<std::collections::HashMap<String, Vec<usize>>>,
     mut last_pick: Local<std::collections::HashMap<String, usize>>,
 ) {
-    let (game, walk, armory) = world_ctx;
+    let (game, walk, armory, install, banks, skinned_bodies) = world_ctx;
     // Keep MusicPlayer's encounter music catalog in sync with newly armed encounters.
     if let (Some(armory), Some(music)) = (armory.as_deref(), music.as_deref_mut())
         && let Ok(enc_map) = armory.encounter_music.lock()
@@ -2957,7 +3050,7 @@ pub fn play_combat_sounds(
         return;
     }
     let events = std::mem::take(&mut queue.0);
-    let Some(sounds) = sounds else {
+    let Some(sounds) = sounds.as_deref_mut() else {
         return;
     };
     let tune = viewer::tune::Music::current();
@@ -2984,8 +3077,12 @@ pub fn play_combat_sounds(
     if *rng == 0 {
         *rng = 0x9e37_79b9_7f4a_7c15;
     }
+    let mut same_frame_loops: std::collections::HashMap<
+        (EntityId, viewer_bodies::driven::LoopKind),
+        Entity,
+    > = std::collections::HashMap::new();
     for ev in events {
-        if let Some((owner, kind)) = ev.stop_loop {
+        if let Some((owner, kind)) = ev.stop_loop.or(ev.start_loop) {
             for (ent, tag) in &loops {
                 if tag.owner == owner && tag.kind == kind {
                     commands.entity(ent).try_despawn();
@@ -2993,7 +3090,12 @@ pub fn play_combat_sounds(
                     count = count.saturating_sub(1);
                 }
             }
-            if ev.event.is_empty() {
+            if let Some(ent) = same_frame_loops.remove(&(owner, kind)) {
+                commands.entity(ent).try_despawn();
+                active_voices.retain(|(e, ..)| *e != ent);
+                count = count.saturating_sub(1);
+            }
+            if ev.stop_loop.is_some() && ev.event.is_empty() {
                 continue;
             }
         }
@@ -3001,7 +3103,57 @@ pub fn play_combat_sounds(
             continue;
         }
         let key = ev.event.to_ascii_lowercase();
-        let Some(choices) = sounds.by_event.get(&key) else {
+        let switches = if ev.owner.is_some() {
+            entity_audio_switches(
+                ev.owner,
+                &skinned_bodies,
+                &sounds.item_sound_types,
+                audio_rtpc.as_deref(),
+            )
+        } else {
+            Vec::new()
+        };
+        let choices: Option<&viewer_music::sfx::Choices> = if !switches.is_empty() {
+            let cache_key = (key.clone(), switches.clone());
+            if !sounds.switched_by_event.contains_key(&cache_key)
+                && let (Some(banks), Some(install)) = (banks.as_deref(), install.as_deref())
+            {
+                let mut handles = Vec::new();
+                for sref in banks
+                    .0
+                    .event_with_switches(ev.event, &switches)
+                    .into_iter()
+                    .flatten()
+                    .take(16)
+                {
+                    if let Some(existing) = sounds.files.get(&sref).cloned() {
+                        sounds.touch_file(&sref);
+                        if let Some(h) = existing {
+                            handles.push(h);
+                        }
+                    } else {
+                        let h = banks
+                            .0
+                            .ogg(&install.0, sref)
+                            .ok()
+                            .map(|ogg| audio_sources.add(AudioSource { bytes: ogg.into() }));
+                        sounds.insert_file(sref, h.clone());
+                        if let Some(h) = h {
+                            handles.push(h);
+                        }
+                    }
+                }
+                sounds.insert_switched_by_event(cache_key.clone(), handles);
+            }
+            sounds
+                .switched_by_event
+                .get(&cache_key)
+                .filter(|c| !c.is_empty())
+                .or_else(|| sounds.by_event.get(&key))
+        } else {
+            sounds.by_event.get(&key)
+        };
+        let Some(choices) = choices else {
             continue;
         };
         if choices.is_empty() {
@@ -3080,12 +3232,7 @@ pub fn play_combat_sounds(
             (1.0, vol)
         };
         let spawned = if let Some((owner, kind)) = ev.start_loop {
-            for (ent, tag) in &loops {
-                if tag.owner == owner && tag.kind == kind {
-                    commands.entity(ent).try_despawn();
-                }
-            }
-            commands
+            let ent = commands
                 .spawn((
                     viewer_music::sfx::AbilitySound,
                     viewer_music::sfx::ActiveVoiceMeta {
@@ -3099,7 +3246,9 @@ pub fn play_combat_sounds(
                     AudioPlayer(handle),
                     PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
                 ))
-                .id()
+                .id();
+            same_frame_loops.insert((owner, kind), ent);
+            ent
         } else if let Some(src) = audio_sources.get(&handle) {
             let scaled = scaled_audio.add(viewer_music::sfx::ScaledAudio {
                 source: src.clone(),

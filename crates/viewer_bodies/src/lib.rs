@@ -2151,6 +2151,10 @@ fn attach_outfit_inner(
         cutscene_anim: CutsceneAnim::default(),
         weapon: melee_kind.or(ranged_kind),
         weapon_color: body_weapon_color,
+        melee_sound_type: None,
+        melee_offhand_sound_type: None,
+        ranged_sound_type: None,
+        ranged_offhand_sound_type: None,
         muzzle,
         next_offhand_muzzle: false,
         weapon_attachments,
@@ -2176,6 +2180,32 @@ fn attach_outfit_inner(
         shadow_culled: false,
         last_reported_weapon: None,
         last_aabb: None,
+    });
+}
+
+fn apply_weapon_sound_types(
+    commands: &mut Commands,
+    root: Entity,
+    weapons: &swtor_world::appearance::WeaponMeshes,
+) {
+    if weapons.melee_sound_type.is_none()
+        && weapons.melee_offhand_sound_type.is_none()
+        && weapons.ranged_sound_type.is_none()
+        && weapons.ranged_offhand_sound_type.is_none()
+    {
+        return;
+    }
+    let m = weapons.melee_sound_type.clone();
+    let mo = weapons.melee_offhand_sound_type.clone();
+    let r = weapons.ranged_sound_type.clone();
+    let ro = weapons.ranged_offhand_sound_type.clone();
+    commands.entity(root).queue(move |mut e: EntityWorldMut| {
+        if let Some(mut body) = e.get_mut::<SkinnedBody>() {
+            body.melee_sound_type = m;
+            body.melee_offhand_sound_type = mo;
+            body.ranged_sound_type = r;
+            body.ranged_offhand_sound_type = ro;
+        }
     });
 }
 
@@ -2852,6 +2882,7 @@ pub fn dress_area_npc_cached(
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
     );
+    apply_weapon_sound_types(commands, root, &weapons);
     if let Some((offset, [pitch, yaw, roll])) = read.map(|r| r.placement)
         && (offset != [0.0; 3] || [pitch, yaw, roll] != [0.0; 3])
     {
@@ -3214,6 +3245,7 @@ pub fn dress_area_npc_prepared(
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
     );
+    apply_weapon_sound_types(commands, root, &read.weapons);
     let (offset, [pitch, yaw, roll]) = read.placement;
     if offset != [0.0; 3] || [pitch, yaw, roll] != [0.0; 3] {
         let placement =
@@ -3923,31 +3955,37 @@ pub fn dress_unit(
                 let (fx_spec, hue, wc) = swtor_world::appearance::weapon_fx_from_item(
                     install, catalog, item_id, is_saber,
                 );
-                Some((path, melee, fx_spec, hue, wc))
+                let sound_type =
+                    swtor_world::appearance::weapon_sound_type_from_item(install, catalog, item_id);
+                Some((path, melee, fx_spec, hue, wc, sound_type))
             };
             let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
             let main = mesh(main.parse().ok());
             let off = mesh(off.parse().ok());
             let mut w = swtor_world::appearance::WeaponMeshes::default();
-            if let Some((path, melee, fx_spec, hue, wc)) = main {
+            if let Some((path, melee, fx_spec, hue, wc, sound_type)) = main {
                 if melee {
                     w.melee = Some(path);
                     w.melee_fx_spec = fx_spec;
                     w.melee_hue = hue;
                     w.melee_weapon_color = wc;
+                    w.melee_sound_type = sound_type;
                 } else {
                     w.ranged = Some(path);
+                    w.ranged_sound_type = sound_type;
                     r_color = hue.or(wc);
                 }
             }
-            if let Some((path, melee, fx_spec, hue, wc)) = off {
+            if let Some((path, melee, fx_spec, hue, wc, sound_type)) = off {
                 if melee {
                     w.melee_offhand = Some(path);
                     w.melee_offhand_fx_spec = fx_spec;
                     w.melee_offhand_hue = hue;
                     w.melee_offhand_weapon_color = wc;
+                    w.melee_offhand_sound_type = sound_type;
                 } else {
                     w.ranged_offhand = Some(path);
+                    w.ranged_offhand_sound_type = sound_type;
                     if r_color.is_none() {
                         r_color = hue.or(wc);
                     }
@@ -3975,9 +4013,11 @@ pub fn dress_unit(
                 w.melee_offhand_fx_spec = w.melee_fx_spec.clone();
                 w.melee_offhand_hue = w.melee_hue.clone();
                 w.melee_offhand_weapon_color = w.melee_weapon_color.clone();
+                w.melee_offhand_sound_type = w.melee_sound_type.clone();
             }
             if w.ranged.is_some() && w.ranged_offhand.is_none() {
                 w.ranged_offhand = w.ranged.clone();
+                w.ranged_offhand_sound_type = w.ranged_sound_type.clone();
             }
         }
         (w, r_color)
@@ -4059,6 +4099,7 @@ pub fn dress_unit(
         false,
         (outfit.body_type.as_str(), None),
     );
+    apply_weapon_sound_types(commands, root, &weapons);
     step.mark("attach");
     say(
         game,
@@ -4978,6 +5019,14 @@ pub struct SkinnedBody {
     pub weapon: Option<swtor_world::clipset::Weapon>,
     /// The equipped weapon's `WeaponColor` bucket (`red`..`white`), if any.
     pub weapon_color: Option<String>,
+    /// GOM `itmSoundType` for the mainhand melee weapon.
+    pub melee_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the offhand melee weapon.
+    pub melee_offhand_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the mainhand ranged weapon.
+    pub ranged_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the offhand ranged weapon.
+    pub ranged_offhand_sound_type: Option<String>,
     /// Compatibility alias for primary weapon's `fx_muzzle` point.
     pub muzzle: Option<Entity>,
     /// Alternates mainhand and offhand muzzles when firing `Weapon::DualPistol`.
@@ -6702,6 +6751,16 @@ pub fn animate_skinned_bodies(
                 .ability_action
                 .as_ref()
                 .is_some_and(|(id, _)| fx::ability_has_weapon_fire_sound(*id));
+            let is_lightsaber = matches!(
+                d.driver.weapon,
+                swtor_world::clipset::Weapon::Saber
+                    | swtor_world::clipset::Weapon::DualSaber
+                    | swtor_world::clipset::Weapon::Staff
+            ) && (body
+                .melee_sound_type
+                .as_deref()
+                .is_some_and(|s| s.contains("lightsaber"))
+                || (body.melee_sound_type.is_none() && body.weapon_color.is_some()));
             for ev_id in notes {
                 if ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
                     continue;
@@ -6709,9 +6768,31 @@ pub fn animate_skinned_bodies(
                 if let Some((w_ev, gain)) =
                     swtor_combat_data::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
                 {
-                    combat_sounds
-                        .0
-                        .push(driven::CombatSoundEvent::one_shot(w_ev, my_pos, gain));
+                    let mut ev = driven::CombatSoundEvent::one_shot(w_ev, my_pos, gain);
+                    if let Some(id) = id {
+                        ev = ev.with_owner(id);
+                    }
+                    combat_sounds.0.push(ev);
+                }
+                if is_lightsaber && let Some(id) = id {
+                    match ev_id {
+                        fmt_swtor::aam::RIGHT_WEAPON_ON | fmt_swtor::aam::LEFT_WEAPON_ON => {
+                            combat_sounds.0.push(driven::CombatSoundEvent::start_loop(
+                                id,
+                                driven::LoopKind::SaberHum,
+                                swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
+                                my_pos,
+                                0.35,
+                            ));
+                        }
+                        fmt_swtor::aam::RIGHT_WEAPON_OFF | fmt_swtor::aam::LEFT_WEAPON_OFF => {
+                            combat_sounds.0.push(driven::CombatSoundEvent::stop_loop(
+                                id,
+                                driven::LoopKind::SaberHum,
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
             }
             // Emit locomotion footsteps when moving on the ground without a
@@ -8638,7 +8719,7 @@ impl TestPlayers {
 /// Lights a driven body's lightsaber blades while it is in the combat stance
 /// and puts them out when it leaves it, growing each blade out of its hilt.
 /// Conversations keep their own weapon handling, so the blades are left
-/// alone while one plays.
+/// alone while one plays. Returns `true` when `anchor.lit` changed.
 fn drive_weapon_fx(
     commands: &mut Commands,
     install: &tor_vfs::Install,
@@ -8647,9 +8728,9 @@ fn drive_weapon_fx(
     anchor: &mut driven::WeaponFxAnchor,
     on: bool,
     caster: EntityId,
-) {
+) -> bool {
     if anchor.lit == on {
-        return;
+        return false;
     }
     anchor.lit = on;
     if let Some(prev) = anchor.active_fx.take() {
@@ -8677,6 +8758,7 @@ fn drive_weapon_fx(
         caster,
         anchor_ent,
     );
+    true
 }
 
 /// Whether a driven body's lightsaber blades should be lit right now.
@@ -8705,7 +8787,14 @@ pub fn saber_blades(
     mut commands: Commands,
     game: Res<Game>,
     install: Option<Res<SharedInstall>>,
-    bodies: Query<(&SkinnedBody, Option<&fx::FxId>, &driven::Driven, Has<DrawnForShow>)>,
+    mut combat_sounds: Option<ResMut<driven::CombatSoundQueue>>,
+    bodies: Query<(
+        &SkinnedBody,
+        Option<&fx::FxId>,
+        &driven::Driven,
+        Has<DrawnForShow>,
+        &GlobalTransform,
+    )>,
     mut anchors: Query<&mut driven::WeaponFxAnchor>,
 ) {
     if game.talk.is_some() {
@@ -8715,12 +8804,12 @@ pub fn saber_blades(
         return;
     };
     let hue_table = fx::hue_table(&install.0);
-    for (body, fx_id, d, for_show) in &bodies {
+    for (body, fx_id, d, for_show, xf) in &bodies {
         let on = driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show);
         let caster = fx_id.map_or(EntityId(0), |f| f.0);
         for piece in &body.melee_pieces {
-            if let Ok(mut anchor) = anchors.get_mut(*piece) {
-                drive_weapon_fx(
+            if let Ok(mut anchor) = anchors.get_mut(*piece)
+                && drive_weapon_fx(
                     &mut commands,
                     &install.0,
                     hue_table,
@@ -8728,7 +8817,26 @@ pub fn saber_blades(
                     &mut anchor,
                     on,
                     caster,
-                );
+                )
+                && anchor.hand == "RIGHT"
+                && anchor.fx_spec.contains("lightsaber")
+                && caster != EntityId(0)
+                && let Some(q) = combat_sounds.as_deref_mut()
+            {
+                if on {
+                    q.0.push(driven::CombatSoundEvent::start_loop(
+                        caster,
+                        driven::LoopKind::SaberHum,
+                        swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
+                        xf.translation(),
+                        0.35,
+                    ));
+                } else {
+                    q.0.push(driven::CombatSoundEvent::stop_loop(
+                        caster,
+                        driven::LoopKind::SaberHum,
+                    ));
+                }
             }
         }
     }
@@ -8792,18 +8900,20 @@ pub fn holster_weapons(
     mut commands: Commands,
     game: Res<Game>,
     install: Option<Res<SharedInstall>>,
+    mut combat_sounds: Option<ResMut<driven::CombatSoundQueue>>,
     mut bodies: Query<(
         &mut SkinnedBody,
         Option<&fx::FxId>,
         Has<driven::Driven>,
         &Visibility,
         Has<DrawnForShow>,
+        &GlobalTransform,
     )>,
     mut anchors: Query<&mut driven::WeaponFxAnchor, Without<SkinnedBody>>,
 ) {
     let talking = game.talk.is_some();
     let hue_table = install.as_ref().map(|i| fx::hue_table(&i.0));
-    for (mut body, fx_id, fights, shown, for_show) in &mut bodies {
+    for (mut body, fx_id, fights, shown, for_show, xf) in &mut bodies {
         if !holster_owns_body(fights, talking) {
             continue;
         }
@@ -8826,8 +8936,8 @@ pub fn holster_weapons(
         };
         let caster = fx_id.map_or(EntityId(0), |f| f.0);
         for piece in &body.melee_pieces {
-            if let Ok(mut anchor) = anchors.get_mut(*piece) {
-                drive_weapon_fx(
+            if let Ok(mut anchor) = anchors.get_mut(*piece)
+                && drive_weapon_fx(
                     &mut commands,
                     &install.0,
                     hue_table,
@@ -8835,7 +8945,26 @@ pub fn holster_weapons(
                     &mut anchor,
                     in_hand,
                     caster,
-                );
+                )
+                && anchor.hand == "RIGHT"
+                && anchor.fx_spec.contains("lightsaber")
+                && caster != EntityId(0)
+                && let Some(q) = combat_sounds.as_deref_mut()
+            {
+                if in_hand {
+                    q.0.push(driven::CombatSoundEvent::start_loop(
+                        caster,
+                        driven::LoopKind::SaberHum,
+                        swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
+                        xf.translation(),
+                        0.35,
+                    ));
+                } else {
+                    q.0.push(driven::CombatSoundEvent::stop_loop(
+                        caster,
+                        driven::LoopKind::SaberHum,
+                    ));
+                }
             }
         }
     }
@@ -10088,6 +10217,10 @@ mod m1_tests {
                 melee_pieces: vec![],
                 ranged_pieces: vec![],
                 weapon_drawn: false,
+                melee_sound_type: None,
+                melee_offhand_sound_type: None,
+                ranged_sound_type: None,
+                ranged_offhand_sound_type: None,
                 placement: Transform::IDENTITY,
                 head_pieces: vec![],
                 helmet_pieces: vec![],
@@ -11644,6 +11777,10 @@ mod m1_tests {
                 melee_pieces: vec![],
                 ranged_pieces: vec![],
                 weapon_drawn: false,
+                melee_sound_type: None,
+                melee_offhand_sound_type: None,
+                ranged_sound_type: None,
+                ranged_offhand_sound_type: None,
                 placement: Transform::IDENTITY,
                 head_pieces: vec![],
                 helmet_pieces: vec![],
@@ -12088,6 +12225,10 @@ mod m1_tests {
                         melee_pieces: vec![],
                         ranged_pieces: vec![],
                         weapon_drawn: false,
+                        melee_sound_type: None,
+                        melee_offhand_sound_type: None,
+                        ranged_sound_type: None,
+                        ranged_offhand_sound_type: None,
                         placement: Transform::IDENTITY,
                         head_pieces: vec![],
                         helmet_pieces: vec![],
@@ -12352,6 +12493,10 @@ mod m1_tests {
                     melee_pieces: vec![],
                     ranged_pieces: vec![],
                     weapon_drawn: false,
+                    melee_sound_type: None,
+                    melee_offhand_sound_type: None,
+                    ranged_sound_type: None,
+                    ranged_offhand_sound_type: None,
                     placement: Transform::IDENTITY,
                     head_pieces: vec![],
                     helmet_pieces: vec![],
@@ -12424,6 +12569,10 @@ mod m1_tests {
             melee_pieces: vec![],
             ranged_pieces: vec![],
             weapon_drawn: false,
+            melee_sound_type: None,
+            melee_offhand_sound_type: None,
+            ranged_sound_type: None,
+            ranged_offhand_sound_type: None,
             placement: Transform::IDENTITY,
             head_pieces: vec![],
             helmet_pieces: vec![],

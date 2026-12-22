@@ -97,9 +97,9 @@ enum Node {
     Sound(SoundRef),
     /// Plays one child, picked at random.
     OneOf(Vec<u32>),
-    /// Switch container: follows its default/first branch directly so child
-    /// random containers keep all of their variants.
-    Switch(Option<u32>),
+    /// Switch container: maps a Wwise switch group + active switch value onto
+    /// child object IDs, falling back to its default switch.
+    Switch(wwise::SwitchContainer),
     /// Plays every child.
     All(Vec<u32>),
 }
@@ -499,7 +499,7 @@ impl SoundBanks {
                     source: u32::from_le_bytes(s[8..12].try_into().unwrap()),
                     media_bank: u32::from_le_bytes(s[12..16].try_into().unwrap()),
                 }),
-                5 | 6 | 9 => {
+                5 | 9 => {
                     let mut children = vec![];
                     for pos in 0..s.len().saturating_sub(3) {
                         let v = u32::from_le_bytes(s[pos..pos + 4].try_into().unwrap());
@@ -510,28 +510,71 @@ impl SoundBanks {
                             children.push(v);
                         }
                     }
-                    match o.kind {
-                        5 => Node::OneOf(children),
-                        6 => Node::Switch(children.into_iter().next()),
-                        _ => Node::All(children),
+                    if o.kind == 5 {
+                        Node::OneOf(children)
+                    } else {
+                        Node::All(children)
                     }
+                }
+                6 => {
+                    let sc = wwise::parse_hirc_switch_container(s).unwrap_or_else(|| {
+                        let mut first_child = Vec::new();
+                        for pos in 0..s.len().saturating_sub(3) {
+                            let v = u32::from_le_bytes(s[pos..pos + 4].try_into().unwrap());
+                            if v != o.id && matches!(kinds.get(&v), Some(2 | 5 | 6 | 9)) {
+                                first_child.push(v);
+                                break;
+                            }
+                        }
+                        wwise::SwitchContainer {
+                            group_id: 0,
+                            default_switch: 0,
+                            mappings: vec![wwise::SwitchMapping {
+                                switch_id: 0,
+                                child_ids: first_child,
+                            }],
+                        }
+                    });
+                    Node::Switch(sc)
                 }
                 _ => continue,
             };
-            self.nodes.entry(o.id).or_insert(node);
+            if let Node::Switch(sc) = node {
+                let replace = match self.nodes.get(&o.id) {
+                    Some(Node::Switch(prev)) => {
+                        let prev_nonempty = prev.mappings.iter().filter(|m| !m.child_ids.is_empty()).count();
+                        let new_nonempty = sc.mappings.iter().filter(|m| !m.child_ids.is_empty()).count();
+                        new_nonempty > prev_nonempty
+                    }
+                    None => true,
+                    _ => false,
+                };
+                if replace {
+                    self.nodes.insert(o.id, Node::Switch(sc));
+                }
+            } else {
+                self.nodes.entry(o.id).or_insert(node);
+            }
         }
     }
 
     /// Every set of choices an event plays: each inner list is one sound
     /// to play, of which one is picked at random.
     pub fn event(&self, name: &str) -> Vec<Vec<SoundRef>> {
+        self.event_with_switches(name, &[])
+    }
+
+    /// Switch-aware variant of [`Self::event`]. `switches` is a slice of
+    /// `(group_id, switch_id)` pairs in priority order (for example, specific
+    /// weapon switch before category fallback).
+    pub fn event_with_switches(&self, name: &str, switches: &[(u32, u32)]) -> Vec<Vec<SoundRef>> {
         let Some(targets) = self.events.get(&fnv1_32(name)) else {
             return vec![];
         };
         let mut out = vec![];
         let mut visited = vec![];
         for t in targets {
-            self.walk(*t, 0, &mut visited, &mut out);
+            self.walk(*t, 0, switches, &mut visited, &mut out);
         }
         out
     }
@@ -539,13 +582,23 @@ impl SoundBanks {
     /// Every layer an event plays, with how each repeats and the action's
     /// delay and fade-in.
     pub fn event_layers(&self, name: &str) -> Vec<EventLayer> {
+        self.event_layers_with_switches(name, &[])
+    }
+
+    /// Switch-aware variant of [`Self::event_layers`]. `switches` is a slice of
+    /// `(group_id, switch_id)` pairs in priority order.
+    pub fn event_layers_with_switches(
+        &self,
+        name: &str,
+        switches: &[(u32, u32)],
+    ) -> Vec<EventLayer> {
         let Some(actions) = self.plays.get(&fnv1_32(name)) else {
             return vec![];
         };
         let mut out = vec![];
         for a in actions {
             let mut layers = vec![];
-            self.walk_layers(a.target, 0, &mut vec![], &mut layers);
+            self.walk_layers(a.target, 0, switches, &mut vec![], &mut layers);
             for (path, choices) in layers {
                 // The nearest object on the path that repeats decides how
                 // the layer repeats.
@@ -572,10 +625,22 @@ impl SoundBanks {
         self.stops.get(&fnv1_32(name)).cloned().unwrap_or_default()
     }
 
+    fn switch_children<'a>(
+        sc: &'a wwise::SwitchContainer,
+        switches: &[(u32, u32)],
+    ) -> Vec<u32> {
+        let cands: Vec<u32> = switches
+            .iter()
+            .filter_map(|&(g, sw)| (g == sc.group_id).then_some(sw))
+            .collect();
+        sc.resolve_children_candidates(&cands).to_vec()
+    }
+
     fn walk_layers(
         &self,
         id: u32,
         depth: usize,
+        switches: &[(u32, u32)],
         path: &mut Vec<u32>,
         out: &mut Vec<(Vec<u32>, Vec<SoundRef>)>,
     ) {
@@ -588,19 +653,20 @@ impl SoundBanks {
             Some(Node::OneOf(_)) => {
                 let mut flat = vec![];
                 let mut visited = path[..path.len().saturating_sub(1)].to_vec();
-                self.walk(id, depth, &mut visited, &mut flat);
+                self.walk(id, depth, switches, &mut visited, &mut flat);
                 if let Some(choices) = flat.into_iter().next() {
                     out.push((path.clone(), choices));
                 }
             }
-            Some(Node::Switch(Some(branch))) => {
-                let branch = *branch;
-                self.walk_layers(branch, depth + 1, path, out);
+            Some(Node::Switch(sc)) => {
+                for branch in Self::switch_children(sc, switches) {
+                    self.walk_layers(branch, depth + 1, switches, path, out);
+                }
             }
-            Some(Node::Switch(None)) | None => {}
+            None => {}
             Some(Node::All(children)) => {
                 for c in children.clone() {
-                    self.walk_layers(c, depth + 1, path, out);
+                    self.walk_layers(c, depth + 1, switches, path, out);
                 }
             }
         }
@@ -611,6 +677,7 @@ impl SoundBanks {
         &self,
         id: u32,
         depth: usize,
+        switches: &[(u32, u32)],
         visited: &mut Vec<u32>,
         out: &mut Vec<Vec<SoundRef>>,
     ) {
@@ -627,7 +694,7 @@ impl SoundBanks {
                 let mut choices = vec![];
                 for c in children {
                     let mut inner = vec![];
-                    self.walk(*c, depth + 1, visited, &mut inner);
+                    self.walk(*c, depth + 1, switches, visited, &mut inner);
                     if inner.len() == 1 {
                         for s in inner.into_iter().flatten() {
                             if !choices.contains(&s) {
@@ -644,13 +711,14 @@ impl SoundBanks {
                     out.push(choices);
                 }
             }
-            Some(Node::Switch(Some(branch))) => {
-                self.walk(*branch, depth + 1, visited, out);
+            Some(Node::Switch(sc)) => {
+                for branch in Self::switch_children(sc, switches) {
+                    self.walk(branch, depth + 1, switches, visited, out);
+                }
             }
-            Some(Node::Switch(None)) => {}
             Some(Node::All(children)) => {
                 for c in children {
-                    self.walk(*c, depth + 1, visited, out);
+                    self.walk(*c, depth + 1, switches, visited, out);
                 }
             }
             None => {}
@@ -729,6 +797,149 @@ impl SoundBanks {
             return Ok(None);
         };
         Ok(data.get(at..at + len).map(<[u8]>::to_vec))
+    }
+}
+
+/// Wwise switch group names used for equipped weapons and armor.
+pub const SWITCH_GROUP_WEAPONS_MELEE_RIGHTHAND: &str = "weapons_melee_righthand";
+pub const SWITCH_GROUP_WEAPONS_MELEE_LEFTHAND: &str = "weapons_melee_lefthand";
+pub const SWITCH_GROUP_WEAPONS_RANGED_RIGHTHAND: &str = "weapons_ranged_righthand";
+pub const SWITCH_GROUP_WEAPONS_RANGED_LEFTHAND: &str = "weapons_ranged_lefthand";
+pub const SWITCH_GROUP_ARMOR_TYPE: &str = "armor_type";
+
+/// GOM field ID on the `itmsoundtypes` prototype holding the table of item
+/// `sound_type` strings to Wwise switch names.
+const ITM_SOUND_TYPES_TABLE_FIELD: u64 = 0x4000_0000_0069_c692;
+
+/// One row of the `itmsoundtypes` GOM lookup table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemSoundEntry {
+    pub wwise_switch: String,
+    pub wwise_switch_id: u32,
+    pub fallback_switch: Option<String>,
+    pub fallback_switch_id: Option<u32>,
+}
+
+/// Mapping from GOM `ItemRecord::sound_type` strings (such as
+/// `"weapon.melee.lightsaber_classic01"`) to Wwise switch IDs, loaded from the
+/// `itmsoundtypes` GOM prototype.
+#[derive(Debug, Clone, Default)]
+pub struct ItemSoundTypes {
+    entries: HashMap<String, ItemSoundEntry>,
+}
+
+impl ItemSoundTypes {
+    /// Loads the `itmsoundtypes` table from `catalog` in `install`.
+    pub fn load(install: &tor_vfs::Install, catalog: &crate::catalog::PrototypeCatalog) -> Self {
+        let Ok(fields) = catalog.fields_by_name(install, "itmsoundtypes") else {
+            return Self::default();
+        };
+        let Some(table) = fields
+            .fields
+            .iter()
+            .find(|f| f.id == ITM_SOUND_TYPES_TABLE_FIELD)
+        else {
+            return Self::default();
+        };
+        let fmt_swtor::gom::fields::Value::List(rows) = &table.value else {
+            return Self::default();
+        };
+        let mut entries = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let fmt_swtor::gom::fields::Value::List(cols) = row else {
+                continue;
+            };
+            let str_at = |idx: usize| -> Option<&str> {
+                match cols.get(idx) {
+                    Some(fmt_swtor::gom::fields::Value::Str(s)) => Some(s.as_str()),
+                    _ => None,
+                }
+            };
+            let Some(key) = str_at(0).map(|s| s.trim().to_ascii_lowercase()) else {
+                continue;
+            };
+            let Some(primary) = str_at(1).map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let fallback = str_at(4)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let wwise_switch_id = fnv1_32(primary);
+            let fallback_switch_id = fallback.as_deref().map(fnv1_32);
+            entries.insert(
+                key,
+                ItemSoundEntry {
+                    wwise_switch: primary.to_string(),
+                    wwise_switch_id,
+                    fallback_switch: fallback,
+                    fallback_switch_id,
+                },
+            );
+        }
+        Self { entries }
+    }
+
+    /// Inserts a synthetic mapping entry (for unit tests).
+    pub fn insert(&mut self, sound_type: &str, wwise_switch: &str, fallback: Option<&str>) {
+        self.entries.insert(
+            sound_type.to_ascii_lowercase(),
+            ItemSoundEntry {
+                wwise_switch: wwise_switch.to_string(),
+                wwise_switch_id: fnv1_32(wwise_switch),
+                fallback_switch: fallback.map(str::to_string),
+                fallback_switch_id: fallback.map(fnv1_32),
+            },
+        );
+    }
+
+    /// Looks up the Wwise switch entry for `sound_type`.
+    pub fn get(&self, sound_type: &str) -> Option<&ItemSoundEntry> {
+        self.entries.get(&sound_type.to_ascii_lowercase())
+    }
+
+    /// Returns ordered `(group_id, switch_id)` pairs for one weapon slot.
+    pub fn weapon_switches(&self, sound_type: &str, is_ranged: bool, offhand: bool) -> Vec<(u32, u32)> {
+        let group = match (is_ranged, offhand) {
+            (false, false) => SWITCH_GROUP_WEAPONS_MELEE_RIGHTHAND,
+            (false, true) => SWITCH_GROUP_WEAPONS_MELEE_LEFTHAND,
+            (true, false) => SWITCH_GROUP_WEAPONS_RANGED_RIGHTHAND,
+            (true, true) => SWITCH_GROUP_WEAPONS_RANGED_LEFTHAND,
+        };
+        let group_id = fnv1_32(group);
+        let mut out = Vec::new();
+        if let Some(entry) = self.get(sound_type) {
+            out.push((group_id, entry.wwise_switch_id));
+            if let Some(fb) = entry.fallback_switch_id {
+                out.push((group_id, fb));
+            }
+        }
+        out
+    }
+
+    /// Builds the full list of active Wwise weapon `(group_id, switch_id)`
+    /// pairs for a character's equipped weapon sound types.
+    pub fn switches_for_weapons(
+        &self,
+        melee: Option<&str>,
+        melee_offhand: Option<&str>,
+        ranged: Option<&str>,
+        ranged_offhand: Option<&str>,
+    ) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        if let Some(st) = melee {
+            out.extend(self.weapon_switches(st, false, false));
+        }
+        if let Some(st) = melee_offhand {
+            out.extend(self.weapon_switches(st, false, true));
+        }
+        if let Some(st) = ranged {
+            out.extend(self.weapon_switches(st, true, false));
+        }
+        if let Some(st) = ranged_offhand {
+            out.extend(self.weapon_switches(st, true, true));
+        }
+        out
     }
 }
 
@@ -1116,5 +1327,140 @@ mod tests {
                 .expect("read media bank from disk");
             assert_eq!(bytes_install.as_ref(), bytes_disk.as_ref(), "media bank {id} differs");
         }
+    }
+
+    #[test]
+    fn switch_container_resolves_active_switch_and_falls_back_to_default() {
+        let mut banks = SoundBanks::default();
+        let ev_id = fnv1_32("play_weapon_melee_righthand_swing_normal");
+        let group_id = fnv1_32(SWITCH_GROUP_WEAPONS_MELEE_RIGHTHAND);
+        let sw_classic = fnv1_32("weapon_lightsaber_classic_01");
+        let sw_20 = fnv1_32("weapon_lightsaber_20");
+        let sw_default = fnv1_32("weapon_lightsaber");
+
+        let s_classic = SoundRef { source: 1001, media_bank: 1, stream_type: 0 };
+        let s_20 = SoundRef { source: 1002, media_bank: 1, stream_type: 0 };
+        let s_default = SoundRef { source: 1003, media_bank: 1, stream_type: 0 };
+
+        banks.events.insert(ev_id, vec![50]);
+        banks.plays.insert(ev_id, vec![PlayAction { target: 50, delay_ms: 0, fade_ms: 0 }]);
+        banks.nodes.insert(
+            50,
+            Node::Switch(wwise::SwitchContainer {
+                group_id,
+                default_switch: sw_default,
+                mappings: vec![
+                    wwise::SwitchMapping { switch_id: sw_default, child_ids: vec![51] },
+                    wwise::SwitchMapping { switch_id: sw_classic, child_ids: vec![52] },
+                    wwise::SwitchMapping { switch_id: sw_20, child_ids: vec![53] },
+                ],
+            }),
+        );
+        banks.nodes.insert(51, Node::Sound(s_default));
+        banks.nodes.insert(52, Node::Sound(s_classic));
+        banks.nodes.insert(53, Node::Sound(s_20));
+
+        let mut table = ItemSoundTypes::default();
+        table.insert("weapon.melee.lightsaber_classic01", "weapon_lightsaber_classic_01", Some("weapon_lightsaber"));
+        table.insert("weapon.melee.lightsaber20", "weapon_lightsaber_20", Some("weapon_lightsaber"));
+        table.insert("weapon.melee.lightsaber_unknown", "weapon_lightsaber_unknown", Some("weapon_lightsaber"));
+
+        let sw_c = table.weapon_switches("weapon.melee.lightsaber_classic01", false, false);
+        let sw_b = table.weapon_switches("weapon.melee.lightsaber20", false, false);
+        let sw_u = table.weapon_switches("weapon.melee.lightsaber_unknown", false, false);
+
+        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_c), vec![vec![s_classic]]);
+        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_b), vec![vec![s_20]]);
+        // Unknown primary falls back to category fallback `weapon_lightsaber` before default.
+        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_u), vec![vec![s_default]]);
+        // Empty switches fall back to default_switch.
+        assert_eq!(banks.event("play_weapon_melee_righthand_swing_normal"), vec![vec![s_default]]);
+    }
+
+    #[test]
+    fn live_tor_weapons_resolve_distinct_saber_and_blaster_wems() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("open install"));
+        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+        let banks = SoundBanks::load_from_install(install.clone()).expect("load_from_install");
+        let sound_types = ItemSoundTypes::load(&install, &catalog);
+
+        let saber_items = [
+            "itm.custom.vanity.origin_story.weapons.mainhand_lightsaber_korriban_inq",
+            "itm.custom.vanity.origin_story.weapons.mainhand_lightsaber_korriban_war",
+            "itm.custom.vanity.origin_story.weapons.mainhand_polesaber_korriban",
+            "itm.eq.random.cdps1.lightsaber.premium.level_10_dark",
+        ];
+        let mut saber_hum_sets = std::collections::HashSet::new();
+        let mut saber_swing_sets = std::collections::HashSet::new();
+        for item_name in saber_items {
+            let fields = catalog.fields_by_name(&install, item_name).expect("saber item");
+            let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            let st = rec.sound_type.as_deref().expect("saber sound_type");
+            let sw = sound_types.weapon_switches(st, false, false);
+            let hum_wems: Vec<u32> = banks
+                .event_with_switches("play_weapon_melee_righthand_activeloop", &sw)
+                .into_iter()
+                .flatten()
+                .map(|s| s.source)
+                .collect();
+            let swing_wems: Vec<u32> = banks
+                .event_with_switches("play_weapon_melee_righthand_swing_normal", &sw)
+                .into_iter()
+                .flatten()
+                .map(|s| s.source)
+                .collect();
+            println!("SABER {item_name} sound_type={st} -> hum={hum_wems:?} swing={swing_wems:?}");
+            assert!(!hum_wems.is_empty(), "expected hum WEMs for {item_name}");
+            assert!(!swing_wems.is_empty(), "expected swing WEMs for {item_name}");
+            saber_hum_sets.insert(hum_wems);
+            saber_swing_sets.insert(swing_wems);
+        }
+        assert!(
+            saber_hum_sets.len() >= 3,
+            "expected >=3 distinct saber hum WEM sets, got {}",
+            saber_hum_sets.len()
+        );
+        assert!(
+            saber_swing_sets.len() >= 2,
+            "expected >=2 distinct saber swing WEM sets, got {}",
+            saber_swing_sets.len()
+        );
+
+        let blaster_items = [
+            "itm.eq.random.blaster.premium.level_002",
+            "itm.eq.random.blaster.premium.level_004",
+            "itm.eq.random.blaster.premium.level_006",
+            "itm.eq.random.blaster.premium.level_008",
+        ];
+        let mut blaster_fire_sets = std::collections::HashSet::new();
+        for item_name in blaster_items {
+            let fields = catalog.fields_by_name(&install, item_name).expect("blaster item");
+            let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            let st = rec.sound_type.as_deref().expect("blaster sound_type");
+            let sw = sound_types.weapon_switches(st, true, false);
+            let fire_wems: Vec<u32> = banks
+                .event_with_switches("play_weapon_ranged_righthand_fire_normal", &sw)
+                .into_iter()
+                .flatten()
+                .map(|s| s.source)
+                .collect();
+            println!(
+                "BLASTER {item_name} sound_type={st} sw={sw:?} node={:?} -> fire={fire_wems:?}",
+                banks.nodes.get(&549363048).map(|n| match n {
+                    Node::Switch(sc) => (sc.group_id, sc.mappings.len()),
+                    _ => (0, 0),
+                })
+            );
+            assert!(!fire_wems.is_empty(), "expected fire WEMs for {item_name}");
+            blaster_fire_sets.insert(fire_wems);
+        }
+        assert!(
+            blaster_fire_sets.len() >= 3,
+            "expected >=3 distinct blaster fire WEM sets, got {}",
+            blaster_fire_sets.len()
+        );
     }
 }

@@ -253,6 +253,14 @@ pub struct WeaponMeshes {
     pub melee_weapon_color: Option<String>,
     /// One of the 7 `WeaponColor` texture buckets for the offhand weapon.
     pub melee_offhand_weapon_color: Option<String>,
+    /// GOM `itmSoundType` for the mainhand melee weapon.
+    pub melee_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the offhand melee weapon.
+    pub melee_offhand_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the mainhand ranged weapon.
+    pub ranged_sound_type: Option<String>,
+    /// GOM `itmSoundType` for the offhand ranged weapon.
+    pub ranged_offhand_sound_type: Option<String>,
 }
 
 impl WeaponMeshes {
@@ -366,12 +374,20 @@ pub fn weapon_meshes_for_record(
                 .or(blade)
         })
         .flatten();
+    let ranged_item = item_ref(inner, EQUIP_RANGED);
+    let ranged_off_item = item_ref(inner, EQUIP_RANGED_OFFHAND);
+    let melee_sound_type = melee_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let melee_offhand_sound_type =
+        melee_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let ranged_sound_type =
+        ranged_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let ranged_offhand_sound_type =
+        ranged_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     WeaponMeshes {
         melee,
         melee_offhand,
-        ranged: item_ref(inner, EQUIP_RANGED)
-            .and_then(|item| weapon_mesh_from_item(install, catalog, item)),
-        ranged_offhand: item_ref(inner, EQUIP_RANGED_OFFHAND)
+        ranged: ranged_item.and_then(|item| weapon_mesh_from_item(install, catalog, item)),
+        ranged_offhand: ranged_off_item
             .and_then(|item| weapon_mesh_from_item(install, catalog, item)),
         blade,
         blade_offhand,
@@ -381,7 +397,29 @@ pub fn weapon_meshes_for_record(
         melee_offhand_hue,
         melee_weapon_color,
         melee_offhand_weapon_color,
+        melee_sound_type,
+        melee_offhand_sound_type,
+        ranged_sound_type,
+        ranged_offhand_sound_type,
     }
+}
+
+/// Reads an `itm.*` record's `itmSoundType` string (falling back to its
+/// `ipp.*` `vo_sound_type_override` if `itmSoundType` is absent).
+pub fn weapon_sound_type_from_item(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    item: u64,
+) -> Option<String> {
+    let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
+    let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+    if let Some(st) = rec.sound_type.as_ref().filter(|s| !s.trim().is_empty()).cloned() {
+        return Some(st);
+    }
+    let ipp_id = rec.appearance_for_class(None)?;
+    let (_, ipp_fields) = catalog.fields_and_name_by_id(install, ipp_id).ok()?;
+    let ipp = fmt_swtor::gom::known::ItemAppearanceRecord::from_fields(&ipp_fields);
+    ipp.vo_sound_type_override.filter(|s| !s.trim().is_empty())
 }
 
 /// The blade colour a lightsaber item names. Checks the item's

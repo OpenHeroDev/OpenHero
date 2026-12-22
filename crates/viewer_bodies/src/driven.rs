@@ -374,6 +374,7 @@ pub struct CombatSoundEvent {
     pub event: &'static str,
     pub at: Vec3,
     pub gain: f32,
+    pub owner: Option<EntityId>,
     pub start_loop: Option<(EntityId, LoopKind)>,
     pub stop_loop: Option<(EntityId, LoopKind)>,
 }
@@ -384,9 +385,15 @@ impl CombatSoundEvent {
             event,
             at,
             gain,
+            owner: None,
             start_loop: None,
             stop_loop: None,
         }
+    }
+
+    pub fn with_owner(mut self, owner: EntityId) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     pub fn start_loop(
@@ -400,6 +407,7 @@ impl CombatSoundEvent {
             event,
             at,
             gain,
+            owner: Some(owner),
             start_loop: Some((owner, kind)),
             stop_loop: None,
         }
@@ -410,6 +418,7 @@ impl CombatSoundEvent {
             event: "",
             at: Vec3::ZERO,
             gain: 0.0,
+            owner: Some(owner),
             start_loop: None,
             stop_loop: Some((owner, kind)),
         }

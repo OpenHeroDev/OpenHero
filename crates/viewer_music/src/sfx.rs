@@ -81,6 +81,10 @@ pub struct CachedFxLayer {
 /// [`AbilitySounds::files`] before LRU eviction drops older handles.
 pub const MAX_ABILITY_SOUND_FILES: usize = 512;
 
+/// Maximum number of `(event, switches)` entries kept in
+/// [`AbilitySounds::switched_fx_layers`] and [`AbilitySounds::switched_by_event`].
+pub const MAX_SWITCHED_SOUND_ENTRIES: usize = 512;
+
 /// Each ability's sounds.
 #[derive(Resource, Default)]
 pub struct AbilitySounds {
@@ -91,8 +95,15 @@ pub struct AbilitySounds {
     /// Decoded Wwise layers with repeat, delay, fade-in, and stop-target paths
     /// indexed by lowercase event name (for FX and ability sound cues).
     pub fx_layers: std::collections::HashMap<String, Vec<CachedFxLayer>>,
+    /// Switch-specific decoded Wwise layers keyed by `(event_name, switches)`.
+    pub switched_fx_layers:
+        std::collections::HashMap<(String, Vec<(u32, u32)>), Vec<CachedFxLayer>>,
     /// Individual Wwise event sounds indexed by lowercase event name (for built-in combat cues).
     pub by_event: std::collections::HashMap<String, Choices>,
+    /// Switch-specific Wwise event sounds keyed by `(event_name, switches)`.
+    pub switched_by_event: std::collections::HashMap<(String, Vec<(u32, u32)>), Choices>,
+    /// GOM `itmsoundtypes` mapping from `ItemRecord::sound_type` to Wwise switch IDs.
+    pub item_sound_types: swtor_world::sfx::ItemSoundTypes,
     /// Each sound file already read, or `None` when it could not be.
     pub files: std::collections::HashMap<swtor_world::sfx::SoundRef, Option<Handle<AudioSource>>>,
     /// Built-in combat/footstep sound refs preserved across area transitions.
@@ -144,12 +155,42 @@ impl AbilitySounds {
         }
     }
 
+    /// Inserts a switch-keyed FX layer entry while keeping the cache bounded.
+    pub fn insert_switched_fx_layers(
+        &mut self,
+        key: (String, Vec<(u32, u32)>),
+        layers: Vec<CachedFxLayer>,
+    ) {
+        if self.switched_fx_layers.len() >= MAX_SWITCHED_SOUND_ENTRIES
+            && !self.switched_fx_layers.contains_key(&key)
+        {
+            self.switched_fx_layers.clear();
+        }
+        self.switched_fx_layers.insert(key, layers);
+    }
+
+    /// Inserts a switch-keyed combat event entry while keeping the cache bounded.
+    pub fn insert_switched_by_event(
+        &mut self,
+        key: (String, Vec<(u32, u32)>),
+        choices: Choices,
+    ) {
+        if self.switched_by_event.len() >= MAX_SWITCHED_SOUND_ENTRIES
+            && !self.switched_by_event.contains_key(&key)
+        {
+            self.switched_by_event.clear();
+        }
+        self.switched_by_event.insert(key, choices);
+    }
+
     /// Clears non-core ability/FX sound caches on area transition so old
     /// area `AudioSource` handles are released while built-in `by_event` and
     /// `core_files` remain resident.
     pub fn clear_non_core(&mut self) {
         self.layers.clear();
         self.fx_layers.clear();
+        self.switched_fx_layers.clear();
+        self.switched_by_event.clear();
         self.file_lru.clear();
         let core = &self.core_files;
         self.files.retain(|k, _| core.contains(k));
