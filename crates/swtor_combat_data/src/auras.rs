@@ -160,6 +160,8 @@ fn runtime_check(c: &effect::Condition) -> Option<Check> {
     Some(match c.kind {
         COND_IS_ALIVE => Check::Alive { who, negated: neg },
         COND_IS_DEAD => Check::Alive { who, negated: !neg },
+        COND_IS_ENEMY => Check::Enemy(!neg),
+        COND_IS_FRIEND => Check::Enemy(neg),
         COND_IS_IN_COMBAT => Check::InCombat { who, negated: neg },
         COND_IS_NOT_IN_COMBAT => Check::InCombat { who, negated: !neg },
         COND_IS_IN_COVER => Check::InCover { who, negated: neg },
@@ -3654,6 +3656,32 @@ mod tests {
                 play::rotation::ability("abl.test.barrier/1/3"),
             ]
         );
+    }
+
+    #[test]
+    fn enemy_and_friend_conditions_defer_to_runtime_checks() {
+        let enemy = effect::Condition {
+            kind: effect::COND_IS_ENEMY,
+            ..Default::default()
+        };
+        let not_enemy = effect::Condition {
+            kind: effect::COND_IS_ENEMY,
+            negated: true,
+            ..Default::default()
+        };
+        let friend = effect::Condition {
+            kind: effect::COND_IS_FRIEND,
+            ..Default::default()
+        };
+        let not_friend = effect::Condition {
+            kind: effect::COND_IS_FRIEND,
+            negated: true,
+            ..Default::default()
+        };
+        assert_eq!(runtime_check(&enemy), Some(Check::Enemy(true)));
+        assert_eq!(runtime_check(&not_enemy), Some(Check::Enemy(false)));
+        assert_eq!(runtime_check(&friend), Some(Check::Enemy(false)));
+        assert_eq!(runtime_check(&not_friend), Some(Check::Enemy(true)));
     }
 
 }

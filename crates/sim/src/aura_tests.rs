@@ -277,6 +277,32 @@ fn alacrity_scales_ticking_aura_unless_ignore_alacrity_is_set() {
 }
 
 #[test]
+fn runtime_enemy_and_friend_conditions_gate_aura_application() {
+    let ally = EntityId(3);
+    let mut w = world(vec![]);
+    w.units.push(Unit::new(ally, 100_000, [100, 0, 0], false));
+
+    let mut enemy_only = AuraDef::new(ability("t.enemy_only"), 5_000);
+    enemy_only.runtime = vec![Check::Enemy(true)];
+    let mut friend_only = AuraDef::new(ability("t.friend_only"), 5_000);
+    friend_only.runtime = vec![Check::Enemy(false)];
+
+    w.apply_aura(ME, FOE, &enemy_only);
+    w.apply_aura(ME, ally, &enemy_only);
+    w.apply_aura(ME, ME, &enemy_only);
+    assert!(w.auras_on(FOE).any(|a| a.def.id == ability("t.enemy_only")));
+    assert!(!w.auras_on(ally).any(|a| a.def.id == ability("t.enemy_only")));
+    assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.enemy_only")));
+
+    w.apply_aura(ME, FOE, &friend_only);
+    w.apply_aura(ME, ally, &friend_only);
+    w.apply_aura(ME, ME, &friend_only);
+    assert!(!w.auras_on(FOE).any(|a| a.def.id == ability("t.friend_only")));
+    assert!(w.auras_on(ally).any(|a| a.def.id == ability("t.friend_only")));
+    assert!(w.auras_on(ME).any(|a| a.def.id == ability("t.friend_only")));
+}
+
+#[test]
 fn cleanse_by_debuff_category() {
     let mut phys = AuraDef::new(ability("t.phys"), 10_000);
     phys.positive = false;

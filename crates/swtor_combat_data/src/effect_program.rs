@@ -63,6 +63,8 @@ const PARAM_FLURRY_BLOWS_MAX: i64 = 156;
 const PARAM_SCRIPT: i64 = 8;
 const PARAM_ACTOR: i64 = 9;
 const PARAM_EFFECT_NUMBER: i64 = 15;
+const PARAM_ABILITY_SPEC: i64 = 52;
+const PARAM_COMPARISON: i64 = 53;
 const PARAM_LABEL: i64 = 54;
 const PARAM_MAX: i64 = 66;
 const PARAM_SLOT: i64 = 75;
@@ -71,6 +73,7 @@ const PARAM_MIN: i64 = 67;
 const PARAM_PERCENT_CHANCE: i64 = 90;
 const PARAM_RESULTS: i64 = 141;
 const PARAM_NEGATED: i64 = 146;
+const PARAM_RESOURCE_AMOUNT: i64 = 255;
 /// `effLogicOperand` numbers.
 const LOGIC_AND: i64 = 2;
 const LOGIC_OR: i64 = 3;
@@ -280,6 +283,16 @@ pub struct State {
     pub distance: Option<f32>,
     /// A number from 0 to 1 for random chances.
     pub random: f32,
+    /// Record ids of abilities and talents known by the caster (`HasAbility`).
+    pub caster_abilities: Vec<u64>,
+    /// Whether the target currently has a full white Resolve bar
+    /// (`ImmuneByResolve`).
+    pub target_immune_by_resolve: bool,
+    /// The caster's current resource amount (`HasSpecifiedResourceAmount`).
+    /// `None` means unknown resource state (passes by default).
+    pub caster_resource: Option<f32>,
+    /// Whether the target is in the caster's party (`IsPartyMember`).
+    pub target_is_party_member: bool,
 }
 
 impl Default for State {
@@ -299,6 +312,10 @@ impl Default for State {
             caster_weapons: Vec::new(),
             distance: None,
             random: 0.5,
+            caster_abilities: Vec::new(),
+            target_immune_by_resolve: false,
+            caster_resource: None,
+            target_is_party_member: false,
         }
     }
 }
@@ -836,12 +853,22 @@ fn check(c: &Condition, s: &State, called: bool, else_ok: bool, applied: &[i64])
         // any other effect is taken to be absent.
         HAS_EFFECT => c.tags.iter().any(|t| applied.contains(t)),
         NOT_HAS_EFFECT => !c.tags.iter().any(|t| applied.contains(t)),
-        // A plain fight: no talents, enough resource, nobody immune, no
-        // companions, objects or party.
-        HAS_ABILITY => false,
-        HAS_SPECIFIED_RESOURCE_AMOUNT => true,
-        IMMUNE_BY_RESOLVE => false,
-        IS_COMPANION | IS_OBJECT | IS_PARTY_MEMBER => false,
+        HAS_ABILITY => c
+            .int(PARAM_ABILITY_SPEC)
+            .is_some_and(|id| s.caster_abilities.contains(&(id as u64))),
+        HAS_SPECIFIED_RESOURCE_AMOUNT => match (s.caster_resource, c.float(PARAM_RESOURCE_AMOUNT)) {
+            (Some(cur), Some(req)) => match c.int(PARAM_COMPARISON) {
+                Some(2) => cur < req,
+                Some(3) => cur > req,
+                Some(4) => (cur - req).abs() < 1e-4,
+                Some(5) => cur <= req,
+                _ => cur >= req,
+            },
+            _ => true,
+        },
+        IMMUNE_BY_RESOLVE => s.target_immune_by_resolve,
+        IS_PARTY_MEMBER => s.target_is_party_member,
+        IS_COMPANION | IS_OBJECT => false,
         IF_TOUGHNESS => true,
         // Every other kind passes.
         _ => true,
@@ -1073,5 +1100,45 @@ mod tests {
         let got = p.plays(&State::default());
         assert_eq!(names(&got), vec!["end"]);
         assert_eq!(got[0].phase, Phase::Remove);
+    }
+
+    #[test]
+    fn runtime_has_ability_resolve_resource_and_party_evaluate_state() {
+        let mut has_abl = cond(1, kind::HAS_ABILITY, false);
+        has_abl.ints.push((PARAM_ABILITY_SPEC, 4242));
+        let mut res_chk = cond(2, kind::HAS_SPECIFIED_RESOURCE_AMOUNT, false);
+        res_chk.floats.push((PARAM_RESOURCE_AMOUNT, 50.0));
+        res_chk.ints.push((PARAM_COMPARISON, 6)); // >=
+        let immune = cond(3, kind::IMMUNE_BY_RESOLVE, false);
+        let party = cond(4, kind::IS_PARTY_MEMBER, false);
+
+        let s_abl = sub(vec![has_abl], vec![play("talent")]);
+        let s_res = sub(vec![res_chk], vec![play("res")]);
+        let s_imm = sub(vec![immune], vec![play("imm")]);
+        let s_pty = sub(vec![party], vec![play("pty")]);
+
+        let default_state = State::default();
+        assert!(!passes(&s_abl, &default_state, false, true, &[]));
+        assert!(passes(&s_res, &default_state, false, true, &[]));
+        assert!(!passes(&s_imm, &default_state, false, true, &[]));
+        assert!(!passes(&s_pty, &default_state, false, true, &[]));
+
+        let active_state = State {
+            caster_abilities: vec![4242],
+            caster_resource: Some(60.0),
+            target_immune_by_resolve: true,
+            target_is_party_member: true,
+            ..Default::default()
+        };
+        assert!(passes(&s_abl, &active_state, false, true, &[]));
+        assert!(passes(&s_res, &active_state, false, true, &[]));
+        assert!(passes(&s_imm, &active_state, false, true, &[]));
+        assert!(passes(&s_pty, &active_state, false, true, &[]));
+
+        let low_res = State {
+            caster_resource: Some(25.0),
+            ..active_state
+        };
+        assert!(!passes(&s_res, &low_res, false, true, &[]));
     }
 }

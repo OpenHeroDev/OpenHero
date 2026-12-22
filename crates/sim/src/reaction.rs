@@ -211,7 +211,8 @@ impl World {
                 .and_then(|w| self.unit(w))
                 .is_some_and(|u| u.hp * 1_000 < u.max_hp * i64::from(*per_mille)),
             Check::Enemy(enemy) => {
-                match (self.unit(wearer), ctx.other.and_then(|o| self.unit(o))) {
+                let other = ctx.other.unwrap_or(source);
+                match (self.unit(wearer), self.unit(other)) {
                     (Some(me), Some(other)) => me.opposes(other) == *enemy,
                     _ => false,
                 }
