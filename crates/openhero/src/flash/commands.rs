@@ -1469,7 +1469,11 @@ pub(super) fn drain_hud_commands(
                             flytext.scale = v.clamp(0.5, 2.0);
                         }
                     }
-                    _ => debug!("SWTOR HUD option {id} = {val}"),
+                    _ => {
+                        if !flash_hud::options::route_option_command(&name, &args) {
+                            debug!("SWTOR HUD option {id} = {val}");
+                        }
+                    }
                 }
             }
             ("OnCancelChangeOptionValues", _) => {
@@ -1870,14 +1874,17 @@ pub(super) fn drain_hud_commands(
                         );
                     }
                     other => {
-                        if !other.is_empty()
-                            && o.windows.toggle(other, &o.thread).is_none()
-                            && flash_hud::menubar::find_item(other).is_some()
-                        {
-                            o.thread.call_external_callback(
-                                "onMenubarSelect",
-                                vec![Value::String(other.to_string())],
-                            );
+                        if !other.is_empty() {
+                            if super::custom_menus::is_builtin_custom_menu(other) {
+                                super::custom_menus::toggle_builtin_menu(o, other);
+                            } else if o.windows.toggle(other, &o.thread).is_none()
+                                && flash_hud::menubar::find_item(other).is_some()
+                            {
+                                o.thread.call_external_callback(
+                                    "onMenubarSelect",
+                                    vec![Value::String(other.to_string())],
+                                );
+                            }
                         }
                     }
                 }

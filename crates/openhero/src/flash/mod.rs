@@ -17,6 +17,7 @@ mod char_stats;
 pub(crate) mod collections;
 mod commands;
 mod companion_ui;
+pub(crate) mod custom_menus;
 pub(crate) mod death_window;
 pub(crate) mod destroy;
 mod discipline;
@@ -33,6 +34,7 @@ mod map_markers;
 mod maps;
 mod menubar_ui;
 pub(crate) mod mission_reward;
+mod mod_hot_reload;
 pub(crate) mod outfitter;
 mod panel_data;
 mod panels_sync;
@@ -377,27 +379,178 @@ pub(super) struct SavedProfiles(pub(super) Vec<flash_hud::game::SavedProfile>);
 pub(crate) struct WindowSpec {
     pub(crate) id: String,
     pub(crate) open: bool,
+    pub(crate) focused: bool,
     pub(crate) toggle_event: Option<String>,
     pub(crate) close_aliases: Vec<String>,
     pub(crate) frees_cursor: bool,
     pub(crate) closes_on_escape: bool,
+    pub(crate) is_custom: bool,
+    pub(crate) custom_state: Option<flash_hud::custom_menu::CustomMenuState>,
+    pub(crate) custom_spec: Option<flash_hud::custom_menu::MenuSpec>,
 }
 
 /// Dynamic window registry replacing hardcoded panel-boolean checks for custom
-/// menus, cursor freeing, and the Escape close stack.
+/// menus, cursor freeing, and the ordered Escape close stack.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WindowRegistry {
     entries: Vec<WindowSpec>,
+    /// Ordered stack of open windows that close on Escape, oldest at index 0
+    /// and topmost at the end. Covers both shipped game windows (`__shipped:*`)
+    /// and registered custom menus.
+    escape_stack: Vec<String>,
 }
 
 impl WindowRegistry {
     #[allow(dead_code)]
     pub(crate) fn register(&mut self, spec: WindowSpec) {
+        let id = spec.id.clone();
+        let should_push = spec.open && spec.closes_on_escape;
         if let Some(existing) = self.entries.iter_mut().find(|w| w.id == spec.id) {
             *existing = spec;
         } else {
             self.entries.push(spec);
         }
+        if should_push {
+            self.push_escape(&id);
+        } else {
+            self.remove_escape(&id);
+        }
+    }
+
+    pub(crate) fn register_custom_menu(
+        &mut self,
+        spec: flash_hud::custom_menu::MenuSpec,
+        frees_cursor: bool,
+    ) {
+        let id = spec.id.clone();
+        let closes_on_escape = spec.close_on_escape;
+        if let Some(existing) = self.entries.iter_mut().find(|w| w.id == id) {
+            existing.frees_cursor = frees_cursor;
+            existing.closes_on_escape = closes_on_escape;
+            existing.is_custom = true;
+            if existing.custom_state.is_none() {
+                existing.custom_state = Some(flash_hud::custom_menu::CustomMenuState::Registered);
+            }
+            existing.custom_spec = Some(spec);
+            return;
+        }
+        self.entries.push(WindowSpec {
+            id,
+            open: false,
+            focused: false,
+            toggle_event: None,
+            close_aliases: Vec::new(),
+            frees_cursor,
+            closes_on_escape,
+            is_custom: true,
+            custom_state: Some(flash_hud::custom_menu::CustomMenuState::Registered),
+            custom_spec: Some(spec),
+        });
+    }
+
+    pub(crate) fn unregister_custom_menu(&mut self, id: &str) {
+        self.entries.retain(|w| w.id != id);
+        self.remove_escape(id);
+    }
+
+    pub(crate) fn set_custom_state(
+        &mut self,
+        id: &str,
+        state: flash_hud::custom_menu::CustomMenuState,
+    ) {
+        use flash_hud::custom_menu::CustomMenuState;
+        let mut push = false;
+        let mut remove = false;
+        if let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) {
+            entry.custom_state = Some(state);
+            match state {
+                CustomMenuState::Mounted => {
+                    entry.open = true;
+                    entry.focused = true;
+                    if entry.closes_on_escape {
+                        push = true;
+                    }
+                }
+                CustomMenuState::Hidden | CustomMenuState::Disposed => {
+                    entry.open = false;
+                    entry.focused = false;
+                    remove = true;
+                }
+                CustomMenuState::Registered | CustomMenuState::Preloaded => {}
+            }
+        }
+        if push {
+            self.clear_other_focus(id);
+            self.push_escape(id);
+        } else if remove {
+            self.remove_escape(id);
+        }
+    }
+
+    fn clear_other_focus(&mut self, keep_id: &str) {
+        for entry in &mut self.entries {
+            if entry.id != keep_id {
+                entry.focused = false;
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_focused(&mut self, id: &str, focused: bool) {
+        let is_open = self
+            .entries
+            .iter()
+            .find(|w| w.id == id)
+            .is_some_and(|w| w.open);
+        if focused && !is_open {
+            return;
+        }
+        let mut bring_to_top = false;
+        if focused {
+            self.clear_other_focus(id);
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) {
+            entry.focused = focused && entry.open;
+            if entry.focused && entry.closes_on_escape {
+                bring_to_top = true;
+            }
+        }
+        if bring_to_top {
+            self.push_escape(id);
+        }
+    }
+
+    pub(crate) fn any_custom_open_or_focused(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|w| w.is_custom && (w.open || w.focused))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn custom_state(
+        &self,
+        id: &str,
+    ) -> Option<flash_hud::custom_menu::CustomMenuState> {
+        self.entries.iter().find(|w| w.id == id)?.custom_state
+    }
+
+    pub(crate) fn custom_spec(&self, id: &str) -> Option<&flash_hud::custom_menu::MenuSpec> {
+        self.entries
+            .iter()
+            .find(|w| w.id == id)?
+            .custom_spec
+            .as_ref()
+    }
+
+    pub(crate) fn custom_spec_mut(
+        &mut self,
+        id: &str,
+    ) -> Option<&mut flash_hud::custom_menu::MenuSpec> {
+        self.entries
+            .iter_mut()
+            .find(|w| w.id == id)?
+            .custom_spec
+            .as_mut()
     }
 
     #[allow(dead_code)]
@@ -407,25 +560,119 @@ impl WindowRegistry {
 
     #[allow(dead_code)]
     pub(crate) fn set_open(&mut self, id: &str, open: bool) -> bool {
-        if let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) {
-            entry.open = open;
-            true
-        } else {
-            false
+        let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) else {
+            return false;
+        };
+        entry.open = open;
+        if !open {
+            entry.focused = false;
         }
+        let closes_on_escape = entry.closes_on_escape;
+        if open && closes_on_escape {
+            self.push_escape(id);
+        } else if !open {
+            self.remove_escape(id);
+        }
+        true
+    }
+
+    pub(crate) fn push_escape(&mut self, id: &str) {
+        self.escape_stack.retain(|x| x != id);
+        self.escape_stack.push(id.to_string());
+    }
+
+    pub(crate) fn remove_escape(&mut self, id: &str) {
+        self.escape_stack.retain(|x| x != id);
+    }
+
+    /// Reconcile a shipped game window's boolean open state with the ordered
+    /// Escape stack. Newly opened windows are pushed onto the top of the stack;
+    /// closed windows are removed without disturbing the order of other windows.
+    pub(crate) fn reconcile_shipped_escape(&mut self, id: &str, is_open: bool) {
+        let present = self.escape_stack.iter().any(|x| x == id);
+        if is_open && !present {
+            self.escape_stack.push(id.to_string());
+        } else if !is_open && present {
+            self.escape_stack.retain(|x| x != id);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn escape_stack(&self) -> &[String] {
+        &self.escape_stack
+    }
+
+    /// Pop and close the topmost open window that closes on Escape.
+    /// Returns its window ID, or `None` when the stack is empty.
+    pub(crate) fn pop_topmost_escape(&mut self) -> Option<String> {
+        while let Some(id) = self.escape_stack.pop() {
+            if id.starts_with("__shipped:") {
+                return Some(id);
+            }
+            if let Some(entry) = self.entries.iter_mut().find(|w| w.id == id)
+                && entry.open
+                && entry.closes_on_escape
+            {
+                entry.open = false;
+                entry.focused = false;
+                if entry.is_custom {
+                    entry.custom_state = Some(flash_hud::custom_menu::CustomMenuState::Hidden);
+                }
+                return Some(id);
+            }
+        }
+        None
     }
 
     pub(crate) fn toggle(&mut self, id: &str, thread: &HudThread) -> Option<bool> {
-        let entry = self.entries.iter_mut().find(|w| w.id == id)?;
-        entry.open = !entry.open;
-        if let Some(ref event) = entry.toggle_event {
-            thread.invoke(event, vec![flash_hud::Value::Bool(entry.open)]);
+        let (next_open, is_custom, custom_state, spec_clone, toggle_event, closes_on_escape) = {
+            let entry = self.entries.iter_mut().find(|w| w.id == id)?;
+            entry.open = !entry.open;
+            if !entry.open {
+                entry.focused = false;
+            }
+            (
+                entry.open,
+                entry.is_custom,
+                entry.custom_state,
+                entry.custom_spec.clone(),
+                entry.toggle_event.clone(),
+                entry.closes_on_escape,
+            )
+        };
+        if is_custom {
+            use flash_hud::custom_menu::CustomMenuState;
+            if next_open {
+                match custom_state {
+                    Some(CustomMenuState::Hidden) => {
+                        thread.set_custom_menu_visible(id, true);
+                    }
+                    _ => {
+                        if let Some(spec) = spec_clone {
+                            thread.open_custom_menu(spec);
+                        }
+                    }
+                }
+                self.set_custom_state(id, CustomMenuState::Mounted);
+            } else {
+                thread.set_custom_menu_visible(id, false);
+                self.set_custom_state(id, CustomMenuState::Hidden);
+            }
+        } else {
+            if let Some(ref event) = toggle_event {
+                thread.invoke(event, vec![flash_hud::Value::Bool(next_open)]);
+            }
+            if next_open && closes_on_escape {
+                self.push_escape(id);
+            } else if !next_open {
+                self.remove_escape(id);
+            }
         }
-        Some(entry.open)
+        Some(next_open)
     }
 
     pub(crate) fn close_by_alias(&mut self, alias: &str) -> bool {
-        let mut closed = false;
+        let mut closed_ids = Vec::new();
         for entry in &mut self.entries {
             if entry.id.eq_ignore_ascii_case(alias)
                 || entry
@@ -434,28 +681,25 @@ impl WindowRegistry {
                     .any(|a| a.eq_ignore_ascii_case(alias))
             {
                 entry.open = false;
-                closed = true;
+                entry.focused = false;
+                if entry.is_custom {
+                    entry.custom_state = Some(flash_hud::custom_menu::CustomMenuState::Hidden);
+                }
+                closed_ids.push(entry.id.clone());
             }
         }
-        closed
+        for id in &closed_ids {
+            self.remove_escape(id);
+        }
+        !closed_ids.is_empty()
     }
 
     pub(crate) fn any_frees_cursor(&self) -> bool {
         self.entries.iter().any(|w| w.open && w.frees_cursor)
     }
 
-    pub(crate) fn close_all_on_escape(&mut self, thread: &HudThread) -> bool {
-        let mut closed = false;
-        for entry in &mut self.entries {
-            if entry.open && entry.closes_on_escape {
-                entry.open = false;
-                if let Some(ref event) = entry.toggle_event {
-                    thread.invoke(event, vec![flash_hud::Value::Bool(false)]);
-                }
-                closed = true;
-            }
-        }
-        closed
+    pub(crate) fn iter_entries(&self) -> impl Iterator<Item = &WindowSpec> {
+        self.entries.iter()
     }
 }
 
@@ -707,6 +951,7 @@ impl Plugin for FlashHudPlugin {
         }
         crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
+        custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
@@ -717,6 +962,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
             .init_resource::<menubar_ui::MenubarState>()
+            .init_resource::<custom_menus::CustomMenusState>()
+            .init_resource::<mod_hot_reload::ModHotReloadState>()
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
             .init_resource::<portraits::PortraitState>()
             .add_systems(
@@ -748,6 +995,8 @@ impl Plugin for FlashHudPlugin {
                     (
                         sync::send,
                         panels_sync::sync_panels,
+                        custom_menus::sync_and_drain,
+                        mod_hot_reload::poll_mod_hot_reload,
                         death_window::sync,
                         holocom::sync,
                         loot_ui::sync,
