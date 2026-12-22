@@ -112,7 +112,22 @@ THE SOFTWARE.
 
 ## NVIDIA DLSS (`libnvidia-ngx-dlss.so`), shipped with Linux builds for the DLSS upscaler
 
-The DLSS library is NVIDIA's and comes from the NVIDIA DLSS SDK under the
-NVIDIA RTX SDKs licence. Linux releases carry NVIDIA's notices for it in
-`NVIDIA_DLSS_NOTICES.txt`, taken from sections 9.5 and 9.6 of the DLSS
-programming guide.
+The DLSS library (`libnvidia-ngx-dlss.so`) is proprietary software provided by
+NVIDIA Corporation under the NVIDIA RTX SDKs License, and it is not licensed
+under the MIT License. You may use the library only as part of OpenHero. You
+may not reverse engineer, decompile, disassemble, modify, or redistribute it as
+a standalone product, and you may not use it in safety-critical applications.
+NVIDIA does not sponsor or endorse OpenHero. NVIDIA and NVIDIA DLSS are
+trademarks or registered trademarks of NVIDIA Corporation in the United States
+and other countries. Linux releases also carry NVIDIA's notices from sections
+9.5 and 9.6 of the DLSS programming guide in `NVIDIA_DLSS_NOTICES.txt`. See
+`LEGAL.md` for the full end-user terms.
+
+## Rust crates and embedded fonts
+
+Compiled binaries statically link third-party Rust crates listed in
+`Cargo.lock` (including Bevy, Rapier3D, zstd, and mimalloc) under MIT,
+Apache-2.0, BSD, ISC, and Zlib licenses. Compiled binaries also embed two fonts
+licensed under the SIL Open Font License 1.1. Fira Mono is bundled through
+Bevy's `default_font` feature, and Noto Sans is bundled through Ruffle's
+`default_font` feature.

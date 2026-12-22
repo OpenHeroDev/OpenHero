@@ -884,5 +884,8 @@ Some pieces are adapted from [kjk](https://github.com/kjk-engine/kjk) (MIT).
 
 ## Licence
 
-MIT. The third-party work inside a build is listed, with its licence, in
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+OpenHero is licensed under the MIT License (see [`LICENSE`](LICENSE)). The third-party work inside a build is listed, with its licence, in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Legal
+
+OpenHero is an independent, unofficial open-source game engine. It is not affiliated with, endorsed by, or sponsored by Lucasfilm Ltd., The Walt Disney Company, Electronic Arts Inc., BioWare, Broadsword Online Games, or Idea Fabrik. OpenHero contains no game assets or copyrighted data, so you must provide your own legally obtained copy of Star Wars: The Old Republic. See [`LEGAL.md`](LEGAL.md) for the full legal notices, trademark attributions, and NVIDIA DLSS terms.

@@ -53,7 +53,7 @@ jobs:
           # (`data/demo/ship.txt` is what `--demo-ship` reads from the
           # folder a release was unzipped into).
           cp -r data "$dir/"
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          cp README.md LICENSE LEGAL.md THIRD_PARTY_NOTICES.md "$dir/"
           # The DLSS library, found beside the program at run time, and
           # NVIDIA's notices from section 9.5 and 9.6 of the DLSS
           # programming guide, which must ship with it.
