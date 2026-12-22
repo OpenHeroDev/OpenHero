@@ -28,6 +28,10 @@ use viewer_talk::*;
 
 pub use openhero_state::*;
 
+pub mod config {
+    pub use openhero_state::new_game;
+}
+
 pub(crate) enum State {
     Normal,
     Staggered,

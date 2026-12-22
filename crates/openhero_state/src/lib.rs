@@ -668,6 +668,211 @@ pub struct CreatorRequest;
 /// Origin of the off-stage character creator studio room.
 pub const STUDIO_ORIGIN: Vec3 = Vec3::new(0.0, -500.0, 0.0);
 
+/// Builds a fresh `Game` resource for startup or unit tests.
+pub fn new_game(scripted: bool) -> Game {
+    let mut log = vec![];
+    let action = input::settings_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("style.txt")).ok())
+        .is_some_and(|s| s.trim() == "action")
+        || (scripted && std::env::var("OPENHERO_SHOT_ACTION").is_ok_and(|v| v == "1"));
+    let (mut world, rotation) = viewer::demo_world();
+    world.rules.action = action;
+    if scripted {
+        world.units[0].position = [0, 550, 0];
+    }
+    let return_to = world
+        .units
+        .iter()
+        .find(|u| u.id == PLAYER)
+        .map_or([0, 0, 0], |u| u.position);
+    let (keys, pad) = viewer::options::defaults(action);
+    let defaults = [keys, pad];
+    let profiles = if let Some(dir) = input::settings_dir() {
+        let paths = if action {
+            [
+                dir.join("keyboard_action.txt"),
+                dir.join("gamepad_action.txt"),
+            ]
+        } else {
+            [dir.join("keyboard_mouse.txt"), dir.join("gamepad.txt")]
+        };
+        paths
+            .iter()
+            .zip(defaults)
+            .map(|(path, d)| {
+                let (p, warning) = input::Profile::load_or(path, d);
+                if let Some(w) = warning {
+                    log.push(format!("controls: {w}"));
+                }
+                p
+            })
+            .collect()
+    } else {
+        defaults.to_vec()
+    };
+    let subtitle = input::settings_dir()
+        .map(|d| d.join("subtitles.txt"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or_else(
+            viewer::options::SubtitleStyle::default,
+            |s| viewer::options::SubtitleStyle::from_text(&s),
+        );
+    let gameplay = input::settings_dir()
+        .map(|d| d.join("gameplay.txt"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or_else(
+            input::options::Gameplay::default,
+            |s| input::options::Gameplay::from_text(&s),
+        );
+    let hud_scale = std::env::var("OPENHERO_HUD_SCALE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .map(|s| s.clamp(0.5, 1.5))
+        .unwrap_or_else(|| {
+            input::settings_dir()
+                .map(|d| d.join("hud_scale.txt"))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .map(|s| s.clamp(0.5, 1.5))
+                .unwrap_or(0.0)
+        });
+    let combat_log_file = if std::env::var("OPENHERO_COMBAT_LOG").is_ok_and(|v| v == "1") {
+        let dir = std::path::PathBuf::from("CombatLogs");
+        let _ = std::fs::create_dir_all(&dir);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        std::fs::File::create(dir.join(format!("combat_{ts}.txt"))).ok()
+    } else {
+        None
+    };
+    Game {
+        world,
+        rotation,
+        mapper: input::Mapper::new(profiles),
+        rig: {
+            let mut r = play::camera::Rig::default();
+            if action {
+                r.toggle();
+            }
+            r
+        },
+        soft: {
+            let mut s = play::targeting::Soft::default();
+            s.range = 3_000.0;
+            s.capsule_radius = 40.0;
+            s.capsule_height = 190.0;
+            s
+        },
+        repeat: play::repeat::Repeater::default(),
+        queue: play::queue::Queue::default(),
+        queued: vec![],
+        movement: (0.0, 0.0),
+        frame: input::Frame::default(),
+        facing: 0.0,
+        sprinting: false,
+        walking: false,
+        holster: false,
+        sit: false,
+        talk_left: false,
+        talk_tail: Vec::new(),
+        escape: false,
+        autorun: false,
+        focus_target: None,
+        camera_height: play::camera::HeightSmoother::default(),
+        camera_boom: play::camera::BoomState::default(),
+        hover: None,
+        interactables: vec![],
+        interact_channel: None,
+        combat_log_file,
+        steer_keys: Default::default(),
+        picked_npc: None,
+        steered: false,
+        turn_rate: 0.0,
+        log,
+        caption: String::new(),
+        talk: None,
+        respawn: vec![],
+        alignment_flash: vec![],
+        defeat: None,
+        revive_choice: None,
+        holocall: None,
+        holocall_caller: None,
+        talk_object: None,
+        return_to,
+        med_centers: vec![],
+        orbit: false,
+        mouse_steer: false,
+        mouse_run: false,
+        zoom_target: play::camera::Rig::default().distance,
+        body_yaw: 0.0,
+        loco_bearing: 0.0,
+        npcs: vec![],
+        foe_names: std::collections::HashMap::new(),
+        overlay_requests: Vec::new(),
+        overlay_preload: Vec::new(),
+        foe_records: std::collections::HashMap::new(),
+        foe_respawns: std::collections::HashMap::new(),
+        foe_spawners: std::collections::HashMap::new(),
+        npc_attitudes: std::collections::HashMap::new(),
+        phased_units: vec![],
+        foe_died_at: std::collections::HashMap::new(),
+        corpse_loot: std::collections::HashMap::new(),
+        loot_request: None,
+        player_level: 1,
+        player_xp: 0,
+        player_xp_needed: 0,
+        player_rested_xp: 0,
+        player_is_resting: false,
+        progress_toon: None,
+        used_object: None,
+        destroyed_objects: Default::default(),
+        destroyed_spots: vec![],
+        stats_level: 0,
+        foe_levels: std::collections::HashMap::new(),
+        foe_toughness: std::collections::HashMap::new(),
+        player_weapons: None,
+        bar: viewer::DEMO_SLOTS
+            .iter()
+            .map(|n| play::rotation::ability(n))
+            .collect(),
+        bar_keys: Vec::new(),
+        hud_pointer: false,
+        hud_clicks: Vec::new(),
+        hud_cancel_effects: Vec::new(),
+        basic: play::rotation::ability(viewer::BASIC_ATTACK),
+        ground_aim: None,
+        ground_point: None,
+        ground_last_press: None,
+        interact: false,
+        creating: false,
+        flash_hud: false,
+        flash_prefs_open: false,
+        flash_window_open: false,
+        menu: viewer::options::Menu {
+            action_style: action,
+            subtitle,
+            gameplay,
+            hud_scale,
+            ..viewer::options::Menu::default()
+        },
+        attack_charge: play::attack::AttackCharge::default(),
+        action_bars: play::bar::ActionBars::default(),
+        action_bar_pool: Vec::new(),
+        action_fov_kick: play::camera::FovKick::default(),
+        action_camera_shake: 0.0,
+        action_camera_shake_phase: 0.0,
+        action_hitstop_secs: 0.0,
+        action_reticle_pulse: 0.0,
+        action_soft_aim_yaw: None,
+        action_weapon_drawn: false,
+        action_double_tap: viewer::DoubleTapDodge::default(),
+        action_ground_held: None,
+        action_telegraphs: Vec::new(),
+        action_suspicious_until: 0,
+    }
+}
+
 /// Snapshot of Flash HUD typing and character-select input-capture state,
 /// mirrored from `openhero` before `combat_input::read_input` runs.
 #[derive(Resource, Default, Clone, Copy)]

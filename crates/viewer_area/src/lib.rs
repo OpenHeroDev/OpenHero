@@ -14,6 +14,10 @@ use viewer_music::*;
 
 pub use openhero_state::*;
 
+pub mod config {
+    pub use openhero_state::new_game;
+}
+
 pub mod area_exits;
 pub mod area_prefetch;
 pub mod area_stream;

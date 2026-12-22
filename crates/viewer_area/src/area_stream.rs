@@ -5315,6 +5315,30 @@ pub fn sync_materials() -> bool {
 /// the area whether the player walks into it or not.
 /// Streams one spatial chunk tier into and out of the ECS around `eye`.
 /// Returns `true` if more chunks remain to be streamed on subsequent frames.
+/// Queued prop material upgrades, deferred reveals, and status log lines
+/// produced by [`stream_prop_chunks`] and [`occlude`], drained by
+/// [`drain_pending_prop_materials`] only when non-empty so steady-state
+/// `Stage::World` frames never acquire `ResMut<Assets<StandardMaterial>>`,
+/// `ResMut<Assets<Image>>`, or `ResMut<Game>`.
+#[derive(Resource, Default)]
+pub struct PendingPropMaterials {
+    pub chunk_materials: Vec<(Entity, String)>,
+    pub reveals: Vec<(Entity, String)>,
+    pub logs: Vec<(&'static str, String)>,
+}
+
+/// Run condition for [`drain_pending_prop_materials`].
+pub fn has_pending_prop_materials(
+    pending: Option<Res<PendingPropMaterials>>,
+    area: Option<Res<AreaMaterials>>,
+) -> bool {
+    let has_queued = pending.as_deref().is_some_and(|p| {
+        !p.chunk_materials.is_empty() || !p.reveals.is_empty() || !p.logs.is_empty()
+    });
+    let has_tasks = area.as_deref().is_some_and(|a| !a.decoding.is_empty());
+    has_queued || has_tasks
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn stream_prop_tier(
     tier: &mut PropChunkTier,
@@ -5323,9 +5347,7 @@ pub fn stream_prop_tier(
     grey: &Handle<StandardMaterial>,
     defer_materials: bool,
     commands: &mut Commands,
-    area: &mut Option<ResMut<AreaMaterials>>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
+    pending: Option<&mut PendingPropMaterials>,
 ) -> bool {
     let cell = tier.cell_size;
     let load_r2 = tier.load_radius * tier.load_radius;
@@ -5376,24 +5398,16 @@ pub fn stream_prop_tier(
     to_load.sort_by(|a, b| a.1.total_cmp(&b.1));
     let cap = if initial { to_load.len() } else { 4 };
     let more_pending = to_load.len() > cap;
+    let mut pending = pending;
     for (key, _) in to_load.into_iter().take(cap) {
         let Some(blueprints) = tier.chunks.get(&key) else {
             continue;
         };
         let mut entities = Vec::with_capacity(blueprints.len());
         for bp in blueprints {
-            let material = if defer_materials {
-                grey.clone()
-            } else if let (Some(name), Some(area)) = (&bp.material_name, area.as_deref_mut()) {
-                area.library
-                    .named(&area.install, name, materials, images)
-                    .unwrap_or_else(|| grey.clone())
-            } else {
-                grey.clone()
-            };
             let mut spawned = commands.spawn((
                 Mesh3d(bp.mesh.clone()),
-                MeshMaterial3d(material),
+                MeshMaterial3d(grey.clone()),
                 bp.transform,
                 Visibility::Hidden,
                 AreaProp {
@@ -5417,8 +5431,12 @@ pub fn stream_prop_tier(
             if bp.no_shadow_caster || tiny_clutter {
                 spawned.insert(bevy::light::NotShadowCaster);
             }
-            if defer_materials && let Some(name) = &bp.material_name {
-                spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
+            if let Some(name) = &bp.material_name {
+                if defer_materials {
+                    spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
+                } else if let Some(pending) = pending.as_deref_mut() {
+                    pending.chunk_materials.push((spawned.id(), name.clone()));
+                }
             }
             entities.push(spawned.id());
         }
@@ -5443,9 +5461,7 @@ pub fn stream_prop_chunks(
     mut commands: Commands,
     camera: Query<&Transform, With<MainCamera>>,
     mut chunks: Option<ResMut<PropChunks>>,
-    mut area: Option<ResMut<AreaMaterials>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    mut pending: Option<ResMut<PendingPropMaterials>>,
     mut last_draw_setting: Local<Option<f32>>,
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
@@ -5487,9 +5503,7 @@ pub fn stream_prop_chunks(
         &grey,
         defer_materials,
         &mut commands,
-        &mut area,
-        &mut materials,
-        &mut images,
+        pending.as_deref_mut(),
     );
     let more_large = stream_prop_tier(
         &mut chunks.large,
@@ -5498,9 +5512,7 @@ pub fn stream_prop_chunks(
         &grey,
         defer_materials,
         &mut commands,
-        &mut area,
-        &mut materials,
-        &mut images,
+        pending.as_deref_mut(),
     );
     if more_regular || more_large {
         chunks.last_eye = None;
@@ -5551,11 +5563,9 @@ fn test_support_rebuilds() -> usize {
 
 #[allow(clippy::too_many_arguments)]
 pub fn occlude(
-    mut commands: Commands,
-    mut game: ResMut<Game>,
+    game: Res<Game>,
     mut area: Option<ResMut<AreaMaterials>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    mut pending: Option<ResMut<PendingPropMaterials>>,
     camera: Query<(&Transform, &Projection), With<MainCamera>>,
     mut props: Query<(Entity, &AreaProp, &mut Visibility, Option<&Reveal>)>,
     added_props: Query<(), Added<AreaProp>>,
@@ -5784,8 +5794,6 @@ pub fn occlude(
 
     let AreaMaterials {
         install,
-        library,
-        reported,
         enabled,
         decode_budget,
         counts,
@@ -5795,47 +5803,14 @@ pub fn occlude(
         decoded: decoded_names,
         ..
     } = &mut **area;
-    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
-    let mut decoding = std::time::Duration::ZERO;
-    let mut decoded_maps = 0;
-    // Materials the workers have finished: their maps and prebuilt mip chains
-    // join the library inside `FRAME_DECODE_BUDGET`.
-    let mut finished_names: Vec<String> = Vec::new();
-    let mut task_budget_exhausted = false;
-    for (name, task) in decoding_tasks.iter_mut() {
-        let step_started = std::time::Instant::now();
-        if let Some(made) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
-            let before = library.textures_read();
-            library.absorb_with_images(vec![made.library], made.images);
-            decoded_maps += library.textures_read() - before;
-            finished_names.push(name.clone());
-            decoding += step_started.elapsed();
-            if decoding >= FRAME_DECODE_BUDGET {
-                task_budget_exhausted = true;
-                break;
-            }
-        }
-    }
-    let had_finished_tasks = !finished_names.is_empty();
-    for name in finished_names {
-        decoding_tasks.remove(&name);
-        decoded_names.insert(name);
-    }
     let remaining_after_budget = *decode_budget > 0 && to_reveal.len() > *decode_budget;
     if remaining_after_budget {
         to_reveal.select_nth_unstable_by(*decode_budget - 1, |a, b| a.2.total_cmp(&b.2));
         to_reveal.truncate(*decode_budget);
     }
-    *had_pending_reveals = remaining_after_budget
-        || task_budget_exhausted
-        || had_finished_tasks
-        || !decoding_tasks.is_empty();
-    let mut decoded = had_finished_tasks;
+    *had_pending_reveals = remaining_after_budget || !decoding_tasks.is_empty();
+    let sync = sync_materials();
     for idx in 0..to_reveal.len() {
-        if decoding >= FRAME_DECODE_BUDGET {
-            *had_pending_reveals = true;
-            break;
-        }
         let (entity, cache_idx, _) = to_reveal[idx];
         let Ok((_, _, _, Some(Reveal(name)))) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
@@ -5844,8 +5819,8 @@ pub fn occlude(
         let name = name.clone();
         // Not decoded yet: a worker decodes its maps and prebuilds mip chains,
         // and the prop stays as it is until then (`OPENHERO_SYNC_MATERIALS=1`
-        // decodes here, as before).
-        if !decoded_names.contains(&name) && !sync_materials() {
+        // decodes in `drain_pending_prop_materials`).
+        if !decoded_names.contains(&name) && !sync {
             if !decoding_tasks.contains_key(&name) && decoding_tasks.len() < 24 {
                 let (install, wanted) = (install.clone(), name.clone());
                 decoding_tasks.insert(
@@ -5858,67 +5833,151 @@ pub fn occlude(
             *had_pending_reveals = true;
             continue;
         }
-        let before = library.textures_read();
-        let look = std::time::Instant::now();
-        if let Some(material) = library.named(install, &name, &mut materials, &mut images) {
-            commands
-                .entity(entity)
-                .remove::<viewer::uber::PendingReveal>()
-                .remove::<MeshMaterial3d<viewer::uber::UberMaterial>>();
-            if library.is_vegetation(&material) {
-                commands
-                    .entity(entity)
-                    .insert(viewer::vegetation::VegetationMesh);
-            } else if library.is_glass(&material) {
-                commands.entity(entity).insert(viewer::glass::GlassMesh);
-            } else if library.is_ice(&material) {
-                commands.entity(entity).insert(viewer::ice::IceMesh);
-            } else if library.is_skydome(&material) {
-                commands.entity(entity).insert(viewer::skydome::SkydomeMesh);
-            } else if let Some(fade) = library.opacity_fade(&material) {
-                commands
-                    .entity(entity)
-                    .insert(viewer::opacity_fade::OpacityFadeMesh(fade));
-            }
-            commands.entity(entity).insert(MeshMaterial3d(material));
+        if let Some(pending) = pending.as_deref_mut() {
+            pending.reveals.push((entity, name));
+            cache.has_reveal[cache_idx] = false;
         }
-        commands.entity(entity).remove::<Reveal>();
-        cache.has_reveal[cache_idx] = false;
-        decoding += look.elapsed();
-        decoded_maps += library.textures_read() - before;
-        decoded = true;
-        if decoding >= FRAME_DECODE_BUDGET && idx + 1 < to_reveal.len() {
-            *had_pending_reveals = true;
-            break;
-        }
-    }
-    if decoded && library.textures_read() != *reported {
-        *reported = library.textures_read();
-        log_line(&mut game, "materials: ", library.report());
     }
     if *enabled {
-        // Everything the frame took but the decoding is the pass itself.
-        let pass = started.elapsed().saturating_sub(decoding);
+        let pass = started.elapsed();
         cost.sample(pass.as_secs_f32() * 1000.0);
-        if decoded_maps > 0 {
-            cost.decoded(decoded_maps, decoding.as_secs_f64() * 1000.0);
-        }
-        // The line is rewritten when the counts change, when a look decoded
-        // something, and twice a second besides, so the cost can be read while
-        // playing without a new string every frame.
         let now = (hidden, in_view, away);
-        if now != *counts
-            || decoded_maps > 0
-            || started.duration_since(*last_report).as_secs_f32() >= 0.5
-        {
+        if now != *counts || started.duration_since(*last_report).as_secs_f32() >= 0.5 {
             *counts = now;
             *last_report = started;
-            log_line(
-                &mut game,
-                "occlusion: ",
-                cost.line(hidden, in_view, away, occluder_count),
-            );
+            if let Some(pending) = pending.as_deref_mut() {
+                pending.logs.push((
+                    "occlusion: ",
+                    cost.line(hidden, in_view, away, occluder_count),
+                ));
+            }
         }
+    }
+}
+
+/// Applies queued prop materials, finishes background material/image decode
+/// tasks, and flushes occlusion/material status logs. Guarded by
+/// [`has_pending_prop_materials`] so steady-state frames never lock
+/// `ResMut<Assets<StandardMaterial>>`, `ResMut<Assets<Image>>`, or `ResMut<Game>`.
+pub fn drain_pending_prop_materials(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    mut area: Option<ResMut<AreaMaterials>>,
+    mut pending: ResMut<PendingPropMaterials>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let _slow = SlowSystem::new("drain_pending_prop_materials");
+    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+    let mut decoding = std::time::Duration::ZERO;
+    let mut decoded_maps = 0usize;
+    let mut decoded = false;
+
+    if let Some(area) = area.as_deref_mut() {
+        let AreaMaterials {
+            install,
+            library,
+            reported,
+            enabled,
+            cost,
+            decoding: decoding_tasks,
+            decoded: decoded_names,
+            ..
+        } = area;
+
+        // Apply non-deferred chunk prop materials queued by `stream_prop_chunks`.
+        for (entity, name) in pending.chunk_materials.drain(..) {
+            if let Some(mat) = library.named(install, &name, &mut materials, &mut images) {
+                commands.entity(entity).try_insert(MeshMaterial3d(mat));
+            }
+        }
+
+        // Poll finished background map decode workers within `FRAME_DECODE_BUDGET`.
+        let mut finished_names: Vec<String> = Vec::new();
+        for (name, task) in decoding_tasks.iter_mut() {
+            let step_started = std::time::Instant::now();
+            if let Some(made) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
+                let before = library.textures_read();
+                library.absorb_with_images(vec![made.library], made.images);
+                decoded_maps += library.textures_read() - before;
+                finished_names.push(name.clone());
+                decoding += step_started.elapsed();
+                if decoding >= FRAME_DECODE_BUDGET {
+                    break;
+                }
+            }
+        }
+        if !finished_names.is_empty() {
+            decoded = true;
+            for name in finished_names {
+                decoding_tasks.remove(&name);
+                decoded_names.insert(name);
+            }
+        }
+
+        // Apply queued reveals within `FRAME_DECODE_BUDGET`.
+        let mut applied = 0usize;
+        for (idx, (entity, name)) in pending.reveals.iter().enumerate() {
+            if decoding >= FRAME_DECODE_BUDGET {
+                break;
+            }
+            let before = library.textures_read();
+            let look = std::time::Instant::now();
+            if let Some(material) = library.named(install, name, &mut materials, &mut images) {
+                commands
+                    .entity(*entity)
+                    .remove::<viewer::uber::PendingReveal>()
+                    .remove::<MeshMaterial3d<viewer::uber::UberMaterial>>();
+                if library.is_vegetation(&material) {
+                    commands
+                        .entity(*entity)
+                        .try_insert(viewer::vegetation::VegetationMesh);
+                } else if library.is_glass(&material) {
+                    commands
+                        .entity(*entity)
+                        .try_insert(viewer::glass::GlassMesh);
+                } else if library.is_ice(&material) {
+                    commands.entity(*entity).try_insert(viewer::ice::IceMesh);
+                } else if library.is_skydome(&material) {
+                    commands
+                        .entity(*entity)
+                        .try_insert(viewer::skydome::SkydomeMesh);
+                } else if let Some(fade) = library.opacity_fade(&material) {
+                    commands
+                        .entity(*entity)
+                        .try_insert(viewer::opacity_fade::OpacityFadeMesh(fade));
+                }
+                commands
+                    .entity(*entity)
+                    .try_insert(MeshMaterial3d(material));
+            }
+            commands.entity(*entity).remove::<Reveal>();
+            decoding += look.elapsed();
+            decoded_maps += library.textures_read() - before;
+            decoded = true;
+            applied = idx + 1;
+            if decoding >= FRAME_DECODE_BUDGET && applied < pending.reveals.len() {
+                break;
+            }
+        }
+        if applied > 0 {
+            pending.reveals.drain(..applied);
+        }
+
+        if decoded && library.textures_read() != *reported {
+            *reported = library.textures_read();
+            log_line(&mut game, "materials: ", library.report());
+        }
+        if *enabled && decoded_maps > 0 {
+            cost.decoded(decoded_maps, decoding.as_secs_f64() * 1000.0);
+        }
+    } else {
+        pending.chunk_materials.clear();
+        pending.reveals.clear();
+    }
+
+    for (prefix, line) in pending.logs.drain(..) {
+        log_line(&mut game, prefix, line);
     }
 }
 
@@ -6842,9 +6901,16 @@ mod m4_tests {
             ))
             .id();
 
+        world.insert_resource(PendingPropMaterials::default());
         let mut sched = Schedule::default();
         sched.set_executor(SingleThreadedExecutor::new());
-        sched.add_systems(occlude);
+        sched.add_systems(
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
 
         // Frame 1: initial rebuild + reveals upgraded (Reveal removed from near props).
         let r0 = test_support_rebuilds();
@@ -7280,9 +7346,16 @@ mod m4_tests {
             );
         }
 
+        world.insert_resource(PendingPropMaterials::default());
         let mut sched = Schedule::default();
         sched.set_executor(SingleThreadedExecutor::new());
-        sched.add_systems(occlude);
+        sched.add_systems(
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
 
         // Warm once.
         sched.run(&mut world);
@@ -8166,9 +8239,16 @@ mod m4_tests {
             );
         }
 
+        world.insert_resource(PendingPropMaterials::default());
         let mut sched = Schedule::default();
         sched.set_executor(SingleThreadedExecutor::new());
-        sched.add_systems(occlude);
+        sched.add_systems(
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
 
         let r0 = test_support_rebuilds();
         sched.run(&mut world);
@@ -8333,9 +8413,16 @@ mod m4_tests {
             Transform::from_translation(Vec3::ZERO),
             Projection::Perspective(PerspectiveProjection::default()),
         ));
+        world.insert_resource(PendingPropMaterials::default());
         let mut sched = Schedule::default();
         sched.set_executor(SingleThreadedExecutor::new());
-        sched.add_systems(occlude);
+        sched.add_systems(
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
         // Prime last_view so subsequent runs are stationary.
         sched.run(&mut world);
         world.flush();

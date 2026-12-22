@@ -782,6 +782,7 @@ fn main() {
             .after(tick_loading_screen),
     )
     .init_resource::<uploads::StagedUploads>()
+    .init_resource::<area_stream::PendingPropMaterials>()
     .init_resource::<pop::SimPopCatalogCache>()
     .init_resource::<pop::SimPopArea>()
     .add_systems(
@@ -861,7 +862,11 @@ fn main() {
     .add_systems(Update, sync.in_set(Stage::World))
     .add_systems(
         Update,
-        (stream_prop_chunks, occlude)
+        (
+            stream_prop_chunks,
+            occlude,
+            drain_pending_prop_materials.run_if(has_pending_prop_materials),
+        )
             .chain()
             .after(sync)
             .in_set(Stage::World),
