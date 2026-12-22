@@ -1482,6 +1482,68 @@ fn enemy_cone_and_sphere_casts_emit_telegraphs_in_classic_mode() {
 }
 
 #[test]
+fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
+    let mut w = world();
+    w.unit_mut(ME).unwrap().position = [0, 0, 0];
+    w.unit_mut(FOE).unwrap().position = [1_200, 0, 0];
+    // Natural cover point 6 m east, facing east (0 deg) toward FOE.
+    w.cover_points.push(CoverPoint {
+        position: [600, 0, 0],
+        facing_deg: 0,
+        half_length_cm: 150,
+    });
+
+    w.toggle_cover(ME);
+    let me = w.unit(ME).unwrap();
+    assert!(me.in_cover);
+    assert_eq!(me.cover_point, Some(0));
+    assert_eq!(me.cover_facing_deg, Some(0));
+    assert!(me.leaping.is_some(), "rolling to natural cover starts a leap");
+
+    // Step until the roll finishes at the cover point.
+    for _ in 0..40 {
+        w.step(&[]);
+    }
+    let me = w.unit(ME).unwrap();
+    assert_eq!(me.position, [600, 0, 0]);
+    assert!(me.in_cover);
+
+    // FOE is east of ME (0 deg): inside the frontal +/-90 deg arc -> protected.
+    assert!(w.cover_protects_against(FOE, ME, false));
+    // `ignores_cover` bypasses natural cover.
+    assert!(!w.cover_protects_against(FOE, ME, true));
+
+    // Move FOE behind ME (west, 180 deg): outside the frontal arc -> not protected.
+    w.unit_mut(FOE).unwrap().position = [-200, 0, 0];
+    assert!(!w.cover_protects_against(FOE, ME, false));
+
+    // Exiting cover clears natural cover state.
+    w.toggle_cover(ME);
+    let me = w.unit(ME).unwrap();
+    assert!(!me.in_cover);
+    assert_eq!(me.cover_point, None);
+    assert_eq!(me.cover_facing_deg, None);
+}
+
+#[test]
+fn cover_conditions_gate_requires_cover_and_requires_not_in_cover() {
+    let mut w = world();
+    let mut snipe = AbilityDef::instant(ability("t.snipe"), 0, 3_000);
+    snipe.flags.requires_cover = true;
+    let mut roll = AbilityDef::instant(ability("t.roll"), 0, 0);
+    roll.flags.requires_not_in_cover = true;
+    w.abilities.push(snipe);
+    w.abilities.push(roll);
+
+    assert_eq!(w.check(ME, ability("t.snipe"), Some(FOE)), Err(Refusal::Locked));
+    assert_eq!(w.check(ME, ability("t.roll"), None), Ok(()));
+
+    w.toggle_cover(ME);
+    assert_eq!(w.check(ME, ability("t.snipe"), Some(FOE)), Ok(()));
+    assert_eq!(w.check(ME, ability("t.roll"), None), Err(Refusal::Locked));
+}
+
+#[test]
 fn channel_survives_small_settle_step_and_breaks_on_jump_releasing_gcd() {
     let mut w = world();
     let mut chan = AbilityDef::instant(ability("t.chan"), 1_000, 3_000);

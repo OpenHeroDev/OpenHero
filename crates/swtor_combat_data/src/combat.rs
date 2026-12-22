@@ -1141,6 +1141,33 @@ pub fn definition(
     }
     // The record's own rules, carried for the checks that honour them.
     let n = &a.numbers;
+    let (requires_cover, requires_not_in_cover) = a
+        .effect_records
+        .first()
+        .map(|(_, _, r)| {
+            let mut req_in = false;
+            let mut req_out = false;
+            for sub in &r.subs {
+                if !sub.actions.is_empty() || !sub.triggers.is_empty() {
+                    continue;
+                }
+                if sub.conditions.contains(&fmt_swtor::gom::effect::COND_ELSE) {
+                    continue;
+                }
+                for c in &sub.checks {
+                    if c.kind == fmt_swtor::gom::effect::COND_IS_IN_COVER && !c.negated {
+                        req_in = true;
+                    } else if (c.kind == fmt_swtor::gom::effect::COND_IS_NOT_IN_COVER
+                        && !c.negated)
+                        || (c.kind == fmt_swtor::gom::effect::COND_IS_IN_COVER && c.negated)
+                    {
+                        req_out = true;
+                    }
+                }
+            }
+            (req_in, req_out)
+        })
+        .unwrap_or((false, false));
     def.flags = sim::AbilityFlags {
         ignore_alacrity: n.ignore_alacrity,
         cast_while_moving: n.can_cast_while_moving,
@@ -1152,6 +1179,8 @@ pub fn definition(
         requires_line_of_sight: n.line_of_sight_checked,
         uses_pushback: n.uses_spell_pushback,
         ignores_cover: a.effect_records.iter().any(|(_, _, r)| r.ignores_cover),
+        requires_cover,
+        requires_not_in_cover,
     };
     // Every timer id but its own: the ones it shares with other abilities.
     def.shared_timers = n

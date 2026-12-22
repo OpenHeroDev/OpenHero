@@ -591,7 +591,34 @@ pub struct AbilityFlags {
     /// cover gets no cover defense against it and can be leapt to or
     /// pulled.
     pub ignores_cover: bool,
+    /// Requires the caster to be in cover (`COND_IS_IN_COVER`).
+    pub requires_cover: bool,
+    /// Requires the caster not to be in cover (`COND_IS_NOT_IN_COVER`).
+    pub requires_not_in_cover: bool,
 }
+
+/// A natural environment cover point placed in an area: its snap position
+/// in cm, the direction its cover edge faces in degrees (`0..360`, pointing
+/// toward the protected front), and the edge's half-length in cm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverPoint {
+    pub position: [i32; 3],
+    pub facing_deg: i32,
+    pub half_length_cm: i32,
+}
+
+/// Maximum search radius for rolling into a nearby natural cover point
+/// (15 m, `[inferred]`).
+pub const COVER_ROLL_RANGE_CM: i32 = 1_500;
+/// Minimum roll-to-cover travel time in ms (`[inferred]`).
+pub const COVER_ROLL_MIN_MS: Ms = 250;
+/// Maximum roll-to-cover travel time in ms (`[inferred]`).
+pub const COVER_ROLL_MAX_MS: Ms = 750;
+/// Roll-to-cover movement speed in cm/s (20 m/s, `[inferred]`).
+pub const COVER_ROLL_SPEED_CM_S: i64 = 2_000;
+/// Half-angle of natural cover's frontal protection arc in degrees
+/// (`+/-90 deg`, `[inferred]`).
+pub const COVER_ARC_HALF_DEG: i32 = 90;
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
 /// amount (`AmountMin` and `AmountMax`) and a share of the current threat
@@ -868,6 +895,12 @@ pub struct Unit {
     pub stealthed: bool,
     /// True while crouched in cover (+20% ranged defense, immune to leaps and pulls).
     pub in_cover: bool,
+    /// Index into `World::cover_points` when snapped to a natural cover node
+    /// (`None` for portable crouch cover or when out of cover).
+    pub cover_point: Option<usize>,
+    /// Protected frontal facing direction in degrees (`0..360`) when in
+    /// natural cover (`None` for omnidirectional portable cover).
+    pub cover_facing_deg: Option<i32>,
     /// True while the unit fights with two weapons (`IsDualWielding`).
     pub dual_wielding: bool,
     /// The melee weapon the unit can turn attacks aside with, which picks
@@ -1021,6 +1054,8 @@ impl Unit {
             facing_deg: 0,
             stealthed: false,
             in_cover: false,
+            cover_point: None,
+            cover_facing_deg: None,
             dual_wielding: false,
             blade: Blade::None,
             cast_origin: None,
@@ -1495,6 +1530,8 @@ pub struct World {
     stepped: usize,
     /// Strikes in flight (`AbilityDef::travel`).
     pub flights: Vec<Flight>,
+    /// Natural environment cover points in the current area.
+    pub cover_points: Vec<CoverPoint>,
     unit_index: std::collections::HashMap<EntityId, usize>,
     indexed_units_len: usize,
     indexed_units_ends: Option<(EntityId, EntityId)>,
@@ -1963,20 +2000,120 @@ impl World {
             .any(|u| u.alive() && me.opposes(u) && u.target == Some(who))
     }
 
-    /// Toggles cover state on `who` (crouching in portable or world cover).
+    /// Finds the closest natural cover point within `max_range_cm` of `pos`.
+    pub fn nearest_cover_point(
+        &self,
+        pos: [i32; 3],
+        max_range_cm: i32,
+    ) -> Option<(usize, CoverPoint)> {
+        let max_d2 = i64::from(max_range_cm.max(0)).pow(2);
+        self.cover_points
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &pt)| {
+                let d2 = dist2(pos, pt.position);
+                (d2 <= max_d2).then_some((d2, idx, pt))
+            })
+            .min_by_key(|&(d2, idx, _)| (d2, idx))
+            .map(|(_, idx, pt)| (idx, pt))
+    }
+
+    /// Whether `defender`'s cover protects against an attack from `attacker`.
+    /// Portable cover protects from all directions; natural cover protects
+    /// against attacks originating within `COVER_ARC_HALF_DEG` of its facing.
+    pub fn cover_protects_against(
+        &self,
+        attacker: EntityId,
+        defender: EntityId,
+        ignores_cover: bool,
+    ) -> bool {
+        if ignores_cover {
+            return false;
+        }
+        let Some(def_unit) = self.unit(defender) else {
+            return false;
+        };
+        if !def_unit.in_cover {
+            return false;
+        }
+        let Some(cover_deg) = def_unit.cover_facing_deg else {
+            return true;
+        };
+        let Some(atk_unit) = self.unit(attacker) else {
+            return true;
+        };
+        let dx = (atk_unit.position[0] - def_unit.position[0]) as f64;
+        let dy = (atk_unit.position[1] - def_unit.position[1]) as f64;
+        if dx * dx + dy * dy < 1.0 {
+            return true;
+        }
+        let incoming_deg = dy.atan2(dx).to_degrees().rem_euclid(360.0).round() as i32;
+        let diff = (incoming_deg - cover_deg.rem_euclid(360)).abs();
+        let angular_diff = diff.min(360 - diff);
+        angular_diff <= COVER_ARC_HALF_DEG
+    }
+
+    /// Toggles cover state on `who`. When entering cover, rolls to the nearest
+    /// natural [`CoverPoint`] within [`COVER_ROLL_RANGE_CM`] if one exists and
+    /// the unit is not rooted; otherwise crouches in portable cover in place.
     pub fn toggle_cover(&mut self, who: EntityId) {
-        let Some(u) = self.unit_mut(who) else { return };
-        if !u.alive() {
+        let now = self.now;
+        let Some((alive, was_in_cover, pos)) = self
+            .unit(who)
+            .map(|u| (u.alive(), u.in_cover, u.position))
+        else {
+            return;
+        };
+        if !alive {
             return;
         }
-        u.in_cover = !u.in_cover;
-        let in_cover = u.in_cover;
-        self.cover_changed(who, in_cover);
+        if was_in_cover {
+            if let Some(u) = self.unit_mut(who) {
+                u.in_cover = false;
+                u.cover_point = None;
+                u.cover_facing_deg = None;
+            }
+            self.cover_changed(who, false);
+            return;
+        }
+        let rooted = self.rooted(who);
+        let natural = (!rooted)
+            .then(|| self.nearest_cover_point(pos, COVER_ROLL_RANGE_CM))
+            .flatten();
+        if let Some(u) = self.unit_mut(who) {
+            u.in_cover = true;
+            if let Some((idx, pt)) = natural {
+                u.cover_point = Some(idx);
+                u.cover_facing_deg = Some(pt.facing_deg.rem_euclid(360));
+                u.facing_deg = pt.facing_deg.rem_euclid(360);
+                let dist = isqrt(dist2(pos, pt.position));
+                if dist > 0 {
+                    let ms = ((dist * 1_000 / COVER_ROLL_SPEED_CM_S) as Ms)
+                        .clamp(COVER_ROLL_MIN_MS, COVER_ROLL_MAX_MS);
+                    u.leaping = Some(Leap {
+                        from: pos,
+                        to: pt.position,
+                        start: now,
+                        end: now + ms,
+                    });
+                }
+            } else {
+                u.cover_point = None;
+                u.cover_facing_deg = None;
+            }
+        }
+        self.cover_changed(who, true);
     }
 
     /// Tells the world `who` entered or left cover: the event, and the
     /// unit's cover aura put on or taken off.
     fn cover_changed(&mut self, who: EntityId, in_cover: bool) {
+        if !in_cover
+            && let Some(u) = self.unit_mut(who)
+        {
+            u.cover_point = None;
+            u.cover_facing_deg = None;
+        }
         self.events.push(Event::CoverChanged { who, in_cover });
         if in_cover {
             if let Some(def) = self.unit(who).and_then(|u| u.cover_aura.clone()) {
@@ -2940,6 +3077,12 @@ impl World {
         }
         if def.flags.requires_grounded && u.airborne {
             return Err(Refusal::NotGrounded);
+        }
+        if def.flags.requires_cover && !u.in_cover {
+            return Err(Refusal::Locked);
+        }
+        if def.flags.requires_not_in_cover && u.in_cover {
+            return Err(Refusal::Locked);
         }
         if u.blocking {
             return Err(Refusal::Blocking);
@@ -4544,11 +4687,14 @@ impl World {
             + self.cond_stat(by, t, aura::Stat::Critical(def.attack));
         attacker.accuracy += self.meta(by, def.id, aura::MetaStat::Accuracy);
         attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
-        // The old flat cover bonus, for a unit without the game's cover
-        // aura (which carries its own defense when its talent grants it).
-        // An attack with `effIgnoresCover` gets none.
-        let target_in_cover = !def.flags.ignores_cover
-            && self.unit(t).is_some_and(|u| u.in_cover && u.cover_aura.is_none());
+        // Natural cover grants directional frontal ranged defense; portable
+        // cover grants omnidirectional ranged defense when the unit has no
+        // cover aura carrying its own talent defense. `effIgnoresCover`
+        // bypasses cover completely.
+        let target_in_cover = self.cover_protects_against(by, t, def.flags.ignores_cover)
+            && self
+                .unit(t)
+                .is_some_and(|u| u.cover_aura.is_none() || u.cover_facing_deg.is_some());
         let mut target = self.effective_stats(t, def.attack);
         let pen = self
             .meta(by, def.id, aura::MetaStat::ArmorPen)
