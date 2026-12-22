@@ -40,6 +40,15 @@ quick=(
 )
 
 if [ -f /run/.containerenv ] || [ -n "${CONTAINER_ID:-}" ]; then
-    CARGO_TARGET_DIR=target-box exec "${quick[@]}"
+    CARGO_TARGET_DIR=target-box "${quick[@]}"
+else
+    distrobox enter kjk-dev -- env CARGO_TARGET_DIR=target-box "${quick[@]}"
 fi
-exec distrobox enter kjk-dev -- env CARGO_TARGET_DIR=target-box "${quick[@]}"
+
+if [ -d target-box/release ]; then
+    size_kb=$(du -sk target-box/release | awk '{print $1}')
+    if [ "${size_kb:-0}" -gt 12582912 ]; then
+        size_gb=$((size_kb / 1048576))
+        echo "Note: target-box/release is ${size_gb} GB; run scripts/sweep-target-box.py to prune stale outputs."
+    fi
+fi
