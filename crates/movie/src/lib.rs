@@ -46,8 +46,8 @@ impl Coding {
 }
 
 /// A movie: JPEG frames at a steady rate, and an optional audio track.
-pub struct Movie {
-    bytes: Vec<u8>,
+pub struct Movie<B = Vec<u8>> {
+    bytes: B,
     pub width: u32,
     pub height: u32,
     /// Frames per second as a fraction (29.97 is 2997/100).
@@ -56,7 +56,7 @@ pub struct Movie {
     sound: Option<(Coding, Range<usize>)>,
 }
 
-impl Movie {
+impl Movie<Vec<u8>> {
     /// Encodes `frames` (JPEGs) and optional `sound` into a `Movie` byte stream.
     pub fn encode(
         (width, height): (u32, u32),
@@ -94,7 +94,26 @@ impl Movie {
         out
     }
 
-    pub fn decode(bytes: Vec<u8>) -> Result<Movie, String> {
+    pub fn decode(bytes: Vec<u8>) -> Result<Movie<Vec<u8>>, String> {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl Movie<memmap2::Mmap> {
+    /// Memory-maps an `OHMOVIE1` file on disk so frames and audio page in on demand.
+    pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // SAFETY: the movie file is read-only for the lifetime of playback.
+        let map = unsafe { memmap2::Mmap::map(&file) }
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::from_bytes(map)
+    }
+}
+
+impl<B: AsRef<[u8]>> Movie<B> {
+    /// Parses an `OHMOVIE1` movie from any contiguous byte backing.
+    pub fn from_bytes(backing: B) -> Result<Self, String> {
+        let bytes = backing.as_ref();
         let mut at = MAGIC.len();
         if bytes.get(..at) != Some(&MAGIC[..]) {
             return Err("not a movie".into());
@@ -129,7 +148,7 @@ impl Movie {
             rate,
             frames,
             sound: coding.map(|coding| (coding, sound_range)),
-            bytes,
+            bytes: backing,
         })
     }
 
@@ -139,7 +158,9 @@ impl Movie {
 
     /// Frame `n`'s JPEG bytes.
     pub fn frame(&self, n: usize) -> Option<&[u8]> {
-        self.frames.get(n).map(|range| &self.bytes[range.clone()])
+        self.frames
+            .get(n)
+            .map(|range| &self.bytes.as_ref()[range.clone()])
     }
 
     /// The frame index shown `seconds` in (clamped to the last frame).
@@ -156,7 +177,7 @@ impl Movie {
     pub fn sound(&self) -> Option<(Coding, &[u8])> {
         self.sound
             .as_ref()
-            .map(|(coding, range)| (*coding, &self.bytes[range.clone()]))
+            .map(|(coding, range)| (*coding, &self.bytes.as_ref()[range.clone()]))
     }
 }
 
@@ -424,6 +445,28 @@ mod tests {
         assert_eq!(movie.sound(), Some((Coding::Mp3, &b"audio"[..])));
         assert_eq!(movie.frame_at(0.0), 0);
         assert_eq!(movie.frame_at(10.0), 1);
+    }
+
+    #[test]
+    fn open_mmap_round_trip() {
+        let f0 = [0xff, 0xd8, 0xff, 0xd9];
+        let f1 = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xd9];
+        let bytes = Movie::encode(
+            (1280, 720),
+            (30, 1),
+            &[&f0, &f1],
+            Some((Coding::Flac, b"sound")),
+        );
+        let path = std::env::temp_dir().join(format!("movie_mmap_test_{}.ohmovie", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let movie = Movie::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((movie.width, movie.height), (1280, 720));
+        assert_eq!(movie.rate, (30, 1));
+        assert_eq!(movie.frames(), 2);
+        assert_eq!(movie.frame(0), Some(&f0[..]));
+        assert_eq!(movie.frame(1), Some(&f1[..]));
+        assert_eq!(movie.sound(), Some((Coding::Flac, &b"sound"[..])));
     }
 
     #[test]
