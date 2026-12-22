@@ -30,6 +30,14 @@ pub trait RenderBackend: Any {
     // Do not call this method directly - use `player.set_viewport_dimensions`,
     // which will ensure that the stage is properly updated as well.
     fn set_viewport_dimensions(&mut self, dimensions: ViewportDimensions);
+
+    /// Per-backend Scaleform additive-blend alpha preservation switch (FA-41).
+    /// When true, `BlendMode::Add` adds RGB light without overwriting destination alpha.
+    fn set_scaleform_add_keeps_alpha(&mut self, _keep_alpha: bool) {}
+
+    /// Optional scissor damage rect `[x, y, width, height]` in physical pixels for
+    /// partial redraws on `TextureTarget` backends (RP-02). `None` redraws the full frame.
+    fn set_damage_rect(&mut self, _rect: Option<[u32; 4]>) {}
     fn register_shape(
         &mut self,
         shape: DistilledShape,

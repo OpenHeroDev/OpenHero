@@ -83,6 +83,12 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     chunk_buffers: ChunkBuffers,
     active_frame: ActiveFrame,
     profiler: GpuProfiler,
+    /// Per-backend Scaleform additive-blend alpha preservation (FA-41).
+    scaleform_add_keeps_alpha: bool,
+    /// Optional per-frame scissor damage rect `[x, y, w, h]` in physical pixels (RP-02).
+    damage_rect: Option<[u32; 4]>,
+    /// Tracks redundant consecutive empty clears on the same target dimensions (RP-02).
+    last_empty_clear: Option<(Color, u32, u32)>,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -295,7 +301,19 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             chunk_buffers,
             active_frame,
             profiler,
+            scaleform_add_keeps_alpha: false,
+            damage_rect: None,
+            last_empty_clear: None,
         })
+    }
+
+    pub fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
+        self.scaleform_add_keeps_alpha = keep_alpha;
+        self.surface.set_add_keeps_alpha(keep_alpha);
+    }
+
+    pub fn scaleform_add_keeps_alpha(&self) -> bool {
+        self.scaleform_add_keeps_alpha
     }
 
     fn register_shape_internal(
@@ -467,6 +485,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             height,
             self.target.format(),
         );
+        self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
+        self.last_empty_clear = None;
 
         self.viewport_scale_factor = dimensions.scale_factor;
         self.texture_pool = TexturePool::new();
@@ -528,6 +548,17 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.surface.size().height,
             self.target.format(),
         );
+        self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
+        self.last_empty_clear = None;
+    }
+
+    fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
+        self.scaleform_add_keeps_alpha = keep_alpha;
+        self.surface.set_add_keeps_alpha(keep_alpha);
+    }
+
+    fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
+        self.damage_rect = rect;
     }
 
     fn viewport_dimensions(&self) -> ViewportDimensions {
@@ -566,6 +597,21 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         commands: CommandList,
         cache_entries: Vec<BitmapCacheEntry>,
     ) {
+        // RP-02: skip redundant consecutive empty-stage GPU clears on identical dimensions.
+        let frame_key = (clear, self.target.width(), self.target.height());
+        if commands.commands.is_empty()
+            && cache_entries.is_empty()
+            && self.damage_rect.is_none()
+            && self.last_empty_clear == Some(frame_key)
+        {
+            return;
+        }
+        self.last_empty_clear = if commands.commands.is_empty() && cache_entries.is_empty() {
+            Some(frame_key)
+        } else {
+            None
+        };
+
         let Some(frame_output) = self.target.get_next_texture() else {
             // Attempt to recreate the swap chain in this case.
             self.target.resize(
@@ -659,6 +705,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.active_frame.maybe_flush(&self.descriptors);
         }
 
+        self.surface.set_damage_rect(self.damage_rect.take());
         self.surface.draw_commands_and_copy_to(
             frame_output.view(),
             RenderTargetMode::FreshWithColor(wgpu::Color {

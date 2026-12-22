@@ -1335,7 +1335,7 @@ fn load_bitmap<'gc>(
     } else {
         None
     };
-    if let Some(image) = crate::external::host_image(&name_utf8) {
+    if let Some(image) = crate::external::host_image_with(activation.context, &name_utf8) {
         let pixels = image
             .rgba
             .chunks_exact(4)
@@ -1352,10 +1352,11 @@ fn load_bitmap<'gc>(
             pixels,
         );
         if let Some((base, _)) = rtt_info {
+            let owner = activation.target_clip();
             activation
                 .context
                 .external_interface
-                .register_rtt_bitmap(base, bitmap_data);
+                .register_rtt_bitmap(base, bitmap_data, owner);
         }
         return Ok(new_bitmap_data(
             this.get_local_stored(istr!("prototype"), activation),
@@ -1390,10 +1391,11 @@ fn load_bitmap<'gc>(
         let pixels = vec![crate::bitmap::bitmap_data::Color::rgba(0, 0, 0, 0); (w * h) as usize];
         let bitmap_data =
             BitmapData::new_with_pixels(activation.context.gc_context, w, h, true, pixels);
+        let owner = activation.target_clip();
         activation
             .context
             .external_interface
-            .register_rtt_bitmap(base, bitmap_data);
+            .register_rtt_bitmap(base, bitmap_data, owner);
         return Ok(new_bitmap_data(
             this.get_local_stored(istr!("prototype"), activation),
             bitmap_data,
@@ -1415,7 +1417,9 @@ fn load_bitmap<'gc>(
     let Some((_id, Character::Bitmap(bitmap))) = character else {
         return Ok(Value::Undefined);
     };
-    let bitmap = bitmap.compressed().decode().unwrap();
+    let Ok(bitmap) = bitmap.compressed().decode() else {
+        return Ok(Value::Undefined);
+    };
 
     let transparency = true;
     let bitmap_data = BitmapData::new_with_pixels(

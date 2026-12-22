@@ -826,13 +826,19 @@ impl<'gc> MovieClip<'gc> {
         if let Ok(url) = context.navigator.resolve_url(&asset_url)
             && url.scheme() == "file"
             && let Ok(path) = url.to_file_path()
-            && let Ok(body) = crate::backend::navigator::read_local_file(&path)
+            && let Ok(body) = crate::backend::navigator::read_local_file_with(context.navigator, &path)
             && matches!(ContentType::sniff(&body), ContentType::Swf)
             && let Ok(data) =
                 SwfMovieData::from_data(&body, url.to_string(), Some(url.to_string()), None)
         {
             tracing::info!("Importing local movie at once: {}", url);
             let movie = SwfMovie::new(context.gc(), data);
+            // FA-17: record the explicit ImportAssets dependency edge on this
+            // movie's library without sharing SwfMovie instances by URL.
+            context
+                .library
+                .library_for_movie_mut(self.movie())
+                .register_imported_movie(movie);
             let clip = MovieClip::new_import_assets(context, movie, self);
             clip.set_cur_preload_frame(0);
             context.library.library_for_movie_mut(clip.movie());

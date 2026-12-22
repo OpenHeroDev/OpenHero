@@ -19,7 +19,7 @@ pub fn handle<'gc>(
     let args = args.to_utf8_lossy();
 
     if command.eq_ignore_ascii_case("setVarAndCache")
-        && crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)
+        && activation.context.stage.scaleform_load_order()
     {
         crate::external::apply_set_var_and_cache(activation.context, &args);
     }

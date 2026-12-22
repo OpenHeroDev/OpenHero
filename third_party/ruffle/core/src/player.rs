@@ -308,6 +308,18 @@ impl<'gc> GcRootData<'gc> {
 
 type GcArena = gc_arena::Arena<Rootable![GcRoot<'_>]>;
 
+/// A visible top-level window container's bounding rectangle in stage pixels,
+/// returned in Z-order (front-to-back) by [`Player::visible_window_rects`] (FA-44).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowHitRect {
+    /// Display object instance name (if any).
+    pub name: String,
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum RunState {
     Playing,
@@ -340,6 +352,9 @@ pub struct Player {
 
     run_state: RunState,
     needs_render: bool,
+
+    /// Per-Player Scaleform compatibility switches (FA-41).
+    scaleform_config: crate::config::ScaleformConfig,
 
     renderer: Box<dyn RenderBackend>,
     audio: Box<dyn AudioBackend>,
@@ -635,6 +650,10 @@ impl Player {
                 StreamManager::tick(context, dt);
             });
         }
+        // FA-42: clear any unmatched FocusTracker::moved entries at the end of every tick.
+        self.mutate_with_update_context(|context| {
+            context.focus_tracker.clear_unmatched_moved(context);
+        });
         self.audio.tick();
     }
 
@@ -670,10 +689,102 @@ impl Player {
     }
 
     /// Returns whether the current mouse position hits any visible interactive
-    /// or non-empty display object on the stage.
+    /// display object or visible top-level window container on the stage (FA-44).
     pub fn mouse_hits_stage(&mut self) -> bool {
         self.mutate_with_update_context(|context| {
-            context.mouse_data.hovered.is_some() || run_mouse_pick(context, false).is_some()
+            if context.mouse_data.hovered.is_some() || run_mouse_pick(context, false).is_some() {
+                return true;
+            }
+            let mx = context.mouse_position.x.to_pixels();
+            let my = context.mouse_position.y.to_pixels();
+            let rects = collect_visible_window_rects(context);
+            rects
+                .iter()
+                .any(|r| mx >= r.x_min && mx <= r.x_max && my >= r.y_min && my <= r.y_max)
+        })
+    }
+
+    /// Returns visible top-level window container bounding rects in Z-order
+    /// (front-to-back, highest depth first) in stage pixel coordinates (FA-44).
+    pub fn visible_window_rects(&mut self) -> Vec<WindowHitRect> {
+        self.mutate_with_update_context(collect_visible_window_rects)
+    }
+
+    /// Invoke an `ExternalInterface.addCallback` handler registered by ActionScript
+    /// (AVM1 or AVM2), routing AVM1 arguments via `into_avm1_direct` (FA-05 / FA-02).
+    pub fn call_external_callback(
+        &mut self,
+        name: &str,
+        args: Vec<crate::external::Value>,
+    ) -> Option<crate::external::Value> {
+        self.mutate_with_update_context(|context| {
+            let cb = context.external_interface.get_callback(name)?;
+            Some(cb.call(context, name, args))
+        })
+    }
+
+    /// Set or clear the per-Player text translator hook (FA-14).
+    pub fn set_text_translator(&mut self, translator: Option<crate::external::TextTranslator>) {
+        self.mutate_with_update_context(|context| {
+            context.external_interface.set_text_translator(translator);
+        });
+    }
+
+    /// Set or clear the per-Player `img://` image provider hook (FA-14 / AS-03).
+    pub fn set_image_provider(&mut self, provider: Option<crate::external::ImageProvider>) {
+        self.mutate_with_update_context(|context| {
+            context.external_interface.set_image_provider(provider);
+        });
+    }
+
+    /// Return this player's Scaleform GFx compatibility configuration (FA-41).
+    pub fn scaleform_config(&self) -> &crate::config::ScaleformConfig {
+        &self.scaleform_config
+    }
+
+    /// Update this player's Scaleform GFx compatibility configuration (FA-41).
+    /// Also forwards `add_keeps_alpha` to the underlying `RenderBackend`.
+    pub fn set_scaleform_config(&mut self, config: crate::config::ScaleformConfig) {
+        let add_keeps_alpha = config.add_keeps_alpha;
+        self.scaleform_config = config.clone();
+        self.renderer.set_scaleform_add_keeps_alpha(add_keeps_alpha);
+        self.mutate_with_update_context(|context| {
+            context.stage.set_scaleform_config(config);
+        });
+    }
+
+    /// Return this player's last rendered frame multiply tint factor when
+    /// `ScaleformConfig::multiply_to_host` is enabled (FA-41).
+    pub fn scaleform_multiply_tint(&self) -> Option<[f32; 3]> {
+        self.enter_arena(|_, root, _| root.stage.scaleform_multiply_tint())
+    }
+
+    /// Set an optional physical-pixel scissor damage rect `[x, y, w, h]` for
+    /// the next `render()` call (RP-02). Pass `None` for a full-stage redraw.
+    pub fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
+        self.renderer.set_damage_rect(rect);
+    }
+
+    /// Enable or disable `cacheAsBitmap` on a DisplayObject addressed by an AVM1
+    /// dotted path (e.g. `_root.myStaticChrome`) (RP-02).
+    pub fn set_cache_as_bitmap_for_path(&mut self, path: &str, enabled: bool) -> bool {
+        self.mutate_with_update_context(|context| {
+            let Some(base_clip) = context.stage.root_clip() else {
+                return false;
+            };
+            let mut activation = crate::avm1::Activation::from_nothing(
+                context,
+                crate::avm1::ActivationIdentifier::root("[SetCacheAsBitmap]"),
+                base_clip,
+            );
+            let Some(obj) = crate::external::avm1_object_at_path(&mut activation, path) else {
+                return false;
+            };
+            let Some(dobj) = obj.as_display_object() else {
+                return false;
+            };
+            dobj.set_bitmap_cached_preference(enabled);
+            true
         })
     }
 
@@ -2586,6 +2697,25 @@ impl Player {
         });
     }
 
+    /// Register all pre-parsed device fonts from a shared [`SwfFontCache`] (AS-02).
+    /// Also configures `SWTOREuro` as the default sans/serif/typewriter font if present.
+    pub fn register_swf_font_cache(&mut self, cache: &crate::font::SwfFontCache) -> usize {
+        let count = self.mutate_with_update_context(|context| {
+            context
+                .library
+                .register_swf_font_cache(context.gc(), context.renderer, cache)
+        });
+        if cache.has_font("SWTOREuro") {
+            self.set_default_font(
+                DefaultFont::Sans,
+                vec!["SWTOREuro".to_string(), "Noto Sans".to_string()],
+            );
+            self.set_default_font(DefaultFont::Serif, vec!["SWTOREuro".to_string()]);
+            self.set_default_font(DefaultFont::Typewriter, vec!["SWTOREuro".to_string()]);
+        }
+        count
+    }
+
     pub fn fetch(
         &self,
         mut request: Request,
@@ -2682,6 +2812,9 @@ pub struct PlayerBuilder {
     frame_rate: Option<f64>,
     external_interface_provider: Option<Box<dyn ExternalInterfaceProvider>>,
     fs_command_provider: Box<dyn FsCommandProvider>,
+    text_translator: Option<crate::external::TextTranslator>,
+    image_provider: Option<crate::external::ImageProvider>,
+    scaleform_config: crate::config::ScaleformConfig,
     #[cfg(feature = "known_stubs")]
     stub_report_output: Option<std::path::PathBuf>,
     avm2_early_binding_enabled: bool,
@@ -2742,6 +2875,9 @@ impl PlayerBuilder {
             frame_rate: None,
             external_interface_provider: None,
             fs_command_provider: Box::new(NullFsCommandProvider),
+            text_translator: None,
+            image_provider: None,
+            scaleform_config: crate::config::ScaleformConfig::default(),
             #[cfg(feature = "known_stubs")]
             stub_report_output: None,
             avm2_early_binding_enabled: true,
@@ -2762,6 +2898,27 @@ impl PlayerBuilder {
     #[inline]
     pub fn with_audio(mut self, audio: impl 'static + AudioBackend) -> Self {
         self.audio = Some(Box::new(audio));
+        self
+    }
+
+    /// Attach a per-Player text translator hook (FA-14).
+    #[inline]
+    pub fn with_text_translator(mut self, translator: crate::external::TextTranslator) -> Self {
+        self.text_translator = Some(translator);
+        self
+    }
+
+    /// Attach a per-Player `img://` image provider hook (FA-14 / AS-03).
+    #[inline]
+    pub fn with_image_provider(mut self, provider: crate::external::ImageProvider) -> Self {
+        self.image_provider = Some(provider);
+        self
+    }
+
+    /// Configure per-Player Scaleform GFx compatibility switches (FA-41).
+    #[inline]
+    pub fn with_scaleform_config(mut self, config: crate::config::ScaleformConfig) -> Self {
+        self.scaleform_config = config;
         self
     }
 
@@ -3104,6 +3261,9 @@ impl PlayerBuilder {
         // Instantiate the player.
         let frame_rate = self.frame_rate.unwrap_or(12.0);
         let forced_frame_rate = self.frame_rate.is_some();
+        let initial_scaleform_config = self.scaleform_config.clone();
+        let initial_text_translator = self.text_translator;
+        let initial_image_provider = self.image_provider;
         let player = Arc::new_cyclic(|self_ref| {
             Mutex::new(Player {
                 // Backends
@@ -3156,6 +3316,7 @@ impl PlayerBuilder {
                     RunState::Suspended
                 },
                 needs_render: true,
+                scaleform_config: initial_scaleform_config.clone(),
                 self_reference: self_ref.clone(),
                 load_behavior: self.load_behavior,
                 spoofed_url: self.spoofed_url.clone(),
@@ -3182,6 +3343,13 @@ impl PlayerBuilder {
 
         // Finalize configuration and load the movie.
         let mut player_lock = player.lock().unwrap();
+        player_lock.set_scaleform_config(initial_scaleform_config);
+        if initial_text_translator.is_some() {
+            player_lock.set_text_translator(initial_text_translator);
+        }
+        if initial_image_provider.is_some() {
+            player_lock.set_image_provider(initial_image_provider);
+        }
 
         #[cfg(feature = "default_font")]
         if self.default_font {
@@ -3403,6 +3571,119 @@ pub enum TickMode {
 
     /// The frontend ticks at a constant rate, e.g. on every display refresh.
     ConstantRate,
+}
+
+fn is_window_container_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("window")
+        || lower.contains("panel")
+        || lower.contains("dialog")
+        || lower.contains("modal")
+        || lower.contains("tooltip")
+        || lower.contains("menubar")
+        || lower.contains("quickbar")
+        || lower.contains("minimap")
+        || lower.contains("chat")
+        || lower.contains("unitframe")
+        || lower.contains("preferences")
+        || lower.contains("gameoptions")
+        || lower.contains("worldmap")
+        || lower.contains("charactersheet")
+        || lower.contains("inventory")
+        || lower.contains("missionlog")
+        || lower.contains("abilities")
+}
+
+/// Collect visible top-level window container bounding rects in Z-order
+/// (front-to-back, highest depth first) in stage pixel coordinates (FA-44).
+fn collect_visible_window_rects<'gc>(context: &mut UpdateContext<'gc>) -> Vec<WindowHitRect> {
+    let (stage_w, stage_h) = context.stage.stage_size();
+    let stage_w = f64::from(stage_w.max(1));
+    let stage_h = f64::from(stage_h.max(1));
+    let Some(base_clip) = context.stage.root_clip() else {
+        return Vec::new();
+    };
+    let mut activation = crate::avm1::Activation::from_nothing(
+        context,
+        crate::avm1::ActivationIdentifier::root("[CollectWindowRects]"),
+        base_clip,
+    );
+    let custom_win_key = AvmString::new_utf8(activation.gc(), "__ohCustomWindow");
+
+    fn walk<'gc>(
+        dobj: DisplayObject<'gc>,
+        depth: usize,
+        stage_w: f64,
+        stage_h: f64,
+        activation: &mut crate::avm1::Activation<'_, 'gc>,
+        custom_win_key: AvmString<'gc>,
+        out: &mut Vec<WindowHitRect>,
+    ) {
+        if depth > 0 && (!dobj.visible() || dobj.alpha() <= 0.01) {
+            return;
+        }
+        let is_custom = depth > 0
+            && dobj.object1().is_some_and(|obj| {
+                matches!(
+                    obj.get_local_stored(custom_win_key, activation),
+                    Some(crate::avm1::Value::Bool(true))
+                )
+            });
+        let name_str = dobj.name().map(|n| n.to_utf8_lossy().into_owned());
+        let matches_name = depth >= 2
+            && name_str
+                .as_deref()
+                .is_some_and(is_window_container_name);
+
+        if is_custom || matches_name {
+            let b = dobj.world_bounds(crate::display_object::BoundsMode::Engine);
+            let x_min = b.x_min.to_pixels();
+            let y_min = b.y_min.to_pixels();
+            let x_max = b.x_max.to_pixels();
+            let y_max = b.y_max.to_pixels();
+            let w = x_max - x_min;
+            let h = y_max - y_min;
+            let covers_full_stage = w >= stage_w * 0.98 && h >= stage_h * 0.98;
+            if w > 4.0 && h > 4.0 && (is_custom || !covers_full_stage) {
+                out.push(WindowHitRect {
+                    name: name_str.unwrap_or_default(),
+                    x_min,
+                    y_min,
+                    x_max,
+                    y_max,
+                });
+                return;
+            }
+        }
+        if depth < 5
+            && let Some(container) = dobj.as_container()
+        {
+            for child in container.iter_render_list().rev() {
+                walk(
+                    child,
+                    depth + 1,
+                    stage_w,
+                    stage_h,
+                    activation,
+                    custom_win_key,
+                    out,
+                );
+            }
+        }
+    }
+
+    let mut rects = Vec::new();
+    let stage_obj: DisplayObject<'gc> = activation.context.stage.into();
+    walk(
+        stage_obj,
+        0,
+        stage_w,
+        stage_h,
+        &mut activation,
+        custom_win_key,
+        &mut rects,
+    );
+    rects
 }
 
 #[cfg(test)]

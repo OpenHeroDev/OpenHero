@@ -58,11 +58,15 @@ pub mod external;
 pub mod i18n;
 pub mod stub;
 
+pub use config::ScaleformConfig;
 pub use context_menu::ContextMenuItem;
 pub use events::PlayerEvent;
+pub use font::SwfFontCache;
 pub use indexmap;
 pub use loader::LoadBehavior;
-pub use player::{Player, PlayerBuilder, PlayerMode, PlayerRuntime, StaticCallstack, TickMode};
+pub use player::{
+    Player, PlayerBuilder, PlayerMode, PlayerRuntime, StaticCallstack, TickMode, WindowHitRect,
+};
 pub use ruffle_common::duration::FloatDuration;
 pub use ruffle_render::backend::ViewportDimensions;
 pub use swf;

@@ -533,6 +533,146 @@ impl<'gc> Font<'gc> {
     pub fn sweep_caches(&self) {
         self.0.glyphs.sweep_caches();
     }
+
+    pub(crate) fn from_cached_swf(
+        gc_context: &Mutation<'gc>,
+        renderer: &mut dyn RenderBackend,
+        cached: &CachedSwfFont,
+        font_type: FontType,
+    ) -> Font<'gc> {
+        let glyphs: Vec<Glyph> = cached
+            .glyphs
+            .iter()
+            .map(|(character, swf_glyph)| {
+                let code = swf_glyph.code;
+                let glyph = Glyph::from_swf(*character, swf_glyph.clone());
+                if code < 128 {
+                    glyph.glyph_render_data(renderer);
+                }
+                glyph
+            })
+            .collect();
+
+        Font(Gc::new(
+            gc_context,
+            FontData {
+                glyphs: if glyphs.is_empty() {
+                    GlyphSource::Empty
+                } else {
+                    GlyphSource::Memory {
+                        glyphs,
+                        code_point_to_glyph: cached.code_point_to_glyph.clone(),
+                        kerning_pairs: cached.kerning_pairs.clone(),
+                        metrics: cached.metrics,
+                    }
+                },
+                descriptor: cached.descriptor.clone(),
+                font_type,
+                has_layout: cached.has_layout,
+            },
+        ))
+    }
+}
+
+/// A single pre-parsed `DefineFont2`/`DefineFont3` tag stored inside [`SwfFontCache`] (AS-02).
+#[derive(Debug)]
+pub(crate) struct CachedSwfFont {
+    pub descriptor: FontDescriptor,
+    pub has_layout: bool,
+    pub metrics: FontMetrics,
+    pub glyphs: Vec<(char, swf::Glyph)>,
+    pub code_point_to_glyph: fnv::FnvHashMap<u16, usize>,
+    pub kerning_pairs: fnv::FnvHashMap<(u16, u16), Twips>,
+}
+
+/// Thread-safe, pre-parsed cache of `DefineFont2`/`DefineFont3` tags from a font
+/// library SWF (such as `swtor_fonts.gfx`). Share via `Arc<SwfFontCache>` across
+/// `Player` instances to avoid repeated decompression and SWF parsing (AS-02).
+#[derive(Debug)]
+pub struct SwfFontCache {
+    fonts: Vec<CachedSwfFont>,
+}
+
+impl SwfFontCache {
+    /// Decompress and parse all non-empty `DefineFont2`/`DefineFont3` tags from `swf_bytes`.
+    pub fn from_swf_bytes(swf_bytes: &[u8]) -> Result<Self, String> {
+        let buf = swf::decompress_swf(swf_bytes).map_err(|e| e.to_string())?;
+        let parsed = swf::parse_swf(&buf).map_err(|e| e.to_string())?;
+        let encoding = swf::SwfStr::encoding_for_version(parsed.header.version());
+        let mut fonts = Vec::new();
+        for tag in parsed.tags {
+            let swf::Tag::DefineFont2(font) = tag else {
+                continue;
+            };
+            if font.glyphs.is_empty() {
+                continue;
+            }
+            let descriptor = FontDescriptor::from_swf_tag(&font, encoding);
+            let (ascent, descent, leading) = if let Some(layout) = &font.layout {
+                (layout.ascent as i32, layout.descent as i32, layout.leading)
+            } else {
+                (0, 0, 0)
+            };
+            let mut code_point_to_glyph = fnv::FnvHashMap::default();
+            let glyphs: Vec<(char, swf::Glyph)> = font
+                .glyphs
+                .into_iter()
+                .enumerate()
+                .map(|(index, swf_glyph)| {
+                    let code = swf_glyph.code;
+                    let character =
+                        char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
+                    code_point_to_glyph.insert(code, index);
+                    (character, swf_glyph)
+                })
+                .collect();
+            let kerning_pairs: fnv::FnvHashMap<(u16, u16), Twips> =
+                if let Some(layout) = &font.layout {
+                    layout
+                        .kerning
+                        .iter()
+                        .map(|kerning| {
+                            ((kerning.left_code, kerning.right_code), kerning.adjustment)
+                        })
+                        .collect()
+                } else {
+                    fnv::FnvHashMap::default()
+                };
+            let scale = if font.version >= 3 { 20480.0 } else { 1024.0 };
+            fonts.push(CachedSwfFont {
+                descriptor,
+                has_layout: font.layout.is_some(),
+                metrics: FontMetrics {
+                    scale,
+                    ascent,
+                    descent,
+                    leading,
+                },
+                glyphs,
+                code_point_to_glyph,
+                kerning_pairs,
+            });
+        }
+        Ok(Self { fonts })
+    }
+
+    pub fn len(&self) -> usize {
+        self.fonts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+
+    pub fn has_font(&self, name: &str) -> bool {
+        self.fonts
+            .iter()
+            .any(|f| f.descriptor.name().eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn fonts(&self) -> &[CachedSwfFont] {
+        &self.fonts
+    }
 }
 
 impl<'gc> FontLike<'gc> for Font<'gc> {

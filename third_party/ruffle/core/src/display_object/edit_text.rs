@@ -309,7 +309,7 @@ impl<'gc> EditText<'gc> {
         let default_format = TextFormat::from_swf_tag(swf_tag.clone(), swf_movie, context);
         let encoding = swf_movie.encoding();
         let text = swf_tag.initial_text().unwrap_or_default().decode(encoding);
-        let text = crate::external::translate_text(&text)
+        let text = crate::external::translate_text_with(context, &text)
             .map(std::borrow::Cow::Owned)
             .unwrap_or(text);
 
@@ -495,7 +495,7 @@ impl<'gc> EditText<'gc> {
     }
 
     pub fn set_text(self, text: &WStr, context: &mut UpdateContext<'gc>) {
-        let translated = crate::external::translate_text(text);
+        let translated = crate::external::translate_text_with(context, text);
         let text = translated.as_deref().unwrap_or(text);
         let force_update = self.take_force_next_text_update();
 
@@ -533,7 +533,7 @@ impl<'gc> EditText<'gc> {
     }
 
     pub fn set_html_text(self, text: &WStr, context: &mut UpdateContext<'gc>) {
-        let translated = crate::external::translate_text(text);
+        let translated = crate::external::translate_text_with(context, text);
         let text = translated.as_deref().unwrap_or(text);
         let force_update = self.take_force_next_text_update();
 
@@ -583,6 +583,14 @@ impl<'gc> EditText<'gc> {
         let force_update = self.contains_flag(EditTextFlag::FORCE_NEXT_TEXT_UPDATE);
         self.set_flag(EditTextFlag::FORCE_NEXT_TEXT_UPDATE, false);
         force_update
+    }
+
+    pub(crate) fn stretched_fix_applied(self) -> bool {
+        self.contains_flag(EditTextFlag::STRETCHED_FIX_APPLIED)
+    }
+
+    pub(crate) fn set_stretched_fix_applied(self, applied: bool) {
+        self.set_flag(EditTextFlag::STRETCHED_FIX_APPLIED, applied);
     }
 
     pub fn text_format(self, from: usize, to: usize) -> TextFormat {
@@ -3368,6 +3376,7 @@ bitflags::bitflags! {
     struct EditTextFlag: u16 {
         const FIRING_VARIABLE_BINDING = 1 << 0;
         const HAS_BACKGROUND = 1 << 1;
+        const STRETCHED_FIX_APPLIED = 1 << 2;
         const CONDENSE_WHITE = 1 << 13;
         const ALWAYS_SHOW_SELECTION = 1 << 14;
         const FORCE_NEXT_TEXT_UPDATE = 1 << 15;

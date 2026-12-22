@@ -791,14 +791,19 @@ fn attach_movie<'gc>(
         return Ok(Value::Undefined);
     }
 
-    let mc_lib = activation
-        .context
-        .library
-        .library_for_movie(movie_clip.movie());
+    let mc_movie = movie_clip.movie();
+    let mc_lib = activation.context.library.library_for_movie(mc_movie);
     let new_clip = if let Some(l) = mc_lib
         && l.character_by_export_name(&export_name).is_some()
     {
         l.instantiate_by_export_name(&export_name, activation.gc())
+    } else if let Some(imported) = activation
+        .context
+        .library
+        .instantiate_by_export_name_in_imports(mc_movie, &export_name, activation.gc())
+    {
+        // FA-17: resolve through the requesting movie's explicit ImportAssets chain first.
+        Some(imported)
     } else if let Some(root_clip) = activation.context.stage.root_clip()
         && let Some(root_lib) = activation
             .context
@@ -807,6 +812,17 @@ fn attach_movie<'gc>(
         && root_lib.character_by_export_name(&export_name).is_some()
     {
         root_lib.instantiate_by_export_name(&export_name, activation.gc())
+    } else if let Some(root_clip) = activation.context.stage.root_clip()
+        && let Some(root_imported) = activation
+            .context
+            .library
+            .instantiate_by_export_name_in_imports(
+                root_clip.movie(),
+                &export_name,
+                activation.gc(),
+            )
+    {
+        Some(root_imported)
     } else if let Some(shared) = activation
         .context
         .library

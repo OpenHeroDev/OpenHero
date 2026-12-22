@@ -35,6 +35,8 @@ pub struct Surface {
     sample_count: u32,
     pipelines: Arc<Pipelines>,
     format: wgpu::TextureFormat,
+    add_keeps_alpha: bool,
+    damage_rect: Option<[u32; 4]>,
 }
 
 impl Surface {
@@ -63,7 +65,17 @@ impl Surface {
             sample_count,
             pipelines,
             format: frame_buffer_format,
+            add_keeps_alpha: false,
+            damage_rect: None,
         }
+    }
+
+    pub fn set_add_keeps_alpha(&mut self, keep: bool) {
+        self.add_keeps_alpha = keep;
+    }
+
+    pub fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
+        self.damage_rect = rect;
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -179,11 +191,24 @@ impl Surface {
                     );
                     render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
                     render_pass.set_bind_group(1, &chunk_buffers.bind_group, &[]);
+                    if let Some([x, y, w, h]) = self.damage_rect {
+                        let x = x.min(self.size.width);
+                        let y = y.min(self.size.height);
+                        let w = w.min(self.size.width.saturating_sub(x));
+                        let h = h.min(self.size.height.saturating_sub(y));
+                        if w > 0 && h > 0 {
+                            render_pass.set_scissor_rect(x, y, w, h);
+                        }
+                    }
+                    let add_keeps_alpha = self.add_keeps_alpha
+                        || crate::blend::SCALEFORM_ADD_KEEPS_ALPHA
+                            .load(std::sync::atomic::Ordering::Relaxed);
                     let mut renderer = CommandRenderer::new(
                         &self.pipelines,
                         chunk_buffers,
                         &mut mask_state,
                         needs_stencil,
+                        add_keeps_alpha,
                     );
 
                     for command in &chunk {
