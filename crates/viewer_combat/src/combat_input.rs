@@ -4688,7 +4688,18 @@ pub fn step(
         // reports it (inferred). A blocked hit counts as a plain hit.
         let cue = match *e {
             Event::Used { by, ability, .. } => {
-                let target = g.world.unit(by).and_then(|u| u.target);
+                let self_only = g.world.ability(ability).is_some_and(|def| {
+                    def.range == 0
+                        && matches!(
+                            def.target_rule,
+                            sim::TargetRule::SelfOrNone | sim::TargetRule::Friendly
+                        )
+                });
+                let target = if self_only {
+                    Some(by)
+                } else {
+                    g.world.unit(by).and_then(|u| u.target)
+                };
                 Some((by, target, ability, false, None))
             }
             Event::Hit {
@@ -4734,6 +4745,29 @@ pub fn step(
             Event::Resisted {
                 by, on, ability, ..
             } => Some((by, Some(on), ability, true, Some(3))),
+            Event::AuraApplied { who, by, aura, .. } => {
+                let from = g
+                    .world
+                    .auras_on(who)
+                    .find(|a| a.def.id == aura)
+                    .map(|a| a.def.from)
+                    .unwrap_or(aura);
+                let already_hit = g.world.events.iter().any(|ev| match *ev {
+                    Event::Hit { by: b, on, ability, .. }
+                    | Event::Healed { by: b, on, ability, .. }
+                    | Event::Blocked { by: b, on, ability, .. }
+                    | Event::Defended { by: b, on, ability, .. }
+                    | Event::Resisted { by: b, on, ability, .. } => {
+                        b == by && on == who && ability == from
+                    }
+                    _ => false,
+                });
+                if already_hit {
+                    None
+                } else {
+                    Some((by, Some(who), from, true, Some(1)))
+                }
+            }
             _ => None,
         };
         if let Some((caster, target, ability, on_hit, result)) = cue {
