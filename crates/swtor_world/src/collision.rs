@@ -1793,6 +1793,57 @@ pub fn from_model_skipping(
     out
 }
 
+/// [`from_model`] for a compact [`gr2::StaticModel`].
+pub fn from_static_model(model: &gr2::StaticModel) -> Vec<Triangle> {
+    from_static_model_skipping(model, &Default::default())
+}
+
+/// [`from_model_skipping`] for a compact [`gr2::StaticModel`].
+pub fn from_static_model_skipping(
+    model: &gr2::StaticModel,
+    passable: &std::collections::HashSet<String>,
+) -> Vec<Triangle> {
+    let mut out = Vec::new();
+    for mesh in &model.meshes {
+        if mesh.indices.is_empty() || mesh.vertices.is_empty() {
+            continue;
+        }
+        let skipped: Vec<Vec<u16>>;
+        let indices: Vec<&[u16]> = if passable.is_empty() {
+            vec![&mesh.indices]
+        } else {
+            skipped = mesh
+                .submeshes()
+                .into_iter()
+                .filter(|part| {
+                    !part
+                        .material
+                        .and_then(|at| model.materials.get(at as usize))
+                        .is_some_and(|name| passable.contains(name))
+                })
+                .map(|part| part.indices)
+                .collect();
+            skipped.iter().map(|v| v.as_slice()).collect()
+        };
+        let vertex = |i: u16| {
+            mesh.vertices
+                .get(i as usize)
+                .map(|v| V3::from_array(v.position) * GR2_TO_METRES)
+        };
+        for list in indices {
+            for face in list.as_chunks::<3>().0 {
+                let (Some(a), Some(b), Some(c)) =
+                    (vertex(face[0]), vertex(face[1]), vertex(face[2]))
+                else {
+                    continue;
+                };
+                out.push(Triangle::new(a, b, c));
+            }
+        }
+    }
+    out
+}
+
 /// The nearest point to `p` on the triangle `a b c`.
 fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let ab = b - a;

@@ -174,6 +174,24 @@ pub fn uv_sets(models: &[&gr2::Model]) -> UvSets {
     out
 }
 
+/// [`uv_sets`] for compact [`gr2::StaticModel`]s loaded via [`gr2::read_static`].
+pub fn uv_sets_static(models: &[&gr2::StaticModel]) -> UvSets {
+    let mut out = UvSets {
+        models: models.len(),
+        ..Default::default()
+    };
+    for model in models {
+        let second = model.meshes.iter().any(|mesh| {
+            mesh.vertices
+                .iter()
+                .enumerate()
+                .any(|(i, vertex)| mesh.uv1.get(i).copied().unwrap_or([0.0, 0.0]) != vertex.uv)
+        });
+        out.with_second += usize::from(second);
+    }
+    out
+}
+
 /// The inputs `materials` name that the reader does not use, with how many
 /// materials name each.
 pub fn unread_inputs(materials: &[&Material]) -> BTreeMap<String, usize> {
@@ -265,13 +283,17 @@ fn walk(files: &dyn Files, area_id: &str) -> Result<Walk, String> {
     })
 }
 
-/// Every model the area places, read whole: the single-area report needs
-/// each one's texture coordinates.
-fn models(files: &dyn Files, walk: &Walk, problems: &mut BTreeSet<String>) -> Vec<gr2::Model> {
+/// Every model the area places, read as a compact [`gr2::StaticModel`]: the
+/// single-area report needs each one's materials and texture coordinates.
+fn models(
+    files: &dyn Files,
+    walk: &Walk,
+    problems: &mut BTreeSet<String>,
+) -> Vec<gr2::StaticModel> {
     let mut out = Vec::new();
     for path in walk.models.values() {
         match files.read(&model_path(path)) {
-            Some(Ok(bytes)) => match gr2::read(&bytes) {
+            Some(Ok(bytes)) => match gr2::read_static(&bytes) {
                 Ok(model) => out.push(model),
                 Err(error) => {
                     problems.insert(format!("{path}: {error}"));
@@ -302,10 +324,10 @@ pub fn inventory(files: &dyn Files, area_id: &str) -> Result<Inventory, String> 
         .collect();
     let materials = materials_by_name(files, &mut cache, &names, &mut problems);
 
-    let placed: Vec<&gr2::Model> = unique.iter().collect();
+    let placed: Vec<&gr2::StaticModel> = unique.iter().collect();
     let borrowed: Vec<&Material> = materials.iter().map(|material| material.as_ref()).collect();
     Ok(Inventory {
-        uvs: uv_sets(&placed),
+        uvs: uv_sets_static(&placed),
         unread: unread_inputs(&borrowed),
         properties: properties(&walk.rooms.iter().map(Vec::as_slice).collect::<Vec<_>>()),
         area: walk.area,

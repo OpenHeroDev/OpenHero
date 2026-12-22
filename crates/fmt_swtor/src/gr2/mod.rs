@@ -105,7 +105,7 @@ pub struct Bounds {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Vertex {
+pub struct SkinnedVertex {
     pub position: [f32; 3],
     /// Up to three UV sets; unused ones are zero.
     pub uv: [[f32; 2]; 3],
@@ -119,6 +119,53 @@ pub struct Vertex {
     /// or zero where the vertex has none. A vegetation model's green byte
     /// says how far the vertex sways in the wind.
     pub colour: [u8; 4],
+}
+
+/// Full skinned vertex layout (88 bytes). Alias preserved so existing callers
+/// and character/rig code continue using `gr2::Vertex` without changes.
+pub type Vertex = SkinnedVertex;
+
+/// Compact vertex layout for unskinned static environment meshes (52 bytes
+/// vs. 88 bytes for [`SkinnedVertex`]): omits bone indices, blend weights,
+/// and secondary/tertiary UV sets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StaticVertex {
+    pub position: [f32; 3],
+    /// Primary UV set; zero where the vertex size has none.
+    pub uv: [f32; 2],
+    /// -1..1; zero where the vertex size has none.
+    pub normal: [f32; 3],
+    pub tangent: [f32; 4],
+    /// The vertex's four colour bytes, in the order the file stores them,
+    /// or zero where the vertex has none. A vegetation model's green byte
+    /// says how far the vertex sways in the wind.
+    pub colour: [u8; 4],
+}
+
+impl From<&SkinnedVertex> for StaticVertex {
+    fn from(v: &SkinnedVertex) -> Self {
+        Self {
+            position: v.position,
+            uv: v.uv[0],
+            normal: v.normal,
+            tangent: v.tangent,
+            colour: v.colour,
+        }
+    }
+}
+
+impl From<&StaticVertex> for SkinnedVertex {
+    fn from(v: &StaticVertex) -> Self {
+        Self {
+            position: v.position,
+            uv: [v.uv, [0.0; 2], [0.0; 2]],
+            normal: v.normal,
+            tangent: v.tangent,
+            bones: [0; 4],
+            weights: [0.0; 4],
+            colour: v.colour,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +189,32 @@ pub struct Mesh {
     pub bones: Vec<String>,
 }
 
+/// Compact unskinned mesh storing [`StaticVertex`] rows instead of full
+/// [`SkinnedVertex`] rows. Secondary and tertiary UV sets are stored only when
+/// present in the source mesh (zero heap overhead for single-UV static props).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticMesh {
+    pub name: String,
+    pub vertex_size: u16,
+    pub vertices: Vec<StaticVertex>,
+    pub uv1: Vec<[f32; 2]>,
+    pub uv2: Vec<[f32; 2]>,
+    /// Three to a triangle.
+    pub indices: Vec<u16>,
+    pub pieces: Vec<Piece>,
+}
+
+/// Compact unskinned model loaded with [`read_static`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticModel {
+    pub kind: Kind,
+    pub bounds: Bounds,
+    pub meshes: Vec<StaticMesh>,
+    /// Material names, as `.mat` files name them.
+    pub materials: Vec<String>,
+    pub attachments: Vec<Attachment>,
+}
+
 /// A mesh's faces that share one material, ready to be drawn on its own:
 /// SWTOR splits a model's parts by material, so a floor plate and its lit
 /// strip are two pieces of one mesh.
@@ -153,6 +226,43 @@ pub struct Submesh {
     pub indices: Vec<u16>,
 }
 
+fn build_submeshes(indices: &[u16], pieces: &[Piece]) -> Vec<Submesh> {
+    let faces = indices.len() / 3;
+    if faces == 0 {
+        return Vec::new();
+    }
+    let mut material: Vec<Option<u32>> = vec![None; faces];
+    // A model whose file binds no materials still draws its pieces as
+    // its groups, in order: an NPC's head (`head_nautolan_bfa_non_a01`)
+    // keeps its eyeballs in its second piece, which its index gives the
+    // eye material.
+    let unbound = pieces.len() > 1 && pieces.iter().all(|p| p.material.is_none());
+    for (at, piece) in pieces.iter().enumerate() {
+        let start = (piece.first_face as usize).min(faces);
+        let end = start.saturating_add(piece.faces as usize).min(faces);
+        let group = if unbound {
+            Some(at as u32)
+        } else {
+            piece.material
+        };
+        for slot in &mut material[start..end] {
+            *slot = group;
+        }
+    }
+    let mut out: Vec<Submesh> = Vec::new();
+    for (face, at) in material.into_iter().enumerate() {
+        let tri = &indices[face * 3..face * 3 + 3];
+        match out.last_mut() {
+            Some(last) if last.material == at => last.indices.extend_from_slice(tri),
+            _ => out.push(Submesh {
+                material: at,
+                indices: tri.to_vec(),
+            }),
+        }
+    }
+    out
+}
+
 impl Mesh {
     /// The mesh's faces grouped by the material their piece names, in face
     /// order: consecutive faces of one material become one [`Submesh`]. A
@@ -160,40 +270,94 @@ impl Mesh {
     /// short or overlapping still draw every face once, in order, so a bad
     /// file loses nothing and draws nothing twice.
     pub fn submeshes(&self) -> Vec<Submesh> {
-        let faces = self.indices.len() / 3;
-        if faces == 0 {
-            return Vec::new();
+        build_submeshes(&self.indices, &self.pieces)
+    }
+}
+
+impl StaticMesh {
+    /// The mesh's faces grouped by the material their piece names, matching
+    /// [`Mesh::submeshes`] identically.
+    pub fn submeshes(&self) -> Vec<Submesh> {
+        build_submeshes(&self.indices, &self.pieces)
+    }
+
+    /// Converts a full [`Mesh`] into a compact [`StaticMesh`], dropping bone
+    /// indices/weights and keeping `uv1`/`uv2` only when non-zero.
+    pub fn from_mesh(mesh: &Mesh) -> Self {
+        let has_uv1 = mesh.vertices.iter().any(|v| v.uv[1] != [0.0, 0.0]);
+        let has_uv2 = mesh.vertices.iter().any(|v| v.uv[2] != [0.0, 0.0]);
+        let vertices = mesh.vertices.iter().map(StaticVertex::from).collect();
+        let uv1 = if has_uv1 {
+            mesh.vertices.iter().map(|v| v.uv[1]).collect()
+        } else {
+            Vec::new()
+        };
+        let uv2 = if has_uv2 {
+            mesh.vertices.iter().map(|v| v.uv[2]).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            name: mesh.name.clone(),
+            vertex_size: mesh.vertex_size,
+            vertices,
+            uv1,
+            uv2,
+            indices: mesh.indices.clone(),
+            pieces: mesh.pieces.clone(),
         }
-        let mut material: Vec<Option<u32>> = vec![None; faces];
-        // A model whose file binds no materials still draws its pieces as
-        // its groups, in order: an NPC's head (`head_nautolan_bfa_non_a01`)
-        // keeps its eyeballs in its second piece, which its index gives the
-        // eye material.
-        let unbound = self.pieces.len() > 1 && self.pieces.iter().all(|p| p.material.is_none());
-        for (at, piece) in self.pieces.iter().enumerate() {
-            let start = (piece.first_face as usize).min(faces);
-            let end = start.saturating_add(piece.faces as usize).min(faces);
-            let group = if unbound {
-                Some(at as u32)
-            } else {
-                piece.material
-            };
-            for slot in &mut material[start..end] {
-                *slot = group;
-            }
+    }
+
+    /// Expands this [`StaticMesh`] back into a full unskinned [`Mesh`].
+    pub fn to_mesh(&self) -> Mesh {
+        let vertices = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let mut out = SkinnedVertex::from(v);
+                if let Some(&u1) = self.uv1.get(i) {
+                    out.uv[1] = u1;
+                }
+                if let Some(&u2) = self.uv2.get(i) {
+                    out.uv[2] = u2;
+                }
+                out
+            })
+            .collect();
+        Mesh {
+            name: self.name.clone(),
+            vertex_size: self.vertex_size,
+            vertices,
+            indices: self.indices.clone(),
+            pieces: self.pieces.clone(),
+            bones: Vec::new(),
         }
-        let mut out: Vec<Submesh> = Vec::new();
-        for (face, at) in material.into_iter().enumerate() {
-            let indices = &self.indices[face * 3..face * 3 + 3];
-            match out.last_mut() {
-                Some(last) if last.material == at => last.indices.extend_from_slice(indices),
-                _ => out.push(Submesh {
-                    material: at,
-                    indices: indices.to_vec(),
-                }),
-            }
+    }
+}
+
+impl StaticModel {
+    /// Converts a full [`Model`] into a compact [`StaticModel`].
+    pub fn from_model(model: &Model) -> Self {
+        Self {
+            kind: model.kind,
+            bounds: model.bounds,
+            meshes: model.meshes.iter().map(StaticMesh::from_mesh).collect(),
+            materials: model.materials.clone(),
+            attachments: model.attachments.clone(),
         }
-        out
+    }
+
+    /// Expands this [`StaticModel`] back into a full unskinned [`Model`].
+    pub fn to_model(&self) -> Model {
+        Model {
+            kind: self.kind,
+            bounds: self.bounds,
+            meshes: self.meshes.iter().map(StaticMesh::to_mesh).collect(),
+            materials: self.materials.clone(),
+            skeleton: Vec::new(),
+            attachments: self.attachments.clone(),
+        }
     }
 }
 
@@ -642,6 +806,48 @@ pub fn read(file: &[u8]) -> Result<Model, Error> {
     })
 }
 
+/// Reads a `.gr2` file directly into a compact [`StaticModel`] using
+/// [`StaticVertex`] rows, skipping skeleton/bone tables and avoiding the
+/// 88-byte [`SkinnedVertex`] allocation for static environment props.
+pub fn read_static(file: &[u8]) -> Result<StaticModel, Error> {
+    let r = R(file);
+    let header = header(&r)?;
+    let materials = materials(file)?;
+
+    let wide = header.wide;
+    let mut attachments = vec![];
+    if header.attach_at != 0 {
+        let step = if wide { 8 } else { 4 };
+        for i in 0..header.attachments {
+            let at = header.attach_at + i * (2 * step + 64);
+            let mut matrix = [0f32; 16];
+            for (k, v) in matrix.iter_mut().enumerate() {
+                *v = r.f32(at + 2 * step + k * 4)?;
+            }
+            attachments.push(Attachment {
+                name: r.string(r.offset(at, wide)?)?,
+                bone: r.string(r.offset(at + step, wide)?)?,
+                matrix,
+            });
+        }
+    }
+
+    let mut meshes = Vec::with_capacity(header.meshes);
+    if header.mesh_at != 0 {
+        let size = if wide { 0x40 } else { 40 };
+        for m in 0..header.meshes {
+            meshes.push(read_static_mesh(&r, header.mesh_at + m * size, wide)?);
+        }
+    }
+    Ok(StaticModel {
+        kind: header.kind,
+        bounds: header.bounds,
+        meshes,
+        materials,
+        attachments,
+    })
+}
+
 /// Where each part of a vertex sits, in bytes from the vertex's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct VertexLayout {
@@ -828,6 +1034,100 @@ fn read_mesh(r: &R, at: usize, wide: bool) -> Result<Mesh, Error> {
         indices,
         pieces,
         bones,
+    })
+}
+
+fn read_static_mesh(r: &R, at: usize, wide: bool) -> Result<StaticMesh, Error> {
+    let (counts_at, sizes_at, offsets_at, step) = if wide {
+        (0x0C, 0x18, 0x20, 8)
+    } else {
+        (8, 16, 24, 4)
+    };
+    let name = r.string(r.offset(at, wide)?)?;
+    let n_pieces = r.u16(at + counts_at)? as usize;
+    let mesh_flags = r.u16(at + counts_at + 4)?;
+    let vertex_size = r.u16(at + counts_at + if wide { 8 } else { 6 })?;
+    let n_vertices = r.u32(at + sizes_at)? as usize;
+    let n_indices = r.u32(at + sizes_at + 4)? as usize;
+    let vertices_at = r.offset(at + offsets_at, wide)?;
+    let pieces_at = r.offset(at + offsets_at + step, wide)?;
+    let indices_at = r.offset(at + offsets_at + 2 * step, wide)?;
+    let layout = if wide {
+        Some(VertexLayout::from_flags(mesh_flags)).filter(|l| l.size == vertex_size as usize)
+    } else {
+        VertexLayout::from_size(vertex_size)
+    };
+    let Some(layout) = layout else {
+        return Err(Error::VertexSize(vertex_size));
+    };
+    let cap = n_vertices.min(1 << 20);
+    let mut vertices = Vec::with_capacity(cap);
+    let mut uv1 = if layout.uv[1].is_some() {
+        Vec::with_capacity(cap)
+    } else {
+        Vec::new()
+    };
+    let mut uv2 = if layout.uv[2].is_some() {
+        Vec::with_capacity(cap)
+    } else {
+        Vec::new()
+    };
+    for i in 0..n_vertices {
+        let v = vertices_at + i * vertex_size as usize;
+        let mut out = StaticVertex {
+            position: [r.f32(v)?, r.f32(v + 4)?, r.f32(v + 8)?],
+            ..Default::default()
+        };
+        if let Some(n) = layout.normal {
+            let n = r.bytes(v + n, 4)?;
+            out.normal = [unorm_signed(n[0]), unorm_signed(n[1]), unorm_signed(n[2])];
+        }
+        if let Some(t) = layout.tangent {
+            let t = r.bytes(v + t, 4)?;
+            out.tangent = [
+                unorm_signed(t[0]),
+                unorm_signed(t[1]),
+                unorm_signed(t[2]),
+                unorm_signed(t[3]),
+            ];
+        }
+        if let Some(c) = layout.colour {
+            out.colour.copy_from_slice(r.bytes(v + c, 4)?);
+        }
+        if let Some(u) = layout.uv[0] {
+            out.uv = [r.f16(v + u)?, r.f16(v + u + 2)?];
+        }
+        if let Some(u) = layout.uv[1] {
+            uv1.push([r.f16(v + u)?, r.f16(v + u + 2)?]);
+        }
+        if let Some(u) = layout.uv[2] {
+            uv2.push([r.f16(v + u)?, r.f16(v + u + 2)?]);
+        }
+        vertices.push(out);
+    }
+    let mut indices = Vec::with_capacity(n_indices);
+    for i in 0..n_indices {
+        indices.push(r.u16(indices_at + i * 2)?);
+    }
+    let mut pieces = Vec::with_capacity(n_pieces);
+    for p in 0..n_pieces {
+        let at = pieces_at + p * 48;
+        let material = r.i32(at + 8)?;
+        pieces.push(Piece {
+            first_face: r.u32(at)?,
+            faces: r.u32(at + 4)?,
+            material: (material >= 0).then_some(material as u32),
+            bounds: r.bounds(at + 16)?,
+        });
+    }
+    Ok(StaticMesh {
+        name,
+        vertex_size,
+        vertices,
+        uv1,
+        uv2,
+        indices,
+        pieces,
     })
 }
 

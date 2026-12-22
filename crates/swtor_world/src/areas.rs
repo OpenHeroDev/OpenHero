@@ -383,6 +383,25 @@ pub fn read_model(install: &tor_vfs::Install, path: &str) -> Result<Arc<gr2::Mod
     }
 }
 
+/// Reads an unskinned `.gr2` model directly into a compact [`gr2::StaticModel`]
+/// using [`gr2::StaticVertex`] rows.
+pub fn read_static_model(
+    install: &tor_vfs::Install,
+    path: &str,
+) -> Result<Arc<gr2::StaticModel>, String> {
+    let file = format!(
+        "/resources/{}",
+        path.replace('\\', "/").trim_start_matches('/')
+    );
+    match install.read(&file) {
+        None => Err(format!("not in the install: {path}")),
+        Some(Err(error)) => Err(format!("{path}: {error}")),
+        Some(Ok(bytes)) => gr2::read_static(&bytes)
+            .map(Arc::new)
+            .map_err(|error| format!("{path}: could not be read ({error})")),
+    }
+}
+
 /// Whether a model is a HeroEngine doorway fade-portal (`.../fadeportal/...`)
 /// or an editor-only magenta occluder wall (`.../occluder/...`). Neither is
 /// drawn in game or blocks walking.

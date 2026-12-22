@@ -218,6 +218,139 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
     out
 }
 
+/// One Bevy mesh of a compact [`gr2::StaticMesh`]'s faces, in metres and wound
+/// for Bevy, compacted to only the vertices referenced by `indices`.
+fn bevy_submesh_static(
+    m: &gr2::StaticMesh,
+    indices: &[u16],
+    counter_clockwise: bool,
+    needs_tangents: bool,
+) -> Mesh {
+    let mut remap = vec![u32::MAX; m.vertices.len()];
+    let mut used_count = 0usize;
+    for &old_idx in indices {
+        if let Some(slot) = remap.get_mut(old_idx as usize)
+            && *slot == u32::MAX
+        {
+            *slot = 0;
+            used_count += 1;
+        }
+    }
+    let mut used_vertices: Vec<usize> = Vec::with_capacity(used_count);
+    for (old, slot) in remap.iter_mut().enumerate() {
+        if *slot != u32::MAX {
+            *slot = used_vertices.len() as u32;
+            used_vertices.push(old);
+        }
+    }
+    let mut remapped_indices: Vec<u16> = Vec::with_capacity(indices.len());
+    for &old in indices {
+        let old = old as usize;
+        if old < m.vertices.len() {
+            remapped_indices.push(remap[old] as u16);
+        }
+    }
+    if !counter_clockwise {
+        for t in remapped_indices.as_chunks_mut::<3>().0 {
+            t.swap(1, 2);
+        }
+    }
+    let positions: Vec<[f32; 3]> = used_vertices
+        .iter()
+        .map(|&i| m.vertices[i].position.map(|x| x * GR2_TO_METRES))
+        .collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    if used_vertices.iter().any(|&i| m.vertices[i].colour[1] != 0) {
+        let sway: Vec<f32> = used_vertices
+            .iter()
+            .map(|&i| f32::from(m.vertices[i].colour[1]) / 255.0)
+            .collect();
+        mesh.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, sway);
+    }
+    if m.vertex_size >= 24 {
+        let normals: Vec<[f32; 3]> = used_vertices
+            .iter()
+            .map(|&i| m.vertices[i].normal)
+            .collect();
+        let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.vertices[i].uv).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        if !m.uv1.is_empty()
+            && used_vertices
+                .iter()
+                .any(|&i| m.uv1[i] != m.vertices[i].uv && m.uv1[i] != [0.0, 0.0])
+        {
+            let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.uv1[i]).collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs);
+        }
+        if !m.uv2.is_empty()
+            && used_vertices
+                .iter()
+                .any(|&i| m.uv2[i] != m.vertices[i].uv && m.uv2[i] != [0.0, 0.0])
+        {
+            let uvs: Vec<[f32; 2]> = used_vertices.iter().map(|&i| m.uv2[i]).collect();
+            mesh.insert_attribute(crate::animated_uv::ATTRIBUTE_UV_2, uvs);
+        }
+    }
+    mesh.insert_indices(Indices::U16(remapped_indices));
+    if m.vertex_size < 24 {
+        mesh.duplicate_vertices();
+        mesh.compute_flat_normals();
+    } else if needs_tangents && used_vertices.iter().any(|&i| m.vertices[i].uv != [0.0, 0.0]) {
+        let _ = mesh.generate_tangents();
+    }
+    mesh
+}
+
+/// [`submeshes`] for a compact [`gr2::StaticModel`], producing identical Bevy
+/// GPU meshes without requiring full [`gr2::SkinnedVertex`] allocations.
+pub fn static_submeshes(model: &gr2::StaticModel) -> Vec<ModelMesh> {
+    let mut out = Vec::new();
+    let lods = swtor_world::models::lod_levels_static(model);
+    for (mi, m) in model.meshes.iter().enumerate() {
+        if !swtor_world::models::drawn_static(m) {
+            continue;
+        }
+        for (i, part) in m.submeshes().into_iter().enumerate() {
+            if part.indices.is_empty() {
+                continue;
+            }
+            let counter_clockwise = swtor_world::models::winds_static(m, &part.indices);
+            let bounds = swtor_world::models::part_bounds_static(m, &part.indices);
+            let mesh = bevy_submesh_static(
+                m,
+                &part.indices,
+                counter_clockwise,
+                part.material.is_some(),
+            );
+            out.push(ModelMesh {
+                name: if i == 0 {
+                    m.name.clone()
+                } else {
+                    format!("{}.{i}", m.name)
+                },
+                material: part
+                    .material
+                    .and_then(|at| model.materials.get(at as usize))
+                    .cloned(),
+                bounds,
+                mesh,
+                lod: lods[mi],
+            });
+        }
+    }
+    out
+}
+
+/// [`meshes`] for a compact [`gr2::StaticModel`].
+pub fn static_meshes(model: &gr2::StaticModel) -> Vec<(String, Mesh)> {
+    static_submeshes(model)
+        .into_iter()
+        .map(|part| (part.name, part.mesh))
+        .collect()
+}
+
 /// One Bevy mesh per material of a model, named, for callers that draw it
 /// with a stand-in material (the model stand, a resolved head).
 pub fn meshes(model: &gr2::Model) -> Vec<(String, Mesh)> {
@@ -2402,5 +2535,97 @@ mod tests {
             }
             assert!(gpu_parts[sub_idx].has_skin);
         }
+    }
+
+    #[test]
+    fn static_submeshes_match_full_submeshes_attributes_and_tangents() {
+        let mut model = gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: gr2::Bounds::default(),
+            meshes: vec![gr2::Mesh {
+                name: "prop_l0".into(),
+                vertex_size: 32,
+                vertices: vec![
+                    gr2::Vertex {
+                        position: [0.0, 0.0, 0.0],
+                        uv: [[0.0, 0.0], [0.25, 0.5], [0.75, 0.25]],
+                        normal: [0.0, 0.0, 1.0],
+                        tangent: [1.0, 0.0, 0.0, 1.0],
+                        colour: [0, 128, 0, 255],
+                        ..Default::default()
+                    },
+                    gr2::Vertex {
+                        position: [1.0, 0.0, 0.0],
+                        uv: [[1.0, 0.0], [0.5, 0.5], [0.75, 0.5]],
+                        normal: [0.0, 0.0, 1.0],
+                        tangent: [1.0, 0.0, 0.0, 1.0],
+                        colour: [0, 64, 0, 255],
+                        ..Default::default()
+                    },
+                    gr2::Vertex {
+                        position: [0.0, 1.0, 0.0],
+                        uv: [[0.0, 1.0], [0.25, 0.75], [0.5, 0.25]],
+                        normal: [0.0, 0.0, 1.0],
+                        tangent: [1.0, 0.0, 0.0, 1.0],
+                        colour: [0, 255, 0, 255],
+                        ..Default::default()
+                    },
+                ],
+                indices: vec![0, 1, 2],
+                pieces: vec![gr2::Piece {
+                    first_face: 0,
+                    faces: 1,
+                    material: Some(0),
+                    bounds: gr2::Bounds::default(),
+                }],
+                bones: vec![],
+            }],
+            materials: vec!["prop_mat".into()],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        let static_model = gr2::StaticModel::from_model(&model);
+        let full_parts = submeshes(&model);
+        let static_parts = static_submeshes(&static_model);
+        assert_eq!(static_parts.len(), full_parts.len());
+        assert_eq!(static_parts[0].name, full_parts[0].name);
+        assert_eq!(static_parts[0].material, full_parts[0].material);
+        assert_eq!(static_parts[0].bounds, full_parts[0].bounds);
+        assert_eq!(static_parts[0].lod, full_parts[0].lod);
+        for attr in [
+            Mesh::ATTRIBUTE_POSITION,
+            Mesh::ATTRIBUTE_NORMAL,
+            Mesh::ATTRIBUTE_TANGENT,
+            Mesh::ATTRIBUTE_UV_0,
+            Mesh::ATTRIBUTE_UV_1,
+            crate::animated_uv::ATTRIBUTE_UV_2,
+            crate::vegetation::ATTRIBUTE_SWAY,
+        ] {
+            assert_eq!(
+                static_parts[0].mesh.attribute(attr),
+                full_parts[0].mesh.attribute(attr),
+                "attribute {attr:?} mismatch"
+            );
+        }
+        assert_eq!(
+            static_parts[0].mesh.indices(),
+            full_parts[0].mesh.indices()
+        );
+        // Verify single-UV static props also match when UV1/UV2 are absent.
+        for v in &mut model.meshes[0].vertices {
+            v.uv[1] = [0.0, 0.0];
+            v.uv[2] = [0.0, 0.0];
+        }
+        let single_uv = gr2::StaticModel::from_model(&model);
+        assert!(single_uv.meshes[0].uv1.is_empty());
+        assert!(single_uv.meshes[0].uv2.is_empty());
+        let single_parts = static_submeshes(&single_uv);
+        assert!(single_parts[0].mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        assert!(
+            single_parts[0]
+                .mesh
+                .attribute(crate::animated_uv::ATTRIBUTE_UV_2)
+                .is_none()
+        );
     }
 }

@@ -36,6 +36,25 @@ pub fn winds(m: &gr2::Mesh, indices: &[u16]) -> bool {
     votes >= 0
 }
 
+/// [`winds`] for a compact [`gr2::StaticMesh`].
+pub fn winds_static(m: &gr2::StaticMesh, indices: &[u16]) -> bool {
+    let mut votes = 0i64;
+    for t in indices.as_chunks::<3>().0 {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.vertices[i as usize].position);
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let face = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let n = m.vertices[t[0] as usize].normal;
+        let dot = face[0] * n[0] + face[1] * n[1] + face[2] * n[2];
+        votes += dot.signum() as i64;
+    }
+    votes >= 0
+}
+
 /// The box a part of a mesh fills, in metres. A mesh split by material draws
 /// one part at a time, and what a part hides, or is hidden by, goes by its
 /// own box rather than the whole model's.
@@ -47,6 +66,11 @@ pub fn winds(m: &gr2::Mesh, indices: &[u16]) -> bool {
 /// from what is drawn. The viewer and `tor occlusion` both ask this, so
 /// they agree part for part.
 pub fn drawn(m: &gr2::Mesh) -> bool {
+    !m.vertices.is_empty() && m.vertex_size >= 24
+}
+
+/// [`drawn`] for a compact [`gr2::StaticMesh`].
+pub fn drawn_static(m: &gr2::StaticMesh) -> bool {
     !m.vertices.is_empty() && m.vertex_size >= 24
 }
 
@@ -80,7 +104,27 @@ pub fn lod_levels(model: &gr2::Model) -> Vec<Option<(u32, u32)>> {
         .collect()
 }
 
+/// [`lod_levels`] for a compact [`gr2::StaticModel`].
+pub fn lod_levels_static(model: &gr2::StaticModel) -> Vec<Option<(u32, u32)>> {
+    let levels: Vec<Option<u32>> = model.meshes.iter().map(|m| lod_level(&m.name)).collect();
+    let coarsest = levels.iter().flatten().copied().max().unwrap_or(0);
+    levels
+        .into_iter()
+        .map(|l| l.filter(|_| coarsest > 0).map(|l| (l, coarsest)))
+        .collect()
+}
+
 pub fn part_bounds(m: &gr2::Mesh, indices: &[u16]) -> Box3 {
+    Box3::of_points(
+        indices
+            .iter()
+            .map(|i| m.vertices[*i as usize].position.map(|x| x * GR2_TO_METRES)),
+    )
+    .unwrap_or(Box3::new([0.0; 3], [0.0; 3]))
+}
+
+/// [`part_bounds`] for a compact [`gr2::StaticMesh`].
+pub fn part_bounds_static(m: &gr2::StaticMesh, indices: &[u16]) -> Box3 {
     Box3::of_points(
         indices
             .iter()

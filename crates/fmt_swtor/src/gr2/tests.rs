@@ -607,3 +607,61 @@ fn version_5_rejects_flags_that_disagree_with_the_vertex_size() {
     f[meshes + 0x10..meshes + 0x12].copy_from_slice(&0x2fu16.to_le_bytes());
     assert_eq!(read(&f).unwrap_err(), Error::VertexSize(32));
 }
+
+#[test]
+fn static_vertex_is_roughly_half_the_size_of_skinned_vertex() {
+    let static_size = std::mem::size_of::<StaticVertex>();
+    let skinned_size = std::mem::size_of::<Vertex>();
+    assert_eq!(static_size, 52);
+    assert_eq!(skinned_size, 88);
+    assert!(
+        static_size * 10 <= skinned_size * 6,
+        "expected StaticVertex ({static_size}) to be <= 60% of Vertex ({skinned_size})"
+    );
+}
+
+#[test]
+fn read_static_matches_read_geometry_normals_tangents_and_uvs() {
+    let bytes = version_5_file();
+    let full = read(&bytes).unwrap();
+    let compact = read_static(&bytes).unwrap();
+    assert_eq!(compact.kind, full.kind);
+    assert_eq!(compact.bounds, full.bounds);
+    assert_eq!(compact.materials, full.materials);
+    assert_eq!(compact.attachments, full.attachments);
+    assert_eq!(compact.meshes.len(), full.meshes.len());
+
+    // First mesh has only UV0, so uv1/uv2 stay empty (zero heap allocation).
+    assert!(compact.meshes[0].uv1.is_empty());
+    assert!(compact.meshes[0].uv2.is_empty());
+    // Second mesh ("plain") carries all three UV sets.
+    assert_eq!(compact.meshes[1].uv1.len(), full.meshes[1].vertices.len());
+    assert_eq!(compact.meshes[1].uv2.len(), full.meshes[1].vertices.len());
+
+    for (sm, fm) in compact.meshes.iter().zip(&full.meshes) {
+        assert_eq!(sm.name, fm.name);
+        assert_eq!(sm.vertex_size, fm.vertex_size);
+        assert_eq!(sm.indices, fm.indices);
+        assert_eq!(sm.pieces, fm.pieces);
+        assert_eq!(sm.submeshes(), fm.submeshes());
+        assert_eq!(sm.vertices.len(), fm.vertices.len());
+        for (i, (sv, fv)) in sm.vertices.iter().zip(&fm.vertices).enumerate() {
+            assert_eq!(sv.position, fv.position);
+            assert_eq!(sv.normal, fv.normal);
+            assert_eq!(sv.tangent, fv.tangent);
+            assert_eq!(sv.uv, fv.uv[0]);
+            assert_eq!(sv.colour, fv.colour);
+            if !sm.uv1.is_empty() {
+                assert_eq!(sm.uv1[i], fv.uv[1]);
+            }
+            if !sm.uv2.is_empty() {
+                assert_eq!(sm.uv2[i], fv.uv[2]);
+            }
+        }
+    }
+
+    // Round-trip conversion for the unskinned "plain" mesh is exact.
+    let round_tripped = compact.meshes[1].to_mesh();
+    assert_eq!(round_tripped, full.meshes[1]);
+    assert_eq!(StaticMesh::from_mesh(&full.meshes[1]), compact.meshes[1]);
+}
