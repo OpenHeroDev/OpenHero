@@ -152,6 +152,10 @@ pub struct AuraDef {
     pub stealth: bool,
     /// It came with cover, so leaving cover takes it off.
     pub cover: bool,
+    /// Its movement speed bonus only applies while the wearer is out of
+    /// combat (e.g. `abl.player.sprint` suspends in combat and resumes out
+    /// of combat).
+    pub out_of_combat_only: bool,
     /// The wearer moves at this percentage of its speed.
     pub slow: Option<u32>,
     pub tick: Option<AuraTick>,
@@ -745,6 +749,7 @@ impl AuraDef {
             lockout_tags: vec![],
             stealth: false,
             cover: false,
+            out_of_combat_only: false,
             slow: None,
             tick: None,
             heal_on_apply: 0,
@@ -784,6 +789,18 @@ impl AuraDef {
     pub fn permanent(&self) -> bool {
         self.duration >= PERMANENT
     }
+}
+
+/// Builds the toggleable out-of-combat Sprint aura (`abl.player.sprint`) at
+/// `speed_pct` percent of base run speed (135 = +35% base Sprint; talents
+/// grant 150, 165, or 180).
+pub fn sprint_aura(speed_pct: u32) -> AuraDef {
+    let mut def = AuraDef::new(play::rotation::ability("abl.player.sprint"), PERMANENT);
+    def.positive = true;
+    def.speed = Some(speed_pct.max(100));
+    def.out_of_combat_only = true;
+    def.ignore_alacrity = true;
+    def
 }
 
 /// An aura an ability leaves when it lands: on its user or on its target.
@@ -1894,15 +1911,19 @@ impl World {
         let mut base = u.speed;
         // The fastest speed buff, plus the points of every additive one
         // ([inferred]: the 311 non-additive speed changes in the install do
-        // not stack with each other), then the strongest slow.
+        // not stack with each other), then the strongest slow. Out-of-combat
+        // speed auras (Sprint) suspend while in combat and resume out of it.
+        let in_combat = self.in_combat(who);
         let fastest = self
             .auras_on(who)
+            .filter(|a| !a.def.out_of_combat_only || !in_combat)
             .filter_map(|a| a.def.speed)
             .max()
             .filter(|p| *p > 100)
             .unwrap_or(100);
         let added: u32 = self
             .auras_on(who)
+            .filter(|a| !a.def.out_of_combat_only || !in_combat)
             .map(|a| a.def.speed_add * a.stacks.max(1))
             .sum();
         let p = fastest + added;

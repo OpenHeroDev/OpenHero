@@ -4106,20 +4106,29 @@ pub fn step(
         }
     }
     let jumping = intents.iter().any(|(_, i)| matches!(i, Intent::Jump));
-    // SWTOR Sprint adds +35% speed out of combat and suspends back to base run
-    // speed while any living hostile enemy has the player engaged.
-    let in_combat = g.world.in_combat(PLAYER);
+    // SWTOR Sprint is a toggleable out-of-combat aura (+35% base speed) that
+    // suspends automatically in combat via `World::speed_of`.
+    let sprint_pct = (tuned_combat.sprint_share * 100.0).round().max(100.0) as u32;
+    let sprint_id = play::rotation::ability("abl.player.sprint");
+    let want_sprint = g.sprinting && !g.walking;
+    let has_sprint = g
+        .world
+        .auras_on(PLAYER)
+        .any(|a| a.def.id == sprint_id && a.def.speed == Some(sprint_pct));
+    if want_sprint && !has_sprint {
+        g.world
+            .apply_aura(PLAYER, PLAYER, &sim::aura::sprint_aura(sprint_pct));
+    } else if !want_sprint && g.world.auras_on(PLAYER).any(|a| a.def.id == sprint_id) {
+        g.world.remove_aura(PLAYER, sprint_id);
+    }
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;
         me.god_mode = g.menu.gameplay.god_mode;
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        let sprint = tuned_combat.sprint_share;
         me.speed = if g.walking {
             sim::WALK_SPEED
-        } else if g.sprinting && !in_combat {
-            (sim::BASE_RUN_SPEED as f32 * sprint).round() as i32
         } else {
             sim::BASE_RUN_SPEED
         };

@@ -1980,6 +1980,28 @@ impl World {
             self.react(who, aura::On::ExitCombat, reaction::Ctx::default());
         }
         for &who in &entered {
+            // Entering combat cancels any active out-of-combat class rest channel.
+            let resting = self
+                .unit(who)
+                .and_then(|u| u.caster.activating)
+                .and_then(|c| self.abilities.get(c.ability as usize))
+                .is_some_and(|d| d.regen > 0);
+            if resting {
+                let broken = self.unit_mut(who).and_then(|u| {
+                    let ev = u.caster.break_off(now, combat::Break::Held);
+                    u.cast_origin = None;
+                    u.cast_ground = None;
+                    u.cast_pushed_ms = 0;
+                    ev
+                });
+                if let Some(CastEvent::Broken { ability, .. }) = broken {
+                    let id = self.abilities[ability as usize].id;
+                    self.events.push(Event::CastBroken {
+                        by: who,
+                        ability: id,
+                    });
+                }
+            }
             self.react(who, aura::On::EnterCombat, reaction::Ctx::default());
         }
         engaged.clear();

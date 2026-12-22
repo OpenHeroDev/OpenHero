@@ -2273,6 +2273,48 @@ pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
     Some(def)
 }
 
+/// Builds the toggleable out-of-combat Sprint aura (`abl.player.sprint/30/3`)
+/// by evaluating its `COND_ELSE` / `IfElseBlock` talent branches (base +35%,
+/// or +50%/+65%/+80% with speed talents) against `a.known_abilities`.
+pub fn sprint_aura(a: &Ability) -> Option<AuraDef> {
+    let (_, name, r) = a.effect_records.iter().find(|(_, _, r)| {
+        r.actions()
+            .any(|(_, x)| x.kind == known::ACTION_MOVEMENT_SPEED)
+    })?;
+    let mut speed_pct: Option<u32> = None;
+    for (s, gate) in r
+        .subs
+        .iter()
+        .zip(gates_with(&r.subs, &a.known_abilities, Some(a)))
+    {
+        if gate == Gate::Never {
+            continue;
+        }
+        for x in &s.actions {
+            if x.kind != known::ACTION_MOVEMENT_SPEED {
+                continue;
+            }
+            if let Some(v) = x.float(known::PARAM_AMOUNT) {
+                let p = if v > 10.0 {
+                    v.round() as u32
+                } else {
+                    (v * 100.0).round() as u32
+                };
+                if p > 100 {
+                    speed_pct = Some(speed_pct.map_or(p, |cur| cur.max(p)));
+                }
+            }
+        }
+    }
+    let mut def = AuraDef::new(play::rotation::ability(name), sim::aura::PERMANENT);
+    def.from = a.id;
+    def.positive = true;
+    def.speed = Some(speed_pct.unwrap_or(135));
+    def.out_of_combat_only = true;
+    def.ignore_alacrity = true;
+    Some(def)
+}
+
 /// The tag every class interrupt's lockout record carries (Distraction,
 /// Quell, Force Kick, Mind Snap, Disruption in the install): an aura that
 /// grants immunity to it stops those interrupts (Unshakable, Force Barrier).
@@ -3682,6 +3724,57 @@ mod tests {
         assert_eq!(runtime_check(&not_enemy), Some(Check::Enemy(false)));
         assert_eq!(runtime_check(&friend), Some(Check::Enemy(false)));
         assert_eq!(runtime_check(&not_friend), Some(Check::Enemy(true)));
+    }
+
+    #[test]
+    fn sprint_aura_evaluates_if_else_talent_branches() {
+        let mut a = bare("abl.player.sprint");
+        let talent_id: u64 = 99_001;
+        let rec = EffectRecord {
+            subs: vec![
+                // If HasAbility(talent_id) -> 165% speed
+                SubEffect {
+                    conditions: vec![effect::COND_HAS_ABILITY],
+                    checks: vec![effect::Condition {
+                        kind: effect::COND_HAS_ABILITY,
+                        ability: Some(talent_id),
+                        ..Default::default()
+                    }],
+                    actions: vec![action(
+                        known::ACTION_MOVEMENT_SPEED,
+                        vec![],
+                        vec![(known::PARAM_AMOUNT, 1.65)],
+                    )],
+                    ..Default::default()
+                },
+                // Else -> 135% base Sprint speed
+                SubEffect {
+                    conditions: vec![effect::COND_ELSE],
+                    checks: vec![effect::Condition {
+                        kind: effect::COND_ELSE,
+                        ..Default::default()
+                    }],
+                    actions: vec![action(
+                        known::ACTION_MOVEMENT_SPEED,
+                        vec![],
+                        vec![(known::PARAM_AMOUNT, 1.35)],
+                    )],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        a.effect_records = vec![(3, "abl.player.sprint/30/3".into(), rec)];
+
+        let base = sprint_aura(&a).expect("base sprint aura");
+        assert_eq!(base.speed, Some(135));
+        assert!(base.out_of_combat_only);
+        assert!(base.ignore_alacrity);
+
+        std::sync::Arc::make_mut(&mut a.known_abilities).insert(talent_id);
+        let upgraded = sprint_aura(&a).expect("upgraded sprint aura");
+        assert_eq!(upgraded.speed, Some(165));
+        assert!(upgraded.out_of_combat_only);
     }
 
 }

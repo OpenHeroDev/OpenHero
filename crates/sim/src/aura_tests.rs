@@ -364,6 +364,46 @@ fn armour_modifier_aura_scales_rating_before_reduction() {
 }
 
 #[test]
+fn sprint_aura_boosts_speed_out_of_combat_suspends_in_combat_and_cancels_rest() {
+    let mut rest = AbilityDef::instant(ability("t.rest"), 0, 0);
+    rest.regen = 80;
+    rest.activation = Some(swtor_prep::combat::Activation::Channel {
+        ms: 6_000,
+        interval: 1_000,
+        ticks: 6,
+        at_once: false,
+    });
+    let mut w = world(vec![rest]);
+    w.unit_mut(FOE).unwrap().target = None;
+    w.unit_mut(ME).unwrap().hp = 50_000;
+    w.unit_mut(ME).unwrap().speed = crate::BASE_RUN_SPEED;
+    w.apply_aura(ME, ME, &crate::aura::sprint_aura(135));
+
+    // Out of combat: Sprint grants +35% speed, and class rest channel starts.
+    assert_eq!(w.speed_of(ME), crate::BASE_RUN_SPEED * 135 / 100);
+    use_(&mut w, ME, "t.rest");
+    assert!(w.unit(ME).unwrap().caster.activating.is_some());
+
+    // Entering combat suspends Sprint speed bonus and cancels the rest channel.
+    w.unit_mut(FOE).unwrap().target = Some(ME);
+    w.step(&[]);
+    assert!(w.in_combat(ME));
+    assert_eq!(w.speed_of(ME), crate::BASE_RUN_SPEED);
+    assert!(w.unit(ME).unwrap().caster.activating.is_none());
+    assert!(
+        w.auras_on(ME)
+            .any(|a| a.def.id == ability("abl.player.sprint")),
+        "Sprint aura stays on the buff bar while suspended in combat"
+    );
+
+    // Leaving combat resumes Sprint speed bonus automatically.
+    w.unit_mut(FOE).unwrap().target = None;
+    w.step(&[]);
+    assert!(!w.in_combat(ME));
+    assert_eq!(w.speed_of(ME), crate::BASE_RUN_SPEED * 135 / 100);
+}
+
+#[test]
 fn cleanse_by_debuff_category() {
     let mut phys = AuraDef::new(ability("t.phys"), 10_000);
     phys.positive = false;
