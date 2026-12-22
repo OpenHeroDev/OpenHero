@@ -2095,29 +2095,31 @@ pub fn swtor_local_lights_pending_upload(state: Res<SwtorLocalLightsUploadState>
 pub fn sync_swtor_local_lights(
     studio: Option<Res<StudioLighting>>,
     local_res: Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>,
-    mut sources: Query<(
-        Entity,
-        &GlobalTransform,
-        Option<&RoomLamp>,
-        Option<&FxAreaLamp>,
-        Option<&SpotLight>,
-        Option<&PointLight>,
-        &mut viewer::swtor_lights::SwtorLocalLightSource,
+    mut source_queries: ParamSet<(
+        Query<(
+            Entity,
+            &GlobalTransform,
+            Option<&RoomLamp>,
+            Option<&FxAreaLamp>,
+            Option<&SpotLight>,
+            Option<&PointLight>,
+            &mut viewer::swtor_lights::SwtorLocalLightSource,
+        )>,
+        Query<
+            (),
+            (
+                With<viewer::swtor_lights::SwtorLocalLightSource>,
+                Or<(
+                    Changed<RoomLamp>,
+                    Changed<FxAreaLamp>,
+                    Changed<GlobalTransform>,
+                    Changed<SpotLight>,
+                    Changed<PointLight>,
+                    Changed<viewer::swtor_lights::SwtorLocalLightSource>,
+                )>,
+            ),
+        >,
     )>,
-    changed_sources: Query<
-        (),
-        (
-            With<viewer::swtor_lights::SwtorLocalLightSource>,
-            Or<(
-                Changed<RoomLamp>,
-                Changed<FxAreaLamp>,
-                Changed<GlobalTransform>,
-                Changed<SpotLight>,
-                Changed<PointLight>,
-                Changed<viewer::swtor_lights::SwtorLocalLightSource>,
-            )>,
-        ),
-    >,
     added_bevy_lights: Query<(), Or<(Added<SpotLight>, Added<PointLight>)>>,
     mut removed_sources: RemovedComponents<viewer::swtor_lights::SwtorLocalLightSource>,
     mut removed_spots: RemovedComponents<SpotLight>,
@@ -2127,10 +2129,11 @@ pub fn sync_swtor_local_lights(
     camera: Query<&GlobalTransform, With<MainCamera>>,
     mut state: ResMut<SwtorLocalLightsUploadState>,
 ) {
-    // Drain removal cursors every frame so stale events never accumulate.
-    let any_removed = removed_sources.read().next().is_some()
-        | removed_spots.read().next().is_some()
-        | removed_points.read().next().is_some();
+    // Drain all removal cursors every frame so batch despawns do not trigger
+    // N consecutive rebuild frames.
+    let any_removed = (removed_sources.read().count() > 0)
+        | (removed_spots.read().count() > 0)
+        | (removed_points.read().count() > 0);
 
     let studio_active = studio.as_deref().is_some_and(|s| s.active);
     let studio_changed = studio_active != state.prev_studio_active;
@@ -2178,10 +2181,9 @@ pub fn sync_swtor_local_lights(
         || intensity_changed
         || cam_moved
         || any_removed
-        || !changed_sources.is_empty()
+        || !source_queries.p1().is_empty()
         || !added_bevy_lights.is_empty();
     if !any_changed {
-        state.pending_upload = false;
         return;
     }
 
@@ -2203,7 +2205,7 @@ pub fn sync_swtor_local_lights(
     spot_order.sort_unstable();
 
     gpu_lights.clear();
-    for (entity, tf, room_lamp, fx_lamp, spot, point, mut src) in &mut sources {
+    for (entity, tf, room_lamp, fx_lamp, spot, point, mut src) in &mut source_queries.p0() {
         let raw_fade = if let Some(rl) = room_lamp {
             rl.fade
         } else if let Some(fx) = fx_lamp {
