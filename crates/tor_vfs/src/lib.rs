@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 /// Where a hash lives.
 #[derive(Debug, Clone)]
 pub struct Located {
-    pub archive: usize,
-    pub entry: myp::Entry,
+    pub archive: u16,
+    pub entry: myp::CompactEntry,
 }
 
 /// What an entry holds, independent of which archive or offset it is at.
@@ -47,9 +47,9 @@ pub struct ContentKey {
 }
 
 impl Located {
-    pub fn content_key(&self) -> ContentKey {
+    pub fn content_key(&self, hash: u64) -> ContentKey {
         ContentKey {
-            hash: self.entry.hash,
+            hash,
             crc: self.entry.crc,
             size: self.entry.size,
         }
@@ -500,9 +500,16 @@ impl Install {
                             version,
                         });
                     }
-                    let i = me.archives.len();
+                    let i = u16::try_from(me.archives.len())
+                        .expect("archive count exceeds u16::MAX");
                     for entry in entries {
-                        me.index.insert(entry.hash, Located { archive: i, entry });
+                        me.index.insert(
+                            entry.hash,
+                            Located {
+                                archive: i,
+                                entry: entry.into(),
+                            },
+                        );
                     }
                     me.archives.push(Archive {
                         path: p.clone(),
@@ -700,7 +707,7 @@ impl Install {
                 size: o.size,
             });
         }
-        self.index.get(&h).map(Located::content_key)
+        self.index.get(&h).map(|l| l.content_key(h))
     }
 
     /// Archives whose size or modification time changed since they were
@@ -822,8 +829,8 @@ impl Install {
     pub fn name(&self, h: u64) -> Option<&str> {
         self.names.get(&h).map(|s| s.as_ref())
     }
-    pub fn archive_path(&self, i: usize) -> &Path {
-        &self.archives[i].path
+    pub fn archive_path(&self, i: impl Into<usize>) -> &Path {
+        &self.archives[i.into()].path
     }
     pub fn iter(&self) -> impl Iterator<Item = (&u64, &Located)> {
         self.index.iter()
@@ -837,7 +844,7 @@ impl Install {
     /// archive and offset by offset the same reads run forward through each
     /// mapped file, where the kernel can read ahead.
     pub fn sweep_order(&self) -> Vec<u64> {
-        let mut all: Vec<(usize, u64, u64)> = self
+        let mut all: Vec<(u16, u64, u64)> = self
             .index
             .iter()
             .map(|(h, l)| (l.archive, l.entry.offset, *h))
@@ -858,7 +865,8 @@ impl Install {
             return Some(o.read().map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
-        Some(myp::read(&self.archives[l.archive].map, &l.entry))
+        let entry = l.entry.with_hash(h);
+        Some(myp::read(&self.archives[usize::from(l.archive)].map, &entry))
     }
     /// A file's contents by path. The path may be written with either
     /// slash and with or without the leading one (see [`hash::game_path`]).
@@ -896,12 +904,43 @@ impl Install {
         self.read_hash_prefix_raw(h, n)
     }
 
+    /// Returns the first 4 magic bytes of a file by hash without heap allocation on cache hits.
+    pub fn read_hash_magic(&self, h: u64) -> Option<[u8; 4]> {
+        if let Some(o) = self.overrides.get(&h) {
+            let bytes = o.read_prefix(4).ok()?;
+            return bytes.get(..4).and_then(|b| b.try_into().ok());
+        }
+        let l = self.index.get(&h)?;
+        if l.entry.size < 4 {
+            return None;
+        }
+        let (crc, size) = (l.entry.crc, l.entry.size);
+        if let Ok(mut kinds) = self.kinds.lock()
+            && let Some(magic) = kinds.get(h, crc, size)
+        {
+            return Some(magic);
+        }
+        let entry = l.entry.with_hash(h);
+        let bytes = myp::read_prefix(&self.archives[usize::from(l.archive)].map, &entry, 4).ok()?;
+        let magic: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+        if let Ok(mut kinds) = self.kinds.lock() {
+            kinds.put(h, crc, size, magic);
+            kinds.maybe_save();
+        }
+        Some(magic)
+    }
+
     fn read_hash_prefix_raw(&self, h: u64, n: usize) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
         if let Some(o) = self.overrides.get(&h) {
             return Some(o.read_prefix(n).map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
-        Some(myp::read_prefix(&self.archives[l.archive].map, &l.entry, n))
+        let entry = l.entry.with_hash(h);
+        Some(myp::read_prefix(
+            &self.archives[usize::from(l.archive)].map,
+            &entry,
+            n,
+        ))
     }
 
     /// The first `n` bytes only: for checking a file's magic and version.
@@ -911,7 +950,12 @@ impl Install {
             return Some(o.read_prefix(n).map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
-        Some(myp::read_prefix(&self.archives[l.archive].map, &l.entry, n))
+        let entry = l.entry.with_hash(h);
+        Some(myp::read_prefix(
+            &self.archives[usize::from(l.archive)].map,
+            &entry,
+            n,
+        ))
     }
     /// Flushes any pending entries in the archive-prefix (`kinds-*.bin`) cache to disk.
     pub fn save_kinds(&self) {
@@ -1040,7 +1084,10 @@ pub(crate) mod tests {
             b.changes_since(&a.manifest()),
             vec!["changed main_test_1.tor"]
         );
-        let key = |i: &Install| i.locate("/x").unwrap().content_key();
+        let key = |i: &Install| {
+            let h = hash::game_path_hash("/x");
+            i.locate("/x").unwrap().content_key(h)
+        };
         assert_eq!(key(&a), key(&c));
         assert_ne!(key(&a), key(&b));
         assert_eq!(
@@ -1601,6 +1648,25 @@ pub(crate) mod tests {
                 notice.describe()
             );
         }
+    }
+
+    #[test]
+    fn located_struct_is_compacted_and_read_hash_magic_works() {
+        assert!(
+            std::mem::size_of::<Located>() < 48,
+            "Located should be smaller than 48 bytes, got {}",
+            std::mem::size_of::<Located>()
+        );
+        let root = tempdir::Dir::new();
+        let assets = root.0.join("Assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let h = hash::game_path_hash("/sound/test.bnk");
+        let archive_bytes = myp::build(&[(h, b"BKHD\x01\x02\x03\x04", false)]);
+        std::fs::write(assets.join("swtor_main_bnk_audio_1.tor"), archive_bytes).unwrap();
+        let inst = Install::open(&root.0).unwrap();
+        assert_eq!(inst.read_hash_magic(h), Some(*b"BKHD"));
+        // Second call hits the kinds cache.
+        assert_eq!(inst.read_hash_magic(h), Some(*b"BKHD"));
     }
 
     #[test]

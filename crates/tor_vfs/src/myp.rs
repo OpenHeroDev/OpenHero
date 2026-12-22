@@ -99,6 +99,43 @@ impl Compression {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct CompactEntry {
+    pub offset: u64,
+    pub header_size: u32,
+    pub stored_size: u32,
+    pub size: u32,
+    pub crc: u32,
+    pub compression: Compression,
+}
+
+impl From<Entry> for CompactEntry {
+    fn from(e: Entry) -> Self {
+        Self {
+            offset: e.offset,
+            header_size: e.header_size,
+            stored_size: e.stored_size,
+            size: e.size,
+            crc: e.crc,
+            compression: e.compression,
+        }
+    }
+}
+
+impl CompactEntry {
+    pub fn with_hash(self, hash: u64) -> Entry {
+        Entry {
+            hash,
+            offset: self.offset,
+            header_size: self.header_size,
+            stored_size: self.stored_size,
+            size: self.size,
+            crc: self.crc,
+            compression: self.compression,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Entry {
     pub hash: u64,
     pub offset: u64,
