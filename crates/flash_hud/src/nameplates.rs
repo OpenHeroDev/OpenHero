@@ -17,6 +17,30 @@ use crate::{MovieHost, MovieHostBuilder, PhysicalPx, SharedGpu, SwfFontCache, gp
 
 const MAX_SECONDARY_COMMANDS: usize = 4096;
 
+/// Child indicator clips on `bwaui_nameplates`'s `Nameplate` component that
+/// are not driven by [`NameplateEntry`] (including `mc_heraldryContainer`,
+/// which holds `template_circle` on the left of the nameplate).
+const UNUSED_INDICATOR_CLIPS: &[&str] = &[
+    "mc_heraldryContainer",
+    "mc_classIndicatorMC",
+    "mc_LFG",
+    "mc_flair",
+    "mc_toughnessIndicator",
+    "mc_castBarContainer",
+    "mc_staminaBarContainer",
+];
+
+fn hide_unused_indicators(ctx: &mut UpdateContext<'_>, id: u64) -> bool {
+    let mut hid_any = false;
+    for clip in UNUSED_INDICATOR_CLIPS {
+        let path = format!("_root.__openhero_nameplates.{id}.m_movieClip.{clip}");
+        if ruffle_core::external::set_avm1_path(ctx, &path, "_visible", Value::Bool(false)) {
+            hid_any = true;
+        }
+    }
+    hid_any
+}
+
 /// Distance and scale settings matching SWTOR's six nameplate configuration
 /// keys (`NameplateMinimumDistance`, `NameplateMaximumDistance`,
 /// `NameplateMinimumScale`, `NameplateMaximumScale`, `NameplateScaleModifier`,
@@ -166,6 +190,7 @@ pub struct NameplateMovie {
     bridge: Rc<RefCell<NameplateBridge>>,
     config: NameplateConfig,
     active_ids: HashSet<u64>,
+    icons_hidden: HashSet<u64>,
     cached: HashMap<u64, CachedNameplate>,
     scratch_next_ids: HashSet<u64>,
     scratch_removed: Vec<u64>,
@@ -252,6 +277,7 @@ impl NameplateMovie {
             bridge,
             config,
             active_ids: HashSet::new(),
+            icons_hidden: HashSet::new(),
             cached: HashMap::new(),
             scratch_next_ids: HashSet::new(),
             scratch_removed: Vec::new(),
@@ -316,6 +342,34 @@ impl NameplateMovie {
             }
             if player.needs_render() {
                 self.dirty = true;
+            }
+            if !self.active_ids.is_empty() && self.icons_hidden.len() < self.active_ids.len() {
+                let pending: Vec<u64> = self
+                    .active_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.icons_hidden.contains(id))
+                    .collect();
+                if !pending.is_empty() {
+                    let mut newly_hidden = Vec::new();
+                    player.mutate_with_update_context(|ctx| {
+                        for id in pending {
+                            let loaded = ruffle_core::external::get_avm1_path(
+                                ctx,
+                                &format!("_root.__openhero_nameplates.{id}"),
+                                "m_loaded",
+                            )
+                            .is_some_and(|v| v == "true");
+                            if loaded {
+                                if hide_unused_indicators(ctx, id) {
+                                    self.dirty = true;
+                                }
+                                newly_hidden.push(id);
+                            }
+                        }
+                    });
+                    self.icons_hidden.extend(newly_hidden);
+                }
             }
         }
     }
@@ -420,6 +474,7 @@ impl NameplateMovie {
 
         for id in &self.scratch_removed {
             self.cached.remove(id);
+            self.icons_hidden.remove(id);
         }
         std::mem::swap(&mut self.active_ids, &mut self.scratch_next_ids);
 
@@ -448,6 +503,7 @@ impl NameplateMovie {
                             hostility,
                             entry.selected,
                         );
+                        hide_unused_indicators(ctx, entry.id);
                     }
                 });
                 self.dirty = true;
@@ -473,6 +529,7 @@ impl NameplateMovie {
             });
         }
         self.active_ids.clear();
+        self.icons_hidden.clear();
         self.cached.clear();
         self.dirty = true;
     }

@@ -475,6 +475,7 @@ pub(crate) struct Overlay {
     /// has not changed on screen is neither sent nor drawn again.
     pub(super) nameplates: Vec<flash_hud::nameplates::NameplateEntry>,
     pub(crate) shown: bool,
+    pub(super) applied_initial_scale: bool,
     pub(super) nameplates_shown: bool,
     pub(super) reported: bool,
     /// When the HUD's cost was last written to the log.

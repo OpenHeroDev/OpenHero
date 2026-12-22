@@ -349,7 +349,8 @@ pub(super) fn pointer(
         game.hud_pointer = true;
         return;
     }
-    if o.cursor != Some((x, y)) {
+    let cursor_moved = o.cursor != Some((x, y));
+    if cursor_moved {
         o.thread.mouse(flash_hud::Mouse::Move { x, y });
         o.cursor = Some((x, y));
     }
@@ -369,19 +370,33 @@ pub(super) fn pointer(
                     .is_some_and(|&a| a >= SOLID_ALPHA)
         })
     };
-    let mut over = solid || o.held;
-    // A press is decided by the lock-free Z-ordered hit-test rect list
-    // published after each frame, falling back to `hits_stage()` only when a
-    // newly opened panel may not have published its bounds yet.
     let pressing = mouse.just_pressed(MouseButton::Left)
         || mouse.just_pressed(MouseButton::Right)
         || mouse.just_pressed(MouseButton::Middle);
+    // If a mouse button is already held from a 3D world camera drag (!o.held),
+    // the world keeps ownership of the pointer until the button is released.
+    let world_drag = !o.held
+        && !pressing
+        && (mouse.pressed(MouseButton::Left)
+            || mouse.pressed(MouseButton::Right)
+            || mouse.pressed(MouseButton::Middle));
+    let mut over = if world_drag { false } else { solid || o.held };
+    // A press is decided by the lock-free Z-ordered hit-test rect list
+    // published after each frame, falling back to `hits_stage()` when a
+    // newly opened panel may not have published its bounds yet or when the
+    // cached `cursor_over()` may be stale from the previous cursor position.
     if pressing && !o.held {
         let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
         let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
         if o.thread.hit_test_rects(lx, ly) {
             over = true;
-        } else if o.panel_sync_due.is_some() {
+        } else if o.panel_sync_due.is_some() || (using_shared_gpu && solid && cursor_moved) {
+            over = o.thread.hits_stage();
+        }
+    } else if wheel.delta.y != 0.0 && !o.held && !world_drag && using_shared_gpu && solid && cursor_moved {
+        let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
+        let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
+        if !o.thread.hit_test_rects(lx, ly) {
             over = o.thread.hits_stage();
         }
     }
@@ -610,7 +625,7 @@ pub(super) fn forward_keyboard(
                 _ => {}
             }
         }
-        if pressed {
+        if pressed && overlay.typing() {
             match ev.key_code {
                 KeyCode::Backspace => {
                     overlay.thread.key(flash_hud::KeyInput::Control(
@@ -652,7 +667,7 @@ pub(super) fn forward_keyboard(
                 }
             }
         }
-        let focus_active = overlay.typing() || game.flash_window_open || game.flash_prefs_open;
+        let focus_active = overlay.typing() || game.flash_prefs_open;
         let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
             focus_active
                 || matches!(

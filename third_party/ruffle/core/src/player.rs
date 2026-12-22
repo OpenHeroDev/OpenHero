@@ -689,18 +689,10 @@ impl Player {
     }
 
     /// Returns whether the current mouse position hits any visible interactive
-    /// display object or visible top-level window container on the stage (FA-44).
+    /// or drawn display object on the stage.
     pub fn mouse_hits_stage(&mut self) -> bool {
         self.mutate_with_update_context(|context| {
-            if context.mouse_data.hovered.is_some() || run_mouse_pick(context, false).is_some() {
-                return true;
-            }
-            let mx = context.mouse_position.x.to_pixels();
-            let my = context.mouse_position.y.to_pixels();
-            let rects = collect_visible_window_rects(context);
-            rects
-                .iter()
-                .any(|r| mx >= r.x_min && mx <= r.x_max && my >= r.y_min && my <= r.y_max)
+            context.mouse_data.hovered.is_some() || run_mouse_pick(context, false).is_some()
         })
     }
 
@@ -3573,25 +3565,97 @@ pub enum TickMode {
     ConstantRate,
 }
 
-fn is_window_container_name(name: &str) -> bool {
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Multi-window or full-stage wrapper containers whose combined bounding box
+/// would span empty viewport space between child panels. We always recurse
+/// through these instead of emitting a single hit rect for them.
+fn is_wrapper_container_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("window")
-        || lower.contains("panel")
-        || lower.contains("dialog")
-        || lower.contains("modal")
-        || lower.contains("tooltip")
-        || lower.contains("menubar")
-        || lower.contains("quickbar")
-        || lower.contains("minimap")
-        || lower.contains("chat")
-        || lower.contains("unitframe")
-        || lower.contains("preferences")
-        || lower.contains("gameoptions")
-        || lower.contains("worldmap")
-        || lower.contains("charactersheet")
-        || lower.contains("inventory")
-        || lower.contains("missionlog")
-        || lower.contains("abilities")
+    matches!(
+        lower.as_str(),
+        "_newwindows"
+            | "newwindows"
+            | "windows"
+            | "panelwindow"
+            | "windowcontainer"
+            | "mainhudloader"
+            | "m_mainhudinstance"
+            | "hud"
+            | "root"
+            | "stage"
+    ) || lower.contains("container")
+        || lower.contains("loader")
+        || lower.contains("layer")
+        || lower.contains("holder")
+        || lower.contains("manager")
+}
+
+fn is_window_container_name(name: &str) -> bool {
+    if is_wrapper_container_name(name) {
+        return false;
+    }
+    contains_ascii_ci(name, "window")
+        || contains_ascii_ci(name, "panel")
+        || contains_ascii_ci(name, "dialog")
+        || contains_ascii_ci(name, "modal")
+        || contains_ascii_ci(name, "tooltip")
+        || contains_ascii_ci(name, "menubar")
+        || contains_ascii_ci(name, "quickbar")
+        || contains_ascii_ci(name, "minimap")
+        || contains_ascii_ci(name, "chat")
+        || contains_ascii_ci(name, "unitframe")
+        || contains_ascii_ci(name, "preferences")
+        || contains_ascii_ci(name, "gameoptions")
+        || contains_ascii_ci(name, "worldmap")
+        || contains_ascii_ci(name, "charactersheet")
+        || contains_ascii_ci(name, "inventory")
+        || contains_ascii_ci(name, "missionlog")
+        || contains_ascii_ci(name, "abilities")
+}
+
+/// Compute the world-space bounding rectangle of only visible (`visible() && alpha > 0.01`),
+/// non-mask descendants of `dobj` so hidden or transparent sub-panels never inflate hit rects.
+fn visible_world_bounds<'gc>(dobj: DisplayObject<'gc>) -> swf::Rectangle<Twips> {
+    fn accum<'gc>(d: DisplayObject<'gc>, matrix: &Matrix) -> swf::Rectangle<Twips> {
+        if !d.visible() || d.alpha() <= 0.01 || d.clip_depth() > 0 {
+            return swf::Rectangle::default();
+        }
+        let mut bounds = *matrix * d.self_bounds(crate::display_object::BoundsMode::Engine);
+        if let Some(ctr) = d.as_container() {
+            for child in ctr.iter_render_list() {
+                if !child.visible() || child.alpha() <= 0.01 || child.clip_depth() > 0 {
+                    continue;
+                }
+                let child_matrix = *matrix * child.base().matrix();
+                bounds = bounds.union(&accum(child, &child_matrix));
+            }
+        }
+        if bounds.is_valid()
+            && let Some(scroll_rect) = d.scroll_rect()
+        {
+            return *matrix
+                * swf::Rectangle {
+                    x_min: Twips::ZERO,
+                    y_min: Twips::ZERO,
+                    x_max: scroll_rect.width(),
+                    y_max: scroll_rect.height(),
+                };
+        }
+        bounds
+    }
+
+    let root_matrix = dobj.local_to_global_matrix_without_own_scroll_rect();
+    accum(dobj, &root_matrix)
 }
 
 /// Collect visible top-level window container bounding rects in Z-order
@@ -3619,7 +3683,7 @@ fn collect_visible_window_rects<'gc>(context: &mut UpdateContext<'gc>) -> Vec<Wi
         custom_win_key: AvmString<'gc>,
         out: &mut Vec<WindowHitRect>,
     ) {
-        if depth > 0 && (!dobj.visible() || dobj.alpha() <= 0.01) {
+        if depth > 0 && (!dobj.visible() || dobj.alpha() <= 0.01 || dobj.clip_depth() > 0) {
             return;
         }
         let is_custom = depth > 0
@@ -3629,33 +3693,36 @@ fn collect_visible_window_rects<'gc>(context: &mut UpdateContext<'gc>) -> Vec<Wi
                     Some(crate::avm1::Value::Bool(true))
                 )
             });
-        let name_str = dobj.name().map(|n| n.to_utf8_lossy().into_owned());
+        let name_avm = dobj.name();
+        let name_cow = name_avm.as_ref().map(|n| n.to_utf8_lossy());
         let matches_name = depth >= 2
-            && name_str
+            && name_cow
                 .as_deref()
                 .is_some_and(is_window_container_name);
 
         if is_custom || matches_name {
-            let b = dobj.world_bounds(crate::display_object::BoundsMode::Engine);
-            let x_min = b.x_min.to_pixels();
-            let y_min = b.y_min.to_pixels();
-            let x_max = b.x_max.to_pixels();
-            let y_max = b.y_max.to_pixels();
-            let w = x_max - x_min;
-            let h = y_max - y_min;
-            let covers_full_stage = w >= stage_w * 0.98 && h >= stage_h * 0.98;
-            if w > 4.0 && h > 4.0 && (is_custom || !covers_full_stage) {
-                out.push(WindowHitRect {
-                    name: name_str.unwrap_or_default(),
-                    x_min,
-                    y_min,
-                    x_max,
-                    y_max,
-                });
-                return;
+            let b = visible_world_bounds(dobj);
+            if b.is_valid() {
+                let x_min = b.x_min.to_pixels();
+                let y_min = b.y_min.to_pixels();
+                let x_max = b.x_max.to_pixels();
+                let y_max = b.y_max.to_pixels();
+                let w = x_max - x_min;
+                let h = y_max - y_min;
+                let covers_full_stage = w >= stage_w * 0.92 && h >= stage_h * 0.92;
+                if w > 4.0 && h > 4.0 && !covers_full_stage {
+                    out.push(WindowHitRect {
+                        name: name_cow.map(|c| c.into_owned()).unwrap_or_default(),
+                        x_min,
+                        y_min,
+                        x_max,
+                        y_max,
+                    });
+                    return;
+                }
             }
         }
-        if depth < 5
+        if depth < 8
             && let Some(container) = dobj.as_container()
         {
             for child in container.iter_render_list().rev() {

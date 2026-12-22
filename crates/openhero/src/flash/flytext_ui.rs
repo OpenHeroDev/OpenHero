@@ -329,6 +329,7 @@ pub(crate) fn update_flytext(
     overlay: Option<Res<Overlay>>,
     creating: Option<Res<crate::creator::CreatorScreen>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
     // The player's view: portraits and the character sheet film with 3D
     // cameras of their own, so "the one 3D camera" would find none.
     cameras: Query<(&Camera, &GlobalTransform), With<viewer::MainCamera>>,
@@ -434,6 +435,7 @@ pub(crate) fn update_flytext(
         .single()
         .map(|w| (w.width(), w.height()))
         .unwrap_or((1920.0, 1080.0));
+    let inv_ui_scale = 1.0 / ui_scale.0.max(0.01);
 
     let scale = state.scale.clamp(0.5, 2.0);
     let evaluated = state.queue.evaluate();
@@ -447,11 +449,14 @@ pub(crate) fn update_flytext(
         if !vp.x.is_finite() || !vp.y.is_finite() {
             continue;
         }
-        let sx = vp.x + item.screen_offset_x;
-        let sy = vp.y + item.screen_offset_y;
-        if sx < -SLOT_WIDTH || sx > win_w + SLOT_WIDTH || sy < -80.0 || sy > win_h + 80.0 {
+        if vp.x < -SLOT_WIDTH || vp.x > win_w + SLOT_WIDTH || vp.y < -80.0 || vp.y > win_h + 80.0 {
             continue;
         }
+        // `world_to_viewport` returns logical window coordinates, while Bevy UI
+        // multiplies `Val::Px` by `UiScale`. Divide by `UiScale` so labels
+        // project onto the exact enemy world position at any UI scale.
+        let sx = vp.x * inv_ui_scale + item.screen_offset_x;
+        let sy = vp.y * inv_ui_scale + item.screen_offset_y;
         visible_items.push((item, sx, sy));
     }
 

@@ -2577,7 +2577,13 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             );
             let _ = c.set(close_wired_key, Avm1Value::Bool(true), &mut activation);
         }
-        if let Ok(hit_val) = c.get(hit_key, &mut activation)
+        let has_hit = win
+            .get(hit_key, &mut activation)
+            .ok()
+            .and_then(|v| v.as_object(&mut activation))
+            .is_some();
+        if !has_hit
+            && let Ok(hit_val) = c.get(hit_key, &mut activation)
             && hit_val.as_object(&mut activation).is_some()
         {
             let _ = win.set(hit_key, hit_val, &mut activation);
@@ -2642,30 +2648,13 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
         let win_key_prop = AvmString::new_utf8(activation.gc(), "_ohWindowKey");
         let notify_prop = AvmString::new_utf8(activation.gc(), "_ohNotifyClosed");
         let notify_val = Avm1Value::String(notify_prop);
-        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
-        let fn_proto = activation.resolve_prototype([fn_key]);
-        let notify_fn = crate::avm1::FunctionObject::native(panel_window_on_close).build(
-            activation.strings(),
-            fn_proto,
-            None,
-        );
+        let mut notify_fn_cache: Option<Avm1Object<'_>> = None;
+        let mut wm_cache: Option<Option<Avm1Object<'_>>> = None;
         let centered_key = AvmString::new_utf8(activation.gc(), "_ohCentered");
         let size_key = AvmString::new_utf8(activation.gc(), "m_dynamic_window_size");
         let x_key = AvmString::new_utf8(activation.gc(), "x");
         let y_key = AvmString::new_utf8(activation.gc(), "y");
         let layout_key = AvmString::new_utf8(activation.gc(), "layoutWindow");
-        let wm = avm1_object_at_path(&mut activation, "as.UI.Window.WindowManager.WindowManager")
-            .and_then(|cls| {
-                let get_wm = AvmString::new_utf8(activation.gc(), "getWindowManager");
-                cls.call_method(
-                    get_wm,
-                    &[],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                )
-                .ok()
-            })
-            .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten());
         let keys = new_windows.get_keys(&mut activation, false);
         let custom_win_key = AvmString::new_utf8(activation.gc(), "__ohCustomWindow");
         for k in keys {
@@ -2766,6 +2755,15 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                         &mut activation,
                         crate::avm1::ExecutionReason::Special,
                     );
+                    let notify_fn = *notify_fn_cache.get_or_insert_with(|| {
+                        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+                        let fn_proto = activation.resolve_prototype([fn_key]);
+                        crate::avm1::FunctionObject::native(panel_window_on_close).build(
+                            activation.strings(),
+                            fn_proto,
+                            None,
+                        )
+                    });
                     let _ = w.set(win_key_prop, Avm1Value::String(k), &mut activation);
                     let _ = w.set(notify_prop, Avm1Value::Object(notify_fn), &mut activation);
                     let _ = win.call_method(
@@ -2796,7 +2794,23 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                     )
                     && let Some(d) = win.as_display_object()
                     && let Ok(Avm1Value::Object(size)) = w.get(size_key, &mut activation)
-                    && let Some(wm) = wm
+                    && let Some(wm) = *wm_cache.get_or_insert_with(|| {
+                        avm1_object_at_path(
+                            &mut activation,
+                            "as.UI.Window.WindowManager.WindowManager",
+                        )
+                        .and_then(|cls| {
+                            let get_wm = AvmString::new_utf8(activation.gc(), "getWindowManager");
+                            cls.call_method(
+                                get_wm,
+                                &[],
+                                &mut activation,
+                                crate::avm1::ExecutionReason::Special,
+                            )
+                            .ok()
+                        })
+                        .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
+                    })
                 {
                     let (width, height) = (d.width(), d.height());
                     if width > 200.0 && height > 150.0 {
@@ -3932,12 +3946,26 @@ pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str)
     true
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
 /// Returns whether `dobj` appears to be a `Button` or `SWTORButtonBar` tab header
 /// text field so `fix_stretched_edit_texts` leaves unrelated labels untouched (FA-43).
 fn is_button_or_tab_header<'gc>(dobj: crate::display_object::DisplayObject<'gc>) -> bool {
     if let Some(name) = dobj.name() {
-        let lower = name.to_utf8_lossy().to_ascii_lowercase();
-        if lower == "textfield" || lower.contains("tab") || lower.contains("btn") {
+        let s = name.to_utf8_lossy();
+        if s.eq_ignore_ascii_case("textfield")
+            || contains_ascii_ci(&s, "tab")
+            || contains_ascii_ci(&s, "btn")
+        {
             return true;
         }
     }
@@ -3947,13 +3975,13 @@ fn is_button_or_tab_header<'gc>(dobj: crate::display_object::DisplayObject<'gc>)
             break;
         };
         if let Some(name) = p.name() {
-            let lower = name.to_utf8_lossy().to_ascii_lowercase();
-            if lower.contains("btn")
-                || lower.contains("button")
-                || lower.contains("tab")
-                || lower.contains("bar")
-                || lower.contains("panelgroup")
-                || lower.contains("header")
+            let s = name.to_utf8_lossy();
+            if contains_ascii_ci(&s, "btn")
+                || contains_ascii_ci(&s, "button")
+                || contains_ascii_ci(&s, "tab")
+                || contains_ascii_ci(&s, "bar")
+                || contains_ascii_ci(&s, "panelgroup")
+                || contains_ascii_ci(&s, "header")
             {
                 return true;
             }
@@ -4001,17 +4029,27 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
             return;
         }
         if let Some(et) = dobj.as_edit_text() {
-            if et.stretched_fix_applied() || !is_button_or_tab_header(dobj) {
+            if et.stretched_fix_applied() {
                 return;
             }
-            let align = et.new_text_format().align;
             let m = dobj.local_to_global_matrix();
             if m.b.abs() < 0.01 && m.c.abs() < 0.01 && m.a > 0.02 && m.d > 0.02 {
                 let ratio = f64::from(m.a) / f64::from(m.d);
+                let is_stretched = (ratio - 1.0).abs() > 0.02 && (0.08..=12.0).contains(&ratio);
+                if !is_stretched && et.text_fit_checked() {
+                    return;
+                }
+                if !is_button_or_tab_header(dobj) {
+                    if !is_stretched {
+                        et.set_text_fit_checked(true);
+                    }
+                    return;
+                }
+                let align = et.new_text_format().align;
                 let bounds = et.self_bounds(crate::display_object::BoundsMode::Script);
                 let local_w = bounds.width().to_pixels();
                 let x_min = bounds.x_min.to_pixels();
-                if (ratio - 1.0).abs() > 0.02 && (0.08..=12.0).contains(&ratio) {
+                if is_stretched {
                     let old_scale_x = dobj.scale_x().unit();
                     if old_scale_x > 0.01 && local_w > 1.0 {
                         let new_scale_x = old_scale_x / ratio;
@@ -4044,29 +4082,33 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
                         dobj.set_x(swf::Twips::from_pixels(old_x + x_shift + align_shift));
                         et.set_width(activation.context, new_w);
                         et.set_stretched_fix_applied(true);
+                        et.set_text_fit_checked(true);
                     }
-                } else if !et.is_editable()
-                    && !et.is_multiline()
-                    && !et.is_word_wrap()
-                    && local_w > 10.0
-                    && et.text_length() >= 6
-                {
-                    let (measured_w, _) = et.measure_text(activation.context);
-                    let text_w = measured_w.to_pixels();
-                    if text_w > local_w + 1.0 && text_w <= local_w + 64.0 {
-                        let grow = (text_w - local_w) + 6.0;
-                        let old_x = dobj.x().to_pixels();
-                        let scale_x = dobj.scale_x().unit();
-                        let align_shift = match align {
-                            Some(swf::TextAlign::Center) => -(grow * 0.5) * scale_x,
-                            Some(swf::TextAlign::Right) => -grow * scale_x,
-                            _ => 0.0,
-                        };
-                        if align_shift.abs() > 0.01 {
-                            dobj.set_x(swf::Twips::from_pixels(old_x + align_shift));
+                } else {
+                    et.set_text_fit_checked(true);
+                    if !et.is_editable()
+                        && !et.is_multiline()
+                        && !et.is_word_wrap()
+                        && local_w > 10.0
+                        && et.text_length() >= 6
+                    {
+                        let (measured_w, _) = et.measure_text(activation.context);
+                        let text_w = measured_w.to_pixels();
+                        if text_w > local_w + 1.0 && text_w <= local_w + 64.0 {
+                            let grow = (text_w - local_w) + 6.0;
+                            let old_x = dobj.x().to_pixels();
+                            let scale_x = dobj.scale_x().unit();
+                            let align_shift = match align {
+                                Some(swf::TextAlign::Center) => -(grow * 0.5) * scale_x,
+                                Some(swf::TextAlign::Right) => -grow * scale_x,
+                                _ => 0.0,
+                            };
+                            if align_shift.abs() > 0.01 {
+                                dobj.set_x(swf::Twips::from_pixels(old_x + align_shift));
+                            }
+                            et.set_width(activation.context, local_w + grow);
+                            et.set_stretched_fix_applied(true);
                         }
-                        et.set_width(activation.context, local_w + grow);
-                        et.set_stretched_fix_applied(true);
                     }
                 }
             }

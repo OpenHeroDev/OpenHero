@@ -64,6 +64,7 @@ pub(super) struct CommandContext<'w> {
     pub quest_index: Option<ResMut<'w, crate::QuestIndex>>,
     pub install: Option<Res<'w, viewer::SharedInstall>>,
     pub catalog: Option<Res<'w, viewer::SharedCatalog>>,
+    pub active_companion: Option<ResMut<'w, crate::companions::ActiveCompanion>>,
     /// Window mode, resolution, vertical sync and the frame rate limit.
     pub display: ResMut<'w, viewer::display::Display>,
     pub save_menu: Option<ResMut<'w, crate::save_menu::SaveMenuState>>,
@@ -1335,6 +1336,9 @@ pub(super) fn drain_hud_commands(
                             commands.insert_resource(crate::story::StoryTestRequest(class));
                         }
                     }
+                    "OpenHero_Testing_GrantStarterCompanion" => {
+                        grant_starter_companion(o, game, ctx);
+                    }
                     "openhero_reset_controls" => {
                         let (kb, pad) = input::options::defaults(game.menu.action_style);
                         game.mapper.profiles[input::options::KEYBOARD] = kb;
@@ -1653,6 +1657,9 @@ pub(super) fn drain_hud_commands(
                     2 => {
                         o.prefs_open = open;
                         game.flash_prefs_open = open;
+                        if open {
+                            o.game_options_open = false;
+                        }
                     }
                     _ => {}
                 }
@@ -1813,10 +1820,17 @@ pub(super) fn drain_hud_commands(
             }
             // The minimap's zoom buttons and wheel (`Map.onMiniMapZoomChanged`).
             ("cmdSetMiniMapZoom", _) => {
-                if let Some(Value::Number(z)) = args.first()
-                    && z.is_finite()
-                {
-                    o.minimap_zoom = (*z as f32).clamp(0.25, 4.0);
+                let zoom = match args.first() {
+                    Some(Value::Number(z)) if z.is_finite() => Some(*z),
+                    Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|z| z.is_finite()),
+                    _ => None,
+                };
+                if let Some(z) = zoom {
+                    let clamped = (z as f32).clamp(0.25, 4.0);
+                    if (o.minimap_zoom - clamped).abs() > f32::EPSILON {
+                        o.minimap_zoom = clamped;
+                        o.last_minimap = None;
+                    }
                 }
             }
             ("cmdSetCompanionRole" | "cmdSelectCompanionRole", _) => {
@@ -1948,7 +1962,9 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdPlaySound", _) => {
-                if let Some(Value::String(sound)) = args.first() {
+                if o.shown
+                    && let Some(Value::String(sound)) = args.first()
+                {
                     crate::ui_sound::request(sound);
                 }
                 if let Some(Value::String(sound)) = args.first()
@@ -1961,6 +1977,70 @@ pub(super) fn drain_hud_commands(
             }
             _ => debug!("SWTOR HUD sent {name} {args:?}, which nothing answers yet"),
         }
+    }
+}
+
+/// Grants and summons the first companion unlocked by the player's class story.
+fn grant_starter_companion(
+    o: &mut Overlay,
+    game: &mut crate::Game,
+    ctx: &mut CommandContext<'_>,
+) {
+    let class_label = crate::charselect::origin_label()
+        .unwrap_or_else(|| super::inventory_ui::origin());
+    let (fqn, display) = match class_label.to_ascii_lowercase().as_str() {
+        s if s.contains("knight") => ("npc.companion.jedi_knight.t7", "T7-O1"),
+        s if s.contains("consular") => ("npc.companion.jedi_consular.qyzen_fess", "Qyzen Fess"),
+        s if s.contains("trooper") => ("npc.companion.trooper.aric_jorgan", "Aric Jorgan"),
+        s if s.contains("smuggler") => ("npc.companion.smuggler.corso_riggs", "Corso Riggs"),
+        s if s.contains("warrior") => ("npc.companion.sith_warrior.vette", "Vette"),
+        s if s.contains("inquisitor") => ("npc.companion.sith_inquisitor.khem_val", "Khem Val"),
+        s if s.contains("bounty") || s.contains("hunter") => {
+            ("npc.companion.bounty_hunter.mako", "Mako")
+        }
+        s if s.contains("agent") => ("npc.companion.imperial_agent.kaliyo", "Kaliyo Djannis"),
+        _ => ("npc.companion.jedi_knight.t7", "T7-O1"),
+    };
+    let roster_opt = ctx
+        .active_companion
+        .as_deref()
+        .and_then(|a| a.roster.clone())
+        .or_else(|| {
+            let install = ctx.install.as_deref()?;
+            let catalog = ctx.catalog.as_deref()?;
+            let roster = swtor_world::companions::read(&install.0, &catalog.0, "en-us");
+            if let Some(active) = ctx.active_companion.as_deref_mut() {
+                active.roster = Some(roster.clone());
+            }
+            Some(roster)
+        });
+    let Some(roster) = roster_opt else {
+        let msg = "companion: install/catalog not ready to look up starter companion".to_string();
+        game.log.push(msg);
+        return;
+    };
+    let found = roster.companions.iter().find(|c| {
+        c.record.eq_ignore_ascii_case(fqn)
+            || c.display
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(display))
+    });
+    if let Some(comp) = found {
+        game.world.companions_mut().grant(comp.spec);
+        game.world.companions_mut().summon(comp.spec);
+        o.prefs_open = false;
+        game.flash_prefs_open = false;
+        o.thread.invoke(
+            "onChangedPreferencesWindowEnabled",
+            vec![Value::Bool(false)],
+        );
+        let comp_name = comp.display.as_deref().unwrap_or(display);
+        let msg = format!("companion: granted and summoned {comp_name} ({class_label})");
+        println!("{msg}");
+        game.log.push(msg);
+    } else {
+        let msg = format!("companion: could not find starter companion {display} ({fqn})");
+        game.log.push(msg);
     }
 }
 

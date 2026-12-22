@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ruffle_core::backend::log::LogBackend;
@@ -75,6 +76,7 @@ struct ClipboardState {
 pub struct ClipboardBridge {
     state: Arc<Mutex<ClipboardState>>,
     tx: Option<std::sync::mpsc::SyncSender<ClipboardJob>>,
+    shutdown: Arc<AtomicBool>,
 }
 
 enum ClipboardJob {
@@ -91,12 +93,17 @@ impl ClipboardBridge {
     /// (`wl-paste` / `wl-copy`) without ever blocking the caller.
     pub fn with_wayland_worker() -> Self {
         let state = Arc::new(Mutex::new(ClipboardState::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::sync_channel::<ClipboardJob>(4);
         let worker_state = state.clone();
+        let worker_shutdown = shutdown.clone();
         let _ = std::thread::Builder::new()
             .name("openhero-clipboard".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    if worker_shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     match job {
                         ClipboardJob::Copy(content) => {
                             if let Ok(mut child) = std::process::Command::new("wl-copy")
@@ -132,7 +139,13 @@ impl ClipboardBridge {
         Self {
             state,
             tx: Some(tx),
+            shutdown,
         }
+    }
+
+    /// Signals the background clipboard worker to exit at its next wakeup.
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
     }
 
     /// Updates the cached clipboard text from the host without blocking.

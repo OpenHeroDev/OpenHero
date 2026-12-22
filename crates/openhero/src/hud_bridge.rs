@@ -1265,7 +1265,23 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
 pub(crate) struct FlashFeedKey {
     now: u64,
     events_len: usize,
+    player_hp: i64,
+    player_max_hp: i64,
+    player_resource: i64,
+    player_max_resource: i64,
+    player_in_combat: bool,
+    player_stealthed: bool,
+    player_in_cover: bool,
+    player_auras_len: usize,
+    player_cast: Option<(u32, i64, i64)>,
     player_target: Option<play::EntityId>,
+    target_hp: i64,
+    target_max_hp: i64,
+    target_resource: i64,
+    target_max_resource: i64,
+    target_in_combat: bool,
+    target_auras_len: usize,
+    target_cast: Option<(u32, i64, i64)>,
     focus_target: Option<play::EntityId>,
     picked_npc: Option<usize>,
     queued: Option<play::AbilityId>,
@@ -1312,6 +1328,7 @@ pub(crate) fn hud(
     if let Some(mut feed) = feed {
         use std::hash::{Hash, Hasher};
         let me = g.world.unit(PLAYER);
+        let target_unit = me.and_then(|u| u.target).and_then(|id| g.world.unit(id));
         let mut bar_hasher = std::collections::hash_map::DefaultHasher::new();
         g.bar.hash(&mut bar_hasher);
         let mut keys_hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1319,7 +1336,27 @@ pub(crate) fn hud(
         let key = FlashFeedKey {
             now: g.world.now,
             events_len: g.world.events.len(),
+            player_hp: me.map_or(0, |u| u.hp),
+            player_max_hp: me.map_or(0, |u| u.max_hp),
+            player_resource: me.map_or(0, |u| u.resource.current),
+            player_max_resource: me.map_or(0, |u| u.resource.max),
+            player_in_combat: me.is_some_and(|u| u.in_combat),
+            player_stealthed: me.is_some_and(|u| u.stealthed),
+            player_in_cover: me.is_some_and(|u| u.in_cover),
+            player_auras_len: me.map_or(0, |u| g.world.auras_on(u.id).count()),
+            player_cast: me
+                .and_then(|u| u.caster.activating)
+                .map(|a| (a.ability, a.started as i64, a.ends as i64)),
             player_target: me.and_then(|u| u.target),
+            target_hp: target_unit.map_or(0, |u| u.hp),
+            target_max_hp: target_unit.map_or(0, |u| u.max_hp),
+            target_resource: target_unit.map_or(0, |u| u.resource.current),
+            target_max_resource: target_unit.map_or(0, |u| u.resource.max),
+            target_in_combat: target_unit.is_some_and(|u| u.in_combat),
+            target_auras_len: target_unit.map_or(0, |u| g.world.auras_on(u.id).count()),
+            target_cast: target_unit
+                .and_then(|u| u.caster.activating)
+                .map(|a| (a.ability, a.started as i64, a.ends as i64)),
             focus_target: g.focus_target,
             picked_npc: g.picked_npc,
             queued: g.queue.queued_ability(),
@@ -1333,7 +1370,7 @@ pub(crate) fn hud(
             interact_target: g.interact_channel.map(|c| c.target_id),
             player_pos: me.map_or([0; 3], |u| u.position),
         };
-        if locals.last_feed_key.as_ref() != Some(&key) {
+        if feed.player.is_none() || locals.last_feed_key.as_ref() != Some(&key) {
             locals.last_feed_key = Some(key);
             let next = flash_feed(g);
             if *feed != next {
@@ -1413,7 +1450,14 @@ pub(crate) fn cursor(
     game: Res<Game>,
     mut windows: Query<(Entity, &mut CursorOptions), With<PrimaryWindow>>,
     mut cursors: Option<ResMut<crate::cursor_art::SwtorCursors>>,
+    mut close_requests: MessageReader<bevy::window::WindowCloseRequested>,
+    mut app_exit: MessageReader<AppExit>,
 ) {
+    if !close_requests.is_empty() || !app_exit.is_empty() {
+        close_requests.clear();
+        app_exit.clear();
+        return;
+    }
     let Ok((window_entity, mut c)) = windows.single_mut() else {
         return;
     };

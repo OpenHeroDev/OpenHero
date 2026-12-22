@@ -447,6 +447,7 @@ pub(crate) fn play_ui_sounds(
     mut audio: ResMut<Assets<AudioSource>>,
     playing: Query<(), With<UiSound>>,
     voices: Query<(Entity, &UiVoice, Has<UiLayerDriver>, Option<&AudioSink>)>,
+    loading: Query<(), With<crate::LoadingScreen>>,
 ) {
     let now = Instant::now();
     let app_now = time.elapsed_secs_f64();
@@ -456,6 +457,11 @@ pub(crate) fn play_ui_sounds(
     let mut count = playing.iter().count();
 
     finish_decodes(&mut sounds, &mut audio, &mut commands, volume, now, app_now, &mut count);
+
+    if !loading.is_empty() {
+        let _ = viewer::ui_sound::take();
+        return;
+    }
 
     // Requests: the banks and the install must be there to answer them.
     let (Some(banks), Some(install)) = (banks, install) else {

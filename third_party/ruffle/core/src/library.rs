@@ -447,6 +447,10 @@ pub struct Library<'gc> {
     /// A list of the symbols associated with specific AVM2 constructor
     /// prototypes.
     avm2_class_registry: Avm2ClassRegistry<'gc>,
+
+    /// Stack of currently-preloading local `ImportAssets` URLs to break cycles.
+    #[collect(require_static)]
+    in_progress_imports: Vec<String>,
 }
 
 impl<'gc> Library<'gc> {
@@ -460,6 +464,23 @@ impl<'gc> Library<'gc> {
             default_font_names: Default::default(),
             default_font_cache: Default::default(),
             avm2_class_registry: Default::default(),
+            in_progress_imports: Vec::new(),
+        }
+    }
+
+    /// Marks `url_key` as actively importing. Returns `false` if it is already
+    /// on the active import stack (cycle detected).
+    pub fn begin_import(&mut self, url_key: &str) -> bool {
+        if self.in_progress_imports.iter().any(|u| u == url_key) {
+            return false;
+        }
+        self.in_progress_imports.push(url_key.to_string());
+        true
+    }
+
+    pub fn end_import(&mut self, url_key: &str) {
+        if let Some(pos) = self.in_progress_imports.iter().rposition(|u| u == url_key) {
+            self.in_progress_imports.remove(pos);
         }
     }
 

@@ -458,7 +458,7 @@ fn camera(commands: &mut Commands, image: Handle<Image>, order: isize, kind: Por
             Portrait::Player => PORTRAIT_LAYER,
             Portrait::Target => TARGET_LAYER,
         }),
-        Msaa::Off,
+        Msaa::Sample4,
         Tonemapping::KhronosPbrNeutral,
         bevy::render::view::ColorGrading::default(),
         preview_ambient(),
@@ -500,7 +500,7 @@ fn start(
         }),
         Transform::default(),
         RenderLayers::layer(PORTRAIT_LAYER),
-        Msaa::Off,
+        Msaa::Sample4,
         Tonemapping::KhronosPbrNeutral,
         bevy::render::view::ColorGrading::default(),
         preview_ambient(),
@@ -707,12 +707,16 @@ fn aim(
                 &mut snap.target_refresh,
             ),
         };
-        *refresh -= time.delta_secs();
-        if *frames_left == 0 && *refresh <= 0.0 {
-            *frames_left = 2;
-        }
-        if *frames_left > 0 {
-            *refresh = REFRESH;
+        // Keep the player portrait as a frozen snapshot once captured (only
+        // re-shooting on entity change, gear/mesh attachment, or empty retry).
+        if *kind != Portrait::Player {
+            *refresh -= time.delta_secs();
+            if *frames_left == 0 && *refresh <= 0.0 {
+                *frames_left = 2;
+            }
+            if *frames_left > 0 {
+                *refresh = REFRESH;
+            }
         }
         if *tracked != Some(entity) {
             *tracked = Some(entity);

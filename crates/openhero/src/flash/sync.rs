@@ -44,6 +44,12 @@ pub(super) fn send(
             .and_then(|p| std::fs::read_to_string(&p.path).ok());
         overlay.thread.set_profile(xml);
     }
+    if overlay.shown && !overlay.applied_initial_scale {
+        overlay.applied_initial_scale = true;
+        if let Some(g) = game.as_deref() {
+            overlay.thread.set_scale(f64::from(g.menu.hud_scale_value()));
+        }
+    }
     if let Some(req) = scale_req {
         commands.remove_resource::<ScaleRequest>();
         overlay.thread.set_scale(f64::from(req.0));
@@ -1027,11 +1033,12 @@ pub(super) fn sync_nameplates(
     scratch.plated.clear();
     let mut changed = false;
     let mut count = 0usize;
+    const FLASH_NAMEPLATE_HEIGHT: f32 = 1.90;
     for u in &game.world.units {
         if u.id == crate::PLAYER || !u.alive() || !scratch.embodied.contains(&u.id) {
             continue;
         }
-        let head = crate::to_bevy(u.position) + Vec3::Y * viewer_bodies::fx::NAMEPLATE_HEIGHT;
+        let head = crate::to_bevy(u.position) + Vec3::Y * FLASH_NAMEPLATE_HEIGHT;
         let distance = cam_pos.distance(head);
         if distance > max_dist {
             continue;
@@ -1088,7 +1095,7 @@ pub(super) fn sync_nameplates(
         if !scratch.plated.insert(npc.name.clone()) {
             continue;
         }
-        let head = feet + Vec3::Y * viewer_bodies::fx::NAMEPLATE_HEIGHT * scale;
+        let head = feet + Vec3::Y * FLASH_NAMEPLATE_HEIGHT * scale;
         let distance = cam_pos.distance(head);
         if distance > max_dist {
             continue;

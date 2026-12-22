@@ -880,6 +880,16 @@ pub(crate) fn option_description_data_with_root(
         false,
         false,
     );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "OpenHero_Testing_GrantStarterCompanion",
+        "Grant Starter Companion",
+        "Unlock and summon the starter companion for your current class story.",
+        false,
+        false,
+    );
 
     // Graphics page
     for record in graphics_records(opts) {

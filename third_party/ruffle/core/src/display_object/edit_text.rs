@@ -516,6 +516,7 @@ impl<'gc> EditText<'gc> {
                 .replace(FormatSpans::from_text(text.into(), default_format));
         }
 
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -553,6 +554,7 @@ impl<'gc> EditText<'gc> {
         // counter, "Page 1/3" in coloured `<font>` runs).
         if self.is_effectively_html() || translated.is_some() {
             self.0.parse_html(text);
+            self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
             self.relayout(context);
         } else {
             self.set_text(text, context);
@@ -593,6 +595,14 @@ impl<'gc> EditText<'gc> {
         self.set_flag(EditTextFlag::STRETCHED_FIX_APPLIED, applied);
     }
 
+    pub(crate) fn text_fit_checked(self) -> bool {
+        self.contains_flag(EditTextFlag::TEXT_FIT_CHECKED)
+    }
+
+    pub(crate) fn set_text_fit_checked(self, checked: bool) {
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, checked);
+    }
+
     pub fn text_format(self, from: usize, to: usize) -> TextFormat {
         if from == to {
             return Default::default();
@@ -614,6 +624,7 @@ impl<'gc> EditText<'gc> {
             .text_spans
             .borrow_mut()
             .set_text_format(from, to, &tf);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -647,6 +658,7 @@ impl<'gc> EditText<'gc> {
 
     pub fn set_password(self, is_password: bool, context: &mut UpdateContext<'gc>) {
         self.set_flag(EditTextFlag::PASSWORD, is_password);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -660,6 +672,7 @@ impl<'gc> EditText<'gc> {
 
     pub fn set_multiline(self, is_multiline: bool, context: &mut UpdateContext<'gc>) {
         self.set_flag(EditTextFlag::MULTILINE, is_multiline);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -677,6 +690,7 @@ impl<'gc> EditText<'gc> {
 
     pub fn set_word_wrap(self, is_word_wrap: bool, context: &mut UpdateContext<'gc>) {
         self.set_flag(EditTextFlag::WORD_WRAP, is_word_wrap);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -686,6 +700,7 @@ impl<'gc> EditText<'gc> {
 
     pub fn set_autosize(self, asm: AutoSizeMode, context: &mut UpdateContext<'gc>) {
         self.0.autosize.set(asm);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -693,6 +708,7 @@ impl<'gc> EditText<'gc> {
     /// (0 top, 1 centre, 2 bottom).
     pub fn set_vertical_anchor(self, anchor: u8, context: &mut UpdateContext<'gc>) {
         self.0.vertical_anchor.set(anchor.min(2));
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -813,6 +829,7 @@ impl<'gc> EditText<'gc> {
 
     pub fn set_is_device_font(self, context: &mut UpdateContext<'gc>, is_device_font: bool) {
         self.set_flag(EditTextFlag::USE_OUTLINES, !is_device_font);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -894,6 +911,7 @@ impl<'gc> EditText<'gc> {
         if let Some(html) = original_html_text {
             self.0.parse_html(&html);
         }
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -985,6 +1003,7 @@ impl<'gc> EditText<'gc> {
         context: &mut UpdateContext<'gc>,
     ) {
         self.0.text_spans.borrow_mut().replace_text(from, to, text);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -1686,6 +1705,7 @@ impl<'gc> EditText<'gc> {
         self.base().set_matrix(other.base().matrix());
         self.0.bounds.set(other.0.bounds.get());
         self.base().set_transformed_by_script(true);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -2830,6 +2850,7 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
         let bounds = &self.0.bounds;
         bounds.set(bounds.get().with_width(Twips::from_pixels(value)));
         self.base().set_transformed_by_script(true);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -2846,6 +2867,7 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
         let bounds = &self.0.bounds;
         bounds.set(bounds.get().with_height(Twips::from_pixels(value)));
         self.base().set_transformed_by_script(true);
+        self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
@@ -3377,6 +3399,7 @@ bitflags::bitflags! {
         const FIRING_VARIABLE_BINDING = 1 << 0;
         const HAS_BACKGROUND = 1 << 1;
         const STRETCHED_FIX_APPLIED = 1 << 2;
+        const TEXT_FIT_CHECKED = 1 << 3;
         const CONDENSE_WHITE = 1 << 13;
         const ALWAYS_SHOW_SELECTION = 1 << 14;
         const FORCE_NEXT_TEXT_UPDATE = 1 << 15;

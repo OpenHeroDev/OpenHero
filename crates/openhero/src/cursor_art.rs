@@ -284,7 +284,7 @@ pub(crate) fn sync_native_cursor_with_context(
     cursors.current_id = Some(wanted_id);
     commands
         .entity(window_entity)
-        .insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
+        .try_insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
             handle: cur.image,
             hotspot: cur.hotspot,
             ..default()

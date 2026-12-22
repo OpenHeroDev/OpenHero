@@ -877,6 +877,7 @@ impl Overlay {
             sent: Feed::default(),
             nameplates: Vec::new(),
             shown: false,
+            applied_initial_scale: false,
             nameplates_shown: false,
             reported: false,
             logged: None,
@@ -960,9 +961,7 @@ impl Overlay {
 /// and the render targets at their full sizes.
 fn prime(thread: &HudThread, game: &crate::Game, window: (u32, u32)) {
     let saved_scale = game.menu.hud_scale_value();
-    if (saved_scale - 1.0).abs() > 0.001 {
-        thread.set_scale(f64::from(saved_scale));
-    }
+    thread.set_scale(f64::from(saved_scale));
     // Ruffle keeps a render target at the size it first had, and one the
     // HUD asks for before the host has drawn it is reserved at 64 by 64, so
     // every later picture would be squeezed into that. The map targets are
