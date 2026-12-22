@@ -237,6 +237,8 @@ pub struct GameData {
     item_sell_values: Mutex<HashMap<u32, u32>>,
     /// Per-item armor type labels for `getsItemArmorType`, keyed by item id.
     item_armor_types: Mutex<HashMap<u32, String>>,
+    /// Per-item `(shield_chance_percent, shield_absorb_percent)` for `getsItemStats`, keyed by item id.
+    item_shield_stats: Mutex<HashMap<u32, (f64, f64)>>,
     /// Item IDs currently in the vendor buyback list for `getsItemIsBuyBack`.
     buyback_items: Mutex<HashSet<u32>>,
     /// Whether the Vendor window is currently open (`guiIsVendorEnabled`).
@@ -494,6 +496,7 @@ impl GameData {
             items: Mutex::default(),
             item_sell_values: Mutex::default(),
             item_armor_types: Mutex::default(),
+            item_shield_stats: Mutex::default(),
             buyback_items: Mutex::default(),
             vendor_open: AtomicBool::new(false),
             equipped_slots: Mutex::default(),
@@ -1069,6 +1072,16 @@ impl GameData {
 
     pub fn item_armor_type(&self, id: u32) -> Option<String> {
         self.item_armor_types.lock().ok()?.get(&id).cloned()
+    }
+
+    pub fn set_item_shield_stats(&self, id: u32, chance_percent: f64, absorb_percent: f64) {
+        if let Ok(mut guard) = self.item_shield_stats.lock() {
+            guard.insert(id, (chance_percent, absorb_percent));
+        }
+    }
+
+    pub fn item_shield_stats(&self, id: u32) -> Option<(f64, f64)> {
+        self.item_shield_stats.lock().ok()?.get(&id).copied()
     }
 
     pub fn set_buyback_items(&self, ids: HashSet<u32>) {

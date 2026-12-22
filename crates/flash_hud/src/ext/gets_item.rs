@@ -81,10 +81,17 @@ fn default_armor_type(item: Option<&crate::panels::ItemEntry>) -> String {
 /// its place). The tooltip takes the first five, the key stats, by their
 /// place: least and most damage, armour, shield chance and shield
 /// absorption, each there even at 0.
-fn item_stats(item: &ItemEntry, compared: Option<&ItemEntry>) -> Vec<Value> {
+fn item_stats(game: &GameData, item: &ItemEntry, compared: Option<&ItemEntry>) -> Vec<Value> {
     let values = |it: &ItemEntry| {
         let (min, max) = it.weapon.as_ref().map_or((0, 0), |w| (w.min, w.max));
-        [min, max, it.armor_rating, 0, 0].map(f64::from)
+        let (shield_chance, shield_absorb) = game.item_shield_stats(it.id).unwrap_or((0.0, 0.0));
+        [
+            f64::from(min),
+            f64::from(max),
+            f64::from(it.armor_rating),
+            shield_chance,
+            shield_absorb,
+        ]
     };
     let own = values(item);
     let other = compared.map(values);
@@ -219,7 +226,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         // what the tooltip lists, the difference to the compared item beside it.
         "getsItemStats" => item().map_or(Value::List(Vec::new()), |it| {
             let compared = arg_u32(args, 4).and_then(|cid| game.item_arc(cid));
-            Value::List(item_stats(&it, compared.as_deref()))
+            Value::List(item_stats(game, &it, compared.as_deref()))
         }),
         "getsItemWeaponDmgType" => Value::String(
             item()
@@ -544,5 +551,24 @@ mod tests {
             armor_type_from_spec(Some(12345), Some(EQUIP_SLOT_CHEST)),
             ""
         );
+    }
+
+    #[test]
+    fn shield_stats_appear_in_item_tooltip() {
+        let game = test_game_data("shield");
+        game.set_item(ItemEntry {
+            id: 301,
+            name: "Shield Generator".into(),
+            equip_slot: Some(EQUIP_SLOT_OFFHAND),
+            ..Default::default()
+        });
+        game.set_item_shield_stats(301, 5.0, 20.0);
+        let Some(Value::List(vals)) = handle(&game, "getsItemStats", &[Value::Number(301.0)])
+        else {
+            panic!("expected list from getsItemStats");
+        };
+        // 5 stats * 7 fields = 35 values; shield chance is index 3 (offset 21+2), absorb is index 4 (offset 28+2).
+        assert_eq!(vals[23], Value::Number(5.0));
+        assert_eq!(vals[30], Value::Number(20.0));
     }
 }

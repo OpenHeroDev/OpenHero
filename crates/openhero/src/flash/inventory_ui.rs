@@ -325,6 +325,37 @@ pub(crate) fn record_meta(fqn: &str) -> Option<(u32, String)> {
         .and_then(|map| map.as_ref()?.get(fqn).cloned())
 }
 
+static RECORD_SHIELD_META: std::sync::Mutex<Option<std::collections::HashMap<String, (f64, f64)>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_record_shield(fqn: &str, chance_percent: f64, absorb_percent: f64) {
+    if let Ok(mut map) = RECORD_SHIELD_META.lock() {
+        map.get_or_insert_with(Default::default)
+            .insert(fqn.to_string(), (chance_percent, absorb_percent));
+    }
+}
+
+pub(crate) fn record_shield_stats(fqn: &str) -> Option<(f64, f64)> {
+    RECORD_SHIELD_META
+        .lock()
+        .ok()
+        .and_then(|map| map.as_ref()?.get(fqn).copied())
+}
+
+fn shield_table(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> &'static fmt_swtor::gom::known::ShieldTable {
+    static TABLE: std::sync::OnceLock<fmt_swtor::gom::known::ShieldTable> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        catalog
+            .fields_by_name(install, fmt_swtor::gom::known::SHIELD_TABLE)
+            .map(|f| fmt_swtor::gom::known::ShieldTable::from_fields(&f))
+            .unwrap_or_default()
+    })
+}
+
 static PLAYER_ARMOR_WEIGHT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Sets the player's current armor proficiency weight for adaptive armor rating lookup.
@@ -415,6 +446,7 @@ pub(crate) fn items_with_meta_from_records(
 ) -> Vec<Option<ResolvedItem>> {
     use fmt_swtor::gom::known;
     let table = armor_table(install, catalog);
+    let shields = shield_table(install, catalog);
     let adaptive_weight = player_armor_weight();
     let read: Vec<_> = fqns
         .iter()
@@ -493,6 +525,15 @@ pub(crate) fn items_with_meta_from_records(
                 flash_hud::ext::gets_item::armor_type_from_spec(record.armor_spec, equip_slot)
                     .to_string();
             remember_record_meta(fqn, sell_value, &armor_type);
+            if let Some(tier) = known::shield_item(&fields)
+                .and_then(|(spec, q)| shields.for_off_hand(spec, q))
+            {
+                remember_record_shield(
+                    fqn,
+                    f64::from(tier.melee_chance) * 100.0,
+                    f64::from(tier.melee_absorb) * 100.0,
+                );
+            }
             let entry = ItemEntry {
                 id: 0,
                 name,
@@ -825,8 +866,12 @@ pub(crate) fn resolve_gear_icons(
         .or_else(|| find_matching("itm.gen.lots.weapon.", "lightsaber"))
         .unwrap_or_default(),
         offhand: resolve(
-            "itm.gen.lots.relics.operation.ilvl_0160.artifact.fixed.relic_dps_power_onuse",
+            "itm.gen.lots.offhand.inq_jco_dps.operation.ilvl_0160.artifact.focus",
         )
+        .or_else(|| find_matching("itm.gen.lots.offhand.", "focus"))
+        .or_else(|| find_matching("itm.gen.lots.offhand.", "shield"))
+        .or_else(|| find_matching("itm.gen.lots.offhand.", "generator"))
+        .or_else(|| find_matching("itm.gen.", "offhand_focus"))
         .unwrap_or_default(),
         chest: resolve(
             "itm.gen.lots.armor.inq_jco_dps.operation.ilvl_0160.artifact.armor_chest",
@@ -1650,6 +1695,13 @@ impl PlayerInventory {
                 if let Some(armor_type) = self.item_armor_types.get(&item.id) {
                     thread.set_item_armor_type(item.id, armor_type.clone());
                 }
+                if let Some((chance, absorb)) = self
+                    .item_records
+                    .get(&item.id)
+                    .and_then(|fqn| record_shield_stats(fqn))
+                {
+                    thread.set_item_shield_stats(item.id, chance, absorb);
+                }
                 thread.invoke(
                     "onChangedPlayerEquipmentSlot",
                     item_slot_tuple(slot_num, item).to_vec(),
@@ -1670,6 +1722,13 @@ impl PlayerInventory {
                 }
                 if let Some(armor_type) = self.item_armor_types.get(&item.id) {
                     thread.set_item_armor_type(item.id, armor_type.clone());
+                }
+                if let Some((chance, absorb)) = self
+                    .item_records
+                    .get(&item.id)
+                    .and_then(|fqn| record_shield_stats(fqn))
+                {
+                    thread.set_item_shield_stats(item.id, chance, absorb);
                 }
                 thread.invoke(
                     "onChangedInventorySlot",
