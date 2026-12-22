@@ -53,17 +53,32 @@ enum NameTarget {
     Bucket(BucketRecord),
 }
 
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        match x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()) {
+            std::cmp::Ordering::Equal => {}
+            non_eq => return non_eq,
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn starts_with_ascii_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 #[derive(Default)]
 pub struct PrototypeCatalog {
-    by_name: HashMap<String, u64>,
+    by_name: HashMap<Arc<str>, u64>,
     /// Objects held inside `PBUK` buckets, by their full FQN. The bucket is
     /// read again on lookup; keeping only its hash and the record's slice
     /// avoids copying all of `global` into the catalog.
-    bucket_names: HashMap<String, BucketRecord>,
-    /// Sorted `(lowercase_name, original_name, target)` table so prefix queries
-    /// (`names_starting_with`, `records_starting_with`) run in O(log N) with
-    /// zero per-key lowercasing.
-    sorted_names: Vec<(String, String, NameTarget)>,
+    bucket_names: HashMap<Arc<str>, BucketRecord>,
+    /// Sorted `(original_name, target)` table ordered ASCII case-insensitively
+    /// so prefix queries (`names_starting_with`, `records_starting_with`) run
+    /// in O(log N) while sharing `Arc<str>` keys with `by_name` / `bucket_names`.
+    sorted_names: Vec<(Arc<str>, NameTarget)>,
     /// Every named bucket object by id, whatever its kind: a conversation's
     /// speakers and the quests it checks are found here, in this same walk,
     /// not by walking the install again when one opens.
@@ -209,13 +224,13 @@ impl PrototypeCatalog {
     /// Name `id` so lookups by that name find it, as building the catalog
     /// from the install does.
     pub fn index_name(&mut self, name: &str, id: u64) {
-        self.by_name.insert(name.to_string(), id);
-        let lower = name.to_ascii_lowercase();
-        let entry = (lower, name.to_string(), NameTarget::Prototype(id));
+        let key: Arc<str> = Arc::from(name);
+        self.by_name.insert(Arc::clone(&key), id);
         let pos = self
             .sorted_names
-            .partition_point(|(k, _, _)| k.as_str() < entry.0.as_str());
-        self.sorted_names.insert(pos, entry);
+            .partition_point(|(k, _)| cmp_ascii_ci(k, &key) == std::cmp::Ordering::Less);
+        self.sorted_names
+            .insert(pos, (key, NameTarget::Prototype(id)));
     }
     /// The install's names, for the viewer and the area tools: every record
     /// kind they ask for by name, but not the ~131,000 ability names, which
@@ -244,7 +259,7 @@ impl PrototypeCatalog {
             .unwrap_or(4)
             .min(8);
 
-        type BucketEntries = (Vec<(u64, BucketRecord)>, Vec<(String, BucketRecord)>);
+        type BucketEntries = (Vec<(u64, BucketRecord)>, Vec<(Arc<str>, BucketRecord)>);
         let parse_bucket = |hash: u64| -> BucketEntries {
             let mut ids = Vec::new();
             let mut names = Vec::new();
@@ -323,21 +338,21 @@ impl PrototypeCatalog {
                             || node.name.starts_with("itm.loot.global.junk.")))
                     || !node.name.contains('.');
                 if wanted {
-                    names.push((node.name.to_string(), record));
+                    names.push((Arc::from(node.name), record));
                 }
             }
             (ids, names)
         };
 
-        let parse_proto = |hash: u64| -> Option<(String, u64)> {
+        let parse_proto = |hash: u64| -> Option<(Arc<str>, u64)> {
             let bytes = install.read_hash(hash)?.ok()?;
             let node = prototype::read(&bytes).ok()?;
-            Some((node.name.to_string(), hash))
+            Some((Arc::from(node.name), hash))
         };
 
         let (proto_pairs, bucket_parts) =
             if workers <= 1 || (proto_hashes.len() + bucket_hashes.len() < 32) {
-                let protos: Vec<(String, u64)> = proto_hashes
+                let protos: Vec<(Arc<str>, u64)> = proto_hashes
                     .iter()
                     .filter_map(|&h| parse_proto(h))
                     .collect();
@@ -385,14 +400,14 @@ impl PrototypeCatalog {
                 })
             };
 
-        let mut by_name = HashMap::with_capacity(proto_pairs.len());
+        let mut by_name: HashMap<Arc<str>, u64> = HashMap::with_capacity(proto_pairs.len());
         for (name, hash) in proto_pairs {
             by_name.entry(name).or_insert(hash);
         }
         let total_ids: usize = bucket_parts.iter().map(|(ids, _)| ids.len()).sum();
         let total_names: usize = bucket_parts.iter().map(|(_, names)| names.len()).sum();
         let mut objects_by_id = U64Map::with_capacity_and_hasher(total_ids, Default::default());
-        let mut bucket_names = HashMap::with_capacity(total_names);
+        let mut bucket_names: HashMap<Arc<str>, BucketRecord> = HashMap::with_capacity(total_names);
         for (ids, names) in bucket_parts {
             for (id, rec) in ids {
                 objects_by_id.entry(id).or_insert(rec);
@@ -403,20 +418,12 @@ impl PrototypeCatalog {
         }
         let mut sorted_names = Vec::with_capacity(by_name.len() + bucket_names.len());
         for (name, &hash) in &by_name {
-            sorted_names.push((
-                name.to_ascii_lowercase(),
-                name.clone(),
-                NameTarget::Prototype(hash),
-            ));
+            sorted_names.push((Arc::clone(name), NameTarget::Prototype(hash)));
         }
         for (name, &rec) in &bucket_names {
-            sorted_names.push((
-                name.to_ascii_lowercase(),
-                name.clone(),
-                NameTarget::Bucket(rec),
-            ));
+            sorted_names.push((Arc::clone(name), NameTarget::Bucket(rec)));
         }
-        sorted_names.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sorted_names.sort_unstable_by(|a, b| cmp_ascii_ci(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
 
         Self {
             by_name,
@@ -672,14 +679,13 @@ impl PrototypeCatalog {
         install: &tor_vfs::Install,
         prefix: &str,
     ) -> Vec<(u64, String, Fields)> {
-        let prefix = prefix.to_ascii_lowercase();
         let start = self
             .sorted_names
-            .partition_point(|(k, _, _)| k.as_str() < prefix.as_str());
+            .partition_point(|(k, _)| cmp_ascii_ci(k, prefix) == std::cmp::Ordering::Less);
         let mut out = Vec::new();
         let mut by_bucket: U64Map<Vec<BucketRecord>> = U64Map::default();
-        for (lower, _, target) in &self.sorted_names[start..] {
-            if !lower.starts_with(&prefix) {
+        for (name, target) in &self.sorted_names[start..] {
+            if !starts_with_ascii_ci(name, prefix) {
                 break;
             }
             match *target {
@@ -724,16 +730,15 @@ impl PrototypeCatalog {
     /// duplicates: a whole kind of record, such as the companion roster
     /// (`npc.companion.`), from the catalog's one walk of the install.
     pub fn names_starting_with(&self, prefix: &str) -> Vec<String> {
-        let prefix = prefix.to_ascii_lowercase();
         let start = self
             .sorted_names
-            .partition_point(|(k, _, _)| k.as_str() < prefix.as_str());
+            .partition_point(|(k, _)| cmp_ascii_ci(k, prefix) == std::cmp::Ordering::Less);
         let mut out = Vec::new();
-        for (lower, orig, _) in &self.sorted_names[start..] {
-            if !lower.starts_with(&prefix) {
+        for (orig, _) in &self.sorted_names[start..] {
+            if !starts_with_ascii_ci(orig, prefix) {
                 break;
             }
-            out.push(orig.clone());
+            out.push(orig.to_string());
         }
         out.sort();
         out.dedup();
@@ -744,20 +749,22 @@ impl PrototypeCatalog {
     /// duplicates: for a short name on the command line, where the full
     /// FQN is what the install keys on.
     pub fn names_ending_with(&self, wanted: &str) -> Vec<String> {
-        let wanted = wanted.trim().to_ascii_lowercase();
+        let wanted = wanted.trim();
         if wanted.is_empty() {
             return vec![];
         }
         let mut out: Vec<String> = self
             .sorted_names
             .iter()
-            .filter(|(lower, _, _)| {
-                lower == &wanted
-                    || lower
-                        .strip_suffix(&wanted)
-                        .is_some_and(|head| head.ends_with('.'))
+            .filter(|(name, _)| {
+                name.eq_ignore_ascii_case(wanted)
+                    || (name.len() > wanted.len()
+                        && name.as_bytes()[name.len() - wanted.len() - 1] == b'.'
+                        && name
+                            .get(name.len() - wanted.len()..)
+                            .is_some_and(|tail| tail.eq_ignore_ascii_case(wanted)))
             })
-            .map(|(_, orig, _)| orig.clone())
+            .map(|(orig, _)| orig.to_string())
             .collect();
         out.sort();
         out.dedup();
@@ -789,14 +796,13 @@ impl PrototypeCatalog {
             // conversation opened.
             let start = self
                 .sorted_names
-                .partition_point(|(lower, _, _)| lower.as_str() < "stg.");
-            let found = self.sorted_names[start..]
+                .partition_point(|(name, _)| cmp_ascii_ci(name, "stg.") == std::cmp::Ordering::Less);
+            self.sorted_names[start..]
                 .iter()
-                .take_while(|(lower, _, _)| lower.starts_with("stg."))
-                .map(|(_, name, _)| name)
+                .take_while(|(name, _)| starts_with_ascii_ci(name, "stg."))
+                .map(|(name, _)| name.as_ref())
                 .filter(|name| name.starts_with("stg.") && name.contains(want))
-                .min()?;
-            found.as_str()
+                .min()?
         };
 
         let stage = stg::read(&self.fields_by_name(install, name).ok()?);
