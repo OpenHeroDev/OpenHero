@@ -407,6 +407,19 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 caster_is_player: u.id != PLAYER,
             });
         }
+        if w.rules.action && u.off_balance_until > w.now {
+            effects.push(flash::EffectSlot {
+                id: 0x7000_0005 ^ u.id.0,
+                name: "Off-Balance".into(),
+                description: "Vulnerable to a Fully Charged Heavy Attack (+40% damage, knockdown, double resource restore).".into(),
+                icon: "forcepush".into(),
+                positive: false,
+                quantity: 0,
+                ends: u.off_balance_until as i64,
+                length: 5000,
+                caster_is_player: u.id != PLAYER,
+            });
+        }
         // Surface active secondary class stacks (Centering/Fury, Upper Hand,
         // Supercharge, Energy Lode) as a live buff tracker with stack count.
         for kind in sim::StackKind::ALL {
@@ -1253,7 +1266,6 @@ pub(crate) fn hud(
     mut colour: Query<(&hud::Part, &mut TextColor)>,
     mut photos: Query<(&hud::Part, &mut ImageNode)>,
     mut fonts: Query<(&hud::Part, &mut TextFont)>,
-    mut reticle: Query<&mut Visibility, (With<Reticle>, Without<hud::Part>)>,
     portraits: Res<portrait::Portraits>,
     creating: Option<Res<creator::CreatorScreen>>,
     enemy_picker: Option<Res<spawner::EnemyPicker>>,
@@ -1311,32 +1323,6 @@ pub(crate) fn hud(
             &mut fonts,
         );
     }
-    update_reticle(g, &mut reticle);
-}
-
-/// Show the action camera's reticle unless a menu, the preferences window, the
-/// creator or a conversation is up.
-fn update_reticle(
-    g: &Game,
-    reticle: &mut Query<&mut Visibility, (With<Reticle>, Without<hud::Part>)>,
-) {
-    let Ok(mut v) = reticle.single_mut() else {
-        return;
-    };
-    let target_vis = if g.rig.mode == Mode::Action
-        && !g.menu.open
-        && !g.flash_prefs_open
-        && !g.flash_window_open
-        && !g.creating
-        && g.talk.is_none()
-    {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
-    if *v != target_vis {
-        *v = target_vis;
-    }
 }
 
 pub(crate) fn cursor(
@@ -1351,6 +1337,7 @@ pub(crate) fn cursor(
     let ui_blocking = game.hud_pointer
         || game.menu.open
         || game.flash_prefs_open
+        || (game.rig.mode == Mode::Action && game.flash_window_open)
         || game.creating
         || game.talk.is_some();
     if let Some(cur) = cursors.as_deref_mut() {
@@ -1386,8 +1373,10 @@ pub(crate) fn cursor(
     // it while a mouse button turns the camera, as SWTOR does.
     let grab = ((game.rig.mode == Mode::Action && !game.rig.cursor_free)
         || (game.rig.mode == Mode::Classic && game.orbit))
+        && !crate::charselect::active()
         && !game.menu.open
         && !game.flash_prefs_open
+        && !(game.rig.mode == Mode::Action && game.flash_window_open)
         && !game.creating
         && game.talk.is_none();
     let (mode, visible) = if grab {

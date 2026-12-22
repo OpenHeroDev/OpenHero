@@ -7,8 +7,6 @@ use super::*;
 pub(crate) const BOUNTY_HUNTER_SHIP: &str = "4611686051849071023";
 
 #[derive(Component)]
-pub(crate) struct Reticle;
-#[derive(Component)]
 pub(crate) struct TargetMarker;
 
 /// A placed prop the frame may hide, with the box it fills: the grid rasters

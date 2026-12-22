@@ -80,27 +80,6 @@ pub(crate) fn setup_base(
         eprintln!("hud: {} interface pictures from the game", art.len());
     }
     hud::spawn(&mut commands, &mut images, &art);
-    commands.spawn((
-        Text::new("+"),
-        TextFont {
-            font_size: FontSize::Px(28.0),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(50.0),
-            top: Val::Percent(50.0),
-            margin: UiRect {
-                left: Val::Px(-8.0),
-                top: Val::Px(-17.0),
-                ..default()
-            },
-            ..default()
-        },
-        Visibility::Hidden,
-        Reticle,
-    ));
 }
 
 /// Neutral Bevy [`ColorGrading`] with `post_saturation == 1.0` so 3D color LUT

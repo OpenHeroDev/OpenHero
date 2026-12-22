@@ -86,10 +86,123 @@ struct HoverRing;
 struct Reticle;
 
 #[derive(Component)]
-struct TelegraphRing;
+struct TelegraphRing(usize);
+
+#[derive(Component)]
+struct TelegraphFill(usize);
 
 /// Red warning rings for enemy ground casts, at most this many at once.
 const TELEGRAPH_RINGS: usize = 8;
+
+/// Handles for telegraph meshes and per-slot materials so each telegraph slot
+/// can render `GroundArea`, `ConeArea` (with rising inner fill), `YellowSparks`,
+/// or `RedSparks` cleanly.
+#[derive(Resource)]
+struct TelegraphAssets {
+    circle_mesh: Handle<Mesh>,
+    cone_mesh: Handle<Mesh>,
+    outer_mats: Vec<Handle<StandardMaterial>>,
+    fill_mats: Vec<Handle<StandardMaterial>>,
+}
+
+/// Builds a unit-radius flat disc mesh in the XZ plane for ground AoE telegraphs.
+fn build_disc_mesh(segments: usize) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let n = segments.max(12);
+    let mut positions = Vec::with_capacity(n + 1);
+    let mut normals = Vec::with_capacity(n + 1);
+    let mut uvs = Vec::with_capacity(n + 1);
+    let mut indices = Vec::with_capacity(n * 3);
+    positions.push([0.0, 0.0, 0.0]);
+    normals.push([0.0, 1.0, 0.0]);
+    uvs.push([0.5, 0.5]);
+    for i in 0..n {
+        let a = (i as f32 / n as f32) * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        positions.push([s, 0.0, -c]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([0.5 + 0.5 * s, 0.5 - 0.5 * c]);
+    }
+    for i in 0..n {
+        let next = if i + 1 < n { i + 1 } else { 0 };
+        indices.push(0u32);
+        indices.push((i + 1) as u32);
+        indices.push((next + 1) as u32);
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Builds a unit-radius 90-degree frontal cone wedge mesh in the XZ plane
+/// pointing along `-Z` (Bevy forward).
+fn build_cone_mesh(half_angle_rad: f32, segments: usize) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let n = segments.max(8);
+    let mut positions = Vec::with_capacity(n + 2);
+    let mut normals = Vec::with_capacity(n + 2);
+    let mut uvs = Vec::with_capacity(n + 2);
+    let mut indices = Vec::with_capacity(n * 3);
+    positions.push([0.0, 0.0, 0.0]);
+    normals.push([0.0, 1.0, 0.0]);
+    uvs.push([0.5, 0.5]);
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let a = -half_angle_rad + t * (2.0 * half_angle_rad);
+        let (s, c) = a.sin_cos();
+        positions.push([s, 0.0, -c]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([0.5 + 0.5 * s, 0.5 - 0.5 * c]);
+    }
+    for i in 0..n {
+        indices.push(0u32);
+        indices.push((i + 1) as u32);
+        indices.push((i + 2) as u32);
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Computes `(outer_color, fill_color)` for an [`viewer::ActionTelegraphKind`].
+pub(crate) fn telegraph_colors(kind: viewer::ActionTelegraphKind) -> (Color, Color) {
+    match kind {
+        viewer::ActionTelegraphKind::GroundArea | viewer::ActionTelegraphKind::ConeArea => (
+            Color::srgba(1.0, 0.12, 0.10, 0.28),
+            Color::srgba(1.0, 0.22, 0.12, 0.48),
+        ),
+        viewer::ActionTelegraphKind::YellowSparks => (
+            Color::srgba(1.0, 0.84, 0.12, 0.45),
+            Color::srgba(1.0, 0.94, 0.45, 0.65),
+        ),
+        viewer::ActionTelegraphKind::RedSparks => (
+            Color::srgba(1.0, 0.12, 0.18, 0.48),
+            Color::srgba(1.0, 0.32, 0.28, 0.68),
+        ),
+    }
+}
+
+/// Computes normalized rising fill progress in `[0.05, 1.0]` reaching `1.0`
+/// at `until_ms`.
+pub(crate) fn telegraph_fill_progress(now_ms: u64, started_ms: u64, until_ms: u64) -> f32 {
+    let total = until_ms.saturating_sub(started_ms).max(1);
+    let elapsed = now_ms.saturating_sub(started_ms).min(total);
+    (elapsed as f32 / total as f32).clamp(0.05, 1.0)
+}
 
 /// The ring's materials once its picture is read, and whom it is under.
 #[derive(Default)]
@@ -149,33 +262,61 @@ fn setup(
         depth_bias: 40.0,
         ..default()
     });
-    let telegraph_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 0.1, 0.1, 0.35),
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        cull_mode: None,
-        depth_bias: 30.0,
-        ..default()
-    });
     let unit_plane = meshes.add(Plane3d::default().mesh().size(1.0, 1.0));
+    let circle_mesh = meshes.add(build_disc_mesh(32));
+    let cone_mesh = meshes.add(build_cone_mesh(std::f32::consts::FRAC_PI_4, 16));
     commands.spawn((
         Reticle,
-        Mesh3d(unit_plane.clone()),
+        Mesh3d(unit_plane),
         MeshMaterial3d(reticle_material),
         Transform::default(),
         Visibility::Hidden,
         bevy::light::NotShadowCaster,
     ));
-    for _ in 0..TELEGRAPH_RINGS {
+    let mut outer_mats = Vec::with_capacity(TELEGRAPH_RINGS);
+    let mut fill_mats = Vec::with_capacity(TELEGRAPH_RINGS);
+    for slot in 0..TELEGRAPH_RINGS {
+        let outer_mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.1, 0.1, 0.30),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 30.0,
+            ..default()
+        });
+        let fill_mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.22, 0.12, 0.48),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 32.0,
+            ..default()
+        });
         commands.spawn((
-            TelegraphRing,
-            Mesh3d(unit_plane.clone()),
-            MeshMaterial3d(telegraph_material.clone()),
+            TelegraphRing(slot),
+            Mesh3d(circle_mesh.clone()),
+            MeshMaterial3d(outer_mat.clone()),
             Transform::default(),
             Visibility::Hidden,
             bevy::light::NotShadowCaster,
         ));
+        commands.spawn((
+            TelegraphFill(slot),
+            Mesh3d(circle_mesh.clone()),
+            MeshMaterial3d(fill_mat.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+        outer_mats.push(outer_mat);
+        fill_mats.push(fill_mat);
     }
+    commands.insert_resource(TelegraphAssets {
+        circle_mesh,
+        cone_mesh,
+        outer_mats,
+        fill_mats,
+    });
 }
 
 /// Puts the ring under the current target, focus target, and off-target mouseover,
@@ -197,6 +338,7 @@ fn place(
             Without<HoverRing>,
             Without<Reticle>,
             Without<TelegraphRing>,
+            Without<TelegraphFill>,
         ),
     >,
     mut focus_ring: Query<
@@ -207,6 +349,7 @@ fn place(
             Without<HoverRing>,
             Without<Reticle>,
             Without<TelegraphRing>,
+            Without<TelegraphFill>,
         ),
     >,
     mut hover_ring: Query<
@@ -217,6 +360,7 @@ fn place(
             Without<FocusRing>,
             Without<Reticle>,
             Without<TelegraphRing>,
+            Without<TelegraphFill>,
         ),
     >,
     mut reticle: Query<
@@ -227,18 +371,30 @@ fn place(
             Without<FocusRing>,
             Without<HoverRing>,
             Without<TelegraphRing>,
+            Without<TelegraphFill>,
         ),
     >,
     mut telegraphs: Query<
-        (&mut Transform, &mut Visibility),
+        (&TelegraphRing, &mut Mesh3d, &mut Transform, &mut Visibility),
         (
-            With<TelegraphRing>,
             Without<Ring>,
             Without<FocusRing>,
             Without<HoverRing>,
             Without<Reticle>,
+            Without<TelegraphFill>,
         ),
     >,
+    mut telegraph_fills: Query<
+        (&TelegraphFill, &mut Mesh3d, &mut Transform, &mut Visibility),
+        (
+            Without<Ring>,
+            Without<FocusRing>,
+            Without<HoverRing>,
+            Without<Reticle>,
+            Without<TelegraphRing>,
+        ),
+    >,
+    telegraph_assets: Option<Res<TelegraphAssets>>,
     mut shown: Local<Shown>,
 ) {
     let g = &*game;
@@ -293,21 +449,67 @@ fn place(
             }
         }
     }
-    // Red rings under enemy ground-targeted casts and channels.
-    let mut active = g
-        .world
-        .units
-        .iter()
-        .filter(|u| u.hostile && u.alive())
-        .filter_map(|u| {
-            let a = u.caster.activating?;
-            let def = g.world.abilities.get(a.ability as usize)?;
+    // Enemy telegraphs:
+    // - In Action Mode, render all 3 TelegraphKind cues from `g.action_telegraphs`
+    //   (GroundArea/ConeArea with rising inner fill reaching border at impact ms,
+    //   plus YellowSparks heavy-block and RedSparks bash-interrupt cues).
+    // - In Classic Mode (or fallback when no Action telegraphs exist), render red
+    //   rings under enemy ground-targeted casts and channels.
+    struct RenderedTelegraph {
+        point: [f32; 3],
+        radius_m: f32,
+        yaw: f32,
+        kind: viewer::ActionTelegraphKind,
+        fill_progress: f32,
+    }
+    let mut rendered: Vec<RenderedTelegraph> = Vec::new();
+    if g.world.rules.action && !g.action_telegraphs.is_empty() {
+        let now_ms = g.world.now;
+        for t in g
+            .action_telegraphs
+            .iter()
+            .filter(|t| t.until_ms > now_ms)
+            .take(TELEGRAPH_RINGS)
+        {
+            let p = match t.kind {
+                viewer::ActionTelegraphKind::YellowSparks
+                | viewer::ActionTelegraphKind::RedSparks => g
+                    .world
+                    .unit(t.by)
+                    .map(|u| viewer::to_bevy(u.position))
+                    .unwrap_or_else(|| viewer::to_bevy(t.center)),
+                _ => viewer::to_bevy(t.center),
+            };
+            let radius_m = match t.kind {
+                viewer::ActionTelegraphKind::YellowSparks
+                | viewer::ActionTelegraphKind::RedSparks => 1.35,
+                _ => (t.radius_cm.max(100) as f32) / 100.0,
+            };
+            rendered.push(RenderedTelegraph {
+                point: [p.x, p.y, p.z],
+                radius_m,
+                yaw: t.yaw,
+                kind: t.kind,
+                fill_progress: telegraph_fill_progress(now_ms, t.started_ms, t.until_ms),
+            });
+        }
+    } else {
+        for u in g.world.units.iter().filter(|u| u.hostile && u.alive()) {
+            if rendered.len() >= TELEGRAPH_RINGS {
+                break;
+            }
+            let Some(a) = u.caster.activating else {
+                continue;
+            };
+            let Some(def) = g.world.abilities.get(a.ability as usize) else {
+                continue;
+            };
             let ground = matches!(
                 def.target_rule,
                 sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
             ) || matches!(def.aoe, sim::AoE::GroundCircle { .. });
             if !ground {
-                return None;
+                continue;
             }
             let center = u
                 .cast_ground
@@ -319,26 +521,97 @@ fn place(
             }
             .max(100);
             let p = viewer::to_bevy(center);
-            Some(([p.x, p.y, p.z], radius_cm))
-        });
-    for (mut at, mut visible) in &mut telegraphs {
-        match active.next() {
-            Some((point, radius_cm)) => {
-                let want_at = Transform {
-                    translation: Vec3::from(point) + Vec3::Y * (LIFT - 0.01),
-                    rotation: Quat::IDENTITY,
-                    scale: Vec3::splat((radius_cm as f32 / 100.0) * 2.0),
-                };
-                if *at != want_at {
-                    *at = want_at;
+            rendered.push(RenderedTelegraph {
+                point: [p.x, p.y, p.z],
+                radius_m: radius_cm as f32 / 100.0,
+                yaw: 0.0,
+                kind: viewer::ActionTelegraphKind::GroundArea,
+                fill_progress: telegraph_fill_progress(g.world.now, a.started, a.ends),
+            });
+        }
+    }
+    if let Some(assets) = telegraph_assets.as_deref() {
+        for (slot, mut mesh, mut at, mut visible) in &mut telegraphs {
+            match rendered.get(slot.0) {
+                Some(rt) => {
+                    let want_mesh = if rt.kind == viewer::ActionTelegraphKind::ConeArea {
+                        &assets.cone_mesh
+                    } else {
+                        &assets.circle_mesh
+                    };
+                    if mesh.0 != *want_mesh {
+                        mesh.0 = want_mesh.clone();
+                    }
+                    let rot = if rt.kind == viewer::ActionTelegraphKind::ConeArea {
+                        Quat::from_rotation_y(-rt.yaw)
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    let want_at = Transform {
+                        translation: Vec3::from(rt.point) + Vec3::Y * (LIFT - 0.01),
+                        rotation: rot,
+                        scale: Vec3::splat(rt.radius_m),
+                    };
+                    if *at != want_at {
+                        *at = want_at;
+                    }
+                    if *visible != Visibility::Visible {
+                        *visible = Visibility::Visible;
+                    }
+                    let (outer_col, _) = telegraph_colors(rt.kind);
+                    if let Some(h) = assets.outer_mats.get(slot.0)
+                        && materials.get(h).is_some_and(|m| m.base_color != outer_col)
+                        && let Some(mut m) = materials.get_mut(h)
+                    {
+                        m.base_color = outer_col;
+                    }
                 }
-                if *visible != Visibility::Visible {
-                    *visible = Visibility::Visible;
+                None => {
+                    if *visible != Visibility::Hidden {
+                        *visible = Visibility::Hidden;
+                    }
                 }
             }
-            None => {
-                if *visible != Visibility::Hidden {
-                    *visible = Visibility::Hidden;
+        }
+        for (slot, mut mesh, mut at, mut visible) in &mut telegraph_fills {
+            match rendered.get(slot.0) {
+                Some(rt) => {
+                    let want_mesh = if rt.kind == viewer::ActionTelegraphKind::ConeArea {
+                        &assets.cone_mesh
+                    } else {
+                        &assets.circle_mesh
+                    };
+                    if mesh.0 != *want_mesh {
+                        mesh.0 = want_mesh.clone();
+                    }
+                    let rot = if rt.kind == viewer::ActionTelegraphKind::ConeArea {
+                        Quat::from_rotation_y(-rt.yaw)
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    let want_at = Transform {
+                        translation: Vec3::from(rt.point) + Vec3::Y * (LIFT - 0.005),
+                        rotation: rot,
+                        scale: Vec3::splat(rt.radius_m * rt.fill_progress),
+                    };
+                    if *at != want_at {
+                        *at = want_at;
+                    }
+                    if *visible != Visibility::Visible {
+                        *visible = Visibility::Visible;
+                    }
+                    let (_, fill_col) = telegraph_colors(rt.kind);
+                    if let Some(h) = assets.fill_mats.get(slot.0)
+                        && materials.get(h).is_some_and(|m| m.base_color != fill_col)
+                        && let Some(mut m) = materials.get_mut(h)
+                    {
+                        m.base_color = fill_col;
+                    }
+                }
+                None => {
+                    if *visible != Visibility::Hidden {
+                        *visible = Visibility::Hidden;
+                    }
                 }
             }
         }
@@ -589,6 +862,23 @@ mod tests {
                 assert_ne!(colors[i], colors[j], "variants {i} and {j} must differ");
             }
         }
+    }
+
+    #[test]
+    fn telegraph_fill_progress_reaches_border_at_impact_ms() {
+        assert!((telegraph_fill_progress(1_000, 1_000, 2_000) - 0.05).abs() < 1e-6);
+        assert!((telegraph_fill_progress(1_500, 1_000, 2_000) - 0.5).abs() < 1e-6);
+        assert!((telegraph_fill_progress(2_000, 1_000, 2_000) - 1.0).abs() < 1e-6);
+        assert!((telegraph_fill_progress(2_500, 1_000, 2_000) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn telegraph_kinds_have_distinct_visual_colors() {
+        let (y_out, _) = telegraph_colors(viewer::ActionTelegraphKind::YellowSparks);
+        let (r_out, _) = telegraph_colors(viewer::ActionTelegraphKind::RedSparks);
+        let (g_out, _) = telegraph_colors(viewer::ActionTelegraphKind::GroundArea);
+        assert_ne!(y_out, r_out);
+        assert_ne!(y_out, g_out);
     }
 
     #[test]
