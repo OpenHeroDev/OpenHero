@@ -1448,7 +1448,11 @@ struct BatchedModelSource {
 
 impl BatchedModelSource {
     fn from_mesh(mesh: &Mesh) -> Option<Self> {
+        use bevy::asset::RenderAssetUsages;
         use bevy::mesh::{Indices, VertexAttributeValues};
+        if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
+            return None;
+        }
         let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION)? {
             VertexAttributeValues::Float32x3(v) => v.clone(),
             _ => return None,
@@ -3119,6 +3123,36 @@ mod tests {
             "stationary live trail must expire completely instead of lingering: {} verts",
             r.positions.len()
         );
+    }
+
+    #[test]
+    fn batched_model_source_skips_render_world_only_mesh_without_panicking() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::PrimitiveTopology;
+
+        let mut render_only = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        render_only.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        assert!(
+            BatchedModelSource::from_mesh(&render_only).is_none(),
+            "RENDER_WORLD-only mesh must not panic in BatchedModelSource::from_mesh"
+        );
+
+        let mut retained = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        retained.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        let src = BatchedModelSource::from_mesh(&retained).expect("MAIN_WORLD mesh extracts");
+        assert_eq!(src.positions.len(), 3);
     }
 
     #[test]

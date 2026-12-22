@@ -516,7 +516,15 @@ fn build_masked_image(bytes: &[u8], mask_dds: Option<&fmt_swtor::dds::Decoded>) 
 
 fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
     let model = fmt_swtor::gr2::read(bytes).ok()?;
-    let list = viewer::model::meshes(&model);
+    let mut list = viewer::model::meshes(&model);
+    // Model-particle emitters read vertex attributes on CPU in
+    // `BatchedModelSource::from_mesh` even on frames after the cached mesh
+    // was extracted to `RenderWorld`, so FX model meshes must retain
+    // `MAIN_WORLD`.
+    for (_, mesh) in &mut list {
+        mesh.asset_usage =
+            bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD;
+    }
     if list.is_empty() { None } else { Some(list) }
 }
 
