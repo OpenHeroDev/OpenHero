@@ -633,14 +633,34 @@ impl Curves {
         }
     }
 
-    /// The nearer measured set for a level cap: 50 up to 62, 75 above it.
-    /// The split is [verify]: the game mixes levels 51-74 in a way this does
-    /// not reproduce.
+    /// Interpolates between the measured level-50 and level-75 sets for
+    /// mid-cap levels (`51..75`) when `DerivedStats` has no row at that level.
     pub fn for_cap(cap: u8) -> Curves {
-        if cap <= 62 {
-            Curves::level_50()
-        } else {
-            Curves::level_75()
+        if cap <= 50 {
+            return Curves::level_50();
+        }
+        if cap >= 75 {
+            return Curves::level_75();
+        }
+        let t = f32::from(cap - 50) / 25.0;
+        let lo = Curves::level_50();
+        let hi = Curves::level_75();
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        let lerp_curve = |a: Curve, b: Curve| Curve {
+            cap: lerp(a.cap, b.cap),
+            divisor: lerp(a.divisor, b.divisor),
+        };
+        Curves {
+            accuracy: lerp_curve(lo.accuracy, hi.accuracy),
+            crit: lerp_curve(lo.crit, hi.crit),
+            crit_from_mastery: lerp_curve(lo.crit_from_mastery, hi.crit_from_mastery),
+            surge: lerp_curve(lo.surge, hi.surge),
+            alacrity: lerp_curve(lo.alacrity, hi.alacrity),
+            defence: lerp_curve(lo.defence, hi.defence),
+            shield: lerp_curve(lo.shield, hi.shield),
+            absorb: lerp_curve(lo.absorb, hi.absorb),
+            health_per_endurance: lerp(lo.health_per_endurance, hi.health_per_endurance),
+            base_health: lerp(lo.base_health, hi.base_health),
         }
     }
 
@@ -720,6 +740,7 @@ pub struct Ratings {
     /// Force or tech power, whichever the class's attacks read.
     pub force_power: f32,
     pub endurance: f32,
+    pub presence: f32,
     pub crit: f32,
     /// Surge rating, a stat of builds before 7.0. This build feeds the
     /// critical bonus from critical rating instead.
@@ -749,6 +770,7 @@ impl Ratings {
         let value = value.max(0.0);
         match stat {
             5 => self.endurance += value,
+            6 => self.presence += value,
             414 => self.mastery += value,
             155 => self.power += value,
             158 | 161 => self.force_power += value,
@@ -823,6 +845,168 @@ pub fn sheet(ratings: &Ratings, curves: &Curves) -> Sheet {
         damage_reduction_percent: armour_reduction(ratings.armour, level),
         pace_percent: (100.0 + alacrity).round().clamp(1.0, 65_535.0) as u16,
     }
+}
+
+/// Planetary or instance Level Sync cap clamping primary and power stats
+/// when a character's level exceeds the zone's effective level ceiling.
+/// Exact retail per-planet caps are server-side, so `for_level` provides
+/// an estimate scaled by the cap level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelSyncCap {
+    pub level: u8,
+    pub mastery: f32,
+    pub endurance: f32,
+    pub power: f32,
+}
+
+impl LevelSyncCap {
+    /// Estimates a planetary Level Sync ceiling for `sync_level`.
+    pub fn for_level(sync_level: u8) -> Self {
+        let lvl = f32::from(sync_level.max(1));
+        Self {
+            level: sync_level.max(1),
+            mastery: (lvl * 16.0).round(),
+            endurance: (lvl * 15.0).round(),
+            power: (lvl * 10.0).round(),
+        }
+    }
+}
+
+/// Clamps `ratings` to `cap` when `ratings.level > cap.level`, lowering
+/// the effective level and capping `mastery`, `endurance`, and `power`.
+pub fn apply_level_sync(ratings: &mut Ratings, cap: &LevelSyncCap) {
+    if ratings.level > cap.level {
+        ratings.level = cap.level;
+        ratings.mastery = ratings.mastery.min(cap.mastery);
+        ratings.endurance = ratings.endurance.min(cap.endurance);
+        ratings.power = ratings.power.min(cap.power);
+    }
+}
+
+/// Account-wide Legacy companion story unlock bonuses (+1% each when
+/// all five companion roles are unlocked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LegacyBonuses {
+    pub accuracy: bool,
+    pub crit: bool,
+    pub surge: bool,
+    pub max_health: bool,
+    pub healing_received: bool,
+}
+
+impl LegacyBonuses {
+    pub const ALL: Self = Self {
+        accuracy: true,
+        crit: true,
+        surge: true,
+        max_health: true,
+        healing_received: true,
+    };
+}
+
+/// Returns `(bonus_health, bonus_damage, bonus_healing)` contributed to a
+/// companion by `presence`.
+pub fn companion_presence_bonuses(presence: f32) -> (f32, f32, f32) {
+    let p = presence.max(0.0);
+    (p * 10.0, p * 0.2, p * 0.14)
+}
+
+/// Origin class buffs active on the character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClassBuffs {
+    /// +5% Mastery and +5% Endurance (Mark of Power / Force Valor).
+    pub mastery_endurance: bool,
+    /// +5% Critical Chance (Lucky Shots / Coordination).
+    pub critical_chance: bool,
+    /// +5% Bonus Damage and Bonus Healing (Force Might / Unnatural Might).
+    pub bonus_damage_healing: bool,
+    /// +10% Internal and Elemental Damage Reduction (Hunter's Boon / Fortification).
+    pub internal_elemental_dr: bool,
+}
+
+impl ClassBuffs {
+    pub const ALL: Self = Self {
+        mastery_endurance: true,
+        critical_chance: true,
+        bonus_damage_healing: true,
+        internal_elemental_dr: true,
+    };
+}
+
+/// Guild perks affecting combat stats (such as the `Zeal` +5% Alacrity perk).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GuildPerks {
+    /// Additive alacrity percentage from guild perks (e.g. 5.0 for Zeal).
+    pub zeal_alacrity_percent: f32,
+}
+
+impl GuildPerks {
+    pub const ZEAL: Self = Self {
+        zeal_alacrity_percent: 5.0,
+    };
+}
+
+/// Extra percentage modifiers from Legacy unlocks, Class Buffs, and Guild
+/// Perks that sit outside the base `Sheet` fields.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SheetExtras {
+    pub internal_elemental_dr_percent: f32,
+    pub healing_received_percent: f32,
+}
+
+/// Computes a [`Sheet`] and [`SheetExtras`] with optional Level Sync,
+/// Legacy companion bonuses, Class Buffs, and Guild Perks applied.
+pub fn sheet_with_bonuses(
+    base_ratings: &Ratings,
+    curves: &Curves,
+    level_sync: Option<&LevelSyncCap>,
+    legacy: LegacyBonuses,
+    class_buffs: ClassBuffs,
+    guild_perks: GuildPerks,
+) -> (Sheet, SheetExtras) {
+    let mut ratings = *base_ratings;
+    if let Some(cap) = level_sync {
+        apply_level_sync(&mut ratings, cap);
+    }
+    if class_buffs.mastery_endurance {
+        ratings.mastery *= 1.05;
+        ratings.endurance *= 1.05;
+    }
+    let mut out = sheet(&ratings, curves);
+    if class_buffs.critical_chance {
+        out.crit_percent += 5.0;
+    }
+    if class_buffs.bonus_damage_healing {
+        out.bonus_damage *= 1.05;
+        out.bonus_healing *= 1.05;
+    }
+    if legacy.accuracy {
+        out.accuracy_percent += 1.0;
+    }
+    if legacy.crit {
+        out.crit_percent += 1.0;
+    }
+    if legacy.surge {
+        out.surge_percent += 1.0;
+    }
+    if legacy.max_health {
+        out.max_health *= 1.01;
+    }
+    if guild_perks.zeal_alacrity_percent > 0.0 {
+        out.alacrity_percent += guild_perks.zeal_alacrity_percent;
+        out.pace_percent = (100.0 + out.alacrity_percent)
+            .round()
+            .clamp(1.0, 65_535.0) as u16;
+    }
+    let extras = SheetExtras {
+        internal_elemental_dr_percent: if class_buffs.internal_elemental_dr {
+            10.0
+        } else {
+            0.0
+        },
+        healing_received_percent: if legacy.healing_received { 1.0 } else { 0.0 },
+    };
+    (out, extras)
 }
 
 #[cfg(test)]
@@ -1031,5 +1215,77 @@ mod sheet_tests {
             Some(1_500.0),
         );
         assert_eq!(lvl20.max_health, 1_500.0 + 50.0 * 10.0);
+    }
+
+    #[test]
+    fn mid_cap_curves_interpolate_smoothly_between_50_and_75() {
+        let c50 = Curves::for_cap(50);
+        let c62 = Curves::for_cap(62);
+        let c63 = Curves::for_cap(63);
+        let c75 = Curves::for_cap(75);
+        assert_eq!(c50, Curves::level_50());
+        assert_eq!(c75, Curves::level_75());
+        assert!(c50.crit.divisor < c62.crit.divisor);
+        assert!(c62.crit.divisor < c63.crit.divisor);
+        assert!(c63.crit.divisor < c75.crit.divisor);
+        assert!(c50.health_per_endurance < c62.health_per_endurance);
+        assert!(c62.health_per_endurance < c75.health_per_endurance);
+    }
+
+    #[test]
+    fn level_sync_clamps_level_and_primary_stats() {
+        let mut r = Ratings {
+            level: 80,
+            mastery: 9_000.0,
+            endurance: 8_500.0,
+            power: 6_000.0,
+            ..Ratings::default()
+        };
+        let cap = LevelSyncCap::for_level(30);
+        apply_level_sync(&mut r, &cap);
+        assert_eq!(r.level, 30);
+        assert_eq!(r.mastery, cap.mastery);
+        assert_eq!(r.endurance, cap.endurance);
+        assert_eq!(r.power, cap.power);
+    }
+
+    #[test]
+    fn legacy_class_buffs_and_guild_zeal_apply_to_sheet() {
+        let c = Curves::level_75();
+        let base = Ratings {
+            level: 75,
+            mastery: 1_000.0,
+            endurance: 1_000.0,
+            power: 500.0,
+            presence: 200.0,
+            ..Ratings::default()
+        };
+        let (plain, plain_extras) = sheet_with_bonuses(
+            &base,
+            &c,
+            None,
+            LegacyBonuses::default(),
+            ClassBuffs::default(),
+            GuildPerks::default(),
+        );
+        let (buffed, extras) = sheet_with_bonuses(
+            &base,
+            &c,
+            None,
+            LegacyBonuses::ALL,
+            ClassBuffs::ALL,
+            GuildPerks::ZEAL,
+        );
+        assert!((buffed.accuracy_percent - (plain.accuracy_percent + 1.0)).abs() < 1e-4);
+        assert!((buffed.surge_percent - (plain.surge_percent + 1.0)).abs() < 1e-4);
+        assert!((buffed.alacrity_percent - (plain.alacrity_percent + 5.0)).abs() < 1e-4);
+        assert_eq!(buffed.pace_percent, 105);
+        assert!(buffed.crit_percent > plain.crit_percent + 6.0);
+        assert!(buffed.max_health > plain.max_health);
+        assert!(buffed.bonus_damage > plain.bonus_damage * 1.05);
+        assert_eq!(plain_extras.internal_elemental_dr_percent, 0.0);
+        assert_eq!(extras.internal_elemental_dr_percent, 10.0);
+        assert_eq!(extras.healing_received_percent, 1.0);
+        assert_eq!(companion_presence_bonuses(base.presence), (2_000.0, 40.0, 28.0));
     }
 }
