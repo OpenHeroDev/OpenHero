@@ -857,6 +857,9 @@ pub struct Unit {
     pub companion_brain: Option<ai::CompanionBrain>,
     /// Accuracy, defence, criticals, shields, armour (`resolve`).
     pub stats: Stats,
+    /// Raw armor rating before damage-reduction conversion (0 if unknown, in
+    /// which case `Stat::Armour` modifiers fall back to scaling `stats.armour`).
+    pub armour_rating: i64,
     /// When true, the unit cannot lose health or die from incoming hits.
     pub god_mode: bool,
     /// Facing yaw in integer degrees (`0..360`) for directional quadrant checks.
@@ -1003,6 +1006,7 @@ impl Unit {
             } else {
                 Stats::PLAYER
             },
+            armour_rating: 0,
             pace: 100,
             gcd_until: 0,
             resource: Pool::new(0, 10_000, 0, 0),
@@ -2925,6 +2929,14 @@ impl World {
         // marked usable while silenced, whatever kind of attack it is.
         if !def.flags.useable_while_silenced && self.silenced(who) {
             return Err(Refusal::Silenced);
+        }
+        // Pacify / disarm refuses melee and ranged weapon attacks unless the
+        // ability is exempt from silence.
+        if def.attack.is_weapon() && !def.flags.useable_while_silenced && self.pacified(who) {
+            return Err(Refusal::Silenced);
+        }
+        if self.ability_locked_by_aura(who, def) {
+            return Err(Refusal::Locked);
         }
         if def.flags.requires_grounded && u.airborne {
             return Err(Refusal::NotGrounded);

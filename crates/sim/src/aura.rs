@@ -139,6 +139,14 @@ pub struct AuraDef {
     /// The wearer cannot use abilities while it lasts, except those marked
     /// usable while silenced (`effAction_Silence`).
     pub silence: bool,
+    /// The wearer cannot use melee or ranged weapon attacks while it lasts
+    /// (pacify / disarm crowd control).
+    pub pacify: bool,
+    /// Specific abilities locked out while this aura lasts.
+    pub lockout_abilities: Vec<AbilityId>,
+    /// Abilities carrying any of these tags are locked out while this aura
+    /// lasts.
+    pub lockout_tags: Vec<i64>,
     /// It came with stealth (`effAction_BecomeStealthed`), so leaving
     /// stealth takes it off.
     pub stealth: bool,
@@ -732,6 +740,9 @@ impl AuraDef {
             stun: false,
             root: false,
             silence: false,
+            pacify: false,
+            lockout_abilities: vec![],
+            lockout_tags: vec![],
             stealth: false,
             cover: false,
             slow: None,
@@ -892,6 +903,30 @@ impl World {
         self.auras
             .iter()
             .any(|a| a.target == who && a.def.silence && a.ends > self.now)
+    }
+
+    /// Whether an aura pacifies / disarms `who` (blocking weapon attacks).
+    pub fn pacified(&self, who: EntityId) -> bool {
+        if !self.unit_has_auras(who) {
+            return false;
+        }
+        self.auras
+            .iter()
+            .any(|a| a.target == who && a.def.pacify && a.ends > self.now)
+    }
+
+    /// Whether an active aura locks out `def` by ability id or ability tag.
+    pub fn ability_locked_by_aura(&self, who: EntityId, def: &crate::AbilityDef) -> bool {
+        if !self.unit_has_auras(who) {
+            return false;
+        }
+        self.auras.iter().any(|a| {
+            a.target == who
+                && a.ends > self.now
+                && (a.def.lockout_abilities.contains(&def.id)
+                    || (!a.def.lockout_tags.is_empty()
+                        && def.tags.iter().any(|t| a.def.lockout_tags.contains(t))))
+        })
     }
 
     /// The strongest slow an aura puts on `who`, in percent of its speed.
@@ -1237,6 +1272,17 @@ impl World {
         if def.silence {
             let until = self.now.saturating_add(duration);
             self.silence(by, on, def.id, until);
+        }
+        if def.pacify {
+            let casting_weapon = self
+                .unit(on)
+                .and_then(|u| u.caster.activating)
+                .and_then(|c| self.abilities.get(c.ability as usize))
+                .is_some_and(|d| d.attack.is_weapon() && !d.flags.useable_while_silenced);
+            if casting_weapon {
+                let until = self.now.saturating_add(duration);
+                self.silence(by, on, def.id, until);
+            }
         }
         // A hard stun fills Resolve at 200 a second and a mezz (a stun that
         // damage breaks) at 100. A root fills none, even one damage breaks.
@@ -1819,7 +1865,12 @@ impl World {
         s.bonus_healing += i64::from(self.aura_stat(who, Stat::BonusHealing));
         let armour = self.aura_stat(who, Stat::Armour);
         if armour != 0 {
-            s.armour = (s.armour * (1_000 + armour) / 1_000).clamp(0, 1_000);
+            s.armour = crate::resolve::scaled_armour_reduction(
+                s.armour,
+                u.armour_rating,
+                i64::from(u.level),
+                armour,
+            );
         }
         s
     }

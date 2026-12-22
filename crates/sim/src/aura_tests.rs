@@ -303,6 +303,67 @@ fn runtime_enemy_and_friend_conditions_gate_aura_application() {
 }
 
 #[test]
+fn pacify_blocks_weapon_attacks_but_allows_force_and_tech() {
+    let mut melee = strike("t.melee", 500, vec![]);
+    melee.attack = Attack::Melee;
+    let mut ranged = strike("t.ranged", 500, vec![]);
+    ranged.attack = Attack::Ranged;
+    let mut force = strike("t.force", 500, vec![]);
+    force.attack = Attack::Force;
+
+    let mut w = world(vec![melee, ranged, force]);
+    let mut pacify = AuraDef::new(ability("t.pacify"), 4_000);
+    pacify.pacify = true;
+    pacify.positive = false;
+    w.apply_aura(FOE, ME, &pacify);
+
+    assert_eq!(w.check(ME, ability("t.melee"), Some(FOE)), Err(Refusal::Silenced));
+    assert_eq!(w.check(ME, ability("t.ranged"), Some(FOE)), Err(Refusal::Silenced));
+    assert_eq!(w.check(ME, ability("t.force"), Some(FOE)), Ok(()));
+}
+
+#[test]
+fn ability_lockout_aura_locks_matching_abilities_and_tags() {
+    let mut a1 = strike("t.locked_id", 500, vec![]);
+    a1.attack = Attack::Force;
+    let mut a2 = strike("t.locked_tag", 500, vec![]);
+    a2.tags = vec![555];
+    let mut a3 = strike("t.free", 500, vec![]);
+    a3.tags = vec![777];
+
+    let mut w = world(vec![a1, a2, a3]);
+    let mut lock = AuraDef::new(ability("t.lockout"), 4_000);
+    lock.lockout_abilities = vec![ability("t.locked_id")];
+    lock.lockout_tags = vec![555];
+    lock.positive = false;
+    w.apply_aura(FOE, ME, &lock);
+
+    assert_eq!(w.check(ME, ability("t.locked_id"), Some(FOE)), Err(Refusal::Locked));
+    assert_eq!(w.check(ME, ability("t.locked_tag"), Some(FOE)), Err(Refusal::Locked));
+    assert_eq!(w.check(ME, ability("t.free"), Some(FOE)), Ok(()));
+}
+
+#[test]
+fn armour_modifier_aura_scales_rating_before_reduction() {
+    let mut w = world(vec![]);
+    let base_dr = crate::resolve::armour_reduction(10_000, 75);
+    {
+        let u = w.unit_mut(ME).unwrap();
+        u.level = 75;
+        u.armour_rating = 10_000;
+        u.stats.armour = base_dr;
+    }
+
+    let mut soresu = AuraDef::new(ability("t.soresu"), 10_000);
+    soresu.stats = vec![(Stat::Armour, 600)]; // +60% armor rating
+    w.apply_aura(ME, ME, &soresu);
+
+    let eff = w.effective_stats(ME, Attack::Melee);
+    let expected = crate::resolve::scaled_armour_reduction(base_dr, 10_000, 75, 600);
+    assert_eq!(eff.armour, expected);
+}
+
+#[test]
 fn cleanse_by_debuff_category() {
     let mut phys = AuraDef::new(ability("t.phys"), 10_000);
     phys.positive = false;
