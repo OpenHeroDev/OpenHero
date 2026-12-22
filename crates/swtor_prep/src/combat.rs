@@ -346,8 +346,14 @@ impl Caster {
     /// What the activation did up to `now`.
     pub fn advance(&mut self, now: Ms) -> Vec<CastEvent> {
         let mut events = Vec::new();
+        self.advance_into(now, &mut events);
+        events
+    }
+
+    /// Appends what the activation did up to `now` into `events`.
+    pub fn advance_into(&mut self, now: Ms, events: &mut Vec<CastEvent>) {
         let Some(mut a) = self.activating else {
-            return events;
+            return;
         };
         match a.activation {
             Activation::Cast { .. } => {
@@ -390,7 +396,6 @@ impl Caster {
                 self.activating = (a.fired < ticks || now < a.ends).then_some(a);
             }
         }
-        events
     }
 
     /// Ends the activation without firing (what is left of a channel).
@@ -666,10 +671,16 @@ impl Buffs {
 
     /// Drops what has run out by `now`, and says which.
     pub fn advance(&mut self, now: Ms) -> Vec<Buff> {
-        if !self.running.iter().any(|b| b.ends <= now) {
-            return Vec::new();
-        }
         let mut ended = Vec::new();
+        self.advance_into(now, &mut ended);
+        ended
+    }
+
+    /// Drops what has run out by `now`, appending expired buffs into `ended`.
+    pub fn advance_into(&mut self, now: Ms, ended: &mut Vec<Buff>) {
+        if !self.running.iter().any(|b| b.ends <= now) {
+            return;
+        }
         self.running.retain(|b| {
             if b.ends <= now {
                 ended.push(*b);
@@ -678,7 +689,6 @@ impl Buffs {
                 true
             }
         });
-        ended
     }
 
     pub fn on(&self, target: Id, ability: Ability) -> Option<&Buff> {

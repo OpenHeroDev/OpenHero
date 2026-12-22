@@ -1437,6 +1437,7 @@ pub enum Event {
 #[derive(Debug, Clone, Default)]
 struct WorldScratch {
     fired: Vec<CastEvent>,
+    ended_buffs: Vec<combat::Buff>,
     periodics_due: Vec<PeriodicInstance>,
     ground_due: Vec<GroundZone>,
     flights_due: Vec<Flight>,
@@ -1757,7 +1758,7 @@ impl World {
                 u.resource.advance_paced(now, pace);
             }
             if u.caster.activating.is_some() {
-                fired.extend(u.caster.advance(now));
+                u.caster.advance_into(now, &mut fired);
             }
         }
         for e in fired.drain(..) {
@@ -1825,7 +1826,8 @@ impl World {
         self.tick_auras(now);
         self.tick_periodics(now);
         self.tick_ground_zones(now);
-        self.buffs.advance(now);
+        self.scratch.ended_buffs.clear();
+        self.buffs.advance_into(now, &mut self.scratch.ended_buffs);
         self.track_combat(now);
         self.stepped = self.events.len();
     }
