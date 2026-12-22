@@ -188,6 +188,7 @@ mod cursor_art;
 #[allow(dead_code)]
 mod experience;
 mod mission_markers;
+mod perf_overlay;
 mod portrait;
 mod spawner;
 mod story;
@@ -958,6 +959,15 @@ fn main() {
             .run_if(fps_log_enabled),
     )
     .add_systems(Last, log_fps.run_if(fps_log_enabled))
+    .add_systems(
+        Update,
+        (
+            perf_overlay::toggle_perf_overlay,
+            perf_overlay::update_perf_overlay,
+        )
+            .chain()
+            .in_set(Stage::Hud),
+    )
     .add_systems(
         Update,
         (spawn_enemy, spawner::remove_enemies)

@@ -260,6 +260,9 @@ pub(crate) fn load_gameplay() -> input::options::Gameplay {
     {
         gameplay.discipline = i;
     }
+    if let Ok(v) = std::env::var("OPENHERO_PERF_OVERLAY") {
+        gameplay.graphics.show_perf_overlay = v != "0" && !v.eq_ignore_ascii_case("false");
+    }
     gameplay
 }
 
