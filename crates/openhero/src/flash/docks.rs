@@ -5,22 +5,6 @@ use bevy::window::PrimaryWindow;
 
 use super::render::{GameUiFont, NameplateOverlayNode, OverlayNode, SharedHudGpuBridge};
 use super::{Overlay, menubar_ui};
-use crate::hud;
-
-/// While the SWTOR HUD draws, the viewer's own combat panels stay hidden.
-pub(super) fn hide_own_combat_panels(
-    overlay: Res<Overlay>,
-    mut parts: Query<(&hud::Part, &mut Visibility)>,
-) {
-    if !overlay.shown {
-        return;
-    }
-    for (part, mut v) in &mut parts {
-        if part.0 == hud::Kind::Combat && *v != Visibility::Hidden {
-            *v = Visibility::Hidden;
-        }
-    }
-}
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn menubar_dock(
@@ -60,7 +44,7 @@ pub(super) fn menubar_dock(
     } else {
         overlay.size
     };
-    let active = overlay.shown && dock.open && dock.menubar_page_active;
+    let active = overlay.shown && !overlay.modal_open() && dock.open && dock.menubar_page_active;
     menubar_ui::update_dock(
         commands, &mut state, mouse, windows, dock_q, ghost_q, toggles, hide_btns, resets, rows,
         cols, ui_scale.0, font, dock.rect, active, hud_size,
@@ -102,7 +86,7 @@ pub(super) fn issue_dock(
     } else {
         overlay.size
     };
-    let active = overlay.shown && dock.open && dock.testing_page_active;
+    let active = overlay.shown && !overlay.modal_open() && dock.open && dock.testing_page_active;
     menubar_ui::update_issue_dock(
         windows, btn_q, label_q, pressed_q, ui_scale.0, font, dock.rect, active, hud_size,
     );

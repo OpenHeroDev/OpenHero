@@ -435,8 +435,8 @@ pub(crate) fn update_flytext(
         .map(|w| (w.width(), w.height()))
         .unwrap_or((1920.0, 1080.0));
 
-    let evaluated = state.queue.evaluate();
     let scale = state.scale.clamp(0.5, 2.0);
+    let evaluated = state.queue.evaluate();
     let mut visible_items = Vec::with_capacity(evaluated.len().min(MAX_FLYTEXT_SLOTS));
     // Iterate newest-first when more than MAX_FLYTEXT_SLOTS exist so fresh hits stay visible.
     let start = evaluated.len().saturating_sub(MAX_FLYTEXT_SLOTS);
@@ -661,7 +661,7 @@ mod tests {
             player,
             &settings,
         );
-        let texts: Vec<String> = q.evaluate().into_iter().map(|e| e.text).collect();
+        let texts: Vec<String> = q.evaluate().iter().map(|e| e.text.clone()).collect();
         assert_eq!(texts, vec!["100", "Resolve Full"]);
     }
 }

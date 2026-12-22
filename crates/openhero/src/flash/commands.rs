@@ -1460,7 +1460,7 @@ pub(super) fn drain_hud_commands(
                     Some("map") => o.map_open = false,
                     Some("layout") => o.layout_editor_open = false,
                     _ => {
-                        if !key.is_empty() {
+                        if !o.windows.close_by_alias(&key) && !key.is_empty() {
                             debug!("SWTOR HUD closed window {key}, which has no host toggle");
                         }
                     }
@@ -1798,7 +1798,17 @@ pub(super) fn drain_hud_commands(
                             vec![Value::Bool(o.crew_skills_open)],
                         );
                     }
-                    _ => {}
+                    other => {
+                        if !other.is_empty()
+                            && o.windows.toggle(other, &o.thread).is_none()
+                            && flash_hud::menubar::find_item(other).is_some()
+                        {
+                            o.thread.call_external_callback(
+                                "onMenubarSelect",
+                                vec![Value::String(other.to_string())],
+                            );
+                        }
+                    }
                 }
             }
             // The minimap's zoom buttons and wheel (`Map.onMiniMapZoomChanged`).
@@ -1843,7 +1853,7 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdToggleCompanionQuickbar", _) => {
-                let expanded = flash_hud::ext::companion::get_state().quickbar_expanded;
+                let expanded = o.thread.companion_state().quickbar_expanded;
                 o.thread
                     .invoke_function("onCompanionQuickbarToggle", vec![Value::Bool(expanded)]);
             }

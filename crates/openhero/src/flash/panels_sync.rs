@@ -754,6 +754,7 @@ pub(super) struct SyncPanelsLocals {
     map_pictures: Option<bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>>,
     codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
+    minimap_scratch: Vec<u8>,
 }
 
 pub(super) fn sync_panels(
@@ -1278,22 +1279,30 @@ pub(super) fn sync_panels(
     // minimap. The old limits were 5 cm and half a degree, which is most
     // frames while the player walks or turns.
     let texel = (2.0 * range / MINIMAP_SIZE as f32).max(0.05);
-    let state = (player_feet, facing, overlay.map_page, overlay.minimap_zoom);
     let redraw = match overlay.last_minimap {
         None => true,
-        Some((feet, f, page, zoom)) => {
-            // Vertical movement does not show on the minimap.
+        Some((feet, _, page, zoom)) => {
+            // Vertical movement does not show on the minimap, and the minimap
+            // is north-up so pure facing changes only rotate the arrow.
             let moved = Vec2::new(feet.x - player_feet.x, feet.z - player_feet.z).length();
             moved >= texel
-                || (f - facing).abs() >= 1.0_f32.to_radians()
                 || page != overlay.map_page
                 || zoom != overlay.minimap_zoom
                 || area_changed
                 || map_loaded
         }
     };
+    let rotated = overlay
+        .last_minimap
+        .is_none_or(|(_, f, _, _)| (f - facing).abs() >= 1.0_f32.to_radians());
     if redraw {
-        overlay.last_minimap = Some(state);
+        let prev_facing = overlay.last_minimap.map_or(facing, |(_, f, _, _)| f);
+        overlay.last_minimap = Some((
+            player_feet,
+            if rotated { facing } else { prev_facing },
+            overlay.map_page,
+            overlay.minimap_zoom,
+        ));
         let page = overlay
             .area_map
             .as_ref()
@@ -1304,7 +1313,13 @@ pub(super) fn sync_panels(
             .as_ref()
             .zip(overlay.map_page)
             .and_then(|(cached, i)| cached.mini_window(i, player_feet, range));
-        let image = render_minimap(page.as_ref(), mini.as_ref(), player_feet, range);
+        let image = render_minimap(
+            page.as_ref(),
+            mini.as_ref(),
+            player_feet,
+            range,
+            &mut locals.minimap_scratch,
+        );
         overlay.thread.set_dynamic_image("img://rtt_minimap", image);
         let (min_x, min_z) = (player_feet.x - range, player_feet.z - range);
         let (max_x, max_z) = (player_feet.x + range, player_feet.z + range);
@@ -1332,6 +1347,10 @@ pub(super) fn sync_panels(
                 Value::Number(f64::from(max_z)),
             ],
         );
+    } else if rotated && let Some((feet, _, page, zoom)) = overlay.last_minimap {
+        overlay.last_minimap = Some((feet, facing, page, zoom));
+    }
+    if redraw || rotated {
         // The arrow's turn. The HUD's `MapContainer.setPlayerRotationY`
         // turns the arrow by minus the angle it is given (the game's yaw
         // turns the other way from screen clockwise), so the facing yaw (0

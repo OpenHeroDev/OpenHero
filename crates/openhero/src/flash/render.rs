@@ -91,6 +91,18 @@ pub(super) struct SharedHudGpuState {
     pub(super) live_preview: Option<(AssetId<Image>, Vec<String>)>,
     /// Where the HUD thread takes the live pictures from.
     pub(super) live_slot: Option<flash_hud::thread::LiveSlot>,
+    /// Last published `(AssetId<Image>, width, height)` for the main HUD
+    /// `DrawTarget` so `swap_hud_gpu_texture` skips redundant clones.
+    pub(super) published_hud_target: Option<(AssetId<Image>, u32, u32)>,
+    /// Last published `(AssetId<Image>, width, height)` for the nameplates
+    /// `DrawTarget`.
+    pub(super) published_nameplates_target: Option<(AssetId<Image>, u32, u32)>,
+    /// Last published `(AssetId<Image>, width, height, addresses)` for the 3D live preview.
+    pub(super) published_live_preview: Option<(AssetId<Image>, u32, u32, Vec<String>)>,
+    /// Monotonic generation counters for `DrawTarget`s so stale frames
+    /// rendered into a pre-resize target are never presented.
+    pub(super) hud_target_generation: u64,
+    pub(super) nameplates_target_generation: u64,
 }
 
 /// Shared bridge between `HudThread`, Bevy's main world (`start`/`show`), and
@@ -103,6 +115,8 @@ pub(super) struct SharedHudGpuBridge {
     /// Whether the HUD draws on Bevy's GPU. Systems that only ask this read
     /// the flag without taking the bridge lock.
     pub(super) active: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether a 3D live preview texture is currently active.
+    pub(super) live_preview_active: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(super) fn flash_hud_disabled() -> bool {
@@ -132,21 +146,26 @@ pub(super) fn swap_hud_gpu_texture(
     let expected = guard.expected_size;
     // Publish the HUD image for the blit to draw into, so a frame lands in the
     // texture the UI samples and nothing has to be copied into it afterwards.
-    if let Some(slot) = guard.draw_target.as_ref()
+    if let Some(slot) = guard.draw_target.clone()
         && let Some(id) = image_id
         && let Some(gpu_image) = gpu_images.get(id)
     {
         let size = gpu_image.texture_descriptor.size;
+        let key = (id, size.width, size.height);
         if (expected == (0, 0) || (size.width, size.height) == expected)
+            && guard.published_hud_target != Some(key)
             && let Ok(mut target) = slot.lock()
         {
             let first = target.is_none();
+            guard.hud_target_generation = guard.hud_target_generation.wrapping_add(1).max(1);
             *target = Some(flash_hud::gpu_blit::DrawTarget {
                 texture: (*gpu_image.texture).clone(),
                 view: (*gpu_image.texture_view).clone(),
                 width: size.width,
                 height: size.height,
+                generation: guard.hud_target_generation,
             });
+            guard.published_hud_target = Some(key);
             if first {
                 info!(
                     "SWTOR HUD draws straight into its own image ({} by {}), with no copy",
@@ -156,21 +175,27 @@ pub(super) fn swap_hud_gpu_texture(
         }
     }
     // Publish the nameplates image for the nameplates blit to draw into directly.
-    if let Some(slot) = guard.nameplates_draw_target.as_ref()
+    if let Some(slot) = guard.nameplates_draw_target.clone()
         && let Some(id) = np_image_id
         && let Some(gpu_image) = gpu_images.get(id)
     {
         let size = gpu_image.texture_descriptor.size;
+        let key = (id, size.width, size.height);
         if (expected == (0, 0) || (size.width, size.height) == expected)
+            && guard.published_nameplates_target != Some(key)
             && let Ok(mut target) = slot.lock()
         {
             let first = target.is_none();
+            guard.nameplates_target_generation =
+                guard.nameplates_target_generation.wrapping_add(1).max(1);
             *target = Some(flash_hud::gpu_blit::DrawTarget {
                 texture: (*gpu_image.texture).clone(),
                 view: (*gpu_image.texture_view).clone(),
                 width: size.width,
                 height: size.height,
+                generation: guard.nameplates_target_generation,
             });
+            guard.published_nameplates_target = Some(key);
             if first {
                 info!(
                     "SWTOR nameplates draw straight into their own image ({} by {}), with no copy",
@@ -181,23 +206,46 @@ pub(super) fn swap_hud_gpu_texture(
     }
     // The 3D preview's texture, for the HUD thread to write into the
     // movie's bitmaps itself each frame it draws: no copy back to the CPU.
-    if let Some(slot) = guard.live_slot.as_ref()
-        && let Ok(mut live) = slot.lock()
-    {
-        live.clear();
-        if let Some((id, addresses)) = guard.live_preview.as_ref()
-            && let Some(gpu_image) = gpu_images.get(*id)
+    let next_live = guard
+        .live_preview
+        .as_ref()
+        .and_then(|(id, addresses)| {
+            gpu_images.get(*id).map(|gpu_image| {
+                let size = gpu_image.texture_descriptor.size;
+                (*id, size.width, size.height, gpu_image, addresses)
+            })
+        });
+    let live_changed = match (&next_live, &guard.published_live_preview) {
+        (None, None) => false,
+        (Some((id, w, h, _, addrs)), Some((pid, pw, ph, paddrs))) => {
+            *id != *pid || *w != *pw || *h != *ph || *addrs != paddrs
+        }
+        _ => true,
+    };
+    if live_changed || next_live.is_some() {
+        if let Some(slot) = guard.live_slot.as_ref()
+            && let Ok(mut live) = slot.lock()
         {
-            let size = gpu_image.texture_descriptor.size;
-            for address in addresses {
-                live.push(flash_hud::live_image::LiveImage {
-                    address: address.clone(),
-                    texture: (*gpu_image.texture).clone(),
-                    width: size.width,
-                    height: size.height,
-                });
+            if let Some((_, w, h, gpu_image, addresses)) = next_live {
+                // Only rebuild if the asset, size, or addresses changed, or if
+                // the HUD thread consumed the previous frame's entries.
+                if live_changed || live.is_empty() {
+                    live.clear();
+                    for address in addresses {
+                        live.push(flash_hud::live_image::LiveImage {
+                            address: address.clone(),
+                            texture: (*gpu_image.texture).clone(),
+                            width: w,
+                            height: h,
+                        });
+                    }
+                }
+            } else {
+                live.clear();
             }
         }
+        guard.published_live_preview =
+            next_live.map(|(id, w, h, _, addrs)| (id, w, h, addrs.clone()));
     }
     // A frame only goes into a texture of its own size. A waiting frame that
     // no longer fits is dropped, which is what the old size check did.
@@ -207,14 +255,24 @@ pub(super) fn swap_hud_gpu_texture(
             sz.width == w && sz.height == h
         })
     };
+    let hud_gen = guard.hud_target_generation;
+    let np_gen = guard.nameplates_target_generation;
     let hud_pending = guard.pending_frame.is_some();
     let hud_taken = match guard.pending_frame.as_ref() {
-        Some(peek) if fits(image_id, peek.width, peek.height) => guard.pending_frame.take(),
+        Some(peek)
+            if fits(image_id, peek.width, peek.height)
+                && (!peek.in_image || peek.target_generation == hud_gen) =>
+        {
+            guard.pending_frame.take()
+        }
         _ => None,
     };
     let np_pending = guard.pending_nameplates_frame.is_some();
     let np_taken = match guard.pending_nameplates_frame.as_ref() {
-        Some(peek) if fits(np_image_id, peek.width, peek.height) => {
+        Some(peek)
+            if fits(np_image_id, peek.width, peek.height)
+                && (!peek.in_image || peek.target_generation == np_gen) =>
+        {
             guard.pending_nameplates_frame.take()
         }
         _ => None,
@@ -238,7 +296,10 @@ pub(super) fn swap_hud_gpu_texture(
                 let slot = frames.clone()?;
                 let mut slot = slot.lock().ok()?;
                 let peek = slot.as_ref()?;
-                if sz.width != peek.width || sz.height != peek.height {
+                if sz.width != peek.width
+                    || sz.height != peek.height
+                    || (peek.in_image && peek.target_generation != hud_gen)
+                {
                     return None;
                 }
                 Some((gpu_image, slot.take()?))
@@ -258,7 +319,10 @@ pub(super) fn swap_hud_gpu_texture(
                 let slot = nameplate_frames.clone()?;
                 let mut slot = slot.lock().ok()?;
                 let peek = slot.as_ref()?;
-                if sz.width != peek.width || sz.height != peek.height {
+                if sz.width != peek.width
+                    || sz.height != peek.height
+                    || (peek.in_image && peek.target_generation != np_gen)
+                {
                     return None;
                 }
                 Some((gpu_image, slot.take()?))
@@ -326,17 +390,14 @@ pub(super) fn load_game_ui_font(
         owned = opened;
         &owned
     };
-    match flash_hud::load_game_ttf_and_swf(install, "SWTOREuro", false, false) {
-        Ok((bytes, swf)) => {
-            ui_font.0 = Some(fonts.add(Font::from_bytes(bytes)));
+    match flash_hud::load_game_ttf_pair_and_swf(install, "SWTOREuro") {
+        Ok((regular, bold, swf)) => {
+            ui_font.0 = Some(fonts.add(Font::from_bytes(regular)));
+            bold_font.0 = Some(fonts.add(Font::from_bytes(bold)));
             font_swf.0 = Some(swf);
-            info!("loaded SWTOREuro from swtor_fonts.gfx for UI text");
+            info!("loaded SWTOREuro Regular and Bold from swtor_fonts.gfx for UI text");
         }
         Err(error) => warn!("could not extract SWTOREuro for UI text: {error}"),
-    }
-    match flash_hud::load_game_ttf(install, "SWTOREuro", true, false) {
-        Ok(bytes) => bold_font.0 = Some(fonts.add(Font::from_bytes(bytes))),
-        Err(error) => warn!("could not extract SWTOREuro Bold for UI text: {error}"),
     }
 }
 
@@ -380,22 +441,35 @@ pub(super) fn start(
     mut font_swf: ResMut<FontLibrarySwf>,
     mut shared_gpu: ResMut<SharedRenderGpu>,
     gpu_bridge: Res<SharedHudGpuBridge>,
+    shared_install: Option<Res<viewer::SharedInstall>>,
 ) {
     game.flash_hud = true;
     let (size, scale_factor) = window_size_and_scale(&windows);
     let shared = shared_gpu.0.take();
     let using_shared_gpu = shared.is_some();
-    let thread = HudThread::start_with_shared_gpu_and_scale(
-        || {
-            let root = tor_vfs::Install::find().ok_or("no SWTOR install found")?;
-            tor_vfs::Install::open(&root).map_err(|e| e.to_string())
-        },
-        size.0,
-        size.1,
-        scale_factor,
-        font_swf.0.take(),
-        shared,
-    );
+    let swf = font_swf.0.take();
+    let thread = if let Some(install) = shared_install.as_deref() {
+        HudThread::start_with_install(
+            Arc::clone(&install.0),
+            size.0,
+            size.1,
+            scale_factor,
+            swf,
+            shared,
+        )
+    } else {
+        HudThread::start_with_shared_gpu_and_scale(
+            || {
+                let root = tor_vfs::Install::find().ok_or("no SWTOR install found")?;
+                tor_vfs::Install::open(&root).map_err(|e| e.to_string())
+            },
+            size.0,
+            size.1,
+            scale_factor,
+            swf,
+            shared,
+        )
+    };
     prime(&thread, &game, size);
     let image = images.add(blank(size.0, size.1, !using_shared_gpu));
     let nameplates_image = images.add(blank(size.0, size.1, !using_shared_gpu));
@@ -599,6 +673,12 @@ pub(super) fn resize(
                         guard.expected_size = size;
                         guard.pending_frame = None;
                         guard.pending_nameplates_frame = None;
+                        guard.published_hud_target = None;
+                        guard.published_nameplates_target = None;
+                        guard.hud_target_generation =
+                            guard.hud_target_generation.wrapping_add(1).max(1);
+                        guard.nameplates_target_generation =
+                            guard.nameplates_target_generation.wrapping_add(1).max(1);
                         if let Some(slot) = guard.draw_target.as_ref()
                             && let Ok(mut target) = slot.lock()
                         {
@@ -625,19 +705,17 @@ pub(super) fn resize(
 }
 
 /// The nameplates drawn from the places `sync::sync_nameplates` sent this
-/// frame. The main thread waits for them for at most 6 milliseconds (the HUD
-/// thread lays them out and draws them the moment they arrive), so they move
-/// with the camera instead of a frame or two behind it.
+/// frame, taken non-blockingly so Bevy's main thread never stalls waiting on
+/// the nameplate thread.
 pub(super) fn show_nameplates(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
-    const WAIT: std::time::Duration = std::time::Duration::from_millis(6);
     let using_shared_gpu = gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
     if using_shared_gpu {
-        if let Some(np_frame) = overlay.thread.wait_nameplates_gpu_frame(WAIT) {
+        if let Some(np_frame) = overlay.thread.take_nameplates_gpu_frame() {
             let (w, h) = (np_frame.width, np_frame.height);
             // Drop stale pre-resize nameplate frames so they never shrink
             // `nameplates_image` back to the previous window size.
@@ -662,7 +740,7 @@ pub(super) fn show_nameplates(
             }
             overlay.nameplates_shown = true;
         }
-    } else if let Some(np_frame) = overlay.thread.wait_nameplates_frame(WAIT) {
+    } else if let Some(np_frame) = overlay.thread.take_nameplates_frame() {
         let handle = overlay.nameplates_image.clone();
         let mut image = blank(np_frame.width, np_frame.height, true);
         image.data = Some(np_frame.rgba);
@@ -677,9 +755,14 @@ pub(super) fn show(
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
-    // Ask for the frame this game frame will show, so a draw started by a
-    // click or a key is already on the slot by the time `Prepare` copies it.
-    overlay.thread.request_frame();
+    // Only request an immediate draw when a live 3D GPU preview is active;
+    // discrete inputs already wake the HUD thread directly.
+    if gpu_bridge
+        .live_preview_active
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        overlay.thread.request_frame();
+    }
     let status = overlay.thread.status();
     if let Some(error) = status.failed.as_ref()
         && !overlay.reported
@@ -866,6 +949,7 @@ impl Overlay {
             last_map_notes_hash: 0,
             synthetic_mouse_until: None,
             pending_panel_events: Vec::new(),
+            windows: super::WindowRegistry::default(),
             frame_age_ms: 0.0,
             frame_age_count: 0,
         }

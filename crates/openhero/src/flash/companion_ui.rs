@@ -1,10 +1,8 @@
 //! Companion party frame, quickbar, companion sheet, and influence HUD sync.
 
 use flash_hud::Value;
-use flash_hud::ext::alliance::{
-    self, AllianceAlertEntry, AllianceContactEntry, AllianceHudState,
-};
-use flash_hud::ext::companion::{self, CompanionHudState, normalize_portrait_address};
+use flash_hud::ext::alliance::{AllianceAlertEntry, AllianceContactEntry, AllianceHudState};
+use flash_hud::ext::companion::{CompanionHudState, normalize_portrait_address};
 use sim::companions::CompanionRole;
 use swtor_world::companions::{
     CompanionScaling, KitRole, check_reactivation, contact_category_label,
@@ -99,10 +97,10 @@ pub(super) fn sync_companion(
         let hud_state = CompanionHudState {
             active: false,
             summonable,
-            quickbar_expanded: companion::get_state().quickbar_expanded,
+            quickbar_expanded: o.thread.companion_state().quickbar_expanded,
             ..Default::default()
         };
-        companion::set_state(hud_state);
+        o.thread.set_companion_state(hud_state);
 
         let was_active = o.last_companion.as_ref().is_some_and(|c| c.active);
         let was_summonable = o.last_companion.as_ref().is_some_and(|c| c.summonable);
@@ -192,7 +190,7 @@ pub(super) fn sync_companion(
     let hud_state = CompanionHudState {
         active: true,
         summonable: true,
-        quickbar_expanded: companion::get_state().quickbar_expanded,
+        quickbar_expanded: o.thread.companion_state().quickbar_expanded,
         spec_id: state.spec_id,
         name: name.clone(),
         gender_male,
@@ -214,7 +212,7 @@ pub(super) fn sync_companion(
         can_color_match: true,
         equip_slots: Vec::new(),
     };
-    companion::set_state(hud_state);
+    o.thread.set_companion_state(hud_state);
 
     let snap = CompanionHudSnapshot {
         active: true,
@@ -432,8 +430,8 @@ pub(super) fn sync_alliance(
         alerts: alerts_out,
         active_contact_fqn: active_fqn,
     };
-    if alliance::get_state() != next_state {
-        alliance::set_state(next_state);
+    if o.thread.alliance_state() != next_state {
+        o.thread.set_alliance_state(next_state);
         o.thread.invoke("onAllianceContactsUpdated", Vec::new());
     }
 }

@@ -200,6 +200,9 @@ pub(super) fn update_portraits(
                 }
                 (image.id(), addresses)
             });
+            bridge
+                .live_preview_active
+                .store(live.is_some(), Ordering::Relaxed);
             if let Ok(mut guard) = bridge.state.lock()
                 && guard.live_preview != live
             {

@@ -555,11 +555,15 @@ pub(super) fn render_minimap(
     mini: Option<&MiniWindow>,
     player_feet: Vec3,
     range: f32,
+    rgba: &mut Vec<u8>,
 ) -> flash_hud::game::Image {
     const OFF_MAP: [u8; 4] = [10, 22, 36, 220];
     let size = MINIMAP_SIZE;
     let half = size as f32 * 0.5;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let byte_len = (size * size * 4) as usize;
+    if rgba.len() != byte_len {
+        rgba.resize(byte_len, 0);
+    }
     for y in 0..size {
         let wz = player_feet.z + ((y as f32 + 0.5 - half) / half) * range;
         for x in 0..size {
@@ -598,7 +602,7 @@ pub(super) fn render_minimap(
     flash_hud::game::Image {
         width: size,
         height: size,
-        rgba,
+        rgba: rgba.clone(),
     }
 }
 

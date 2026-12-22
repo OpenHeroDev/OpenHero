@@ -800,7 +800,13 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
         }
     }
     if old.is_none_or(|o| o.effects != unit.effects) {
-        send_effects(thread, id, &unit.effects, clock);
+        send_effects(
+            thread,
+            id,
+            &unit.effects,
+            old.map_or(&[], |o| o.effects.as_slice()),
+            clock,
+        );
     }
     if old.is_none_or(|o| o.npc != unit.npc) {
         thread.invoke("setCharacterIsNPC", vec![n(id), Value::Bool(unit.npc)]);
@@ -825,7 +831,13 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
 }
 
 /// Populate the positive (buff) and negative (debuff) effect trays for `id`.
-fn send_effects(thread: &HudThread, id: f64, effects: &[EffectSlot], clock: Clock) {
+fn send_effects(
+    thread: &HudThread,
+    id: f64,
+    effects: &[EffectSlot],
+    old_effects: &[EffectSlot],
+    clock: Clock,
+) {
     let n = Value::Number;
     let is_player = (id - PLAYER_ID).abs() < 0.5;
     let pos_event = if is_player {
@@ -838,36 +850,64 @@ fn send_effects(thread: &HudThread, id: f64, effects: &[EffectSlot], clock: Cloc
     } else {
         "onChangedTargetEffectNegativeSlot"
     };
-    // Clear both trays first: slot 0 with type=null and ownerID at arg 3.
-    thread.invoke(pos_event, vec![n(0.0), Value::Null, Value::Null, n(id)]);
-    thread.invoke(neg_event, vec![n(0.0), Value::Null, Value::Null, n(id)]);
+    let pos_changed = old_effects.is_empty() && effects.is_empty()
+        || !effects
+            .iter()
+            .filter(|e| e.positive)
+            .eq(old_effects.iter().filter(|e| e.positive));
+    let neg_changed = old_effects.is_empty() && effects.is_empty()
+        || !effects
+            .iter()
+            .filter(|e| !e.positive)
+            .eq(old_effects.iter().filter(|e| !e.positive));
+    // Clear only the tray(s) whose slots actually changed.
+    if pos_changed {
+        thread.invoke(pos_event, vec![n(0.0), Value::Null, Value::Null, n(id)]);
+    }
+    if neg_changed {
+        thread.invoke(neg_event, vec![n(0.0), Value::Null, Value::Null, n(id)]);
+    }
     let mut pos_slot = 0u32;
     let mut neg_slot = 0u32;
     for eff in effects {
-        let remaining_ms = (eff.ends - clock.0).max(0) as u64;
-        let duration_s = (eff.length.max(1) as f64) / 1000.0;
-        let timer = flash_hud::game::Timer {
-            ends: std::time::Instant::now() + std::time::Duration::from_millis(remaining_ms),
-            duration: duration_s,
-        };
-        thread.set_effect(
-            eff.id,
-            Some(flash_hud::game::Effect {
-                icon: eff.icon.to_string(),
-                name: eff.name.to_string(),
-                description: eff.description.to_string(),
-                timer,
-            }),
-        );
-        let (event, slot_idx) = if eff.positive {
+        let same_metadata = old_effects.iter().any(|o| {
+            o.id == eff.id
+                && o.icon == eff.icon
+                && o.name == eff.name
+                && o.description == eff.description
+                && o.ends == eff.ends
+                && o.length == eff.length
+        });
+        if !same_metadata {
+            let remaining_ms = (eff.ends - clock.0).max(0) as u64;
+            let duration_s = (eff.length.max(1) as f64) / 1000.0;
+            let timer = flash_hud::game::Timer {
+                ends: std::time::Instant::now() + std::time::Duration::from_millis(remaining_ms),
+                duration: duration_s,
+            };
+            thread.set_effect(
+                eff.id,
+                Some(flash_hud::game::Effect {
+                    icon: eff.icon.to_string(),
+                    name: eff.name.to_string(),
+                    description: eff.description.to_string(),
+                    timer,
+                }),
+            );
+        }
+        let (event, slot_idx, tray_changed) = if eff.positive {
             let s = pos_slot;
             pos_slot += 1;
-            (pos_event, s)
+            (pos_event, s, pos_changed)
         } else {
             let s = neg_slot;
             neg_slot += 1;
-            (neg_event, s)
+            (neg_event, s, neg_changed)
         };
+        if !tray_changed {
+            continue;
+        }
+        let duration_s = (eff.length.max(1) as f64) / 1000.0;
         let caster_id = if eff.caster_is_player { PLAYER_ID } else { id };
         thread.invoke(
             event,
@@ -886,6 +926,15 @@ fn send_effects(thread: &HudThread, id: f64, effects: &[EffectSlot], clock: Cloc
             ],
         );
     }
+}
+
+#[derive(Default)]
+pub(super) struct NameplateScratch {
+    embodied: std::collections::HashSet<play::EntityId>,
+    standing: std::collections::HashMap<String, (Vec3, f32)>,
+    fighting: std::collections::HashSet<String>,
+    plated: std::collections::HashSet<String>,
+    name: String,
 }
 
 /// Project live actors onto the screen and feed SWTOR's `bwaui_nameplates.gfx`
@@ -909,6 +958,7 @@ pub(super) fn sync_nameplates(
         &InheritedVisibility,
     )>,
     units: Query<(&viewer_bodies::Body, &InheritedVisibility)>,
+    mut scratch: Local<NameplateScratch>,
 ) {
     if !overlay.shown {
         return;
@@ -955,29 +1005,30 @@ pub(super) fn sync_nameplates(
         Err(_) => (Vec2::ZERO, false),
     };
     // Where each dressed area NPC stands, by its spawner name.
-    let standing: std::collections::HashMap<&str, (Vec3, f32)> = bodies
-        .iter()
-        .filter(|(_, _, shown)| shown.get())
-        .filter_map(|(skinned, at, _)| {
-            let (scale, _, feet) = at.to_scale_rotation_translation();
-            Some((skinned.spawner.as_deref()?, (feet, scale.y)))
-        })
-        .collect();
+    scratch.standing.clear();
+    for (skinned, at, shown) in &bodies {
+        if !shown.get() {
+            continue;
+        }
+        let Some(spawner) = skinned.spawner.as_deref() else {
+            continue;
+        };
+        let (scale, _, feet) = at.to_scale_rotation_translation();
+        scratch.standing.insert(spawner.to_owned(), (feet, scale.y));
+    }
     // The sim's units that have a body on show (the practice droids are
     // units with none in most areas).
-    let embodied: std::collections::HashSet<play::EntityId> = units
-        .iter()
-        .filter(|(_, shown)| shown.get())
-        .map(|(body, _)| body.0)
-        .collect();
-    let mut plated = std::collections::HashSet::new();
+    scratch.embodied.clear();
+    for (body, shown) in &units {
+        if shown.get() {
+            scratch.embodied.insert(body.0);
+        }
+    }
+    scratch.plated.clear();
     let mut changed = false;
     let mut count = 0usize;
-    // One name to write into, kept across the loop, so a plate whose name has
-    // not changed is not allocated again.
-    let mut name = String::new();
     for u in &game.world.units {
-        if u.id == crate::PLAYER || !u.alive() || !embodied.contains(&u.id) {
+        if u.id == crate::PLAYER || !u.alive() || !scratch.embodied.contains(&u.id) {
             continue;
         }
         let head = crate::to_bevy(u.position) + Vec3::Y * viewer_bodies::fx::NAMEPLATE_HEIGHT;
@@ -991,12 +1042,12 @@ pub(super) fn sync_nameplates(
         } else {
             1.0
         };
-        crate::hud_bridge::write_unit_name(&mut name, u, &game.foe_names);
+        crate::hud_bridge::write_unit_name(&mut scratch.name, u, &game.foe_names);
         changed |= set_plate(
             &mut overlay.nameplates,
             count,
             u.id.0 as u64,
-            &name,
+            &scratch.name,
             health_ratio,
             viewport_pos.x * sx,
             viewport_pos.y * sy,
@@ -1012,14 +1063,14 @@ pub(super) fn sync_nameplates(
     }
     // Spawners whose fighter is up: its plate comes from its sim unit above,
     // so its dressed body gets no second one.
-    let fighting: std::collections::HashSet<&str> = game
-        .foe_spawners
-        .iter()
-        .filter(|(id, _)| game.world.unit(**id).is_some_and(|u| u.alive()))
-        .map(|(_, (spawner, _))| spawner.as_str())
-        .collect();
+    scratch.fighting.clear();
+    for (id, (spawner, _)) in &game.foe_spawners {
+        if game.world.unit(*id).is_some_and(|u| u.alive()) {
+            scratch.fighting.insert(spawner.clone());
+        }
+    }
     for (idx, npc) in game.npcs.iter().enumerate() {
-        if fighting.contains(npc.record.as_str()) {
+        if scratch.fighting.contains(npc.record.as_str()) {
             continue;
         }
         // A placeable (a terminal, a seed point) carries no nameplate, nor an
@@ -1030,11 +1081,11 @@ pub(super) fn sync_nameplates(
         // Over the body where one is dressed and shown: a spawner with none
         // in the scene (another story phase, one not streamed in yet) gets
         // no nameplate.
-        let Some(&(feet, scale)) = standing.get(npc.name.as_str()) else {
+        let Some(&(feet, scale)) = scratch.standing.get(npc.name.as_str()) else {
             continue;
         };
         // Two spawners of one NPC (a story's and the area's) stand as one body.
-        if !plated.insert(npc.name.as_str()) {
+        if !scratch.plated.insert(npc.name.clone()) {
             continue;
         }
         let head = feet + Vec3::Y * viewer_bodies::fx::NAMEPLATE_HEIGHT * scale;
@@ -1078,8 +1129,8 @@ pub(super) fn sync_nameplates(
 
 /// Screen position to whole HUD pixels, health to whole percent and distance
 /// to 5 cm: a difference smaller than that draws the same plate.
-fn px(v: f32) -> f32 {
-    v.round()
+fn px(v: f32) -> flash_hud::PhysicalPx {
+    flash_hud::PhysicalPx::new(v.round())
 }
 
 fn percent(v: f32) -> f32 {

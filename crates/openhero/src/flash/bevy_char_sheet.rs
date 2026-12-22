@@ -170,6 +170,7 @@ pub fn update_dock(
 
     let active = overlay.bevy_char_sheet_enabled
         && overlay.shown
+        && !overlay.modal_open()
         && overlay.frame_dock.char_sheet_open
         && overlay.frame_dock.char_sheet_rect.is_some();
 

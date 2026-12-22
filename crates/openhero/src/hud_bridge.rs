@@ -626,19 +626,17 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         ability: std::sync::Arc<flash_hud::game::Ability>,
     }
     struct BarCache {
-        key: (Vec<play::AbilityId>, usize, usize, u64, u32),
+        bar: Vec<play::AbilityId>,
+        loadout: usize,
+        discipline: usize,
+        epoch: u64,
+        pace: u32,
         slots: Vec<CachedBarSlot>,
     }
     thread_local! {
         static BAR_CACHE: std::cell::RefCell<Option<BarCache>> = const { std::cell::RefCell::new(None) };
     }
-    let bar_key = (
-        g.bar.clone(),
-        g.menu.gameplay.loadout,
-        g.menu.gameplay.discipline,
-        ABILITY_META_EPOCH.load(std::sync::atomic::Ordering::Acquire),
-        pace,
-    );
+    let meta_epoch = ABILITY_META_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     let active_procs: Vec<(u32, u32)> = {
         let mut procs: Vec<(u32, u32)> = w
             .proc_glows(PLAYER)
@@ -656,7 +654,11 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     };
     let bar = BAR_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        let needs_rebuild = cache.as_ref().is_none_or(|c| c.key != bar_key);
+        let needs_rebuild = cache.as_ref().is_none_or(|c| {
+            c.bar.as_slice() != g.bar.as_slice()
+                || (c.loadout, c.discipline, c.epoch, c.pace)
+                    != (g.menu.gameplay.loadout, g.menu.gameplay.discipline, meta_epoch, pace)
+        });
         if needs_rebuild {
             let slots = g
                 .bar
@@ -823,7 +825,11 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 })
                 .collect();
             *cache = Some(BarCache {
-                key: bar_key,
+                bar: g.bar.clone(),
+                loadout: g.menu.gameplay.loadout,
+                discipline: g.menu.gameplay.discipline,
+                epoch: meta_epoch,
+                pace,
                 slots,
             });
         }
@@ -1254,6 +1260,34 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
     m
 }
 
+#[cfg(feature = "flash_hud")]
+#[derive(PartialEq)]
+pub(crate) struct FlashFeedKey {
+    now: u64,
+    events_len: usize,
+    player_target: Option<play::EntityId>,
+    focus_target: Option<play::EntityId>,
+    picked_npc: Option<usize>,
+    queued: Option<play::AbilityId>,
+    loadout: usize,
+    discipline: usize,
+    stats_level: u8,
+    pace: u32,
+    bar_hash: u64,
+    bar_keys_hash: u64,
+    meta_epoch: u64,
+    interact_target: Option<u64>,
+    player_pos: [i32; 3],
+}
+
+#[derive(Default)]
+pub(crate) struct HudBridgeLocals {
+    #[cfg(feature = "flash_hud")]
+    last_feed_key: Option<FlashFeedKey>,
+    last_model: Option<hud::Model>,
+    last_covered: bool,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn hud(
     game: Res<Game>,
@@ -1271,13 +1305,40 @@ pub(crate) fn hud(
     enemy_picker: Option<Res<spawner::EnemyPicker>>,
     #[cfg(feature = "flash_hud")] feed: Option<ResMut<flash::Feed>>,
     #[cfg(feature = "flash_hud")] overlay: Option<Res<flash::Overlay>>,
+    mut locals: Local<HudBridgeLocals>,
 ) {
     let g = &*game;
     #[cfg(feature = "flash_hud")]
     if let Some(mut feed) = feed {
-        let next = flash_feed(g);
-        if *feed != next {
-            *feed = next;
+        use std::hash::{Hash, Hasher};
+        let me = g.world.unit(PLAYER);
+        let mut bar_hasher = std::collections::hash_map::DefaultHasher::new();
+        g.bar.hash(&mut bar_hasher);
+        let mut keys_hasher = std::collections::hash_map::DefaultHasher::new();
+        g.bar_keys.hash(&mut keys_hasher);
+        let key = FlashFeedKey {
+            now: g.world.now,
+            events_len: g.world.events.len(),
+            player_target: me.and_then(|u| u.target),
+            focus_target: g.focus_target,
+            picked_npc: g.picked_npc,
+            queued: g.queue.queued_ability(),
+            loadout: g.menu.gameplay.loadout,
+            discipline: g.menu.gameplay.discipline,
+            stats_level: g.stats_level,
+            pace: g.world.effective_pace(PLAYER),
+            bar_hash: bar_hasher.finish(),
+            bar_keys_hash: keys_hasher.finish(),
+            meta_epoch: ABILITY_META_EPOCH.load(std::sync::atomic::Ordering::Acquire),
+            interact_target: g.interact_channel.map(|c| c.target_id),
+            player_pos: me.map_or([0; 3], |u| u.position),
+        };
+        if locals.last_feed_key.as_ref() != Some(&key) {
+            locals.last_feed_key = Some(key);
+            let next = flash_feed(g);
+            if *feed != next {
+                *feed = next;
+            }
         }
     }
     // While SWTOR's HUD covers the window and no menu, picker, creator,
@@ -1288,7 +1349,6 @@ pub(crate) fn hud(
     let covered = g.flash_hud
         && overlay.as_deref().is_some_and(|o| o.shown)
         && !g.menu.open
-        && !g.flash_prefs_open
         && g.talk.is_none()
         && g.defeat.is_none()
         && creating.is_none()
@@ -1311,18 +1371,41 @@ pub(crate) fn hud(
             .as_deref()
             .filter(|_| !creator::swtor_screen())
             .map(creator::CreatorScreen::panel);
-        hud::apply(
-            &model,
-            &mut text,
-            &mut node,
-            &mut background,
-            &mut border,
-            &mut visibility,
-            &mut colour,
-            &mut photos,
-            &mut fonts,
-        );
+        if locals.last_model.as_ref() != Some(&model) {
+            hud::apply(
+                &model,
+                &mut text,
+                &mut node,
+                &mut background,
+                &mut border,
+                &mut visibility,
+                &mut colour,
+                &mut photos,
+                &mut fonts,
+            );
+            locals.last_model = Some(model);
+        }
+    } else if !locals.last_covered {
+        let covered_model = hud::Model {
+            hide_combat: true,
+            ..Default::default()
+        };
+        if locals.last_model.as_ref() != Some(&covered_model) {
+            hud::apply(
+                &covered_model,
+                &mut text,
+                &mut node,
+                &mut background,
+                &mut border,
+                &mut visibility,
+                &mut colour,
+                &mut photos,
+                &mut fonts,
+            );
+            locals.last_model = Some(covered_model);
+        }
     }
+    locals.last_covered = covered;
 }
 
 pub(crate) fn cursor(
