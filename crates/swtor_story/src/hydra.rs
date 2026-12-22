@@ -1207,10 +1207,23 @@ fn collect_triggers<T>(
     out
 }
 
-/// Every trigger volume of an area that runs a Hydra script (`hyd.*`).
+/// Every trigger volume of an area that runs a Hydra script (`hyd.*`),
+/// skipping world/dynamic event triggers unless enabled via `OPENHERO_EVENTS`.
 pub fn area_triggers(parsed: &swtor_world::areas::ParsedArea) -> Vec<Trigger> {
+    let events = swtor_world::spawners::active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
+    area_triggers_with_events(parsed, &event_refs)
+}
+
+/// As [`area_triggers`], filtering event triggers against `active_events`.
+pub fn area_triggers_with_events(
+    parsed: &swtor_world::areas::ParsedArea,
+    active_events: &[&str],
+) -> Vec<Trigger> {
     collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
-        script.starts_with("hyd.").then(|| Trigger {
+        (script.starts_with("hyd.")
+            && swtor_world::spawners::event_content_active(script, active_events))
+        .then(|| Trigger {
             script: script.to_string(),
             centre,
             half,

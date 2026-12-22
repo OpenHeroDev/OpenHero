@@ -65,10 +65,14 @@ pub fn area_spawners_from(
 ) -> (fmt_swtor::area::Area, Vec<Spawner>, Vec<String>) {
     let area = &parsed.area;
     let assets = area.asset_map();
+    let events = active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
     let (mut out, mut problems) = (vec![], vec![]);
     for (room, instances) in &parsed.rooms {
         match instances {
-            Some(Ok(instances)) => out.extend(spawners_in_room_with_assets(&assets, instances)),
+            Some(Ok(instances)) => {
+                out.extend(spawners_in_room_with_assets_and_events(&assets, instances, &event_refs))
+            }
             Some(Err(e)) => problems.push(format!("{room}: {e}")),
             None => problems.push(format!("{room}: no .dat")),
         }
@@ -83,7 +87,9 @@ pub fn spawners_in_room(
     area: &fmt_swtor::area::Area,
     instances: &[fmt_swtor::area::Instance],
 ) -> Vec<Spawner> {
-    spawners_in_room_with_events(area, instances, &[])
+    let events = active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
+    spawners_in_room_with_events(area, instances, &event_refs)
 }
 
 /// As [`spawners_in_room`], including limited-time event spawners whose
@@ -101,7 +107,9 @@ pub fn spawners_in_room_with_assets(
     assets: &std::collections::HashMap<u64, &str>,
     instances: &[fmt_swtor::area::Instance],
 ) -> Vec<Spawner> {
-    spawners_in_room_with_assets_and_events(assets, instances, &[])
+    let events = active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
+    spawners_in_room_with_assets_and_events(assets, instances, &event_refs)
 }
 
 pub(crate) fn spawners_in_room_with_assets_and_events(
@@ -148,15 +156,51 @@ pub(crate) fn spawners_in_room_with_assets_and_events(
     out
 }
 
-/// Whether a spawner places a limited-time event's people (`enc.event.…`,
-/// `spn.event.…`: Bounty Contract Week's shady characters and armed thugs,
-/// the Gree and Rakghoul events). The server switches those on for the
-/// event's weeks; the client data holds no calendar, so with no event
-/// running they are not placed. Hutta holds 109 such spawners (72 of them
-/// the shady characters, whose armed thugs are hostile), several in the
-/// Poison Pit beside Braden's hideout and on its vendor.
+/// Whether a spawner, placeable, or Hydra FQN belongs to a limited-time or
+/// dynamic world event (`enc.event.*`, `spn.event.*`, `plc.event.*`,
+/// `hyd.event.*`, `*.events.*`, `*.dynamic_events.*`, `*.world_event.*`,
+/// `*.world_events.*`). Disabled by default unless enabled via
+/// `OPENHERO_EVENTS`.
 pub fn is_event_content(fqn: &str) -> bool {
-    fqn.starts_with("enc.event.") || fqn.starts_with("spn.event.")
+    let lower = fqn.to_ascii_lowercase();
+    const PREFIXES: [&str; 20] = [
+        "enc.event.",
+        "spn.event.",
+        "plc.event.",
+        "hyd.event.",
+        "enc.events.",
+        "spn.events.",
+        "plc.events.",
+        "hyd.events.",
+        "enc.dynamic_events.",
+        "spn.dynamic_events.",
+        "plc.dynamic_events.",
+        "hyd.dynamic_events.",
+        "enc.world_event.",
+        "spn.world_event.",
+        "plc.world_event.",
+        "hyd.world_event.",
+        "enc.world_events.",
+        "spn.world_events.",
+        "plc.world_events.",
+        "hyd.world_events.",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Reads active world-event tags from `OPENHERO_EVENTS` (comma-separated,
+/// or `"all"`). Returns an empty list by default so world-event phase NPCs,
+/// items, and triggers are disabled unless explicitly opted in.
+pub fn active_events_from_env() -> Vec<String> {
+    std::env::var("OPENHERO_EVENTS")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether a spawner `fqn` should spawn given the currently `active_events`.
@@ -188,8 +232,14 @@ mod event_tests {
         assert!(!is_event_content(
             "spn.location.hutta.class.bounty_hunter.multi.braden"
         ));
-        assert!(!is_event_content(
+        assert!(is_event_content(
             "spn.dynamic_events.hutta.jiguuna_cleanup.droid_console"
+        ));
+        assert!(is_event_content(
+            "plc.event.rakghoul.canister"
+        ));
+        assert!(is_event_content(
+            "hyd.dynamic_events.coruscant.holding_the_line_2.trig_catwalk"
         ));
     }
 
@@ -197,11 +247,15 @@ mod event_tests {
     fn event_content_active_gates_by_active_events() {
         use super::event_content_active;
         let bounty = "enc.event.bounty_hunting.investigation.hutta.enc_hutta_shady_characters";
+        let dyn_ev = "spn.dynamic_events.hutta.jiguuna_cleanup.droid_console";
         let normal = "spn.location.hutta.class.bounty_hunter.multi.braden";
         assert!(event_content_active(normal, &[]));
         assert!(!event_content_active(bounty, &[]));
+        assert!(!event_content_active(dyn_ev, &[]));
         assert!(event_content_active(bounty, &["bounty_hunting"]));
+        assert!(event_content_active(dyn_ev, &["dynamic_events"]));
         assert!(event_content_active(bounty, &["all"]));
+        assert!(event_content_active(dyn_ev, &["all"]));
         assert!(!event_content_active(bounty, &["rakghoul"]));
     }
 }

@@ -828,6 +828,8 @@ pub fn placeable_models_with_placements(
     source: &dyn PrototypeSource,
     spawners: &[Spawner],
 ) -> (Vec<Placed>, Vec<PlaceablePlacement>, Vec<String>) {
+    let events = swtor_world::spawners::active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
     let mut cache: HashMap<String, Result<Arc<gr2::Model>, String>> = HashMap::new();
     let (mut placed, mut placements, mut problems) = (vec![], vec![], vec![]);
     for spawner in spawners.iter().filter(|s| s.kind == SpawnerKind::Placeable) {
@@ -843,6 +845,9 @@ pub fn placeable_models_with_placements(
         let Some((record_name, record)) = records.first() else {
             continue;
         };
+        if !swtor_world::spawners::event_content_active(record_name, &event_refs) {
+            continue;
+        }
         let (visuals, initial_closed, initial_locked) =
             match role_visuals_for_placeable(source, record_name, record) {
                 Ok(res) => res,
@@ -942,11 +947,16 @@ pub fn placeable_lamps_from(
     // The first row of the spawner's records stands for all of them, as for
     // the models, and its `dyn.` record holds the lamps.
     type Read = Result<Option<(Arc<Fields>, Arc<Fields>)>, String>;
+    let events = swtor_world::spawners::active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
     let read = |spawner: &Spawner| -> Read {
         let records = spawned_records_from(source, spawner)?;
-        let Some((_, record)) = records.into_iter().next() else {
+        let Some((record_name, record)) = records.into_iter().next() else {
             return Ok(None);
         };
+        if !swtor_world::spawners::event_content_active(&record_name, &event_refs) {
+            return Ok(None);
+        }
         let Some(model) = field(&record, PLC_MODEL)
             .and_then(as_text)
             .filter(|m| m.starts_with("dyn."))
