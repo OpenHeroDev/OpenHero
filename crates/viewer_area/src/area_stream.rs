@@ -6461,16 +6461,41 @@ pub struct NpcRoomZone(usize);
 /// An NPC in hologram, Force ghost or stealth rendering is left until that
 /// effect ends, because those effects keep their own copy of the materials.
 #[allow(clippy::type_complexity)]
+/// Cached upgraded character material handle keyed by `(SourceMaterial, RoomLighting)`
+/// so [`track_npc_rooms`] swaps `MeshMaterial3d` directly in place without
+/// `RebuildMaterial` archetype churn.
+#[derive(Clone)]
+enum CachedNpcMaterial {
+    Uber(Handle<viewer::uber::UberMaterial>),
+    UberHueable(Handle<viewer::uber_hueable::UberHueableMaterial>),
+    Skin(Handle<viewer::skin::SkinMaterial>),
+    Hair(Handle<viewer::hair::HairMaterial>),
+    Eye(Handle<viewer::eye::EyeMaterial>),
+    Garment(Handle<viewer::garment::GarmentMaterial>),
+    GarmentScrolling(Handle<viewer::garment_scrolling::GarmentScrollingMaterial>),
+    Creature(Handle<viewer::creature::CreatureMaterial>),
+    AtlasChar(Handle<viewer::atlas_char::AtlasCharMaterial>),
+}
+
+#[derive(Default)]
+pub struct NpcRoomMaterialCache {
+    entries: std::collections::HashMap<(AssetId<StandardMaterial>, AssetId<Image>), CachedNpcMaterial>,
+    generation: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn track_npc_rooms(
     mut commands: Commands,
     time: Res<Time>,
     mut since: Local<f32>,
-    npcs: Query<
+    mut cache: Local<NpcRoomMaterialCache>,
+    area_gen: Option<Res<crate::area_switch::AreaGeneration>>,
+    mut npcs: Query<
         (
             Entity,
             &GlobalTransform,
-            &viewer::uber::RoomLighting,
-            Option<&NpcRoomZone>,
+            &mut viewer::uber::RoomLighting,
+            Option<&mut NpcRoomZone>,
             Has<viewer::hologram::HologramActor>,
             Has<viewer::force_ghost::ForceGhostActor>,
             Has<viewer::force_ghost::StealthActor>,
@@ -6478,10 +6503,26 @@ pub fn track_npc_rooms(
         With<AreaNpc>,
     >,
     children: Query<&Children>,
-    sources: Query<&viewer::upgrades::SourceMaterial>,
+    mut sources: Query<(
+        &viewer::upgrades::SourceMaterial,
+        Option<&mut MeshMaterial3d<viewer::uber::UberMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::uber_hueable::UberHueableMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::skin::SkinMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::hair::HairMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::eye::EyeMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::garment::GarmentMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::garment_scrolling::GarmentScrollingMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::creature::CreatureMaterial>>,
+        Option<&mut MeshMaterial3d<viewer::atlas_char::AtlasCharMaterial>>,
+    )>,
     area_lighting: Option<Res<AreaLighting>>,
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
 ) {
+    let cur_gen = area_gen.map_or(0, |g| g.0);
+    if cache.generation != cur_gen {
+        cache.entries.clear();
+        cache.generation = cur_gen;
+    }
     *since += time.delta_secs();
     if *since < 0.25 {
         return;
@@ -6493,8 +6534,8 @@ pub fn track_npc_rooms(
     if al.zones.is_empty() {
         return;
     }
-    for (entity, tf, lighting, zone, holo, ghost, stealth) in &npcs {
-        let current = zone.map(|z| z.0).filter(|&z| z < al.zones.len());
+    for (entity, tf, mut lighting, zone, holo, ghost, stealth) in &mut npcs {
+        let current = zone.as_deref().map(|z| z.0).filter(|&z| z < al.zones.len());
         let Some(idx) = swtor_world::lighting::zone_at_sticky(
             al.zones.iter().map(|z| &z.zone),
             tf.translation().to_array(),
@@ -6506,20 +6547,150 @@ pub fn track_npc_rooms(
             continue;
         }
         let handle = ramps.for_room(&al.zones[idx].zone.room);
-        if handle.lighting.id() == lighting.0.lighting.id() {
-            commands.entity(entity).insert(NpcRoomZone(idx));
+        let old_lighting_id = lighting.0.lighting.id();
+        let new_lighting_id = handle.lighting.id();
+        if new_lighting_id == old_lighting_id {
+            if let Some(mut z) = zone {
+                z.0 = idx;
+            } else {
+                commands.entity(entity).insert(NpcRoomZone(idx));
+            }
             continue;
         }
         if holo || ghost || stealth {
             continue;
         }
-        commands
-            .entity(entity)
-            .insert((NpcRoomZone(idx), viewer::uber::RoomLighting(handle)));
+        lighting.0 = handle;
+        if let Some(mut z) = zone {
+            z.0 = idx;
+        } else {
+            commands.entity(entity).insert(NpcRoomZone(idx));
+        }
         for child in children.iter_descendants(entity) {
-            if let Ok(source) = sources.get(child) {
-                // Re-adding the rebuild marker makes the character material
-                // upgrades run again on this mesh, with the new room's lighting.
+            let Ok((
+                source,
+                mut uber,
+                mut hue,
+                mut skin,
+                mut hair,
+                mut eye,
+                mut garment,
+                mut gscroll,
+                mut creature,
+                mut atlas,
+            )) = sources.get_mut(child)
+            else {
+                continue;
+            };
+            let source_id = source.0.id();
+            // Record the child's current upgraded handle for its previous room
+            // so future crossings back into that room swap in place.
+            let old_key = (source_id, old_lighting_id);
+            if !cache.entries.contains_key(&old_key) {
+                let current_handle = if let Some(m) = uber.as_deref() {
+                    Some(CachedNpcMaterial::Uber(m.0.clone()))
+                } else if let Some(m) = hue.as_deref() {
+                    Some(CachedNpcMaterial::UberHueable(m.0.clone()))
+                } else if let Some(m) = skin.as_deref() {
+                    Some(CachedNpcMaterial::Skin(m.0.clone()))
+                } else if let Some(m) = hair.as_deref() {
+                    Some(CachedNpcMaterial::Hair(m.0.clone()))
+                } else if let Some(m) = eye.as_deref() {
+                    Some(CachedNpcMaterial::Eye(m.0.clone()))
+                } else if let Some(m) = garment.as_deref() {
+                    Some(CachedNpcMaterial::Garment(m.0.clone()))
+                } else if let Some(m) = gscroll.as_deref() {
+                    Some(CachedNpcMaterial::GarmentScrolling(m.0.clone()))
+                } else if let Some(m) = creature.as_deref() {
+                    Some(CachedNpcMaterial::Creature(m.0.clone()))
+                } else if let Some(m) = atlas.as_deref() {
+                    Some(CachedNpcMaterial::AtlasChar(m.0.clone()))
+                } else {
+                    None
+                };
+                if let Some(h) = current_handle {
+                    cache.entries.insert(old_key, h);
+                }
+            }
+            // Swap MeshMaterial3d directly in place when (SourceMaterial, RoomLighting)
+            // is already cached; fall back to a one-time RebuildMaterial only on miss.
+            let new_key = (source_id, new_lighting_id);
+            let swapped = match cache.entries.get(&new_key) {
+                Some(CachedNpcMaterial::Uber(h)) => {
+                    if let Some(m) = uber.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::UberHueable(h)) => {
+                    if let Some(m) = hue.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::Skin(h)) => {
+                    if let Some(m) = skin.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::Hair(h)) => {
+                    if let Some(m) = hair.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::Eye(h)) => {
+                    if let Some(m) = eye.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::Garment(h)) => {
+                    if let Some(m) = garment.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::GarmentScrolling(h)) => {
+                    if let Some(m) = gscroll.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::Creature(h)) => {
+                    if let Some(m) = creature.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Some(CachedNpcMaterial::AtlasChar(h)) => {
+                    if let Some(m) = atlas.as_deref_mut() {
+                        m.0 = h.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            };
+            if !swapped {
                 commands
                     .entity(child)
                     .remove::<viewer::upgrades::RebuildMaterial>()
@@ -9030,6 +9201,174 @@ mod med_center_tests {
         assert_eq!(
             super::classify_placeable_kind("plc.esseles.destroyable_crate", false, true, false, false, false),
             InteractableKind::MissionObject
+        );
+    }
+
+    #[test]
+    fn track_npc_rooms_swaps_cached_material_without_rebuild() {
+        use super::*;
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let mut world = bevy::ecs::world::World::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs(1));
+        world.insert_resource(time);
+
+        let mut images = Assets::<Image>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+
+        let room_a = viewer::uber::SwtorRoomHandle {
+            ramp: images.add(Image::default()),
+            lighting: images.add(Image::default()),
+            cloud_texture: images.add(Image::default()),
+            cloud_mask_texture: images.add(Image::default()),
+        };
+        let room_b = viewer::uber::SwtorRoomHandle {
+            ramp: images.add(Image::default()),
+            lighting: images.add(Image::default()),
+            cloud_texture: images.add(Image::default()),
+            cloud_mask_texture: images.add(Image::default()),
+        };
+
+        let mut by_room = std::collections::HashMap::new();
+        by_room.insert("room_a".to_string(), room_a.clone());
+        by_room.insert("room_b".to_string(), room_b.clone());
+        world.insert_resource(viewer::uber::SwtorRoomRamps {
+            outdoor: room_a.clone(),
+            by_room,
+            outdoor_uniform: Default::default(),
+            by_room_uniform: Default::default(),
+        });
+
+        let empty_profile =
+            swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let make_zone = |room: &str, min_x: f32, max_x: f32| viewer_lighting::LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min: [min_x, -10.0, -10.0],
+                max: [max_x, 10.0, 10.0],
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            },
+            room: viewer_lighting::RoomLight {
+                ambient: Color::WHITE,
+                brightness: 1.0,
+                lights: Vec::new(),
+            },
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        };
+        world.insert_resource(AreaLighting {
+            lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: images.add(Image::default()),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_zone("room_a", -10.0, 0.0),
+                make_zone("room_b", 0.0, 10.0),
+            ],
+            portals: Default::default(),
+            portal_quads: Vec::new(),
+            sky_anchors: Default::default(),
+        });
+
+        let src_mat = std_mats.add(StandardMaterial::default());
+        let skin_a: Handle<viewer::skin::SkinMaterial> = Handle::Uuid(
+            bevy::asset::uuid::Uuid::from_u128(0x1001),
+            std::marker::PhantomData,
+        );
+        let skin_b: Handle<viewer::skin::SkinMaterial> = Handle::Uuid(
+            bevy::asset::uuid::Uuid::from_u128(0x1002),
+            std::marker::PhantomData,
+        );
+
+        let child = world
+            .spawn((
+                viewer::upgrades::SourceMaterial(src_mat.clone()),
+                MeshMaterial3d(skin_a.clone()),
+            ))
+            .id();
+        let npc = world
+            .spawn((
+                AreaNpc,
+                GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                viewer::uber::RoomLighting(room_a.clone()),
+                NpcRoomZone(0),
+            ))
+            .add_child(child)
+            .id();
+
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(super::track_npc_rooms);
+
+        // First transition A -> B: caches (src_mat, room_a) -> skin_a, falls back to RebuildMaterial once.
+        sched.run(&mut world);
+        world.flush();
+        assert!(
+            world.get::<viewer::upgrades::RebuildMaterial>(child).is_some(),
+            "first uncached room transition should request one-time RebuildMaterial"
+        );
+
+        // Simulate upgrade system completing for room B.
+        world
+            .entity_mut(child)
+            .remove::<viewer::upgrades::RebuildMaterial>()
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(skin_b.clone()));
+
+        // Transition back B -> A: must hit cache and swap MeshMaterial3d directly without RebuildMaterial!
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
+        *world.get_mut::<GlobalTransform>(npc).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(-5.0, 0.0, 0.0));
+        sched.run(&mut world);
+        world.flush();
+        assert!(
+            world.get::<viewer::upgrades::RebuildMaterial>(child).is_none(),
+            "cached room transition B -> A must not insert RebuildMaterial"
+        );
+        assert_eq!(
+            world
+                .get::<MeshMaterial3d<viewer::skin::SkinMaterial>>(child)
+                .unwrap()
+                .0
+                .id(),
+            skin_a.id(),
+            "cached room transition B -> A must restore skin_a directly"
+        );
+
+        // Transition again A -> B: now room B is cached too, so zero RebuildMaterial!
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
+        *world.get_mut::<GlobalTransform>(npc).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        sched.run(&mut world);
+        world.flush();
+        assert!(
+            world.get::<viewer::upgrades::RebuildMaterial>(child).is_none(),
+            "cached room transition A -> B must not insert RebuildMaterial"
+        );
+        assert_eq!(
+            world
+                .get::<MeshMaterial3d<viewer::skin::SkinMaterial>>(child)
+                .unwrap()
+                .0
+                .id(),
+            skin_b.id(),
+            "cached room transition A -> B must restore skin_b directly"
         );
     }
 }

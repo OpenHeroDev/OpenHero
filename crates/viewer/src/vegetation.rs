@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use bevy::asset::embedded_asset;
-use bevy::light::NotShadowCaster;
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
@@ -164,12 +163,6 @@ pub struct VegetationDistanceFade {
     pub end: f32,
 }
 
-/// Marks foliage entities whose `NotShadowCaster` was added by distance culling
-/// so grass chunks (which permanently carry `NotShadowCaster`) are never
-/// re-enabled as shadow casters.
-#[derive(Component)]
-struct FoliageShadowCulled;
-
 #[derive(Resource, Default)]
 struct UpgradedVegetation(
     HashMap<(AssetId<StandardMaterial>, AssetId<Image>, u32, u32), Handle<VegetationMaterial>>,
@@ -194,7 +187,7 @@ impl Plugin for VegetationPlugin {
         embedded_asset!(app, "vegetation_vertex.wgsl");
         app.add_plugins(MaterialPlugin::<VegetationMaterial>::default())
             .init_resource::<UpgradedVegetation>()
-            .add_systems(PostUpdate, (upgrade_vegetation_materials, cull_distant_vegetation_shadows))
+            .add_systems(PostUpdate, upgrade_vegetation_materials)
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedVegetation>);
     }
 }
@@ -252,38 +245,5 @@ fn upgrade_vegetation_materials(
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .remove::<MeshMaterial3d<crate::uber::UberMaterial>>()
             .insert(MeshMaterial3d(veg_handle));
-    }
-}
-
-fn cull_distant_vegetation_shadows(
-    mut commands: Commands,
-    mut last_eye: Local<Option<Vec3>>,
-    camera: Query<&GlobalTransform, With<crate::MainCamera>>,
-    active: Query<(Entity, &GlobalTransform), (With<VegetationMesh>, Without<NotShadowCaster>)>,
-    culled: Query<(Entity, &GlobalTransform), (With<VegetationMesh>, With<FoliageShadowCulled>)>,
-) {
-    let Ok(cam) = camera.single() else { return };
-    let eye = cam.translation();
-    if last_eye.is_some_and(|prev| prev.distance_squared(eye) < 16.0) {
-        return;
-    }
-    *last_eye = Some(eye);
-
-    const CUTOFF_OFF_SQ: f32 = 150.0 * 150.0;
-    const CUTOFF_ON_SQ: f32 = 140.0 * 140.0;
-
-    for (entity, gt) in &active {
-        if gt.translation().distance_squared(eye) > CUTOFF_OFF_SQ {
-            commands
-                .entity(entity)
-                .insert((NotShadowCaster, FoliageShadowCulled));
-        }
-    }
-    for (entity, gt) in &culled {
-        if gt.translation().distance_squared(eye) < CUTOFF_ON_SQ {
-            commands
-                .entity(entity)
-                .remove::<(NotShadowCaster, FoliageShadowCulled)>();
-        }
     }
 }
