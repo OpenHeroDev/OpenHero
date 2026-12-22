@@ -13,13 +13,90 @@ up.
 
 - All seven Phase 1 work packages, WP-1.1 through WP-1.7, are
   implemented.
-- In Phase 2, WP-2.1 through WP-2.6, WP-2.8 and WP-2.9 are implemented.
-  WP-2.7 is in progress. WP-3.1 and WP-3.4 are in progress, and WP-3.2 and
-  WP-3.3 are implemented.
+- All Phase 2, Phase 3, Phase 4, and Phase 5 work packages (35 of 40
+  total) are implemented as of 22 December 2026 (`feat/combat-parity-finish`,
+  commits `c1fa121..efd3e1a`). Phase 6 (`WP-6.1` through `WP-6.5`) remains
+  `blocked_ssd2`.
 - No work package is verified yet. A package is verified only after it
   has been compared with combat in the live game.
-- Of the 229 in-scope findings, 85 are resolved, 10 are in progress, 97
-  are open and 37 are blocked on the retail install.
+- Of the 229 in-scope findings, 191 are resolved, 1 is in progress
+  (`AE-U02`) and 37 are blocked on the retail install (`requires_ssd2`).
+
+## 22 December 2026 completion sprint (`feat/combat-parity-finish`)
+
+Fourteen commits (`c1fa121..efd3e1a`) resolved the remaining 19 non-SSD2
+findings across Phase 1, Phase 2, and Phase 3:
+
+- **Phase 1 stats, gear, tooltips, and NPC stats (`c1fa121`, `0f93119`,
+  `ade6010`, `720ba8f`, `60baa02`, `efd3e1a`):** Resolved `SM-D13`,
+  `SM-M02`, `SM-M08`, `SM-M09`, `SM-M10`, `SM-D02`, `SM-D12`, `SM-D14`,
+  `SM-M14`, and `SM-M15`. Added item modification slot assembly, mid-cap
+  level interpolation (`51..79`), level sync and planetary stat caps,
+  account legacy and companion stat bonuses, guild perks and class buffs,
+  equipped mainhand weapon damage lookup in `player_kit_with_weapon`,
+  shield generator tooltip stats, NPC toughness armor-weight scaling,
+  internal/elemental damage-reduction distinction, and Soresu/Ion armor
+  rating scaling before diminishing returns.
+- **Phase 2 combat simulation, auras, conditions, telegraphs, CC, and
+  natural cover (`68145a7`, `6beb1b3`, `6e720bf`, `ab8df9e`, `f5ae650`):**
+  Resolved `AE-D04`, `SM-M03`, `AC-M06`, `AC-D02`, `AE-M09`, `AC-M04`, and
+  `AE-M06`. Scaled periodic ticking aura durations and intervals by
+  alacrity unless `effIgnoreAlacrity` is set, enforced `by_tag` and
+  `multi_target` stack caps on new applications, deferred `IsEnemy` /
+  `IsFriend` and VFX state conditions to runtime, dispatched hostile
+  cone and ground-sphere AoE telegraphs in classic mode, added pacify and
+  ability lockout crowd control, and added natural cover points with
+  roll-to-cover, directional frontal protection, and cover conditions.
+- **Phase 3 Sprint aura and `ClassRoster` cleanup (`8b0629a`, `71837a2`,
+  `cca91a1`):** Resolved `AC-D14` and `CR-D11`. Modeled Sprint as an
+  out-of-combat aura and cancelled class rest channels on entering
+  combat. Removed static `CLASS_KITS` from `arsenal.rs`, backed
+  `class_kit` / `advanced_kit` and `input::options` with `ClassRoster`
+  once loaded, and normalized `dis.powertech.firebug` to `pyrotech`.
+
+### Explicit inferences from the 22 December 2026 sprint
+
+- `AE-D04` and `SM-M03`: Alacrity scales periodic ticking auras
+  (`def.tick.is_some()`) on both tick interval and total duration when
+  `!ignore_alacrity`; non-ticking timed buffs, debuffs, and stuns keep
+  base durations.
+- `AC-M06`: At `max_stacks`, `multi_target` evicts one stack from (or
+  expires) the oldest active matching instance so the aura moves to the
+  new target; `by_tag` refreshes duration on an existing matching tagged
+  aura without adding another instance past cap.
+- `AC-M04`: Because no pacify or disarm GOM action IDs were found in
+  client data, `pacify` and `lockout_abilities` / `lockout_tags` are
+  modeled in `sim` reusing `Refusal::Silenced` and `Refusal::Locked`.
+- `AE-M06`: Natural cover search radius (`1_500` cm), roll speed
+  (`2_000` cm/s, `250..=750` ms), and frontal arc (`+/-90` deg) are
+  inferred because server cover geometry rules are absent from the client
+  binary; cover ability conditions reuse `Refusal::Locked`.
+- `AC-D14`: Out-of-combat regen constants in `sim::tuning` remain server
+  estimates; Sprint stays on the buff bar as a permanent
+  `out_of_combat_only` aura whose speed bonus suspends in combat and
+  resumes out of combat.
+- `CR-D11`: `LOADOUTS` and `DISCIPLINES` remain in `input::options` as
+  pre-install fallback arrays so unowned callers continue to compile;
+  at runtime `ClassRoster::load` overrides them via `set_roster`.
+- `SM-D02`: `player_kit_with_weapon` falls back to `player_weapon` when
+  no mainhand item record is equipped or resolvable.
+
+### Verification results (`feat/combat-parity-finish`)
+
+All release unit tests and the viewer build passed in `kjk-dev` with
+`CARGO_TARGET_DIR=target-box`:
+
+- `input`: 34 passed, 0 failed.
+- `fmt_swtor`: 352 passed, 0 failed, 1 ignored.
+- `swtor_prep`: 74 passed, 0 failed.
+- `sim --lib`: 246 passed, 0 failed.
+- `swtor_combat_data --lib`: 119 passed, 0 failed, 3 ignored.
+- `swtor_world --lib`: 328 passed, 0 failed, 2 ignored.
+- `flash_hud`: 59 passed, 0 failed, 7 ignored.
+- `openhero` (`flash::discipline` and `flash::char_stats`): 13 passed,
+  0 failed.
+- `scripts/viewer-quick.sh -j4`: exited 0.
+- `python3 docs/combat-parity-plan/validate.py`: exited 0.
 
 The retail install is now mounted on SSD2. Findings marked
 `blocked_ssd2` that need only the game data can be worked on now.

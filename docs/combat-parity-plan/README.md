@@ -26,6 +26,14 @@ Work packages use `not_started`, `blocked_ssd2`, `in_progress`, `implemented`, a
 
 `docs/HANDOFF-COMBAT-PARITY.md` records what the latest session did, the rules it inferred, and what to pick up next.
 
+A completion sprint on 2026-12-22 (`feat/combat-parity-finish`, 14 commits `c1fa121..efd3e1a`) resolved the remaining 19 non-SSD2 findings across Phase 1, Phase 2, and Phase 3 and marked `WP-2.7`, `WP-3.1`, and `WP-3.4` as `implemented`:
+
+- Phase 1 stats, gear, and character sheet (`c1fa121`, `0f93119`, `ade6010`, `720ba8f`, `60baa02`, `efd3e1a`): resolved `SM-D13`, `SM-M02`, `SM-M08`, `SM-M09`, `SM-M10`, `SM-D02`, `SM-D12`, `SM-D14`, `SM-M14`, and `SM-M15`, plus Soresu Form / Ion Cell / Ion Gas Cylinder armor rating scaling before diminishing returns.
+- Phase 2 auras, conditions, telegraphs, crowd control, and natural cover (`68145a7`, `6beb1b3`, `6e720bf`, `ab8df9e`, `f5ae650`): resolved `AE-D04`, `SM-M03`, `AC-M06`, `AC-D02`, `AE-M09`, `AC-M04`, and `AE-M06`.
+- Phase 3 Sprint aura and `ClassRoster` cleanup (`8b0629a`, `71837a2`, `cca91a1`): resolved `AC-D14` and `CR-D11`.
+
+As of 2026-12-22, 35 of the 40 work packages are `implemented` and 5 (`WP-6.1` through `WP-6.5`) are `blocked_ssd2`. Of the 229 in-scope findings, 191 are `resolved`, 1 is `in_progress` (`AE-U02`), and 37 are `blocked_ssd2`. All unit test suites (`input` 34/34, `fmt_swtor` 352/352 with 1 ignored, `swtor_prep` 74/74, `sim --lib` 246/246, `swtor_combat_data --lib` 119/119 with 3 ignored, `swtor_world --lib` 328/328 with 2 ignored, `flash_hud` 59/59 with 7 ignored, and `openhero` `flash::discipline` + `flash::char_stats` 13/13) and `scripts/viewer-quick.sh` passed.
+
 A Phase 5 sprint on 2026-12-21 implemented `WP-5.1` through `WP-5.7` on branch `combat-p5/combined` and resolved all 31 Phase 5 findings:
 
 - `WP-5.1` fixed `ENERGY_STYLE_*` codes (`1..=9`), `ENERGY_REGEN_*` (`1..=5`), and `TMRTIMERTYPE_*` (`1..=3`) constants, added per-unit resource styles and Cells scaling, wired four-tier resource regen telemetry, surfaced secondary class stack pools as buff tray trackers, added charge stack and recharge timer fields, and replaced generic NPC class labels with toughness, vendor, and trainer labels (`CR-D02`, `CR-M03`, `UI-D01`, `UI-D08`, `UI-M08`, `UI-M09`).
