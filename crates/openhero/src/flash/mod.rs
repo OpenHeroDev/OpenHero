@@ -600,6 +600,9 @@ pub(crate) struct Overlay {
         Option<std::sync::Mutex<std::sync::mpsc::Receiver<Option<AreaMapCache>>>>,
     /// The map page the player is on (an index into the cache's pages).
     pub(super) map_page: Option<usize>,
+    /// Optional page override for the world map when clicking a map link
+    /// (`cmdShowMapLink`); `None` follows `map_page`.
+    pub(super) world_map_page: Option<usize>,
     /// The minimap zoom the HUD last asked for (`cmdSetMiniMapZoom`).
     pub(super) minimap_zoom: f32,
     /// What the minimap was last drawn for: feet, facing, page and zoom.

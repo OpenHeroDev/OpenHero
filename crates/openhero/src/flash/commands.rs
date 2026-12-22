@@ -1545,6 +1545,22 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdOnWorldMapClosed", _) => {
                 o.map_open = false;
+                o.world_map_page = None;
+            }
+            ("cmdShowMapLink", Some(note_id)) => {
+                let target_note_id = note_id as u32;
+                let cur_area = o.last_map_info.area_id.parse::<u64>().ok();
+                if let Some(cached) = o.area_map.as_ref()
+                    && let Some(note) = cached
+                        .notes
+                        .iter()
+                        .find(|n| super::map_markers::note_id(n.id) == target_note_id)
+                    && note.link_area.is_none_or(|a| cur_area == Some(a))
+                    && let Some(target_map) = note.link_map
+                    && let Some(target_idx) = cached.maps.page_index_by_id(target_map)
+                {
+                    o.world_map_page = Some(target_idx);
+                }
             }
             ("cmdSetCrewSkillsWindowEnabled", _) => {
                 if let Some(Value::Bool(b)) = args.first() {

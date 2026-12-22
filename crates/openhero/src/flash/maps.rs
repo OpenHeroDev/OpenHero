@@ -290,6 +290,7 @@ pub(crate) fn show_taxi_map(overlay: &mut super::Overlay, near: Vec3) -> Option<
 /// Draws the player's own map page again on the next sync.
 pub(crate) fn redraw_maps(overlay: &mut super::Overlay) {
     overlay.map_page = None;
+    overlay.world_map_page = None;
 }
 
 /// One page's texture and where it lies.
@@ -459,6 +460,7 @@ pub(super) fn load_area_map_cache(
                             texture: path.clone(),
                             trigger_names: vec![],
                             has_parent: false,
+                            parent: None,
                             display_name: None,
                             mini: None,
                         }],

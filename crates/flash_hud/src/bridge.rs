@@ -125,6 +125,7 @@ pub const FORWARDED: &[&str] = &[
     "cmdInventoryWindowClosed",
     "cmdOnWorldMapOpened",
     "cmdOnWorldMapClosed",
+    "cmdShowMapLink",
     "cmdToggleLayoutWindow",
     "cmdEditWindowClosed",
     "cmdWindowStatusCallback",

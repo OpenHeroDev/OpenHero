@@ -971,6 +971,7 @@ impl Overlay {
             area_map: None,
             area_map_rx: None,
             map_page: None,
+            world_map_page: None,
             minimap_zoom: MINIMAP_ZOOM_DEFAULT,
             last_minimap: None,
             panel_sync_due: None,

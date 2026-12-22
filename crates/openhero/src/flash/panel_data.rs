@@ -160,6 +160,8 @@ pub(crate) struct MapMarker {
     pub icon_frame: String,
     pub arrow_if_offscreen: bool,
     pub note_type: u32,
+    pub is_ghost: bool,
+    pub rotation_y: f32,
     /// A mission area's radius in metres (`m_huntingArea`), 0 for a point.
     pub hunting_area: f32,
     /// The missions the note belongs to, by the ids the tracker shows them
@@ -186,8 +188,8 @@ pub(crate) fn build_map_notes_args(markers: &[MapMarker]) -> Vec<Value> {
         out.push(Value::Bool(m.arrow_if_offscreen)); // 5: m_arrowIfOffScreen
         out.push(Value::Number(f64::from(m.note_type))); // 6: m_note_type
         out.push(Value::Number(0.0)); // 7: deIndex
-        out.push(Value::Bool(false)); // 8: m_isGhost
-        out.push(Value::Number(0.0)); // 9: m_worldRotation
+        out.push(Value::Bool(m.is_ghost)); // 8: m_isGhost
+        out.push(Value::Number(f64::from(m.rotation_y))); // 9: m_worldRotation
         out.push(Value::Number(f64::from(m.hunting_area))); // 10: m_huntingArea
         out.push(Value::Number(m.quests.len() as f64)); // 11: quest_count
         out.extend(m.quests.iter().map(|q| Value::Number(f64::from(*q))));
@@ -367,6 +369,8 @@ mod tests {
             icon_frame: "Taxi".into(),
             arrow_if_offscreen: true,
             note_type: 0,
+            is_ghost: false,
+            rotation_y: 0.0,
             hunting_area: 25.0,
             quests: vec![],
             tooltip: None,

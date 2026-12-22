@@ -666,6 +666,7 @@ fn map_markers_input_key(
     map_loaded: bool,
     page_changed: bool,
     map_page: Option<usize>,
+    world_map_page: Option<usize>,
     missions_hash: u64,
     npc_key: u64,
     taxis_gen: Option<u64>,
@@ -678,6 +679,7 @@ fn map_markers_input_key(
     map_loaded.hash(&mut h);
     page_changed.hash(&mut h);
     map_page.hash(&mut h);
+    world_map_page.hash(&mut h);
     missions_hash.hash(&mut h);
     npc_key.hash(&mut h);
     taxis_gen.hash(&mut h);
@@ -746,6 +748,12 @@ fn map_markers_output_hash(
     for m in world.iter().chain(mini) {
         m.id.hash(&mut hasher);
         m.icon_frame.hash(&mut hasher);
+        m.note_type.hash(&mut hasher);
+        m.arrow_if_offscreen.hash(&mut hasher);
+        m.is_ghost.hash(&mut hasher);
+        (m.rotation_y.round() as i32).hash(&mut hasher);
+        m.quests.hash(&mut hasher);
+        m.tooltip.hash(&mut hasher);
         ((m.pos.x * 0.5).round() as i32).hash(&mut hasher);
         ((m.pos.z * 0.5).round() as i32).hash(&mut hasher);
         // Whole 5 m steps, so a hunting ground does not resend as its
@@ -769,6 +777,7 @@ pub(super) struct SyncPanelsLocals {
         std::collections::VecDeque<(MapPictureKey, flash_hud::game::Image, flash_hud::game::Image)>,
     codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
+    last_world_map_page: Option<usize>,
     minimap_scratch: Vec<u8>,
 }
 
@@ -1085,6 +1094,8 @@ pub(super) fn sync_panels(
         );
         overlay.area_map = None;
         overlay.map_page = None;
+        overlay.world_map_page = None;
+        locals.last_world_map_page = None;
         overlay.last_minimap = None;
         overlay.area_map_rx = if area_id.bytes().all(|b| b.is_ascii_digit()) {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1166,22 +1177,25 @@ pub(super) fn sync_panels(
                 info!("minimap: page {} (tags {:?})", p.name, p.tags);
             }
             overlay.map_page = page;
+            overlay.world_map_page = None;
             page_changed = true;
         }
     }
+    let viewed_world_page = overlay.world_map_page.or(overlay.map_page);
+    let world_page_changed = viewed_world_page != locals.last_world_map_page;
+    locals.last_world_map_page = viewed_world_page;
     // The names the map windows show: the area's top page names the zone
-    // ("Tython"), the page the player is on names the map ("Masters'
-    // Retreat"), both from `str.sys.worldmap` rather than the area's file
-    // name (`tython_blockout`).
-    if map_loaded || page_changed {
+    // ("Tython"), the viewed world page names the map ("Masters' Retreat"),
+    // both from `str.sys.worldmap` rather than the area's file name
+    // (`tython_blockout`).
+    if map_loaded || page_changed || world_page_changed {
         let names = overlay.area_map.as_ref().map(|cached| {
             let pages = &cached.maps.pages;
             let zone = pages
                 .iter()
                 .find(|p| !p.has_parent)
                 .and_then(|p| p.display_name.clone());
-            let here = overlay
-                .map_page
+            let here = viewed_world_page
                 .and_then(|i| pages.get(i))
                 .and_then(|p| p.display_name.clone());
             (zone, here)
@@ -1219,14 +1233,14 @@ pub(super) fn sync_panels(
             ],
         );
     }
-    // The overlay map (`HudWorldMap`) and the World Map show the whole page
-    // the player is on, and place the player's arrow on it themselves from
-    // the page's bounds, so the pictures change only with the page.
-    if area_changed || map_loaded || page_changed {
+    // The overlay map (`HudWorldMap`) and the World Map show the viewed
+    // world map page (which follows the player's page unless clicked to a
+    // linked interior via `cmdShowMapLink`).
+    if area_changed || map_loaded || page_changed || world_page_changed {
         let page = overlay
             .area_map
             .as_ref()
-            .zip(overlay.map_page)
+            .zip(viewed_world_page)
             .and_then(|(cached, i)| cached.page(i).map(|v| (i, v)));
         match &page {
             // The page's two pictures are scaled on a worker (150-180 ms
@@ -1933,8 +1947,9 @@ pub(super) fn sync_panels(
         let input_key = map_markers_input_key(
             area_changed,
             map_loaded,
-            page_changed,
+            page_changed || world_page_changed,
             overlay.map_page,
+            viewed_world_page,
             missions_hash,
             npc_key,
             taxis.as_deref().map(|t| t.generation()),
@@ -1945,21 +1960,18 @@ pub(super) fn sync_panels(
             .area_map
             .as_ref()
             .map_or(&[][..], |c| c.notes.as_slice());
+        let maps_ref = overlay.area_map.as_ref().map(|c| &c.maps);
         if area_changed
             || map_loaded
             || page_changed
+            || world_page_changed
             || locals.marker_cache.last_input_key != Some(input_key)
         {
             let page = overlay
                 .area_map
                 .as_ref()
                 .zip(overlay.map_page)
-                .and_then(|(cached, i)| cached.maps.pages.get(i))
-                .map(|p| {
-                    let mut tags = p.tags.clone();
-                    tags.push(p.name.to_ascii_lowercase());
-                    tags
-                });
+                .and_then(|(cached, i)| cached.maps.page_tags(i));
             // Living foes, and the objects still to destroy: a "Destroy the …"
             // task's area spans its objects as a hunt's spans its foes.
             let mut foes: Vec<(&str, Vec3)> =
@@ -2016,9 +2028,12 @@ pub(super) fn sync_panels(
                 offers: &offers,
                 level,
                 notes,
+                maps: maps_ref,
+                page_index: overlay.map_page,
                 page: page.as_deref(),
                 missions: missions_ref,
                 log: &game.world.quests,
+                untracked_quests: &overlay.untracked_quests,
                 npcs: &game.npcs,
                 foes: &foes,
                 knows_taxi: &knows_taxi,
@@ -2028,7 +2043,19 @@ pub(super) fn sync_panels(
                 locals.npc_icons.1 = map_markers::npc_markers(&live);
                 locals.npc_icons.0 = Some(npc_key);
             }
-            let (world, mini) = map_markers::collect_with_npcs(&live, &locals.npc_icons.1);
+            let (world, mini) = if viewed_world_page == overlay.map_page {
+                map_markers::collect_with_npcs(&live, &locals.npc_icons.1)
+            } else {
+                let (_, mini) = map_markers::collect_with_npcs(&live, &locals.npc_icons.1);
+                let world_tags = viewed_world_page.and_then(|i| maps_ref?.page_tags(i));
+                let world_live = map_markers::Live {
+                    page_index: viewed_world_page,
+                    page: world_tags.as_deref(),
+                    ..live
+                };
+                let (world, _) = map_markers::collect_with_npcs(&world_live, &locals.npc_icons.1);
+                (world, mini)
+            };
             let hash = map_markers_output_hash(&world, &mini);
             locals.marker_cache.last_input_key = Some(input_key);
             locals.marker_cache.world = world;
@@ -2038,6 +2065,7 @@ pub(super) fn sync_panels(
         if area_changed
             || map_loaded
             || page_changed
+            || world_page_changed
             || overlay.last_map_notes_hash == 0
             || locals.marker_cache.notes_hash != overlay.last_map_notes_hash
         {
@@ -2060,7 +2088,12 @@ pub(super) fn sync_panels(
             // hunting ground's radius travels with the note itself
             // (`m_huntingArea`, `onSetMapNotes`). Area labels ask
             // `getsMapNoteText(id)` for their text.
-            let data_entries = locals.marker_cache.world.iter().map(|m| {
+            let data_entries = locals
+                .marker_cache
+                .mini
+                .iter()
+                .chain(locals.marker_cache.world.iter())
+                .map(|m| {
                 let (title, detail) = m.tooltip.clone().unwrap_or_else(|| {
                     (
                         note_labels.get(&m.id).cloned().unwrap_or_default(),
@@ -2148,40 +2181,40 @@ mod r4_tests {
     #[test]
     fn map_markers_input_key_invalidates_on_foe_death_movement_spawner_and_taxi_gen() {
         let (mut game, walk, foe_idx, spawner_idx) = test_game_and_walk();
-        let base = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        let base = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
 
         // Identical state keeps identical key.
         assert_eq!(
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk),
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk),
             base
         );
 
         // Sub-quantized (<1 m) jitter keeps key stable.
         game.world.units[foe_idx].position[0] = 1020; // +0.2 m
         assert_eq!(
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk),
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk),
             base
         );
 
         // Foe movement past quantized boundary invalidates key.
         game.world.units[foe_idx].position[0] = 1500; // +5 m
-        let moved = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        let moved = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(moved, base);
 
         // Foe death invalidates key.
         game.world.units[foe_idx].hp = 0;
-        let dead = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+        let dead = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(dead, moved);
 
         // Spawner unit death/change invalidates key.
         game.world.units[spawner_idx].hp = 0;
         let spawner_dead =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(spawner_dead, dead);
 
         // Taxi generation bump invalidates key.
         let taxi_bumped =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(1), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(1), &game, &walk);
         assert_ne!(taxi_bumped, spawner_dead);
     }
 
@@ -2332,10 +2365,10 @@ mod r4_tests {
         // Quantization uses `(x * 0.5).round()`, which switches at x = 1.0 m (0.495 -> 0, 0.505 -> 1).
         game.world.units[foe_idx].position = [98, 0, 0]; // x = 0.98 m -> qx = 0
         let k_before =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         game.world.units[foe_idx].position = [102, 0, 0]; // x = 1.02 m -> qx = 1
         let k_after =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(k_before, k_after, "crossing x*0.5 rounding threshold must invalidate");
 
         // walk.foes overrides u.position and invalidates across threshold.
@@ -2350,24 +2383,24 @@ mod r4_tests {
             },
         );
         let k_walk_a =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         walk.foes.get_mut(&play::EntityId(10_000)).unwrap().motion.feet.x = 5.0;
         let k_walk_b =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(k_walk_a, k_walk_b);
 
         // Spawner unit movement past threshold invalidates key.
         game.world.units[spawner_idx].position = [98, 0, 0];
         let k_spn_a =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         game.world.units[spawner_idx].position = [102, 0, 0];
         let k_spn_b =
-            map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(k_spn_a, k_spn_b);
 
         // Area switch with same interactables.len() sets area_changed=true (distinct key + direct gate).
         let k_area_switched =
-            map_markers_input_key(true, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            map_markers_input_key(true, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         assert_ne!(k_spn_b, k_area_switched);
 
         // output hash is never 0 so last_map_notes_hash == 0 always replays.
@@ -2417,6 +2450,9 @@ mod r4_tests {
                 hidden_on_minimap: false,
                 offmap_arrow: false,
                 breadcrumb_only: false,
+                do_not_breadcrumb: false,
+                show_ghosted: false,
+                rotation_y: 0.0,
                 text: Some(format!("Place {i}")),
                 taxi: (i % 10 == 0).then_some(i),
                 link_area: None,
@@ -2431,11 +2467,15 @@ mod r4_tests {
         let knows = |_: u64| false;
         let foes: Vec<(&str, Vec3)> = vec![("npc.tython.raider", Vec3::new(10.0, 0.0, 0.0))];
         let spots: Vec<(&str, Vec3)> = vec![("spn.tython.camp", Vec3::new(30.0, 0.0, 0.0))];
+        let untracked = std::collections::HashSet::new();
         let live = map_markers::Live {
             notes: &notes,
+            maps: None,
+            page_index: None,
             page: Some(&overworld),
             missions: Some(&missions),
             log: &log,
+            untracked_quests: &untracked,
             npcs: &[],
             foes: &foes,
             knows_taxi: &knows,
@@ -2453,7 +2493,7 @@ mod r4_tests {
         let t_steady = std::time::Instant::now();
         let mut acc = 0u64;
         for _ in 0..100 {
-            acc ^= map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            acc ^= map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
         }
         let steady_us = (t_steady.elapsed().as_secs_f64() * 1e6) / 100.0;
         assert_ne!(acc, 1);
@@ -2563,11 +2603,15 @@ mod r4_tests {
             let fast_q_ms = t_fast_q.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(leg_hits, fast_hits);
 
+            let untracked = std::collections::HashSet::new();
             let live = map_markers::Live {
                 notes: &notes,
+                maps: None,
+                page_index: None,
                 page: None,
                 missions: Some(&missions),
                 log: &log,
+                untracked_quests: &untracked,
                 npcs: &[],
                 foes: &[],
                 knows_taxi: &knows,
@@ -2581,7 +2625,7 @@ mod r4_tests {
             let dirty_ms = t_dirty.elapsed().as_secs_f64() * 1000.0;
 
             let t_gate = std::time::Instant::now();
-            let _ = map_markers_input_key(false, false, false, Some(0), 1, 2, Some(0), &game, &walk);
+            let _ = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
             let gate_us = t_gate.elapsed().as_secs_f64() * 1e6;
 
             eprintln!(

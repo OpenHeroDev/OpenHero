@@ -15,10 +15,11 @@
 //! - an NPC a held mission sends the player to talk to is `QuestNpcEnd`
 //!   (`QuestNpcEndStory` for a class mission), as over its head.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use swtor_world::map_notes::{AreaNote, fits};
+use swtor_world::minimap::{AreaMaps, page_name_text};
 use swtor_world::quests::{MapTarget, Mission, MissionTask, Missions};
 
 use super::panel_data::MapMarker;
@@ -46,11 +47,18 @@ const HUNTING_FOES_REACH_M: f32 = 250.0;
 /// What the map and minimap show, from the live state.
 pub(crate) struct Live<'a> {
     pub notes: &'a [AreaNote],
+    /// The area's map pages and parent tree, for resolving interior
+    /// entrances and tracked-quest breadcrumbs.
+    pub maps: Option<&'a AreaMaps>,
+    /// The index into `maps.pages` for the page being collected.
+    pub page_index: Option<usize>,
     /// The tags of the map page the player is on (its name and map tags,
     /// lower case: `map_tython_overworld`).
     pub page: Option<&'a [String]>,
     pub missions: Option<&'a Missions>,
     pub log: &'a sim::quests::Log,
+    /// Short mission IDs (`(id as u32).max(1)`) that the player untracked.
+    pub untracked_quests: &'a HashSet<u32>,
     pub npcs: &'a [viewer::Npc],
     /// Living foes, with their record and where they are (metres).
     pub foes: &'a [(&'a str, Vec3)],
@@ -192,6 +200,120 @@ fn taxi_frame(known: bool, quest: Option<bool>) -> &'static str {
     }
 }
 
+/// A tracked quest that routes through a next-hop `MapPage` id.
+struct QuestHop {
+    short_id: u32,
+    class_quest: bool,
+    title: String,
+    task_text: Option<String>,
+}
+
+fn is_map_link(note: &AreaNote) -> bool {
+    (note.icon == "DefaultMapLink" || note.icon == "Wonkavator") && note.link_map.is_some()
+}
+
+/// Maps each next-hop `MapPage` id from `live.page_index` to the tracked
+/// quests whose active open tasks lead through that hop.
+fn quest_hops(live: &Live<'_>, held: &[Held<'_>]) -> HashMap<u64, Vec<QuestHop>> {
+    let mut out: HashMap<u64, Vec<QuestHop>> = HashMap::new();
+    let (Some(maps), Some(from_idx)) = (live.maps, live.page_index) else {
+        return out;
+    };
+    let page_id_at = |at: Vec3| -> Option<u64> {
+        let idx = maps.page_at(fmt_swtor::math::V3::new(at.x, at.y, at.z), None)?;
+        maps.pages.get(idx).map(|p| p.id())
+    };
+    for h in held {
+        let short_id = (h.mission.id as u32).max(1);
+        if live.untracked_quests.contains(&short_id) {
+            continue;
+        }
+        let title = mission_title(h.mission);
+        for task in &h.open {
+            let mut dest_pages: Vec<u64> = Vec::new();
+            if let Some(mp) = task.map_page {
+                dest_pages.push(mp);
+            }
+            for target in &task.map_targets {
+                match target {
+                    MapTarget::Note(name) => {
+                        if let Some(note) = live
+                            .notes
+                            .iter()
+                            .find(|n| n.record.eq_ignore_ascii_case(name))
+                        {
+                            for tag in &note.pages {
+                                for p in &maps.pages {
+                                    if p.tags.iter().any(|t| t == tag)
+                                        || p.name.eq_ignore_ascii_case(tag)
+                                    {
+                                        dest_pages.push(p.id());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MapTarget::Spawner { spawner, record } => {
+                        for name in [spawner.as_str(), record.as_str()] {
+                            if name.is_empty() {
+                                continue;
+                            }
+                            if let Some((_, at)) = live
+                                .spots
+                                .iter()
+                                .find(|(s, _)| s.eq_ignore_ascii_case(name))
+                                && let Some(pid) = page_id_at(*at)
+                            {
+                                dest_pages.push(pid);
+                            }
+                        }
+                    }
+                    MapTarget::Encounter(e) => {
+                        if !e.is_empty()
+                            && let Some((_, at)) =
+                                live.spots.iter().find(|(s, _)| s.eq_ignore_ascii_case(e))
+                            && let Some(pid) = page_id_at(*at)
+                        {
+                            dest_pages.push(pid);
+                        }
+                    }
+                }
+            }
+            if let Some(missions) = live.missions {
+                for npc in live.npcs.iter().filter(|n| !n.phased_out) {
+                    let matches_npc = missions
+                        .talks(&npc.record)
+                        .iter()
+                        .chain(missions.kills(&npc.record).iter())
+                        .any(|o| {
+                            o.mission == h.index && o.step == h.step && o.key == task.key
+                        });
+                    if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.position)) {
+                        dest_pages.push(pid);
+                    }
+                }
+            }
+            dest_pages.sort_unstable();
+            dest_pages.dedup();
+            for dest_id in dest_pages {
+                let Some(hop_id) = maps.next_hop(from_idx, dest_id) else {
+                    continue;
+                };
+                let entry = out.entry(hop_id).or_default();
+                if !entry.iter().any(|q| q.short_id == short_id) {
+                    entry.push(QuestHop {
+                        short_id,
+                        class_quest: h.mission.class_quest,
+                        title: title.clone(),
+                        task_text: task.text.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The markers for the map page the player is on, and the minimap's.
 #[cfg(test)]
 pub(crate) fn collect(live: &Live<'_>) -> (Vec<MapMarker>, Vec<MapMarker>) {
@@ -211,17 +333,22 @@ pub(crate) fn collect_with_npcs(
         .iter()
         .map(|h| (h.mission.name.to_ascii_lowercase(), h))
         .collect();
+    let derived_tags = live
+        .page_index
+        .and_then(|i| live.maps?.page_tags(i));
+    let page_tags = live.page.or(derived_tags.as_deref());
     // Another class's notes never show; the player's own class's only as
     // its held missions' or as area labels.
     let on_page: Vec<&AreaNote> = live
         .notes
         .iter()
-        .filter(|n| !n.hidden && live.page.is_none_or(|p| n.on_page(p)))
+        .filter(|n| !n.hidden && page_tags.is_none_or(|p| n.on_page(p)))
         .filter(|n| {
             n.class()
                 .is_none_or(|c| live.class.is_none_or(|mine| c == mine))
         })
         .collect();
+    let hops = quest_hops(live, &held);
 
     // A note is a mission's when its folder is a mission the install has.
     let is_mission = |n: &AreaNote| {
@@ -317,7 +444,87 @@ pub(crate) fn collect_with_npcs(
     };
 
     // The area's own icons.
+    let mut emitted_links: HashSet<u64> = HashSet::new();
     for note in &on_page {
+        if is_map_link(note)
+            && !is_mission(note)
+            && note.class().is_none()
+        {
+            let link_map = note.link_map.unwrap();
+            let in_area = live.maps.is_none_or(|m| m.page_by_id(link_map).is_some());
+            let matched = if !in_area || note.do_not_breadcrumb {
+                None
+            } else {
+                hops.get(&link_map)
+            };
+            let dest_title = note
+                .text
+                .as_deref()
+                .map(page_name_text)
+                .or_else(|| live.maps?.page_by_id(link_map)?.display_name.clone())
+                .unwrap_or_default();
+            if let Some(matched_quests) = matched {
+                let any_story = matched_quests.iter().any(|q| q.class_quest);
+                let note_type = if any_story {
+                    1
+                } else if matched_quests.len() > 1 {
+                    4
+                } else {
+                    2
+                };
+                let quests: Vec<u32> = matched_quests.iter().map(|q| q.short_id).collect();
+                let detail = if matched_quests.len() == 1 {
+                    match matched_quests[0].task_text.as_deref() {
+                        Some(t) if !t.is_empty() => format!("{}: {t}", matched_quests[0].title),
+                        _ => matched_quests[0].title.clone(),
+                    }
+                } else {
+                    matched_quests
+                        .iter()
+                        .map(|q| q.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                emitted_links.insert(note.id);
+                push(
+                    MapMarker {
+                        id: note_id(note.id),
+                        pos: Vec3::from(note.at),
+                        icon_frame: note.icon.clone(),
+                        arrow_if_offscreen: true,
+                        note_type,
+                        is_ghost: note.show_ghosted,
+                        rotation_y: note.rotation_y,
+                        hunting_area: 0.0,
+                        quests,
+                        tooltip: Some((dest_title, detail)),
+                    },
+                    true,
+                );
+                continue;
+            }
+            if note.breadcrumb_only {
+                continue;
+            }
+            let tooltip = (!dest_title.is_empty()).then_some((dest_title, String::new()));
+            emitted_links.insert(note.id);
+            push(
+                MapMarker {
+                    id: note_id(note.id),
+                    pos: Vec3::from(note.at),
+                    icon_frame: note.icon.clone(),
+                    arrow_if_offscreen: note.offmap_arrow,
+                    note_type: 0,
+                    is_ghost: note.show_ghosted,
+                    rotation_y: note.rotation_y,
+                    hunting_area: 0.0,
+                    quests: vec![],
+                    tooltip,
+                },
+                !note.hidden_on_minimap,
+            );
+            continue;
+        }
         // A mission's notes show only while it is held (above); a quest
         // icon outside any mission (a dynamic event's, a heroic's) waits on
         // the server too.
@@ -346,6 +553,8 @@ pub(crate) fn collect_with_npcs(
                 icon_frame: frame,
                 arrow_if_offscreen: note.offmap_arrow || quest_taxis.contains_key(&note.id),
                 note_type: 0,
+                is_ghost: note.show_ghosted,
+                rotation_y: note.rotation_y,
                 hunting_area: 0.0,
                 quests: vec![],
                 tooltip: None,
@@ -356,6 +565,9 @@ pub(crate) fn collect_with_npcs(
 
     // The held missions' own notes.
     for (note, h, task) in &shown {
+        if emitted_links.contains(&note.id) {
+            continue;
+        }
         let at = Vec3::from(note.at);
         let near_pad = on_page
             .iter()
@@ -363,25 +575,21 @@ pub(crate) fn collect_with_npcs(
         if near_pad {
             continue;
         }
+        let short_id = (h.mission.id as u32).max(1);
         let story = h.mission.class_quest;
         let suffix = if story { "Story" } else { "" };
-        let (frame, radius) = if note.icon == "DefaultMapLink" || note.icon == "Wonkavator" {
-            (
-                if story {
-                    "MapLinkStory"
-                } else {
-                    "MapLinkMission"
-                }
-                .to_string(),
-                0.0,
-            )
+        let (frame, note_type, radius) = if note.icon == "DefaultMapLink" || note.icon == "Wonkavator" {
+            if live.untracked_quests.contains(&short_id) {
+                continue;
+            }
+            (note.icon.clone(), if story { 1 } else { 2 }, 0.0)
         } else if !task.kills.is_empty() {
             let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
                 hunting_radius(at, task, h, m, live.foes)
             });
-            (format!("QuestArea{suffix}"), radius)
+            (format!("QuestArea{suffix}"), 0, radius)
         } else {
-            (format!("QuestNpcEnd{suffix}"), 0.0)
+            (format!("QuestNpcEnd{suffix}"), 0, 0.0)
         };
         if note_log_enabled() {
             static LAST: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(vec![]);
@@ -402,9 +610,11 @@ pub(crate) fn collect_with_npcs(
                 pos: at,
                 icon_frame: frame,
                 arrow_if_offscreen: true,
-                note_type: 0,
+                note_type,
+                is_ghost: note.show_ghosted,
+                rotation_y: note.rotation_y,
                 hunting_area: radius,
-                quests: vec![(h.mission.id as u32).max(1)],
+                quests: vec![short_id],
                 tooltip: task_tooltip(h, task),
             },
             true,
@@ -452,6 +662,8 @@ pub(crate) fn collect_with_npcs(
                         icon_frame: frame,
                         arrow_if_offscreen: true,
                         note_type: 0,
+                        is_ghost: false,
+                        rotation_y: 0.0,
                         hunting_area: radius,
                         quests: vec![(h.mission.id as u32).max(1)],
                         tooltip: task_tooltip(h, task),
@@ -515,6 +727,8 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
                 icon_frame: frame.to_string(),
                 arrow_if_offscreen: true,
                 note_type: 0,
+                is_ghost: false,
+                rotation_y: 0.0,
                 hunting_area: 0.0,
                 quests: vec![],
                 tooltip: Some((npc.name.clone(), detail)),
@@ -552,6 +766,9 @@ mod tests {
             hidden_on_minimap: false,
             offmap_arrow: false,
             breadcrumb_only: false,
+            do_not_breadcrumb: false,
+            show_ghosted: false,
+            rotation_y: 0.0,
             text: None,
             taxi: Some(7),
             link_area: None,
@@ -579,11 +796,15 @@ mod tests {
         let knows = |_: u64| false;
         let offers = |_: &viewer::Npc| Vec::new();
         let overworld = vec!["map_tython_overworld".to_string()];
+        let untracked = HashSet::new();
         let live = Live {
             notes: &notes,
+            maps: None,
+            page_index: None,
             page: Some(&overworld),
             missions: None,
             log: &log,
+            untracked_quests: &untracked,
             npcs: &[],
             foes: &[],
             knows_taxi: &knows,
@@ -665,11 +886,15 @@ mod tests {
         let spots = [("spn.raider_camp", Vec3::new(30.0, 0.0, 0.0))];
 
         let known_false = |_: u64| false;
+        let untracked = HashSet::new();
         let live_undiscovered = Live {
             notes: &notes,
+            maps: None,
+            page_index: None,
             page: Some(&overworld),
             missions: Some(&missions),
             log: &log,
+            untracked_quests: &untracked,
             npcs: &[],
             foes: &foes,
             knows_taxi: &known_false,
@@ -690,5 +915,395 @@ mod tests {
         };
         let (world_b, _) = collect(&live_discovered);
         assert_eq!(world_b[0].icon_frame, "Taxi");
+    }
+
+    fn test_page(name: &str, display_name: &str, parent: Option<u64>) -> swtor_world::minimap::Page {
+        swtor_world::minimap::Page {
+            name: name.into(),
+            tags: vec![name.to_ascii_lowercase()],
+            min_xz: [-100.0, -100.0],
+            max_xz: [100.0, 100.0],
+            texture: String::new(),
+            trigger_names: vec![],
+            has_parent: parent.is_some(),
+            parent,
+            display_name: Some(display_name.into()),
+            mini: None,
+        }
+    }
+
+    fn link_note(
+        id: u64,
+        page_tag: &str,
+        icon: &str,
+        link_map: u64,
+        breadcrumb_only: bool,
+        do_not_breadcrumb: bool,
+    ) -> AreaNote {
+        AreaNote {
+            id,
+            at: [10.0, 0.0, 20.0],
+            pages: vec![page_tag.into()],
+            record: format!("mpn.test.links.note_{id}"),
+            icon: icon.into(),
+            hidden: false,
+            hidden_on_minimap: false,
+            offmap_arrow: false,
+            breadcrumb_only,
+            do_not_breadcrumb,
+            show_ghosted: false,
+            rotation_y: 45.0,
+            text: None,
+            taxi: None,
+            link_area: None,
+            link_map: Some(link_map),
+            metadata_int: None,
+            metadata_id: None,
+        }
+    }
+
+    fn page_mission(id: u64, name: &str, title: &str, class_quest: bool, target_page: u64) -> Mission {
+        use swtor_world::quests::{MissionStep, MissionTask};
+        Mission {
+            id,
+            name: name.into(),
+            title: Some(title.into()),
+            class_quest,
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 1,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: fmt_swtor::qst::task_key(1, 1, 1),
+                    count: 1,
+                    text: Some("Enter the chamber".into()),
+                    map_page: Some(target_page),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn interior_entrances_highlight_only_for_tracked_quests_and_support_exits() {
+        let world_pg = test_page("map_overworld", "Tython", None);
+        let world_id = world_pg.id();
+        let fl01_pg = test_page("map_temple_fl01", "Jedi Temple", Some(world_id));
+        let fl01_id = fl01_pg.id();
+        let fl02_pg = test_page("map_temple_fl02", "Jedi Temple - Level 2", Some(fl01_id));
+        let fl02_id = fl02_pg.id();
+        let cave_pg = test_page("map_cave", "Gnarls Cavern", Some(world_id));
+        let cave_id = cave_pg.id();
+
+        let maps = AreaMaps {
+            pages: vec![world_pg, fl01_pg, fl02_pg, cave_pg],
+            triggers: vec![],
+        };
+
+        let notes = vec![
+            // Non-breadcrumb temple door on overworld -> fl01
+            link_note(100, "map_overworld", "DefaultMapLink", fl01_id, false, false),
+            // Breadcrumb-only cave door on overworld -> cave
+            link_note(101, "map_overworld", "DefaultMapLink", cave_id, true, false),
+            // DoNotBreadcrumb elevator on overworld -> cave
+            link_note(102, "map_overworld", "Wonkavator", cave_id, false, true),
+            // Exit door on fl02 -> fl01
+            link_note(103, "map_temple_fl02", "DefaultMapLink", fl01_id, false, false),
+        ];
+
+        let q_side1 = page_mission(0x1001, "qst.side1", "Temple Trial", false, fl02_id);
+        let q_side2 = page_mission(0x1002, "qst.side2", "Another Trial", false, fl02_id);
+        let q_story = page_mission(0x1003, "qst.story", "Class Saga", true, fl02_id);
+        let q_cave = page_mission(0x1004, "qst.cave", "Cave Hunt", false, cave_id);
+        let q_exit = page_mission(0x1005, "qst.exit", "Return Outside", false, world_id);
+        let missions = Missions::from_list(vec![q_side1, q_side2, q_story, q_cave, q_exit]);
+
+        let knows = |_: u64| true;
+        let offers = |_: &viewer::Npc| Vec::new();
+
+        // 1. No active quests: non-breadcrumb temple door & elevator show with note_type 0;
+        //    breadcrumb_only cave door is hidden.
+        let empty_log = sim::quests::Log::default();
+        let untracked = HashSet::new();
+        let (world, mini) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &empty_log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world.len(), 2);
+        assert_eq!(mini.len(), 2);
+        assert_eq!(world[0].icon_frame, "DefaultMapLink");
+        assert_eq!(world[0].note_type, 0);
+        assert_eq!(world[0].tooltip.as_ref().unwrap().0, "Jedi Temple");
+        assert_eq!(world[1].icon_frame, "Wonkavator");
+        assert_eq!(world[1].note_type, 0);
+
+        // 2. Tracked single non-story quest -> note_type 2, and breadcrumb_only cave door appears.
+        let mut log = sim::quests::Log::default();
+        log.take(0x1001);
+        log.take(0x1004);
+        let (world, mini) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world.len(), 3);
+        assert_eq!(mini.len(), 3);
+        assert_eq!(world[0].note_type, 2);
+        assert_eq!(world[0].quests, vec![0x1001]);
+        assert!(world[0].arrow_if_offscreen);
+        assert_eq!(world[1].note_type, 2);
+        assert_eq!(world[1].quests, vec![0x1004]);
+        // DoNotBreadcrumb note stays unhighlighted (note_type 0).
+        assert_eq!(world[2].note_type, 0);
+
+        // 3. Untracking 0x1001 and 0x1004 removes highlights and hides breadcrumb_only again.
+        let mut untracked_both = HashSet::new();
+        untracked_both.insert(0x1001);
+        untracked_both.insert(0x1004);
+        let (world, _) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &log,
+            untracked_quests: &untracked_both,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world.len(), 2);
+        assert_eq!(world[0].note_type, 0);
+
+        // 4. Two non-story tracked quests -> note_type 4 (Multi).
+        log.take(0x1002);
+        let (world, _) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world[0].note_type, 4);
+        assert_eq!(world[0].quests, vec![0x1001, 0x1002]);
+
+        // 5. Adding a Story tracked quest -> note_type 1 (Story priority).
+        log.take(0x1003);
+        let (world, _) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world[0].note_type, 1);
+
+        // 6. Exit breadcrumb: player on fl02, tracked quest objective on overworld -> exit door highlighted.
+        let mut exit_log = sim::quests::Log::default();
+        exit_log.take(0x1005);
+        let (world, mini) = collect(&Live {
+            notes: &notes,
+            maps: Some(&maps),
+            page_index: Some(2),
+            page: None,
+            missions: Some(&missions),
+            log: &exit_log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world.len(), 1);
+        assert_eq!(mini.len(), 1);
+        assert_eq!(world[0].note_type, 2);
+        assert_eq!(world[0].quests, vec![0x1005]);
+
+        // 7. Cross-area DefaultMapLink (`link_map` outside `live.maps`):
+        //    non-breadcrumb stays visible unhighlighted; breadcrumb_only stays hidden.
+        let mut cross_visible = link_note(200, "map_overworld", "DefaultMapLink", 0x9999_9999, false, false);
+        cross_visible.text = Some("To Republic Fleet".into());
+        let cross_bc = link_note(201, "map_overworld", "DefaultMapLink", 0x9999_9998, true, false);
+        let cross_notes = vec![cross_visible, cross_bc];
+        let (world, mini) = collect(&Live {
+            notes: &cross_notes,
+            maps: Some(&maps),
+            page_index: Some(0),
+            page: None,
+            missions: Some(&missions),
+            log: &empty_log,
+            untracked_quests: &untracked,
+            npcs: &[],
+            foes: &[],
+            knows_taxi: &knows,
+            class: None,
+            offers: &offers,
+            level: 1,
+            spots: &[],
+        });
+        assert_eq!(world.len(), 1);
+        assert_eq!(mini.len(), 1);
+        assert_eq!(world[0].note_type, 0);
+        assert_eq!(world[0].tooltip.as_ref().unwrap().0, "To Republic Fleet");
+    }
+
+    #[test]
+    #[ignore]
+    fn real_tor_interior_entrances_and_tracked_quests_pipeline() {
+        let root = tor_vfs::Install::find().expect("no install");
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let gom = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = Missions::load(&install, &gom, "en-us");
+
+        let areas = [
+            ("Tython", "4611686019869492753"),
+            ("Korriban", "4611686022825732973"),
+            ("Dromund Kaas", "4611686019618382666"),
+            ("Coruscant", "4611686019047870293"),
+        ];
+        let knows = |_: u64| true;
+        let offers = |_: &viewer::Npc| Vec::new();
+        let untracked = HashSet::new();
+
+        let mut traced = 0usize;
+        for (area_name, area_id) in areas {
+            let area_u64: u64 = area_id.parse().unwrap();
+            let Some(maps) = AreaMaps::load(&install, &gom, area_u64) else {
+                continue;
+            };
+            let notes = swtor_world::map_notes::load(&install, &gom, area_id);
+            // Find a (viewed_page, mission) pair in this area where a task's
+            // `map_page` routes through a real `DefaultMapLink` / `Wonkavator`
+            // on `viewed_page`.
+            let mut found: Option<(usize, u64, String, i64, u64)> = None;
+            for i in 0..missions.len() {
+                let Some(m) = missions.by_index(i) else { continue };
+                if m.hidden {
+                    continue;
+                }
+                for step in &m.steps {
+                    for task in &step.tasks {
+                        let Some(mp) = task.map_page else { continue };
+                        for (page_idx, _) in maps.pages.iter().enumerate() {
+                            let Some(tags) = maps.page_tags(page_idx) else { continue };
+                            let Some(hop) = maps.next_hop(page_idx, mp) else { continue };
+                            if notes.iter().any(|n| {
+                                !n.hidden
+                                    && !n.do_not_breadcrumb
+                                    && n.on_page(&tags)
+                                    && (n.icon == "DefaultMapLink" || n.icon == "Wonkavator")
+                                    && n.link_map == Some(hop)
+                            }) {
+                                found = Some((page_idx, m.id, m.name.clone(), step.number, mp));
+                                break;
+                            }
+                        }
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+
+            let Some((view_idx, qid, qname, step_num, target_page)) = found else {
+                continue;
+            };
+            let mut log = sim::quests::Log::default();
+            log.take(qid);
+            log.set_step(qid, step_num);
+            let live = Live {
+                notes: &notes,
+                maps: Some(&maps),
+                page_index: Some(view_idx),
+                page: None,
+                missions: Some(&missions),
+                log: &log,
+                untracked_quests: &untracked,
+                npcs: &[],
+                foes: &[],
+                knows_taxi: &knows,
+                class: None,
+                offers: &offers,
+                level: 10,
+                spots: &[],
+            };
+            let (world, mini) = collect_with_npcs(&live, &[]);
+            let world_args = super::super::panel_data::build_map_notes_args(&world);
+            let mini_args = super::super::panel_data::build_map_notes_args(&mini);
+            assert!(!world_args.is_empty());
+            assert!(!mini_args.is_empty());
+
+            for m in world.iter().filter(|m| !m.quests.is_empty() && (m.icon_frame == "DefaultMapLink" || m.icon_frame == "Wonkavator")) {
+                let on_minimap = mini.iter().any(|mm| mm.id == m.id);
+                let target_name = maps
+                    .page_by_id(target_page)
+                    .and_then(|p| p.display_name.as_deref())
+                    .unwrap_or("?");
+                eprintln!(
+                    "TRACE [{area_name}] quest={qname} target_page={target_name:?} ({target_page}) -> marker_id={} pos=({:.2},{:.2},{:.2}) frame={} note_type={} quests={:?} on_minimap={} rot_y={:.1} tooltip={:?}",
+                    m.id, m.pos.x, m.pos.y, m.pos.z, m.icon_frame, m.note_type, m.quests, on_minimap, m.rotation_y, m.tooltip
+                );
+                assert!(on_minimap);
+                assert!(matches!(m.note_type, 1 | 2 | 4));
+                traced += 1;
+            }
+        }
+        assert!(traced >= 3, "expected at least 3 live interior entrance traces, got {traced}");
     }
 }

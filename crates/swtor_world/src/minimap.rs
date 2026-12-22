@@ -69,6 +69,9 @@ pub struct Page {
     /// Whether another page holds this one (an interior); the top page,
     /// the overworld, has no parent.
     pub has_parent: bool,
+    /// The id of the parent page that holds this one (`MAP_PAGE_PARENT`),
+    /// `None` on the area's top page.
+    pub parent: Option<u64>,
     /// The name the map shows for it (`str.sys.worldmap`): "Tython" for the
     /// overworld, "Masters' Retreat" for an interior. Line breaks the table
     /// writes as `<br>` are joined with " - ".
@@ -268,6 +271,7 @@ impl AreaMaps {
                     ),
                     trigger_names: p.triggers.clone(),
                     has_parent: p.parent.is_some_and(|parent| Some(parent) != p.id),
+                    parent: p.parent.filter(|&parent| Some(parent) != p.id),
                     display_name: p.name_string.and_then(|id| names.get(&id).cloned()),
                     mini: p.mini_min_coord.zip(p.mini_max_coord).and_then(|(lo, hi)| {
                         MiniTiles::find(install, area_id, &p.map_name, lo, hi)
@@ -296,6 +300,54 @@ impl AreaMaps {
         }
         let triggers = read_triggers(install, area_id, &pages);
         Some(AreaMaps { pages, triggers })
+    }
+
+    /// The index of the page whose [`Page::id`] is `id`.
+    pub fn page_index_by_id(&self, id: u64) -> Option<usize> {
+        self.pages.iter().position(|p| p.id() == id)
+    }
+
+    /// The page whose [`Page::id`] is `id`.
+    pub fn page_by_id(&self, id: u64) -> Option<&Page> {
+        self.pages.iter().find(|p| p.id() == id)
+    }
+
+    /// The tags and lower-cased name that notes on `page_idx` match against.
+    pub fn page_tags(&self, page_idx: usize) -> Option<Vec<String>> {
+        let page = self.pages.get(page_idx)?;
+        let mut tags = page.tags.clone();
+        tags.push(page.name.to_ascii_lowercase());
+        Some(tags)
+    }
+
+    /// The next-hop page id along the parent tree from `from_page_idx` toward
+    /// `to_page_id`. Returns `None` when already on `to_page_id`, when
+    /// `to_page_id` is not in this area, or when no parent link leads out.
+    pub fn next_hop(&self, from_page_idx: usize, to_page_id: u64) -> Option<u64> {
+        let from = self.pages.get(from_page_idx)?;
+        let from_id = from.id();
+        if from_id == to_page_id {
+            return None;
+        }
+        self.page_by_id(to_page_id)?;
+        // Walk up from the destination toward the root; if `from_id` lies on
+        // that chain, the hop is the child directly below `from_id`.
+        let mut cur_id = to_page_id;
+        for _ in 0..self.pages.len() {
+            let Some(cur) = self.page_by_id(cur_id) else {
+                break;
+            };
+            let Some(parent_id) = cur.parent else {
+                break;
+            };
+            if parent_id == from_id {
+                return Some(cur_id);
+            }
+            cur_id = parent_id;
+        }
+        // Otherwise the destination is outside `from_id`'s subtree (a parent
+        // or sibling branch), so the first step out is `from.parent`.
+        from.parent
     }
 
     /// The page for a point (metres). The smallest trigger box holding the
@@ -412,6 +464,7 @@ mod tests {
             texture: String::new(),
             trigger_names: vec![],
             has_parent: name != "world",
+            parent: None,
             display_name: None,
             mini: None,
         }
@@ -534,5 +587,41 @@ mod tests {
         let p = page("p", [-10.0, -20.0], [30.0, 20.0]);
         assert_eq!(p.uv(-10.0, -20.0), (0.0, 0.0));
         assert_eq!(p.uv(30.0, 20.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn next_hop_walks_into_nested_interiors_and_out_to_parents_or_siblings() {
+        let mut world = page("map_overworld", [-100.0, -100.0], [100.0, 100.0]);
+        world.has_parent = false;
+        let world_id = world.id();
+
+        let mut fl01 = page("map_temple_fl01", [-20.0, -20.0], [20.0, 20.0]);
+        fl01.parent = Some(world_id);
+        let fl01_id = fl01.id();
+
+        let mut fl02 = page("map_temple_fl02", [-20.0, -20.0], [20.0, 20.0]);
+        fl02.parent = Some(fl01_id);
+        let fl02_id = fl02.id();
+
+        let mut cave = page("map_cave", [-20.0, -20.0], [20.0, 20.0]);
+        cave.parent = Some(world_id);
+        let cave_id = cave.id();
+
+        let area = AreaMaps {
+            pages: vec![world, fl01, fl02, cave],
+            triggers: vec![],
+        };
+
+        // Same page -> None, unknown page -> None.
+        assert_eq!(area.next_hop(0, world_id), None);
+        assert_eq!(area.next_hop(0, 0xdead_beef), None);
+        // Entering a 2-level interior from overworld hops to floor 1, then floor 2.
+        assert_eq!(area.next_hop(0, fl02_id), Some(fl01_id));
+        assert_eq!(area.next_hop(1, fl02_id), Some(fl02_id));
+        // Exiting floor 2 to overworld or to a sibling cave hops to floor 1.
+        assert_eq!(area.next_hop(2, world_id), Some(fl01_id));
+        assert_eq!(area.next_hop(2, cave_id), Some(fl01_id));
+        // Exiting floor 1 to overworld hops to overworld.
+        assert_eq!(area.next_hop(1, world_id), Some(world_id));
     }
 }

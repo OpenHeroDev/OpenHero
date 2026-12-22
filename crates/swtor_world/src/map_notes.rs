@@ -49,6 +49,12 @@ pub struct AreaNote {
     /// Shown only as a mission's breadcrumb (`ShowQuestBreadcrumbOnly`):
     /// the cave and tunnel links a mission sends the player through.
     pub breadcrumb_only: bool,
+    /// Excluded from mission breadcrumb highlighting (`DoNotBreadcrumb`).
+    pub do_not_breadcrumb: bool,
+    /// Drawn ghosted when on another elevation (`ShowGhosted`).
+    pub show_ghosted: bool,
+    /// Yaw rotation around Y in degrees (`mpnRotation[1]`).
+    pub rotation_y: f32,
     /// Its own text (`str.mpn`): an area label's name ("The Gnarls").
     pub text: Option<String>,
     /// A taxi pad's terminal (`tax.*` record id).
@@ -161,16 +167,25 @@ pub fn load(
             .as_ref()
             .and_then(|f| field(f, MPN_TAXI))
             .and_then(as_id);
-        // The page a note belongs to is its parent tag; its map tags also
-        // name the overworld for an interior's exit, which the overworld's
-        // map does not show.
+        // The page a note belongs to is its parent tag (stripping any
+        // `.submap_*` suffix so submap-qualified tags still match the page).
+        // When `ParentMapTag` is absent, fall back to `mpnMapTags`.
+        let parse_tags = |raw: &str| {
+            raw.split(',')
+                .map(|t| t.trim().split('.').next().unwrap_or("").to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<String>>()
+        };
         let mut pages: Vec<String> = note
             .parent_map_tag
-            .iter()
-            .flat_map(|t| t.split(','))
-            .map(|t| t.trim().to_ascii_lowercase())
-            .filter(|t| !t.is_empty())
-            .collect();
+            .as_deref()
+            .map(parse_tags)
+            .unwrap_or_default();
+        if pages.is_empty() {
+            for tag in &note.map_tags {
+                pages.extend(parse_tags(tag));
+            }
+        }
         pages.sort();
         pages.dedup();
         let m = crate::spawners::GR2_TO_METRES;
@@ -184,6 +199,9 @@ pub fn load(
             hidden_on_minimap: mpn.hidden_on_minimap,
             offmap_arrow: note.show_offmap_arrow,
             breadcrumb_only: note.show_quest_breadcrumb_only,
+            do_not_breadcrumb: note.do_not_breadcrumb,
+            show_ghosted: note.show_ghosted,
+            rotation_y: note.rotation.map_or(0.0, |r| r[1]),
             text: fields
                 .as_ref()
                 .and_then(string_id)
@@ -332,6 +350,9 @@ mod tests {
             hidden_on_minimap: false,
             offmap_arrow: false,
             breadcrumb_only: false,
+            do_not_breadcrumb: false,
+            show_ghosted: false,
+            rotation_y: 0.0,
             text: None,
             taxi: None,
             link_area: None,
