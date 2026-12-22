@@ -49,7 +49,7 @@ pub use registry::{
 };
 pub use script::{FxScripts, step_scripts};
 pub use step::step_fx;
-pub use particle_sim::{FxParticleSystem, step_particle_systems};
+pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use viewer_bodies::fx::hue_table;
 
 /// The camera the scene is drawn for: the one marked [`viewer::MainCamera`]

@@ -30,6 +30,8 @@ pub struct FxTextureCache {
     /// The six faces an attached `*CUBE*` projector draws its volume with.
     pub(super) volume: Option<Handle<Mesh>>,
     pub(super) install_attached: bool,
+    pub(super) billboard_materials:
+        HashMap<super::particle_sim::BillboardBatchKey, Handle<SoftParticleMaterial>>,
 }
 
 const KEY_REPEAT: u64 = 0x5245_5045_4154u64;

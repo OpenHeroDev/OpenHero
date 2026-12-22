@@ -46,6 +46,7 @@ impl Plugin for FxPlugin {
             .init_resource::<fx::FxAreaWind>()
             .init_resource::<fx::FxSoundQueue>()
             .init_resource::<fx::FxTextureCache>()
+            .init_resource::<fx::FxBillboardBatchPool>()
             .init_resource::<fx::ActionFxQueue>()
             .add_systems(
                 Update,
