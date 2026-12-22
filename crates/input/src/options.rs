@@ -217,13 +217,55 @@ pub const LOADOUTS: [(&str, &str); 8] = [
     ("agent", "Imperial Agent"),
 ];
 
+/// One playable base class and its disciplines, populated from the install's
+/// `ClassRoster` once loaded.
+#[derive(Debug, Clone)]
+pub struct RosterLoadout {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub disciplines: &'static [Discipline],
+}
+
+static ROSTER: std::sync::OnceLock<Vec<RosterLoadout>> = std::sync::OnceLock::new();
+static ROSTER_LOADOUTS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+    std::sync::OnceLock::new();
+
+/// Registers the install's class roster so options, loadout keys, and
+/// discipline lists resolve from live `ClassRoster` data.
+pub fn set_roster(entries: Vec<RosterLoadout>) {
+    if entries.is_empty() {
+        return;
+    }
+    let pairs: Vec<(&'static str, &'static str)> =
+        entries.iter().map(|e| (e.key, e.name)).collect();
+    let _ = ROSTER_LOADOUTS.set(pairs);
+    let _ = ROSTER.set(entries);
+}
+
+/// Playable base class loadouts (`(key, display_name)`), backed by the
+/// registered `ClassRoster` once loaded.
+pub fn loadouts() -> &'static [(&'static str, &'static str)] {
+    ROSTER_LOADOUTS.get().map_or(&LOADOUTS, Vec::as_slice)
+}
+
+/// The disciplines for loadout index `loadout`, backed by the registered
+/// `ClassRoster` once loaded.
+pub fn disciplines_for(loadout: usize) -> &'static [Discipline] {
+    if let Some(roster) = ROSTER.get()
+        && !roster.is_empty()
+    {
+        return roster[loadout.min(roster.len() - 1)].disciplines;
+    }
+    DISCIPLINES[loadout.min(DISCIPLINES.len() - 1)]
+}
+
 /// A class's disciplines as the options screen offers them, or none for an
-/// unknown class.
+/// unknown class. Uses the registered `ClassRoster` once loaded.
 pub fn disciplines_of(class: &str) -> &'static [Discipline] {
-    LOADOUTS
+    loadouts()
         .iter()
         .position(|(k, _)| *k == class)
-        .map_or(&[], |i| DISCIPLINES[i])
+        .map_or(&[], |i| disciplines_for(i))
 }
 
 /// One discipline the options screen offers: the advanced class it belongs
@@ -891,18 +933,20 @@ impl Gameplay {
 
     /// The loadout's settings name, such as `jedi_knight`.
     pub fn loadout_key(self) -> &'static str {
-        LOADOUTS[self.loadout.min(LOADOUTS.len() - 1)].0
+        let list = loadouts();
+        list[self.loadout.min(list.len() - 1)].0
     }
 
     /// The loadout's name on screen, such as "Jedi Knight".
     pub fn loadout_name(self) -> &'static str {
-        LOADOUTS[self.loadout.min(LOADOUTS.len() - 1)].1
+        let list = loadouts();
+        list[self.loadout.min(list.len() - 1)].1
     }
 
     /// The chosen discipline.
     pub fn chosen(self) -> Discipline {
-        let list = DISCIPLINES[self.loadout.min(DISCIPLINES.len() - 1)];
-        list[self.discipline.min(list.len() - 1)]
+        let list = disciplines_for(self.loadout);
+        list[self.discipline.min(list.len().saturating_sub(1))]
     }
 
     /// Clears the Ability Tree's utility choices back to the game's defaults.
@@ -1082,7 +1126,7 @@ impl Gameplay {
             }
             match key {
                 "loadout" => {
-                    if let Some(i) = LOADOUTS.iter().position(|(k, _)| *k == value) {
+                    if let Some(i) = loadouts().iter().position(|(k, _)| *k == value) {
                         out.loadout = i;
                     }
                 }
@@ -1255,7 +1299,7 @@ impl Gameplay {
             }
         }
         if let Some(key) = discipline {
-            let list = DISCIPLINES[out.loadout.min(DISCIPLINES.len() - 1)];
+            let list = disciplines_for(out.loadout);
             if let Some(i) = list.iter().position(|d| d.key == key) {
                 out.discipline = i;
             }
@@ -1530,11 +1574,11 @@ impl Menu {
                 return Outcome::StyleChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::Loadout => {
-                let n = LOADOUTS.len();
+                let n = loadouts().len();
                 self.gameplay.loadout = (self.gameplay.loadout as isize + sign as isize)
                     .rem_euclid(n as isize) as usize;
-                let disciplines = DISCIPLINES[self.gameplay.loadout].len();
-                self.gameplay.discipline = self.gameplay.discipline.min(disciplines - 1);
+                let disciplines = disciplines_for(self.gameplay.loadout).len();
+                self.gameplay.discipline = self.gameplay.discipline.min(disciplines.saturating_sub(1));
                 self.gameplay.reset_utilities();
                 self.dirty = true;
                 self.note = format!(
@@ -1544,7 +1588,7 @@ impl Menu {
                 return Outcome::LoadoutChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::Discipline => {
-                let n = DISCIPLINES[self.gameplay.loadout].len();
+                let n = disciplines_for(self.gameplay.loadout).len();
                 self.gameplay.discipline = (self.gameplay.discipline as isize + sign as isize)
                     .rem_euclid(n as isize) as usize;
                 self.gameplay.reset_utilities();
@@ -2807,5 +2851,27 @@ mod tests {
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::FullSwtor);
         m.nav(Nav::Select, &mut p);
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::EsoDual5Plus1);
+    }
+
+    #[test]
+    fn roster_loadouts_preserve_lookup() {
+        let entries: Vec<RosterLoadout> = LOADOUTS
+            .iter()
+            .enumerate()
+            .map(|(i, &(key, name))| RosterLoadout {
+                key,
+                name,
+                disciplines: DISCIPLINES[i],
+            })
+            .collect();
+        set_roster(entries);
+        assert_eq!(loadouts().len(), 8);
+        assert_eq!(loadouts()[0].0, "jedi_knight");
+        assert_eq!(disciplines_for(1).len(), 6);
+        let shadow = disciplines_of("jedi_consular")
+            .iter()
+            .find(|d| d.advanced == "shadow" && d.key == "combat")
+            .expect("shadow tank discipline");
+        assert_eq!(shadow.name, "Kinetic Combat");
     }
 }

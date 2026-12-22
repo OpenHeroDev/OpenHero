@@ -382,127 +382,226 @@ pub enum Weapon {
     DualBlasterPistols,
 }
 
-/// Every advanced class the options screen offers, two for each class, in
-/// the screen's order. The class and advanced class names are the install's
-/// own package names, so the Imperial Agent is `agent` and the Vanguard is
-/// `specialist`.
-///
-/// Each advanced class carries its matching weapon setup:
-///
-/// - The Guardian, Juggernaut, Sage, and Sorcerer fight with a single lightsaber.
-/// - The Sentinel and Marauder fight with dual lightsabers.
-/// - The Shadow and Assassin fight with a double-bladed lightsaber.
-/// - The Vanguard and Operative fight with a blaster rifle.
-/// - The Commando fights with an assault cannon, and the Sniper fights with a sniper rifle.
-/// - The Powertech and Scoundrel fight with a single blaster pistol.
-/// - The Mercenary and Gunslinger fight with dual blaster pistols.
-pub const CLASS_KITS: [ClassKit; 16] = [
+use std::sync::OnceLock;
+
+/// Canonical static string for a known base class key, leaking only if an
+/// unknown modded class key is encountered.
+fn static_class_key(key: &str) -> &'static str {
+    match crate::classes::ClassRoster::options_story_key(key) {
+        "jedi_knight" => "jedi_knight",
+        "trooper" => "trooper",
+        "sith_warrior" => "sith_warrior",
+        "bounty_hunter" => "bounty_hunter",
+        "jedi_consular" => "jedi_consular",
+        "smuggler" => "smuggler",
+        "sith_inquisitor" => "sith_inquisitor",
+        "agent" => "agent",
+        other => Box::leak(other.to_string().into_boxed_str()),
+    }
+}
+
+/// Canonical static string for a known advanced class key, leaking only if an
+/// unknown modded key is encountered.
+fn static_advanced_key(key: &str) -> &'static str {
+    match crate::classes::ClassRoster::options_advanced_key(key) {
+        "guardian" => "guardian",
+        "sentinel" => "sentinel",
+        "specialist" => "specialist",
+        "commando" => "commando",
+        "juggernaut" => "juggernaut",
+        "marauder" => "marauder",
+        "powertech" => "powertech",
+        "mercenary" => "mercenary",
+        "sage" => "sage",
+        "shadow" => "shadow",
+        "gunslinger" => "gunslinger",
+        "scoundrel" => "scoundrel",
+        "sorcerer" => "sorcerer",
+        "assassin" => "assassin",
+        "operative" => "operative",
+        "sniper" => "sniper",
+        other => Box::leak(other.to_string().into_boxed_str()),
+    }
+}
+
+/// The main-hand weapon setup for an advanced class key.
+pub fn weapon_for_advanced(advanced: &str) -> Weapon {
+    match crate::classes::ClassRoster::options_advanced_key(advanced) {
+        "guardian" | "juggernaut" | "sage" | "sorcerer" => Weapon::Lightsaber,
+        "sentinel" | "marauder" => Weapon::DualLightsabers,
+        "shadow" | "assassin" => Weapon::DoubleBladedLightsaber,
+        "specialist" | "operative" => Weapon::BlasterRifle,
+        "commando" => Weapon::AssaultCannon,
+        "sniper" => Weapon::SniperRifle,
+        "powertech" | "scoundrel" => Weapon::BlasterPistol,
+        "mercenary" | "gunslinger" => Weapon::DualBlasterPistols,
+        _ => Weapon::Lightsaber,
+    }
+}
+
+/// The primary resource pool for an advanced class key.
+pub fn resource_for_advanced(advanced: &str) -> Resource {
+    match crate::classes::ClassRoster::options_advanced_key(advanced) {
+        "guardian" | "sentinel" => Resource::Focus,
+        "juggernaut" | "marauder" => Resource::Rage,
+        "specialist" | "commando" => Resource::Cells,
+        "powertech" | "mercenary" => Resource::Heat,
+        "sage" | "sorcerer" => Resource::Force { max: 600 },
+        "shadow" | "assassin" => Resource::Force { max: 100 },
+        "gunslinger" | "scoundrel" | "operative" | "sniper" => Resource::Energy,
+        _ => Resource::Focus,
+    }
+}
+
+/// The default advanced class key for a base story class key.
+pub fn default_advanced_for_class(class: &str) -> &'static str {
+    match crate::classes::ClassRoster::options_story_key(class) {
+        "jedi_knight" => "guardian",
+        "trooper" => "specialist",
+        "sith_warrior" => "juggernaut",
+        "bounty_hunter" => "powertech",
+        "jedi_consular" => "sage",
+        "smuggler" => "gunslinger",
+        "sith_inquisitor" => "sorcerer",
+        "agent" => "operative",
+        _ => "guardian",
+    }
+}
+
+static ROSTER_KITS: OnceLock<Vec<ClassKit>> = OnceLock::new();
+
+/// Builds the list of [`ClassKit`]s from a loaded [`ClassRoster`].
+pub fn kits_from_roster(roster: &crate::classes::ClassRoster) -> Vec<ClassKit> {
+    let mut kits: Vec<ClassKit> = roster
+        .advanced_classes
+        .iter()
+        .map(|a| {
+            let class = static_class_key(&a.story_class_key);
+            let advanced = static_advanced_key(&a.key);
+            ClassKit {
+                class,
+                advanced,
+                weapon: weapon_for_advanced(advanced),
+                resource: resource_for_advanced(advanced),
+            }
+        })
+        .collect();
+    // Sort so each class's default advanced class comes first when scanning.
+    kits.sort_by_key(|k| {
+        let is_default = k.advanced != default_advanced_for_class(k.class);
+        (k.class, is_default, k.advanced)
+    });
+    kits
+}
+
+/// Registers the install's [`ClassRoster`] so [`class_kit`] and
+/// [`advanced_kit`] resolve from live roster data instead of static tables.
+pub fn register_roster(roster: &crate::classes::ClassRoster) {
+    let kits = kits_from_roster(roster);
+    if !kits.is_empty() {
+        let _ = ROSTER_KITS.set(kits);
+    }
+}
+
+fn kit_for_known_pair(class: &str, advanced: &str) -> ClassKit {
+    let class_opt = crate::classes::ClassRoster::options_story_key(class);
+    let known_class = matches!(
+        class_opt,
+        "jedi_knight"
+            | "trooper"
+            | "sith_warrior"
+            | "bounty_hunter"
+            | "jedi_consular"
+            | "smuggler"
+            | "sith_inquisitor"
+            | "agent"
+    );
+    let class_key = if known_class {
+        static_class_key(class_opt)
+    } else {
+        "jedi_knight"
+    };
+    let adv_opt = crate::classes::ClassRoster::options_advanced_key(advanced);
+    let known_adv = matches!(
+        adv_opt,
+        "guardian"
+            | "sentinel"
+            | "specialist"
+            | "commando"
+            | "juggernaut"
+            | "marauder"
+            | "powertech"
+            | "mercenary"
+            | "sage"
+            | "shadow"
+            | "gunslinger"
+            | "scoundrel"
+            | "sorcerer"
+            | "assassin"
+            | "operative"
+            | "sniper"
+    );
+    let adv_key = if known_adv {
+        static_advanced_key(adv_opt)
+    } else {
+        default_advanced_for_class(class_key)
+    };
     ClassKit {
-        class: "jedi_knight",
-        advanced: "guardian",
-        weapon: Weapon::Lightsaber,
-        resource: Resource::Focus,
-    },
-    ClassKit {
-        class: "jedi_knight",
-        advanced: "sentinel",
-        weapon: Weapon::DualLightsabers,
-        resource: Resource::Focus,
-    },
-    ClassKit {
-        class: "trooper",
-        advanced: "specialist",
-        weapon: Weapon::BlasterRifle,
-        resource: Resource::Cells,
-    },
-    ClassKit {
-        class: "trooper",
-        advanced: "commando",
-        weapon: Weapon::AssaultCannon,
-        resource: Resource::Cells,
-    },
-    ClassKit {
-        class: "sith_warrior",
-        advanced: "juggernaut",
-        weapon: Weapon::Lightsaber,
-        resource: Resource::Rage,
-    },
-    ClassKit {
-        class: "sith_warrior",
-        advanced: "marauder",
-        weapon: Weapon::DualLightsabers,
-        resource: Resource::Rage,
-    },
-    ClassKit {
-        class: "bounty_hunter",
-        advanced: "powertech",
-        weapon: Weapon::BlasterPistol,
-        resource: Resource::Heat,
-    },
-    ClassKit {
-        class: "bounty_hunter",
-        advanced: "mercenary",
-        weapon: Weapon::DualBlasterPistols,
-        resource: Resource::Heat,
-    },
-    ClassKit {
-        class: "jedi_consular",
-        advanced: "sage",
-        weapon: Weapon::Lightsaber,
-        resource: Resource::Force { max: 600 },
-    },
-    ClassKit {
-        class: "jedi_consular",
-        advanced: "shadow",
-        weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force { max: 100 },
-    },
-    ClassKit {
-        class: "smuggler",
-        advanced: "gunslinger",
-        weapon: Weapon::DualBlasterPistols,
-        resource: Resource::Energy,
-    },
-    ClassKit {
-        class: "smuggler",
-        advanced: "scoundrel",
-        weapon: Weapon::BlasterPistol,
-        resource: Resource::Energy,
-    },
-    ClassKit {
-        class: "sith_inquisitor",
-        advanced: "sorcerer",
-        weapon: Weapon::Lightsaber,
-        resource: Resource::Force { max: 600 },
-    },
-    ClassKit {
-        class: "sith_inquisitor",
-        advanced: "assassin",
-        weapon: Weapon::DoubleBladedLightsaber,
-        resource: Resource::Force { max: 100 },
-    },
-    ClassKit {
-        class: "agent",
-        advanced: "operative",
-        weapon: Weapon::BlasterRifle,
-        resource: Resource::Energy,
-    },
-    ClassKit {
-        class: "agent",
-        advanced: "sniper",
-        weapon: Weapon::SniperRifle,
-        resource: Resource::Energy,
-    },
-];
+        class: class_key,
+        advanced: adv_key,
+        weapon: weapon_for_advanced(adv_key),
+        resource: resource_for_advanced(adv_key),
+    }
+}
+
+/// The kit for a class and one of its advanced classes, resolved from the
+/// given [`ClassRoster`].
+pub fn advanced_kit_in_roster(
+    roster: &crate::classes::ClassRoster,
+    class: &str,
+    advanced: &str,
+) -> ClassKit {
+    let kits = kits_from_roster(roster);
+    let class_opt = crate::classes::ClassRoster::options_story_key(class);
+    let adv_opt = crate::classes::ClassRoster::options_advanced_key(advanced);
+    kits.iter()
+        .copied()
+        .find(|k| k.class == class_opt && k.advanced == adv_opt)
+        .unwrap_or_else(|| class_kit_in_roster(roster, class))
+}
+
+/// The default kit for a base class key, resolved from the given [`ClassRoster`].
+pub fn class_kit_in_roster(roster: &crate::classes::ClassRoster, class: &str) -> ClassKit {
+    let kits = kits_from_roster(roster);
+    let class_opt = crate::classes::ClassRoster::options_story_key(class);
+    kits.iter()
+        .copied()
+        .find(|k| k.class == class_opt)
+        .or_else(|| kits.first().copied())
+        .unwrap_or_else(|| kit_for_known_pair(class, ""))
+}
 
 /// The kit for a class and one of its advanced classes, or the class's
-/// first advanced class when the second name is unknown.
+/// first advanced class when the second name is unknown. Uses the registered
+/// [`ClassRoster`] when loaded.
 pub fn advanced_kit(class: &str, advanced: &str) -> ClassKit {
-    CLASS_KITS
-        .iter()
-        .copied()
-        .find(|k| k.class == class && k.advanced == advanced)
-        .unwrap_or_else(|| class_kit(class))
+    let class_opt = crate::classes::ClassRoster::options_story_key(class);
+    let adv_opt = crate::classes::ClassRoster::options_advanced_key(advanced);
+    if let Some(kits) = ROSTER_KITS.get()
+        && let Some(found) = kits
+            .iter()
+            .copied()
+            .find(|k| k.class == class_opt && k.advanced == adv_opt)
+    {
+        return found;
+    }
+    if let Some(kits) = ROSTER_KITS.get()
+        && let Some(found) = kits.iter().copied().find(|k| k.class == class_opt)
+        && adv_opt != default_advanced_for_class(class_opt)
+    {
+        return found;
+    }
+    kit_for_known_pair(class, advanced)
 }
 
 impl ClassKit {
@@ -517,12 +616,18 @@ impl ClassKit {
 }
 
 /// The kit for a class key, or the Jedi Knight's when the key is unknown.
+/// Uses the registered [`ClassRoster`] when loaded.
 pub fn class_kit(class: &str) -> ClassKit {
-    CLASS_KITS
-        .iter()
-        .copied()
-        .find(|k| k.class == class)
-        .unwrap_or(CLASS_KITS[0])
+    let class_opt = crate::classes::ClassRoster::options_story_key(class);
+    if let Some(kits) = ROSTER_KITS.get() {
+        if let Some(found) = kits.iter().copied().find(|k| k.class == class_opt) {
+            return found;
+        }
+        if let Some(first) = kits.first().copied() {
+            return first;
+        }
+    }
+    kit_for_known_pair(class, default_advanced_for_class(class))
 }
 
 /// One character's abilities as the sim plays them.
@@ -1564,7 +1669,7 @@ mod tests {
                 fl(known::ITEM_WEAPON_SPEC, Value::Ref(TRAINING)),
             ],
         });
-        let knight = CLASS_KITS[0];
+        let knight = class_kit("jedi_knight");
         assert_eq!(
             player_weapon(&source, &tables, knight, 1),
             Some(wd(22.0, 32.0)),
@@ -1883,6 +1988,55 @@ mod tests {
         assert_eq!(advanced_kit("agent", "nobody").advanced, "operative");
         assert_eq!(class_kit("sith_warrior").advanced, "juggernaut");
         assert_eq!(class_kit("nobody").class, "jedi_knight");
+    }
+
+    #[test]
+    fn kits_build_from_class_roster() {
+        use crate::classes::{AdvancedClass, ClassRoster};
+        let adv = |id: u64, key: &str, story: &str| AdvancedClass {
+            id,
+            fqn: format!("class.pc.advanced.{key}"),
+            key: key.to_string(),
+            display_name: key.to_string(),
+            story_class_id: 0,
+            story_class_key: story.to_string(),
+            pool_package_id: None,
+            weapon_lockbox: None,
+            is_tank: false,
+            is_healer: false,
+            is_dps: true,
+            mirror_advanced_class_id: None,
+            mirror_advanced_class_key: String::new(),
+            class_image: None,
+            requirements: vec![],
+        };
+        let roster = ClassRoster {
+            base_classes: vec![],
+            advanced_classes: vec![
+                adv(1, "force_wizard", "jedi_wizard"),
+                adv(2, "shadow", "jedi_wizard"),
+                adv(3, "specialist", "trooper"),
+                adv(4, "commando", "trooper"),
+            ],
+            disciplines: vec![],
+        };
+        let kits = kits_from_roster(&roster);
+        assert_eq!(kits.len(), 4);
+        let sage = advanced_kit_in_roster(&roster, "jedi_consular", "sage");
+        assert_eq!(sage.class, "jedi_consular");
+        assert_eq!(sage.advanced, "sage");
+        assert_eq!(sage.weapon, Weapon::Lightsaber);
+        assert_eq!(sage.resource, Resource::Force { max: 600 });
+
+        let shadow = advanced_kit_in_roster(&roster, "jedi_wizard", "shadow");
+        assert_eq!(shadow.class, "jedi_consular");
+        assert_eq!(shadow.weapon, Weapon::DoubleBladedLightsaber);
+        assert_eq!(shadow.resource, Resource::Force { max: 100 });
+
+        let trooper = class_kit_in_roster(&roster, "trooper");
+        assert_eq!(trooper.advanced, "specialist");
+        assert_eq!(trooper.weapon, Weapon::BlasterRifle);
+        assert_eq!(trooper.resource, Resource::Cells);
     }
 
     #[test]

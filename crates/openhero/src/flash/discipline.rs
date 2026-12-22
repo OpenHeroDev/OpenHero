@@ -36,6 +36,8 @@ fn data(
         let (install, catalog) = (install.clone(), catalog.clone());
         std::thread::spawn(move || {
             let roster = swtor_world::classes::ClassRoster::load(&install, &catalog, "en-us");
+            swtor_world::arsenal::register_roster(&roster);
+            register_options_roster(&roster);
             let mut strings = HashMap::new();
             if let Some(Ok(bytes)) = install.read(&fmt_swtor::stb::path("en-us", "gui.disciplines"))
                 && let Ok(entries) = fmt_swtor::stb::read(&bytes)
@@ -80,6 +82,89 @@ pub(super) fn active_info(
         Value::String(d.display_name.clone()),
         Value::String(d.ui_icon.clone().unwrap_or_default()),
     ]))
+}
+
+/// Populates `input::options` from the install's `ClassRoster` while
+/// keeping the existing loadout and discipline index order for saved settings.
+fn register_options_roster(roster: &swtor_world::classes::ClassRoster) {
+    if roster.base_classes.is_empty() || roster.advanced_classes.is_empty() {
+        return;
+    }
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let mut entries = Vec::new();
+    let mut seen_keys = Vec::new();
+    let mut push_base = |key: &str, default_name: &str| {
+        if seen_keys.iter().any(|k: &&str| *k == key) {
+            return;
+        }
+        let story = story_class_key(key);
+        let base_name = roster
+            .base_classes
+            .iter()
+            .find(|b| b.key == story)
+            .map(|b| leak(b.display_name.clone()))
+            .unwrap_or_else(|| leak(default_name.to_string()));
+        let mut advs: Vec<_> = roster
+            .advanced_classes
+            .iter()
+            .filter(|a| a.story_class_key == story)
+            .collect();
+        // Order advanced classes and disciplines to match saved option indices.
+        let fallback_dis = input::options::disciplines_of(key);
+        advs.sort_by_key(|a| {
+            let sk = style_key(&a.key);
+            fallback_dis
+                .iter()
+                .position(|d| d.advanced == sk)
+                .unwrap_or(usize::MAX)
+        });
+        let mut disciplines = Vec::new();
+        for adv in advs {
+            let adv_key = style_key(&adv.key);
+            let adv_name = leak(adv.display_name.clone());
+            let prefix = format!("dis.{adv_key}.");
+            let mut list: Vec<_> = roster
+                .disciplines
+                .iter()
+                .filter(|d| d.fqn.starts_with(&prefix))
+                .collect();
+            list.sort_by_key(|d| {
+                fallback_dis
+                    .iter()
+                    .position(|o| o.advanced == adv_key && o.key == d.key)
+                    .unwrap_or(usize::MAX)
+            });
+            for d in list {
+                let d_name = if adv_key == "shadow" && d.key == "combat" && d.display_name == "Combat" {
+                    "Kinetic Combat"
+                } else {
+                    d.display_name.as_str()
+                };
+                disciplines.push(input::options::Discipline {
+                    advanced: leak(adv_key.to_string()),
+                    advanced_name: adv_name,
+                    key: leak(d.key.clone()),
+                    name: leak(d_name.to_string()),
+                });
+            }
+        }
+        if !disciplines.is_empty() {
+            seen_keys.push(leak(key.to_string()));
+            entries.push(input::options::RosterLoadout {
+                key: leak(key.to_string()),
+                name: base_name,
+                disciplines: Box::leak(disciplines.into_boxed_slice()),
+            });
+        }
+    };
+    for &(key, name) in input::options::loadouts() {
+        push_base(key, name);
+    }
+    for b in &roster.base_classes {
+        let opt_key = swtor_world::classes::ClassRoster::options_story_key(&b.key);
+        push_base(opt_key, &b.display_name);
+    }
+    input::options::set_roster(entries);
 }
 
 /// The class roster once its background read has finished.
@@ -549,12 +634,12 @@ pub(super) fn resolve_discipline_id(
                 .iter()
                 .find(|d| (d.id as f64) as u64 == id)
         })?;
-    for (li, &(class, _)) in input::options::LOADOUTS.iter().enumerate() {
+    for (li, &(class, _)) in input::options::loadouts().iter().enumerate() {
         if let Some(di) = input::options::disciplines_of(class)
             .iter()
             .position(|o| swtor_world::conditions::discipline_record(o.advanced, o.key) == d.fqn)
         {
-            let adv = input::options::DISCIPLINES[li][di].advanced;
+            let adv = input::options::disciplines_for(li)[di].advanced;
             return Some((li, di, adv));
         }
     }
@@ -577,7 +662,7 @@ pub(super) fn discipline_index_in_roster(
                 .iter()
                 .find(|d| (d.id as f64) as u64 == id)
         })?;
-    let class = input::options::LOADOUTS.get(loadout)?.0;
+    let class = input::options::loadouts().get(loadout)?.0;
     input::options::disciplines_of(class)
         .iter()
         .position(|o| swtor_world::conditions::discipline_record(o.advanced, o.key) == d.fqn)
@@ -603,7 +688,8 @@ pub(super) fn resolve_advanced_class_id(
                 .find(|a| (a.id as f64) as u64 == id)
         })?;
     let key = style_key(adv.key.as_str());
-    for (li, list) in input::options::DISCIPLINES.iter().enumerate() {
+    for li in 0..input::options::loadouts().len() {
+        let list = input::options::disciplines_for(li);
         if let Some(di) = list.iter().position(|d| d.advanced == key) {
             return Some((li, di, list[di].advanced));
         }
@@ -612,13 +698,16 @@ pub(super) fn resolve_advanced_class_id(
 }
 
 /// Maps a 1-based index within the active combat style's 3 disciplines to
-/// its index in `input::options::DISCIPLINES[loadout]`.
+/// its index in `input::options::disciplines_for(loadout)`.
 pub(super) fn discipline_index_in_style(
     loadout: usize,
     active_advanced: &str,
     one_based: usize,
 ) -> Option<usize> {
-    let list = input::options::DISCIPLINES.get(loadout)?;
+    if loadout >= input::options::loadouts().len() {
+        return None;
+    }
+    let list = input::options::disciplines_for(loadout);
     let pos = one_based.checked_sub(1)?;
     list.iter()
         .enumerate()
@@ -633,9 +722,9 @@ const LOADOUT_SLOTS: usize = 10;
 const OPEN_SLOTS: usize = 4;
 
 fn discipline_place_in_style(chosen: input::options::Discipline) -> usize {
-    input::options::DISCIPLINES
-        .iter()
-        .find_map(|list| {
+    (0..input::options::loadouts().len())
+        .find_map(|li| {
+            let list = input::options::disciplines_for(li);
             let style: Vec<_> = list
                 .iter()
                 .filter(|d| d.advanced == chosen.advanced)
@@ -655,7 +744,7 @@ fn slot_tuple(
     const EMPTY_CREATE: f64 = 4.0;
     if let Some(s) = entry {
         let (li, di) = crate::charselect::indices_for_keys(&s.loadout_key, &s.discipline_key);
-        let chosen = input::options::DISCIPLINES[li][di];
+        let chosen = input::options::disciplines_for(li)[di];
         let place = discipline_place_in_style(chosen);
         [
             Value::Number(slot as f64),
@@ -730,11 +819,11 @@ pub(super) fn active_loadout_name(state: &crate::charselect::LoadoutState) -> St
 /// Single-slot `getsPlayerLoadouts` helper kept for unit tests.
 #[cfg(test)]
 pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u32) -> Value {
-    let (lk, _) = input::options::LOADOUTS
+    let (lk, _) = input::options::loadouts()
         .iter()
         .enumerate()
         .find(|(li, _)| {
-            input::options::DISCIPLINES[*li]
+            input::options::disciplines_for(*li)
                 .iter()
                 .any(|d| d.key == chosen.key && d.advanced == chosen.advanced)
         })

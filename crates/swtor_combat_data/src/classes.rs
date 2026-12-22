@@ -283,6 +283,46 @@ impl ClassRoster {
             disciplines,
         }
     }
+
+    /// Maps an options/loadout base class key (`jedi_consular`, `sith_inquisitor`,
+    /// `agent`) to the install's story class key (`jedi_wizard`, `sith_sorcerer`, `spy`).
+    pub fn roster_story_key(key: &str) -> &str {
+        match key {
+            "jedi_consular" => "jedi_wizard",
+            "sith_inquisitor" => "sith_sorcerer",
+            "agent" => "spy",
+            other => other,
+        }
+    }
+
+    /// Maps an install story class key (`jedi_wizard`, `sith_sorcerer`, `spy`)
+    /// to the options/loadout base class key (`jedi_consular`, `sith_inquisitor`, `agent`).
+    pub fn options_story_key(key: &str) -> &str {
+        match key {
+            "jedi_wizard" => "jedi_consular",
+            "sith_sorcerer" => "sith_inquisitor",
+            "spy" => "agent",
+            other => other,
+        }
+    }
+
+    /// Maps an install advanced class key (`force_wizard`) to the options/combat-style
+    /// key (`sage`).
+    pub fn options_advanced_key(key: &str) -> &str {
+        match key {
+            "force_wizard" => "sage",
+            other => other,
+        }
+    }
+
+    /// Maps an options/combat-style advanced class key (`sage`) to the install
+    /// advanced class key (`force_wizard`).
+    pub fn roster_advanced_key(key: &str) -> &str {
+        match key {
+            "sage" => "force_wizard",
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
