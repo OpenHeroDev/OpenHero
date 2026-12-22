@@ -3117,11 +3117,12 @@ mod tests {
             clock += 1.0 / 60.0;
             sim.update(1.0 / 60.0, clock, f, Vec3::new(0.0, 0.0, 30.0), false);
         }
-        sim.draw_trails(clock, &mut r);
+        let mut r_after = Ribbon::default();
+        sim.draw_trails(clock, &mut r_after);
         assert!(
-            r.positions.is_empty(),
+            r_after.positions.is_empty(),
             "stationary live trail must expire completely instead of lingering: {} verts",
-            r.positions.len()
+            r_after.positions.len()
         );
     }
 

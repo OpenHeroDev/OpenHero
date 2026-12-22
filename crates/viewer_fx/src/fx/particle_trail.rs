@@ -196,7 +196,6 @@ impl Trail {
                 self.segs.pop_front();
             }
             if self.segs.is_empty() {
-                self.head = None;
                 self.prev = None;
             }
         }
@@ -220,7 +219,14 @@ impl Trail {
     /// Adds a pair. A pair that repeats the last one is skipped. A sharp
     /// turn is filled in with a smooth curve, one pair for every 5 degrees.
     fn add(&mut self, v1: Vec3, v2: Vec3, clock: f64) {
-        if !self.segs.is_empty() && self.head == Some((v1, v2)) {
+        if self.head == Some((v1, v2)) {
+            return;
+        }
+        if self.segs.is_empty() {
+            self.push(v1, v2, clock);
+            self.prev = None;
+            self.head = Some((v1, v2));
+            self.last_add = clock;
             return;
         }
         let head = self.head.unwrap_or((v1, v2));
