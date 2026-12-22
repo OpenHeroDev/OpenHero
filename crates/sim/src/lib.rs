@@ -1452,6 +1452,7 @@ struct WorldScratch {
     reaction_auras: Vec<aura::Aura>,
     reaction_targets: Vec<EntityId>,
     aggro_grid: ai::AggroGrid,
+    tier_candidates: Vec<(AbilityId, u32)>,
 }
 
 #[derive(Debug, Clone, Default)]

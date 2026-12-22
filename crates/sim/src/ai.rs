@@ -359,12 +359,41 @@ impl Brain {
     }
 }
 
+const DIRECT_OPPONENT_SCAN_MAX: usize = 32;
+
+#[derive(Default)]
+struct CellHasher(u64);
+
+impl std::hash::Hasher for CellHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self
+                .0
+                .wrapping_mul(0x517cc1b727220a95)
+                .wrapping_add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0 ^ (i as u32 as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AggroGrid {
     pub(crate) cell_size: i32,
     pub(crate) max_ai_step: i32,
     pub(crate) has_stealthed: bool,
-    heads: std::collections::HashMap<(i32, i32), u32>,
+    pub(crate) has_friendly_brain: bool,
+    pub(crate) mob_opponents: Vec<u32>,
+    heads: std::collections::HashMap<(i32, i32), u32, std::hash::BuildHasherDefault<CellHasher>>,
     next: Vec<u32>,
 }
 
@@ -375,12 +404,21 @@ impl AggroGrid {
         let mut has_hostile_brain = false;
         let mut max_step = 0i32;
         let mut has_stealthed = false;
-        for u in units {
+        self.mob_opponents.clear();
+        for (i, u) in units.iter().enumerate() {
             if !u.alive() {
                 continue;
             }
             if u.stealthed {
                 has_stealthed = true;
+            }
+            if matches!(
+                u.alignment,
+                crate::pop::Alignment::Player
+                    | crate::pop::Alignment::FriendlyPop
+                    | crate::pop::Alignment::PvpStandin
+            ) {
+                self.mob_opponents.push(i as u32);
             }
             if let Some(b) = &u.brain {
                 max_aggro = max_aggro.max(b.aggro);
@@ -396,6 +434,7 @@ impl AggroGrid {
             }
         }
         self.has_stealthed = has_stealthed;
+        self.has_friendly_brain = has_friendly_brain;
         if max_aggro <= 0 {
             self.cell_size = 0;
             self.max_ai_step = 0;
@@ -412,8 +451,9 @@ impl AggroGrid {
             0
         };
         self.heads.clear();
-        if self.heads.capacity() < units.len() {
-            self.heads.reserve(units.len());
+        let target_cap = units.len();
+        if self.heads.capacity() < target_cap {
+            self.heads.reserve(target_cap);
         }
         self.next.clear();
         self.next.resize(units.len(), u32::MAX);
@@ -459,7 +499,6 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         max_hp,
         current_target,
         alignment,
-        speed,
         activating,
         home,
         leash,
@@ -488,7 +527,6 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             me.max_hp,
             me.target,
             me.alignment,
-            w.speed_of(me.id),
             me.caster.activating.is_some(),
             b.pull_anchor.unwrap_or(b.home),
             b.leash,
@@ -571,6 +609,38 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if evading || aggro <= 0 {
             return None;
         }
+        let consider_foe = |u: &crate::Unit, best: &mut Option<(i64, EntityId)>| {
+            if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
+                let d = dist2(u.position, position);
+                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                let in_range = if !u.stealthed {
+                    let r = i64::from(perception_aggro_cm(
+                        scaled,
+                        my_facing,
+                        position,
+                        u.position,
+                    ));
+                    d <= r * r
+                } else {
+                    let r = i64::from(scaled);
+                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
+                };
+                if in_range && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid)) {
+                    *best = Some((d, u.id));
+                }
+            }
+        };
+        if let Some(grid) = grid
+            && alignment == crate::pop::Alignment::Mob
+            && !grid.has_friendly_brain
+            && grid.mob_opponents.len() <= DIRECT_OPPONENT_SCAN_MAX
+        {
+            let mut best: Option<(i64, EntityId)> = None;
+            for &opp_idx in &grid.mob_opponents {
+                consider_foe(&w.units[opp_idx as usize], &mut best);
+            }
+            return best.map(|(_, id)| id);
+        }
         if let Some(grid) = grid
             && grid.cell_size > 0
         {
@@ -590,28 +660,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                             .copied()
                             .unwrap_or(u32::MAX);
                         while cur != u32::MAX {
-                            let u = &w.units[cur as usize];
-                            if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
-                                let d = dist2(u.position, position);
-                                let scaled = effective_aggro_cm(aggro, my_level, u.level);
-                                let in_range = if !u.stealthed {
-                                    let r = i64::from(perception_aggro_cm(
-                                        scaled,
-                                        my_facing,
-                                        position,
-                                        u.position,
-                                    ));
-                                    d <= r * r
-                                } else {
-                                    let r = i64::from(scaled);
-                                    d <= r * r && detect_due && w.detects(&w.units[idx], u, d)
-                                };
-                                if in_range
-                                    && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid))
-                                {
-                                    best = Some((d, u.id));
-                                }
-                            }
+                            consider_foe(&w.units[cur as usize], &mut best);
                             cur = grid.next[cur as usize];
                         }
                     }
@@ -682,6 +731,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     .and_then(|b| b.patrol.as_ref())
                     .is_none()
             {
+                let speed = w.speed_of(id);
                 step_toward(w, grid, id, position, home, speed);
                 return;
             }
@@ -728,9 +778,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     None
                 } else {
                     let step_speed = if horiz2 > 200 * 200 && hp < max_hp {
-                        speed
+                        None
                     } else {
-                        p.walk_speed
+                        Some(p.walk_speed)
                     };
                     Some((wp.position, step_speed))
                 }
@@ -749,7 +799,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             });
         }
         if let Some((goal, step_speed)) = patrol_step {
-            step_toward(w, grid, id, position, goal, step_speed);
+            let speed = step_speed.unwrap_or_else(|| w.speed_of(id));
+            step_toward(w, grid, id, position, goal, speed);
         }
         return;
     };
@@ -810,6 +861,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let goal = w.unit(t).map_or(position, |u| u.position);
     if now < ready_at || activating {
         if !activating && dist2(position, goal) <= (reach as i64).pow(2) {
+            let speed = w.speed_of(id);
             nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
         }
         return;
@@ -893,7 +945,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     };
     let mut best_tier: Option<i64> = None;
-    let mut tier_candidates: Vec<(AbilityId, u32)> = Vec::new();
+    let mut tier_candidates = std::mem::take(&mut w.scratch.tier_candidates);
+    tier_candidates.clear();
     for i in 0..ability_count {
         let (a, priority, threshold, target_thresh, chance, wave_ok) = {
             let b = w.units[idx].brain.as_ref().unwrap();
@@ -958,11 +1011,13 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             }
             chosen
         };
+        w.scratch.tier_candidates = tier_candidates;
         if pull_delay_ms > 0 && peer_attacked_recently(w, grid, id, position, t, now) {
             if let Some(b) = &mut w.units[idx].brain {
                 b.ready_at = now + PEER_ATTACK_SPACING_MS + (u64::from(id.0) % 5) * 40;
             }
             if dist2(position, goal) <= (reach as i64).pow(2) {
+                let speed = w.speed_of(id);
                 nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
             }
             return;
@@ -978,10 +1033,13 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if w.unit(id).is_some_and(|u| u.caster.activating.is_none())
             && dist2(position, goal) <= (reach as i64).pow(2)
         {
+            let speed = w.speed_of(id);
             nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
         }
         return;
     }
+    w.scratch.tier_candidates = tier_candidates;
+    let speed = w.speed_of(id);
     let approach = (reach * 85 / 100).max(50);
     if dist2(position, goal) > (approach as i64).pow(2) {
         step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
@@ -1310,6 +1368,29 @@ fn suspicion(
     }
     let suspect = if due {
         if let Some(grid) = grid
+            && me.alignment == crate::pop::Alignment::Mob
+            && !grid.has_friendly_brain
+            && grid.mob_opponents.len() <= DIRECT_OPPONENT_SCAN_MAX
+        {
+            let mut best: Option<(i64, EntityId)> = None;
+            for &opp_idx in &grid.mob_opponents {
+                let u = &w.units[opp_idx as usize];
+                if u.alive()
+                    && u.stealthed
+                    && me.alignment.opposes(u.alignment)
+                    && leashed(u.position)
+                {
+                    let d = dist2(u.position, me.position);
+                    if d <= aggro_sq
+                        && w.suspects(me, u, d)
+                        && best.is_none_or(|(bd, bid)| (d, u.id) < (bd, bid))
+                    {
+                        best = Some((d, u.id));
+                    }
+                }
+            }
+            best.map(|(_, id)| id)
+        } else if let Some(grid) = grid
             && grid.cell_size > 0
         {
             let cell_size = grid.cell_size;
