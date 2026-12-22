@@ -225,6 +225,24 @@ pub(crate) fn field_home(field: &str) -> &'static str {
     }
 }
 
+/// Event name and argument list for announcing one [`detail_fields`] update
+/// to the HUD.
+///
+/// Passing the field value as the argument is required for invokes such as
+/// `onChangedPlayerMaxHealth`, which write their first argument into
+/// `as.VariablesPlayer.maxHealth` and `CharacterDataManager`; calling them
+/// with no arguments overwrites `maxHealth` with `undefined` and empties the
+/// player health bar.
+pub(crate) fn detail_field_invoke(field: &str, value: Value) -> (String, Vec<Value>) {
+    let mut name = String::from("onChangedPlayer");
+    let mut chars = field.chars();
+    if let Some(first) = chars.next() {
+        name.extend(first.to_uppercase());
+        name.push_str(chars.as_str());
+    }
+    (name, vec![value])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +311,22 @@ mod tests {
         unit.pace = 112;
         let inputs = Inputs::from_unit(&unit, 75);
         assert!((inputs.alacrity - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn detail_field_invoke_passes_value_for_max_health() {
+        let input = level_one();
+        let fields = detail_fields(&input);
+        let (field, value) = fields
+            .into_iter()
+            .find(|(f, _)| f == "maxHealth")
+            .expect("detail_fields must include maxHealth");
+        let (event, args) = detail_field_invoke(&field, value.clone());
+        assert_eq!(event, "onChangedPlayerMaxHealth");
+        assert_eq!(
+            args,
+            vec![value],
+            "onChangedPlayerMaxHealth must pass the max health value so Flash does not overwrite maxHealth with undefined"
+        );
     }
 }

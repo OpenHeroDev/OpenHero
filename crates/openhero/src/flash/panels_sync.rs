@@ -1716,16 +1716,13 @@ pub(super) fn sync_panels(
             // The Details popup's rows: `as.VariablesPlayer`'s fields, then
             // the invokes that mark its lists stale.
             for (field, value) in super::char_stats::detail_fields(&inputs) {
-                overlay
-                    .thread
-                    .set_variable(super::char_stats::field_home(&field), &field, value);
-                let mut name = String::from("onChangedPlayer");
-                let mut chars = field.chars();
-                if let Some(first) = chars.next() {
-                    name.extend(first.to_uppercase());
-                    name.push_str(chars.as_str());
-                }
-                overlay.thread.invoke(&name, Vec::new());
+                overlay.thread.set_variable(
+                    super::char_stats::field_home(&field),
+                    &field,
+                    value.clone(),
+                );
+                let (name, args) = super::char_stats::detail_field_invoke(&field, value);
+                overlay.thread.invoke(&name, args);
             }
             if overlay.last_char_sheet != char_sheet {
                 overlay.thread.set_char_sheet(char_sheet.clone());
