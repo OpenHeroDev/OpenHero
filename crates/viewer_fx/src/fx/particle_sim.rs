@@ -3125,15 +3125,18 @@ mod tests {
         let mut vert_count = 0usize;
         let mut was_visible = false;
 
-        let mut state: SystemState<(Commands, ResMut<Assets<Mesh>>)> = SystemState::new(&mut world);
+        let mut state: SystemState<(Commands, ResMut<Assets<Mesh>>, Query<&mut Visibility>)> =
+            SystemState::new(&mut world);
         for count in [0usize, 32, 16, 64] {
             let ribbon = make_test_ribbon(count);
             {
-                let (mut commands, mut meshes) = state.get_mut(&mut world).unwrap();
+                let (mut commands, mut meshes, mut vis_q) = state.get_mut(&mut world).unwrap();
+                let mut vis = vis_q.get_mut(ent).ok();
                 upload_ribbon(
                     &mut commands,
                     &mut meshes,
                     ent,
+                    vis.as_deref_mut(),
                     &handle,
                     &mut vert_count,
                     &mut was_visible,
