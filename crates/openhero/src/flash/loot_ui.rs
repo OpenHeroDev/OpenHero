@@ -473,6 +473,7 @@ mod tests {
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
+            phased_out: false,
             closed: false,
             collider_index: None,
             destroys: false,

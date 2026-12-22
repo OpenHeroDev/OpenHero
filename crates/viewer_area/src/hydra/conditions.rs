@@ -146,6 +146,8 @@ pub struct EvalContext {
     /// Optional install and catalog for `Passes Conditional` (`cnd.*` lookup).
     pub install: Option<Arc<tor_vfs::Install>>,
     pub catalog: Option<Arc<swtor_world::catalog::PrototypeCatalog>>,
+    /// Active dynamic world-event tags from `PhaseState::active_world_events`.
+    pub active_world_events: HashSet<String>,
 }
 
 impl EvalContext {
@@ -164,26 +166,33 @@ impl EvalContext {
         }
     }
 
-    /// Builds a full [`EvalContext`] from the live Bevy `World`.
-    pub fn from_world(world: &World, actor_ctx: ActorContext) -> Self {
+    /// Builds a full [`EvalContext`] from borrowed game, area, archive, and
+    /// [`openhero_state::phases::PhaseState`] handles (usable from systems and
+    /// object scripts that do not hold `&World`).
+    pub fn from_game(
+        game: Option<&Game>,
+        area_id: &str,
+        area_name: &str,
+        install: Option<Arc<tor_vfs::Install>>,
+        catalog: Option<Arc<swtor_world::catalog::PrototypeCatalog>>,
+        phase_state: Option<&openhero_state::phases::PhaseState>,
+        actor_ctx: ActorContext,
+    ) -> Self {
         let mut ctx = Self {
             republic: crate::elevators::player_is_republic(),
             class: viewer::run_env::var("OPENHERO_CLASS").ok(),
             gender: infer_player_gender(),
+            area_id: area_id.to_string(),
+            area_name: area_name.to_string(),
+            install,
+            catalog,
             actor_ctx,
             ..Default::default()
         };
-        if let Some(area) = world.get_resource::<viewer::AreaPlay>() {
-            ctx.area_id = area.id.clone();
-            ctx.area_name = area.area.name.clone();
+        if let Some(ps) = phase_state {
+            ctx.active_world_events = ps.0.active_world_events.clone();
         }
-        if let Some(install) = world.get_resource::<viewer::SharedInstall>() {
-            ctx.install = Some(install.0.clone());
-        }
-        if let Some(catalog) = world.get_resource::<viewer::SharedCatalog>() {
-            ctx.catalog = Some(catalog.0.clone());
-        }
-        if let Some(game) = world.get_resource::<Game>() {
+        if let Some(game) = game {
             ctx.log = game.world.quests.clone();
             ctx.active_companion = game
                 .world
@@ -249,6 +258,32 @@ impl EvalContext {
                 }
             }
         }
+        ctx
+    }
+
+    /// Builds a full [`EvalContext`] from the live Bevy `World`.
+    pub fn from_world(world: &World, actor_ctx: ActorContext) -> Self {
+        let (area_id, area_name) = world
+            .get_resource::<viewer::AreaPlay>()
+            .map(|a| (a.id.as_str(), a.area.name.as_str()))
+            .unwrap_or(("", ""));
+        let install = world
+            .get_resource::<viewer::SharedInstall>()
+            .map(|i| i.0.clone());
+        let catalog = world
+            .get_resource::<viewer::SharedCatalog>()
+            .map(|c| c.0.clone());
+        let phase_state = world.get_resource::<openhero_state::phases::PhaseState>();
+        let game = world.get_resource::<Game>();
+        let mut ctx = Self::from_game(
+            game,
+            area_id,
+            area_name,
+            install,
+            catalog,
+            phase_state,
+            actor_ctx,
+        );
         let (equipped, inv_items) = (openhero_state::hooks().inventory_items)(world);
         ctx.equipped_items.extend(equipped);
         ctx.inventory_items.extend(inv_items);
@@ -721,6 +756,16 @@ pub fn test_condition_with_ctx(
                 )
             }
         }
+        "is event active" => {
+            let needle = c.value.trim();
+            if needle.is_empty() {
+                None
+            } else {
+                Some(ctx.active_world_events.iter().any(|t| {
+                    t.eq_ignore_ascii_case("all") || t.eq_ignore_ascii_case(needle)
+                }))
+            }
+        }
         "is encounter cleared" => {
             let want = parse_bool_arg(&c.value)?;
             let target = resolved_actor.as_deref().or(subject_name).unwrap_or("");
@@ -931,6 +976,37 @@ pub fn eval_group(
     group.eval_three_valued(&mut test)
 }
 
+/// Evaluates `group` against `script` and `ctx`, preferring postfix
+/// `hydCompiledConditionList` when non-empty and never falling back to flat
+/// `hydConditions` on a malformed compiled program.
+pub fn eval_group_in_script(
+    script: &Script,
+    group: &Group,
+    ctx: &EvalContext,
+) -> Option<bool> {
+    if !group.compiled_condition.is_empty() {
+        let term = |r: u64| -> Option<i64> {
+            if let Some(cond) = group.conditions.iter().find(|c| {
+                c.subject.as_ref().and_then(|s| s.id) == Some(r)
+                    || c.subject_key == Some(r as i64)
+            }) {
+                return test_condition_with_ctx(script, cond, ctx).map(i64::from);
+            }
+            let quest = swtor_story::talk::quest_of_variable(r);
+            if let Some(v) = ctx.log.variable(quest, r) {
+                return Some(v);
+            }
+            (r > 0xfff).then_some(0)
+        };
+        return match fmt_swtor::cnv::eval_condition(&group.compiled_condition, &term) {
+            fmt_swtor::cnv::Truth::True => Some(true),
+            fmt_swtor::cnv::Truth::False => Some(false),
+            fmt_swtor::cnv::Truth::Unknown => None,
+        };
+    }
+    group.eval_three_valued(&mut |c| test_condition_with_ctx(script, c, ctx))
+}
+
 /// Picks one candidate from `(group, weight)` pairs with probability proportional
 /// to `weight / sum(weights)` using `unit` in `[0.0, 1.0)`.
 pub fn pick_weighted<'a, T>(candidates: &[(&'a T, f32)], unit: f32) -> Option<&'a T> {
@@ -1037,5 +1113,42 @@ mod tests {
         assert!(evaluate_companion_cnd_fields(&status_kira, &ctx, &mut no_nested, 0));
         assert!(!evaluate_companion_cnd_fields(&status_t7, &ctx, &mut no_nested, 0));
         assert!(evaluate_companion_cnd_fields(&status_t7_locked, &ctx, &mut no_nested, 0));
+    }
+
+    #[test]
+    fn evaluates_is_event_active_and_compiled_postfix_conditions() {
+        let mut ctx = make_ctx();
+        ctx.active_world_events.insert("Rakghoul_Alderaan".into());
+
+        let script = Script::default();
+        let ev_yes = Condition {
+            op: "Is Event Active".into(),
+            value: "Rakghoul_Alderaan".into(),
+            ..Default::default()
+        };
+        let ev_no = Condition {
+            op: "Is Event Active".into(),
+            value: "Gree_Ilum".into(),
+            ..Default::default()
+        };
+        assert_eq!(test_condition_with_ctx(&script, &ev_yes, &ctx), Some(true));
+        assert_eq!(test_condition_with_ctx(&script, &ev_no, &ctx), Some(false));
+
+        // Compiled postfix condition takes precedence over flat `conditions`
+        // (1 0 9 -> 1 OR 0 = true, even though flat `conditions` would fail).
+        let group_or = Group {
+            conditions: vec![ev_no.clone()],
+            compiled_condition: vec![1, 0, 9],
+            ..Default::default()
+        };
+        assert_eq!(eval_group_in_script(&script, &group_or, &ctx), Some(true));
+
+        // Malformed postfix program evaluates to None (unknown) without falling back.
+        let group_bad = Group {
+            conditions: vec![ev_yes],
+            compiled_condition: vec![8],
+            ..Default::default()
+        };
+        assert_eq!(eval_group_in_script(&script, &group_bad, &ctx), None);
     }
 }

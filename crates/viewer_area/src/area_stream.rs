@@ -310,6 +310,7 @@ pub fn step_npc_patrols(
             &mut NpcPatrol,
             &mut Transform,
             &mut viewer_bodies::NpcLocomotion,
+            &Visibility,
         ),
         Without<Body>,
     >,
@@ -324,7 +325,7 @@ pub fn step_npc_patrols(
         return;
     }
     if game.talk.is_some() {
-        for (_, _, _, mut loco) in &mut npcs {
+        for (_, _, _, mut loco, _) in &mut npcs {
             loco.moving = false;
         }
         return;
@@ -342,7 +343,10 @@ pub fn step_npc_patrols(
     };
 
     positions.clear();
-    for (entity, patrol, _, _) in &npcs {
+    for (entity, patrol, _, _, vis) in &npcs {
+        if *vis == Visibility::Hidden {
+            continue;
+        }
         let pos = area_to_bevy(patrol.motion.feet);
         if pos.distance_squared(origin) <= ACTIVE_RADIUS_SQ {
             positions.push((entity, pos));
@@ -353,8 +357,12 @@ pub fn step_npc_patrols(
         collision, body, ..
     } = walk;
 
-    for (entity, mut patrol, mut transform, mut loco) in &mut npcs {
-        if patrol.finished || patrol.paused || patrol.waypoints.is_empty() {
+    for (entity, mut patrol, mut transform, mut loco, vis) in &mut npcs {
+        if *vis == Visibility::Hidden
+            || patrol.finished
+            || patrol.paused
+            || patrol.waypoints.is_empty()
+        {
             loco.moving = false;
             continue;
         }
@@ -599,6 +607,7 @@ pub fn consume_hydra_movement_and_visibility(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area_patrols: Option<Res<AreaNpcPatrols>>,
+    mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
     mut skinned: Query<
         (
@@ -780,26 +789,30 @@ pub fn consume_hydra_movement_and_visibility(
     for cmd in crate::hydra_runner::take_visibility_commands() {
         match cmd {
             VisibilityCommand::SetVisible { target, visible } => {
-                let vis = if visible {
-                    Visibility::Visible
+                if let Some(ps) = phase_state.as_deref_mut() {
+                    ps.set_hydra_active(target, visible, None);
                 } else {
-                    Visibility::Hidden
-                };
-                for npc in &mut game.npcs {
-                    if actor_matches_name(&npc.record, &target)
-                        || actor_matches_name(&npc.name, &target)
-                    {
-                        npc.phased_out = !visible;
+                    let vis = if visible {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                    for npc in &mut game.npcs {
+                        if actor_matches_name(&npc.record, &target)
+                            || actor_matches_name(&npc.name, &target)
+                        {
+                            npc.phased_out = !visible;
+                        }
                     }
-                }
-                for (_, _body, _, mut v, name) in &mut skinned {
-                    if name.is_some_and(|n| actor_matches_name(n.as_str(), &target)) {
-                        *v = vis;
+                    for (_, _body, _, mut v, name) in &mut skinned {
+                        if name.is_some_and(|n| actor_matches_name(n.as_str(), &target)) {
+                            *v = vis;
+                        }
                     }
-                }
-                for (name, mut v) in &mut named_entities {
-                    if actor_matches_name(name.as_str(), &target) {
-                        *v = vis;
+                    for (name, mut v) in &mut named_entities {
+                        if actor_matches_name(name.as_str(), &target) {
+                            *v = vis;
+                        }
                     }
                 }
             }
@@ -808,8 +821,11 @@ pub fn consume_hydra_movement_and_visibility(
                 piece,
                 visible,
             } => {
+                if let Some(ps) = phase_state.as_deref_mut() {
+                    ps.set_hydra_dyn_piece(target.clone(), piece.clone(), visible);
+                }
                 let vis = if visible {
-                    Visibility::Visible
+                    Visibility::Inherited
                 } else {
                     Visibility::Hidden
                 };
@@ -3224,16 +3240,16 @@ pub fn walk_collision(
             continue;
         }
         let is_toggleable = p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM;
-        if !is_toggleable {
-            // Exclude level-designer blocking volumes (such as story
-            // phase doorway blockers under `art/static/designblockout`)
-            // and phase/barrier meshes so the player can freely explore
-            // out of instanced spawn rooms.
-            if swtor_world::areas::design_helper(&p.path)
-                || swtor_world::areas::fade_portal(&p.path)
-            {
-                continue;
-            }
+        let is_tracked_placeable =
+            is_toggleable || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
+        if swtor_world::areas::design_helper(&p.path)
+            || swtor_world::areas::fade_portal(&p.path)
+        {
+            continue;
+        }
+        if !is_tracked_placeable {
+            // Exclude non-placeable level-designer phase/barrier meshes so
+            // untracked volumes do not block movement.
             let lower = p.path.to_ascii_lowercase();
             if lower.contains("phase")
                 || lower.contains("barrier")
@@ -3297,6 +3313,209 @@ pub fn walk_collision(
 /// and placed as the game places them, with each placement's rotation.
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
+pub fn cached_phase_rules() -> &'static swtor_story::phases::PhaseRuleTable {
+    static RULES: std::sync::OnceLock<swtor_story::phases::PhaseRuleTable> =
+        std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        swtor_story::phases::PhaseRuleTable::load(std::path::Path::new("data/quests/phases.txt"))
+    })
+}
+
+fn spawner_allows_look_dedup(
+    spawner: &viewer::model::Spawner,
+    game: &Game,
+    missions: Option<&swtor_story::quests::Missions>,
+) -> bool {
+    if spawner.encounter.is_some() {
+        return false;
+    }
+    if game
+        .npc_attitudes
+        .get(&spawner.fqn)
+        .is_some_and(|(hostile, _)| *hostile)
+    {
+        return false;
+    }
+    if let Some(m) = missions
+        && (!m.kills(&spawner.fqn).is_empty()
+            || m.current_kill_target(&game.world.quests, &spawner.fqn))
+    {
+        return false;
+    }
+    true
+}
+
+pub struct PlayerPhaseContext {
+    pub player_class: Option<String>,
+    pub unlocked_contacts: Vec<String>,
+    pub quest_steps: Vec<(String, i64)>,
+    pub cond_ctx: swtor_combat_data::conditions::PlayerContext,
+}
+
+impl PlayerPhaseContext {
+    pub fn quest_step_refs(&self) -> Vec<(&str, i64)> {
+        self.quest_steps
+            .iter()
+            .map(|(q, s)| (q.as_str(), *s))
+            .collect()
+    }
+}
+
+pub fn build_player_phase_context(
+    game: &Game,
+    missions: Option<&swtor_story::quests::Missions>,
+    install: Option<&tor_vfs::Install>,
+    catalog: Option<&viewer::talk::PrototypeCatalog>,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
+) -> PlayerPhaseContext {
+    let player_class = viewer::run_env::var("OPENHERO_CLASS").ok();
+    let class_id = player_class
+        .as_deref()
+        .and_then(|c| Some((install?, catalog?)).and_then(|(i, cat)| cat.id_by_name(i, &format!("class.pc.{c}"))));
+    let mut unlocked_contacts = Vec::new();
+    let mut unlocked_contact_ids = Vec::new();
+    for c in game.world.companions().iter().filter(|c| c.unlocked) {
+        unlocked_contact_ids.push(c.spec_id);
+        unlocked_contacts.push(format!("{:016x}", c.spec_id));
+        if let (Some(i), Some(cat)) = (install, catalog)
+            && let Some(name) = cat.name_by_id(i, c.spec_id)
+        {
+            unlocked_contacts.push(name);
+        }
+    }
+    let mut quest_steps = Vec::new();
+    if let Some(m) = missions {
+        for (qid, progress) in game.world.quests.iter() {
+            if let Some(mission) = m.get(qid) {
+                match progress {
+                    sim::quests::Progress::At(step) => {
+                        quest_steps.push((mission.name.clone(), step));
+                    }
+                    sim::quests::Progress::Done => {
+                        quest_steps.push((mission.name.clone(), i64::MAX));
+                    }
+                }
+            }
+        }
+    }
+    let completed_quests = game
+        .world
+        .quests
+        .iter()
+        .filter(|(_, p)| *p == sim::quests::Progress::Done)
+        .map(|(q, _)| q)
+        .collect();
+    let active_quests = game
+        .world
+        .quests
+        .iter()
+        .filter_map(|(q, p)| match p {
+            sim::quests::Progress::At(s) => Some((q, s)),
+            sim::quests::Progress::Done => None,
+        })
+        .collect();
+    let active_world_events = phase_state
+        .map(|ps| ps.0.active_world_events.iter().cloned().collect())
+        .unwrap_or_default();
+    let cond_ctx = swtor_combat_data::conditions::PlayerContext {
+        class_id,
+        level: game.player_level.max(1),
+        completed_quests,
+        active_quests,
+        unlocked_contacts: unlocked_contact_ids,
+        active_world_events,
+        ..Default::default()
+    };
+    PlayerPhaseContext {
+        player_class,
+        unlocked_contacts,
+        quest_steps,
+        cond_ctx,
+    }
+}
+
+pub fn eval_spawner_client_visibility(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    spawner_fqn: &str,
+    cond_ctx: &swtor_combat_data::conditions::PlayerContext,
+    cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<bool> {
+    let cnd_id = *cnd_id_cache
+        .entry(spawner_fqn.to_string())
+        .or_insert_with(|| {
+            let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
+            fields.fields.iter().find_map(|f| {
+                (f.id == 0x4000_0042_9b5d_2c09)
+                    .then(|| match f.value {
+                        fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
+                        _ => None,
+                    })
+                    .flatten()
+            })
+        });
+    let cid = cnd_id?;
+    swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
+}
+
+fn eval_spawner_visibility_at_spawn(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    spawner: &viewer::model::Spawner,
+    area_id: &str,
+    game: &Game,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
+    missions: Option<&swtor_story::quests::Missions>,
+    pctx: &PlayerPhaseContext,
+    quest_step_refs: &[(&str, i64)],
+) -> bool {
+    let meta = catalog
+        .spawner_visibility_meta(install, spawner)
+        .unwrap_or_default();
+    if meta.invisible_appearance {
+        return false;
+    }
+    let Some(ps) = phase_state else {
+        return true;
+    };
+    let client_condition_result = meta.client_visibility_conditional_id.and_then(|cid| {
+        swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, &pctx.cond_ctx)
+    });
+    let is_event = swtor_world::spawners::is_event_content(&spawner.fqn)
+        || spawner
+            .encounter
+            .as_ref()
+            .is_some_and(|e| swtor_world::spawners::is_event_content(&e.fqn));
+    let missions_phase = missions.and_then(|m| {
+        let spn = m.phase(&spawner.fqn, &game.world.quests);
+        let enc = spawner
+            .encounter
+            .as_ref()
+            .and_then(|e| m.phase(&e.fqn, &game.world.quests));
+        match (spn, enc) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            _ => None,
+        }
+    });
+    let is_companion = spawner.fqn.contains(".companion.") || spawner.name.contains("companion");
+    let input = swtor_story::phases::VisibilityInput {
+        area_id,
+        record: &spawner.fqn,
+        is_companion_spawner: is_companion,
+        is_invisible_appearance: meta.invisible_appearance,
+        is_event_content: is_event,
+        client_condition_result,
+        player_class: pctx.player_class.as_deref(),
+        unlocked_contacts: &pctx.unlocked_contacts,
+        quest_steps: quest_step_refs,
+        missions_phase,
+        default_visible: true,
+        ..Default::default()
+    };
+    swtor_story::phases::resolve_visibility(&input, &ps.0, cached_phase_rules()).visible
+}
+
 pub fn show_area(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -3312,6 +3531,11 @@ pub fn show_area(
     (room_ramps, mut staged): (
         Res<viewer::uber::SwtorRoomRamps>,
         ResMut<crate::uploads::StagedUploads>,
+    ),
+    (mut phase_state, mut phased_placeables, mut quest_index): (
+        Option<ResMut<openhero_state::phases::PhaseState>>,
+        Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
+        Option<ResMut<openhero_state::QuestIndex>>,
     ),
 ) {
     let show_started = std::time::Instant::now();
@@ -3556,6 +3780,7 @@ pub fn show_area(
                             use_ability: info.use_ability_id.zip(info.use_ability),
                             restricted,
                             closed,
+                            phased_out: false,
                             collider_index: None,
                         }
                     })
@@ -3674,11 +3899,36 @@ pub fn show_area(
                 collision: std::sync::Arc::new(collision),
                 ..Default::default()
             };
+            if let Some(ps) = phase_state.as_deref_mut()
+                && ps.0.area_id != id
+            {
+                ps.clear_area(&id);
+            }
             let mut door_colliders_map: std::collections::HashMap<u64, Vec<usize>> =
                 Default::default();
             let mut placement_visuals: std::collections::HashMap<usize, (u64, bool, bool)> =
                 Default::default();
+            let mut tracked_placeable_visuals: std::collections::HashMap<
+                usize,
+                (usize, String, bool),
+            > = Default::default();
+            if let Some(pp) = phased_placeables.as_deref_mut() {
+                pp.clear();
+            }
             if first_placeable != usize::MAX {
+                let source = swtor_world::catalog::InstallSource {
+                    catalog: &catalog,
+                    install: &install,
+                };
+                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
+                let quests_log = game.world.quests.clone();
+                let rules = cached_phase_rules();
+                let mut meta_cache: std::collections::HashMap<
+                    String,
+                    swtor_story::placeables::PlaceableMeta,
+                > = Default::default();
+                let mut entry_by_interactable: std::collections::HashMap<u64, usize> =
+                    Default::default();
                 for (i, p) in placeable_placements.iter().enumerate() {
                     let placed_idx = first_placeable + i;
                     let Some(item) = game.interactables.iter_mut().find(|item| {
@@ -3689,24 +3939,115 @@ pub fn show_area(
                     }) else {
                         continue;
                     };
+                    let meta = meta_cache
+                        .entry(item.record.clone())
+                        .or_insert_with(|| {
+                            use swtor_world::catalog::PrototypeSource;
+                            source
+                                .fields_by_name(&item.record)
+                                .map(|f| swtor_story::placeables::placeable_meta(&source, &f))
+                                .unwrap_or_default()
+                        })
+                        .clone();
+                    let decision = if let Some(ps) = phase_state.as_deref() {
+                        let input = swtor_story::phases::VisibilityInput {
+                            area_id: &id,
+                            record: &item.record,
+                            is_event_content: swtor_world::spawners::is_event_content(&item.record),
+                            missions_phase: missions_ref
+                                .and_then(|m| m.phase(&item.record, &quests_log)),
+                            mission_dyn_state: missions_ref.and_then(|m| {
+                                m.phase_state_object(&item.record, &quests_log)
+                            }),
+                            default_visible: true,
+                            interactable_id: Some(item.id),
+                            always_visible: meta.always_visible,
+                            default_dyn_state: meta.start_state.as_deref(),
+                            blocks_collision: item.closed,
+                            ..Default::default()
+                        };
+                        swtor_story::phases::resolve_visibility(&input, &ps.0, rules)
+                    } else {
+                        swtor_story::phases::VisibilityDecision {
+                            visible: true,
+                            usable: true,
+                            blocks_collision: item.closed,
+                            dyn_state: meta.start_state.clone(),
+                        }
+                    };
+                    if !decision.visible {
+                        item.phased_out = true;
+                    }
+                    if !decision.usable {
+                        item.restricted = true;
+                    }
+                    let col_idx_opt = collider_map.get(placed_idx).copied().flatten();
+                    if let Some(pp) = phased_placeables.as_deref_mut() {
+                        let entry_idx = if let Some(&idx) = entry_by_interactable.get(&item.id) {
+                            idx
+                        } else {
+                            let idx = pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                                record: item.record.clone(),
+                                interactable_id: Some(item.id),
+                                root_entity: Entity::PLACEHOLDER,
+                                child_pieces: Default::default(),
+                                marker_entity: None,
+                                meta: meta.clone(),
+                                collision_instances: Vec::new(),
+                                blocks_walking: decision.blocks_collision,
+                                door_lock: if item.kind == play::interact::InteractableKind::Door
+                                    && item.restricted
+                                {
+                                    openhero_state::phases::DoorLock::LockedHydra
+                                } else {
+                                    openhero_state::phases::DoorLock::Unlocked
+                                },
+                            });
+                            entry_by_interactable.insert(item.id, idx);
+                            idx
+                        };
+                        if let Some(col_idx) = col_idx_opt {
+                            if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                entry.collision_instances.push(col_idx);
+                            }
+                            if !decision.visible {
+                                std::sync::Arc::make_mut(&mut walk.collision)
+                                    .set_instance_active(col_idx, false);
+                            }
+                        }
+                        let piece_name = placed
+                            .get(placed_idx)
+                            .map(|m| m.path.clone())
+                            .unwrap_or_default();
+                        tracked_placeable_visuals.insert(
+                            placed_idx,
+                            (entry_idx, piece_name, decision.visible),
+                        );
+                    }
                     if item.kind != play::interact::InteractableKind::Door {
                         continue;
                     }
                     match p.role {
                         swtor_story::placeables::VisualRole::ClosedOnly => {
-                            if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
+                            if let Some(col_idx) = col_idx_opt {
                                 item.collider_index.get_or_insert(col_idx);
                                 door_colliders_map
                                     .entry(item.id)
                                     .or_default()
                                     .push(col_idx);
                                 std::sync::Arc::make_mut(&mut walk.collision)
-                                    .set_instance_active(col_idx, item.closed);
+                                    .set_instance_active(col_idx, item.closed && decision.visible);
                             }
-                            placement_visuals.insert(placed_idx, (item.id, true, item.closed));
+                            placement_visuals.insert(
+                                placed_idx,
+                                (item.id, true, item.closed && decision.visible),
+                            );
                         }
                         swtor_story::placeables::VisualRole::OpenOnly => {
-                            placement_visuals.insert(placed_idx, (item.id, false, !item.closed));
+                            placement_visuals.insert(
+                                placed_idx,
+                                (item.id, false, !item.closed && decision.visible),
+                            );
                         }
                         _ => {}
                     }
@@ -4075,6 +4416,17 @@ pub fn show_area(
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
                     }
+                    if let Some((entry_idx, piece_name, _)) =
+                        tracked_placeable_visuals.get(&part.placement)
+                        && let Some(pp) = phased_placeables.as_deref_mut()
+                        && let Some(entry) = pp.entries.get_mut(*entry_idx)
+                    {
+                        entry
+                            .child_pieces
+                            .entry(piece_name.clone())
+                            .or_default()
+                            .push(ent.id());
+                    }
                     continue;
                 }
                 // A placeable on a looping path is drawn on its own, outside
@@ -4099,6 +4451,17 @@ pub fn show_area(
                     }
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
+                    }
+                    if let Some((entry_idx, piece_name, _)) =
+                        tracked_placeable_visuals.get(&part.placement)
+                        && let Some(pp) = phased_placeables.as_deref_mut()
+                        && let Some(entry) = pp.entries.get_mut(*entry_idx)
+                    {
+                        entry
+                            .child_pieces
+                            .entry(piece_name.clone())
+                            .or_default()
+                            .push(ent.id());
                     }
                     continue;
                 }
@@ -4134,6 +4497,17 @@ pub fn show_area(
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
                     }
+                    if let Some((entry_idx, piece_name, _)) =
+                        tracked_placeable_visuals.get(&part.placement)
+                        && let Some(pp) = phased_placeables.as_deref_mut()
+                        && let Some(entry) = pp.entries.get_mut(*entry_idx)
+                    {
+                        entry
+                            .child_pieces
+                            .entry(piece_name.clone())
+                            .or_default()
+                            .push(ent.id());
+                    }
                     continue;
                 }
                 if !manage_props {
@@ -4156,6 +4530,17 @@ pub fn show_area(
                     }
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
+                    }
+                    if let Some((entry_idx, piece_name, _)) =
+                        tracked_placeable_visuals.get(&part.placement)
+                        && let Some(pp) = phased_placeables.as_deref_mut()
+                        && let Some(entry) = pp.entries.get_mut(*entry_idx)
+                    {
+                        entry
+                            .child_pieces
+                            .entry(piece_name.clone())
+                            .or_default()
+                            .push(ent.id());
                     }
                     continue;
                 }
@@ -4527,6 +4912,11 @@ pub fn show_area_people(
         Option<Res<ParsedAreaCache>>,
         Res<viewer::uber::SwtorRoomRamps>,
         Res<viewer::uber::SwtorRampTexture>,
+    ),
+    (phase_state, mut quest_index, area_play): (
+        Option<Res<openhero_state::phases::PhaseState>>,
+        Option<ResMut<openhero_state::QuestIndex>>,
+        Option<Res<AreaPlay>>,
     ),
 ) {
     // The terrain first, in a frame of its own; the people next frame.
@@ -4955,6 +5345,15 @@ pub fn show_area_people(
             let dress_started = std::time::Instant::now();
             let dress_budget = arrival_dress_budget();
             let mut leftover: Vec<viewer::model::Spawner> = Vec::new();
+            let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
+            let pctx = build_player_phase_context(
+                &game,
+                missions_ref,
+                Some(&install),
+                Some(&catalog),
+                phase_state.as_deref(),
+            );
+            let quest_step_refs = pctx.quest_step_refs();
             for spawner in &immediate_spawners {
                 let key = spawner_look_key(spawner);
                 if looks
@@ -4974,6 +5373,7 @@ pub fn show_area_people(
                     let prep = area_prepared
                         .remove(&key)
                         .filter(|p| look.is_some_and(|l| p.body_type == l.outfit.body_type));
+                    let allow_dedup = spawner_allows_look_dedup(spawner, &game, missions_ref);
                     let outcome = if let (Some(look), Some(prep)) = (look, prep) {
                         viewer_bodies::dress_area_npc_prepared(
                             &mut commands,
@@ -4990,6 +5390,7 @@ pub fn show_area_people(
                             &mut meshes,
                             &mut materials,
                             &mut images,
+                            allow_dedup,
                         )
                     } else {
                         viewer_bodies::dress_area_npc_cached(
@@ -5008,12 +5409,32 @@ pub fn show_area_people(
                             &mut meshes,
                             &mut materials,
                             &mut images,
+                            allow_dedup,
                         )
                     };
                     match outcome {
                         viewer_bodies::DressAreaOutcome::Spawned(entity) => {
                             dressed += 1;
                             heads += 1;
+                            let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+                            if !eval_spawner_visibility_at_spawn(
+                                &install,
+                                &catalog,
+                                spawner,
+                                area_id,
+                                &game,
+                                phase_state.as_deref(),
+                                missions_ref,
+                                &pctx,
+                                &quest_step_refs,
+                            ) {
+                                commands.entity(entity).insert(Visibility::Hidden);
+                                for npc in &mut game.npcs {
+                                    if npc.record == spawner.fqn {
+                                        npc.phased_out = true;
+                                    }
+                                }
+                            }
                             attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
                             pending_area_enemies.push((entity, (*spawner).clone()));
                             continue;
@@ -6059,6 +6480,11 @@ pub fn stream_area_npcs(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    (phase_state, mut quest_index, area_play): (
+        Option<Res<openhero_state::phases::PhaseState>>,
+        Option<ResMut<openhero_state::QuestIndex>>,
+        Option<Res<AreaPlay>>,
+    ),
 ) {
     let _slow = SlowSystem::new("stream_area_npcs");
     let Some(pending) = pending.as_deref_mut() else {
@@ -6307,6 +6733,8 @@ pub fn stream_area_npcs(
             .remove(&key)
             .flatten()
             .filter(|p| early.is_some_and(|l| p.body_type == l.outfit.body_type));
+        let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
+        let allow_dedup = spawner_allows_look_dedup(spawner, &game, missions_ref);
         let outcome = if *looks_enabled {
             match (early, prep) {
                 (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
@@ -6324,6 +6752,7 @@ pub fn stream_area_npcs(
                     &mut meshes,
                     &mut materials,
                     &mut images,
+                    allow_dedup,
                 ),
                 _ => viewer_bodies::dress_area_npc_cached(
                     &mut commands,
@@ -6341,6 +6770,7 @@ pub fn stream_area_npcs(
                     &mut meshes,
                     &mut materials,
                     &mut images,
+                    allow_dedup,
                 ),
             }
         } else {
@@ -6365,6 +6795,33 @@ pub fn stream_area_npcs(
             }
         };
         if let Some(entity) = spawned_entity {
+            let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+            let pctx = build_player_phase_context(
+                &game,
+                missions_ref,
+                Some(install),
+                Some(catalog),
+                phase_state.as_deref(),
+            );
+            let quest_step_refs = pctx.quest_step_refs();
+            if !eval_spawner_visibility_at_spawn(
+                install,
+                catalog,
+                spawner,
+                area_id,
+                &game,
+                phase_state.as_deref(),
+                missions_ref,
+                &pctx,
+                &quest_step_refs,
+            ) {
+                commands.entity(entity).insert(Visibility::Hidden);
+                for npc in &mut game.npcs {
+                    if npc.record == spawner.fqn {
+                        npc.phased_out = true;
+                    }
+                }
+            }
             if let Some(ramps) = room_ramps.as_deref() {
                 let handle = viewer_lighting::resolve_npc_room_handle(
                     None,
@@ -8143,6 +8600,7 @@ mod m4_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        spawner_cloth.encounter.is_none(),
                     )
                 })
             })

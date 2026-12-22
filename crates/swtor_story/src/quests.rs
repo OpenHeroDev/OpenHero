@@ -867,6 +867,11 @@ pub struct Missions {
     /// the spawner starts by itself (`spnAutoStart`); an encounter, whether
     /// any of its slots' spawners does.
     phase_defaults: HashMap<u64, bool>,
+    /// Per-(mission_id, step_number) `plcStateObject` overrides from
+    /// `qstSpawners` entries, storing `(record_id, state_object)`.
+    phase_state_objects: HashMap<(u64, i64), Vec<(u64, String)>>,
+    /// Reverse lookup from phased record id to its indexed name.
+    phase_names_by_id: HashMap<u64, String>,
     /// Records whose fields did not decode, or held no branch list.
     pub unreadable: usize,
     /// Quests whose title the string table did not hold.
@@ -1302,10 +1307,71 @@ impl Missions {
         self.phase_defaults.extend(defaults);
     }
 
+    /// Sets `plcStateObject` overrides for `(mission_id, step)` from
+    /// `qstSpawners` entries.
+    pub fn set_phase_state_objects(
+        &mut self,
+        mission_id: u64,
+        step: i64,
+        entries: impl IntoIterator<Item = (u64, String)>,
+    ) {
+        let entries: Vec<(u64, String)> = entries.into_iter().collect();
+        if !entries.is_empty() {
+            self.phase_state_objects.insert((mission_id, step), entries);
+        }
+    }
+
+    /// Returns the `plcStateObject` override for `record` on any active
+    /// mission's current step in `log`, if one is set.
+    pub fn phase_state_object(&self, record: &str, log: &Log) -> Option<&str> {
+        let missions = self.phased_by_name.get(record)?;
+        let id = *self.phase_ids.get(record)?;
+        for &i in missions {
+            let m = &self.missions[i];
+            let Some(Progress::At(at)) = log.progress(m.id) else {
+                continue;
+            };
+            if let Some(entries) = self.phase_state_objects.get(&(m.id, at))
+                && let Some((_, state)) = entries.iter().find(|(rec_id, _)| *rec_id == id)
+            {
+                return Some(state.as_str());
+            }
+        }
+        None
+    }
+
+    /// Returns the record names explicitly named in `qstSpawners` on
+    /// `(quest_id, step)` so callers can invalidate Hydra overrides only for
+    /// records touched by a newly entered quest step.
+    pub fn records_named_on_step(&self, quest_id: u64, step: i64) -> Vec<&str> {
+        let Some(mission) = self.get(quest_id) else {
+            return Vec::new();
+        };
+        let Some(step_data) = mission.step(step) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<u64> = step_data.phases.iter().map(|(id, _)| *id).collect();
+        if let Some(states) = self.phase_state_objects.get(&(quest_id, step)) {
+            for (id, _) in states {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids.into_iter()
+            .filter_map(|id| self.phase_names_by_id.get(&id).map(String::as_str))
+            .collect()
+    }
+
     /// Indexes the phasing of missions given by [`Missions::from_list`],
     /// with the names of the records their steps phase (the install's
     /// missions are indexed from the catalog).
     pub fn index_phases(&mut self, names: &[(u64, &str)]) {
+        for &(id, name) in names {
+            self.phase_names_by_id
+                .entry(id)
+                .or_insert_with(|| name.to_string());
+        }
         for (index, mission) in self.missions.iter().enumerate() {
             for &(id, name) in names {
                 let named: Vec<bool> = mission
@@ -2042,6 +2108,9 @@ impl Missions {
                 out.unreadable += 1;
                 continue;
             };
+            for (step_num, entries) in extract_phase_state_objects(&fields) {
+                out.phase_state_objects.insert((id, step_num), entries);
+            }
             for (_, step) in quest.steps() {
                 for hook in [
                     &step.hydra_on_start,
@@ -2282,13 +2351,30 @@ impl Missions {
             self.missions
                 .iter()
                 .flat_map(|m| &m.steps)
-                .flat_map(|s| s.phases.iter().map(|(id, _)| *id)),
+                .flat_map(|s| s.phases.iter().map(|(id, _)| *id))
+                .chain(
+                    self.phase_state_objects
+                        .values()
+                        .flat_map(|entries| entries.iter().map(|(id, _)| *id)),
+                ),
         );
+        for (id, name) in &phased {
+            self.phase_names_by_id
+                .entry(*id)
+                .or_insert_with(|| name.clone());
+        }
         for (index, mission) in self.missions.iter().enumerate() {
             let mut ids: Vec<u64> = mission
                 .steps
                 .iter()
                 .flat_map(|s| s.phases.iter().map(|(id, _)| *id))
+                .chain(
+                    mission
+                        .steps
+                        .iter()
+                        .filter_map(|s| self.phase_state_objects.get(&(mission.id, s.number)))
+                        .flat_map(|entries| entries.iter().map(|(id, _)| *id)),
+                )
                 .collect();
             ids.sort_unstable();
             ids.dedup();
@@ -2332,6 +2418,66 @@ fn set_done_variables(log: &mut Log, ids: Vec<u64>) {
 
 /// `spnAutoStart`: the spawner places its NPC or object by itself.
 const SPAWNER_AUTO_START: u64 = 0x4000_0000_293d_be27;
+/// `plcStateObject` override inside a `qstSpawners` entry.
+const PLC_STATE_OBJECT: u64 = 0x4000_000d_bd7c_6f8d;
+
+fn extract_phase_state_objects(
+    fields: &fmt_swtor::gom::fields::Fields,
+) -> Vec<(i64, Vec<(u64, String)>)> {
+    use fmt_swtor::gom::fields::{Field, Value};
+    fn get_field<'a>(list: &'a [Field], id: u64) -> Option<&'a Value> {
+        list.iter().find(|f| f.id == id).map(|f| &f.value)
+    }
+    let as_int = |v: Option<&Value>| match v {
+        Some(Value::Int(i) | Value::Enum(i)) => Some(*i),
+        _ => None,
+    };
+    let Some(Value::List(branches)) = get_field(&fields.fields, qst::BRANCHES) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for branch in branches {
+        let Value::Object(bf) = branch else {
+            continue;
+        };
+        let Some(branch_num) = as_int(get_field(bf, qst::BRANCH_NUMBER)) else {
+            continue;
+        };
+        let Some(Value::List(steps)) = get_field(bf, qst::STEPS) else {
+            continue;
+        };
+        for step in steps {
+            let Value::Object(sf) = step else {
+                continue;
+            };
+            let Some(step_num) = as_int(get_field(sf, qst::STEP_NUMBER)) else {
+                continue;
+            };
+            let Some(Value::Map(entries)) = get_field(sf, qst::STEP_PHASES) else {
+                continue;
+            };
+            let mut state_objects = Vec::new();
+            for (k, v) in entries {
+                let (Value::Ref(rec_id) | Value::Ref2(rec_id)) = *k else {
+                    continue;
+                };
+                let Value::Object(ef) = v else {
+                    continue;
+                };
+                if let Some(Value::Str(state)) = get_field(ef, PLC_STATE_OBJECT) {
+                    let trimmed = state.trim();
+                    if !trimmed.is_empty() {
+                        state_objects.push((rec_id, trimmed.to_string()));
+                    }
+                }
+            }
+            if !state_objects.is_empty() {
+                out.push((step_number(branch_num, step_num), state_objects));
+            }
+        }
+    }
+    out
+}
 /// An encounter's slots, each with the spawner record it uses.
 const ENCOUNTER_SLOT_SPAWNERS: u64 = 0x4000_0006_5f88_74e4;
 
@@ -4331,5 +4477,114 @@ mod tests {
             crate::talk::start(&asara_cnv, &quests_map, &log, "jedi_wizard", false),
             Some(232)
         );
+    }
+
+    #[test]
+    fn phase_state_object_and_records_named_on_step_resolve_overrides() {
+        let mut missions = Missions::from_list(vec![Mission {
+            id: 500,
+            name: "qst.test.warblade".into(),
+            branches: vec![MissionBranch {
+                number: 1,
+                ..Default::default()
+            }],
+            steps: vec![
+                MissionStep {
+                    branch: 1,
+                    number: 1,
+                    phases: vec![(101, true), (102, false)],
+                    ..Default::default()
+                },
+                MissionStep {
+                    branch: 1,
+                    number: 2,
+                    phases: vec![(101, false)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }]);
+        missions.index_phases(&[(101, "plc.test.pedestal"), (102, "spn.test.guardian")]);
+        missions.set_phase_state_objects(500, 1, vec![(101, "Active".to_string())]);
+        missions.set_phase_state_objects(500, 2, vec![(101, "Looted".to_string())]);
+
+        let mut log = Log::default();
+        assert_eq!(missions.phase_state_object("plc.test.pedestal", &log), None);
+
+        log.take(500);
+        log.set_step(500, 1);
+        assert_eq!(
+            missions.phase_state_object("plc.test.pedestal", &log),
+            Some("Active")
+        );
+        assert_eq!(missions.phase_state_object("spn.test.guardian", &log), None);
+        assert_eq!(
+            missions.records_named_on_step(500, 1),
+            vec!["plc.test.pedestal", "spn.test.guardian"]
+        );
+
+        log.set_step(500, 2);
+        assert_eq!(
+            missions.phase_state_object("plc.test.pedestal", &log),
+            Some("Looted")
+        );
+        assert_eq!(
+            missions.records_named_on_step(500, 2),
+            vec!["plc.test.pedestal"]
+        );
+        assert!(missions.records_named_on_step(500, 99).is_empty());
+    }
+
+    #[test]
+    fn extract_phase_state_objects_decodes_qst_spawners_plc_state_object() {
+        use fmt_swtor::gom::fields::{Field, Fields, Value};
+        let fields = Fields {
+            header_ids: Vec::new(),
+            class: 0,
+            fields: vec![Field {
+                id: qst::BRANCHES,
+                kind: 0,
+                value: Value::List(vec![Value::Object(vec![
+                    Field {
+                        id: qst::BRANCH_NUMBER,
+                        kind: 0,
+                        value: Value::Int(1),
+                    },
+                    Field {
+                        id: qst::STEPS,
+                        kind: 0,
+                        value: Value::List(vec![Value::Object(vec![
+                            Field {
+                                id: qst::STEP_NUMBER,
+                                kind: 0,
+                                value: Value::Int(3),
+                            },
+                            Field {
+                                id: qst::STEP_PHASES,
+                                kind: 0,
+                                value: Value::Map(vec![(
+                                    Value::Ref(9001),
+                                    Value::Object(vec![
+                                        Field {
+                                            id: qst::PHASE_SHOWN,
+                                            kind: 0,
+                                            value: Value::Bool(true),
+                                        },
+                                        Field {
+                                            id: PLC_STATE_OBJECT,
+                                            kind: 0,
+                                            value: Value::Str("Open".to_string()),
+                                        },
+                                    ]),
+                                )]),
+                            },
+                        ])]),
+                    },
+                ])]),
+            }],
+        };
+
+        let extracted = extract_phase_state_objects(&fields);
+        assert_eq!(extracted, vec![(3, vec![(9001, "Open".to_string())])]);
     }
 }

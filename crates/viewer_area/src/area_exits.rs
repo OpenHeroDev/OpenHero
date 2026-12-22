@@ -1439,6 +1439,7 @@ mod tests {
             reach_m: 4.0,
             channel_ms: 0,
             restricted: false,
+            phased_out: false,
             closed: true,
             collider_index: None,
             destroys: false,

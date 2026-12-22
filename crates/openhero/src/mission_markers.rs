@@ -243,37 +243,196 @@ const ENGAGE_ON_SHOW_CM: i64 = 4000;
 /// parked out of the fight (`Game::phased_units`): nothing targets it, it
 /// doesn't fight and its death can't count, until a step shows it again.
 /// A conversation keeps its cast as it is until it closes.
-pub(crate) fn apply_phasing(
+fn cutscene_cast_names(talk: &viewer::Talk) -> HashSet<String> {
+    let mut cast = HashSet::new();
+    if let Some(npc) = talk.npc.as_deref() {
+        let lower = npc.trim().to_ascii_lowercase();
+        if !lower.is_empty() {
+            cast.insert(lower);
+        }
+    }
+    for fqn in talk.speaker_fqns.values() {
+        let lower = fqn.trim().to_ascii_lowercase();
+        if !lower.is_empty() {
+            cast.insert(lower);
+        }
+    }
+    cast
+}
+
+fn dyn_piece_visible(
+    piece_name: &str,
+    entry: &openhero_state::phases::PhasedPlaceableEntry,
+    dyn_state: Option<&str>,
+    overlay: &swtor_world::phases::PhaseOverlay,
+) -> bool {
+    if let Some(&forced) = overlay
+        .hydra_dyn_piece
+        .get(&(entry.record.clone(), piece_name.to_string()))
+    {
+        return forced;
+    }
+    let Some(state) = dyn_state else {
+        return true;
+    };
+    let lower_piece = piece_name.to_ascii_lowercase();
+    if let Some(piece) = entry.meta.piece_states.iter().find(|p| {
+        p.visual
+            .as_deref()
+            .is_some_and(|v| v.to_ascii_lowercase() == lower_piece)
+    }) {
+        return piece.shows_in_state(state);
+    }
+    true
+}
+
+/// Unified phasing and visibility sync across NPCs, foes, and tracked
+/// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
+/// Re-evaluates when quest log, companions, NPC/foe/alias counts, or
+/// `PhaseState::dirty_epoch` change.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_phase_visibility(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
-    mut bodies: Query<(
-        Entity,
-        Option<&viewer_bodies::SkinnedBody>,
-        Option<&viewer_bodies::Body>,
+    mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
+    phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
+    mut walk: Option<ResMut<viewer::Walk>>,
+    (shared_install, shared_catalog): (
+        Option<Res<viewer::SharedInstall>>,
+        Option<Res<viewer::SharedCatalog>>,
+    ),
+    mut bodies: Query<
+        (
+            Entity,
+            Option<&viewer_bodies::SkinnedBody>,
+            Option<&viewer_bodies::Body>,
+            &mut Visibility,
+        ),
+        Or<(With<viewer_bodies::SkinnedBody>, With<viewer_bodies::Body>)>,
+    >,
+    mut piece_vis: Query<
         &mut Visibility,
-    )>,
+        (
+            Without<viewer_bodies::SkinnedBody>,
+            Without<viewer_bodies::Body>,
+        ),
+    >,
     aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
-    mut last: Local<Option<(sim::quests::Log, usize, usize, usize)>>,
-    mut hidden: Local<HashSet<String>>,
-    mut ours: Local<HashSet<Entity>>,
+    mut last: Local<Option<(sim::quests::Log, usize, usize, usize, u64, u64)>>,
+    mut scratch: Local<(
+        HashSet<String>,
+        HashSet<play::EntityId>,
+        HashSet<Entity>,
+        HashMap<String, Option<u64>>,
+        Option<(Option<String>, usize, HashSet<String>)>,
+        bool,
+    )>,
 ) {
+    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
     };
     let g = &mut *game;
     let aliased = aliases.as_ref().map_or(0, |a| a.0.len());
-    let same = last.as_ref().is_some_and(|(log, n, f, a)| {
-        *log == g.world.quests && *n == g.npcs.len() && *f == g.foe_spawners.len() && *a == aliased
-    });
-    if !same {
-        let log = g.world.quests.clone();
-        for npc in &mut g.npcs {
-            npc.phased_out = missions.phase(&npc.record, &log) == Some(false);
+    let dirty_epoch = phase_state.as_deref().map_or(0, |p| p.0.dirty_epoch);
+    let mut comp_fp: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in g.world.companions().iter() {
+        if c.unlocked {
+            comp_fp ^= c.spec_id;
+            comp_fp = comp_fp.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        // `OPENHERO_PHASE_LOG=<text>`: each NPC whose spawner holds the text,
-        // shown or hidden, each time phasing is worked out.
-        if let Ok(wanted) = std::env::var("OPENHERO_PHASE_LOG") {
-            for npc in g.npcs.iter().filter(|n| n.record.contains(wanted.as_str())) {
+    }
+    let same = last.as_ref().is_some_and(|(log, n, f, a, epoch, cfp)| {
+        *log == g.world.quests
+            && *n == g.npcs.len()
+            && *f == g.foe_spawners.len()
+            && *a == aliased
+            && *epoch == dirty_epoch
+            && *cfp == comp_fp
+    });
+    if same && g.talk.is_none() && !*was_talking {
+        return;
+    }
+    if !same {
+        // Clear Hydra overrides only for records explicitly named on any newly
+        // entered quest step.
+        if let (Some((prev_log, ..)), Some(ps)) = (last.as_ref(), phase_state.as_deref_mut()) {
+            for mission in missions.iter() {
+                let prev_step = match prev_log.progress(mission.id) {
+                    Some(sim::quests::Progress::At(s)) => Some(s),
+                    _ => None,
+                };
+                let curr_step = match g.world.quests.progress(mission.id) {
+                    Some(sim::quests::Progress::At(s)) => Some(s),
+                    _ => None,
+                };
+                if curr_step != prev_step
+                    && let Some(step) = curr_step
+                {
+                    let named = missions.records_named_on_step(mission.id, step);
+                    if !named.is_empty() {
+                        ps.clear_hydra_for_records(named);
+                    }
+                }
+            }
+        }
+
+        let log = g.world.quests.clone();
+        let rules = viewer_area::area_stream::cached_phase_rules();
+        let install_ref = shared_install.as_deref().map(|i| &*i.0);
+        let catalog_ref = shared_catalog.as_deref().map(|c| &*c.0);
+        let pctx = viewer_area::area_stream::build_player_phase_context(
+            g,
+            Some(missions),
+            install_ref,
+            catalog_ref,
+            phase_state.as_deref(),
+        );
+        let quest_step_refs = pctx.quest_step_refs();
+        let default_overlay = swtor_world::phases::PhaseOverlay::default();
+        let overlay = phase_state
+            .as_deref()
+            .map_or(&default_overlay, |ps| &ps.0);
+        let area_id = overlay.area_id.as_str();
+        let now_ms = g.world.now;
+
+        for npc in &mut g.npcs {
+            let is_companion =
+                npc.record.contains(".companion.") || npc.name.contains("companion");
+            let client_condition_result =
+                install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
+                    viewer_area::area_stream::eval_spawner_client_visibility(
+                        inst,
+                        cat,
+                        &npc.record,
+                        &pctx.cond_ctx,
+                        cnd_id_cache,
+                    )
+                });
+            let input = swtor_world::phases::VisibilityInput {
+                area_id,
+                record: &npc.record,
+                is_companion_spawner: is_companion,
+                is_event_content: swtor_world::spawners::is_event_content(&npc.record),
+                client_condition_result,
+                player_class: pctx.player_class.as_deref(),
+                unlocked_contacts: &pctx.unlocked_contacts,
+                quest_steps: &quest_step_refs,
+                missions_phase: missions.phase(&npc.record, &log),
+                default_visible: true,
+                now_ms,
+                ..Default::default()
+            };
+            npc.phased_out =
+                !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible;
+        }
+        static PHASE_LOG_FILTER: std::sync::OnceLock<Option<String>> =
+            std::sync::OnceLock::new();
+        if let Some(wanted) = PHASE_LOG_FILTER
+            .get_or_init(|| std::env::var("OPENHERO_PHASE_LOG").ok())
+            .as_deref()
+        {
+            for npc in g.npcs.iter().filter(|n| n.record.contains(wanted)) {
                 info!(
                     "phase: {} {}",
                     npc.record,
@@ -281,11 +440,7 @@ pub(crate) fn apply_phasing(
                 );
             }
         }
-        // A body knows only its spawner's short name, which unrelated
-        // spawners share ("guardian"), and one look placed twice at one
-        // spot is drawn once under the first spawner's name (Overseer
-        // Tremel's office spawner beside his talking one): hide a body
-        // only when every NPC drawn by it is phased out.
+
         let body = |name: &str| -> String {
             aliases
                 .as_ref()
@@ -306,26 +461,57 @@ pub(crate) fn apply_phasing(
             .map(|n| body(&n.name))
             .filter(|b| !shown.contains(b))
             .collect();
-        let out = |id: &play::EntityId| {
+
+        let mut foe_out = |id: &play::EntityId| {
             g.foe_spawners.get(id).is_some_and(|(spawner, encounter)| {
-                missions.phase(spawner, &log) == Some(false)
+                let missions_phase = match (
+                    missions.phase(spawner, &log),
+                    encounter.as_deref().and_then(|e| missions.phase(e, &log)),
+                ) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    _ => None,
+                };
+                let is_event = swtor_world::spawners::is_event_content(spawner)
                     || encounter
                         .as_deref()
-                        .is_some_and(|e| missions.phase(e, &log) == Some(false))
+                        .is_some_and(swtor_world::spawners::is_event_content);
+                let client_condition_result =
+                    install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
+                        viewer_area::area_stream::eval_spawner_client_visibility(
+                            inst,
+                            cat,
+                            spawner,
+                            &pctx.cond_ctx,
+                            cnd_id_cache,
+                        )
+                    });
+                let input = swtor_world::phases::VisibilityInput {
+                    area_id,
+                    record: spawner,
+                    is_companion_spawner: spawner.contains(".companion."),
+                    is_event_content: is_event,
+                    client_condition_result,
+                    player_class: pctx.player_class.as_deref(),
+                    unlocked_contacts: &pctx.unlocked_contacts,
+                    quest_steps: &quest_step_refs,
+                    missions_phase,
+                    default_visible: true,
+                    now_ms,
+                    ..Default::default()
+                };
+                !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible
             })
         };
-        // Park the foes a step hides, and bring back the ones it shows.
+
         let (park, keep): (Vec<sim::Unit>, Vec<sim::Unit>) = std::mem::take(&mut g.world.units)
             .into_iter()
-            .partition(|u| u.id != crate::PLAYER && out(&u.id));
-        let (stay, back): (Vec<sim::Unit>, Vec<sim::Unit>) = std::mem::take(&mut g.phased_units)
-            .into_iter()
-            .partition(|u| out(&u.id));
-        // A band a step brings in to be fought near the player comes in
-        // fighting (Callef's raiders as "Defeat Flesh Raider Predators"
-        // starts): the game's encounter scripts set it on the player.
+            .partition(|u| u.id != crate::PLAYER && foe_out(&u.id));
+        let (stay, mut back): (Vec<sim::Unit>, Vec<sim::Unit>) =
+            std::mem::take(&mut g.phased_units)
+                .into_iter()
+                .partition(|u| foe_out(&u.id));
         let player_at = g.world.unit(crate::PLAYER).map(|u| u.position);
-        let mut back = back;
         for u in &mut back {
             let near = player_at.is_some_and(|p| {
                 let d = [0, 1, 2].map(|i| i64::from(u.position[i] - p[i]));
@@ -351,37 +537,171 @@ pub(crate) fn apply_phasing(
         g.world.units.extend(back);
         g.phased_units = stay;
         g.phased_units.extend(park);
-        let parked: HashSet<play::EntityId> = g.phased_units.iter().map(|u| u.id).collect();
+        *parked_set = g.phased_units.iter().map(|u| u.id).collect();
+        if let Some(w) = walk.as_deref_mut() {
+            for (id, foe) in &mut w.foes {
+                foe.active = !parked_set.contains(id);
+            }
+        }
         for u in &mut g.world.units {
-            if u.target.is_some_and(|t| parked.contains(&t)) {
+            if u.target.is_some_and(|t| parked_set.contains(&t)) {
                 u.target = None;
             }
         }
-        if g.soft.current.is_some_and(|t| parked.contains(&t)) {
+        if g.soft.current.is_some_and(|t| parked_set.contains(&t)) {
             g.soft.current = None;
             g.soft.locked = false;
         }
-        if !hidden.is_empty() || !parked.is_empty() {
+
+        // Sync PhasedPlaceables (PNP-5 / PNP-7): visibility, dyn.* child pieces,
+        // usability, collision instances, and PlaceableMarker visibility.
+        if let Some(pp) = phased_placeables.as_deref()
+            && !pp.entries.is_empty()
+        {
+            let interactable_idx: HashMap<u64, usize> = g
+                .interactables
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| (item.id, idx))
+                .collect();
+            let has_colliders = pp
+                .entries
+                .iter()
+                .any(|e| !e.collision_instances.is_empty());
+            let mut col_guard = if has_colliders {
+                walk.as_deref_mut()
+                    .map(|w| std::sync::Arc::make_mut(&mut w.collision))
+            } else {
+                None
+            };
+            for entry in &pp.entries {
+                let dyn_usable = overlay
+                    .placeable_states
+                    .get(&entry.record)
+                    .or(entry.meta.start_state.as_ref())
+                    .and_then(|st| {
+                        let key = st.to_ascii_lowercase();
+                        entry
+                            .meta
+                            .usable_states
+                            .get(&key)
+                            .or_else(|| entry.meta.scannable_states.get(&key))
+                            .copied()
+                    });
+                let input = swtor_world::phases::VisibilityInput {
+                    area_id,
+                    record: &entry.record,
+                    is_event_content: swtor_world::spawners::is_event_content(&entry.record),
+                    player_class: pctx.player_class.as_deref(),
+                    unlocked_contacts: &pctx.unlocked_contacts,
+                    quest_steps: &quest_step_refs,
+                    missions_phase: missions.phase(&entry.record, &log),
+                    mission_dyn_state: missions.phase_state_object(&entry.record, &log),
+                    default_visible: true,
+                    interactable_id: entry.interactable_id,
+                    now_ms,
+                    always_visible: entry.meta.always_visible,
+                    default_dyn_state: entry.meta.start_state.as_deref(),
+                    dyn_usable,
+                    blocks_collision: entry.blocks_walking,
+                    ..Default::default()
+                };
+                let decision = swtor_world::phases::resolve_visibility(&input, overlay, rules);
+                if let Some(id) = entry.interactable_id
+                    && let Some(&idx) = interactable_idx.get(&id)
+                {
+                    let item = &mut g.interactables[idx];
+                    item.phased_out = !decision.visible;
+                    item.restricted = !decision.usable
+                        || entry.door_lock != openhero_state::phases::DoorLock::Unlocked;
+                }
+                if let Some(col) = col_guard.as_deref_mut() {
+                    for &col_idx in &entry.collision_instances {
+                        col.set_instance_active(col_idx, decision.blocks_collision);
+                    }
+                }
+                for (piece_name, entities) in &entry.child_pieces {
+                    let show_piece = decision.visible
+                        && dyn_piece_visible(
+                            piece_name,
+                            entry,
+                            decision.dyn_state.as_deref(),
+                            overlay,
+                        );
+                    let target_vis = if show_piece {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                    for &ent in entities {
+                        if let Ok(mut v) = piece_vis.get_mut(ent)
+                            && *v != target_vis
+                        {
+                            *v = target_vis;
+                        }
+                    }
+                }
+                if let Some(marker_ent) = entry.marker_entity
+                    && let Ok(mut v) = piece_vis.get_mut(marker_ent)
+                {
+                    let show_marker = decision.visible
+                        && decision.usable
+                        && entry.door_lock == openhero_state::phases::DoorLock::Unlocked;
+                    *v = if show_marker {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                }
+            }
+        }
+
+        if !hidden.is_empty() || !parked_set.is_empty() {
             let mut some: Vec<&str> = hidden.iter().map(String::as_str).take(6).collect();
             some.sort_unstable();
             info!(
                 "phasing: {} hidden, {} foes parked by the player's missions ({}, …)",
                 hidden.len(),
-                parked.len(),
+                parked_set.len(),
                 some.join(", ")
             );
         }
-        *last = Some((log, g.npcs.len(), g.foe_spawners.len(), aliased));
+        let updated_epoch = phase_state.as_deref().map_or(dirty_epoch, |p| p.0.dirty_epoch);
+        *last = Some((
+            log,
+            g.npcs.len(),
+            g.foe_spawners.len(),
+            aliased,
+            updated_epoch,
+            comp_fp,
+        ));
     }
-    if g.talk.is_some() {
-        return;
-    }
-    let parked: HashSet<play::EntityId> = g.phased_units.iter().map(|u| u.id).collect();
+
+    // Narrow cutscene freeze: only freeze entities belonging to the active
+    // conversation cast (`Talk::npc` and `Talk::speaker_fqns`).
+    *was_talking = g.talk.is_some();
+    let cast = g.talk.as_ref().map(|talk| {
+        let speaker_len = talk.speaker_fqns.len();
+        let reuse = last_cast
+            .as_ref()
+            .is_some_and(|(npc, len, _)| *npc == talk.npc && *len == speaker_len);
+        if !reuse {
+            let set = cutscene_cast_names(talk);
+            *last_cast = Some((talk.npc.clone(), speaker_len, set));
+        }
+        &last_cast.as_ref().expect("just populated").2
+    });
     for (entity, skinned, unit, mut shown) in &mut bodies {
+        if let Some(cast_set) = cast
+            && let Some(spawner) = skinned.and_then(|s| s.spawner.as_deref())
+            && cast_set.contains(&spawner.to_ascii_lowercase())
+        {
+            continue;
+        }
         let named = skinned
             .and_then(|s| s.spawner.as_deref())
             .is_some_and(|name| hidden.contains(name));
-        let foe = unit.is_some_and(|b| parked.contains(&b.0));
+        let foe = unit.is_some_and(|b| parked_set.contains(&b.0));
         if named || foe {
             if *shown != Visibility::Hidden {
                 *shown = Visibility::Hidden;
@@ -563,5 +883,36 @@ mod tests {
         let duels = [duel];
         let at = |i: usize| duels.get(i);
         assert_eq!(marker_for(&[talk(0, 4)], &[], at, &log), None);
+    }
+
+    #[test]
+    fn dyn_piece_visible_merges_dyn_object_states_and_hydra_override() {
+        let mut piece_states = std::collections::HashMap::new();
+        piece_states.insert("closed".to_string(), true);
+        piece_states.insert("open".to_string(), false);
+        let entry = openhero_state::phases::PhasedPlaceableEntry {
+            record: "plc.test.door".into(),
+            interactable_id: Some(1),
+            root_entity: Entity::PLACEHOLDER,
+            child_pieces: Default::default(),
+            marker_entity: None,
+            meta: swtor_world::placeables::PlaceableMeta {
+                piece_states: vec![swtor_world::placeables::DynPieceState {
+                    visual: Some("/art/door_leaf.gr2".into()),
+                    states: piece_states,
+                }],
+                ..Default::default()
+            },
+            collision_instances: Vec::new(),
+            blocks_walking: true,
+            door_lock: openhero_state::phases::DoorLock::Unlocked,
+        };
+        let mut overlay = swtor_world::phases::PhaseOverlay::default();
+        assert!(dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Closed"), &overlay));
+        assert!(!dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Open"), &overlay));
+
+        // Hydra per-piece override takes precedence over dynObjectStates.
+        overlay.set_hydra_dyn_piece("plc.test.door", "/art/door_leaf.gr2", true);
+        assert!(dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Open"), &overlay));
     }
 }

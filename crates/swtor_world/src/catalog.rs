@@ -37,6 +37,20 @@ pub const HYD_GUARDS: [u64; 3] = [
     0x4000_0002_a918_9c1a,
     0x4000_0034_bc12_6750,
 ];
+pub const SPN_CLIENT_VISIBILITY_CONDITIONAL_ID: u64 = 0x4000_0042_9b5d_2c09;
+pub const SPN_AUTO_START: u64 = 0x4000_0000_293d_be27;
+pub const SPN_DIFFICULTY_LEVEL_FLAGS: u64 = 0x4000_0011_0d71_700e;
+pub const NPP_IS_INVISIBLE_APPEARANCE: u64 = 0x4000_004e_6243_cad8;
+
+/// Visibility and spawn-gating metadata decoded from a spawner (`spn.*`)
+/// and its creature appearance (`npp.*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpawnerVisibilityMeta {
+    pub client_visibility_conditional_id: Option<u64>,
+    pub auto_start: bool,
+    pub difficulty_level_flags: Option<u32>,
+    pub invisible_appearance: bool,
+}
 
 /// Maximum number of decompressed `PBUK` buckets kept in memory simultaneously.
 const MAX_CACHED_BUCKETS: usize = 64;
@@ -703,6 +717,21 @@ impl PrototypeCatalog {
         spawned_records_from(&source, spawner)
     }
 
+    /// Visibility and spawn-gating metadata for `spawner`, decoded from its
+    /// `spn.*` record (via any encounter slot) and, for creature spawners,
+    /// its spawned NPC's `npp.*` appearance record.
+    pub fn spawner_visibility_meta(
+        &self,
+        install: &tor_vfs::Install,
+        spawner: &Spawner,
+    ) -> Result<SpawnerVisibilityMeta, String> {
+        let source = InstallSource {
+            catalog: self,
+            install,
+        };
+        spawner_visibility_meta_from(&source, spawner)
+    }
+
     /// The id of an indexed record, by name: a bucket record's own id, or a
     /// prototype's id from its file.
     pub fn id_by_name(&self, install: &tor_vfs::Install, name: &str) -> Option<u64> {
@@ -1247,6 +1276,102 @@ pub fn spawns_nothing_from(source: &dyn PrototypeSource, spawner: &Spawner) -> b
     })
 }
 
+/// Decodes [`SpawnerVisibilityMeta`] for `spawner` from `source`.
+pub fn spawner_visibility_meta_from(
+    source: &dyn PrototypeSource,
+    spawner: &Spawner,
+) -> Result<SpawnerVisibilityMeta, String> {
+    let mut meta = SpawnerVisibilityMeta::default();
+    let is_direct_record = spawner.encounter.is_none()
+        && (spawner.fqn.starts_with("npc.") || spawner.fqn.starts_with("plc."));
+    if !is_direct_record {
+        let spawner_fields = spawner_fields_from(source, spawner)?;
+        meta.client_visibility_conditional_id =
+            field(&spawner_fields, SPN_CLIENT_VISIBILITY_CONDITIONAL_ID)
+                .and_then(as_id)
+                .filter(|id| *id != 0);
+        meta.auto_start = matches!(
+            field(&spawner_fields, SPN_AUTO_START),
+            Some(Value::Bool(true))
+        );
+        meta.difficulty_level_flags =
+            field(&spawner_fields, SPN_DIFFICULTY_LEVEL_FLAGS).and_then(|v| match v {
+                Value::Int(i) | Value::Enum(i) => u32::try_from(*i).ok(),
+                _ => None,
+            });
+    }
+    if spawner.kind == SpawnerKind::Creature
+        && let Ok(records) = spawned_records_from(source, spawner)
+    {
+        meta.invisible_appearance = records.iter().any(|(_, npc_fields)| {
+            npp_fields_from(source, npc_fields).is_some_and(|npp_fields| {
+                matches!(
+                    field(&npp_fields, NPP_IS_INVISIBLE_APPEARANCE),
+                    Some(Value::Bool(true))
+                )
+            })
+        });
+    }
+    Ok(meta)
+}
+
+fn npp_fields_from(source: &dyn PrototypeSource, npc_fields: &Fields) -> Option<Fields> {
+    for f in &npc_fields.fields {
+        if let Some(fields) = resolve_npp_value(source, &f.value) {
+            return Some(fields);
+        }
+    }
+    let mut nested = Vec::new();
+    for f in &npc_fields.fields {
+        collect_nested_npp_links(&f.value, 0, &mut nested);
+    }
+    for link in nested {
+        if let Some(fields) = resolve_npp_value(source, link) {
+            return Some(fields);
+        }
+    }
+    None
+}
+
+fn resolve_npp_value(source: &dyn PrototypeSource, value: &Value) -> Option<Fields> {
+    match value {
+        Value::Str(name) if name.starts_with("npp.") => source.fields_by_name(name).ok(),
+        Value::Ref(id) | Value::Ref2(id) => npp_fields_by_id(source, *id),
+        Value::Int(id) | Value::Enum(id) => u64::try_from(*id)
+            .ok()
+            .and_then(|id| npp_fields_by_id(source, id)),
+        _ => None,
+    }
+}
+
+fn npp_fields_by_id(source: &dyn PrototypeSource, id: u64) -> Option<Fields> {
+    if id < 0xe000_0000_0000_0000 {
+        return None;
+    }
+    let (name, fields) = source.fields_and_name_by_id(id).ok()?;
+    name.starts_with("npp.").then_some(fields)
+}
+
+fn collect_nested_npp_links<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a Value>) {
+    if depth > 4 {
+        return;
+    }
+    let mut visit = |inner: &'a Value| {
+        match inner {
+            Value::Str(name) if name.starts_with("npp.") => out.push(inner),
+            Value::Ref(_) | Value::Ref2(_) => out.push(inner),
+            _ => {}
+        }
+        collect_nested_npp_links(inner, depth + 1, out);
+    };
+    match value {
+        Value::List(items) => items.iter().for_each(&mut visit),
+        Value::Object(fields) => fields.iter().for_each(|f| visit(&f.value)),
+        Value::Map(entries) => entries.iter().for_each(|(_, v)| visit(v)),
+        _ => {}
+    }
+}
+
 pub fn conversation_spec_for_spawner_from(
     source: &dyn PrototypeSource,
     spawner: &Spawner,
@@ -1541,4 +1666,151 @@ pub struct Objects {
     pub names: HashMap<u64, String>,
     /// On-screen names, as string references (table, id).
     pub display: HashMap<u64, (String, u64)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spawners::EncounterSlot;
+    use fmt_swtor::math::Quat;
+
+    struct MockSource {
+        by_name: HashMap<String, Fields>,
+        by_id: HashMap<u64, (String, Fields)>,
+    }
+
+    impl PrototypeSource for MockSource {
+        fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
+            self.by_name
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("missing {name}"))
+        }
+
+        fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+            self.by_id
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| format!("missing {id:#x}"))
+        }
+    }
+
+    fn mk_fields(pairs: Vec<(u64, Value)>) -> Fields {
+        Fields {
+            header_ids: Vec::new(),
+            class: 0,
+            fields: pairs
+                .into_iter()
+                .map(|(id, value)| Field { id, kind: 0, value })
+                .collect(),
+        }
+    }
+
+    fn mk_spawner(fqn: &str, kind: SpawnerKind, encounter: Option<EncounterSlot>) -> Spawner {
+        Spawner {
+            name: fqn.to_string(),
+            path: fqn.to_string(),
+            fqn: fqn.to_string(),
+            kind,
+            encounter,
+            encounter_instance: None,
+            position: [0.0; 3],
+            rotation: Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn spawner_visibility_meta_decodes_spawner_and_npp_fields() {
+        let npp_id = 0xe000_0000_0000_0042;
+        let cnd_id = 0xe000_0000_0000_0099;
+        let mut by_name = HashMap::new();
+        let mut by_id = HashMap::new();
+
+        by_name.insert(
+            "spn.test.guard".to_string(),
+            mk_fields(vec![
+                (SPN_CLIENT_VISIBILITY_CONDITIONAL_ID, Value::Ref(cnd_id)),
+                (SPN_AUTO_START, Value::Bool(true)),
+                (SPN_DIFFICULTY_LEVEL_FLAGS, Value::Int(0b00101)),
+                (
+                    SPAWNER_ROWS,
+                    Value::List(vec![Value::Object(vec![Field {
+                        id: SPAWNED_FQN,
+                        kind: 0,
+                        value: Value::Str("npc.test.guard".to_string()),
+                    }])]),
+                ),
+            ]),
+        );
+        by_name.insert(
+            "npc.test.guard".to_string(),
+            mk_fields(vec![(
+                0x4000_0000_0000_0001,
+                Value::List(vec![Value::Object(vec![Field {
+                    id: 0x4000_0000_0000_0002,
+                    kind: 0,
+                    value: Value::Ref(npp_id),
+                }])]),
+            )]),
+        );
+        by_id.insert(
+            npp_id,
+            (
+                "npp.test.invisible_emitter".to_string(),
+                mk_fields(vec![(NPP_IS_INVISIBLE_APPEARANCE, Value::Bool(true))]),
+            ),
+        );
+
+        let source = MockSource { by_name, by_id };
+        let spawner = mk_spawner("spn.test.guard", SpawnerKind::Creature, None);
+        let meta = spawner_visibility_meta_from(&source, &spawner).unwrap();
+        assert_eq!(meta.client_visibility_conditional_id, Some(cnd_id));
+        assert!(meta.auto_start);
+        assert_eq!(meta.difficulty_level_flags, Some(5));
+        assert!(meta.invisible_appearance);
+    }
+
+    #[test]
+    fn spawner_visibility_meta_resolves_encounter_slots_and_defaults() {
+        let mut by_name = HashMap::new();
+        by_name.insert(
+            "enc.test.patrol".to_string(),
+            mk_fields(vec![(
+                ENCOUNTER_SPAWNERS,
+                Value::Map(vec![(
+                    Value::Str("SLOT_A".to_string()),
+                    Value::Str("spn.test.door".to_string()),
+                )]),
+            )]),
+        );
+        by_name.insert(
+            "spn.test.door".to_string(),
+            mk_fields(vec![
+                (SPN_AUTO_START, Value::Bool(false)),
+                (
+                    SPAWNER_ROWS,
+                    Value::List(vec![Value::Object(vec![Field {
+                        id: SPAWNED_FQN,
+                        kind: 0,
+                        value: Value::Str("plc.test.door".to_string()),
+                    }])]),
+                ),
+            ]),
+        );
+
+        let source = MockSource {
+            by_name,
+            by_id: HashMap::new(),
+        };
+        let spawner = mk_spawner(
+            "enc.test.patrol",
+            SpawnerKind::Placeable,
+            Some(EncounterSlot {
+                fqn: "enc.test.patrol".to_string(),
+                slot: "SLOT_A".to_string(),
+            }),
+        );
+        let meta = spawner_visibility_meta_from(&source, &spawner).unwrap();
+        assert_eq!(meta, SpawnerVisibilityMeta::default());
+    }
 }

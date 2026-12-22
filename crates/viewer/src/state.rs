@@ -338,12 +338,26 @@ pub struct Walk {
 }
 
 /// One hostile unit's capsule, and whether it moved on the last tick.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct FoeWalk {
     pub motion: crate::collision::Motion,
     pub moving: bool,
     pub walking: bool,
     pub facing_yaw: Option<f32>,
+    /// Whether this foe participates in walk interpolation and avoidance.
+    pub active: bool,
+}
+
+impl Default for FoeWalk {
+    fn default() -> Self {
+        Self {
+            motion: crate::collision::Motion::default(),
+            moving: false,
+            walking: false,
+            facing_yaw: None,
+            active: true,
+        }
+    }
 }
 
 impl Walk {

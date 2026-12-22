@@ -1124,6 +1124,7 @@ fn trace_live_elevator_floor_names_end_to_end() {
                 destroys: info.destroys,
                 use_ability: None,
                 restricted: false,
+                phased_out: false,
                 collider_index: None,
             })
             .collect();

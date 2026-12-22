@@ -709,6 +709,14 @@ fn main() {
     .init_resource::<area_switch::AreaGeneration>()
     .init_resource::<companions::ActiveCompanion>()
     .init_resource::<QuestIndex>()
+    .insert_resource({
+        let mut ps = openhero_state::phases::PhaseState::default();
+        if let Ok(csv) = viewer::run_env::var("OPENHERO_EVENTS") {
+            ps.0.seed_world_events(&csv);
+        }
+        ps
+    })
+    .init_resource::<openhero_state::phases::PhasedPlaceables>()
     .init_resource::<story::StoryIndex>()
     .init_resource::<mission_markers::MissionMarkers>()
     .init_resource::<map_givers::MissionGivers>()
@@ -853,7 +861,11 @@ fn main() {
             .after(story::story_shots)
             .in_set(Stage::Input),
     )
-    .add_systems(Update, mission_markers::apply_phasing.after(sync))
+    .add_systems(Update, mission_markers::sync_phase_visibility.after(sync))
+    .add_systems(
+        Update,
+        combat_input::tick_placeable_timers.before(mission_markers::sync_phase_visibility),
+    )
     .add_systems(Update, area_triggers::walk_into_triggers.after(sync))
     .add_systems(
         PostUpdate,

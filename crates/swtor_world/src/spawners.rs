@@ -42,6 +42,53 @@ pub struct Spawner {
     pub rotation: Quat,
 }
 
+/// A [`Spawner`] paired with its visibility metadata decoded from
+/// [`crate::catalog::PrototypeCatalog`].
+#[derive(Clone, Debug)]
+pub struct EnrichedSpawner {
+    pub spawner: Spawner,
+    pub visibility: crate::catalog::SpawnerVisibilityMeta,
+}
+
+/// Enriches `spawner` with [`crate::catalog::SpawnerVisibilityMeta`] from
+/// `catalog`, falling back to defaults if the spawner record cannot be read.
+pub fn enrich_spawner(
+    install: &tor_vfs::Install,
+    catalog: &crate::catalog::PrototypeCatalog,
+    spawner: Spawner,
+) -> EnrichedSpawner {
+    let visibility = catalog
+        .spawner_visibility_meta(install, &spawner)
+        .unwrap_or_default();
+    EnrichedSpawner {
+        spawner,
+        visibility,
+    }
+}
+
+/// Enriches every spawner in `spawners` with visibility metadata from `catalog`.
+pub fn enrich_spawners(
+    install: &tor_vfs::Install,
+    catalog: &crate::catalog::PrototypeCatalog,
+    spawners: Vec<Spawner>,
+) -> Vec<EnrichedSpawner> {
+    spawners
+        .into_iter()
+        .map(|spawner| enrich_spawner(install, catalog, spawner))
+        .collect()
+}
+
+/// Every creature and placeable spawner in an area's rooms, enriched with
+/// visibility metadata from `catalog`.
+pub fn area_spawners_with_catalog(
+    install: &tor_vfs::Install,
+    catalog: &crate::catalog::PrototypeCatalog,
+    area_id: &str,
+) -> Result<Vec<EnrichedSpawner>, String> {
+    let spawners = area_spawners(install, area_id)?;
+    Ok(enrich_spawners(install, catalog, spawners))
+}
+
 /// Every creature and placeable spawner in an area's rooms, with its
 /// authored transform. A spawner path can name a record directly or a slot
 /// inside an encounter; both are kept so the caller can follow the data link.

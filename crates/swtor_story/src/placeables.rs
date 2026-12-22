@@ -27,8 +27,15 @@ use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, placement_turn}
 /// Field ids of `plc.` and `dyn.` records, named as the field census names
 /// them.
 const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
+const PLC_ALWAYS_VISIBLE: u64 = 0x4000_001c_cb27_1b90;
+const PLC_DESPAWN_ON_USE: u64 = 0x4000_0000_dda7_d057;
+const PLC_DESPAWN_TIME: u64 = 0x4000_0006_b0e1_a6e5;
+const PLC_DISABLE_ON_USE: u64 = 0x4000_0003_9378_fe72;
+const PLC_DISABLE_FOR_TIME: u64 = 0x4000_0003_de4e_6751;
+const PLC_DISABLE_TIME: u64 = 0x4000_0006_b0e1_a6e4;
 const PLC_START_STATE: u64 = 0x4000_0004_ac42_18f0;
 const PLC_DISTURBED_STATE: u64 = 0x4000_000a_72fe_543f;
+const PLC_END_STATE: u64 = 0x4000_0004_ac42_18f1;
 const DYN_OBJECT_LIST: u64 = 0x4000_0004_950f_607a;
 const DYN_VISUAL: u64 = 0x4000_0004_961d_7511;
 const DYN_POSITION: u64 = 0x4000_0004_950f_6075;
@@ -36,6 +43,9 @@ const DYN_ROTATION: u64 = 0x4000_0004_950f_6076;
 const DYN_SCALE: u64 = 0x4000_0004_950f_6077;
 const DYN_OBJECT_STATES: u64 = 0x4000_0043_b5e2_c372;
 const DYN_STATE_NAMES: u64 = 0x4000_0004_950f_607c;
+const DYN_USABLE_STATES: u64 = 0x4000_0041_1e8c_7680;
+const DYN_SCANNABLE_STATES: u64 = 0x4000_0041_1e8c_7681;
+const DYN_STATE_TO_DOOR_ENUM: u64 = 0x4000_000d_15e1_ff74;
 const PLC_INTERACT_ABILITY: u64 = 0x4000_000a_1d6b_4924;
 const PLC_LOOT_ABILITY: u64 = 0x4000_000a_2d7b_8777;
 const PLC_LOOT_PACKAGE: u64 = 0x4000_0009_ae2f_555b;
@@ -545,6 +555,131 @@ pub fn dynamic_placeable_spec(
         disturbed_state,
         states,
     }
+}
+
+/// Per-piece visibility map from one row of `dynObjectList` (`dynObjectStates`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynPieceState {
+    pub visual: Option<String>,
+    /// Lowercased state name -> `true` when the `dynObjectStates` entry is
+    /// non-empty, `false` when empty.
+    pub states: HashMap<String, bool>,
+}
+
+impl DynPieceState {
+    /// Whether this piece is shown in `state`. A piece with an empty `states`
+    /// map shows in every state.
+    pub fn shows_in_state(&self, state: &str) -> bool {
+        if self.states.is_empty() {
+            return true;
+        }
+        self.states
+            .get(&state.trim().to_ascii_lowercase())
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+/// Visibility, lifecycle timer, and dynamic state metadata decoded from a
+/// `plc.` record and its optional `dyn.` model.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlaceableMeta {
+    pub always_visible: bool,
+    pub despawn_on_use: bool,
+    pub despawn_time_ms: Option<u64>,
+    pub disable_on_use: bool,
+    pub disable_for_time: bool,
+    pub disable_time_ms: Option<u64>,
+    pub start_state: Option<String>,
+    pub disturbed_state: Option<String>,
+    pub end_state: Option<String>,
+    pub piece_states: Vec<DynPieceState>,
+    pub usable_states: HashMap<String, bool>,
+    pub scannable_states: HashMap<String, bool>,
+    pub door_states: HashMap<String, i64>,
+}
+
+fn non_neg_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Int(v) | Value::Enum(v) => u64::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn decode_bool_state_map(dynamic: &Fields, field_id: u64) -> HashMap<String, bool> {
+    let Some(Value::Map(entries)) = field(dynamic, field_id) else {
+        return HashMap::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = non_empty_text(Some(k))?.to_ascii_lowercase();
+            let flag = matches!(v, Value::Bool(true));
+            Some((name, flag))
+        })
+        .collect()
+}
+
+fn decode_int_state_map(dynamic: &Fields, field_id: u64) -> HashMap<String, i64> {
+    let Some(Value::Map(entries)) = field(dynamic, field_id) else {
+        return HashMap::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = non_empty_text(Some(k))?.to_ascii_lowercase();
+            let val = match v {
+                Value::Enum(i) | Value::Int(i) => *i,
+                _ => return None,
+            };
+            Some((name, val))
+        })
+        .collect()
+}
+
+/// Decodes [`PlaceableMeta`] from a `plc.` record and, when `plcModel` names a
+/// `dyn.` record, its dynamic state tables and per-piece `dynObjectStates`.
+pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> PlaceableMeta {
+    let mut meta = PlaceableMeta {
+        always_visible: matches!(field(record, PLC_ALWAYS_VISIBLE), Some(Value::Bool(true))),
+        despawn_on_use: matches!(field(record, PLC_DESPAWN_ON_USE), Some(Value::Bool(true))),
+        despawn_time_ms: field(record, PLC_DESPAWN_TIME).and_then(non_neg_u64),
+        disable_on_use: matches!(field(record, PLC_DISABLE_ON_USE), Some(Value::Bool(true))),
+        disable_for_time: matches!(field(record, PLC_DISABLE_FOR_TIME), Some(Value::Bool(true))),
+        disable_time_ms: field(record, PLC_DISABLE_TIME).and_then(non_neg_u64),
+        start_state: non_empty_text(field(record, PLC_START_STATE)),
+        disturbed_state: non_empty_text(field(record, PLC_DISTURBED_STATE)),
+        end_state: non_empty_text(field(record, PLC_END_STATE)),
+        ..Default::default()
+    };
+
+    if let Some(model) = non_empty_text(field(record, PLC_MODEL))
+        && model.starts_with("dyn.")
+        && let Ok(dynamic) = source.fields_by_name(&model)
+    {
+        if let Some(list) = field(&dynamic, DYN_OBJECT_LIST) {
+            for object in rows(list) {
+                let visual = object_field(object, DYN_VISUAL)
+                    .and_then(as_text)
+                    .map(str::to_string);
+                let mut states = HashMap::new();
+                if let Some(Value::Map(entries)) = object_field(object, DYN_OBJECT_STATES) {
+                    for (k, entry) in entries {
+                        if let Some(name) = non_empty_text(Some(k)) {
+                            let visible = matches!(entry, Value::Object(fields) if !fields.is_empty());
+                            states.insert(name.to_ascii_lowercase(), visible);
+                        }
+                    }
+                }
+                meta.piece_states.push(DynPieceState { visual, states });
+            }
+        }
+        meta.usable_states = decode_bool_state_map(&dynamic, DYN_USABLE_STATES);
+        meta.scannable_states = decode_bool_state_map(&dynamic, DYN_SCANNABLE_STATES);
+        meta.door_states = decode_int_state_map(&dynamic, DYN_STATE_TO_DOOR_ENUM);
+    }
+
+    meta
 }
 
 /// One model a placeable shows: its path, and its offset, turn and scale
@@ -1523,5 +1658,91 @@ mod tests {
         let rolled_g5 = harvest_materials_for_grade(&catalog, CrewSkill::Scavenging, 5, 3, 99);
         assert_eq!(rolled_g5.len(), 3);
         assert!(rolled_g5.iter().all(|e| e.id == 5002));
+    }
+
+    #[test]
+    fn placeable_meta_decodes_lifecycle_and_dyn_state_maps() {
+        let dyn_fields = fields_from(vec![
+            (
+                DYN_OBJECT_LIST,
+                Value::List(vec![
+                    object(vec![
+                        (DYN_VISUAL, Value::Str("/art/door/closed.gr2".into())),
+                        (
+                            DYN_OBJECT_STATES,
+                            Value::Map(vec![
+                                (
+                                    Value::Str("Closed".into()),
+                                    object(vec![(0x4000_0004_950f_6072, Value::Int(1))]),
+                                ),
+                                (Value::Str("Open".into()), object(vec![])),
+                            ]),
+                        ),
+                    ]),
+                    object(vec![(DYN_VISUAL, Value::Str("/art/door/frame.gr2".into()))]),
+                ]),
+            ),
+            (
+                DYN_USABLE_STATES,
+                Value::Map(vec![
+                    (Value::Str("Closed".into()), Value::Bool(true)),
+                    (Value::Str("Open".into()), Value::Bool(false)),
+                ]),
+            ),
+            (
+                DYN_SCANNABLE_STATES,
+                Value::Map(vec![
+                    (Value::Str("Closed".into()), Value::Bool(false)),
+                    (Value::Str("Open".into()), Value::Bool(true)),
+                ]),
+            ),
+            (
+                DYN_STATE_TO_DOOR_ENUM,
+                Value::Map(vec![
+                    (Value::Str("Closed".into()), Value::Enum(2)),
+                    (Value::Str("Open".into()), Value::Enum(1)),
+                ]),
+            ),
+        ]);
+
+        let plc_fields = fields_from(vec![
+            (PLC_MODEL, Value::Str("dyn.test.meta_door".into())),
+            (PLC_ALWAYS_VISIBLE, Value::Bool(true)),
+            (PLC_DESPAWN_ON_USE, Value::Bool(true)),
+            (PLC_DESPAWN_TIME, Value::Int(5000)),
+            (PLC_DISABLE_ON_USE, Value::Bool(true)),
+            (PLC_DISABLE_FOR_TIME, Value::Bool(true)),
+            (PLC_DISABLE_TIME, Value::Int(12000)),
+            (PLC_START_STATE, Value::Str("Closed".into())),
+            (PLC_DISTURBED_STATE, Value::Str("Opening".into())),
+            (PLC_END_STATE, Value::Str("Open".into())),
+        ]);
+
+        let mut map = HashMap::new();
+        map.insert("dyn.test.meta_door".into(), dyn_fields);
+        let source = MapSource(map);
+
+        let meta = placeable_meta(&source, &plc_fields);
+        assert!(meta.always_visible);
+        assert!(meta.despawn_on_use);
+        assert_eq!(meta.despawn_time_ms, Some(5000));
+        assert!(meta.disable_on_use);
+        assert!(meta.disable_for_time);
+        assert_eq!(meta.disable_time_ms, Some(12000));
+        assert_eq!(meta.start_state.as_deref(), Some("Closed"));
+        assert_eq!(meta.disturbed_state.as_deref(), Some("Opening"));
+        assert_eq!(meta.end_state.as_deref(), Some("Open"));
+
+        assert_eq!(meta.piece_states.len(), 2);
+        assert!(meta.piece_states[0].shows_in_state("Closed"));
+        assert!(!meta.piece_states[0].shows_in_state("Open"));
+        assert!(meta.piece_states[1].shows_in_state("Open"));
+
+        assert_eq!(meta.usable_states.get("closed"), Some(&true));
+        assert_eq!(meta.usable_states.get("open"), Some(&false));
+        assert_eq!(meta.scannable_states.get("closed"), Some(&false));
+        assert_eq!(meta.scannable_states.get("open"), Some(&true));
+        assert_eq!(meta.door_states.get("closed"), Some(&2));
+        assert_eq!(meta.door_states.get("open"), Some(&1));
     }
 }

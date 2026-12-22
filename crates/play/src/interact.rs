@@ -92,6 +92,8 @@ pub struct Interactable {
     pub channel_ms: u64,
     /// True when locked or ineligible (`CursorState::Restricted`).
     pub restricted: bool,
+    /// True when phased out by visibility rules.
+    pub phased_out: bool,
     /// For toggleable doors: whether the door is currently closed/blocking.
     pub closed: bool,
     /// Optional collider instance index for toggling door collision.
@@ -186,6 +188,7 @@ mod tests {
             reach_m: DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
+            phased_out: false,
             closed: true,
             collider_index: Some(0),
             destroys: false,
@@ -229,6 +232,7 @@ mod tests {
             reach_m: DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
+            phased_out: false,
             closed: false,
             collider_index: None,
             destroys: false,

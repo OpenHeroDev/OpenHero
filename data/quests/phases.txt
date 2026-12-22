@@ -1,0 +1,82 @@
+# Declarative phase visibility rules for server-side-only spawner and placeable gating.
+#
+# Format: area_id | record_pattern | required_class | required_contact | quest_name | min_step | max_step | visible_when_matched
+# - area_id: exact area key (for example spc_ps_jedi_knight) or * for any area.
+# - record_pattern: exact record FQN or glob pattern with *.
+# - required_class: origin class key (for example jedi_knight) or * for any class.
+# - required_contact: companion/contact stem or FQN required in unlocked contacts, or *.
+# - quest_name: quest FQN or glob pattern, or *.
+# - min_step / max_step: inclusive integer step bounds, or *.
+# - visible_when_matched: true (show only when requirements are met, hide otherwise) or false (hide when matched).
+
+# Jedi Knight class ship (Defender - spc_ps_jedi_knight)
+spc_ps_jedi_knight | spn.location.ship.jedi_knight.t7_01 | jedi_knight | t7_01 | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.jedi_knight.kira_carsen | jedi_knight | kira_carsen | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.jedi_knight.doc | jedi_knight | doc | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.jedi_knight.sergeant_rusk | jedi_knight | sergeant_rusk | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.jedi_knight.lord_scourge | jedi_knight | lord_scourge | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.generic.hk_51_rep | * | hk_51_rep | * | * | * | true
+spc_ps_jedi_knight | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Jedi Consular class ship (Defender - spc_ps_jedi_consular)
+spc_ps_jedi_consular | spn.location.ship.jedi_consular.qyzen_fess | jedi_consular | qyzen_fess | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.jedi_consular.theran_cedrax | jedi_consular | theran_cedrax | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.jedi_consular.zenith | jedi_consular | zenith | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.jedi_consular.felix_iresso | jedi_consular | felix_iresso | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.jedi_consular.nadia_grell | jedi_consular | nadia_grell | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.generic.hk_51_rep | * | hk_51_rep | * | * | * | true
+spc_ps_jedi_consular | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Trooper class ship (BT-7 Thunderclap - spc_ps_trooper)
+spc_ps_trooper | spn.location.ship.trooper.aric_jorgan | trooper | aric_jorgan | * | * | * | true
+spc_ps_trooper | spn.location.ship.trooper.elara_dorne | trooper | elara_dorne | * | * | * | true
+spc_ps_trooper | spn.location.ship.trooper.m1_4x | trooper | m1_4x | * | * | * | true
+spc_ps_trooper | spn.location.ship.trooper.tanno_vik | trooper | tanno_vik | * | * | * | true
+spc_ps_trooper | spn.location.ship.trooper.yuun | trooper | yuun | * | * | * | true
+spc_ps_trooper | spn.location.ship.generic.hk_51_rep | * | hk_51_rep | * | * | * | true
+spc_ps_trooper | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Smuggler class ship (XS Stock Light Freighter - spc_ps_smuggler)
+spc_ps_smuggler | spn.location.ship.smuggler.corso_riggs | smuggler | corso_riggs | * | * | * | true
+spc_ps_smuggler | spn.location.ship.smuggler.bowdaar | smuggler | bowdaar | * | * | * | true
+spc_ps_smuggler | spn.location.ship.smuggler.risha | smuggler | risha | * | * | * | true
+spc_ps_smuggler | spn.location.ship.smuggler.akaavi_spar | smuggler | akaavi_spar | * | * | * | true
+spc_ps_smuggler | spn.location.ship.smuggler.guss_tuno | smuggler | guss_tuno | * | * | * | true
+spc_ps_smuggler | spn.location.ship.generic.hk_51_rep | * | hk_51_rep | * | * | * | true
+spc_ps_smuggler | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Sith Warrior class ship (Fury-class Interceptor - spc_ps_sith_warrior)
+spc_ps_sith_warrior | spn.location.ship.sith_warrior.vette | sith_warrior | vette | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.sith_warrior.malavai_quinn | sith_warrior | malavai_quinn | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.sith_warrior.jaesa_willsaam | sith_warrior | jaesa_willsaam | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.sith_warrior.lieutenant_pierce | sith_warrior | lieutenant_pierce | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.sith_warrior.broonmark | sith_warrior | broonmark | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.generic.hk_51_imp | * | hk_51_imp | * | * | * | true
+spc_ps_sith_warrior | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Sith Inquisitor class ship (Fury-class Interceptor - spc_ps_sith_inquisitor)
+spc_ps_sith_inquisitor | spn.location.ship.sith_inquisitor.khem_val | sith_inquisitor | khem_val | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.sith_inquisitor.andronikos_revel | sith_inquisitor | andronikos_revel | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.sith_inquisitor.ashara_zavros | sith_inquisitor | ashara_zavros | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.sith_inquisitor.talos_drellik | sith_inquisitor | talos_drellik | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.sith_inquisitor.xalek | sith_inquisitor | xalek | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.generic.hk_51_imp | * | hk_51_imp | * | * | * | true
+spc_ps_sith_inquisitor | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Bounty Hunter class ship (D5-Mantis - spc_ps_bounty_hunter)
+spc_ps_bounty_hunter | spn.location.ship.bounty_hunter.mako | bounty_hunter | mako | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.bounty_hunter.gault_rennow | bounty_hunter | gault_rennow | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.bounty_hunter.torian_cadera | bounty_hunter | torian_cadera | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.bounty_hunter.blizz | bounty_hunter | blizz | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.bounty_hunter.skadge | bounty_hunter | skadge | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.generic.hk_51_imp | * | hk_51_imp | * | * | * | true
+spc_ps_bounty_hunter | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# Imperial Agent class ship (X-70B Phantom - spc_ps_imperial_agent)
+spc_ps_imperial_agent | spn.location.ship.imperial_agent.kaliyo_djannis | imperial_agent | kaliyo_djannis | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.imperial_agent.vector_hyllus | imperial_agent | vector_hyllus | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.imperial_agent.doctor_lokin | imperial_agent | doctor_lokin | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.imperial_agent.ensign_temple | imperial_agent | ensign_temple | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.imperial_agent.scorpio | imperial_agent | scorpio | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.generic.hk_51_imp | * | hk_51_imp | * | * | * | true
+spc_ps_imperial_agent | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true

@@ -7,7 +7,7 @@ use super::actors::{self, resolve_actor, resolve_actor_with_key, target_matches}
 use super::conditions;
 use super::queues::{
     self, ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, GuiCommand, MovementCommand,
-    SpaceCommand, VfxCommand, VisibilityCommand, WorldCommand,
+    SpaceCommand, VfxCommand, WorldCommand,
 };
 use crate::Game;
 
@@ -225,49 +225,66 @@ pub fn apply_assignment(world: &mut World, action: &Action) {
     }
 }
 
-/// Applies `Set Active` / `Activate` / `Spawn` / `Deactivate` / `Despawn`.
+/// Resolves `target` against placed NPCs, foes, and interactables in `Game`
+/// and records a Hydra visibility override in [`openhero_state::phases::PhaseState`].
 pub fn apply_active_state(world: &mut World, target: &str, active: bool) {
-    let Some(mut game) = world.get_resource_mut::<Game>() else {
-        return;
-    };
-    let mut changed = 0usize;
-    for npc in &mut game.npcs {
-        if target_matches(&npc.record, target) || target_matches(&npc.name, target) {
-            npc.phased_out = !active;
-            changed += 1;
-        }
-    }
-    let mut matched_units = Vec::new();
-    for (&id, (spawner, enc)) in &game.foe_spawners {
-        let rec = game.foe_records.get(&id).map(String::as_str).unwrap_or("");
-        if target_matches(spawner, target)
-            || enc.as_deref().is_some_and(|e| target_matches(e, target))
-            || target_matches(rec, target)
-        {
-            matched_units.push(id);
-        }
-    }
-    for id in matched_units {
-        if active {
-            if let Some(pos) = game.phased_units.iter().position(|u| u.id == id) {
-                let unit = game.phased_units.swap_remove(pos);
-                game.world.units.push(unit);
+    apply_active_state_owned(world, target, active, None);
+}
+
+/// Like [`apply_active_state`], also storing an optional owner `EntityId` on
+/// the resulting [`swtor_story::phases::HydraOverride`].
+pub fn apply_active_state_owned(
+    world: &mut World,
+    target: &str,
+    active: bool,
+    owner: Option<u64>,
+) {
+    let mut records: Vec<String> = Vec::new();
+    if let Some(game) = world.get_resource::<Game>() {
+        for npc in &game.npcs {
+            if target_matches(&npc.record, target) || target_matches(&npc.name, target) {
+                records.push(npc.record.clone());
             }
-        } else if let Some(pos) = game.world.units.iter().position(|u| u.id == id) {
-            let unit = game.world.units.swap_remove(pos);
-            game.phased_units.push(unit);
         }
-        changed += 1;
-    }
-    for item in &mut game.interactables {
-        if target_matches(&item.record, target) || target_matches(&item.name, target) {
-            item.restricted = !active;
-            changed += 1;
+        for (&id, (spawner, enc)) in &game.foe_spawners {
+            let rec = game.foe_records.get(&id).map(String::as_str).unwrap_or("");
+            if target_matches(spawner, target)
+                || enc.as_deref().is_some_and(|e| target_matches(e, target))
+                || target_matches(rec, target)
+            {
+                records.push(spawner.clone());
+            }
+        }
+        for item in &game.interactables {
+            if target_matches(&item.record, target) || target_matches(&item.name, target) {
+                records.push(item.record.clone());
+            }
         }
     }
-    if changed > 0 {
-        info!("hydra_runner: set active={active} on {target} ({changed} entities)");
+    if records.is_empty() {
+        records.push(target.to_string());
     }
+    let count = records.len();
+    let mut phase_state = world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+    for rec in records {
+        phase_state.set_hydra_active(rec, active, owner);
+    }
+    info!("hydra_runner: set active={active} on {target} ({count} records in PhaseState)");
+}
+
+fn resolve_matching_placeable_keys(world: &World, target: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(game) = world.get_resource::<Game>() {
+        for item in &game.interactables {
+            if target_matches(&item.record, target) || target_matches(&item.name, target) {
+                keys.push(item.record.clone());
+            }
+        }
+    }
+    if keys.is_empty() {
+        keys.push(target.to_string());
+    }
+    keys
 }
 
 /// Dispatches non-control-flow Hydra presentation and state commands.
@@ -484,7 +501,20 @@ pub fn dispatch_command(
                 .unwrap_or("");
             if !enc.is_empty() {
                 actors::set_encounter_cleared(enc, false);
-                apply_active_state(world, enc, true);
+                let mut to_clear: Vec<String> = Vec::new();
+                if let Some(ps) = world.get_resource::<openhero_state::phases::PhaseState>() {
+                    for key in ps.0.hydra_active.keys() {
+                        if target_matches(key, enc) {
+                            to_clear.push(key.clone());
+                        }
+                    }
+                }
+                if !to_clear.is_empty() {
+                    let mut ps = world
+                        .get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+                    let refs: Vec<&str> = to_clear.iter().map(String::as_str).collect();
+                    ps.clear_hydra_for_records(refs);
+                }
                 queues::push_world(WorldCommand::ResetEncounter {
                     encounter: enc.to_string(),
                 });
@@ -497,6 +527,26 @@ pub fn dispatch_command(
                 .or(if arg.is_empty() { None } else { Some(arg) })
                 .unwrap_or("");
             if !plc.is_empty() {
+                let keys = resolve_matching_placeable_keys(world, plc);
+                {
+                    let mut ps = world
+                        .get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+                    for key in &keys {
+                        ps.reset_placeable(key);
+                    }
+                    ps.reset_placeable(plc);
+                }
+                if let Some(mut pp) =
+                    world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>()
+                {
+                    for entry in &mut pp.entries {
+                        if keys.iter().any(|k| k == &entry.record)
+                            || target_matches(&entry.record, plc)
+                        {
+                            entry.door_lock = openhero_state::phases::DoorLock::Unlocked;
+                        }
+                    }
+                }
                 crate::hydra_runner::clear_placeable_state(plc);
                 queues::push_world(WorldCommand::ResetPlaceable {
                     placeable: plc.to_string(),
@@ -531,8 +581,15 @@ pub fn dispatch_command(
                 .or(raw_subj)
                 .unwrap_or("");
             if !target.is_empty() {
-                apply_active_state(world, target, true);
                 let owner = resolve_actor(Some(arg), ctx, thread_target);
+                let owner_id = match owner.as_deref() {
+                    Some(o) if o.eq_ignore_ascii_case("player") => {
+                        Some(u64::from(sim::demo::PLAYER.0))
+                    }
+                    Some(o) => o.parse::<u64>().ok(),
+                    None => None,
+                };
+                apply_active_state_owned(world, target, true, owner_id);
                 queues::push_world(WorldCommand::SetActiveAndOwned {
                     target: target.to_string(),
                     owner,
@@ -812,14 +869,14 @@ pub fn dispatch_command(
             true
         }
 
-        // --- Visibility ---
+        // --- Visibility & World Events ---
         "set visible" => {
             let target = resolved_subj.or_else(|| raw_subj.map(str::to_string));
             if let Some(target) = target {
                 let visible = !arg.eq_ignore_ascii_case("false")
                     && !arg.eq_ignore_ascii_case("off")
                     && arg != "0";
-                queues::push_visibility(VisibilityCommand::SetVisible { target, visible });
+                apply_active_state(world, &target, visible);
             }
             true
         }
@@ -828,11 +885,12 @@ pub fn dispatch_command(
                 .or_else(|| raw_subj.map(str::to_string))
                 .unwrap_or_default();
             if !arg.is_empty() {
-                queues::push_visibility(VisibilityCommand::SetDynPieceVisible {
-                    target,
-                    piece: arg.to_string(),
-                    visible: true,
-                });
+                let keys = resolve_matching_placeable_keys(world, &target);
+                let mut ps =
+                    world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+                for key in keys {
+                    ps.set_hydra_dyn_piece(key, arg, true);
+                }
             }
             true
         }
@@ -841,11 +899,64 @@ pub fn dispatch_command(
                 .or_else(|| raw_subj.map(str::to_string))
                 .unwrap_or_default();
             if !arg.is_empty() {
-                queues::push_visibility(VisibilityCommand::SetDynPieceVisible {
-                    target,
-                    piece: arg.to_string(),
-                    visible: false,
-                });
+                let keys = resolve_matching_placeable_keys(world, &target);
+                let mut ps =
+                    world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+                for key in keys {
+                    ps.set_hydra_dyn_piece(key, arg, false);
+                }
+            }
+            true
+        }
+        "start dynamic world event" => {
+            let tag = if arg.is_empty() {
+                resolved_subj.unwrap_or_default()
+            } else {
+                arg.to_string()
+            };
+            if !tag.is_empty() {
+                world
+                    .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
+                    .start_world_event(tag);
+            }
+            true
+        }
+        "stop dynamic world event" => {
+            let tag = if arg.is_empty() {
+                resolved_subj.unwrap_or_default()
+            } else {
+                arg.to_string()
+            };
+            if !tag.is_empty() {
+                world
+                    .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
+                    .stop_world_event(&tag);
+            }
+            true
+        }
+        "set all companions status to hidden" => {
+            let hidden = !arg.eq_ignore_ascii_case("false")
+                && !arg.eq_ignore_ascii_case("off")
+                && arg != "0";
+            world
+                .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
+                .set_companions_hidden(hidden);
+            true
+        }
+        "contact transition" => {
+            let target = resolved_subj
+                .as_deref()
+                .or(raw_subj)
+                .unwrap_or("");
+            let status = if arg.is_empty() {
+                opt_str.unwrap_or("")
+            } else {
+                arg
+            };
+            if !target.is_empty() && !status.is_empty() {
+                let show = !status.eq_ignore_ascii_case("hidden")
+                    && !status.eq_ignore_ascii_case("locked");
+                apply_active_state(world, target, show);
             }
             true
         }

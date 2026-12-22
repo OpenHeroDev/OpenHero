@@ -685,6 +685,10 @@ fn map_markers_input_key(
     taxis_gen.hash(&mut h);
     game.destroyed_objects.len().hash(&mut h);
     game.interactables.len().hash(&mut h);
+    for i in &game.interactables {
+        i.phased_out.hash(&mut h);
+        i.restricted.hash(&mut h);
+    }
 
     let mut foe_count = 0usize;
     let mut foe_xor = 0u64;
@@ -1988,7 +1992,11 @@ pub(super) fn sync_panels(
                 foes.push((record.as_str(), at));
             }
             for i in &game.interactables {
-                if i.destroys && !game.destroyed_objects.contains(&i.id) {
+                if i.destroys
+                    && !i.phased_out
+                    && !i.restricted
+                    && !game.destroyed_objects.contains(&i.id)
+                {
                     foes.push((i.record.as_str(), Vec3::from(i.position)));
                 }
             }
@@ -2019,7 +2027,7 @@ pub(super) fn sync_panels(
                 }
             }
             for i in &game.interactables {
-                if !game.destroyed_objects.contains(&i.id) {
+                if !i.phased_out && !i.restricted && !game.destroyed_objects.contains(&i.id) {
                     spots.push((i.record.as_str(), Vec3::from(i.position)));
                 }
             }
@@ -2358,6 +2366,7 @@ mod r4_tests {
             destroys: false,
             use_ability: None,
             restricted: false,
+            phased_out: false,
             closed: false,
             collider_index: None,
         });

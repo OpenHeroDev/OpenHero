@@ -130,7 +130,6 @@ pub struct HydraRun {
 static PENDING: OnceLock<Mutex<Vec<QueuedRun>>> = OnceLock::new();
 static MARKERS: OnceLock<Mutex<HashMap<String, Marker>>> = OnceLock::new();
 static FADE_ALPHA: AtomicU32 = AtomicU32::new(0);
-static PLACEABLE_STATES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 static PLACEABLE_STATE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_MESSAGES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static ABILITY_QUEUE: OnceLock<Mutex<Vec<(String, Option<String>)>>> = OnceLock::new();
@@ -141,10 +140,6 @@ fn pending() -> &'static Mutex<Vec<QueuedRun>> {
 
 pub fn markers() -> &'static Mutex<HashMap<String, Marker>> {
     MARKERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn placeable_states() -> &'static Mutex<HashMap<String, String>> {
-    PLACEABLE_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn system_messages() -> &'static Mutex<Vec<String>> {
@@ -183,9 +178,6 @@ pub fn clear_area_state() {
     actors::clear_area_registries();
     timers::clear_all_timers();
     queues::clear_all_queues();
-    if let Ok(mut states) = placeable_states().lock() {
-        states.clear();
-    }
     if let Ok(mut msgs) = system_messages().lock() {
         msgs.clear();
     }
@@ -205,20 +197,14 @@ pub fn placeable_state_epoch() -> u64 {
     PLACEABLE_STATE_EPOCH.load(Ordering::Relaxed)
 }
 
-/// Current dynamic state of `record` if a Hydra script transitioned it.
-pub fn placeable_state(record: &str) -> Option<String> {
-    placeable_states()
-        .lock()
-        .ok()?
-        .get(&record.to_ascii_lowercase())
-        .cloned()
+/// Legacy helper retained for callers that do not yet hold [`PhaseState`];
+/// placeable states now live in `openhero_state::phases::PhaseState`.
+pub fn placeable_state(_record: &str) -> Option<String> {
+    None
 }
 
-/// Clears a single placeable's overridden dynamic state (`Reset Placeable`).
-pub fn clear_placeable_state(record: &str) {
-    if let Ok(mut states) = placeable_states().lock() {
-        states.remove(&record.to_ascii_lowercase());
-    }
+/// Bumps [`placeable_state_epoch`] when a placeable state resets.
+pub fn clear_placeable_state(_record: &str) {
     PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -409,7 +395,7 @@ pub fn select_groups_with_ctx<'a>(
         return event
             .groups
             .iter()
-            .filter(|g| eval_group(g, |c| test_condition_with_ctx(script, c, ctx)) == Some(true))
+            .filter(|g| conditions::eval_group_in_script(script, g, ctx) == Some(true))
             .collect();
     }
 
@@ -418,7 +404,7 @@ pub fn select_groups_with_ctx<'a>(
     let mut in_weighted_mode = false;
 
     for group in &event.groups {
-        match eval_group(group, |c| test_condition_with_ctx(script, c, ctx)) {
+        match conditions::eval_group_in_script(script, group, ctx) {
             Some(true) => {
                 let w = group.weight.unwrap_or(0) as f32;
                 if in_weighted_mode {
@@ -647,38 +633,56 @@ fn apply_placeable_state(
     if target.is_empty() || state_trimmed.is_empty() {
         return;
     }
-    let prev = placeable_state(target);
-    if let Ok(mut states) = placeable_states().lock() {
-        states.insert(target.to_ascii_lowercase(), state_trimmed.to_string());
-    }
-    actors::set_actor_state(target, state_trimmed);
-    PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
-    if let Some(mut game) = world.get_resource_mut::<Game>() {
-        let lower = state_trimmed.to_ascii_lowercase();
-        let open = matches!(
-            lower.as_str(),
-            "open" | "on" | "usable" | "active" | "disturbed" | "destroyed" | "fusioncut"
-        );
-        let locked_or_off = matches!(
-            lower.as_str(),
-            "closed" | "locked" | "off" | "non usable" | "non_usable"
-        );
-        for item in &mut game.interactables {
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(game) = world.get_resource::<Game>() {
+        for item in &game.interactables {
             if actors::target_matches(&item.record, target)
                 || actors::target_matches(&item.name, target)
             {
-                if open {
-                    item.closed = false;
-                    item.restricted = false;
-                } else if locked_or_off {
-                    item.closed = true;
-                    if lower == "locked" || lower == "non usable" || lower == "non_usable" {
-                        item.restricted = true;
-                    }
+                keys.push(item.record.clone());
+            }
+        }
+    }
+    if keys.is_empty() {
+        keys.push(target.to_string());
+    }
+    let prev = world
+        .get_resource::<openhero_state::phases::PhaseState>()
+        .and_then(|ps| {
+            keys.iter()
+                .find_map(|k| ps.0.placeable_states.get(k).cloned())
+                .or_else(|| ps.0.placeable_states.get(target).cloned())
+        });
+    {
+        let mut ps =
+            world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+        for key in &keys {
+            ps.set_placeable_state(key.clone(), state_trimmed);
+        }
+    }
+    if let Some(mut pp) = world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>() {
+        let lower = state_trimmed.to_ascii_lowercase();
+        let new_lock = match lower.as_str() {
+            "open" | "on" | "unlocked" | "usable" | "active" | "disturbed" => {
+                Some(openhero_state::phases::DoorLock::Unlocked)
+            }
+            "locked" | "non usable" | "non_usable" => {
+                Some(openhero_state::phases::DoorLock::LockedHydra)
+            }
+            _ => None,
+        };
+        if let Some(lock) = new_lock {
+            for entry in &mut pp.entries {
+                if keys.iter().any(|k| k == &entry.record)
+                    || actors::target_matches(&entry.record, target)
+                {
+                    entry.door_lock = lock;
                 }
             }
         }
     }
+    actors::set_actor_state(target, state_trimmed);
+    PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
     info!("hydra_runner: placeable {target} -> state {state_trimmed}");
 
     // Per spec: state transitions fire `On Custom:<prev>-><state>` and `On Custom:<state>`.
@@ -1682,14 +1686,13 @@ mod tests {
                 message: "[Hydra Debug]: test msg".into()
             }]
         );
-        let vis = take_visibility_commands();
         assert_eq!(
-            vis,
-            vec![VisibilityCommand::SetDynPieceVisible {
-                target: "plc.gate".into(),
-                piece: "shield_wall".into(),
-                visible: false
-            }]
+            world
+                .resource::<openhero_state::phases::PhaseState>()
+                .0
+                .hydra_dyn_piece
+                .get(&("plc.gate".into(), "shield_wall".into())),
+            Some(&false)
         );
     }
 
@@ -1776,15 +1779,26 @@ mod tests {
         let e1 = placeable_state_epoch();
         assert!(e1 > e0);
         assert_eq!(
-            placeable_state("plc.generic.door.impship_largedoor_basic").as_deref(),
+            world
+                .resource::<openhero_state::phases::PhaseState>()
+                .0
+                .placeable_states
+                .get("plc.generic.door.impship_largedoor_basic")
+                .map(String::as_str),
             Some("Open")
         );
+        world
+            .resource_mut::<openhero_state::phases::PhaseState>()
+            .clear_area("area1");
         clear_area_state();
         let e2 = placeable_state_epoch();
         assert!(e2 > e1);
-        assert_eq!(
-            placeable_state("plc.generic.door.impship_largedoor_basic"),
-            None
+        assert!(
+            world
+                .resource::<openhero_state::phases::PhaseState>()
+                .0
+                .placeable_states
+                .is_empty()
         );
 
         push_system_message("Airlock breached!".into());

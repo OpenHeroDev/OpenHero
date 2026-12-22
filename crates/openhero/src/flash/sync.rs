@@ -1123,7 +1123,7 @@ pub(super) fn sync_nameplates(
         }
     }
     for (idx, npc) in game.npcs.iter().enumerate() {
-        if scratch.fighting.contains(npc.record.as_str()) {
+        if npc.phased_out || scratch.fighting.contains(npc.record.as_str()) {
             continue;
         }
         // A placeable (a terminal, a seed point) carries no nameplate, nor an

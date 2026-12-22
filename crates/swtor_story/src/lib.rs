@@ -12,6 +12,7 @@ pub mod item_catalog;
 pub mod mail;
 pub mod overlays;
 pub mod patrols;
+pub mod phases;
 pub mod placeables;
 pub mod pop;
 pub mod quest_rewards;

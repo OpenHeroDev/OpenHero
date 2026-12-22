@@ -4,6 +4,8 @@
 
 use bevy::prelude::*;
 
+pub mod phases;
+
 pub use viewer::{
     FoeWalk, Game, MainCamera, PLAYER, SharedCatalog, SharedInstall, Walk, area_to_bevy,
     bevy_to_area, from_bevy, to_bevy,
@@ -382,6 +384,9 @@ pub struct PendingAreaEnemies {
     /// Queued again when a mission task activates: armed as a mission's
     /// target whatever their faction, and set on the player at once.
     pub forced: std::collections::HashSet<Entity>,
+    /// Optional per-entity faction override (`npcFaction` / `nppFaction`)
+    /// applied when arming pending enemies.
+    pub faction_overrides: std::collections::HashMap<Entity, i64>,
 }
 
 impl PendingAreaEnemies {

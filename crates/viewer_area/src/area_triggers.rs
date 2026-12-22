@@ -36,12 +36,63 @@ struct PhaseGateway {
     half: [f32; 3],
     yaw_rad: f32,
     door_y: f32,
+    always_enter: bool,
+    required_level: Option<u8>,
+    class_requirements: Vec<u64>,
+    access_quest_ids: Vec<u64>,
+    condition_id: Option<u64>,
+    hydra_lock_pass: bool,
+    eligible: bool,
+    ineligible_reason: Option<String>,
+    curtain_entity: Option<Entity>,
+    curtain_material: Option<Handle<StandardMaterial>>,
+    collider_instances: Vec<usize>,
 }
 
 impl PhaseGateway {
     fn contains(&self, p: [f32; 3]) -> bool {
         (0..3).all(|i| (p[i] - self.centre[i]).abs() <= self.half[i])
     }
+}
+
+/// Evaluates whether a player satisfies a [`PhaseGateway`]'s `phs.*` requirements.
+fn evaluate_gateway_eligibility(
+    gw: &PhaseGateway,
+    player_level: u8,
+    player_class_id: Option<u64>,
+    log: &sim::quests::Log,
+    cond_eval: &dyn Fn(u64) -> Option<bool>,
+) -> Result<(), String> {
+    if gw.always_enter {
+        return Ok(());
+    }
+    if gw.hydra_lock_pass {
+        return Err(format!("{}: locked by phase state", gw.name));
+    }
+    if let Some(req_lvl) = gw.required_level
+        && player_level < req_lvl
+    {
+        return Err(format!("{}: requires level {req_lvl}", gw.name));
+    }
+    if !gw.class_requirements.is_empty()
+        && player_class_id.is_none_or(|cid| !gw.class_requirements.contains(&cid))
+    {
+        return Err(format!("{}: requires a different class", gw.name));
+    }
+    if !gw.access_quest_ids.is_empty()
+        && !gw
+            .access_quest_ids
+            .iter()
+            .any(|&qid| log.progress(qid).is_some())
+    {
+        return Err(format!("{}: requires an active phase mission", gw.name));
+    }
+    if let Some(cond_id) = gw.condition_id
+        && cond_eval(cond_id) == Some(false)
+    {
+        return Err(format!("{}: phase requirements not met", gw.name));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -85,6 +136,11 @@ pub struct Triggers {
     area_spinups: Option<Vec<Script>>,
     /// Those that played or fired, while their conditions still hold.
     spun: HashSet<String>,
+    /// Last quest-log fingerprint, player level, and `PhaseState::dirty_epoch`
+    /// observed for trigger and `PhaseGateway` re-evaluation.
+    last_log_fingerprint: u64,
+    last_player_level: u8,
+    last_phase_epoch: u64,
 }
 
 /// Bounded heartbeat cadence in seconds for `On Heartbeat` and
@@ -153,32 +209,36 @@ struct VolumeOutcome {
 fn evaluate_volume_event(
     script: &Script,
     event_name: &str,
-    log: &sim::quests::Log,
+    eval_ctx: &crate::hydra_runner::conditions::EvalContext,
     missions: &swtor_story::quests::Missions,
-    republic: Option<bool>,
     talk_open: bool,
 ) -> VolumeOutcome {
     let Some(event) = script.event_named(event_name) else {
         return VolumeOutcome::default();
     };
-    let Some(group) = crate::hydra_runner::select_group(script, event, log, republic) else {
+    let Some(group) = crate::hydra_runner::select_group_with_ctx(script, event, eval_ctx) else {
         return VolumeOutcome::default();
     };
     let waited_hooks: Vec<(String, String)> = group
         .sets()
         .into_iter()
-        .filter(|(quest, variable)| missions.waits_on_hook(log, quest, variable))
+        .filter(|(quest, variable)| missions.waits_on_hook(&eval_ctx.log, quest, variable))
         .collect();
-    let explicit_true = crate::hydra_runner::eval_group(group, |c| {
-        crate::hydra_runner::test_for_player(script, c, log, republic)
-    }) == Some(true);
+    let explicit_true =
+        crate::hydra_runner::conditions::eval_group_in_script(script, group, eval_ctx)
+            == Some(true);
     let all_quests_held = !group.conditions.is_empty()
         && group.conditions.iter().all(|c| {
             c.subject
                 .as_ref()
                 .and_then(|t| hydra::split_variable(&t.name))
                 .and_then(|(quest, _)| missions.find(&quest))
-                .is_some_and(|m| matches!(log.progress(m.id), Some(sim::quests::Progress::At(_))))
+                .is_some_and(|m| {
+                    matches!(
+                        eval_ctx.log.progress(m.id),
+                        Some(sim::quests::Progress::At(_))
+                    )
+                })
         });
     let allow_conversations =
         !talk_open && (!waited_hooks.is_empty() || (explicit_true && all_quests_held));
@@ -211,6 +271,7 @@ fn build_phase_gateways(
     area_id: &str,
     notes: &[swtor_world::map_notes::AreaNote],
     triggers: &[hydra::PhaseTrigger],
+    phase_records: &[fmt_swtor::gom::known::PhaseRecord],
     area_exists: &dyn Fn(&str) -> bool,
 ) -> Vec<PhaseGateway> {
     let mut out = Vec::new();
@@ -244,6 +305,33 @@ fn build_phase_gateways(
                 0.0,
             ),
         };
+        let matched_phs = phase_records.iter().find(|p| {
+            p.exit_area_id == Some(dest)
+                || p.implicitly_phased_area_id == Some(dest)
+                || p.exit_map_note_id == Some(note.id)
+        });
+        let (
+            always_enter,
+            required_level,
+            class_requirements,
+            access_quest_ids,
+            hydra_lock_pass,
+        ) = match matched_phs {
+            Some(p) => {
+                let mut quests = p.access_quests.clone();
+                quests.extend(&p.normal_mode_access_quests);
+                quests.extend(&p.solo_mode_access_quests);
+                quests.extend(&p.only_solo_mode_access_quests);
+                (
+                    p.always_enter,
+                    p.required_level.and_then(|l| u8::try_from(l).ok()),
+                    p.required_classes.clone(),
+                    quests,
+                    p.hydra_lock_pass,
+                )
+            }
+            None => (true, None, Vec::new(), Vec::new(), false),
+        };
         out.push(PhaseGateway {
             name,
             dest_area,
@@ -251,6 +339,17 @@ fn build_phase_gateways(
             half,
             yaw_rad,
             door_y: note.at[1],
+            always_enter,
+            required_level,
+            class_requirements,
+            access_quest_ids,
+            condition_id: None,
+            hydra_lock_pass,
+            eligible: true,
+            ineligible_reason: None,
+            curtain_entity: None,
+            curtain_material: None,
+            collider_instances: Vec::new(),
         });
     }
     out
@@ -261,7 +360,7 @@ fn step_phase_gateways(
     inside: &mut HashSet<usize>,
     seeded: &mut bool,
     me: [f32; 3],
-) -> Option<(String, String)> {
+) -> Option<usize> {
     let now_inside: HashSet<usize> = gateways
         .iter()
         .enumerate()
@@ -274,7 +373,36 @@ fn step_phase_gateways(
     }
     let entered = now_inside.difference(inside).copied().min();
     *inside = now_inside;
-    entered.map(|i| (gateways[i].name.clone(), gateways[i].dest_area.clone()))
+    entered
+}
+
+fn quest_log_fingerprint(log: &sim::quests::Log) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (quest, progress) in log.iter() {
+        h ^= quest;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        let step = match progress {
+            sim::quests::Progress::At(s) => s as u64,
+            sim::quests::Progress::Done => u64::MAX,
+        };
+        h ^= step;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn curtain_colors(eligible: bool) -> (Color, LinearRgba) {
+    if eligible {
+        (
+            Color::srgba(0.12, 0.90, 0.38, 0.38),
+            LinearRgba::rgb(0.18, 1.8, 0.55),
+        )
+    } else {
+        (
+            Color::srgba(0.90, 0.16, 0.16, 0.45),
+            LinearRgba::rgb(1.8, 0.20, 0.20),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,10 +412,13 @@ pub fn walk_into_triggers(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut game: ResMut<Game>,
+    mut walk: ResMut<viewer::Walk>,
     mut index: ResMut<QuestIndex>,
     parsed: Option<Res<openhero_state::ParsedAreaCache>>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    phase_state: Option<Res<openhero_state::phases::PhaseState>>,
+    phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     mut state: Local<Triggers>,
     mut frame: Local<u32>,
 ) {
@@ -312,22 +443,60 @@ pub fn walk_into_triggers(
         }
         let notes = swtor_world::map_notes::load(&install.0, &catalog.0, &parsed.0.area_id);
         let p_triggers = hydra::phase_triggers(&parsed.0);
-        let gateways = build_phase_gateways(&parsed.0.area_id, &notes, &p_triggers, &|id| {
-            crate::area_exits::area_exists(&install.0, id)
-        });
-        if !gateways.is_empty() {
+        static PHASE_RECORDS: std::sync::OnceLock<Vec<fmt_swtor::gom::known::PhaseRecord>> =
+            std::sync::OnceLock::new();
+        let phase_records: &[fmt_swtor::gom::known::PhaseRecord] =
+            if notes.iter().any(|n| n.link_area.is_some()) {
+                PHASE_RECORDS
+                    .get_or_init(|| {
+                        catalog
+                            .0
+                            .fields_starting_with(&install.0, "phs.")
+                            .into_iter()
+                            .map(|(_, f)| fmt_swtor::gom::known::PhaseRecord::from_fields(&f))
+                            .collect()
+                    })
+                    .as_slice()
+            } else {
+                &[]
+            };
+        let mut gateways = build_phase_gateways(
+            &parsed.0.area_id,
+            &notes,
+            &p_triggers,
+            phase_records,
+            &|id| crate::area_exits::area_exists(&install.0, id),
+        );
+        if let Some(pp) = phased_placeables.as_deref() {
+            for g in &mut gateways {
+                let gw_pos = Vec3::from(g.centre);
+                for entry in &pp.entries {
+                    if entry.collision_instances.is_empty() {
+                        continue;
+                    }
+                    if let Some(id) = entry.interactable_id
+                        && let Some(item) = game.interactables.iter().find(|i| i.id == id)
+                        && Vec3::from(item.position).distance_squared(gw_pos) <= 3.5 * 3.5
+                    {
+                        g.collider_instances.extend(&entry.collision_instances);
+                    }
+                }
+            }
+        }
+        for g in &mut gateways {
+            let (base_color, emissive) = curtain_colors(g.eligible);
             let mat = materials.add(StandardMaterial {
-                base_color: Color::srgba(0.12, 0.90, 0.38, 0.38),
-                emissive: LinearRgba::rgb(0.18, 1.8, 0.55),
+                base_color,
+                emissive,
                 alpha_mode: AlphaMode::Blend,
                 unlit: true,
                 cull_mode: None,
                 double_sided: true,
                 ..default()
             });
-            for g in &gateways {
-                let width = (g.half[0].max(g.half[2]) * 2.0).clamp(3.0, 5.5);
-                commands.spawn((
+            let width = (g.half[0].max(g.half[2]) * 2.0).clamp(3.0, 5.5);
+            let ent = commands
+                .spawn((
                     Mesh3d(meshes.add(Cuboid::new(width, PHASE_DOOR_HEIGHT_M, 0.08))),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_xyz(
@@ -336,8 +505,10 @@ pub fn walk_into_triggers(
                         g.centre[2],
                     )
                     .with_rotation(Quat::from_rotation_y(g.yaw_rad)),
-                ));
-            }
+                ))
+                .id();
+            g.curtain_entity = Some(ent);
+            g.curtain_material = Some(mat);
         }
         info!(
             "area triggers: {} active volumes and {} phase gateways in {}",
@@ -349,9 +520,85 @@ pub fn walk_into_triggers(
             area: parsed.0.area_id.clone(),
             volumes,
             gateways,
+            last_phase_epoch: u64::MAX,
             ..Default::default()
         };
     }
+
+    let log_fp = quest_log_fingerprint(&game.world.quests);
+    let phase_epoch = phase_state.as_ref().map_or(0, |ps| ps.0.dirty_epoch);
+    let state_changed = log_fp != state.last_log_fingerprint
+        || game.player_level != state.last_player_level
+        || phase_epoch != state.last_phase_epoch;
+    let quest_or_phase_changed =
+        log_fp != state.last_log_fingerprint || phase_epoch != state.last_phase_epoch;
+
+    if state_changed {
+        state.last_log_fingerprint = log_fp;
+        state.last_player_level = game.player_level;
+        state.last_phase_epoch = phase_epoch;
+
+        let class_id = viewer::run_env::var("OPENHERO_CLASS")
+            .ok()
+            .and_then(|c| catalog.0.id_by_name(&install.0, &format!("class.pc.{c}")));
+        let pctx = swtor_combat_data::conditions::PlayerContext {
+            class_id,
+            level: game.player_level.max(1),
+            completed_quests: game
+                .world
+                .quests
+                .iter()
+                .filter(|(_, p)| *p == sim::quests::Progress::Done)
+                .map(|(q, _)| q)
+                .collect(),
+            active_quests: game
+                .world
+                .quests
+                .iter()
+                .filter_map(|(q, p)| match p {
+                    sim::quests::Progress::At(s) => Some((q, s)),
+                    sim::quests::Progress::Done => None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        for g in &mut state.gateways {
+            let res = evaluate_gateway_eligibility(
+                g,
+                game.player_level.max(1),
+                class_id,
+                &game.world.quests,
+                &|cid| {
+                    swtor_combat_data::conditions::evaluate_by_id(
+                        &install.0,
+                        &catalog.0,
+                        cid,
+                        &pctx,
+                    )
+                },
+            );
+            let now_eligible = res.is_ok();
+            g.ineligible_reason = res.err();
+            if g.eligible != now_eligible || g.curtain_material.is_some() {
+                g.eligible = now_eligible;
+                if let Some(mat_handle) = &g.curtain_material
+                    && let Some(mut mat) = materials.get_mut(mat_handle)
+                {
+                    let (base_color, emissive) = curtain_colors(now_eligible);
+                    mat.base_color = base_color;
+                    mat.emissive = emissive;
+                }
+                if !g.collider_instances.is_empty() {
+                    let collision = std::sync::Arc::make_mut(&mut walk.collision);
+                    for &idx in &g.collider_instances {
+                        collision.set_instance_active(idx, !now_eligible);
+                    }
+                }
+            }
+        }
+    }
+
     let Some(me) = game
         .world
         .unit(viewer::PLAYER)
@@ -360,18 +607,29 @@ pub fn walk_into_triggers(
         return;
     };
     let triggers = &mut *state;
-    if let Some((name, dest_area)) = step_phase_gateways(
+    if let Some(idx) = step_phase_gateways(
         &triggers.gateways,
         &mut triggers.inside_gateways,
         &mut triggers.gateways_seeded,
         me,
     ) {
-        info!("area triggers: phase gateway {name} -> {dest_area}");
-        crate::area_exits::ask_trip(crate::area_exits::Trip {
-            area: dest_area,
-            path: None,
-        });
-        return;
+        let gw = &triggers.gateways[idx];
+        if gw.eligible {
+            info!("area triggers: phase gateway {} -> {}", gw.name, gw.dest_area);
+            crate::area_exits::ask_trip(crate::area_exits::Trip {
+                area: gw.dest_area.clone(),
+                path: None,
+            });
+            return;
+        } else {
+            let reason = gw
+                .ineligible_reason
+                .as_deref()
+                .unwrap_or("Phase requirements not met");
+            info!("area triggers: blocked phase gateway {} ({reason})", gw.name);
+            crate::hydra_runner::push_system_message(reason.to_string());
+            game.log.push(reason.to_string());
+        }
     }
     let Some(missions) = index.loaded() else {
         return;
@@ -396,10 +654,10 @@ pub fn walk_into_triggers(
     // What a volume or a stand-in place did: the variable it set and the
     // conversations it plays. Uses oriented-box `contains` plus segment-sweep
     // `intersects_segment` so fast movement cannot skip thin volumes.
-    let republic = crate::elevators::player_is_republic();
     let prev_me = state.prev_player_pos.unwrap_or(me);
     state.prev_player_pos = Some(me);
     let now = state.area_clock;
+    let mut eval_ctx: Option<crate::hydra_runner::conditions::EvalContext> = None;
     let mut fire: Vec<(String, String, Vec<String>)> = vec![];
     let mut scenes: Vec<String> = vec![];
     let mut now_inside = HashSet::new();
@@ -425,7 +683,8 @@ pub fn walk_into_triggers(
                 now_inside.insert(i);
             }
             crate::hydra_runner::register_trigger_membership(&script.name, "player", is_in);
-            if (!is_in && !swept) || inside.contains(&i) {
+            let reevaluate_inside = quest_or_phase_changed && is_in && inside.contains(&i);
+            if (!is_in && !swept) || (inside.contains(&i) && !reevaluate_inside) {
                 continue;
             }
             let allows_player = script
@@ -440,12 +699,22 @@ pub fn walk_into_triggers(
             {
                 continue;
             }
+            let ctx_ref = eval_ctx.get_or_insert_with(|| {
+                crate::hydra_runner::conditions::EvalContext::from_game(
+                    Some(&game),
+                    &parsed.0.area_id,
+                    &parsed.0.area_id,
+                    Some(install.0.clone()),
+                    Some(catalog.0.clone()),
+                    phase_state.as_deref(),
+                    Default::default(),
+                )
+            });
             let outcome = evaluate_volume_event(
                 script,
                 "On Enter",
-                &game.world.quests,
+                ctx_ref,
                 missions,
-                republic,
                 game.talk.is_some() || !scenes.is_empty(),
             );
             if !outcome.enqueue_actions.is_empty() {
@@ -502,12 +771,22 @@ pub fn walk_into_triggers(
             {
                 continue;
             }
+            let ctx_ref = eval_ctx.get_or_insert_with(|| {
+                crate::hydra_runner::conditions::EvalContext::from_game(
+                    Some(&game),
+                    &parsed.0.area_id,
+                    &parsed.0.area_id,
+                    Some(install.0.clone()),
+                    Some(catalog.0.clone()),
+                    phase_state.as_deref(),
+                    Default::default(),
+                )
+            });
             let outcome = evaluate_volume_event(
                 script,
                 "On Exit",
-                &game.world.quests,
+                ctx_ref,
                 missions,
-                republic,
                 game.talk.is_some() || !scenes.is_empty(),
             );
             if !outcome.enqueue_actions.is_empty() {
@@ -1279,18 +1558,19 @@ mod tests {
         };
         let log = sim::quests::Log::default();
         let missions = swtor_story::quests::Missions::default();
+        let eval_ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(true));
 
         // With no held quest waiting on the hook and unconditioned group:
         // Set Quest State and conversation are filtered out of enqueue_actions,
         // while Broadcast String and Execute Hydra Script remain.
-        let outcome = evaluate_volume_event(&script, "On Enter", &log, &missions, Some(true), false);
+        let outcome = evaluate_volume_event(&script, "On Enter", &eval_ctx, &missions, false);
         assert!(outcome.conversations.is_empty());
         assert_eq!(outcome.enqueue_actions.len(), 2);
         assert_eq!(outcome.enqueue_actions[0].name, "Broadcast String");
         assert_eq!(outcome.enqueue_actions[1].name, "Execute Hydra Script");
 
         // When a conversation is already open, no conversation is returned.
-        let busy = evaluate_volume_event(&script, "On Enter", &log, &missions, Some(true), true);
+        let busy = evaluate_volume_event(&script, "On Enter", &eval_ctx, &missions, true);
         assert!(busy.conversations.is_empty());
         assert_eq!(busy.enqueue_actions.len(), 2);
     }
@@ -1374,6 +1654,7 @@ mod tests {
             "4611686198204660000",
             &[note],
             &[trigger],
+            &[],
             &|id| id == "4611686033507370314",
         );
         assert_eq!(gateways.len(), 1);
@@ -1395,15 +1676,60 @@ mod tests {
             None
         );
         let fired = step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]);
-        assert_eq!(
-            fired.as_ref().map(|(_, d)| d.as_str()),
-            Some("4611686033507370314")
-        );
+        assert_eq!(fired, Some(0));
         // Staying inside does not re-trigger.
         assert_eq!(
             step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
             None
         );
+    }
+
+    #[test]
+    fn phase_gateway_eligibility_checks_level_class_quest_and_hydra_lock() {
+        let mut phs = fmt_swtor::gom::known::PhaseRecord::default();
+        phs.exit_area_id = Some(4611686033507370314);
+        phs.required_level = Some(10);
+        phs.required_classes = vec![0x1111];
+        phs.access_quests = vec![0x2222];
+
+        let note = swtor_world::map_notes::AreaNote {
+            id: 1,
+            at: [0.0, 0.0, 0.0],
+            pages: vec![],
+            record: "mpn.test.gateway".into(),
+            icon: "DefaultMapLink".into(),
+            hidden: false,
+            hidden_on_minimap: false,
+            offmap_arrow: false,
+            breadcrumb_only: false,
+            do_not_breadcrumb: false,
+            show_ghosted: false,
+            rotation_y: 0.0,
+            text: None,
+            taxi: None,
+            link_area: Some(4611686033507370314),
+            link_map: None,
+            metadata_int: None,
+            metadata_id: None,
+        };
+        let mut gateways = build_phase_gateways(
+            "1",
+            &[note],
+            &[],
+            &[phs],
+            &|id| id == "4611686033507370314",
+        );
+        let mut log = sim::quests::Log::default();
+        assert!(evaluate_gateway_eligibility(&gateways[0], 5, Some(0x1111), &log, &|_| None).is_err());
+        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x9999), &log, &|_| None).is_err());
+        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err());
+
+        log.take(0x2222);
+        log.set_step(0x2222, 1);
+        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_ok());
+
+        gateways[0].hydra_lock_pass = true;
+        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err());
     }
 
     #[test]

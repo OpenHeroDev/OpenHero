@@ -140,9 +140,17 @@ fn run_script_on_use(
         return false;
     };
     missions.mend_done_variables(&mut g.world.quests);
-    let republic = crate::elevators::player_is_republic();
+    let eval_ctx = viewer_area::hydra_runner::conditions::EvalContext::from_game(
+        Some(g),
+        area_id,
+        area_id,
+        None,
+        None,
+        None,
+        Default::default(),
+    );
     let Some(group) =
-        crate::hydra_runner::select_group(script, on_use, &g.world.quests, republic).cloned()
+        crate::hydra_runner::select_group_with_ctx(script, on_use, &eval_ctx).cloned()
     else {
         info!("object script: {} ({record}): no group holds", script.name);
         return false;
